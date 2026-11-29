@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from supervisor import dashboard, messages, web, web_chat, web_pages
+from supervisor import dashboard, messages, web, web_chat, web_pages, web_views
 from supervisor.tests.test_web import WebTest, live_snap, snap
 
 KEY, ME = "sk-shaft-test", "operator@example.com"
@@ -935,6 +935,27 @@ class DocsPanelTest(ChatRoutesCase):
         p = mock.patch.object(docs, "instance_root", lambda n: self.inst / n)
         p.start()
         self.addCleanup(p.stop)
+
+    def test_artifact_cards_and_comment_chips_open_the_artifact_in_the_chat_drawer(self):
+        target = {"doc": "notes/artifacts/board/", "id": "c7"}
+        chat = self.main_with([
+            {"role": "user", "content": "", "comments": [target], "ts": "2026-10-19T12:00:00"},
+            {"role": "assistant", "content": "Done", "ts": "2026-10-19T12:00:05",
+             "artifacts": [{"slug": "board", "title": "Board <v2>", "created": False},
+                           {"slug": "new", "title": "New board", "created": True}],
+             "answered": [target]},
+        ])
+        r = self.req("/i/wisp/chat", cookie=self.cookie)
+        self.assertEqual(r.status, 200, r.body)
+        body = r.body.decode()
+        self.assertIn('href="?art=board" data-open-artifact="board">▦ Board &lt;v2&gt; <span class="dim">— changed', body)
+        self.assertIn('href="?art=new" data-open-artifact="new">▦ New board <span class="dim">— created', body)
+        chip = 'href="?art=board&amp;thread=c7" data-open-artifact="board" data-open-thread="c7"'
+        self.assertIn(chip + '>💬 c7</a>', body)
+        self.assertIn(chip + '>💬 answered c7</a>', body)
+        archived = str(web_views.chat_feed("wisp", chat, [], archived=True))
+        self.assertIn('href="/i/wisp/chat?art=board">▦ Board &lt;v2&gt;', archived)
+        self.assertNotIn('data-open-artifact=', archived)
 
     def test_the_panel_lists_documents_and_opens_one_rendered_never_as_markup(self):
         (self.docs / "plan.md").write_text("# Plan\n\n- **step** <script>alert(1)</script>\n")

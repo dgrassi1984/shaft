@@ -505,9 +505,11 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   hears a short deletion notice with your next message, or immediately while replying. A pending edit followed by
   deletion becomes one deletion notice. Comment threads and their copies are kept; old chat links show that the
   document is gone. Its next run commits the deletion with its notes; earlier committed versions remain in git.
-- **Comments on a document**, as on a Claude artifact: select text in it
-  and press **💬 Comment** (or 💬 in its title bar for the whole document). **Send to <instance>** has three
-  choices. **now** (the default): it gets the comment at once (a message of its own, or an interjection while it
+- **Comments on a document**. Select text and press **💬 Comment**, or use 💬 in the title bar to comment on the
+  whole document. In the drawer's **Artifacts** view, use **💬 Comment** below the preview to comment on the
+  whole artifact. Artifact threads have no text anchor. The instance reads their copies in
+  `notes/artifact-comments/<slug>.md`. A comment chip on a chat turn opens its thread in the drawer.
+  **Send to <instance>** has three choices. **now** (the default): it gets the comment at once (a message of its own, or an interjection while it
   replies) and answers under `### c7`, which lands in the thread. **in its next cycle**: the comment goes to its
   inbox and it answers with a message to you under `### c7`, which lands in the thread too (marked **⏾ for its next
   cycle**). **don't send**: it starts no reply but the instance can read it: leave several, then ask it to review
@@ -517,7 +519,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   sent. Feedback says whether delivery succeeded or the comment was saved but not sent, with the reason. A saved,
   unsent comment still has **Send** and **Next cycle** available.
   Comment drafts and their choice stay in this browser after Escape, Cancel, opening another comment, or
-  reload. Reopen the same document comment, selection, reply thread, or note edit to recover its draft. Recovery
+  reload. Reopen the same comment, selection, reply thread, or note edit to recover its draft. Recovery
   never sends it. **Discard** removes the draft; a successful submission clears it, including when saved but not
   sent. The commented text stays highlighted (click it to open its thread); a thread whose
   text left the document says so. **Resolve** folds a thread away, and the instance hears of it with your next
@@ -544,8 +546,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   mail and calendar read/write grants, Google accounts and re-login, battery, key names),
   **Judge**, **Changes**, **Benchmarks**, **Cycles**,
   **Journal**, **Activity** (connections, plugins, jobs), with its actions and earlier chats.
-- **Artifacts** (`/i/<name>/artifacts`, and the apps' side panel): interactive pages an instance makes and keeps up
-  to date, such as a dashboard. Each is a folder `notes/artifacts/<slug>/` (lowercase letters, digits, `-`, `_`):
+- **Artifacts** are interactive pages an instance makes and keeps up to date, such as a dashboard.
+  They appear in the chat drawer, at `/i/<name>/artifacts`, and in the apps' side panel. Each is a folder `notes/artifacts/<slug>/` (lowercase letters, digits, `-`, `_`):
   `index.html` (required; its `<title>` is the name shown), an optional `data.json`, and `.js` and `.css` files
   beside them. The supervisor (`supervisor/artifacts.py`) makes one self-contained page of it: each
   `<script src="x.js">` and `<link rel="stylesheet" href="x.css">` naming a file in the folder is inlined, and
@@ -553,20 +555,24 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `problems`). Each named file is put in once; inlined, a script runs where its tag stands (`defer` and `async` mean
   nothing there, and are listed as problems). Limits: `index.html` and `data.json` 1 MB each, each `.js` or `.css`
   2 MB, the page 4 MB, 16 files; the 100 most recently changed folders are read.
-  The tab lists them, the last changed first, and shows the chosen one (the newest when the tab opened, `?a=<slug>`)
-  in a frame. The page is the instance's code, so it runs with nothing of the operator's: it is served with its own
+  The tab and drawer share a picker ordered by latest change. The tab opens the newest artifact by default and
+  accepts `?a=<slug>`. In chat, switch between **Documents** and **Artifacts**, or open the artifact card on a
+  reply that created or changed one. The chat address keeps the chosen artifact in `?art=<slug>`.
+  A dot marks each artifact with a new version for this browser. The **Artifacts** switch shows a dot while any
+  artifact has a new version. Showing the version in the preview clears the artifact's dot.
+  The page is the instance's code, so it runs with nothing of the operator's: it is served with its own
   Content-Security-Policy, `sandbox allow-scripts` (an opaque origin: no cookie, no storage, no access to the page
   around it) and `default-src 'none'`, so it loads nothing from the network (no fetch, no remote script, image or
   font, no form). It is served only as that frame (`Sec-Fetch-Dest: iframe`, framed by this site alone): opened as a
   tab of its own it is refused, since there it could navigate the tab anywhere; a link it follows opens inside its
-  frame. The list and the frame refresh every 2 s each on their own: the frame reloads only when the shown artifact's
-  `version` moves (whenever any of its files changes), never because another one changed. A scheduled plugin job
-  can keep `data.json` current without a cycle, with `"publishes": {"notes/artifacts/<slug>/data.json": "data.json"}`.
+  frame. The picker and preview refresh independently. The preview polls every 2 seconds and reloads when the
+  shown artifact's `version` changes. If the chosen artifact disappears, the open preview stays and a warning marks
+  it as the last version. A scheduled plugin job can keep `data.json` current without a cycle, with `"publishes": {"notes/artifacts/<slug>/data.json": "data.json"}`.
   What a page names but does not have, or asks of the network, and a `data.json` that is not valid JSON, are listed
   above it as problems, never dropped silently, and one artifact that cannot be shown is listed with why, never
   emptying the list. The apps show the same page (`/app/v1/artifacts`, app-api.md §10.7) in a web view with no
   persistent storage that blocks every load; a link it follows opens in the browser only after the operator confirms
-  the address. **Full screen**: the web tab's button puts the frame's stage on the whole screen (the browser's full
+  the address. **Full screen** in the web tab and drawer puts the preview on the whole screen (the browser's full
   screen, or over the window where the browser has none, as on the iPhone; Esc or the button leaves it), the
   iPhone/iPad app's ⤢ opens it in a full-screen cover, and the Mac app's ⤢ opens it in a window of its own that goes
   full screen and closes when it leaves it. Each is the same sandboxed page made the same way, following the

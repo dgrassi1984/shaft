@@ -68,6 +68,29 @@ class PagesTest(WebTest):
         return body
 
 
+class DrawerChromeTest(PagesTest):
+    def test_document_chrome_uses_the_display_path(self):
+        with mock.patch("supervisor.docs.listing", return_value=[]), \
+                mock.patch("supervisor.docs.read", return_value=("# Plan", "version")):
+            page = self.has("/i/wisp/chat?doc=plans/example.md", 'data-drawer-docs', 'data-drawer-artifacts',
+                            'title="Documents and artifacts"', 'data-confirm="Delete plans/example.md?"')
+        self.assertNotIn('Documents (notes/docs/)', page)
+        head = page.split('<div class="docshead">', 1)[1].split('</div>', 1)[0]
+        self.assertNotIn('notes/docs/', head)
+        self.assertIn('← plans</button>', head)
+
+    def test_drawer_read_errors_are_plain_and_logged_with_details(self):
+        with mock.patch("supervisor.docs.listing", side_effect=OSError("document detail")), \
+                mock.patch("supervisor.artifacts.listing", side_effect=OSError("artifact detail")), \
+                mock.patch.object(web, "log") as log:
+            docs = self.has("/fragment/docs/wisp", "Could not read the documents.")
+            artifacts = self.has("/fragment/docs/wisp?art=-", "Could not read the artifacts.")
+        self.assertNotIn("document detail", docs)
+        self.assertNotIn("artifact detail", artifacts)
+        self.assertIn(mock.call("web: wisp's documents: OSError: document detail"), log.call_args_list)
+        self.assertIn(mock.call("web: wisp's artifacts: OSError: artifact detail"), log.call_args_list)
+
+
 class PausedSidebarTest(PagesTest):
     def test_paused_instances_showed_in_the_sidebar(self):
         (self.sup / "paused-wisp").write_text("2026-11-03T14:02:11")
