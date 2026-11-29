@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "ba91c5d3f16e0b6f",
+  "version": "7c5f34e62dd8fd81",
   "live": "",
   "reply": null,
   "chat": {
@@ -56,6 +56,7 @@
           "created": false
         }
       ],
+      "artifacts": [],
       "answered": [
         {
           "id": "c3",
@@ -136,6 +137,7 @@
       "incomplete": false,
       "failure": null,
       "docs": [],
+      "artifacts": [],
       "answered": [],
       "opened": [],
       "rating": {
