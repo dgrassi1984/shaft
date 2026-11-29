@@ -566,7 +566,12 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   above it as problems, never dropped silently, and one artifact that cannot be shown is listed with why, never
   emptying the list. The apps show the same page (`/app/v1/artifacts`, app-api.md §10.7) in a web view with no
   persistent storage that blocks every load; a link it follows opens in the browser only after the operator confirms
-  the address. Instances learn the format from the template's
+  the address. **Full screen**: the web tab's button puts the frame's stage on the whole screen (the browser's full
+  screen, or over the window where the browser has none, as on the iPhone; Esc or the button leaves it), the
+  iPhone/iPad app's ⤢ opens it in a full-screen cover, and the Mac app's ⤢ opens it in a window of its own that goes
+  full screen and closes when it leaves it. Each is the same sandboxed page made the same way, following the
+  instance's changes as the panel does: the page around the frame asks for the screen, the page itself gains nothing.
+  Instances learn the format from the template's
   `skills/making-artifacts.md`.
 - **Cycles** keeps `/i/<name>/transcripts`. Next shows the current state, next check, the instance's next action
   and unfinished work, commitments, task queue, and collapsed projects, goals and improvement plan. Next refreshes through

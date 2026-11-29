@@ -78,14 +78,74 @@ private struct ArtifactDetail: View {
     let slug: String
     let artifacts: ArtifactsStore
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #else
+    @State private var fullScreen = false
+    #endif
+
+    var body: some View {
+        let title = ArtifactPageView.title(of: slug, in: artifacts)
+        ArtifactPageView(slug: slug, artifacts: artifacts)
+            .navigationTitle(title)
+            #if os(macOS)
+            .toolbar {
+                InspectorHeader(title: title, symbol: "chevron.left", label: "Back", action: { dismiss() }) {
+                    Button {
+                        openWindow(id: ArtifactWindowRef.windowID,
+                                   value: ArtifactWindowRef(instance: artifacts.instance, slug: slug))
+                    } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                        .accessibilityLabel("Open full screen")
+                        .help("Open full screen")
+                }
+            }
+            .inspectorPage()
+            #else
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { fullScreen = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                        .accessibilityLabel("Open full screen")
+                }
+            }
+            .fullScreenCover(isPresented: $fullScreen) {
+                // The same store, so the page follows the instance's changes here too (the panel's loop keeps
+                // running under the cover); its own web view, made the same way as the panel's (ArtifactWebView).
+                NavigationStack {
+                    ArtifactPageView(slug: slug, artifacts: artifacts)
+                        .navigationTitle(ArtifactPageView.title(of: slug, in: artifacts))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button { fullScreen = false } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                                    .accessibilityLabel("Close full screen")
+                            }
+                        }
+                }
+            }
+            #endif
+            .task { await artifacts.load(slug) }
+    }
+}
+
+/// One artifact's page: what is wrong with it or out of date, then the page in its sandboxed web view
+/// (ArtifactWebView), with every link it follows confirmed first. The panel, the iPhone/iPad full-screen cover and the
+/// Mac's full-screen window (ArtifactWindow) all show it this way; the caller loads `slug` into `artifacts`.
+struct ArtifactPageView: View {
+    let slug: String
+    let artifacts: ArtifactsStore
     @State private var rules: WKContentRuleList?
     @State private var rulesFailed = false
     @State private var link: URL?
     @Environment(\.openURL) private var openURL
 
+    static func title(of slug: String, in artifacts: ArtifactsStore) -> String {
+        artifacts.open.flatMap { $0.slug == slug ? $0.title : nil }
+            ?? artifacts.list?.artifacts.first { $0.slug == slug }?.title ?? slug
+    }
+
     var body: some View {
         let page = artifacts.open.flatMap { $0.slug == slug ? $0 : nil }
-        let title = page?.title ?? artifacts.list?.artifacts.first { $0.slug == slug }?.title ?? slug
         VStack(spacing: 0) {
             if let error = artifacts.error {
                 Text(error.message).foregroundStyle(Color.danger).padding()
@@ -121,16 +181,6 @@ private struct ArtifactDetail: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.elevated)
-        .navigationTitle(title)
-        #if os(macOS)
-        .toolbar {
-            InspectorHeader(title: title, symbol: "chevron.left", label: "Back",
-                            action: { dismiss() }) { EmptyView() }
-        }
-        .inspectorPage()
-        #else
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
         .confirmationDialog("Open this link in the browser?", isPresented: Binding(
             get: { link != nil }, set: { if !$0 { link = nil } }), titleVisibility: .visible, presenting: link) { url in
             Button("Open \(url.host() ?? "link")") { openURL(url) }
@@ -138,7 +188,6 @@ private struct ArtifactDetail: View {
         } message: { url in
             Text(url.absoluteString)
         }
-        .task { await artifacts.load(slug) }
         .task {
             rules = try? await ArtifactWebView.compileRules()
             rulesFailed = rules == nil

@@ -11,7 +11,7 @@ public final class ArtifactsStore {
     public private(set) var stale: String?
 
     private let client: APIClient
-    private let instance: String
+    public let instance: String
     @ObservationIgnored private var requestedSlug: String?
 
     public init(client: APIClient, instance: String) {

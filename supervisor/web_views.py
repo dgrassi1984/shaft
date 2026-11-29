@@ -165,12 +165,18 @@ def artifact_frame(name: str, shown: dict | None, chosen: str) -> Html:
 
 def artifacts_page(name: str, parts: dict[str, Html], chosen: str, names: list[str], csrf: str) -> Html:
     """Each part stamped with its fragment's own ETag: the first refresh is a 304, so the frame loads once on opening."""
-    polled = []
+    polled = {}
     for part, live in parts.items():
         url = f"/fragment/artifacts/{q(name)}?a={q(chosen)}&part={part}"
-        polled.append(h('<div data-poll="{u}" data-every="2000" data-etag="{tag}" data-etag-url="{u}">{live}</div>',
-                        u=url, tag=etag(str(live).encode()), live=live))
-    return instance_frame(name, "artifacts", "Artifacts", section("Artifacts", join(polled)), names, csrf)
+        polled[part] = h('<div data-poll="{u}" data-every="2000" data-etag="{tag}" data-etag-url="{u}">{live}</div>',
+                         u=url, tag=etag(str(live).encode()), live=live)
+    # The frame's part in a stage that web.js puts on the whole screen (data-fullscreen): the stage, never the frame,
+    # so a new version polled in keeps it there, and the frame's sandbox stays as it is (the page around it asks).
+    stage = h('<div class="artstage" id="artstage"><div class="artbar"><button type="button" '
+              'data-fullscreen="artstage" aria-pressed="false">Full screen</button></div>{frame}</div>',
+              frame=polled["frame"]) if chosen else polled["frame"]
+    return instance_frame(name, "artifacts", "Artifacts", section("Artifacts", join([polled["list"], stage])),
+                          names, csrf)
 
 
 def chat_frame(name: str, head: Html, body: Html, names: list[str], csrf: str, header_url: str,
