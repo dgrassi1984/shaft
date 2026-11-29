@@ -247,6 +247,27 @@ class RoutesTest(test_app_api.AppTest):
         self.assertEqual(self.req("/i/wisp/artifact?a=board", headers=FRAME).status, 403)
         self.assertEqual(self.req("/i/wisp/artifact?a=nope", cookie=self.cookie, headers=FRAME).status, 404)
 
+    def test_full_screen_takes_the_frames_stage_and_leaves_its_sandbox_as_it_is(self):
+        body = self.req("/i/wisp/artifacts", cookie=self.cookie).body.decode()
+        stage = body[body.index('<div class="artstage" id="artstage">'):]
+        self.assertIn('data-fullscreen="artstage"', stage)
+        # the polled frame part inside the stage, so a new version polled in stays on the screen
+        self.assertLess(stage.index("part=frame"), stage.index('<iframe class="artifact"'))
+        self.assertNotIn("part=list", stage)
+        listed = body[:body.index('<div class="artstage"')]
+        self.assertIn('<strong aria-current="page">Board</strong>', listed)    # the one shown, said to a screen reader
+        self.assertNotIn("<th>Folder</th>", listed)                               # its folder name is only in the URL
+        frame = re.search(r"<iframe [^>]*>", stage)[0]
+        self.assertIn('sandbox="allow-scripts"', frame)          # nothing more for the page: the stage asks, not it
+        self.assertNotIn("allowfullscreen", frame)
+        self.assertNotIn(" allow=", frame)
+        # no artifact chosen (none yet): no button for nothing
+        empty = self.inst / "wisp" / "notes" / "artifacts" / "board"
+        for f in empty.iterdir():
+            f.unlink()
+        empty.rmdir()
+        self.assertNotIn("data-fullscreen", self.req("/i/wisp/artifacts", cookie=self.cookie).body.decode())
+
     def test_the_tabs_first_refresh_is_a_304_so_the_frame_loads_once(self):
         page = self.req("/i/wisp/artifacts", cookie=self.cookie).body.decode()
         found = re.findall(r'data-poll="([^"]+)" data-every="2000" data-etag="([^"]+)" data-etag-url="\1"', page)

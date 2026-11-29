@@ -37,6 +37,20 @@ struct SHAFTApp: App {
         }
         .defaultSize(width: 960, height: 700)
 
+        // An artifact on the whole screen (ArtifactWindow), from the inspector's artifacts page.
+        WindowGroup("Artifact", id: ArtifactWindowRef.windowID, for: ArtifactWindowRef.self) { $ref in
+            if let ref, let client = delegate.model.session?.store?.client {
+                ArtifactWindow(client: client, ref: ref)
+                    .id(ObjectIdentifier(client))
+                    .modifier(MacAppearance())
+            } else {
+                MarkMessage("Artifact unavailable", message: Text("Pair this Mac in the SHAFT window first."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .defaultSize(width: 1200, height: 800)
+        .restorationBehavior(.disabled)
+
         // Meeting recording from the menu bar, also with the window closed (docs/meetings.md).
         MenuBarExtra {
             MeetingMenuItems(recorder: delegate.meetings)

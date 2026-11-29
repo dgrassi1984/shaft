@@ -2916,6 +2916,37 @@
     document.querySelectorAll("form[data-keep]").forEach(restoreKept);
     notifyButton();
   }
+  // An artifact on the whole screen (web_views.artifacts_page): its stage, so a new version polled into it stays there.
+  // The browser's full screen where it has one (Esc leaves it); else, as on the iPhone, the stage over the window,
+  // left with the same button or Esc. Either way the frame inside keeps its sandbox: the page around it asks.
+  function stageShown(stage, on) {
+    stage.classList.toggle("is-full", on);
+    document.documentElement.classList.toggle("artfull", on);
+    const b = stage.querySelector("[data-fullscreen]");
+    if (b) { b.textContent = on ? "Exit full screen" : "Full screen"; b.setAttribute("aria-pressed", String(on)); }
+  }
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest && ev.target.closest("[data-fullscreen]");
+    if (!b) return;
+    const stage = document.getElementById(b.dataset.fullscreen);
+    if (!stage) return;
+    if (document.fullscreenElement === stage) { document.exitFullscreen(); return; }
+    if (stage.classList.contains("is-full")) { stageShown(stage, false); return; }
+    if (stage.requestFullscreen && document.fullscreenEnabled) {
+      stage.requestFullscreen().catch(() => stageShown(stage, true));
+    } else {
+      stageShown(stage, true);
+    }
+  });
+  document.addEventListener("fullscreenchange", () => {
+    document.querySelectorAll(".artstage").forEach(stage => stageShown(stage, document.fullscreenElement === stage));
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    const stage = document.querySelector(".artstage.is-full");
+    if (stage && document.fullscreenElement !== stage) stageShown(stage, false);
+  });
+
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
 })();

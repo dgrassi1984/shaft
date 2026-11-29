@@ -11,8 +11,11 @@ public final class ArtifactsStore {
     public private(set) var stale: String?
 
     private let client: APIClient
-    private let instance: String
+    public let instance: String
     @ObservationIgnored private var requestedSlug: String?
+    /// The page being fetched, so a poll never asks for it again while an answer is on its way (two answers could
+    /// land out of order: a late failure over a page already shown).
+    @ObservationIgnored private var loading: String?
 
     public init(client: APIClient, instance: String) {
         self.client = client
@@ -34,13 +37,18 @@ public final class ArtifactsStore {
             open = nil
             error = nil
         }
+        loading = slug
+        defer { if loading == slug { loading = nil } }
         do {
             let page = try await client.artifactPage(instance, slug: slug)
             guard requestedSlug == slug, !Task.isCancelled else { return }
             open = page
             error = nil
         } catch {
-            if requestedSlug == slug, !Task.isCancelled, let apiError = APIError.from(error) {
+            guard requestedSlug == slug, !Task.isCancelled, let apiError = APIError.from(error) else { return }
+            if open?.slug == slug {
+                stale = "Not refreshed: \(apiError.message)"      // the page shown stays, with why it may be old
+            } else {
                 self.error = apiError
             }
         }
@@ -66,6 +74,15 @@ public final class ArtifactsStore {
         }
         guard let page = open else {
             stale = nil
+            // An artifact asked for that did not load (offline, a 500): try it again while it is listed, never leave it
+            // blank for good; one gone from the list is said, not asked for every 3 s.
+            if let slug = requestedSlug, loading == nil {
+                if list?.artifacts.contains(where: { $0.slug == slug }) == true {
+                    await load(slug)
+                } else {
+                    stale = "This artifact is not there any more."
+                }
+            }
             return
         }
         guard let entry = list?.artifacts.first(where: { $0.slug == page.slug }) else {

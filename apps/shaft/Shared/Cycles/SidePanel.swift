@@ -19,6 +19,7 @@ struct SidePanel: View {
                 Text("Cycles").tag(SidePanelKind.cycles)
             }
             .pickerStyle(.segmented)
+            .labelsHidden()     // the Mac draws a segmented picker's label beside it ("Panel")
             .padding(Design.Space.s12)
             switch screen.sidePanel {
             case .documents:
