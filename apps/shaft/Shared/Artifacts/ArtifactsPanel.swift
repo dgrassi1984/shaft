@@ -187,7 +187,9 @@ private struct ArtifactDetail: View {
             }
             #endif
             .task { await artifacts.load(slug) }
-            // Shown at this version: no longer "changed" on this device (ArtifactsSeen).
+            // Shown at this version: no longer "changed" on this device (ArtifactsSeen). A new version drops the
+            // selection the old one reported: its quote may not be on the page any more.
+            .onChange(of: artifacts.open?.version) { selection = nil }
             .onChange(of: artifacts.open?.version, initial: true) {
                 if let page = artifacts.open, page.slug == slug {
                     ArtifactsSeen.shared.mark(screen.instance, slug: slug, version: page.version)

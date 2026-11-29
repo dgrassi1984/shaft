@@ -68,7 +68,9 @@ struct ArtifactWebView {
             guard message.name == ArtifactWebView.selectionHandler, let body = message.body as? [String: Any],
                   body["shaft"] as? String == "selection", let exact = body["exact"] as? String,
                   let prefix = body["prefix"] as? String, let suffix = body["suffix"] as? String,
-                  exact.count <= 2000, prefix.count <= 32, suffix.count <= 32 else { return }
+                  // code points, as the server counts an anchor (a grapheme count let combining marks through)
+                  exact.unicodeScalars.count <= 2000, prefix.unicodeScalars.count <= 32,
+                  suffix.unicodeScalars.count <= 32 else { return }
             let text = exact.trimmingCharacters(in: .whitespacesAndNewlines)
             onSelection?(text.isEmpty ? nil : CommentAnchor(exact: text, prefix: prefix, suffix: suffix, start: 0))
         }

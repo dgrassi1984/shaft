@@ -2738,8 +2738,9 @@
     const frame = [...document.querySelectorAll("iframe.artifact")].find(f => f.contentWindow === ev.source);
     const m = ev.data;
     if (!frame || !m || typeof m !== "object" || m.shaft !== "selection") return;
+    const points = s => Array.from(s).length;          // code points, as the server counts an anchor
     const ok = ["exact", "prefix", "suffix"].every(k => typeof m[k] === "string")
-      && m.exact.length <= 2000 && m.prefix.length <= 32 && m.suffix.length <= 32;
+      && m.exact.length <= 8000 && points(m.exact) <= 2000 && points(m.prefix) <= 32 && points(m.suffix) <= 32;
     if (!ok) return;
     const doc = `notes/artifacts/${frame.dataset.artSlug}/`;
     for (const view of document.querySelectorAll("[data-art-comment]")) {

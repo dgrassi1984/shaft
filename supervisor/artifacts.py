@@ -77,12 +77,14 @@ class Refused(Exception):
 # propose a quote the operator sees in the comment before sending it.
 SELECTION_JS = (
     "(function(){var t=null,last='';"
+    # code points, never UTF-16 halves: a cut emoji is not text the server can keep (doc_comments._anchor)
+    "function cp(s,a,b){return Array.from(s).slice(a,b).join('');}"
     "function around(r,before){var b=document.body,x=document.createRange();try{if(before){x.setStart(b,0);"
-    "x.setEnd(r.startContainer,r.startOffset);return String(x).slice(-32);}"
-    "x.setStart(r.endContainer,r.endOffset);x.setEnd(b,b.childNodes.length);return String(x).slice(0,32);}"
+    "x.setEnd(r.startContainer,r.startOffset);return cp(String(x),-32);}"
+    "x.setStart(r.endContainer,r.endOffset);x.setEnd(b,b.childNodes.length);return cp(String(x),0,32);}"
     "catch(e){return '';}}"
     "function send(){t=null;var g=window.getSelection&&getSelection(),m={shaft:'selection',exact:'',prefix:'',suffix:''};"
-    "if(g&&g.rangeCount&&!g.isCollapsed&&document.body){var r=g.getRangeAt(0);m.exact=String(g).trim().slice(0,2000);"
+    "if(g&&g.rangeCount&&!g.isCollapsed&&document.body){var r=g.getRangeAt(0);m.exact=cp(String(g).trim(),0,2000);"
     "if(m.exact){m.prefix=around(r,true);m.suffix=around(r,false);}}"
     "var k=JSON.stringify(m);if(k===last)return;last=k;"
     "try{if(window.parent!==window)window.parent.postMessage(m,'*');}catch(e){}"
