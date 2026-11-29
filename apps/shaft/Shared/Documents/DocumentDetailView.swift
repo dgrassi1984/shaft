@@ -156,8 +156,10 @@ struct DocumentDetailView: View {
                 .accessibilityLabel("Edit")
         }
         Menu {
-            if doc != nil {
+            if let doc {
                 Button { selecting = true } label: { Label("Select text", systemImage: "selection.pin.in.out") }
+                // As the web's copy button: the document's Markdown as it is on disk
+                Button { Clipboard.copy(doc.text) } label: { Label("Copy Markdown", systemImage: "doc.on.doc") }
                 if !screen.archived {
                     Button { composing = CommentDraft(anchor: nil) } label: {
                         Label("Comment on the whole document", systemImage: "text.bubble")
@@ -306,7 +308,9 @@ struct DocumentEditor: View {
                         Button("Cancel") { if text == original { dismiss() } else { leaving = true } }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") { save(over: sha) }.disabled(saving || text == original)
+                        Button("Save") { save(over: sha) }
+                            .keyboardShortcut("s", modifiers: .command)
+                            .disabled(saving || text == original)
                     }
                 }
                 .safeAreaBar(edge: .bottom) {

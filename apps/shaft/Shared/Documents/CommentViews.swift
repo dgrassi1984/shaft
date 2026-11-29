@@ -263,7 +263,7 @@ struct CommentComposer: View {
     private var title: String {
         if draft.editing != nil { return String(localized: "Edit comment") }
         if draft.thread != nil { return String(localized: "Reply") }
-        if draft.onArtifact { return String(localized: "Comment on the artifact") }
+        if draft.onArtifact { return String(localized: "Comment") }      // the sheet says it is on the whole artifact
         return draft.anchor == nil ? String(localized: "Comment on the document") : String(localized: "Comment")
     }
 
@@ -281,6 +281,10 @@ struct CommentComposer: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Design.Space.s16) {
                     if let anchor = draft.anchor { QuotedPassage(text: anchor.exact) }
+                    if draft.onArtifact {
+                        Text("On the whole artifact: say which part you mean.")
+                            .font(.footnote).foregroundStyle(Color.textSecondary)
+                    }
                     TextField("Your comment", text: $text, axis: .vertical)
                         .lineLimit(3...12)
                         .focused($focused)

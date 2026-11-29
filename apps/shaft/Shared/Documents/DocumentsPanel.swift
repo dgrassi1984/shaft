@@ -338,6 +338,7 @@ struct NewDocumentSheet: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: Design.Space.s12) {
                 TextField(folder.isEmpty ? "Document name" : "Document name in \(folder)/", text: $name)
+                    .onSubmit { if !name.trimmingCharacters(in: .whitespaces).isEmpty && !busy { create() } }
                     .autocorrectionDisabled()
                     .textFieldStyle(.plain)
                     .foregroundStyle(Color.textPrimary)
@@ -358,7 +359,9 @@ struct NewDocumentSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") { create() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || busy)
+                    Button("Create") { create() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || busy)
                 }
             }
             .onAppear { focused = true }
