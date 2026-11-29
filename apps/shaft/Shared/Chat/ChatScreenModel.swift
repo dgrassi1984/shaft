@@ -152,7 +152,8 @@ final class ChatScreenModel {
         }
     }
 
-    func openArtifact(_ slug: String) {
+    func openArtifact(_ slug: String, thread: String? = nil) {
+        openThread = thread
         sidePanel = .artifacts
         openArtifactRequest = slug
         showDocuments = true
@@ -161,7 +162,7 @@ final class ChatScreenModel {
     func openDocument(_ path: String, thread: String? = nil) {
         // A comment thread on an artifact names the artifact's folder (notes/artifacts/<slug>/), not a document
         if let slug = ArtifactTarget.slug(of: path) {
-            openArtifact(slug)
+            openArtifact(slug, thread: thread)
             return
         }
         sidePanel = .documents

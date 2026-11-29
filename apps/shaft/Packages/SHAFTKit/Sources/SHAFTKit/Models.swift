@@ -758,10 +758,14 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var problems: [String]
     /// Open comment threads on it (servers before 0.90 send none).
     public var openComments: Int
+    /// Moves whenever one of its comment threads changes (an answer, a resolve): the open page's threads are read again.
+    public var commentsRev: String
 
     public var id: String { slug }
 
-    private enum CodingKeys: String, CodingKey { case slug, title, mtime, bytes, version, problems, openComments }
+    private enum CodingKeys: String, CodingKey {
+        case slug, title, mtime, bytes, version, problems, openComments, commentsRev
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -772,6 +776,7 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
         version = try c.decode(String.self, forKey: .version)
         problems = try c.decode([String].self, forKey: .problems)
         openComments = try c.decodeIfPresent(Int.self, forKey: .openComments) ?? 0
+        commentsRev = try c.decodeIfPresent(String.self, forKey: .commentsRev) ?? ""
     }
 }
 
@@ -784,8 +789,10 @@ public struct ArtifactPage: Codable, Sendable, Equatable {
     /// Its comment threads (on the whole artifact), and what they are on (`notes/artifacts/<slug>/`).
     public var threads: [CommentThread]
     public var target: String
+    /// As ArtifactEntry's: the threads' revision when this page was read.
+    public var commentsRev: String
 
-    private enum CodingKeys: String, CodingKey { case slug, title, version, problems, html, threads, target }
+    private enum CodingKeys: String, CodingKey { case slug, title, version, problems, html, threads, target, commentsRev }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -796,6 +803,7 @@ public struct ArtifactPage: Codable, Sendable, Equatable {
         html = try c.decode(String.self, forKey: .html)
         threads = try c.decodeIfPresent([CommentThread].self, forKey: .threads) ?? []
         target = try c.decodeIfPresent(String.self, forKey: .target) ?? ArtifactTarget.of(slug)
+        commentsRev = try c.decodeIfPresent(String.self, forKey: .commentsRev) ?? ""
     }
 }
 

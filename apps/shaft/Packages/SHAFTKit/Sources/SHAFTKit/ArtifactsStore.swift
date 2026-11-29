@@ -90,7 +90,8 @@ public final class ArtifactsStore: CommentWriting {
             return
         }
         stale = nil
-        if entry.version != page.version { await load(page.slug) }
+        // A new version, or its comments changed (the instance answered one without touching the page)
+        if entry.version != page.version || entry.commentsRev != page.commentsRev { await load(page.slug) }
     }
 
     // MARK: Comments (§10.6, on the whole artifact)

@@ -105,7 +105,7 @@ for (const opener of [docbtn, navbtn]) {
         """Reverting #6 leaves focus behind Documents, permits Tab escape, and loses the opener after polling."""
         self.run_sheet(r"""
 for(const close of ['escape','button','toggle']) {
-  docbtn.focus(); await click(docbtn); modal(docs,'Documents'); assert.equal(document.activeElement,docclose);
+  docbtn.focus(); await click(docbtn); modal(docs,'Documents and artifacts'); assert.equal(document.activeElement,docclose);
   for(const el of [header,chat,nav]) assert.equal(el.hasAttribute('inert'),true,el.name);
   assert.equal(main.hasAttribute('inert'),false); assert.equal(docs.closest('[inert]'),null);
   assert.equal(toast.closest('[inert]'),null); assert.equal(announce.closest('[inert]'),null);
@@ -141,7 +141,7 @@ await key('Escape'); clear(); assert.equal(document.activeElement,card);
         button showed on a document's selection and a tap did nothing. It is the sheet's own, as 💬 Comment is."""
         self.run_sheet(r"""
 const reply=control('reply',body); reply.id='quote-reply';
-await click(docbtn); modal(docs,'Documents');
+await click(docbtn); modal(docs,'Documents and artifacts');
 assert.equal(reply.closest('[inert]'),null);
 for(const el of [header,chat,nav]) assert.equal(el.hasAttribute('inert'),true,el.name);
 await key('Escape'); clear();
@@ -172,7 +172,7 @@ await click(docbtn); phone=false; narrow=false; rotate(); resize();
 clear(); assert.equal(docs.getAttribute('aria-modal'),null); assert.equal(docbtn.getAttribute('aria-expanded'),'true');
 assert.equal(document.activeElement,docbtn);
 await key('Escape'); assert.equal(docbtn.getAttribute('aria-expanded'),'true'); // desktop stays open
-narrow=true; resize(); modal(docs,'Documents'); assert.equal(document.activeElement,docclose);
+narrow=true; resize(); modal(docs,'Documents and artifacts'); assert.equal(document.activeElement,docclose);
 assert.equal(chat.hasAttribute('inert'),true);
 await key('Escape'); clear(); assert.equal(document.activeElement,docbtn);
 narrow=false; resize();
@@ -195,7 +195,7 @@ await click(expand);
 assert.equal(grid.classList.contains('docfullscreen'),true);
 assert.equal(expand.title,'Exit full screen');
 assert.equal(expand.getAttribute('aria-pressed'),'true');
-modal(docs,'Documents');
+modal(docs,'Documents and artifacts');
 assert.equal(chat.hasAttribute('inert'),true);
 await key('Escape');
 assert.equal(grid.classList.contains('docfullscreen'),false);

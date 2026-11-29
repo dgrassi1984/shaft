@@ -253,6 +253,13 @@ private struct ArtifactComments: View {
         .sheet(item: $composing) { draft in
             CommentComposer(draft: draft, docs: artifacts).environment(screen)
         }
+        // A chip ("answered c7") opened this artifact for one of its threads: show them
+        .onChange(of: threads.map(\.id), initial: true) { _, ids in
+            if let thread = screen.openThread, ids.contains(thread) {
+                expanded = true
+                screen.openThread = nil
+            }
+        }
     }
 }
 

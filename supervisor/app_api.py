@@ -847,14 +847,15 @@ def _artifacts(req: Request, n: str) -> Response:
         raise Refusal(500, "internal", f"artifacts not readable: {e}") from None
     from . import doc_comments
     try:
-        counts = doc_comments.open_counts(n)
+        counts, revs = doc_comments.open_counts(n), doc_comments.revisions(n)
     except (Exception, SystemExit) as e:          # comments never take the artifacts down with them
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
-        counts = {}
+        counts, revs = {}, {}
     return _json(200, {"dir": artifacts.DIR, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
          "version": a["version"], "problems": a["problems"],
-         "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0)} for a in listing]})
+         "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
+         "comments_rev": revs.get(f"{artifacts.DIR}/{a['slug']}/", "")} for a in listing]})
 
 
 def _artifact_page(req: Request, n: str) -> Response:
@@ -873,8 +874,13 @@ def _artifact_page(req: Request, n: str) -> Response:
     from . import doc_comments
     # Its comment threads (on the whole artifact: doc_comments.is_artifact), with "doc_changed" against this version
     target = f"{artifacts.DIR}/{page['slug']}/"
-    return _json(200, {**page, "target": target,
-                       "threads": [_thread(t, page["version"]) for t in doc_comments.threads(n, target)]})
+    try:
+        threads, rev = doc_comments.threads(n, target), doc_comments.revisions(n).get(target, "")
+    except (Exception, SystemExit) as e:          # an unreadable comment store never keeps the page from opening
+        log(f"app api: {n}'s comments on {target}: {type(e).__name__}: {e}")
+        threads, rev = [], ""
+    return _json(200, {**page, "target": target, "comments_rev": rev,
+                       "threads": [_thread(t, page["version"]) for t in threads]})
 
 
 def _raw(req: Request, n: str) -> Response:

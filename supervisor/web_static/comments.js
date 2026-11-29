@@ -270,7 +270,7 @@
     close();
     const name = instance();
     const pid = "p-" + Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2, "0")).join("");
-    const artifact = view.hasAttribute("data-art-comment");
+    const artifact = !!view.hasAttribute?.("data-art-comment");
     const fields = mode === "edit" ? { pid: value.pid } : mode === "reply" ? { pid, thread: value.thread }
       : { pid, doc: view.dataset.doc, sha: view.dataset.sha,
           ...(artifact ? {} : { anchor: JSON.stringify(value.anchor || null) }) };
@@ -422,6 +422,7 @@
   });
   function initComments() {
     rebuildHighlights();
+    if (typeof location === "undefined" || !/[?&]art=/.test(location.search || "")) return;
     const params = new URL(location.href).searchParams;
     if (params.has("art") && params.has("thread")) {
       pendingThread = { doc: `notes/artifacts/${params.get("art")}/`, id: params.get("thread") };

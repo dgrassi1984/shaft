@@ -72,15 +72,16 @@ def _docs_now(name: str) -> dict[str, str]:
         return {}
 
 
-def _artifacts_now(name: str) -> dict[str, str]:
-    """The instance's artifacts as they are ({slug: version}); a reply's artifact cards are what changed. Never fails
-    a reply."""
+def _artifacts_now(name: str) -> dict[str, str] | None:
+    """The instance's artifacts as they are ({slug: version}); a reply's artifact cards are what changed. None when they
+    cannot be read: that reply then shows no artifact card, rather than every artifact as made by it. Never fails a
+    reply."""
     from . import artifacts
     try:
         return artifacts.snapshot(name)
     except (Exception, SystemExit) as e:          # noqa: BLE001 — as _docs_now
         log(f"web: could not read {name}'s artifacts: {type(e).__name__}: {e}")
-        return {}
+        return None
 
 
 def _before(name: str) -> dict:

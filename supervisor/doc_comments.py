@@ -272,6 +272,18 @@ def waiting(name: str, exclude: str = "") -> str:
             'in your final reply under a line "### c<n>" when you take it up.]')
 
 
+def revisions(name: str) -> dict[str, str]:
+    """{doc: a digest of its threads}: it moves whenever a post is added, edited, sent or answered or a thread's state
+    changes, so an app showing an artifact reads its threads again only then (the artifact's own version does not move
+    when the instance answers a comment on it)."""
+    import hashlib
+    by_doc: dict[str, list] = {}
+    for t in threads(name):
+        by_doc.setdefault(t["doc"], []).append(t)
+    return {doc: hashlib.sha256(json.dumps(items, sort_keys=True, default=str).encode()).hexdigest()[:16]
+            for doc, items in by_doc.items()}
+
+
 def open_counts(name: str) -> dict[str, int]:
     counts = {}
     for t in threads(name):
