@@ -66,6 +66,8 @@ public final class ArtifactsStore {
         }
         guard let page = open else {
             stale = nil
+            // An artifact asked for that did not load (offline, a 500): try it again, never leave it blank for good.
+            if let slug = requestedSlug { await load(slug) }
             return
         }
         guard let entry = list?.artifacts.first(where: { $0.slug == page.slug }) else {

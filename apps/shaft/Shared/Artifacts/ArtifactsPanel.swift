@@ -14,7 +14,7 @@ struct ArtifactsPanel: View {
     var body: some View {
         NavigationStack(path: $path) {
             List(artifacts.list?.artifacts ?? []) { entry in
-                NavigationLink(entry.title, value: entry.slug)
+                NavigationLink(value: entry.slug) { ArtifactRow(entry: entry) }
                     .listRowBackground(Color.clear)
                     .listRowSeparatorTint(Color.hairline)
             }
@@ -28,7 +28,7 @@ struct ArtifactsPanel: View {
                     ContentUnavailableView {
                         Label("No artifacts yet.", systemImage: "chart.bar.xaxis")
                     } description: {
-                        Text("An instance makes one by writing notes/artifacts/<name>/index.html.")
+                        Text("Ask the instance for a dashboard or a page it keeps up to date: it shows here, and stays current as the instance updates it.")
                     }
                 } else if artifacts.list == nil {
                     ProgressView()
@@ -70,6 +70,53 @@ struct ArtifactsPanel: View {
                 }
                 await artifacts.follow()
             }
+        }
+    }
+}
+
+/// An artifact in the list, as a document's row reads: its title, when it last changed and its size, and how many
+/// problems it has (what it names but lacks, or asks of the network), which the page lists above itself.
+private struct ArtifactRow: View {
+    let entry: ArtifactEntry
+    @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let large = typeSize.isAccessibilitySize
+        HStack(alignment: large ? .firstTextBaseline : .center, spacing: Design.Space.s12) {
+            Image(systemName: "chart.bar.doc.horizontal")
+                .foregroundStyle(Color.brand)
+                .frame(width: iconWidth)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Text(entry.title)
+                    .foregroundStyle(Color.textPrimary)
+                    .lineLimit(large ? nil : 1)
+                    .truncationMode(.tail)
+                Text("\(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))")
+                    .font(Design.Text.metadata)
+                    .foregroundStyle(Color.textSecondary)
+                if large { problemCount }
+            }
+            Spacer(minLength: 0)
+            if !large { problemCount }
+        }
+        .frame(minHeight: 44)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + iconWidth + Design.Space.s12 }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var problemCount: some View {
+        if !entry.problems.isEmpty {
+            HStack(spacing: Design.Space.s4) {
+                Image(systemName: "exclamationmark.triangle")
+                Text("\(entry.problems.count)")
+            }
+            .font(Design.Text.pill)
+            .foregroundStyle(Color.warning)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(entry.problems.count == 1 ? "1 problem" : "\(entry.problems.count) problems")
         }
     }
 }
@@ -148,7 +195,11 @@ struct ArtifactPageView: View {
         let page = artifacts.open.flatMap { $0.slug == slug ? $0 : nil }
         VStack(spacing: 0) {
             if let error = artifacts.error {
-                Text(error.message).foregroundStyle(Color.danger).padding()
+                VStack(spacing: Design.Space.s8) {
+                    Text(error.message).foregroundStyle(Color.danger)
+                    Button("Try again") { Task { await artifacts.load(slug) } }
+                }
+                .padding()
             }
             if let stale = artifacts.stale {
                 Label(stale, systemImage: "exclamationmark.triangle")
@@ -170,7 +221,7 @@ struct ArtifactPageView: View {
                 .background(Color.warning.opacity(0.12))
             }
             if rulesFailed {
-                Text("The artifact could not be opened because its content filter failed.")
+                Text("This artifact could not be opened: the filter that keeps it off the network could not be set up. Close it and open it again.")
                     .foregroundStyle(Color.danger)
                     .padding()
             } else if let page, let rules {

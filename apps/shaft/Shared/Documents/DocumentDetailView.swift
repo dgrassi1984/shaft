@@ -42,7 +42,11 @@ struct DocumentDetailView: View {
                         } description: {
                             Text(error.message)
                         } actions: {
-                            Button("Download…") { saver.download(path, from: docs) }
+                            if error.code == "too_big" {
+                                Button("Download…") { saver.download(path, from: docs) }
+                            } else {
+                                Button("Try again") { Task { await docs.load(path) } }
+                            }
                         }
                     } else {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, Design.Space.s24)
@@ -214,6 +218,7 @@ struct OverwrittenNotice: View {
     let sha: String
     @Environment(DocumentsStore.self) private var docs
     @State private var open = false
+    @State private var confirmRestore = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
@@ -221,10 +226,17 @@ struct OverwrittenNotice: View {
                  ? "1 line you saved at \(Stamp.short(overwritten.ts)) was dropped by a later write."
                  : "\(overwritten.lines) lines you saved at \(Stamp.short(overwritten.ts)) were dropped by a later write.")
                 .foregroundStyle(Color.textPrimary)
-            Button("Restore yours") {
-                Task { _ = await docs.save(path: path, text: overwritten.text, sha: sha) }
-            }
+            Button("Restore yours") { confirmRestore = true }
             .compactPrimary()
+            // As the web asks: putting it back replaces the current version, whose later changes are only in the diff.
+            .confirmationDialog("Put your version back?", isPresented: $confirmRestore, titleVisibility: .visible) {
+                Button("Restore yours", role: .destructive) {
+                    Task { _ = await docs.save(path: path, text: overwritten.text, sha: sha) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("It replaces the current one: its changes since are lost (they are in the diff below).")
+            }
             DisclosureGroup(isExpanded: $open) {
                 ScrollView(.horizontal) {
                     Text(overwritten.diff)

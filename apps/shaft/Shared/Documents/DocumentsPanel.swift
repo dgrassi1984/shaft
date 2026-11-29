@@ -160,10 +160,10 @@ struct DocsListView: View {
             #if os(macOS)
             if folder.isEmpty {
                 InspectorHeader(title: String(localized: "Documents"), symbol: "xmark", label: "Close the documents",
-                                action: { screen.showDocuments = false }) { sortMenu(order) }
+                                action: { screen.showDocuments = false }) { newButton; sortMenu(order) }
             } else {
                 InspectorHeader(title: (folder as NSString).lastPathComponent, symbol: "chevron.left", label: "Back",
-                                action: { dismiss() }) { sortMenu(order) }
+                                action: { dismiss() }) { newButton; sortMenu(order) }
             }
             #else
             if folder.isEmpty {
@@ -172,6 +172,7 @@ struct DocsListView: View {
                         .accessibilityLabel("Close the documents")
                 }
             }
+            ToolbarItem(placement: .primaryAction) { newButton }
             ToolbarItem(placement: .primaryAction) { sortMenu(order) }
             #endif
         }
@@ -226,14 +227,25 @@ struct DocsListView: View {
                 Text("Modified").tag(DocsTree.Sort.modified)
             }
             Button(ascending ? "Reverse (now ascending)" : "Reverse (now descending)") { ascending.toggle() }
-            if !screen.archived {
-                Divider()
-                Button { newDocument() } label: { Label("New document", systemImage: "doc.badge.plus") }
-            }
         } label: {
             Image(systemName: "arrow.up.arrow.down")
         }
-        .accessibilityLabel("Sort and new document")
+        .accessibilityLabel("Sort")
+        #if os(macOS)
+        .help("Sort")
+        #endif
+    }
+
+    /// New document on its own button, beside Sort: inside the sort menu nobody found it once a folder held anything.
+    @ViewBuilder
+    private var newButton: some View {
+        if !screen.archived {
+            Button(action: newDocument) { Image(systemName: "doc.badge.plus") }
+                .accessibilityLabel("New document")
+                #if os(macOS)
+                .help("New document")
+                #endif
+        }
     }
 }
 

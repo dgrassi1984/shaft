@@ -140,14 +140,16 @@ def files_page(name: str, parts: tuple, entries: list[dict], total: int, page_nu
 def artifacts_list(name: str, listing: list[dict], chosen: str) -> Html:
     """The artifacts tab's list, polled on its own: a change to any artifact redraws it, never the frame beside it."""
     if not listing:
-        return h('<p class="dim">No artifacts yet. An instance makes one by writing '
-                 '<code>notes/artifacts/&lt;name&gt;/index.html</code>.</p>')
+        return h('<p class="dim">No artifacts yet. Ask the instance for a dashboard or a page it keeps up to date: '
+                 'it shows here, and stays current as the instance updates it.</p>')
     base = f"/i/{q(name)}/artifacts?a="
-    rows = [[link(base + q(a["slug"]), a["title"]) if a["slug"] != chosen else h("<strong>{t}</strong>", t=a["title"]),
-             a["slug"], when_label(a["mtime"]), size_label(a["bytes"]),
-             h('<span class="bad">{n} problem(s)</span>', n=len(a["problems"])) if a["problems"] else "—"]
+    rows = [[link(base + q(a["slug"]), a["title"]) if a["slug"] != chosen
+             else h('<strong aria-current="page">{t}</strong>', t=a["title"]),
+             when_label(a["mtime"]), size_label(a["bytes"]),
+             h('<span class="bad">{n} {w}</span>', n=len(a["problems"]),
+               w="problem" if len(a["problems"]) == 1 else "problems") if a["problems"] else "—"]
             for a in listing]
-    return table(["Artifact", "Folder", "Changed", "Size", "Problems"], rows)
+    return table(["Artifact", "Changed", "Size", "Problems"], rows)
 
 
 def artifact_frame(name: str, shown: dict | None, chosen: str) -> Html:
