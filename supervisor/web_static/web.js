@@ -2645,15 +2645,28 @@
   }
 
   const artifactSeen = new Map();
+  const artifactFresh = new Set();          // instances this browser had no seen versions for: their first list is seen
   const artifactSeenKey = name => `shaft.artifacts.seen.${name}`;
   function seenArtifacts(name) {
     if (!artifactSeen.has(name)) {
       let seen = Object.create(null);
-      try { Object.assign(seen, JSON.parse(localStorage.getItem(artifactSeenKey(name)))); }
+      let stored = null;
+      try { stored = localStorage.getItem(artifactSeenKey(name)); Object.assign(seen, JSON.parse(stored)); }
       catch (e) { /* use this page's memory */ }
+      if (stored === null) artifactFresh.add(name);
       artifactSeen.set(name, seen);
     }
     return artifactSeen.get(name);
+  }
+  // The first list of an instance this browser shows counts as seen, so a first visit marks nothing "changed": only
+  // what changes after it does (as the apps' ArtifactsSeen).
+  function baselineArtifacts(name, versions) {
+    const seen = seenArtifacts(name);
+    if (!artifactFresh.has(name) || !versions.length) return;
+    artifactFresh.delete(name);
+    for (const [slug, version] of versions) if (!(slug in seen)) seen[slug] = version;
+    try { localStorage.setItem(artifactSeenKey(name), JSON.stringify(seen)); }
+    catch (e) { /* use this page's memory */ }
   }
 
   function syncArtifacts() {
@@ -2675,6 +2688,11 @@
         catch (e) { /* the URL keeps the active artifact */ }
       }
     }
+    for (const select of document.querySelectorAll("[data-art-picker]"))
+      baselineArtifacts(select.dataset.artPicker,
+        [...select.querySelectorAll("[data-art-version]")].map(o => [o.value, o.dataset.artVersion]));
+    for (const dot of document.querySelectorAll("[data-art-catalog]"))
+      baselineArtifacts(dot.dataset.artInstance, Object.entries(JSON.parse(dot.dataset.artCatalog)));
     for (const frame of document.querySelectorAll("iframe.artifact[data-art-instance]")) {
       if (!frame._artifactLoaded || document.visibilityState !== "visible"
           || !frame.getClientRects().length || frame.closest("[inert]")) continue;

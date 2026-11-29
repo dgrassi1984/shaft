@@ -225,7 +225,8 @@ def artifact_drawer(name: str, listing: list[dict], chosen: str, shown: dict | N
             notes = h('<div class="docview artifactcomments" data-k="artifact-comments" data-art-comment '
                       'data-doc="{doc}" data-sha="{sha}">{create}{threads}</div>', doc=target, sha=sha,
                       create=create, threads=threads_list(name, target, sha, threads, thread))
-    return join([drawer_switch(name, listing, True), picker, stage, notes])
+    # The comments above the page: Comment is in reach without scrolling past a frame as tall as the drawer
+    return join([drawer_switch(name, listing, True), picker, notes, stage])
 
 
 def chat_frame(name: str, head: Html, body: Html, names: list[str], csrf: str, header_url: str,
