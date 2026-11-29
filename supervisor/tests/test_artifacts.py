@@ -468,6 +468,12 @@ assert.equal(inserted, true);
         for never in ("addEventListener('message'", "fetch(", "XMLHttpRequest", "cookie", "localStorage"):
             self.assertNotIn(never, artifacts.SELECTION_JS)              # it only sends, and only the selection
 
+    def test_the_apps_demo_page_carries_the_same_selection_script(self):
+        """The demo's artifact (DemoServer.swift) is not assembled by the supervisor: it carries SELECTION_JS as written
+        here, so Comment on selection works in the demo too, and a change here must be copied there."""
+        demo = (Path(__file__).resolve().parents[2] / "apps/shaft/Packages/SHAFTKit/Sources/SHAFTKit/Demo/DemoServer.swift")
+        self.assertIn(artifacts.SELECTION_JS.replace("\\", "\\\\"), demo.read_text())
+
     def test_an_artifact_target_is_never_taken_for_a_document(self):
         from supervisor import doc_comments
         self.assertTrue(doc_comments.is_artifact("notes/artifacts/board/"))

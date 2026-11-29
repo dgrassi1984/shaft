@@ -101,7 +101,7 @@ public final class ArtifactsStore: CommentWriting {
                         pid: String = APIClient.newPid()) async -> Bool {
         guard let page = open else { return false }
         return await write { [self] in
-            _ = try await client.comment(instance, pid: pid, doc: page.target, anchor: nil, sha: page.version,
+            _ = try await client.comment(instance, pid: pid, doc: page.target, anchor: anchor, sha: page.version,
                                          text: text, send: send.rawValue)
         }
     }

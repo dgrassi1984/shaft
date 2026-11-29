@@ -12,7 +12,8 @@ anything of the operator's. `assemble` makes one self-contained document of it â
 puts a Content-Security-Policy first in its <head> that lets it load nothing: no network, no forms, no frames, data:
 and blob: images only. The web UI serves it with the same policy as a header plus `sandbox allow-scripts`, in a
 sandboxed frame: its origin is opaque, so it reaches no cookie, no storage and no page of the web UI. The apps show it
-in a web view with no persistent storage, nothing it may load, no handler to call and a null origin (the HTML is
+in a web view with no persistent storage, nothing it may load, one handler that only takes a selection report
+(SELECTION_JS) and a null origin (the HTML is
 loaded as a string, never from the server's address with the app's bearer). A page that names a file it does not have,
 or anything on the network, is told so in `problems`: a dashboard that silently loses its chart library is a bug.
 """

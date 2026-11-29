@@ -140,12 +140,14 @@ private struct ArtifactDetail: View {
     #endif
 
     @Environment(ChatScreenModel.self) private var screen
+    /// What is selected in the page now (its script reports it): Comment on the selection.
+    @State private var selection: CommentAnchor?
 
     var body: some View {
         let title = ArtifactPageView.title(of: slug, in: artifacts)
         VStack(spacing: 0) {
-            ArtifactPageView(slug: slug, artifacts: artifacts)
-            ArtifactComments(slug: slug, artifacts: artifacts)
+            ArtifactPageView(slug: slug, artifacts: artifacts, onSelection: { selection = $0 })
+            ArtifactComments(slug: slug, artifacts: artifacts, selection: selection)
         }
             .navigationTitle(title)
             #if os(macOS)
@@ -200,6 +202,7 @@ private struct ArtifactDetail: View {
 private struct ArtifactComments: View {
     let slug: String
     let artifacts: ArtifactsStore
+    let selection: CommentAnchor?
     @Environment(ChatScreenModel.self) private var screen
     @State private var expanded = false
     @State private var composing: CommentDraft?
@@ -227,9 +230,16 @@ private struct ArtifactComments: View {
                 .accessibilityHint(expanded ? "Hides the comments" : "Shows the comments")
                 Spacer(minLength: 0)
                 if !screen.archived {
-                    Button("Comment") { composing = CommentDraft(artifact: ()) }
-                        .compactPrimary()
-                        .disabled(artifacts.open?.slug != slug)
+                    if let selection {
+                        Button("Comment on selection") { composing = CommentDraft(artifactAnchor: selection) }
+                            .compactPrimary()
+                            .disabled(artifacts.open?.slug != slug)
+                            .accessibilityHint("Comments on “\(selection.exact.prefix(80))”")
+                    } else {
+                        Button("Comment") { composing = CommentDraft(artifact: ()) }
+                            .compactPrimary()
+                            .disabled(artifacts.open?.slug != slug)
+                    }
                 }
             }
             .font(.subheadline)
@@ -269,6 +279,8 @@ private struct ArtifactComments: View {
 struct ArtifactPageView: View {
     let slug: String
     let artifacts: ArtifactsStore
+    /// Told what is selected in the page (nil: nothing), for a comment on it; nil where comments are not offered.
+    var onSelection: ((CommentAnchor?) -> Void)? = nil
     @State private var rules: WKContentRuleList?
     @State private var rulesFailed = false
     @State private var link: URL?
@@ -313,7 +325,7 @@ struct ArtifactPageView: View {
                     .foregroundStyle(Color.danger)
                     .padding()
             } else if let page, let rules {
-                ArtifactWebView(page: page, rules: rules, openLink: { link = $0 })
+                ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: onSelection)
             } else if artifacts.error == nil {
                 ProgressView()
             }

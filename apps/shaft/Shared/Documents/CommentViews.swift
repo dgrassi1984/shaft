@@ -13,6 +13,11 @@ struct CommentDraft: Identifiable, Equatable {
 
     init(anchor: CommentAnchor?) { self.anchor = anchor }
     init(artifact: Void) { onArtifact = true }
+    /// A new thread on text selected in an artifact's page.
+    init(artifactAnchor: CommentAnchor) {
+        anchor = artifactAnchor
+        onArtifact = true
+    }
     init(thread: String) { self.thread = thread }
     init(editing: CommentPost) { self.editing = editing }
 }
@@ -47,7 +52,8 @@ struct CommentThreadView: View {
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 if let anchor = thread.anchor {
                     QuotedPassage(text: anchor.exact)
-                    if Anchoring.locate(anchor, in: rendered) == nil {
+                    // An artifact's text is in its page, which this view does not read: never "no longer there"
+                    if ArtifactTarget.slug(of: thread.doc) == nil, Anchoring.locate(anchor, in: rendered) == nil {
                         Text("text no longer in the document").font(.caption).foregroundStyle(Color.warning)
                     }
                 } else if ArtifactTarget.slug(of: thread.doc) != nil {
@@ -281,8 +287,8 @@ struct CommentComposer: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Design.Space.s16) {
                     if let anchor = draft.anchor { QuotedPassage(text: anchor.exact) }
-                    if draft.onArtifact {
-                        Text("On the whole artifact: say which part you mean.")
+                    if draft.onArtifact && draft.anchor == nil {
+                        Text("On the whole artifact: say which part you mean, or select it in the page first.")
                             .font(.footnote).foregroundStyle(Color.textSecondary)
                     }
                     TextField("Your comment", text: $text, axis: .vertical)
