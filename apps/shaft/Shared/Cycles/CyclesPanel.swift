@@ -49,7 +49,7 @@ struct CyclesPanel: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Color.elevated)
-            .navigationTitle("Cycles")
+            .navigationTitle("")                // the segment above names it
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -60,13 +60,8 @@ struct CyclesPanel: View {
             }
             .toolbar {
                 #if os(macOS)
-                InspectorHeader(title: "Cycles", symbol: "xmark", label: "Close the cycles",
-                                action: { screen.showDocuments = false }) { filterMenu }
+                InspectorActions { filterMenu }          // ✕ and the name: the side panel's bar
                 #else
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { screen.showDocuments = false } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Close the cycles")
-                }
                 ToolbarItem(placement: .primaryAction) { filterMenu }
                 #endif
             }

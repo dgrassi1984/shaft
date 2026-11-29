@@ -103,7 +103,7 @@ struct DocumentDetailView: View {
             }
         }
         .sheet(item: $composing) { draft in
-            CommentComposer(draft: draft).environment(docs)
+            CommentComposer(draft: draft, docs: docs)
         }
         .sheet(item: $tapped) { tapped in
             CommentThreadsSheet(ids: tapped.ids, rendered: rendered)
@@ -187,7 +187,7 @@ struct DocumentDetailView: View {
                     .foregroundStyle(Color.textPrimary)
                     .accessibilityAddTraits(.isHeader)
                 ForEach(open) { thread in
-                    CommentThreadView(thread: thread, rendered: rendered,
+                    CommentThreadView(thread: thread, rendered: rendered, docs: docs,
                                       reply: { composing = CommentDraft(thread: thread.id) },
                                       edit: { post in composing = CommentDraft(editing: post) })
                         .id(thread.id)
@@ -196,7 +196,7 @@ struct DocumentDetailView: View {
                     DisclosureGroup(isExpanded: $showResolved) {
                         VStack(spacing: Design.Space.s12) {
                             ForEach(resolved) { thread in
-                                CommentThreadView(thread: thread, rendered: rendered,
+                                CommentThreadView(thread: thread, rendered: rendered, docs: docs,
                                                   reply: { composing = CommentDraft(thread: thread.id) },
                                                   edit: { post in composing = CommentDraft(editing: post) })
                                     .id(thread.id)

@@ -442,10 +442,33 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     public var incomplete: Bool
     public var failure: Failure?
     public var docs: [DocChange]
+    /// The artifacts the answer created or changed (servers before 0.90 send none).
+    public var artifacts: [ArtifactChange]
     public var answered: [CommentRef]
     public var opened: [CommentRef]
     public var rating: Rating?
     public var last: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case key, k, ts, content, activity, incomplete, failure, docs, artifacts, answered, opened, rating, last
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        k = try c.decode(Int.self, forKey: .k)
+        ts = try c.decode(Date.self, forKey: .ts)
+        content = try c.decode(String.self, forKey: .content)
+        activity = try c.decode([String].self, forKey: .activity)
+        incomplete = try c.decode(Bool.self, forKey: .incomplete)
+        failure = try c.decodeIfPresent(Failure.self, forKey: .failure)
+        docs = try c.decode([DocChange].self, forKey: .docs)
+        artifacts = try c.decodeIfPresent([ArtifactChange].self, forKey: .artifacts) ?? []
+        answered = try c.decode([CommentRef].self, forKey: .answered)
+        opened = try c.decode([CommentRef].self, forKey: .opened)
+        rating = try c.decodeIfPresent(Rating.self, forKey: .rating)
+        last = try c.decode(Bool.self, forKey: .last)
+    }
 }
 
 /// A try that failed and was sent again by Retry (key `a<k>`).
@@ -539,10 +562,31 @@ public struct Attachment: Codable, Sendable, Equatable {
     public var url: String
 }
 
-/// A comment thread on a document: `{id, doc}`.
+/// A comment thread on a document or an artifact: `{id, doc}` (an artifact's `doc` is `notes/artifacts/<slug>/`).
 public struct CommentRef: Codable, Sendable, Equatable {
     public var id: String
     public var doc: String
+
+    /// The artifact the thread is on, when it is on one.
+    public var artifact: String? { ArtifactTarget.slug(of: doc) }
+}
+
+/// An artifact's comment target, as threads name it: `notes/artifacts/<slug>/`.
+public enum ArtifactTarget {
+    public static func of(_ slug: String) -> String { "notes/artifacts/\(slug)/" }
+
+    public static func slug(of doc: String) -> String? {
+        guard doc.hasPrefix("notes/artifacts/"), doc.hasSuffix("/") else { return nil }
+        let slug = doc.dropFirst("notes/artifacts/".count).dropLast()
+        return slug.isEmpty || slug.contains("/") ? nil : String(slug)
+    }
+}
+
+/// An artifact an answer created (`created` true) or changed.
+public struct ArtifactChange: Codable, Sendable, Equatable {
+    public var slug: String
+    public var title: String
+    public var created: Bool
 }
 
 /// A document an answer created (`created` true) or changed.
@@ -712,8 +756,23 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var bytes: Int
     public var version: String
     public var problems: [String]
+    /// Open comment threads on it (servers before 0.90 send none).
+    public var openComments: Int
 
     public var id: String { slug }
+
+    private enum CodingKeys: String, CodingKey { case slug, title, mtime, bytes, version, problems, openComments }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        slug = try c.decode(String.self, forKey: .slug)
+        title = try c.decode(String.self, forKey: .title)
+        mtime = try c.decode(Date.self, forKey: .mtime)
+        bytes = try c.decode(Int.self, forKey: .bytes)
+        version = try c.decode(String.self, forKey: .version)
+        problems = try c.decode([String].self, forKey: .problems)
+        openComments = try c.decodeIfPresent(Int.self, forKey: .openComments) ?? 0
+    }
 }
 
 public struct ArtifactPage: Codable, Sendable, Equatable {
@@ -722,6 +781,22 @@ public struct ArtifactPage: Codable, Sendable, Equatable {
     public var version: String
     public var problems: [String]
     public var html: String
+    /// Its comment threads (on the whole artifact), and what they are on (`notes/artifacts/<slug>/`).
+    public var threads: [CommentThread]
+    public var target: String
+
+    private enum CodingKeys: String, CodingKey { case slug, title, version, problems, html, threads, target }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        slug = try c.decode(String.self, forKey: .slug)
+        title = try c.decode(String.self, forKey: .title)
+        version = try c.decode(String.self, forKey: .version)
+        problems = try c.decode([String].self, forKey: .problems)
+        html = try c.decode(String.self, forKey: .html)
+        threads = try c.decodeIfPresent([CommentThread].self, forKey: .threads) ?? []
+        target = try c.decodeIfPresent(String.self, forKey: .target) ?? ArtifactTarget.of(slug)
+    }
 }
 
 public struct DocEntry: Codable, Sendable, Equatable, Identifiable {

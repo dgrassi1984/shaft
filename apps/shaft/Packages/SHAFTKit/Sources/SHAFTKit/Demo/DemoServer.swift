@@ -176,6 +176,8 @@ private final class DemoState: @unchecked Sendable {
     private var voices: [String: [String: Any]] = [:]
     private var available: [String: Any] = [:]
     private var revision = 1
+    /// Comments on the demo artifact, kept on this device only (nothing is sent anywhere in the demo).
+    private var artifactThreads: [[String: Any]] = []
 
     init() {
         for name in names {
@@ -426,12 +428,34 @@ private final class DemoState: @unchecked Sendable {
                 entry["html"] = nil
                 entry["mtime"] = DemoData.stamp(now)
                 entry["bytes"] = Self.artifactHTML.utf8.count
+                entry["open_comments"] = artifactThreads.count { $0["state"] as? String == "open" }
                 return .json(["dir": "notes/artifacts", "artifacts": name == "tundra" ? [entry] : []])
             case ("GET", "artifacts") where parts.count == 3 && action == "page":
                 guard name == "tundra", value("slug") == Self.artifact["slug"] as? String else {
                     return .error(404, code: "not_found", message: "Artifact not found.")
                 }
-                return .json(Self.artifact)
+                var page = Self.artifact
+                page["target"] = Self.artifactTarget
+                page["threads"] = artifactThreads
+                return .json(page)
+            case ("POST", "docs") where parts.count == 3 && action == "comment" && name == "tundra":
+                guard let text = json["text"] as? String, !text.isEmpty else {
+                    return .error(400, code: "bad_request", message: "A comment needs text.")
+                }
+                let post: [String: Any] = ["pid": json["pid"] as? String ?? APIClient.newPid(), "by": "operator",
+                                           "text": text, "ts": DemoData.stamp(Date()), "unsent": true, "sent": NSNull(),
+                                           "turn": NSNull(), "seen": NSNull()]
+                if let thread = json["thread"] as? String,
+                   let index = artifactThreads.firstIndex(where: { $0["id"] as? String == thread }) {
+                    artifactThreads[index]["posts"] = (artifactThreads[index]["posts"] as? [[String: Any]] ?? []) + [post]
+                    return .json(["said": "kept on this device: the demo sends nothing", "thread": thread])
+                }
+                guard json["doc"] as? String == Self.artifactTarget else { return .unavailable }
+                let id = "c\(artifactThreads.count + 1)"
+                artifactThreads.append(["id": id, "doc": Self.artifactTarget, "by": "operator", "state": "open",
+                                        "created": DemoData.stamp(Date()), "anchor": NSNull(), "doc_changed": false,
+                                        "unsectioned": [], "posts": [post]])
+                return .json(["said": "kept on this device: the demo sends nothing", "thread": id])
             case ("GET", "plan") where parts.count == 2: return .json(DemoData.plan())
             case ("GET", "cycles"):
                 let goals = ["Benchmark three build changes", "Draft the cache change", "Write this week's field notes"]
@@ -459,6 +483,8 @@ private final class DemoState: @unchecked Sendable {
             }
         }
     }
+
+    private static let artifactTarget = "notes/artifacts/build-times/"
 
     private static var artifact: [String: Any] {
         ["slug": "build-times", "title": "Build times", "version": "a1b2c3d4e5f60718",

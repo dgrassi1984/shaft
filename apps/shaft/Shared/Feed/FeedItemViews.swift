@@ -252,6 +252,12 @@ struct AssistantItemView: View {
                 }
                 .buttonStyle(.plain)
             }
+            ForEach(answer.artifacts, id: \.slug) { artifact in
+                Button { screen.openArtifact(artifact.slug) } label: {
+                    ArtifactCard(title: artifact.title, created: artifact.created, archived: archived)
+                }
+                .buttonStyle(.plain)
+            }
             if !answer.answered.isEmpty || !answer.opened.isEmpty {
                 FlowLayout {
                     ForEach(answer.answered, id: \.id) { ref in
@@ -547,6 +553,41 @@ struct DocCard: View {
         .contentShape(.rect(cornerRadius: Design.Radius.card, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityHint("Opens the document")
+    }
+}
+
+/// An artifact an answer made or changed: opens it in the side panel (its current version, also from an earlier chat).
+struct ArtifactCard: View {
+    let title: String
+    let created: Bool
+    let archived: Bool
+
+    var body: some View {
+        HStack(spacing: Design.Space.s12) {
+            Image(systemName: "chart.bar.doc.horizontal").foregroundStyle(Color.brand).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
+                    Text(title).lineLimit(1).truncationMode(.tail)
+                    Text(created ? "artifact created" : "artifact changed")
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
+                        .fixedSize()
+                }
+                if archived {
+                    Text("Opens its current version")
+                        .font(.caption).foregroundStyle(Color.textSecondary)
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(Color.textTertiary)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, Design.Space.s12)
+        .frame(minHeight: Design.Space.s24 + Design.Space.s20)
+        .elevatedBlock()
+        .contentShape(.rect(cornerRadius: Design.Radius.card, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens the artifact")
     }
 }
 

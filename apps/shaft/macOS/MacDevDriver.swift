@@ -27,6 +27,8 @@ import SwiftUI
 ///     tooltips                      log each titlebar/toolbar control's accessibility label and tooltip
 ///     docs                          show or hide the documents, without animation
 ///     doc <path>                    open that document in the documents
+///     panel <kind>                  show the side panel on documents, artifacts or cycles
+///     artifact <slug>               open that artifact in the side panel, as its card in the feed does
 ///     contextpick <text> | <item>   pick an item of the right-click menu on <text>
 ///     retryunsent                   what Retry on the first not-sent message does
 ///     quicklook <path>              open a file as a file chip does (file preview sheet)
@@ -253,6 +255,19 @@ enum MacDevDriver {
         case "doc":
             // A document opened in the documents, as a chip or a document card in the feed opens it.
             state.screen?.openDocument(rest)
+        case "panel":
+            let kinds: [String: SidePanelKind] = ["documents": .documents, "artifacts": .artifacts, "cycles": .cycles]
+            guard let kind = kinds[rest] else { return log("no panel \(rest)") }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                state.screen?.sidePanel = kind
+                state.screen?.showDocuments = true
+            }
+        case "artifact":
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { state.screen?.openArtifact(rest) }
         case "contextpick":
             // `<text> | <item>`: pick that item of the right-click menu on <text> in a message.
             let parts = rest.components(separatedBy: " | ")

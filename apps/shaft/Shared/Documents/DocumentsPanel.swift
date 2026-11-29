@@ -56,6 +56,8 @@ struct DocumentsPanel: View {
         .onAppear {
             if screen.openDocument == nil, path.isEmpty, let doc = screen.shownDocument {
                 open(doc)
+            } else if screen.openDocument == nil, path.isEmpty, let folder = screen.shownFolder {
+                path = Self.route(to: folder)
             } else {
                 openRequested()
             }
@@ -64,6 +66,7 @@ struct DocumentsPanel: View {
             screen.shownDocument = path.reversed().compactMap { route -> String? in
                 if case .doc(let doc) = route { doc } else { nil }
             }.first
+            screen.shownFolder = screen.shownDocument == nil && !currentFolder.isEmpty ? currentFolder : nil
         }
         .onChange(of: screen.openDocument) { openRequested() }
         .sheet(isPresented: $creating) {
@@ -86,17 +89,18 @@ struct DocumentsPanel: View {
     }
 
     private func open(_ doc: String) {
-        let folder = (doc as NSString).deletingLastPathComponent
+        path = Self.route(to: (doc as NSString).deletingLastPathComponent) + [.doc(doc)]
+    }
+
+    /// The folders down to `folder` ("" is the root: none).
+    private static func route(to folder: String) -> [Route] {
         var route: [Route] = []
-        if !folder.isEmpty {
-            var built = ""
-            for part in folder.split(separator: "/") {
-                built = built.isEmpty ? String(part) : built + "/" + part
-                route.append(.folder(built))
-            }
+        var built = ""
+        for part in folder.split(separator: "/") {
+            built = built.isEmpty ? String(part) : built + "/" + part
+            route.append(.folder(built))
         }
-        route.append(.doc(doc))
-        path = route
+        return route
     }
 }
 
@@ -152,26 +156,20 @@ struct DocsListView: View {
             }
         }
         .refreshable { await docs.refresh() }
-        .navigationTitle(folder.isEmpty ? "Documents" : (folder as NSString).lastPathComponent)
+        // The root's name is the segment above it (SidePanel): only a folder has a title of its own
+        .navigationTitle(folder.isEmpty ? "" : (folder as NSString).lastPathComponent)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
             #if os(macOS)
             if folder.isEmpty {
-                InspectorHeader(title: String(localized: "Documents"), symbol: "xmark", label: "Close the documents",
-                                action: { screen.showDocuments = false }) { newButton; sortMenu(order) }
+                InspectorActions { newButton; sortMenu(order) }      // ✕ and the name: the side panel's bar
             } else {
                 InspectorHeader(title: (folder as NSString).lastPathComponent, symbol: "chevron.left", label: "Back",
                                 action: { dismiss() }) { newButton; sortMenu(order) }
             }
             #else
-            if folder.isEmpty {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { screen.showDocuments = false } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Close the documents")
-                }
-            }
             ToolbarItem(placement: .primaryAction) { newButton }
             ToolbarItem(placement: .primaryAction) { sortMenu(order) }
             #endif
