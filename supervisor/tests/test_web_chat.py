@@ -876,6 +876,56 @@ class DocsInChatTest(DocsChatCase):
         self.assertNotIn("docs", c["turns"][1])
 
 
+class ArtifactsInChatTest(DocsChatCase):
+    """A reply that creates or changes an artifact gets a card for it, as for a document (operator, 2026-11-29: 1A)."""
+
+    def setUp(self):
+        super().setUp()
+        from supervisor import artifacts
+        self.addCleanup(artifacts._cache.clear)
+        p = mock.patch("supervisor.artifacts.instance_root", lambda n: self.dir / "instances" / n)
+        p.start()
+        self.addCleanup(p.stop)
+        self.arts = self.dir / "instances" / "wisp" / "notes" / "artifacts"
+
+    def page(self, slug, title):
+        (self.arts / slug).mkdir(parents=True, exist_ok=True)
+        (self.arts / slug / "index.html").write_text(f"<title>{title}</title><p>{slug}")
+
+    def test_a_reply_that_built_or_changed_artifacts_gets_a_card_for_each(self):
+        self.page("old", "Untouched")
+        self.page("board", "Board v1")
+        real = web_chat._artifacts_now
+
+        def build_during_reply(name):                   # the reply's start: what it writes after this is its own
+            out = real(name)
+            self.page("board", "Board v2")
+            self.page("fresh", "Fresh one")
+            return out
+        with mock.patch.object(web_chat, "_artifacts_now", side_effect=build_during_reply):
+            chat, _ = say("build the board", [])
+            c = self.wait_idle(chat["id"])
+        made = {a["slug"]: a for a in c["turns"][1]["artifacts"]}
+        self.assertEqual(set(made), {"board", "fresh"})               # never the untouched one
+        self.assertEqual((made["fresh"]["created"], made["fresh"]["title"]), (True, "Fresh one"))
+        self.assertEqual((made["board"]["created"], made["board"]["title"]), (False, "Board v2"))
+        item = next(i for i in web_chat._turn_items("wisp", c, False, {}, set()) if i["type"] == "assistant")
+        self.assertEqual({a["slug"] for a in item["artifacts"]}, {"board", "fresh"})
+
+    def test_a_reply_begun_before_the_upgrade_shows_no_artifact_cards(self):
+        """A reply that recorded no `artifacts_before` (started by the previous release) would see every artifact as
+        new: it gets none."""
+        self.page("board", "Board")
+        self.assertEqual(web_chat._artifacts_made("wisp", None), [])
+        self.assertEqual([a["slug"] for a in web_chat._artifacts_made("wisp", {})], ["board"])
+
+    def test_a_reply_that_built_none_has_no_artifact_cards(self):
+        self.page("board", "Board")
+        chat, _ = say("hi", [])
+        c = self.wait_idle(chat["id"])
+        self.assertNotIn("artifacts", c["turns"][1])
+
+
 class DocsPanelTest(ChatRoutesCase):
     def setUp(self):
         super().setUp()

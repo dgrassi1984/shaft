@@ -170,6 +170,18 @@ def listing(name: str) -> list[dict]:
     return sorted(out, key=lambda a: a["mtime"], reverse=True)[:MAX_ARTIFACTS]
 
 
+def snapshot(name: str) -> dict[str, str]:
+    """{slug: version} of every listed artifact: what a chat reply compares with when it ends (web_chat._before)."""
+    return {a["slug"]: a["version"] for a in listing(name)}
+
+
+def changed(before: dict[str, str], now: list[dict]) -> list[dict]:
+    """The artifacts in `now` (a listing) created or changed since `before` (a snapshot): {slug, title, created}, in
+    the listing's order (the last changed first). A removed one is not shown: there is nothing to open."""
+    return [{"slug": a["slug"], "title": a["title"], "created": a["slug"] not in before}
+            for a in now if before.get(a["slug"]) != a["version"]]
+
+
 def page(name: str, s: str) -> dict:
     """The artifact as one document: {slug, title, version, problems, html}. Refused when there is none or it cannot
     be shown (too big)."""

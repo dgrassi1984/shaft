@@ -310,3 +310,58 @@ class RoutesTest(test_app_api.AppTest):
         self.assertEqual(self.api("/app/v1/artifacts/wisp/page?slug=../x").status, 409)
         self.assertEqual(self.api("/app/v1/artifacts/wisp/page").status, 400)
         self.assertEqual(self.api("/app/v1/artifacts/wisp", bearer=False).status, 401)
+
+    # -- comments on an artifact (operator, 2026-11-29: "commentare su un artifact come su un documento") ------------
+    def comment(self, text="Make the bars blue", **extra):
+        return self.api("/app/v1/docs/wisp/comment", "POST", {"pid": "p-" + "a" * 16, "doc": "notes/artifacts/board/",
+                                                               "sha": artifacts.summary("wisp", "board")["version"],
+                                                               "text": text, "send": "", **extra})
+
+    def test_a_comment_on_an_artifact_is_kept_listed_and_copied_for_the_instance(self):
+        r = self.comment()
+        self.assertEqual(r.status, 200, r.body)
+        page = self.get("/app/v1/artifacts/wisp/page?slug=board")
+        self.assertEqual(page["target"], "notes/artifacts/board/")
+        [thread] = page["threads"]
+        self.assertEqual((thread["doc"], thread["anchor"], thread["doc_changed"]), ("notes/artifacts/board/", None, False))
+        self.assertEqual(thread["posts"][0]["text"], "Make the bars blue")
+        self.assertEqual(self.get("/app/v1/artifacts/wisp")["artifacts"][0]["open_comments"], 1)
+        from supervisor import web_chat
+        web_chat._sync_copies.assert_called_with("wisp", ["notes/artifacts/board/"])   # the CLI writes the copy
+        from supervisor import docs
+        with mock.patch("builtins.print"):
+            self.assertEqual(docs.command("wisp", "comments", "notes/artifacts/board/", None, None, sync=True), 0)
+        copy = (self.inst / "wisp" / "notes" / "artifact-comments" / "board.md").read_text()
+        self.assertIn("# Comments on notes/artifacts/board/", copy)
+        self.assertIn("On the whole artifact.", copy)
+        self.assertIn("Make the bars blue", copy)
+        # a new version of the page: the thread says the artifact changed since
+        (self.inst / "wisp" / "notes" / "artifacts" / "board" / "data.json").write_text('{"n": 8}')
+        self.assertTrue(self.get("/app/v1/artifacts/wisp/page?slug=board")["threads"][0]["doc_changed"])
+
+    def test_an_artifact_comment_is_on_the_whole_artifact_and_names_it_to_the_instance(self):
+        from supervisor import doc_comments
+        anchored = self.api("/app/v1/docs/wisp/comment", "POST", {
+            "pid": "p-" + "b" * 16, "doc": "notes/artifacts/board/", "sha": "x", "text": "here", "send": "",
+            "anchor": {"exact": "7", "prefix": "", "suffix": "", "start": 0}})
+        self.assertEqual(anchored.status, 409, anchored.body)          # no selection inside a sandboxed page
+        self.assertEqual(self.comment().status, 200)
+        tid = doc_comments.threads("wisp", "notes/artifacts/board/")[0]["id"]
+        said = doc_comments.block("wisp", tid, "p-" + "a" * 16)
+        self.assertIn(f"commented on notes/artifacts/board/ ({tid}), on the whole artifact", said)
+        self.assertIn(f'"### {tid}"', said)
+        self.assertIn("notes/artifacts/board/", doc_comments.waiting("wisp"))
+        self.assertIn("notes/artifact-comments/board.md", doc_comments.waiting("wisp"))
+        # an instance's answer under ### cN lands in the thread, as for a document
+        result = doc_comments.parse_answer("wisp", f"### {tid}\nDone: the bars are blue now.", [tid], tid, "web-x#3")
+        self.assertEqual(result["answered"], [{"id": tid, "doc": "notes/artifacts/board/"}])
+        self.assertEqual(doc_comments.threads("wisp", "notes/artifacts/board/")[0]["posts"][-1]["by"], "wisp")
+
+    def test_an_artifact_target_is_never_taken_for_a_document(self):
+        from supervisor import doc_comments
+        self.assertTrue(doc_comments.is_artifact("notes/artifacts/board/"))
+        for doc in ("plan.md", "notes/artifacts/board/index.md", "notes/artifacts/../x/", "notes/artifacts/Board/"):
+            self.assertFalse(doc_comments.is_artifact(doc), doc)
+        self.assertEqual(doc_comments._rel("notes/artifacts/board"), "notes/artifacts/board/")
+        self.assertEqual(doc_comments.copy_path("plan.md"), "notes/comments/plan.md")
+

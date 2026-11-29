@@ -37,11 +37,35 @@ def _id(value: str, pattern: re.Pattern, kind: str) -> None:
         raise Refused(f"invalid {kind}")
 
 
+ARTIFACT = re.compile(r"notes/artifacts/([a-z0-9][a-z0-9_-]{0,63})/?")
+
+
+def is_artifact(doc: str) -> bool:
+    """A thread on an artifact: its `doc` is the artifact's folder, notes/artifacts/<slug>/ (never a document's path,
+    which ends in .md). Such a thread is on the whole artifact: its page runs sandboxed, so there is no selection to
+    anchor to."""
+    return bool(ARTIFACT.fullmatch(doc or ""))
+
+
 def _rel(doc: str) -> str:
+    if isinstance(doc, str) and (m := ARTIFACT.fullmatch(doc.strip())):
+        return f"notes/artifacts/{m[1]}/"
     try:
         return docs._rel(doc)
     except docs.Refused as e:
         raise Refused(str(e)) from None
+
+
+def where(doc: str) -> str:
+    """What the thread is on, as the instance finds it in its folder."""
+    return doc if is_artifact(doc) else f"notes/docs/{doc}"
+
+
+def copy_path(doc: str) -> str:
+    """The instance's copy of a document's or an artifact's comments."""
+    if is_artifact(doc):
+        return f"notes/artifact-comments/{ARTIFACT.fullmatch(doc)[1]}.md"
+    return f"notes/comments/{doc}"
 
 
 def _text(text: str) -> None:
@@ -140,6 +164,8 @@ def add_thread(name: str, pid: str, doc: str, anchor: dict | None, sha: str, tex
             if any(p["pid"] == pid for p in thread["posts"]):
                 return tid
         doc = _rel(doc)
+        if is_artifact(doc) and anchor is not None:
+            raise Refused("a comment on an artifact is on the whole artifact (anchor null)")
         _anchor(anchor)
         _text(text)
         return _new(store, pid, doc, anchor, sha, text, by)
@@ -205,7 +231,7 @@ def set_state(name: str, thread: str, state: str) -> None:
         if item["state"] != state:
             item["state"] = state
             verb = "resolved" if state == "resolved" else "reopened"
-            store["notices"].append(f"[The operator {verb} {thread} on notes/docs/{item['doc']}]")
+            store["notices"].append(f"[The operator {verb} {thread} on {where(item['doc'])}]")
 
 
 def take_notices(name: str) -> list[str]:
@@ -240,10 +266,10 @@ def waiting(name: str, exclude: str = "") -> str:
                 found.setdefault(t["doc"], []).append(tid)
     if not found:
         return ""
-    where = "; ".join(f"notes/docs/{doc} ({', '.join(sorted(ids, key=lambda i: int(i[1:])))}) in notes/comments/{doc}"
-                      for doc, ids in sorted(found.items()))
-    return (f"[Open comments the operator left on documents without sending them: {where}. Answer one in your final "
-            'reply under a line "### c<n>" when you take it up.]')
+    listed = "; ".join(f"{where(doc)} ({', '.join(sorted(ids, key=lambda i: int(i[1:])))}) in {copy_path(doc)}"
+                       for doc, ids in sorted(found.items()))
+    return (f"[Open comments the operator left on documents or artifacts without sending them: {listed}. Answer one "
+            'in your final reply under a line "### c<n>" when you take it up.]')
 
 
 def open_counts(name: str) -> dict[str, int]:
@@ -283,18 +309,20 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
             raise Refused("post belongs to another thread")
         prior = thread["posts"][:thread["posts"].index(post)]
     who = "The operator" if post["by"] == "operator" else post["by"]
-    where = f"notes/docs/{thread['doc']} ({tid})"
+    on = f"{where(thread['doc'])} ({tid})"
     if prior:
-        intro = f"[{who} replied on {where}:]"
+        intro = f"[{who} replied on {on}:]"
         last = next((p for p in reversed(prior) if p.get("turn")), None)
         if last:
             intro += f"\n[Last answer:]\n{_quote(last['text'])}"
     elif thread["anchor"] is None:
-        intro = f"[{who} commented on {where}, on the whole document:]"
+        whole = "the whole artifact (its page, index.html and what it shows)" if is_artifact(thread["doc"]) \
+            else "the whole document"
+        intro = f"[{who} commented on {on}, on {whole}:]"
     else:
         anchor = thread["anchor"]
         exact = anchor["exact"]
-        intro = f"[{who} commented on {where}, on the text {_quote(exact)}:]"
+        intro = f"[{who} commented on {on}, on the text {_quote(exact)}:]"
         try:
             raw, _ = docs.read(name, thread["doc"])
         except docs.Refused as e:
@@ -401,7 +429,7 @@ def parse_answer(name: str, answer: str, sent_ids: list, started_by: str | None 
 
 
 def _copy(items: list[dict], doc: str) -> str:
-    out = [f"# Comments on notes/docs/{doc}"]
+    out = [f"# Comments on {where(doc)}"]
     if any(t["state"] == "open" for t in items):
         out.append('Every comment of an open thread is here, sent as a message or not. Answer one in your final chat '
                    'reply under a line "### c<n>".')
@@ -411,7 +439,8 @@ def _copy(items: list[dict], doc: str) -> str:
         if not posts:
             continue
         out.append(f"## {thread['id']} ({thread['state']})")
-        out.append("On " + _quote(thread["anchor"]["exact"]) if thread["anchor"] else "On the whole document.")
+        out.append("On " + _quote(thread["anchor"]["exact"]) if thread["anchor"]
+                   else "On the whole artifact." if is_artifact(doc) else "On the whole document.")
         for post in posts:
             how = post.get("turn") or post.get("sent") or "not sent as a message"
             out.append(f"### {post['by']} · {post['ts']} · {how}\n\n{post['text']}")
@@ -433,9 +462,9 @@ def sync_copy(name: str, doc: str) -> None:
         items.sort(key=lambda t: (t["state"] != "open", int(t["id"][1:])))
         try:
             root = core.instance_root(name)
-            rel = f"notes/comments/{doc}"
+            rel = copy_path(doc)
             path = core.contained(root, *Path(rel).parts)
             with core.config_lock(path):
                 core.safe_write_bytes(root, rel, _copy(items, doc).encode())
         except (core.UnsafePath, OSError) as e:
-            raise Refused(f"notes/comments/{doc}: {e}") from None
+            raise Refused(f"{copy_path(doc)}: {e}") from None

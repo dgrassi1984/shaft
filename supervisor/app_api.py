@@ -845,9 +845,16 @@ def _artifacts(req: Request, n: str) -> Response:
     except (Exception, SystemExit) as e:          # never an empty list for one that could not be read: say what failed
         log(f"app api: {n}'s artifacts: {type(e).__name__}: {e}")
         raise Refusal(500, "internal", f"artifacts not readable: {e}") from None
+    from . import doc_comments
+    try:
+        counts = doc_comments.open_counts(n)
+    except (Exception, SystemExit) as e:          # comments never take the artifacts down with them
+        log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
+        counts = {}
     return _json(200, {"dir": artifacts.DIR, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
-         "version": a["version"], "problems": a["problems"]} for a in listing]})
+         "version": a["version"], "problems": a["problems"],
+         "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0)} for a in listing]})
 
 
 def _artifact_page(req: Request, n: str) -> Response:
@@ -863,7 +870,11 @@ def _artifact_page(req: Request, n: str) -> Response:
         if artifacts.SLUG.match(s) and artifacts.summary(n, s) is None:
             raise Refusal(404, "not_found", str(e)) from None
         raise Refusal(409, "refused", str(e)) from None
-    return _json(200, page)
+    from . import doc_comments
+    # Its comment threads (on the whole artifact: doc_comments.is_artifact), with "doc_changed" against this version
+    target = f"{artifacts.DIR}/{page['slug']}/"
+    return _json(200, {**page, "target": target,
+                       "threads": [_thread(t, page["version"]) for t in doc_comments.threads(n, target)]})
 
 
 def _raw(req: Request, n: str) -> Response:
