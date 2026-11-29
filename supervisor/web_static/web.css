@@ -1174,7 +1174,7 @@ iframe.artifact { display: block; width: 100%; height: calc(100dvh - 16rem); min
 .artprob { margin-top: 1rem; }
 /* Full screen (web.js data-fullscreen): the browser's, or the stage over the window where there is none (iPhone) */
 .artbar { display: flex; justify-content: flex-end; margin-top: 1rem; }
-.artstage.is-full { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column;
+.artstage.is-full { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column;
   padding: max(.5rem, env(safe-area-inset-top)) max(.5rem, env(safe-area-inset-right))
            max(.5rem, env(safe-area-inset-bottom)) max(.5rem, env(safe-area-inset-left)); background: var(--bg); }
 .artstage.is-full .artbar { margin: 0 0 .5rem; }
