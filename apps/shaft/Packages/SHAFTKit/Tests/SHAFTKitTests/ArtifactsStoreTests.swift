@@ -41,4 +41,41 @@ struct ArtifactsStoreTests {
         #expect(store.open == nil)
         #expect(!server.requests.contains { $0.path.hasSuffix("/page") })
     }
+
+    /// Review of the fix above: an artifact gone from the list is said once, never asked for again every 3 s.
+    @Test func followNeverRetriesAnArtifactNoLongerListed() async throws {
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/artifacts/wisp": return .json(200, #"{"dir":"notes/artifacts","artifacts":[]}"#)
+            default: return .json(404, #"{"error":"not_found","message":"no such artifact"}"#)
+            }
+        }
+        let store = ArtifactsStore(client: server.client, instance: "wisp")
+        await store.refresh()
+        await store.load("board")
+        await store.follow()
+        await store.follow()
+        #expect(server.requests.filter { $0.path.hasSuffix("/page") }.count == 1)
+        #expect(store.stale != nil)
+    }
+
+    /// A failed refresh of a page already shown keeps the page with why it may be old, never an error over it.
+    @Test func aFailedReloadOfTheShownPageIsStaleNotAnError() async throws {
+        let pageUp = Atomic<Bool>(true)
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/artifacts/wisp": return .json(200, Self.list)
+            default:
+                return pageUp.load(ordering: .relaxed) ? .json(200, Self.page) : .json(500, #"{"error":"internal","message":"down"}"#)
+            }
+        }
+        let store = ArtifactsStore(client: server.client, instance: "wisp")
+        await store.refresh()
+        await store.load("board")
+        pageUp.store(false, ordering: .relaxed)
+        await store.load("board")
+        #expect(store.open?.slug == "board")
+        #expect(store.error == nil)
+        #expect(store.stale?.hasPrefix("Not refreshed") == true)
+    }
 }

@@ -12,6 +12,7 @@ struct DocumentDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editing = false
+    @State private var retries = 0
     @State private var selecting = false
     @State private var composing: CommentDraft?
     @State private var deleting = false
@@ -45,7 +46,7 @@ struct DocumentDetailView: View {
                             if error.code == "too_big" {
                                 Button("Download…") { saver.download(path, from: docs) }
                             } else {
-                                Button("Try again") { Task { await docs.load(path) } }
+                                Button("Try again") { retries += 1 }
                             }
                         }
                     } else {
@@ -85,6 +86,8 @@ struct DocumentDetailView: View {
         .inspectorPage()
         #endif
         .task(id: path) { await docs.load(path) }
+        // Try again: a task of this page, so it ends with it and never lands on the next document shown.
+        .task(id: retries) { if retries > 0 { await docs.load(path) } }
         .onChange(of: doc?.text, initial: true) { _, text in
             rendered = RenderedText.plain(text ?? "")
         }
