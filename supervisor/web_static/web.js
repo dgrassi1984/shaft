@@ -360,7 +360,8 @@
             if (follower) follower._atBottom = following;
             // The drawer on an artifact is morphed by key, so its stage (and the frame in it) stays; an artifact's own
             // polled frame part keeps its iframe while only its version is the same (swapArtifactFrame)
-            const whole = el.dataset.keyed || (el.id === "docs" && /[?&]art=/.test(url)) ? morph(el, body) !== false
+            const whole = el.dataset.keyed ? morph(el, body) !== false
+              : el.id === "docs" && /[?&]art=/.test(url) ? morph(el, body) !== false
               : el.hasAttribute?.("data-art-frame") ? (swapArtifactFrame(el, body), true)
               : (el.innerHTML = body, true);
             if (whole) el.dataset.last = body;
