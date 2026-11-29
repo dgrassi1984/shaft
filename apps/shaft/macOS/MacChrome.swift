@@ -93,6 +93,17 @@ extension View {
     }
 }
 
+/// A side panel's first page in the inspector's part of the window's toolbar: only its actions, at the right. Its name
+/// is the segment picked above it, and ✕ sits beside that picker (SidePanel), whatever page shows.
+struct InspectorActions<Actions: View>: ToolbarContent {
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some ToolbarContent {
+        ToolbarSpacer(.flexible, placement: .primaryAction)
+        ToolbarItemGroup(placement: .primaryAction) { actions() }
+    }
+}
+
 /// A page of the inspector's header, in its part of the window's toolbar: back (or close), the page's name, its actions
 /// at the right. A navigation stack in an inspector puts its back button in the toolbar's leading end, over the chat,
 /// and shows no title.

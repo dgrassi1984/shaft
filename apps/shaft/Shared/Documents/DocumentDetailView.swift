@@ -103,7 +103,7 @@ struct DocumentDetailView: View {
             }
         }
         .sheet(item: $composing) { draft in
-            CommentComposer(draft: draft).environment(docs)
+            CommentComposer(draft: draft, docs: docs)
         }
         .sheet(item: $tapped) { tapped in
             CommentThreadsSheet(ids: tapped.ids, rendered: rendered)
@@ -156,8 +156,10 @@ struct DocumentDetailView: View {
                 .accessibilityLabel("Edit")
         }
         Menu {
-            if doc != nil {
+            if let doc {
                 Button { selecting = true } label: { Label("Select text", systemImage: "selection.pin.in.out") }
+                // As the web's copy button: the document's Markdown as it is on disk
+                Button { Clipboard.copy(doc.text) } label: { Label("Copy Markdown", systemImage: "doc.on.doc") }
                 if !screen.archived {
                     Button { composing = CommentDraft(anchor: nil) } label: {
                         Label("Comment on the whole document", systemImage: "text.bubble")
@@ -187,7 +189,7 @@ struct DocumentDetailView: View {
                     .foregroundStyle(Color.textPrimary)
                     .accessibilityAddTraits(.isHeader)
                 ForEach(open) { thread in
-                    CommentThreadView(thread: thread, rendered: rendered,
+                    CommentThreadView(thread: thread, rendered: rendered, docs: docs,
                                       reply: { composing = CommentDraft(thread: thread.id) },
                                       edit: { post in composing = CommentDraft(editing: post) })
                         .id(thread.id)
@@ -196,7 +198,7 @@ struct DocumentDetailView: View {
                     DisclosureGroup(isExpanded: $showResolved) {
                         VStack(spacing: Design.Space.s12) {
                             ForEach(resolved) { thread in
-                                CommentThreadView(thread: thread, rendered: rendered,
+                                CommentThreadView(thread: thread, rendered: rendered, docs: docs,
                                                   reply: { composing = CommentDraft(thread: thread.id) },
                                                   edit: { post in composing = CommentDraft(editing: post) })
                                     .id(thread.id)
@@ -306,7 +308,9 @@ struct DocumentEditor: View {
                         Button("Cancel") { if text == original { dismiss() } else { leaving = true } }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") { save(over: sha) }.disabled(saving || text == original)
+                        Button("Save") { save(over: sha) }
+                            .keyboardShortcut("s", modifiers: .command)
+                            .disabled(saving || text == original)
                     }
                 }
                 .safeAreaBar(edge: .bottom) {

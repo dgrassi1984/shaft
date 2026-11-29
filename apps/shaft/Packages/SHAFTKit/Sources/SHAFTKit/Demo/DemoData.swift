@@ -54,9 +54,9 @@ enum DemoData {
          "edits": [], "deleted": [], "comments": [], "feedback": []]
     }
 
-    static func assistant(_ text: String, k: Int, at: Date) -> [String: Any] {
+    static func assistant(_ text: String, k: Int, at: Date, artifacts: [[String: Any]] = []) -> [String: Any] {
         ["key": "a\(k)", "type": "assistant", "k": k, "ts": stamp(at), "content": text,
-         "activity": [], "incomplete": false, "failure": NSNull(), "docs": [], "answered": [],
+         "activity": [], "incomplete": false, "failure": NSNull(), "docs": [], "artifacts": artifacts, "answered": [],
          "opened": [], "rating": NSNull(), "last": true]
     }
 
@@ -93,7 +93,8 @@ enum DemoData {
                      question(at: at.addingTimeInterval(-180))]
         } else if name == "tundra" {
             items = [user("How did the build-time experiments go?", k: 0, mid: "demo-0", at: at.addingTimeInterval(-900)),
-                     assistant(markdown, k: 1, at: at.addingTimeInterval(-840)),
+                     assistant(markdown, k: 1, at: at.addingTimeInterval(-840),
+                               artifacts: [["slug": "build-times", "title": "Build times", "created": true]]),
                      user("Great. Draft the cache change for me.", k: 2, mid: "demo-2", at: at.addingTimeInterval(-600)),
                      assistant("Done: **build-cache.md** is in Documents, with the config change and how to roll it back. I'll measure again after tonight's builds.",
                                k: 3, at: at.addingTimeInterval(-540))]

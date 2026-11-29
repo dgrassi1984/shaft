@@ -1169,11 +1169,21 @@ details.pendingnotes > summary { display: inline-flex; padding: 0; border: 0; ba
 .question-answer { overflow-wrap: anywhere; }
 
 /* An instance's artifact (artifacts.py): its page in a sandboxed frame, as tall as the window allows */
-iframe.artifact { display: block; width: 100%; height: calc(100dvh - 16rem); min-height: 24rem; margin-top: 1rem;
+iframe.artifact { display: block; width: 100%; height: calc(100dvh - 12rem); min-height: 24rem; margin-top: .5rem;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-.artprob { margin-top: 1rem; }
+.drawerswitch { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; margin-bottom: .6rem; }
+.drawerswitch .closedocs { margin-left: auto; }
+.drawerswitch [aria-pressed="true"] { border-color: var(--accent); background: var(--hover); }
+.artpicker { display: flex; align-items: center; gap: .5rem; }
+.artpicker select { min-width: 0; max-width: 100%; color: var(--text); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 6px; padding: .35rem; }
+.artprob { margin-top: .5rem; }
+.artifactcomments { margin-top: .75rem; }
+@media (pointer: coarse) {
+  .artpicker select { min-height: 44px; }
+}
 /* Full screen (web.js data-fullscreen): the browser's, or the stage over the window where there is none (iPhone) */
-.artbar { display: flex; justify-content: flex-end; margin-top: 1rem; }
+.artbar { display: flex; justify-content: flex-end; margin-top: .5rem; }
 .artstage.is-full { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column;
   padding: max(.5rem, env(safe-area-inset-top)) max(.5rem, env(safe-area-inset-right))
            max(.5rem, env(safe-area-inset-bottom)) max(.5rem, env(safe-area-inset-left)); background: var(--bg); }

@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from supervisor import dashboard, messages, web, web_chat, web_pages
+from supervisor import dashboard, messages, web, web_chat, web_pages, web_views
 from supervisor.tests.test_web import WebTest, live_snap, snap
 
 KEY, ME = "sk-shaft-test", "operator@example.com"
@@ -876,6 +876,56 @@ class DocsInChatTest(DocsChatCase):
         self.assertNotIn("docs", c["turns"][1])
 
 
+class ArtifactsInChatTest(DocsChatCase):
+    """A reply that creates or changes an artifact gets a card for it, as for a document (operator, 2026-11-29: 1A)."""
+
+    def setUp(self):
+        super().setUp()
+        from supervisor import artifacts
+        self.addCleanup(artifacts._cache.clear)
+        p = mock.patch("supervisor.artifacts.instance_root", lambda n: self.dir / "instances" / n)
+        p.start()
+        self.addCleanup(p.stop)
+        self.arts = self.dir / "instances" / "wisp" / "notes" / "artifacts"
+
+    def page(self, slug, title):
+        (self.arts / slug).mkdir(parents=True, exist_ok=True)
+        (self.arts / slug / "index.html").write_text(f"<title>{title}</title><p>{slug}")
+
+    def test_a_reply_that_built_or_changed_artifacts_gets_a_card_for_each(self):
+        self.page("old", "Untouched")
+        self.page("board", "Board v1")
+        real = web_chat._artifacts_now
+
+        def build_during_reply(name):                   # the reply's start: what it writes after this is its own
+            out = real(name)
+            self.page("board", "Board v2")
+            self.page("fresh", "Fresh one")
+            return out
+        with mock.patch.object(web_chat, "_artifacts_now", side_effect=build_during_reply):
+            chat, _ = say("build the board", [])
+            c = self.wait_idle(chat["id"])
+        made = {a["slug"]: a for a in c["turns"][1]["artifacts"]}
+        self.assertEqual(set(made), {"board", "fresh"})               # never the untouched one
+        self.assertEqual((made["fresh"]["created"], made["fresh"]["title"]), (True, "Fresh one"))
+        self.assertEqual((made["board"]["created"], made["board"]["title"]), (False, "Board v2"))
+        item = next(i for i in web_chat._turn_items("wisp", c, False, {}, set()) if i["type"] == "assistant")
+        self.assertEqual({a["slug"] for a in item["artifacts"]}, {"board", "fresh"})
+
+    def test_a_reply_begun_before_the_upgrade_shows_no_artifact_cards(self):
+        """A reply that recorded no `artifacts_before` (started by the previous release) would see every artifact as
+        new: it gets none."""
+        self.page("board", "Board")
+        self.assertEqual(web_chat._artifacts_made("wisp", None), [])
+        self.assertEqual([a["slug"] for a in web_chat._artifacts_made("wisp", {})], ["board"])
+
+    def test_a_reply_that_built_none_has_no_artifact_cards(self):
+        self.page("board", "Board")
+        chat, _ = say("hi", [])
+        c = self.wait_idle(chat["id"])
+        self.assertNotIn("artifacts", c["turns"][1])
+
+
 class DocsPanelTest(ChatRoutesCase):
     def setUp(self):
         super().setUp()
@@ -885,6 +935,27 @@ class DocsPanelTest(ChatRoutesCase):
         p = mock.patch.object(docs, "instance_root", lambda n: self.inst / n)
         p.start()
         self.addCleanup(p.stop)
+
+    def test_artifact_cards_and_comment_chips_open_the_artifact_in_the_chat_drawer(self):
+        target = {"doc": "notes/artifacts/board/", "id": "c7"}
+        chat = self.main_with([
+            {"role": "user", "content": "", "comments": [target], "ts": "2026-10-19T12:00:00"},
+            {"role": "assistant", "content": "Done", "ts": "2026-10-19T12:00:05",
+             "artifacts": [{"slug": "board", "title": "Board <v2>", "created": False},
+                           {"slug": "new", "title": "New board", "created": True}],
+             "answered": [target]},
+        ])
+        r = self.req("/i/wisp/chat", cookie=self.cookie)
+        self.assertEqual(r.status, 200, r.body)
+        body = r.body.decode()
+        self.assertIn('href="?art=board" data-open-artifact="board">▦ Board &lt;v2&gt; <span class="dim">— changed', body)
+        self.assertIn('href="?art=new" data-open-artifact="new">▦ New board <span class="dim">— created', body)
+        chip = 'href="?art=board&amp;thread=c7" data-open-artifact="board" data-open-thread="c7"'
+        self.assertIn(chip + '>💬 c7</a>', body)
+        self.assertIn(chip + '>💬 answered c7</a>', body)
+        archived = str(web_views.chat_feed("wisp", chat, [], archived=True))
+        self.assertIn('href="/i/wisp/chat?art=board">▦ Board &lt;v2&gt;', archived)
+        self.assertNotIn('data-open-artifact=', archived)
 
     def test_the_panel_lists_documents_and_opens_one_rendered_never_as_markup(self):
         (self.docs / "plan.md").write_text("# Plan\n\n- **step** <script>alert(1)</script>\n")

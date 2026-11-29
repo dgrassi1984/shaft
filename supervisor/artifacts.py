@@ -12,7 +12,8 @@ anything of the operator's. `assemble` makes one self-contained document of it â
 puts a Content-Security-Policy first in its <head> that lets it load nothing: no network, no forms, no frames, data:
 and blob: images only. The web UI serves it with the same policy as a header plus `sandbox allow-scripts`, in a
 sandboxed frame: its origin is opaque, so it reaches no cookie, no storage and no page of the web UI. The apps show it
-in a web view with no persistent storage, nothing it may load, no handler to call and a null origin (the HTML is
+in a web view with no persistent storage, nothing it may load, one handler that only takes a selection report
+(SELECTION_JS) and a null origin (the HTML is
 loaded as a string, never from the server's address with the app's bearer). A page that names a file it does not have,
 or anything on the network, is told so in `problems`: a dashboard that silently loses its chart library is a bug.
 """
@@ -66,6 +67,31 @@ _DOCTYPE = re.compile(r"(?:\ufeff|\s)*<!doctype[^>]*>", re.I)
 
 class Refused(Exception):
     pass
+
+
+# The supervisor's own script in every assembled page, before the page's: it tells the page around it what the operator
+# selected (the text, at most 2000 characters, and up to 32 before and after it), so a comment can be on that text
+# (doc_comments, as a document's). It sends nothing else and receives nothing: to the web UI's frame parent by
+# postMessage (an opaque origin can only post, never read the parent), to the apps by the one script handler they add
+# for it. The page can send the same message itself; the parent checks only its shape, so the worst it can do is
+# propose a quote the operator sees in the comment before sending it.
+SELECTION_JS = (
+    "(function(){var t=null,last='';"
+    # code points, never UTF-16 halves: a cut emoji is not text the server can keep (doc_comments._anchor)
+    "function cp(s,a,b){return Array.from(s).slice(a,b).join('');}"
+    "function around(r,before){var b=document.body,x=document.createRange();try{if(before){x.setStart(b,0);"
+    "x.setEnd(r.startContainer,r.startOffset);return cp(String(x),-32);}"
+    "x.setStart(r.endContainer,r.endOffset);x.setEnd(b,b.childNodes.length);return cp(String(x),0,32);}"
+    "catch(e){return '';}}"
+    "function send(){t=null;var g=window.getSelection&&getSelection(),m={shaft:'selection',exact:'',prefix:'',suffix:''};"
+    "if(g&&g.rangeCount&&!g.isCollapsed&&document.body){var r=g.getRangeAt(0);m.exact=cp(String(g).trim(),0,2000);"
+    "if(m.exact){m.prefix=around(r,true);m.suffix=around(r,false);}}"
+    "var k=JSON.stringify(m);if(k===last)return;last=k;"
+    "try{if(window.parent!==window)window.parent.postMessage(m,'*');}catch(e){}"
+    "try{var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.shaftSelection;"
+    "if(h)h.postMessage(m);}catch(e){}}"
+    "document.addEventListener('selectionchange',function(){if(t)clearTimeout(t);t=setTimeout(send,250);});"
+    "})();")
 
 
 def slug(value: str) -> str:
@@ -168,6 +194,18 @@ def listing(name: str) -> list[dict]:
     for key in [k for k in _cache if k[0] == name and k not in found]:
         _cache.pop(key, None)
     return sorted(out, key=lambda a: a["mtime"], reverse=True)[:MAX_ARTIFACTS]
+
+
+def snapshot(name: str) -> dict[str, str]:
+    """{slug: version} of every listed artifact: what a chat reply compares with when it ends (web_chat._before)."""
+    return {a["slug"]: a["version"] for a in listing(name)}
+
+
+def changed(before: dict[str, str], now: list[dict]) -> list[dict]:
+    """The artifacts in `now` (a listing) created or changed since `before` (a snapshot): {slug, title, created}, in
+    the listing's order (the last changed first). A removed one is not shown: there is nothing to open."""
+    return [{"slug": a["slug"], "title": a["title"], "created": a["slug"] not in before}
+            for a in now if before.get(a["slug"]) != a["version"]]
 
 
 def page(name: str, s: str) -> dict:
@@ -284,7 +322,8 @@ def _assemble(name: str, s: str, files: dict[str, os.stat_result]) -> tuple[byte
     meta = {"slug": s, "version": version, "problems": problems}
     head = (f'<meta http-equiv="Content-Security-Policy" content="{POLICY}">'
             f'<script>window.SHAFT_DATA={_safe_js(data_js)};'
-            f'window.SHAFT_ARTIFACT={_safe_js(json.dumps(meta, ensure_ascii=True))};</script>')
+            f'window.SHAFT_ARTIFACT={_safe_js(json.dumps(meta, ensure_ascii=True))};</script>'
+            f'<script>{SELECTION_JS}</script>')
     doc = _insert_head(text, head).encode("utf-8", errors="replace")
     if len(doc) > MAX_TOTAL:
         raise Refused(f"{DIR}/{s}/ makes a page of {_kb(len(doc))} with its files: at most {_kb(MAX_TOTAL)}")

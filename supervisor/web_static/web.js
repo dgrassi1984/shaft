@@ -12,6 +12,9 @@
 //                            input[name=mid]) can be sent again; data-guard asks before leaving with an unsaved edit,
 //                            data-keep keeps its text in this browser until it is saved. The reply is a toast and
 //                            the polled parts refresh
+//   data-open-artifact       opens the chat drawer at ?art=<slug>, optionally with data-open-thread
+//   data-art-picker          picks a sandboxed preview; data-art-catalog and option versions drive browser-local dots
+//   data-art-frame           one independently polled preview; retain the live iframe if its artifact disappears
 //   data-row                 a saved form replaces only its nearest row with the server's new value and token
 // Listeners are delegated from the document, so content swapped in by a poll needs no re-binding.
 (() => {
@@ -228,7 +231,8 @@
     let cursor = el.firstElementChild;
     [...next.children].forEach(n => {
       const cur = keyed.get(n.dataset.k);
-      const src = n.outerHTML;
+      // The stage has its own poll. Its key changes only when a different artifact is picked.
+      const src = cur?.hasAttribute?.("data-art-stage") ? cur._src : n.outerHTML;
       let node = cur;
       if (cur && cur._src !== src && held.has(cur)) complete = false;   // selected: left as it is until it lets go
       else if (!cur || cur._src !== src) {
@@ -296,7 +300,7 @@
     // action, so it is not shown, and the next one goes at once. Without it the refresh the action asked for was
     // cancelled by the one in flight (its finally reschedules), and dismissed alerts stayed up to 2 s more (2026-10-20).
     let running = false, timer = null, fails = 0, again = false;
-    if (el.dataset.keyed) [...el.children].forEach(c => { c._src = c.outerHTML; });
+    if (el.dataset.keyed || el.id === "docs") Array.from(el.children || []).forEach(c => { c._src = c.outerHTML; });
     const later = (ms) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
     async function tick() {
       const url = el.dataset.poll;                  // read each time: the documents panel changes what it shows
@@ -354,7 +358,12 @@
             // a reader who scrolled up a little is reading, and was pulled back down.
             const following = follower && box && typeof follower._atBottom === "boolean" ? follower._atBottom : atBottom;
             if (follower) follower._atBottom = following;
-            const whole = el.dataset.keyed ? morph(el, body) !== false : (el.innerHTML = body, true);
+            // The drawer on an artifact is morphed by key, so its stage (and the frame in it) stays; an artifact's own
+            // polled frame part keeps its iframe while only its version is the same (swapArtifactFrame)
+            const whole = el.dataset.keyed ? morph(el, body) !== false
+              : el.id === "docs" && /[?&]art=/.test(url) ? morph(el, body) !== false
+              : el.hasAttribute?.("data-art-frame") ? (swapArtifactFrame(el, body), true)
+              : (el.innerHTML = body, true);
             if (whole) el.dataset.last = body;
             else { delete el.dataset.last; delete el.dataset.etag; }   // a selected item kept: the next one brings it
             el.querySelectorAll("[data-poll]").forEach(inner => { if (!inner._tick) poll(inner); });
@@ -2400,7 +2409,7 @@
   // text file the instance sent (?att=).
   function docsPoll(panel, doc, thread = "", att = "", dir = "") {
     const poll = new URL(panel.dataset.poll, location.href);
-    for (const k of ["doc", "thread", "list", "att", "dir"]) poll.searchParams.delete(k);
+    for (const k of ["art", "doc", "thread", "list", "att", "dir"]) poll.searchParams.delete(k);
     if (att) poll.searchParams.set("att", att);
     else poll.searchParams.set(doc ? "doc" : "list", doc || "1");
     if (doc && thread) poll.searchParams.set("thread", thread);
@@ -2484,6 +2493,7 @@
     if (view) editing(view, false);                 // polling resumes only after the editor lets go
     docsPoll(panel, "", "", "", dir);
     const u = new URL(location.href);
+    u.searchParams.delete("art");
     u.searchParams.delete("doc");
     u.searchParams.delete("thread");
     u.searchParams.delete("att");
@@ -2539,6 +2549,7 @@
     leaveDoc(() => {
       docsPoll(panel, doc, a.dataset.openThread);
       const u = new URL(location.href);
+      u.searchParams.delete("art");
       u.searchParams.delete("att");
       u.searchParams.delete("dir");                 // its folder is in its path
       u.searchParams.set("doc", doc);
@@ -2549,6 +2560,207 @@
       refreshDocs();
     });
   });
+  function artifactChoiceKey(url) {
+    return `shaft.drawer.artifact.${url.pathname}?${url.searchParams.get("id") || ""}`;
+  }
+
+  function openArtifact(slug, thread, opener) {
+    const panel = document.getElementById("docs");
+    if (!panel) return;
+    leaveDoc(() => {
+      const url = new URL(location.href);
+      const poll = new URL(panel.dataset.poll, location.href);
+      for (const u of [url, poll]) {
+        u.searchParams.set("art", slug);
+        if (thread) u.searchParams.set("thread", thread);
+        else u.searchParams.delete("thread");
+      }
+      history.replaceState(null, "", url);
+      panel.dataset.poll = poll.pathname + poll.search;
+      panel.closest(".chatgrid").classList.remove("docfullscreen");
+      showDocs(true, opener);
+      refreshDocs();
+    });
+  }
+
+  document.addEventListener("click", ev => {
+    const button = ev.target.closest?.("[data-open-artifact], [data-drawer-artifacts], [data-drawer-docs]");
+    const panel = document.getElementById("docs");
+    if (!button || !panel || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    ev.preventDefault();
+    if (button.getAttribute("aria-pressed") === "true") return;
+    if (button.hasAttribute("data-drawer-docs")) {
+      const url = new URL(location.href);
+      const p = url.searchParams;
+      p.delete("art");
+      p.delete("thread");
+      docsPoll(panel, p.get("doc") || "", "", p.get("att") || "", p.get("dir") || "");
+      history.replaceState(null, "", url);
+      refreshDocs();
+    } else {
+      let slug = button.dataset.openArtifact;
+      if (!slug) {
+        try { slug = localStorage.getItem(artifactChoiceKey(new URL(location.href))); }
+        catch (e) { /* the first artifact is still available */ }
+      }
+      openArtifact(slug || "-", button.dataset.openThread, button);
+    }
+  });
+
+  document.addEventListener("change", ev => {
+    const picker = ev.target;
+    if (!picker.matches?.("[data-art-picker]") || !picker.value) return;
+    if (picker.closest("#docs")) openArtifact(picker.value, "", picker);
+    else {
+      const url = new URL(location.href);
+      url.searchParams.set("a", picker.value);
+      location.assign(url);
+    }
+  });
+
+  function swapArtifactFrame(part, body) {
+    const next = document.createElement("template");
+    next.innerHTML = body;
+    const frame = part.querySelector("iframe.artifact");
+    const incoming = next.content.querySelector("iframe.artifact");
+    const missing = next.content.querySelector("[data-art-missing]");
+    const keep = frame && (incoming?.getAttribute("src") === frame.getAttribute("src")
+      || missing?.dataset.artMissing === frame.dataset.artSlug || (!incoming && !missing));
+    if (!keep) {
+      part.replaceChildren(next.content);
+      return;
+    }
+    if (missing) missing.querySelector("[data-art-last]").hidden = false;
+    if (incoming) {
+      frame.title = incoming.title;
+      incoming.remove();
+    }
+    // Removing or moving the iframe itself would unload its document, even if its URL stayed the same.
+    for (const child of [...part.childNodes]) if (child !== frame) child.remove();
+    part.insertBefore(next.content, frame);
+  }
+
+  const artifactSeen = new Map();
+  const artifactFresh = new Set();          // instances this browser had no seen versions for: their first list is seen
+  const artifactSeenKey = name => `shaft.artifacts.seen.${name}`;
+  function seenArtifacts(name) {
+    if (!artifactSeen.has(name)) {
+      let seen = Object.create(null);
+      let stored = null;
+      try { stored = localStorage.getItem(artifactSeenKey(name)); Object.assign(seen, JSON.parse(stored)); }
+      catch (e) { /* use this page's memory */ }
+      if (stored === null) artifactFresh.add(name);
+      artifactSeen.set(name, seen);
+    }
+    return artifactSeen.get(name);
+  }
+  // The first list of an instance this browser shows counts as seen, so a first visit marks nothing "changed": only
+  // what changes after it does (as the apps' ArtifactsSeen).
+  function baselineArtifacts(name, versions) {
+    const seen = seenArtifacts(name);
+    if (!artifactFresh.has(name) || !versions.length) return;
+    artifactFresh.delete(name);
+    for (const [slug, version] of versions) if (!(slug in seen)) seen[slug] = version;
+    try { localStorage.setItem(artifactSeenKey(name), JSON.stringify(seen)); }
+    catch (e) { /* use this page's memory */ }
+  }
+
+  // `mark`: what this page shows counts as seen now. Not on another tab's write (`storage`): two tabs showing two
+  // versions of one artifact would otherwise write theirs over each other's forever (diff review 2026-11-29).
+  function syncArtifacts(mark = true) {
+    if (typeof document.querySelectorAll !== "function") return;     // a page without a DOM to mark (tests' fakes)
+    const panel = document.getElementById("docs");
+    const picker = typeof panel?.querySelector === "function" ? panel.querySelector("[data-art-picker]") : null;
+    const selected = picker?.querySelector("option[selected]")?.value;
+    const url = selected ? new URL(location.href) : null;
+    if (selected && url.searchParams.has("art")) {
+      if (url.searchParams.get("art") === "-") {
+        const poll = new URL(panel.dataset.poll, location.href);
+        poll.searchParams.set("art", selected);
+        panel.dataset.poll = poll.pathname + poll.search;
+        panel.dataset.shown = panel.dataset.poll;
+        url.searchParams.set("art", selected);
+        history.replaceState(null, "", url);
+      }
+      if (url.searchParams.get("art") === selected) {
+        try { localStorage.setItem(artifactChoiceKey(url), selected); }
+        catch (e) { /* the URL keeps the active artifact */ }
+      }
+    }
+    for (const select of document.querySelectorAll("[data-art-picker]"))
+      baselineArtifacts(select.dataset.artPicker,
+        [...select.querySelectorAll("[data-art-version]")].map(o => [o.value, o.dataset.artVersion]));
+    for (const dot of document.querySelectorAll("[data-art-catalog]"))
+      baselineArtifacts(dot.dataset.artInstance, Object.entries(JSON.parse(dot.dataset.artCatalog)));
+    for (const frame of mark ? document.querySelectorAll("iframe.artifact[data-art-instance]") : []) {
+      if (!frame._artifactLoaded || document.visibilityState !== "visible"
+          || !frame.getClientRects().length || frame.closest("[inert]")) continue;
+      const { artInstance: name, artSlug: slug, artVersion: version } = frame.dataset;
+      const seen = seenArtifacts(name);
+      if (seen[slug] === version) continue;
+      seen[slug] = version;
+      try { localStorage.setItem(artifactSeenKey(name), JSON.stringify(seen)); }
+      catch (e) { /* use this page's memory */ }
+    }
+    for (const select of document.querySelectorAll("[data-art-picker]")) {
+      const seen = seenArtifacts(select.dataset.artPicker);
+      for (const option of select.querySelectorAll("[data-art-version]")) {
+        const title = option.dataset.artTitle;
+        const label = seen[option.value] === option.dataset.artVersion ? title : `● ${title} (changed)`;
+        if (option.textContent !== label) option.textContent = label;
+      }
+    }
+    for (const dot of document.querySelectorAll("[data-art-catalog]")) {
+      const seen = seenArtifacts(dot.dataset.artInstance);
+      dot.hidden = !Object.entries(JSON.parse(dot.dataset.artCatalog)).some(([slug, version]) => seen[slug] !== version);
+    }
+  }
+
+  document.addEventListener("shaft:swapped", ev => {
+    if (ev.target.id === "docs" || ev.target.closest?.(".artstage") || ev.target.querySelector?.("[data-art-picker]"))
+      syncArtifacts();
+  });
+  document.addEventListener("load", ev => {
+    if (!ev.target.matches?.("iframe.artifact")) return;
+    ev.target._artifactLoaded = true;
+    syncArtifacts();
+  }, true);
+  // A frame drawn with the page may finish before the deferred script attaches its load listener.
+  window.addEventListener("load", () => {
+    if (typeof document.querySelectorAll !== "function") return;
+    for (const frame of document.querySelectorAll("iframe.artifact")) frame._artifactLoaded = true;
+    syncArtifacts();
+  }, { once: true });
+  document.addEventListener("visibilitychange", syncArtifacts);
+  // What the operator selected in an artifact's page, reported by the supervisor's script in it (artifacts.py
+  // SELECTION_JS). Only from one of this page's artifact frames, and only its shape is trusted: three strings within
+  // the anchor's limits. The page could send it too; at most it proposes a quote, which the comment box shows.
+  window.addEventListener("message", ev => {
+    const frame = [...document.querySelectorAll("iframe.artifact")].find(f => f.contentWindow === ev.source);
+    const m = ev.data;
+    if (!frame || !m || typeof m !== "object" || m.shaft !== "selection") return;
+    const points = s => Array.from(s).length;          // code points, as the server counts an anchor
+    const ok = ["exact", "prefix", "suffix"].every(k => typeof m[k] === "string")
+      && m.exact.length <= 8000 && points(m.exact) <= 2000 && points(m.prefix) <= 32 && points(m.suffix) <= 32;
+    if (!ok) return;
+    const doc = `notes/artifacts/${frame.dataset.artSlug}/`;
+    for (const view of document.querySelectorAll("[data-art-comment]")) {
+      if (view.dataset.doc !== doc) continue;
+      const button = view.querySelector("[data-comment-selection]");
+      if (!button) continue;
+      const exact = m.exact.trim();
+      button.hidden = !exact;
+      button.dataset.anchor = exact ? JSON.stringify({ exact, prefix: m.prefix, suffix: m.suffix, start: 0 }) : "";
+      button.title = exact ? `Comment on “${exact.slice(0, 80)}${exact.length > 80 ? "…" : ""}”` : "";
+    }
+  });
+  window.addEventListener("storage", ev => {
+    if (ev.key === null || ev.key.startsWith("shaft.artifacts.seen.")) {
+      artifactSeen.clear();
+      syncArtifacts(false);
+    }
+  });
+
   // A text file the instance sent opens read-only in the same panel instead of downloading; ⌘/Ctrl-click still
   // follows the link (a download), and so does a page without the panel.
   document.addEventListener("click", (ev) => {
@@ -2561,6 +2773,7 @@
     leaveDoc(() => {                                // an unsaved edit asks first, as opening another document does
       docsPoll(panel, "", "", att);
       const u = new URL(location.href);
+      u.searchParams.delete("art");
       u.searchParams.delete("doc");
       u.searchParams.delete("thread");
       u.searchParams.delete("dir");
@@ -2680,7 +2893,7 @@
         attrs: ["role", "aria-modal", "aria-label", "tabindex", "aria-owns"].map(k => [k, panel.getAttribute(k)]) };
       panel.setAttribute("role", "dialog");
       panel.setAttribute("aria-modal", "true");
-      panel.setAttribute("aria-label", kind === "nav" ? "Chats and pages" : "Documents");
+      panel.setAttribute("aria-label", kind === "nav" ? "Chats and pages" : "Documents and artifacts");
       panel.setAttribute("tabindex", "-1");
       if (kind === "docs") panel.setAttribute("aria-owns", "comment-box comment-sel quote-reply");
       // Isolate siblings at each level, never an ancestor of the dialog. Leave live regions on body audible. A
@@ -2725,6 +2938,9 @@
     const grid = document.querySelector(".chatgrid");
     if (!grid) return;
     if (!on) {
+      // An artifact over the window (no browser full screen) leaves it with the drawer
+      const stage = grid.querySelector?.(".artstage.is-full");
+      if (stage && document.fullscreenElement !== stage) stageShown(stage, false);
       grid.classList.remove("docfullscreen");
       // An editor with nothing changed closes with the panel; one with changes stays (its draft is kept), and the
       // panel keeps waiting for it (busyIn): left open unchanged, it froze the panel for good (W4)
@@ -2739,6 +2955,7 @@
     }
     catch (e) { /* no storage: it opens again on the next page */ }
     syncSheets(opener);
+    if (typeof syncArtifacts === "function") syncArtifacts();    // a shown frame counts as seen (absent in tests' excerpts)
   }
   function autoDocs(grid) {
     let closed = grid.classList.contains("hidedocs"), opened = false;
@@ -2814,6 +3031,7 @@
   document.addEventListener("keydown", (ev) => {
     if (!sheet || ev.defaultPrevented) return;
     if (ev.key === "Escape") {
+      if (sheet.kind === "docs" && sheet.panel.querySelector?.(".artstage.is-full")) return;
       ev.preventDefault();
       if (sheet.kind === "nav") showNav(false);
       else if (document.querySelector(".chatgrid").classList.contains("docfullscreen")) fullscreenDoc(false);
@@ -2882,7 +3100,7 @@
       const docsPanel = document.getElementById("docs");
       if (docsPanel) docsPanel.dataset.shown = docsPanel.dataset.poll;   // drawn with the page: not loading
       const asked = new URL(location.href).searchParams;
-      if (asked.get("doc") || asked.get("att") || asked.get("dir")) showDocs(true);
+      if (asked.has("art") || asked.get("doc") || asked.get("att") || asked.get("dir")) showDocs(true);
       else {
         autoDocs(grid);
         syncSheets();
@@ -2901,6 +3119,7 @@
     if ("serviceWorker" in navigator) {             // the app's shell: offline page and cached static files
       navigator.serviceWorker.register("/sw.js").catch(() => { /* not over https, or refused: the page works */ });
     }
+    syncArtifacts();
     document.querySelectorAll("[data-poll]").forEach(poll);
     document.querySelectorAll("[data-follow]").forEach(el => { decorate(el); openFeed(el); syncQueue(el); });
     unreadState();                                  // after openFeed: what it scrolled past is now seen

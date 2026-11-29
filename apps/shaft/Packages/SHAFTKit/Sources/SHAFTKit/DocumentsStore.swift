@@ -5,7 +5,7 @@ import Observation
 /// document again afterwards (§10.6), so the threads and the sha on screen are the server's.
 @MainActor
 @Observable
-public final class DocumentsStore {
+public final class DocumentsStore: CommentWriting {
     /// A save the server refused because the document changed since it was read (`409 stale`, §10.4): what it has now
     /// (`sha`, nil when creating over an existing one) and what it has that the app's text has not (`diff`).
     public struct Conflict: Sendable, Equatable {
@@ -101,12 +101,8 @@ public final class DocumentsStore {
 
     // MARK: Comments (§10.6)
 
-    /// How a post goes: kept unsent (`""`), now (a chat message) or for the next cycle.
-    public enum Delivery: String, Sendable, CaseIterable {
-        case keep = ""
-        case now
-        case cycle
-    }
+    /// How a post goes (CommentDelivery).
+    public typealias Delivery = CommentDelivery
 
     /// A new thread on the open document (`anchor` nil: on the whole document).
     @discardableResult

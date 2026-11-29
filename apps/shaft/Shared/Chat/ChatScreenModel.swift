@@ -46,6 +46,12 @@ final class ChatScreenModel {
     /// device.
     var shownDocument: String?
     var openThread: String?
+    /// The artifact to open in the side panel (a card's tap, a comment chip), taken by the artifacts panel.
+    var openArtifactRequest: String?
+    /// The artifact on show in the panel: it opens again when the Artifacts segment or the panel comes back.
+    var shownArtifact: String?
+    /// The documents folder on show (no document open): it opens again when the Documents segment comes back.
+    var shownFolder: String?
     /// The documents cover the chat (a sheet on a phone) rather than sit beside it: then they close to show the
     /// composer after ↩ Reply, and the chat is not watched while they are open (`watch=0`, §4).
     var documentsCover = false
@@ -146,7 +152,19 @@ final class ChatScreenModel {
         }
     }
 
+    func openArtifact(_ slug: String, thread: String? = nil) {
+        openThread = thread
+        sidePanel = .artifacts
+        openArtifactRequest = slug
+        showDocuments = true
+    }
+
     func openDocument(_ path: String, thread: String? = nil) {
+        // A comment thread on an artifact names the artifact's folder (notes/artifacts/<slug>/), not a document
+        if let slug = ArtifactTarget.slug(of: path) {
+            openArtifact(slug, thread: thread)
+            return
+        }
         sidePanel = .documents
         openDocument = path
         openThread = thread

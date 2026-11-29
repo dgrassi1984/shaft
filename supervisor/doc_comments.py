@@ -37,11 +37,35 @@ def _id(value: str, pattern: re.Pattern, kind: str) -> None:
         raise Refused(f"invalid {kind}")
 
 
+ARTIFACT = re.compile(r"notes/artifacts/([a-z0-9][a-z0-9_-]{0,63})/?")
+
+
+def is_artifact(doc: str) -> bool:
+    """A thread on an artifact: its `doc` is the artifact's folder, notes/artifacts/<slug>/ (never a document's path,
+    which ends in .md). Such a thread is on the whole artifact: its page runs sandboxed, so there is no selection to
+    anchor to."""
+    return bool(ARTIFACT.fullmatch(doc or ""))
+
+
 def _rel(doc: str) -> str:
+    if isinstance(doc, str) and (m := ARTIFACT.fullmatch(doc.strip())):
+        return f"notes/artifacts/{m[1]}/"
     try:
         return docs._rel(doc)
     except docs.Refused as e:
         raise Refused(str(e)) from None
+
+
+def where(doc: str) -> str:
+    """What the thread is on, as the instance finds it in its folder."""
+    return doc if is_artifact(doc) else f"notes/docs/{doc}"
+
+
+def copy_path(doc: str) -> str:
+    """The instance's copy of a document's or an artifact's comments."""
+    if is_artifact(doc):
+        return f"notes/artifact-comments/{ARTIFACT.fullmatch(doc)[1]}.md"
+    return f"notes/comments/{doc}"
 
 
 def _text(text: str) -> None:
@@ -205,7 +229,7 @@ def set_state(name: str, thread: str, state: str) -> None:
         if item["state"] != state:
             item["state"] = state
             verb = "resolved" if state == "resolved" else "reopened"
-            store["notices"].append(f"[The operator {verb} {thread} on notes/docs/{item['doc']}]")
+            store["notices"].append(f"[The operator {verb} {thread} on {where(item['doc'])}]")
 
 
 def take_notices(name: str) -> list[str]:
@@ -240,10 +264,22 @@ def waiting(name: str, exclude: str = "") -> str:
                 found.setdefault(t["doc"], []).append(tid)
     if not found:
         return ""
-    where = "; ".join(f"notes/docs/{doc} ({', '.join(sorted(ids, key=lambda i: int(i[1:])))}) in notes/comments/{doc}"
-                      for doc, ids in sorted(found.items()))
-    return (f"[Open comments the operator left on documents without sending them: {where}. Answer one in your final "
-            'reply under a line "### c<n>" when you take it up.]')
+    listed = "; ".join(f"{where(doc)} ({', '.join(sorted(ids, key=lambda i: int(i[1:])))}) in {copy_path(doc)}"
+                       for doc, ids in sorted(found.items()))
+    return (f"[Open comments the operator left on documents or artifacts without sending them: {listed}. Answer one "
+            'in your final reply under a line "### c<n>" when you take it up.]')
+
+
+def revisions(name: str) -> dict[str, str]:
+    """{doc: a digest of its threads}: it moves whenever a post is added, edited, sent or answered or a thread's state
+    changes, so an app showing an artifact reads its threads again only then (the artifact's own version does not move
+    when the instance answers a comment on it)."""
+    import hashlib
+    by_doc: dict[str, list] = {}
+    for t in threads(name):
+        by_doc.setdefault(t["doc"], []).append(t)
+    return {doc: hashlib.sha256(json.dumps(items, sort_keys=True, default=str).encode()).hexdigest()[:16]
+            for doc, items in by_doc.items()}
 
 
 def open_counts(name: str) -> dict[str, int]:
@@ -273,6 +309,25 @@ def _quote(text: str) -> str:
     return f"\n{fence}\n{text}\n{fence}\n"
 
 
+def _where_in_doc(name: str, doc: str, anchor: dict) -> str:
+    """For an anchored comment on a document: whether its text is in the raw file, and which one when it is there
+    more than once."""
+    exact = anchor["exact"]
+    try:
+        raw, _ = docs.read(name, doc)
+    except docs.Refused as e:
+        raise Refused(str(e)) from None
+    raw = raw or ""
+    first = raw.find(exact)
+    if first < 0:
+        return "\n[This is the text as shown on screen, not a literal quote from the raw file.]"
+    if raw.find(exact, first + 1) >= 0:
+        # One line each, as JSON strings: a fenced block per neighbour read as two more quotes (seen 2026-10-20)
+        return (f"\n[It occurs more than once; this one is between {json.dumps(anchor['prefix'], ensure_ascii=False)}"
+                f" and {json.dumps(anchor['suffix'], ensure_ascii=False)}.]")
+    return ""
+
+
 def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
     """One comment's message, including the answer convention on every send. `cycle`: sent for the instance's next
     cycle (web_chat.send_comment_background), where it answers with send_message, not a chat reply."""
@@ -283,30 +338,26 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
             raise Refused("post belongs to another thread")
         prior = thread["posts"][:thread["posts"].index(post)]
     who = "The operator" if post["by"] == "operator" else post["by"]
-    where = f"notes/docs/{thread['doc']} ({tid})"
+    on = f"{where(thread['doc'])} ({tid})"
     if prior:
-        intro = f"[{who} replied on {where}:]"
+        intro = f"[{who} replied on {on}:]"
         last = next((p for p in reversed(prior) if p.get("turn")), None)
         if last:
             intro += f"\n[Last answer:]\n{_quote(last['text'])}"
     elif thread["anchor"] is None:
-        intro = f"[{who} commented on {where}, on the whole document:]"
+        whole = "the whole artifact (its page, index.html and what it shows)" if is_artifact(thread["doc"]) \
+            else "the whole document"
+        intro = f"[{who} commented on {on}, on {whole}:]"
     else:
         anchor = thread["anchor"]
         exact = anchor["exact"]
-        intro = f"[{who} commented on {where}, on the text {_quote(exact)}:]"
-        try:
-            raw, _ = docs.read(name, thread["doc"])
-        except docs.Refused as e:
-            raise Refused(str(e)) from None
-        raw = raw or ""
-        first = raw.find(exact)
-        if first < 0:
-            intro += "\n[This is the text as shown on screen, not a literal quote from the raw file.]"
-        elif raw.find(exact, first + 1) >= 0:
-            # One line each, as JSON strings: a fenced block per neighbour read as two more quotes (seen 2026-10-20)
-            intro += (f"\n[It occurs more than once; this one is between {json.dumps(anchor['prefix'], ensure_ascii=False)}"
-                      f" and {json.dumps(anchor['suffix'], ensure_ascii=False)}.]")
+        intro = f"[{who} commented on {on}, on the text {_quote(exact)}:]"
+        if is_artifact(thread["doc"]):          # text as the page showed it (its data may have put it there)
+            intro += (f"\n[This is text the page showed, between {json.dumps(anchor['prefix'], ensure_ascii=False)} "
+                      f"and {json.dumps(anchor['suffix'], ensure_ascii=False)}: it may come from its data, not "
+                      "from index.html as written.]")
+        else:
+            intro += _where_in_doc(name, thread["doc"], anchor)
     body = "> " + post["text"] if "\n" not in post["text"] else _quote(post["text"])
     if cycle:
         contract = (f'[Answer it with send_message to the operator, under a line "### {tid}" in your message. Open a '
@@ -401,7 +452,7 @@ def parse_answer(name: str, answer: str, sent_ids: list, started_by: str | None 
 
 
 def _copy(items: list[dict], doc: str) -> str:
-    out = [f"# Comments on notes/docs/{doc}"]
+    out = [f"# Comments on {where(doc)}"]
     if any(t["state"] == "open" for t in items):
         out.append('Every comment of an open thread is here, sent as a message or not. Answer one in your final chat '
                    'reply under a line "### c<n>".')
@@ -411,7 +462,8 @@ def _copy(items: list[dict], doc: str) -> str:
         if not posts:
             continue
         out.append(f"## {thread['id']} ({thread['state']})")
-        out.append("On " + _quote(thread["anchor"]["exact"]) if thread["anchor"] else "On the whole document.")
+        out.append("On " + _quote(thread["anchor"]["exact"]) if thread["anchor"]
+                   else "On the whole artifact." if is_artifact(doc) else "On the whole document.")
         for post in posts:
             how = post.get("turn") or post.get("sent") or "not sent as a message"
             out.append(f"### {post['by']} · {post['ts']} · {how}\n\n{post['text']}")
@@ -433,9 +485,9 @@ def sync_copy(name: str, doc: str) -> None:
         items.sort(key=lambda t: (t["state"] != "open", int(t["id"][1:])))
         try:
             root = core.instance_root(name)
-            rel = f"notes/comments/{doc}"
+            rel = copy_path(doc)
             path = core.contained(root, *Path(rel).parts)
             with core.config_lock(path):
                 core.safe_write_bytes(root, rel, _copy(items, doc).encode())
         except (core.UnsafePath, OSError) as e:
-            raise Refused(f"notes/comments/{doc}: {e}") from None
+            raise Refused(f"{copy_path(doc)}: {e}") from None

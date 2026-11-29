@@ -72,6 +72,36 @@ def _docs_now(name: str) -> dict[str, str]:
         return {}
 
 
+def _artifacts_now(name: str) -> dict[str, str] | None:
+    """The instance's artifacts as they are ({slug: version}); a reply's artifact cards are what changed. None when they
+    cannot be read: that reply then shows no artifact card, rather than every artifact as made by it. Never fails a
+    reply."""
+    from . import artifacts
+    try:
+        return artifacts.snapshot(name)
+    except (Exception, SystemExit) as e:          # noqa: BLE001 — as _docs_now
+        log(f"web: could not read {name}'s artifacts: {type(e).__name__}: {e}")
+        return None
+
+
+def _before(name: str) -> dict:
+    """What a reply compares with when it ends: the documents and artifacts as they were when it began."""
+    return {"docs_before": _docs_now(name), "artifacts_before": _artifacts_now(name)}
+
+
+def _artifacts_made(name: str, before: dict | None) -> list[dict]:
+    """The artifacts a reply created or changed ({slug, title, created}); none when the reply recorded no `before`
+    (one begun before this was deployed), so an upgrade never shows every artifact as made by it."""
+    if before is None:
+        return []
+    from . import artifacts
+    try:
+        return artifacts.changed(before, artifacts.listing(name))
+    except (Exception, SystemExit) as e:          # noqa: BLE001
+        log(f"web: could not read {name}'s artifacts: {type(e).__name__}: {e}")
+        return []
+
+
 def _dir() -> Path:
     return SUP_DIR / "web" / "chats"
 
@@ -611,6 +641,8 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                       "activity": list(t.get("activity") or []), "incomplete": bool(t.get("content") and t.get("note")),
                       "failure": failure(name, t, archived or _turn_cleared(chat, k), k, turns[k - 1] if k else None),
                       "docs": [{"path": d["path"], "created": bool(d.get("created"))} for d in t.get("docs") or []],
+                      "artifacts": [{"slug": a["slug"], "title": a.get("title") or a["slug"], "created": bool(a.get("created"))}
+                                    for a in t.get("artifacts") or []],
                       "answered": [{"id": c["id"], "doc": c["doc"]} for c in t.get("answered") or []],
                       "opened": [{"id": c["id"], "doc": c["doc"]} for c in t.get("opened") or []],
                       "rating": _rating(ratings.get(feedback.key({"kind": "chat", "chat": chat["id"], "k": k})), pending),
@@ -900,7 +932,7 @@ def reap() -> None:
             c["state"], c["reply"] = "idle", None
             if _flush_queue(c):                     # #70: what was queued for after that reply goes now
                 c["state"], c["reply"] = "replying", {"started": _now(), "activity": [], "answer": "",
-                                                      "interjections": 0, "docs_before": _docs_now(c["instance"]),
+                                                      "interjections": 0, **_before(c["instance"]),
                                                       "asked": [len(c["turns"]) - 1], "turn_start": len(c["turns"])}
                 save(c)
                 _start(c["id"])
@@ -1275,7 +1307,7 @@ def _run(relay: Relay) -> None:
                             chat = load(cid)
                             chat["reply"]["waiting"] = None if phase == "started" else phase
                             if phase == "started":
-                                chat["reply"]["docs_before"] = _docs_now(chat["instance"])
+                                chat["reply"].update(_before(chat["instance"]))
                             save(chat)
                 # `started` only tells this relay the reply holds the instance now: not a line for the apps to show
                 if isinstance(se, dict) and se.get("type") in STREAM_EVENTS and se.get("phase") != "started":
@@ -1380,6 +1412,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                      **({"asked": asked} if asked else {})}
         from . import docs
         made = [] if reply.get("waiting") else docs.changed(reply.get("docs_before") or {}, _docs_now(chat["instance"]))
+        built = [] if reply.get("waiting") else _artifacts_made(chat["instance"], reply.get("artifacts_before"))
         # What this reply answered: the user turns since the previous answer. Only one the operator wrote counts as
         # their reply to the welcome (_first_reply) — never the opening alone.
         previous = max((i for i, t in enumerate(chat["turns"]) if t["role"] == "assistant"), default=-1)
@@ -1387,7 +1420,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                                    for t in chat["turns"][previous + 1:])
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(),
                               "activity": activity[-200:], "note": note, **cause,
-                              **({"docs": made} if made else {})})
+                              **({"docs": made} if made else {}), **({"artifacts": built} if built else {})})
         chat["state"], chat["reply"] = "idle", None
         # An API older than the web UI does not say what it heard: then no second reply, rather than one per message.
         # A refused one is unheard even then: the API never passed it on.
@@ -1403,7 +1436,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                      + ([len(chat["turns"]) - 1] if queued else []))
             chat["state"], chat["reply"] = "replying", {"started": _now(), "activity": [], "answer": "",
                                                         "interjections": 0, "followup": unheard,
-                                                        "docs_before": _docs_now(chat["instance"]),
+                                                        **_before(chat["instance"]),
                                                         **_reply_comments(late), "asked": asked,
                                                         "turn_start": len(chat["turns"])}
         save(chat)
@@ -1912,7 +1945,7 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                      if chat["turns"][k]["role"] == "user" and not chat["turns"][k].get("interjected")
                      and not chat["turns"][k].get("retried")]
             chat["state"], chat["reply"] = "replying", {"started": _now(), "activity": [], "answer": "", "interjections": 0,
-                                                        "docs_before": _docs_now(name),
+                                                        **_before(name),
                                                         **_reply_comments([chat["turns"][k] for k in asked]),
                                                         "asked": asked,     # what Retry sends again if it fails (#16)
                                                         "turn_start": len(chat["turns"])}
@@ -1974,7 +2007,7 @@ def _ask_opening(chat: dict, content: str) -> None:
     """The hidden opening turn, and the chat replying to it (the caller saves it, then starts the relay)."""
     chat["turns"].append({"role": "user", "content": content, "shown": "", "hidden": True, "ts": _now()})
     chat["state"], chat["reply"] = "replying", {"started": _now(), "activity": [], "answer": "", "interjections": 0,
-                                                "docs_before": _docs_now(chat["instance"]), **_reply_comments([]),
+                                                **_before(chat["instance"]), **_reply_comments([]),
                                                 "turn_start": len(chat["turns"])}
 
 

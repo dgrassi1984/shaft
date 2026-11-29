@@ -95,8 +95,8 @@ or Tailscale Funnel.
   from what it read on the web. They run with nothing of yours: the web UI serves each with its own
   Content-Security-Policy, `sandbox allow-scripts` (an opaque origin with no cookie or storage) and `default-src
   'none'` (nothing loaded), served only as a frame of the web UI (opened on its own it is refused); the apps load it
-  as a string in a web view with no persistent storage, a rule list that blocks every load and no script handler,
-  never with the bearer, and open a link it follows only after you confirm the address. A page can still follow a
+  as a string in a web view with no persistent storage, a rule list that blocks every load and one script handler
+  that only takes the text you selected (below), never with the bearer, and open a link it follows only after you confirm the address. A page can still follow a
   link inside its own frame, so it can show you another site there; what it holds is its instance's, which the
   instance could send anywhere itself.
 
@@ -106,6 +106,12 @@ Off by default. `shaft web on --local`, which the Mac app's installer runs, sets
 the same Mac then reaches `/app/v1` at `http://127.0.0.1:8785` without Tailscale. Only `/app/v1` takes this path: the
 web UI pages keep every tailnet check, and answer no one until `shaft web on` records a tailnet name.
 
+  The supervisor adds one script of its own to every artifact page (`artifacts.SELECTION_JS`): it reports the text you
+  select there, and up to 32 characters around it, to the page around the frame (`postMessage`) or to the apps' handler,
+  so you can comment on that text. It sends nothing else and receives nothing; the web UI takes such a report only from
+  one of its artifact frames, and both check only its shape (three strings within a comment anchor's limits). The
+  page's own code can send the same report, so at most it can propose a quote, which you see in the comment before
+  sending it.
 - **Who can use it.** A request whose `Host` is `127.0.0.1` or `localhost` at the web port. The tailnet login and host
   checks are skipped, so a paired device's bearer is the only credential, and every route needs it. Such a device is
   made by `shaft web pair --local`, which prints its secret once and needs the login `operator@local` that `shaft api

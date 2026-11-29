@@ -201,7 +201,7 @@ def command(name: str, action: str | None, path: str | None, file: str | None, e
                 if not path:
                     raise Refused("comments --sync needs PATH")
                 doc_comments.sync_copy(name, path)
-                print(f"{name}: notes/comments/{_rel(path)} rewritten")
+                print(f"{name}: {doc_comments.copy_path(doc_comments._rel(path))} rewritten")
             else:
                 for thread in doc_comments.threads(name, path):
                     first = thread["posts"][0]["text"].splitlines()[0]

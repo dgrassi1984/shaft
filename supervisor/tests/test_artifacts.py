@@ -6,10 +6,12 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlencode
 
 from supervisor import artifacts, web
 from supervisor.web import Request
@@ -65,7 +67,7 @@ class ArtifactsTest(unittest.TestCase):
         data = re.search(r"window\.SHAFT_DATA=(.*?);window\.SHAFT_ARTIFACT=", doc)[1]
         self.assertNotIn("<", data)
         self.assertEqual(json.loads(data)["note"], "</script><script>alert(1)</script>")
-        self.assertEqual(doc.count("</script>"), 2)        # the head's own and lib.js's: nothing the data opened
+        self.assertEqual(doc.count("</script>"), 3)        # the head's two (data, selection) and lib.js's: nothing the data opened
 
     def test_what_a_page_lacks_or_wants_from_the_network_is_said_never_dropped_silently(self):
         self.put("board", index_html='<html><head><script src="chart.js"></script>'
@@ -255,7 +257,7 @@ class RoutesTest(test_app_api.AppTest):
         self.assertLess(stage.index("part=frame"), stage.index('<iframe class="artifact"'))
         self.assertNotIn("part=list", stage)
         listed = body[:body.index('<div class="artstage"')]
-        self.assertIn('<strong aria-current="page">Board</strong>', listed)    # the one shown, said to a screen reader
+        self.assertIn('selected aria-current="page">Board</option>', listed)    # the one shown, said to a screen reader
         self.assertNotIn("<th>Folder</th>", listed)                               # its folder name is only in the URL
         frame = re.search(r"<iframe [^>]*>", stage)[0]
         self.assertIn('sandbox="allow-scripts"', frame)          # nothing more for the page: the stage asks, not it
@@ -300,6 +302,94 @@ class RoutesTest(test_app_api.AppTest):
         self.assertEqual(moved.status, 200)
         self.assertIn(artifacts.summary("wisp", "board")["version"], moved.body.decode())
 
+    def test_the_drawer_and_tab_share_a_newest_first_picker_and_sandboxed_preview(self):
+        other = self.inst / "wisp" / "notes" / "artifacts" / "other"
+        other.mkdir()
+        (other / "index.html").write_text("<title>Forecast &amp; costs</title>")
+        for path in ("/i/wisp/artifacts?a=board", "/fragment/docs/wisp?art=board"):
+            r = self.req(path, cookie=self.cookie)
+            self.assertEqual(r.status, 200, r.body)
+            html = r.body.decode()
+            self.assertIn('<select data-art-picker="wisp"', html)
+            self.assertLess(html.index('<option value="other"'), html.index('<option value="board"'))
+            self.assertIn('>Forecast &amp; costs</option>', html)
+            self.assertIn('selected aria-current="page">Board</option>', html)
+            [frame] = re.findall(r"<iframe [^>]+>", html)
+            self.assertEqual(re.findall(r'sandbox="([^"]+)"', frame), ["allow-scripts"])
+            self.assertIn('referrerpolicy="no-referrer"', frame)
+            self.assertIn('src="/i/wisp/artifact?a=board&amp;v=', frame)
+            self.assertIn('data-fullscreen="artstage"', html)
+
+        r = self.req("/i/wisp/chat?art=board", cookie=self.cookie)
+        self.assertEqual(r.status, 200, r.body)
+        self.assertIn(b'data-poll="/fragment/docs/wisp?art=board"', r.body)
+        self.assertIn(b'data-drawer-artifacts data-focus="drawer-artifacts" aria-pressed="true"', r.body)
+
+    def test_the_deleted_frame_part_marks_the_slug_whose_live_iframe_should_stay(self):
+        url = "/fragment/artifacts/wisp?a=board&part=frame"
+        current = self.req(url, cookie=self.cookie)
+        self.assertIn(b'data-art-slug="board"', current.body)
+        (self.inst / "wisp" / "notes" / "artifacts" / "board" / "index.html").unlink()
+        gone = self.req(url, cookie=self.cookie, headers={"if-none-match": current.headers["ETag"]})
+        self.assertEqual(gone.status, 200)
+        self.assertIn(b'data-art-missing="board">This artifact is not there any more', gone.body)
+        self.assertIn(b'<span hidden data-art-last>: what shows is its last version</span>', gone.body)
+        self.assertNotIn(b"<iframe", gone.body)  # the browser keeps its mounted iframe instead of fetching a dead URL
+        again = self.req(url, cookie=self.cookie, headers={"if-none-match": gone.headers["ETag"]})
+        self.assertEqual(again.status, 304)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node to exercise the frame swap")
+    def test_the_browser_keeps_the_mounted_frame_and_reveals_the_deletion_warning(self):
+        js = (Path(web.__file__).parent / "web_static" / "web.js").read_text()
+        swap = js[js.index("  function swapArtifactFrame("):js.index("  const artifactSeen")]
+        # Exercise the production swap against the DOM contract, including the exact node that must stay mounted.
+        script = swap + r"""
+const assert = require("node:assert/strict");
+const frame = { dataset: { artSlug: "board" }, getAttribute: () => "/artifact?a=board&v=old" };
+const last = { hidden: true };
+const missing = { dataset: { artMissing: "board" }, querySelector: () => last };
+const content = { querySelector: selector => selector === "[data-art-missing]" ? missing : null };
+const template = { content };
+const document = { createElement: () => template };
+const part = {
+  childNodes: [frame],
+  querySelector: () => frame,
+  replaceChildren: () => assert.fail("replacing the iframe would unload it"),
+  insertBefore: (warning, retained) => {
+    assert.equal(warning, content);
+    assert.equal(retained, frame);
+    inserted = true;
+  },
+};
+let inserted = false;
+swapArtifactFrame(part, "deletion fragment");
+assert.equal(part.childNodes[0], frame);
+assert.equal(last.hidden, false);
+assert.equal(inserted, true);
+"""
+        result = subprocess.run(["node"], input=script, text=True, capture_output=True, check=False, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_web_comment_form_target_round_trips_without_an_anchor(self):
+        r = self.req("/fragment/docs/wisp?art=board", cookie=self.cookie)
+        target = re.search(rb'data-art-comment data-doc="([^"]+)" data-sha="([^"]+)"', r.body)
+        self.assertIsNotNone(target, r.body)
+        doc, sha = (value.decode() for value in target.groups())
+        self.assertEqual(doc, "notes/artifacts/board/")
+        self.assertIn(b'aria-label="Comment on the whole artifact"', r.body)
+        form = {"pid": "p-" + "9" * 16, "doc": doc, "sha": sha, "text": "Show the units"}
+        posted = self.req("/docs/wisp/comment", "POST", cookie=self.cookie, body=urlencode(form).encode(),
+                          headers={"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(self.cookie),
+                                   "content-type": "application/x-www-form-urlencoded"})
+        self.assertEqual(posted.status, 200, posted.body)
+        self.assertIn(b"notes/artifact-comments/", posted.body)
+        [thread] = self.get("/app/v1/artifacts/wisp/page?slug=board")["threads"]
+        self.assertIsNone(thread["anchor"])
+        self.assertEqual(thread["posts"][0]["text"], "Show the units")
+        drawer = self.req(f"/fragment/docs/wisp?art=board&thread={thread['id']}", cookie=self.cookie).body
+        for label in (b"the whole artifact", b"Show the units", b"Reply", b"Resolve", b"Next cycle"):
+            self.assertIn(label, drawer)
+
     def test_the_app_lists_and_fetches_it_as_json_never_as_a_page(self):
         listing = self.get("/app/v1/artifacts/wisp")
         self.assertEqual([a["slug"] for a in listing["artifacts"]], ["board"])
@@ -310,3 +400,85 @@ class RoutesTest(test_app_api.AppTest):
         self.assertEqual(self.api("/app/v1/artifacts/wisp/page?slug=../x").status, 409)
         self.assertEqual(self.api("/app/v1/artifacts/wisp/page").status, 400)
         self.assertEqual(self.api("/app/v1/artifacts/wisp", bearer=False).status, 401)
+
+    # -- comments on an artifact (operator, 2026-11-29: "commentare su un artifact come su un documento") ------------
+    def comment(self, text="Make the bars blue", **extra):
+        return self.api("/app/v1/docs/wisp/comment", "POST", {"pid": "p-" + "a" * 16, "doc": "notes/artifacts/board/",
+                                                               "sha": artifacts.summary("wisp", "board")["version"],
+                                                               "text": text, "send": "", **extra})
+
+    def test_a_comment_on_an_artifact_is_kept_listed_and_copied_for_the_instance(self):
+        r = self.comment()
+        self.assertEqual(r.status, 200, r.body)
+        page = self.get("/app/v1/artifacts/wisp/page?slug=board")
+        self.assertEqual(page["target"], "notes/artifacts/board/")
+        [thread] = page["threads"]
+        self.assertEqual((thread["doc"], thread["anchor"], thread["doc_changed"]), ("notes/artifacts/board/", None, False))
+        self.assertEqual(thread["posts"][0]["text"], "Make the bars blue")
+        self.assertEqual(self.get("/app/v1/artifacts/wisp")["artifacts"][0]["open_comments"], 1)
+        from supervisor import web_chat
+        web_chat._sync_copies.assert_called_with("wisp", ["notes/artifacts/board/"])   # the CLI writes the copy
+        from supervisor import docs
+        with mock.patch("builtins.print"):
+            self.assertEqual(docs.command("wisp", "comments", "notes/artifacts/board/", None, None, sync=True), 0)
+        copy = (self.inst / "wisp" / "notes" / "artifact-comments" / "board.md").read_text()
+        self.assertIn("# Comments on notes/artifacts/board/", copy)
+        self.assertIn("On the whole artifact.", copy)
+        self.assertIn("Make the bars blue", copy)
+        # a new version of the page: the thread says the artifact changed since
+        (self.inst / "wisp" / "notes" / "artifacts" / "board" / "data.json").write_text('{"n": 8}')
+        self.assertTrue(self.get("/app/v1/artifacts/wisp/page?slug=board")["threads"][0]["doc_changed"])
+
+    def test_an_artifact_comment_is_on_the_whole_artifact_and_names_it_to_the_instance(self):
+        from supervisor import doc_comments
+        self.assertEqual(self.comment().status, 200)
+        tid = doc_comments.threads("wisp", "notes/artifacts/board/")[0]["id"]
+        said = doc_comments.block("wisp", tid, "p-" + "a" * 16)
+        self.assertIn(f"commented on notes/artifacts/board/ ({tid}), on the whole artifact", said)
+        self.assertIn(f'"### {tid}"', said)
+        self.assertIn("notes/artifacts/board/", doc_comments.waiting("wisp"))
+        self.assertIn("notes/artifact-comments/board.md", doc_comments.waiting("wisp"))
+        # an instance's answer under ### cN lands in the thread, as for a document
+        result = doc_comments.parse_answer("wisp", f"### {tid}\nDone: the bars are blue now.", [tid], tid, "web-x#3")
+        self.assertEqual(result["answered"], [{"id": tid, "doc": "notes/artifacts/board/"}])
+        self.assertEqual(doc_comments.threads("wisp", "notes/artifacts/board/")[0]["posts"][-1]["by"], "wisp")
+
+    def test_a_comment_on_text_the_page_showed_is_anchored_and_named_so(self):
+        """Operator, 2026-11-29: "Devi trovare un modo per commentare la selezione" — the page's selection, reported by
+        the supervisor's script (SELECTION_JS), anchors the comment as a document's selection does."""
+        from supervisor import doc_comments
+        r = self.api("/app/v1/docs/wisp/comment", "POST", {
+            "pid": "p-" + "b" * 16, "doc": "notes/artifacts/board/", "sha": "x", "text": "Is this right?", "send": "",
+            "anchor": {"exact": "n=7", "prefix": "Total ", "suffix": " items", "start": 0}})
+        self.assertEqual(r.status, 200, r.body)
+        [thread] = self.get("/app/v1/artifacts/wisp/page?slug=board")["threads"]
+        self.assertEqual(thread["anchor"]["exact"], "n=7")
+        said = doc_comments.block("wisp", thread["id"], "p-" + "b" * 16)
+        self.assertIn(f'commented on notes/artifacts/board/ ({thread["id"]}), on the text "n=7"', said)
+        self.assertIn('between "Total " and " items"', said)
+        self.assertNotIn("raw file", said)                  # never read as a document's raw Markdown
+
+    def test_every_page_reports_its_selection_and_nothing_else(self):
+        page = artifacts.page("wisp", "board")["html"]
+        self.assertIn(artifacts.SELECTION_JS, page)
+        head = page[:page.index(artifacts.SELECTION_JS)]
+        self.assertIn('http-equiv="Content-Security-Policy"', head)       # under the page's policy, like its code
+        for sent in ("postMessage(m,'*')", "messageHandlers.shaftSelection"):
+            self.assertIn(sent, artifacts.SELECTION_JS)
+        for never in ("addEventListener('message'", "fetch(", "XMLHttpRequest", "cookie", "localStorage"):
+            self.assertNotIn(never, artifacts.SELECTION_JS)              # it only sends, and only the selection
+
+    def test_the_apps_demo_page_carries_the_same_selection_script(self):
+        """The demo's artifact (DemoServer.swift) is not assembled by the supervisor: it carries SELECTION_JS as written
+        here, so Comment on selection works in the demo too, and a change here must be copied there."""
+        demo = (Path(__file__).resolve().parents[2] / "apps/shaft/Packages/SHAFTKit/Sources/SHAFTKit/Demo/DemoServer.swift")
+        self.assertIn(artifacts.SELECTION_JS.replace("\\", "\\\\"), demo.read_text())
+
+    def test_an_artifact_target_is_never_taken_for_a_document(self):
+        from supervisor import doc_comments
+        self.assertTrue(doc_comments.is_artifact("notes/artifacts/board/"))
+        for doc in ("plan.md", "notes/artifacts/board/index.md", "notes/artifacts/../x/", "notes/artifacts/Board/"):
+            self.assertFalse(doc_comments.is_artifact(doc), doc)
+        self.assertEqual(doc_comments._rel("notes/artifacts/board"), "notes/artifacts/board/")
+        self.assertEqual(doc_comments.copy_path("plan.md"), "notes/comments/plan.md")
+

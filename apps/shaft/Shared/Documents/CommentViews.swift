@@ -8,8 +8,16 @@ struct CommentDraft: Identifiable, Equatable {
     var anchor: CommentAnchor?
     var thread: String?
     var editing: CommentPost?
+    /// A new thread on an artifact (always on the whole of it).
+    var onArtifact = false
 
     init(anchor: CommentAnchor?) { self.anchor = anchor }
+    init(artifact: Void) { onArtifact = true }
+    /// A new thread on text selected in an artifact's page.
+    init(artifactAnchor: CommentAnchor) {
+        anchor = artifactAnchor
+        onArtifact = true
+    }
     init(thread: String) { self.thread = thread }
     init(editing: CommentPost) { self.editing = editing }
 }
@@ -20,9 +28,10 @@ struct CommentDraft: Identifiable, Equatable {
 struct CommentThreadView: View {
     let thread: CommentThread
     let rendered: String
+    /// Where its actions write: the document's store, or the artifact's.
+    let docs: any CommentWriting
     var reply: () -> Void
     var edit: (CommentPost) -> Void
-    @Environment(DocumentsStore.self) private var docs
     @Environment(ChatScreenModel.self) private var screen
     @State private var deleting: CommentPost?
 
@@ -43,14 +52,19 @@ struct CommentThreadView: View {
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 if let anchor = thread.anchor {
                     QuotedPassage(text: anchor.exact)
-                    if Anchoring.locate(anchor, in: rendered) == nil {
+                    // An artifact's text is in its page, which this view does not read: never "no longer there"
+                    if ArtifactTarget.slug(of: thread.doc) == nil, Anchoring.locate(anchor, in: rendered) == nil {
                         Text("text no longer in the document").font(.caption).foregroundStyle(Color.warning)
                     }
+                } else if ArtifactTarget.slug(of: thread.doc) != nil {
+                    Text("on the whole artifact").font(.caption).foregroundStyle(Color.textSecondary)
                 } else {
                     Text("on the whole document").font(.caption).foregroundStyle(Color.textSecondary)
                 }
                 if thread.docChanged {
-                    Text("the document changed since this comment").font(.caption).foregroundStyle(Color.textSecondary)
+                    Text(ArtifactTarget.slug(of: thread.doc) != nil ? "the artifact changed since this comment"
+                         : "the document changed since this comment")
+                        .font(.caption).foregroundStyle(Color.textSecondary)
                 }
             }
             ForEach(thread.posts) { post in
@@ -209,7 +223,7 @@ struct CommentThreadsSheet: View {
             ScrollView {
                 VStack(spacing: Design.Space.s12) {
                     ForEach(threads) { thread in
-                        CommentThreadView(thread: thread, rendered: rendered,
+                        CommentThreadView(thread: thread, rendered: rendered, docs: docs,
                                           reply: { composing = CommentDraft(thread: thread.id) },
                                           edit: { post in composing = CommentDraft(editing: post) })
                     }
@@ -232,7 +246,7 @@ struct CommentThreadsSheet: View {
         .sheetFrame()
         .presentationDetents([.medium, .large])
         .sheet(item: $composing) { draft in
-            CommentComposer(draft: draft).environment(docs).environment(screen)
+            CommentComposer(draft: draft, docs: docs).environment(screen)
         }
     }
 }
@@ -241,12 +255,13 @@ struct CommentThreadsSheet: View {
 /// replies), in its next cycle, or not at all (it can read it); editing an unsent post saves it as a note.
 struct CommentComposer: View {
     let draft: CommentDraft
-    @Environment(DocumentsStore.self) private var docs
+    /// Where it writes: the document's store, or the artifact's.
+    let docs: any CommentWriting
     @Environment(ChatScreenModel.self) private var screen
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var sending = DocumentsStore.Delivery.now
+    @State private var sending = CommentDelivery.now
     @State private var busy = false
     @State private var problem: String?
     @FocusState private var focused: Bool
@@ -254,6 +269,7 @@ struct CommentComposer: View {
     private var title: String {
         if draft.editing != nil { return String(localized: "Edit comment") }
         if draft.thread != nil { return String(localized: "Reply") }
+        if draft.onArtifact { return String(localized: "Comment") }      // the sheet says it is on the whole artifact
         return draft.anchor == nil ? String(localized: "Comment on the document") : String(localized: "Comment")
     }
 
@@ -271,6 +287,10 @@ struct CommentComposer: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Design.Space.s16) {
                     if let anchor = draft.anchor { QuotedPassage(text: anchor.exact) }
+                    if draft.onArtifact && draft.anchor == nil {
+                        Text("On the whole artifact: say which part you mean, or select it in the page first.")
+                            .font(.footnote).foregroundStyle(Color.textSecondary)
+                    }
                     TextField("Your comment", text: $text, axis: .vertical)
                         .lineLimit(3...12)
                         .focused($focused)
@@ -314,9 +334,9 @@ struct CommentComposer: View {
     @ViewBuilder
     private var delivery: some View {
         let picker = Picker("Send", selection: $sending) {
-            Text("now").tag(DocumentsStore.Delivery.now)
-            Text("in its next cycle").tag(DocumentsStore.Delivery.cycle)
-            Text("don't send").tag(DocumentsStore.Delivery.keep)
+            Text("now").tag(CommentDelivery.now)
+            Text("in its next cycle").tag(CommentDelivery.cycle)
+            Text("don't send").tag(CommentDelivery.keep)
         }
         .labelsHidden()
         if typeSize.isAccessibilitySize {

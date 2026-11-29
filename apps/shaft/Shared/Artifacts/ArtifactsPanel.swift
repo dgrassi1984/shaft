@@ -2,21 +2,23 @@ import SHAFTKit
 import SwiftUI
 import WebKit
 
+/// The instance's artifacts in the side panel: the list, then one artifact with its comments. The store is the side
+/// panel's (SidePanel), so the open artifact stays open across segments; which one is open is the screen's
+/// (`shownArtifact`), so it opens again when the panel comes back.
 struct ArtifactsPanel: View {
+    let artifacts: ArtifactsStore
     @Environment(ChatScreenModel.self) private var screen
-    @State private var artifacts: ArtifactsStore
     @State private var path: [String] = []
-
-    init(store: InstancesStore, instance: String) {
-        _artifacts = State(initialValue: ArtifactsStore(client: store.client, instance: instance))
-    }
+    @State private var seen = ArtifactsSeen.shared
 
     var body: some View {
         NavigationStack(path: $path) {
             List(artifacts.list?.artifacts ?? []) { entry in
-                NavigationLink(value: entry.slug) { ArtifactRow(entry: entry) }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparatorTint(Color.hairline)
+                NavigationLink(value: entry.slug) {
+                    ArtifactRow(entry: entry, changed: seen.changed(screen.instance, entry))
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparatorTint(Color.hairline)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -41,35 +43,23 @@ struct ArtifactsPanel: View {
             }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                #if os(macOS)
-                InspectorHeader(title: "Artifacts", symbol: "xmark", label: "Close the artifacts",
-                                action: { screen.showDocuments = false }) { EmptyView() }
-                #else
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { screen.showDocuments = false } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Close the artifacts")
-                }
-                #endif
-            }
-            #if os(macOS)
+            .toolbar(.hidden, for: .navigationBar)      // the segment above names it; ✕ is beside the segments
+            #else
             .inspectorPage()
             #endif
         }
-        .onChange(of: path) {
-            if path.isEmpty { artifacts.close() }
+        .onAppear {
+            if let slug = screen.openArtifactRequest ?? screen.shownArtifact { path = [slug] }
+            screen.openArtifactRequest = nil
         }
-        .task {
-            await artifacts.refresh()
-            while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: .seconds(3))
-                } catch {
-                    break
-                }
-                await artifacts.follow()
-            }
+        .onChange(of: screen.openArtifactRequest) {
+            guard let slug = screen.openArtifactRequest else { return }
+            screen.openArtifactRequest = nil
+            path = [slug]
+        }
+        .onChange(of: path) {
+            screen.shownArtifact = path.last
+            if path.isEmpty { artifacts.close() }
         }
     }
 }
@@ -78,6 +68,8 @@ struct ArtifactsPanel: View {
 /// problems it has (what it names but lacks, or asks of the network), which the page lists above itself.
 private struct ArtifactRow: View {
     let entry: ArtifactEntry
+    /// Changed since this device last showed it (ArtifactsSeen).
+    var changed = false
     @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -89,10 +81,16 @@ private struct ArtifactRow: View {
                 .frame(width: iconWidth)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Design.Space.s4) {
-                Text(entry.title)
-                    .foregroundStyle(Color.textPrimary)
-                    .lineLimit(large ? nil : 1)
-                    .truncationMode(.tail)
+                HStack(spacing: Design.Space.s4) {
+                    Text(entry.title)
+                        .foregroundStyle(Color.textPrimary)
+                        .lineLimit(large ? nil : 1)
+                        .truncationMode(.tail)
+                    if changed {
+                        Circle().fill(Color.brand).frame(width: 7, height: 7)
+                            .accessibilityLabel("changed since you looked")
+                    }
+                }
                 Text("\(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))")
                     .font(Design.Text.metadata)
                     .foregroundStyle(Color.textSecondary)
@@ -108,6 +106,16 @@ private struct ArtifactRow: View {
 
     @ViewBuilder
     private var problemCount: some View {
+        if entry.openComments > 0 {
+            HStack(spacing: Design.Space.s4) {
+                Image(systemName: "text.bubble")
+                Text("\(entry.openComments)")
+            }
+            .font(Design.Text.pill)
+            .foregroundStyle(Color.brand)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(entry.openComments) open comments")
+        }
         if !entry.problems.isEmpty {
             HStack(spacing: Design.Space.s4) {
                 Image(systemName: "exclamationmark.triangle")
@@ -131,9 +139,16 @@ private struct ArtifactDetail: View {
     @State private var fullScreen = false
     #endif
 
+    @Environment(ChatScreenModel.self) private var screen
+    /// What is selected in the page now (its script reports it): Comment on the selection.
+    @State private var selection: CommentAnchor?
+
     var body: some View {
         let title = ArtifactPageView.title(of: slug, in: artifacts)
-        ArtifactPageView(slug: slug, artifacts: artifacts)
+        VStack(spacing: 0) {
+            ArtifactPageView(slug: slug, artifacts: artifacts, onSelection: { selection = $0 })
+            ArtifactComments(slug: slug, artifacts: artifacts, selection: selection)
+        }
             .navigationTitle(title)
             #if os(macOS)
             .toolbar {
@@ -172,6 +187,91 @@ private struct ArtifactDetail: View {
             }
             #endif
             .task { await artifacts.load(slug) }
+            // Shown at this version: no longer "changed" on this device (ArtifactsSeen). A new version drops the
+            // selection the old one reported: its quote may not be on the page any more.
+            .onChange(of: artifacts.open?.version) { selection = nil }
+            .onChange(of: artifacts.open?.version, initial: true) {
+                if let page = artifacts.open, page.slug == slug {
+                    ArtifactsSeen.shared.mark(screen.instance, slug: slug, version: page.version)
+                }
+            }
+    }
+}
+
+/// An artifact's comments, under its page: a bar with how many are open and Comment, which opens into its threads.
+/// A comment is on the whole artifact (its page runs sandboxed: no selection to anchor to); it reaches the instance as
+/// a document's comment does and is answered under "### cN" (doc_comments).
+private struct ArtifactComments: View {
+    let slug: String
+    let artifacts: ArtifactsStore
+    let selection: CommentAnchor?
+    @Environment(ChatScreenModel.self) private var screen
+    @State private var expanded = false
+    @State private var composing: CommentDraft?
+
+    var body: some View {
+        let threads = artifacts.open.flatMap { $0.slug == slug ? $0.threads : nil } ?? []
+        let open = threads.filter { $0.state == "open" }.count
+        VStack(spacing: 0) {
+            Divider().overlay(Color.hairline)
+            HStack(spacing: Design.Space.s12) {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack(spacing: Design.Space.s4) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.up").font(.caption)
+                        Image(systemName: "text.bubble")
+                        Text(threads.isEmpty ? String(localized: "No comments")
+                             : open == 1 ? String(localized: "1 open comment")
+                             : String(localized: "\(open) open comments"))
+                    }
+                    .foregroundStyle(threads.isEmpty ? Color.textSecondary : Color.textPrimary)
+                }
+                .buttonStyle(.plain)
+                .disabled(threads.isEmpty)
+                .accessibilityHint(expanded ? "Hides the comments" : "Shows the comments")
+                Spacer(minLength: 0)
+                if !screen.archived {
+                    if let selection {
+                        Button("Comment on selection") { composing = CommentDraft(artifactAnchor: selection) }
+                            .compactPrimary()
+                            .disabled(artifacts.open?.slug != slug)
+                            .accessibilityHint("Comments on “\(selection.exact.prefix(80))”")
+                    } else {
+                        Button("Comment") { composing = CommentDraft(artifact: ()) }
+                            .compactPrimary()
+                            .disabled(artifacts.open?.slug != slug)
+                    }
+                }
+            }
+            .font(.subheadline)
+            .padding(.horizontal, Design.Space.s12)
+            .padding(.vertical, Design.Space.s8)
+            if expanded && !threads.isEmpty {
+                ScrollView {
+                    VStack(spacing: Design.Space.s12) {
+                        ForEach(threads) { thread in
+                            CommentThreadView(thread: thread, rendered: "", docs: artifacts,
+                                              reply: { composing = CommentDraft(thread: thread.id) },
+                                              edit: { post in composing = CommentDraft(editing: post) })
+                        }
+                    }
+                    .padding(Design.Space.s12)
+                }
+                .frame(maxHeight: 320)
+            }
+        }
+        .background(Color.elevated)
+        .sheet(item: $composing) { draft in
+            CommentComposer(draft: draft, docs: artifacts).environment(screen)
+        }
+        // A chip ("answered c7") opened this artifact for one of its threads: show them
+        .onChange(of: threads.map(\.id), initial: true) { _, ids in
+            if let thread = screen.openThread, ids.contains(thread) {
+                expanded = true
+                screen.openThread = nil
+            }
+        }
     }
 }
 
@@ -181,6 +281,8 @@ private struct ArtifactDetail: View {
 struct ArtifactPageView: View {
     let slug: String
     let artifacts: ArtifactsStore
+    /// Told what is selected in the page (nil: nothing), for a comment on it; nil where comments are not offered.
+    var onSelection: ((CommentAnchor?) -> Void)? = nil
     @State private var rules: WKContentRuleList?
     @State private var rulesFailed = false
     @State private var link: URL?
@@ -225,7 +327,7 @@ struct ArtifactPageView: View {
                     .foregroundStyle(Color.danger)
                     .padding()
             } else if let page, let rules {
-                ArtifactWebView(page: page, rules: rules, openLink: { link = $0 })
+                ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: onSelection)
             } else if artifacts.error == nil {
                 ProgressView()
             }

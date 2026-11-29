@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 @MainActor @Observable
-public final class ArtifactsStore {
+public final class ArtifactsStore: CommentWriting {
     public private(set) var list: ArtifactsList?
     public private(set) var open: ArtifactPage?
     public private(set) var error: APIError?
@@ -90,7 +90,66 @@ public final class ArtifactsStore {
             return
         }
         stale = nil
-        if entry.version != page.version { await load(page.slug) }
+        // A new version, or its comments changed (the instance answered one without touching the page)
+        if entry.version != page.version || entry.commentsRev != page.commentsRev { await load(page.slug) }
+    }
+
+    // MARK: Comments (§10.6, on the whole artifact)
+
+    @discardableResult
+    public func comment(anchor: CommentAnchor?, text: String, send: CommentDelivery,
+                        pid: String = APIClient.newPid()) async -> Bool {
+        guard let page = open else { return false }
+        return await write { [self] in
+            _ = try await client.comment(instance, pid: pid, doc: page.target, anchor: anchor, sha: page.version,
+                                         text: text, send: send.rawValue)
+        }
+    }
+
+    @discardableResult
+    public func reply(thread: String, text: String, send: CommentDelivery,
+                      pid: String = APIClient.newPid()) async -> Bool {
+        await write { [self] in _ = try await client.reply(instance, pid: pid, thread: thread, text: text, send: send.rawValue) }
+    }
+
+    @discardableResult
+    public func edit(pid: String, text: String) async -> Bool {
+        await write { [self] in _ = try await client.editComment(instance, pid: pid, text: text) }
+    }
+
+    @discardableResult
+    public func deletePost(pid: String) async -> Bool {
+        await write { [self] in _ = try await client.deleteComment(instance, pid: pid) }
+    }
+
+    @discardableResult
+    public func sendPost(pid: String, when: CommentDelivery) async -> Bool {
+        await write { [self] in _ = try await client.sendComment(instance, pid: pid, when: when.rawValue) }
+    }
+
+    @discardableResult
+    public func setState(thread: String, resolved: Bool) async -> Bool {
+        await write { [self] in
+            _ = try await client.setThreadState(instance, thread: thread, state: resolved ? "resolved" : "open")
+        }
+    }
+
+    /// A comment write, then the open page (its threads) and the list (its count) read again. A failed write says
+    /// why in `error` and leaves the page as it is.
+    private func write(_ action: @escaping @MainActor () async throws -> Void) async -> Bool {
+        do {
+            try await action()
+        } catch {
+            if let apiError = APIError.from(error) { self.error = apiError }
+            return false
+        }
+        error = nil
+        if let slug = open?.slug, let page = try? await client.artifactPage(instance, slug: slug),
+           requestedSlug == slug {
+            open = page
+        }
+        try? await refreshList()
+        return true
     }
 
     private func refreshList() async throws {

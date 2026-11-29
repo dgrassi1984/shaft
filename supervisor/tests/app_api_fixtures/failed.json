@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "9f29e23e50434a83",
+  "version": "0dd028f1ca13c34d",
   "live": "",
   "reply": null,
   "chat": {
@@ -56,6 +56,7 @@
           "created": false
         }
       ],
+      "artifacts": [],
       "answered": [
         {
           "id": "c3",
@@ -137,6 +138,7 @@
         "links": []
       },
       "docs": [],
+      "artifacts": [],
       "answered": [],
       "opened": [],
       "rating": null,
@@ -187,6 +189,7 @@
         ]
       },
       "docs": [],
+      "artifacts": [],
       "answered": [],
       "opened": [],
       "rating": null,
@@ -224,6 +227,7 @@
         "links": []
       },
       "docs": [],
+      "artifacts": [],
       "answered": [],
       "opened": [],
       "rating": null,
