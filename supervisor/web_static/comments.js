@@ -273,7 +273,7 @@
     const artifact = !!view.hasAttribute?.("data-art-comment");
     const fields = mode === "edit" ? { pid: value.pid } : mode === "reply" ? { pid, thread: value.thread }
       : { pid, doc: view.dataset.doc, sha: view.dataset.sha,
-          ...(artifact ? {} : { anchor: JSON.stringify(value.anchor || null) }) };
+          ...(artifact && !value.anchor ? {} : { anchor: JSON.stringify(value.anchor || null) }) };
     const draftKey = `shaft.draft.comment.${JSON.stringify([name, view.dataset.doc, mode,
       mode === "edit" ? value.pid : mode === "reply" ? value.thread : value.anchor || null])}`;
     const form = document.createElement("form");
@@ -458,6 +458,11 @@
     else if (target.matches("[data-edit-post]")) {
       const post = [...view.querySelectorAll(".post[data-pid]")].find(p => p.dataset.pid === target.dataset.editPost);
       if (post) open(view, "edit", { pid: target.dataset.editPost, text: post.dataset.text ?? post.textContent.trim() });
-    } else open(view, "new");
+    } else {
+      // On an artifact, "Comment on the selection" carries the text its page reported (web.js, artifacts.SELECTION_JS)
+      let anchor = null;
+      try { anchor = target.dataset.anchor ? JSON.parse(target.dataset.anchor) : null; } catch (e) { anchor = null; }
+      open(view, "new", anchor ? { anchor } : {});
+    }
   });
 })();

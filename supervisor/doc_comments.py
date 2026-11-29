@@ -164,8 +164,6 @@ def add_thread(name: str, pid: str, doc: str, anchor: dict | None, sha: str, tex
             if any(p["pid"] == pid for p in thread["posts"]):
                 return tid
         doc = _rel(doc)
-        if is_artifact(doc) and anchor is not None:
-            raise Refused("a comment on an artifact is on the whole artifact (anchor null)")
         _anchor(anchor)
         _text(text)
         return _new(store, pid, doc, anchor, sha, text, by)
@@ -311,6 +309,25 @@ def _quote(text: str) -> str:
     return f"\n{fence}\n{text}\n{fence}\n"
 
 
+def _where_in_doc(name: str, doc: str, anchor: dict) -> str:
+    """For an anchored comment on a document: whether its text is in the raw file, and which one when it is there
+    more than once."""
+    exact = anchor["exact"]
+    try:
+        raw, _ = docs.read(name, doc)
+    except docs.Refused as e:
+        raise Refused(str(e)) from None
+    raw = raw or ""
+    first = raw.find(exact)
+    if first < 0:
+        return "\n[This is the text as shown on screen, not a literal quote from the raw file.]"
+    if raw.find(exact, first + 1) >= 0:
+        # One line each, as JSON strings: a fenced block per neighbour read as two more quotes (seen 2026-10-20)
+        return (f"\n[It occurs more than once; this one is between {json.dumps(anchor['prefix'], ensure_ascii=False)}"
+                f" and {json.dumps(anchor['suffix'], ensure_ascii=False)}.]")
+    return ""
+
+
 def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
     """One comment's message, including the answer convention on every send. `cycle`: sent for the instance's next
     cycle (web_chat.send_comment_background), where it answers with send_message, not a chat reply."""
@@ -335,18 +352,12 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
         anchor = thread["anchor"]
         exact = anchor["exact"]
         intro = f"[{who} commented on {on}, on the text {_quote(exact)}:]"
-        try:
-            raw, _ = docs.read(name, thread["doc"])
-        except docs.Refused as e:
-            raise Refused(str(e)) from None
-        raw = raw or ""
-        first = raw.find(exact)
-        if first < 0:
-            intro += "\n[This is the text as shown on screen, not a literal quote from the raw file.]"
-        elif raw.find(exact, first + 1) >= 0:
-            # One line each, as JSON strings: a fenced block per neighbour read as two more quotes (seen 2026-10-20)
-            intro += (f"\n[It occurs more than once; this one is between {json.dumps(anchor['prefix'], ensure_ascii=False)}"
-                      f" and {json.dumps(anchor['suffix'], ensure_ascii=False)}.]")
+        if is_artifact(thread["doc"]):          # text as the page showed it (its data may have put it there)
+            intro += (f"\n[This is text the page showed, between {json.dumps(anchor['prefix'], ensure_ascii=False)} "
+                      f"and {json.dumps(anchor['suffix'], ensure_ascii=False)}: it may come from its data, not "
+                      "from index.html as written.]")
+        else:
+            intro += _where_in_doc(name, thread["doc"], anchor)
     body = "> " + post["text"] if "\n" not in post["text"] else _quote(post["text"])
     if cycle:
         contract = (f'[Answer it with send_message to the operator, under a line "### {tid}" in your message. Open a '

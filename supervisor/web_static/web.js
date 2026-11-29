@@ -2731,6 +2731,27 @@
     syncArtifacts();
   }, { once: true });
   document.addEventListener("visibilitychange", syncArtifacts);
+  // What the operator selected in an artifact's page, reported by the supervisor's script in it (artifacts.py
+  // SELECTION_JS). Only from one of this page's artifact frames, and only its shape is trusted: three strings within
+  // the anchor's limits. The page could send it too; at most it proposes a quote, which the comment box shows.
+  window.addEventListener("message", ev => {
+    const frame = [...document.querySelectorAll("iframe.artifact")].find(f => f.contentWindow === ev.source);
+    const m = ev.data;
+    if (!frame || !m || typeof m !== "object" || m.shaft !== "selection") return;
+    const ok = ["exact", "prefix", "suffix"].every(k => typeof m[k] === "string")
+      && m.exact.length <= 2000 && m.prefix.length <= 32 && m.suffix.length <= 32;
+    if (!ok) return;
+    const doc = `notes/artifacts/${frame.dataset.artSlug}/`;
+    for (const view of document.querySelectorAll("[data-art-comment]")) {
+      if (view.dataset.doc !== doc) continue;
+      const button = view.querySelector("[data-comment-selection]");
+      if (!button) continue;
+      const exact = m.exact.trim();
+      button.hidden = !exact;
+      button.dataset.anchor = exact ? JSON.stringify({ exact, prefix: m.prefix, suffix: m.suffix, start: 0 }) : "";
+      button.title = exact ? `Comment on “${exact.slice(0, 80)}${exact.length > 80 ? "…" : ""}”` : "";
+    }
+  });
   window.addEventListener("storage", ev => {
     if (ev.key === null || ev.key.startsWith("shaft.artifacts.seen.")) {
       artifactSeen.clear();

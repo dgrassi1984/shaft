@@ -68,6 +68,29 @@ class Refused(Exception):
     pass
 
 
+# The supervisor's own script in every assembled page, before the page's: it tells the page around it what the operator
+# selected (the text, at most 2000 characters, and up to 32 before and after it), so a comment can be on that text
+# (doc_comments, as a document's). It sends nothing else and receives nothing: to the web UI's frame parent by
+# postMessage (an opaque origin can only post, never read the parent), to the apps by the one script handler they add
+# for it. The page can send the same message itself; the parent checks only its shape, so the worst it can do is
+# propose a quote the operator sees in the comment before sending it.
+SELECTION_JS = (
+    "(function(){var t=null,last='';"
+    "function around(r,before){var b=document.body,x=document.createRange();try{if(before){x.setStart(b,0);"
+    "x.setEnd(r.startContainer,r.startOffset);return String(x).slice(-32);}"
+    "x.setStart(r.endContainer,r.endOffset);x.setEnd(b,b.childNodes.length);return String(x).slice(0,32);}"
+    "catch(e){return '';}}"
+    "function send(){t=null;var g=window.getSelection&&getSelection(),m={shaft:'selection',exact:'',prefix:'',suffix:''};"
+    "if(g&&g.rangeCount&&!g.isCollapsed&&document.body){var r=g.getRangeAt(0);m.exact=String(g).trim().slice(0,2000);"
+    "if(m.exact){m.prefix=around(r,true);m.suffix=around(r,false);}}"
+    "var k=JSON.stringify(m);if(k===last)return;last=k;"
+    "try{if(window.parent!==window)window.parent.postMessage(m,'*');}catch(e){}"
+    "try{var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.shaftSelection;"
+    "if(h)h.postMessage(m);}catch(e){}}"
+    "document.addEventListener('selectionchange',function(){if(t)clearTimeout(t);t=setTimeout(send,250);});"
+    "})();")
+
+
 def slug(value: str) -> str:
     value = str(value or "").strip()
     if not SLUG.match(value):
@@ -296,7 +319,8 @@ def _assemble(name: str, s: str, files: dict[str, os.stat_result]) -> tuple[byte
     meta = {"slug": s, "version": version, "problems": problems}
     head = (f'<meta http-equiv="Content-Security-Policy" content="{POLICY}">'
             f'<script>window.SHAFT_DATA={_safe_js(data_js)};'
-            f'window.SHAFT_ARTIFACT={_safe_js(json.dumps(meta, ensure_ascii=True))};</script>')
+            f'window.SHAFT_ARTIFACT={_safe_js(json.dumps(meta, ensure_ascii=True))};</script>'
+            f'<script>{SELECTION_JS}</script>')
     doc = _insert_head(text, head).encode("utf-8", errors="replace")
     if len(doc) > MAX_TOTAL:
         raise Refused(f"{DIR}/{s}/ makes a page of {_kb(len(doc))} with its files: at most {_kb(MAX_TOTAL)}")

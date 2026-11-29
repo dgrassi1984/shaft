@@ -67,7 +67,7 @@ class ArtifactsTest(unittest.TestCase):
         data = re.search(r"window\.SHAFT_DATA=(.*?);window\.SHAFT_ARTIFACT=", doc)[1]
         self.assertNotIn("<", data)
         self.assertEqual(json.loads(data)["note"], "</script><script>alert(1)</script>")
-        self.assertEqual(doc.count("</script>"), 2)        # the head's own and lib.js's: nothing the data opened
+        self.assertEqual(doc.count("</script>"), 3)        # the head's two (data, selection) and lib.js's: nothing the data opened
 
     def test_what_a_page_lacks_or_wants_from_the_network_is_said_never_dropped_silently(self):
         self.put("board", index_html='<html><head><script src="chart.js"></script>'
@@ -431,10 +431,6 @@ assert.equal(inserted, true);
 
     def test_an_artifact_comment_is_on_the_whole_artifact_and_names_it_to_the_instance(self):
         from supervisor import doc_comments
-        anchored = self.api("/app/v1/docs/wisp/comment", "POST", {
-            "pid": "p-" + "b" * 16, "doc": "notes/artifacts/board/", "sha": "x", "text": "here", "send": "",
-            "anchor": {"exact": "7", "prefix": "", "suffix": "", "start": 0}})
-        self.assertEqual(anchored.status, 409, anchored.body)          # no selection inside a sandboxed page
         self.assertEqual(self.comment().status, 200)
         tid = doc_comments.threads("wisp", "notes/artifacts/board/")[0]["id"]
         said = doc_comments.block("wisp", tid, "p-" + "a" * 16)
@@ -446,6 +442,31 @@ assert.equal(inserted, true);
         result = doc_comments.parse_answer("wisp", f"### {tid}\nDone: the bars are blue now.", [tid], tid, "web-x#3")
         self.assertEqual(result["answered"], [{"id": tid, "doc": "notes/artifacts/board/"}])
         self.assertEqual(doc_comments.threads("wisp", "notes/artifacts/board/")[0]["posts"][-1]["by"], "wisp")
+
+    def test_a_comment_on_text_the_page_showed_is_anchored_and_named_so(self):
+        """Operator, 2026-11-29: "Devi trovare un modo per commentare la selezione" — the page's selection, reported by
+        the supervisor's script (SELECTION_JS), anchors the comment as a document's selection does."""
+        from supervisor import doc_comments
+        r = self.api("/app/v1/docs/wisp/comment", "POST", {
+            "pid": "p-" + "b" * 16, "doc": "notes/artifacts/board/", "sha": "x", "text": "Is this right?", "send": "",
+            "anchor": {"exact": "n=7", "prefix": "Total ", "suffix": " items", "start": 0}})
+        self.assertEqual(r.status, 200, r.body)
+        [thread] = self.get("/app/v1/artifacts/wisp/page?slug=board")["threads"]
+        self.assertEqual(thread["anchor"]["exact"], "n=7")
+        said = doc_comments.block("wisp", thread["id"], "p-" + "b" * 16)
+        self.assertIn(f'commented on notes/artifacts/board/ ({thread["id"]}), on the text "n=7"', said)
+        self.assertIn('between "Total " and " items"', said)
+        self.assertNotIn("raw file", said)                  # never read as a document's raw Markdown
+
+    def test_every_page_reports_its_selection_and_nothing_else(self):
+        page = artifacts.page("wisp", "board")["html"]
+        self.assertIn(artifacts.SELECTION_JS, page)
+        head = page[:page.index(artifacts.SELECTION_JS)]
+        self.assertIn('http-equiv="Content-Security-Policy"', head)       # under the page's policy, like its code
+        for sent in ("postMessage(m,'*')", "messageHandlers.shaftSelection"):
+            self.assertIn(sent, artifacts.SELECTION_JS)
+        for never in ("addEventListener('message'", "fetch(", "XMLHttpRequest", "cookie", "localStorage"):
+            self.assertNotIn(never, artifacts.SELECTION_JS)              # it only sends, and only the selection
 
     def test_an_artifact_target_is_never_taken_for_a_document(self):
         from supervisor import doc_comments
