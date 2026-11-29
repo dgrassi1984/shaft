@@ -270,14 +270,16 @@
     close();
     const name = instance();
     const pid = "p-" + Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2, "0")).join("");
+    const artifact = view.hasAttribute("data-art-comment");
     const fields = mode === "edit" ? { pid: value.pid } : mode === "reply" ? { pid, thread: value.thread }
-      : { pid, doc: view.dataset.doc, sha: view.dataset.sha, anchor: JSON.stringify(value.anchor || null) };
+      : { pid, doc: view.dataset.doc, sha: view.dataset.sha,
+          ...(artifact ? {} : { anchor: JSON.stringify(value.anchor || null) }) };
     const draftKey = `shaft.draft.comment.${JSON.stringify([name, view.dataset.doc, mode,
       mode === "edit" ? value.pid : mode === "reply" ? value.thread : value.anchor || null])}`;
     const form = document.createElement("form");
     form.id = "comment-box";
     form.setAttribute("role", "dialog");
-    form.setAttribute("aria-label", "Document comment");
+    form.setAttribute("aria-label", artifact ? "Artifact comment" : "Document comment");
     form._returnFocus = document.activeElement;
     form.innerHTML = '<p class="comment-quote"></p><label>Comment<textarea name="text" rows="4" required></textarea></label>' +
       // When it goes: now (a chat message, answered now), in its next cycle (its inbox),
@@ -290,7 +292,8 @@
       '<button type="button" data-comment-cancel>Cancel</button>' +
       '<button type="button" data-comment-discard>Discard</button></div>';
     form.querySelector(".comment-quote").textContent = mode === "edit" ? "editing your note"
-      : mode === "reply" ? `reply in ${value.thread}` : value.anchor ? value.anchor.exact : "the whole document";
+      : mode === "reply" ? `reply in ${value.thread}` : value.anchor ? value.anchor.exact
+        : artifact ? "the whole artifact" : "the whole document";
     const textarea = form.querySelector("textarea");
     textarea.value = value.text || "";
     const send = form.querySelector(".comment-send");
@@ -417,13 +420,22 @@
     rebuildHighlights();
     revealThread();
   });
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", rebuildHighlights, { once: true });
-  else rebuildHighlights();
+  function initComments() {
+    rebuildHighlights();
+    const params = new URL(location.href).searchParams;
+    if (params.has("art") && params.has("thread")) {
+      pendingThread = { doc: `notes/artifacts/${params.get("art")}/`, id: params.get("thread") };
+      revealThread();
+    }
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initComments, { once: true });
+  else initComments();
   document.addEventListener("click", ev => {
-    const target = ev.target.closest && ev.target.closest("[data-comment-doc], [data-reply-thread], [data-edit-post], [data-chat-turn], [data-open-doc]");
+    const target = ev.target.closest && ev.target.closest("[data-comment-doc], [data-reply-thread], [data-edit-post], [data-chat-turn], [data-open-doc], [data-open-artifact]");
     if (!target || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
-    if (target.matches("[data-open-doc]")) {
-      pendingThread = target.dataset.openThread ? { doc: target.dataset.openDoc, id: target.dataset.openThread } : null;
+    if (target.matches("[data-open-doc], [data-open-artifact]")) {
+      const doc = target.dataset.openDoc ?? `notes/artifacts/${target.dataset.openArtifact}/`;
+      pendingThread = target.dataset.openThread ? { doc, id: target.dataset.openThread } : null;
       requestAnimationFrame(revealThread);
       return; // web.js owns the document URL and the panel's visibility.
     }

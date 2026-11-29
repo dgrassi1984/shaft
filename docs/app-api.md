@@ -1104,20 +1104,25 @@ The instance's artifacts: interactive pages it writes under `notes/artifacts/<sl
 | Field | Type | |
 |---|---|---|
 | `dir` | str | `"notes/artifacts"` |
-| `artifacts` | list | `{slug, title, mtime, bytes, version, problems}` |
+| `artifacts` | list | `{slug, title, mtime, bytes, version, problems, open_comments}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
 | `title` | str | the page's `<title>`, else the slug |
 | `mtime` | timestamp | its newest file |
 | `bytes` | int | the assembled page's size (0 when it cannot be assembled) |
 | `version` | str | changes whenever anything the page shows does (its files, its data): poll this list and load the page again only when the shown one's version moved |
 | `problems` | list of str | what the page lacks or wants from the network, an invalid `data.json`, a size over the limits: shown above the page |
+| `open_comments` | int | Number of open comment threads on the artifact |
 
 `500 internal` "artifacts not readable: …" when the folder cannot be read (no folder yet is an empty list). One
 artifact that cannot be assembled is listed with why in `problems`, never dropping the others.
 
 ### 10.8 `GET /app/v1/artifacts/<n>/page?slug=<slug>`
 
-One artifact as a single self-contained document: `{slug, title, version, problems, html}`. Its scripts and styles
+The response has `{slug, title, version, problems, html, target, threads}`. The `target` is
+`notes/artifacts/<slug>/`, the value of `doc` on the comment route. `threads` use the same shape as document threads.
+Their `anchor` is null, and `doc_changed` compares the thread's version with the current artifact version.
+
+The `html` field holds a single self-contained document. Its scripts and styles
 are inlined, `data.json` is `window.SHAFT_DATA`, and its first element is a Content-Security-Policy `<meta>` that
 lets it load nothing (no network, no forms, no frames). It is the instance's code: the app shows it in a web view
 with no persistent storage and a rule list that blocks every load, loads it as a string with no base URL (never from
@@ -1243,6 +1248,7 @@ Every piece `web_views.chat_feed` and `live_activity` draw, and where it is in t
 | "(no answer)" | | `content` `""` and `failure` null |
 | "what it did (n)" | | `assistant.activity` |
 | Document cards ("📄 ledger.md — changed") | | `assistant.docs` |
+| Artifact cards ("▦ Forecast — created") | | `assistant.artifacts`, a list of `{slug, title, created}` |
 | "💬 answered c3" / "💬 opened c4" | | `assistant.answered` / `assistant.opened` |
 | Failure note, Retry, Activity · Services, Technical details | | `assistant.failure` |
 | Thumbs, their reason, "sent HH:MM", Send… | | `assistant.rating`, `sent.rating` |

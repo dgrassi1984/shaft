@@ -968,10 +968,8 @@ def _get(req: Request, csrf: str) -> Response | None:
         chat = web_chat.load(qs["id"]) if qs.get("id") else web_chat.shown(m[1])
         if chat and chat.get("instance") != m[1]:
             return None
-        return _html(200, _docs_panel(m[1], chat, qs.get("doc", ""), qs.get("thread", ""),
-                                      listing_only=qs.get("list") == "1",
-                                      archived=bool(qs.get("id")) and bool(chat) and chat.get("state") == "ended",
-                                      att=qs.get("att", ""), folder=qs.get("dir", ""), sort=_doc_sort(req))[1])
+        archived = bool(qs.get("id")) and bool(chat) and chat.get("state") == "ended"
+        return _html(200, _drawer_panel(m[1], chat, qs, _doc_sort(req), archived)[1])
     if m := re.match(r"^/chatfiles/(web-[a-f0-9]+)/(\d+)/(\d+)$", path):
         return _chat_file(m[1], int(m[2]), int(m[3]))
     if path in ("/experiments", "/fragment/experiments"):
@@ -1195,15 +1193,17 @@ def comment_action(name: str, login: str, action: str | None, form: dict) -> tup
                 raise doc_comments.Refused("invalid anchor JSON") from None
             tid = doc_comments.add_thread(name, pid, form.get("doc", ""), anchor,
                                            form.get("sha", ""), text)
-        said = f"kept, not sent: {name} sees it in notes/comments/ and answers it when you ask"
         if form.get("send") in ("1", "cycle"):     # cycle: for its next cycle
             try:
                 said = (web_chat.send_comment_background(name, login, pid) if form["send"] == "cycle"
                         else web_chat.send_comment(name, login, pid, **({"cid": form["cid"]} if form.get("cid") else {}))[1])
             except (doc_comments.Refused, web_chat.Refused) as e:
                 said = f"saved, but not sent: {e}"
-        else:                                 # the instance's copy holds unsent comments too (sending syncs it)
-            web_chat._sync_copies(name, [doc_comments.get_post(name, pid)["doc"]])
+        else:                                 # sending syncs the copy too
+            doc = doc_comments.get_post(name, pid)["doc"]
+            web_chat._sync_copies(name, [doc])
+            copy = "notes/artifact-comments/" if doc_comments.is_artifact(doc) else "notes/comments/"
+            said = f"kept, not sent: {name} sees it in {copy} and answers it when you ask"
     elif action == "state":
         tid = form.get("thread", "")
         doc_comments.set_state(name, tid, form.get("state", ""))
@@ -1257,7 +1257,7 @@ def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listin
         listing = docs.listing(name)
     except (Exception, SystemExit) as e:          # the documents never take the chat down with them: say what failed
         log(f"web: {name}'s documents: {type(e).__name__}: {e}")
-        return doc, v.docs_panel(name, [], doc, None, "none", marked, f"documents not readable: {e}", archived=archived)
+        return doc, v.docs_panel(name, [], doc, None, "none", marked, "Could not read the documents.", archived=archived)
     if not doc and not listing_only:
         doc = next((d["path"] for d in listing if d["path"] in marked), "")
     text, sha = None, "none"
@@ -1317,17 +1317,44 @@ def _live(name: str) -> dict:
     return next((i for i in overview()["instances"] if i["name"] == name), {})
 
 
-def _artifacts_part(name: str, chosen: str, part: str) -> Html:
-    """One polled part of the artifacts tab: "list", or "frame" (the chosen one, `chosen` resolved by the page)."""
-    from . import artifacts, web_views as v
+def _artifact_listing(name: str) -> tuple[list[dict], Html]:
+    from . import artifacts
     try:
-        listing = artifacts.listing(name)
-    except (Exception, SystemExit) as e:          # say what failed: an empty list would read as "none yet"
+        return artifacts.listing(name), Html("")
+    except (Exception, SystemExit) as e:          # an unreadable folder is different from an empty one
         log(f"web: {name}'s artifacts: {type(e).__name__}: {e}")
-        return web_pages.h('<p class="bad">Artifacts not readable: {e}</p>', e=f"{type(e).__name__}: {e}")
+        return [], web_pages.h('<p class="bad" role="status">Could not read the artifacts.</p>')
+
+
+def _artifacts_part(name: str, chosen: str, part: str) -> Html:
+    from . import web_views as v
+    listing, problem = _artifact_listing(name)
+    if problem:
+        return problem
     if part == "list":
         return v.artifacts_list(name, listing, chosen)
     return v.artifact_frame(name, next((a for a in listing if a["slug"] == chosen), None), chosen)
+
+
+def _drawer_panel(name: str, chat: dict | None, qs: dict, sort: str, archived: bool = False) -> tuple[str, Html]:
+    from . import artifacts, doc_comments, web_views as v
+    listing, problem = _artifact_listing(name)
+    if "art" not in qs:
+        doc, panel = _docs_panel(name, chat, qs.get("doc", ""), qs.get("thread", ""),
+                                 listing_only=qs.get("list") == "1", archived=archived,
+                                 att=qs.get("att", ""), folder=qs.get("dir", ""), sort=sort)
+        return doc, v.join([v.drawer_switch(name, listing, False), panel])
+    chosen = (listing[0]["slug"] if listing else "") if qs["art"] == "-" else qs["art"]
+    if chosen and not artifacts.SLUG.fullmatch(chosen):
+        return "", v.join([v.drawer_switch(name, listing, True), web_pages.h('<p class="bad">Invalid artifact name.</p>')])
+    shown = next((a for a in listing if a["slug"] == chosen), None)
+    threads = []
+    if chosen and not archived:
+        try:
+            threads = doc_comments.threads(name, f"notes/artifacts/{chosen}/")
+        except (Exception, SystemExit) as e:
+            log(f"web: {name}'s comments: {type(e).__name__}: {e}")
+    return "", v.artifact_drawer(name, listing, chosen, shown, threads, qs.get("thread", ""), archived, problem)
 
 
 def _artifact(name: str, slug: str, dest: str) -> Response:
@@ -1354,15 +1381,12 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
     if tab in ("files", "file"):
         return _instance_files(name, tab, qs, names, csrf)
     if tab == "artifacts":
-        from . import artifacts
-        chosen = qs.get("a", "")
-        if not chosen:                            # the newest, named in both parts' addresses: it stays the one shown
-            try:
-                chosen = next((a["slug"] for a in artifacts.listing(name)), "")
-            except (Exception, SystemExit):       # noqa: BLE001 — the list part says what failed
-                chosen = ""
-        return _html(200, v.artifacts_page(name, {"list": _artifacts_part(name, chosen, "list"),
-                                                  "frame": _artifacts_part(name, chosen, "frame")}, chosen, names, csrf))
+        listing, problem = _artifact_listing(name)
+        chosen = qs.get("a") or (listing[0]["slug"] if listing else "")
+        shown = next((a for a in listing if a["slug"] == chosen), None)
+        parts = {"list": problem or v.artifacts_list(name, listing, chosen),
+                 "frame": problem or v.artifact_frame(name, shown, chosen)}
+        return _html(200, v.artifacts_page(name, parts, chosen, names, csrf))
     if tab == "artifact":
         return _artifact(name, qs.get("a", ""), req_dest)
     if tab == "":
@@ -1399,12 +1423,11 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
         from . import web_chat
         past = [c for c in web_chat.chats(name) if c.get("state") == "ended"]
         whole = qs.get("all") == "1"
-        doc, panel = _docs_panel(name, web_chat.from_chat(name), qs.get("doc", ""), qs.get("thread", ""),
-                                 att=qs.get("att", ""), folder=qs.get("dir", ""), sort=doc_sort,
-                                 listing_only=qs.get("list") == "1")
+        doc, panel = _drawer_panel(name, web_chat.from_chat(name), qs, doc_sort)
         return _html(200, v.from_page(name, web_chat.from_feed(name, whole=whole), past, dashboard.live_state(name), names, csrf,
                                       later=_next_cycle(name), whole=whole, panel=panel, doc=doc,
                                       att=qs.get("att", ""), folder=qs.get("dir", ""),
+                                      art=qs.get("art"), thread=qs.get("thread", ""),
                                       sort=v.doc_sort(qs["sort"]) if qs.get("sort") else "",
                                       listing_only=qs.get("list") == "1" and not qs.get("doc")),
                      {"Set-Cookie": f"{LAST_CHAT}={name}; Path=/; Max-Age={COOKIE_DAYS * 86400}; Secure; SameSite=Strict"})
@@ -1415,12 +1438,11 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
             return None
         past = [c for c in web_chat.chats(name) if c.get("state") == "ended"]
         read_only = bool(qs.get("id")) and bool(chat) and chat.get("state") == "ended"
-        doc, panel = _docs_panel(name, chat, qs.get("doc", ""), qs.get("thread", ""), archived=read_only,
-                                 att=qs.get("att", ""), folder=qs.get("dir", ""), sort=doc_sort,
-                                 listing_only=qs.get("list") == "1")
+        doc, panel = _drawer_panel(name, chat, qs, doc_sort, read_only)
         return _html(200, v.chat_page(name, chat, _sent_during(name, chat, read_only), past, dashboard.live_state(name), names, csrf,
                                       read_only=read_only, selected=bool(qs.get("id")),
                                       panel=panel, doc=doc, att=qs.get("att", ""), folder=qs.get("dir", ""),
+                                      art=qs.get("art"), thread=qs.get("thread", ""),
                                       sort=v.doc_sort(qs["sort"]) if qs.get("sort") else "",
                                       listing_only=qs.get("list") == "1" and not qs.get("doc"),
                                       whole=qs.get("all") == "1",
