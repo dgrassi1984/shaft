@@ -653,11 +653,11 @@ struct ChatTitle: View {
     @ViewBuilder
     private func status(_ row: InstanceRow) -> some View {
         let label = ConversationLabels.header(instance: instance, state: row.state, replying: row.replying,
-                                              inThread: openMain != nil)
+                                              inThread: openMain != nil, working: row.brief?.now)
         HStack(spacing: Design.Space.s4) {
             if let openMain {
                 Button(action: openMain) {
-                    Text(label).lineLimit(1).truncationMode(.middle)
+                    Text(label).lineLimit(1).truncationMode(.tail)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(label). Open Main")
@@ -708,7 +708,8 @@ enum StateIcon {
     }
 }
 
-/// What the title's popover says, top to bottom: what the instance is doing and what a message does now; its model
+/// What the title's popover says, top to bottom: what the instance is doing and what a message does now; what it works
+/// on, or its last cycle and next step, a sentence each; its model
 /// and today's cloud spend; the notes waiting for its next cycle, only when there are some; its settings.
 struct ChatTitleDetails: View {
     let instance: String
@@ -725,9 +726,24 @@ struct ChatTitleDetails: View {
                       systemImage: StateIcon.symbol(row.state, replying: row.replying))
                     .font(.headline)
                     .foregroundStyle(Color.textPrimary)
+                if let lines = row.brief?.lines, !lines.isEmpty {
+                    VStack(alignment: .leading, spacing: Design.Space.s8) {
+                        ForEach(lines, id: \.label) { line in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(line.label).font(.caption).foregroundStyle(Color.textSecondary)
+                                Text(line.text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color.textPrimary)
+                                    .lineLimit(4)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(.top, Design.Space.s4)
+                }
                 if let note = row.busyNote, !row.replying {
                     Text(note)
-                        .font(.subheadline)
+                        .font(.footnote)
                         .foregroundStyle(Color.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)   // a popover would cut it to one line
                 }

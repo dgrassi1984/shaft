@@ -69,6 +69,25 @@ class BusyStateHeaderTest(unittest.TestCase):
         self.assertIn("flex: 0 1 auto;", "\n".join(declarations(".chathead h1", phone)))
         self.assertIn("margin-left: auto;", "\n".join(declarations(".chathead .headtools")))
 
+    def test_the_header_says_in_a_sentence_what_it_works_on_or_did_last_and_does_next(self):
+        """The operator's ask, 2026-11-30: at a glance, what an instance in a cycle is working on; otherwise its last
+        cycle and its next step (cycles.brief)."""
+        from unittest import mock
+        from supervisor import cycles
+        chat = {"id": "c1", "state": "idle", "title": "Topic", "created": "2026-10-27T10:00:00"}
+        live = {"name": "example", "model": "m", "state": "in a cycle"}
+        with mock.patch.object(cycles, "brief", return_value={"now": "Reconcile November", "last": None, "next": None}):
+            body = str(web_views.chat_header("example", live, chat, []))
+        self.assertIn('<span class="briefgoal"> · Reconcile November</span></summary>', body)
+        self.assertIn('<p class="brief"><span class="dim">Working on:</span> Reconcile November</p>', body)
+        brief = {"now": None, "last": {"goal": "Draft the reply", "at": "x", "claim": "no"}, "next": "Send it"}
+        with mock.patch.object(cycles, "brief", return_value=brief):
+            body = str(web_views.chat_header("example", {**live, "state": "idle"}, chat, []))
+        self.assertIn('data-key="busy-state"', body)
+        self.assertIn('<span class="dim">Last cycle:</span> Draft the reply (fell short)</p>', body)
+        self.assertIn('<span class="dim">Next:</span> Send it</p>', body)
+        self.assertNotIn("briefgoal", body)
+
     @unittest.skipUnless(NODE, "node is not installed")
     def test_issue_60_busy_state_opens_on_hover_tap_keyboard_closes_on_escape_outside_and_survives_poll(self):
         """Reverting #60's web.js handlers breaks desktop hover, outside-tap dismissal, keyboard toggle, or open-state preservation across header polls."""

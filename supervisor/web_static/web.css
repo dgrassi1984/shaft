@@ -713,6 +713,8 @@ details.menu > summary:focus-visible { outline: 2px solid var(--accent); outline
 details.menu.busystate > summary { display: inline-flex; align-items: center; gap: .25rem; border: 0; background: none;
     padding: 0; font-size: inherit; color: var(--warn); min-height: 0; min-width: 0; }
 details.menu.busystate .menubody { font-size: .9rem; color: var(--text); white-space: normal; }
+details.menu.busystate .menubody p { margin: 0 0 .4rem; }
+details.menu.busystate .menubody p:last-child { margin-bottom: 0; }
 .chathead .menubody { left: auto; right: 0; top: calc(100% + 4px); width: min(22rem, calc(100vw - 1rem)); }
 .chathead .titleblock .menubody { left: 0; right: auto; }
 .menubody .actions { margin-top: .4rem; }
@@ -881,6 +883,8 @@ button.closenav:hover, button.closedocs:not(:disabled):hover { background: var(-
 .chathead .sub details.busystate { min-width: 0; flex: 0 1 auto; }
 .chathead .sub details.busystate > summary { max-width: 100%; }
 .chathead .sub details.busystate > summary > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chathead .sub details.busystate > summary > span:not(.briefgoal) { flex-shrink: 0; }
+.chathead .sub details.busystate > summary > .briefgoal { min-width: 0; color: var(--dim); }
 /* Each quote has its answer; the list scrolls so the main field stays in view. */
 .quotechips { display: grid; grid-template-columns: minmax(0, 1fr); gap: .3rem; max-height: 45vh; max-height: 45dvh; overflow-y: auto; }
 .quotechip { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; min-width: 0; gap: .4rem; margin: 0 .2rem; padding: .35rem .3rem .35rem .7rem;

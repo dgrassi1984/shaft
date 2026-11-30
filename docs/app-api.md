@@ -207,6 +207,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `busy_note` | str or null | what a message does now, when it is busy and not replying ("If you write now, example pauses the cycle to answer you, then picks it back up."); null when idle or replying |
   | `model` | str | its model, as the header's facts show it |
   | `usd_today` | number | cloud spend today, 0 when none |
+  | `brief` | object | the header's one-sentence answers (`cycles.brief`): `now` (str or null: the goal of the cycle running, only while `"in a cycle"`), `last` (null or `{goal, at, claim}`: the newest finished cycle, `claim` its own `"yes"`/`"partial"`/`"no"` or null), `next` (str or null: the next action the newest cycle that named one said it would take). Absent from a server before v0.94.0 |
   | `line` | str | the rail's last line: `"you: …"` for the operator's own, the instance's first line otherwise; at most 80 characters plus "…" when cut; `""` when none (`web_chat.summary`) |
   | `last` | timestamp or null | when it last answered or sent the operator a message |
   | `threads` | int | number of open threads |

@@ -412,3 +412,35 @@ def _due(due: str | None, now: datetime) -> tuple[tuple, bool]:
         return (2, due), False
     at = at.astimezone().replace(tzinfo=None) if at.tzinfo else at
     return (0, at) if at <= now else (1, at), at <= now
+
+
+def brief(name: str, live: dict) -> dict:
+    """What the chat header says at a glance, a sentence each: `now`, the goal of the cycle running (only while in a
+    cycle); `last`, the newest finished cycle (its goal, when, and whether it said it met its criterion); `next`, the
+    next action the newest cycle that named one said it would take. Read from the two newest day files, kept until one
+    changes, so the instances list can carry it on every poll. An unreadable log gives no `last` and `next` (logged)."""
+    now = str(live.get("goal") or "").strip() if live.get("state") == "in a cycle" else ""
+    try:
+        files = sorted(panel._episode_files(name), key=lambda p: p.name, reverse=True)[:2]
+    except (OSError, SystemExit) as e:   # an unreadable log (or no such instance) never takes the header down
+        core.log(f"cycles.brief {name}: {type(e).__name__}: {e}")
+        return {"now": now[:GOAL_CHARS] or None, "last": None, "next": None}
+
+    def read() -> dict:
+        last = None
+        for path in files:
+            for r in reversed(metrics._episode_file_records(core.instance_root(name), path.name)):
+                intent, finish = r.get("intent"), r.get("finish")
+                goal = str(intent.get("goal") or "").strip() if isinstance(intent, dict) else ""
+                if r.get("kind") != "live" or not goal:
+                    continue
+                last = {"goal": goal[:GOAL_CHARS], "ts": r.get("ts") or "",
+                        "claim": finish.get("criterion_met") if isinstance(finish, dict) else None}
+                break
+            if last:
+                break
+        step, _ = _next_step(name)
+        return {"last": last, "next": step["action"][:GOAL_CHARS] if step else None}
+
+    cached = panel.cached(f"cycles-brief:{name}", files, read)
+    return {"now": now[:GOAL_CHARS] or None, "last": cached["last"], "next": cached["next"]}

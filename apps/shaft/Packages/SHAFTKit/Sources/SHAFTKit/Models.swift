@@ -83,8 +83,48 @@ public struct InstanceRow: Codable, Sendable, Equatable, Identifiable {
     public var threadsRev: OrderRevision? = nil
     public var unreadMain: Bool? = nil
     public var unreadThreads: Int? = nil
+    /// What it works on, or did last and does next, a sentence each (§2 `brief`); nil from an older server.
+    public var brief: InstanceBrief? = nil
 
     public var id: String { name }
+}
+
+/// The header's one-sentence answers (`cycles.brief`): while in a cycle what it works on; otherwise its last finished
+/// cycle and the next action it named.
+public struct InstanceBrief: Codable, Sendable, Equatable {
+    public struct Last: Codable, Sendable, Equatable {
+        public var goal: String
+        public var at: Date?
+        /// Its own claim on its success criterion: "yes", "partial", "no", or nil.
+        public var claim: String?
+
+        public init(goal: String, at: Date? = nil, claim: String? = nil) {
+            self.goal = goal
+            self.at = at
+            self.claim = claim
+        }
+    }
+    public var now: String?
+    public var last: Last?
+    public var next: String?
+
+    public init(now: String? = nil, last: Last? = nil, next: String? = nil) {
+        self.now = now
+        self.last = last
+        self.next = next
+    }
+
+    /// The lines the header's popover shows, as the web header writes them (web_views.brief_lines): label and text.
+    public var lines: [(label: String, text: String)] {
+        if let now, !now.isEmpty { return [(String(localized: "Working on"), now)] }
+        var out: [(label: String, text: String)] = []
+        if let last {
+            let outcome = ["yes": "done", "partial": "partly done", "no": "fell short"][last.claim ?? ""]
+            out.append((String(localized: "Last cycle"), last.goal + (outcome.map { " (\($0))" } ?? "")))
+        }
+        if let next, !next.isEmpty { out.append((String(localized: "Next"), next)) }
+        return out
+    }
 }
 
 // MARK: - Threads (§3.1, `GET /app/v1/threads/<n>`)
