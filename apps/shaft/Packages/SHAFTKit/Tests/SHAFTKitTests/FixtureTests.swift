@@ -22,6 +22,22 @@ struct FixtureTests {
         #expect(page.html.contains("window.SHAFT_DATA"))
     }
 
+    /// Pins (§10.9): the server's answer to a pin, and the listing that marks the artifact pinned, as the apps decode
+    /// them; a server before pins sends neither field, and the apps then offer no Pin.
+    @Test func pinsDecodeFromServerFixtures() throws {
+        let decoder = SHAFTJSON.decoder()
+        let pins = try decoder.decode(PinsResponse.self, from: DecodingTests.fixture("pin")).pins
+        #expect(pins == [PinnedArtifact(instance: "wisp", slug: "ledger-board", title: "Ledger board",
+                                        version: "f6dd107703c46bee")])
+        #expect(pins.first?.id == "wisp/ledger-board")
+        let list = try decoder.decode(ArtifactsList.self, from: DecodingTests.fixture("artifacts"))
+        #expect(list.artifacts.first?.pinned == true)
+        let listed = try decoder.decode(InstancesResponse.self, from: DecodingTests.fixture("instances"))
+        #expect(listed.pins == [])
+        let old = try decoder.decode(InstancesResponse.self, from: Data(#"{"instances": [], "badge": 0}"#.utf8))
+        #expect(old.pins == nil)
+    }
+
     @Test func aClearedFeedStartsWithTheClearMarker() throws {
         let feed = try SHAFTJSON.decoder().decode(Feed.self, from: DecodingTests.fixture("cleared"))
         let content = try #require(feed.content)
@@ -314,6 +330,7 @@ enum FixtureShape {
         if has("instance", "partial", "version", "live") { return roundTrip(Feed.self) }
         if has("seq", "type", "reply") { return roundTrip(ChatStreamEvent.self) }
         if has("instances", "badge") { return roundTrip(InstancesResponse.self) }
+        if keys == ["pins"] { return roundTrip(PinsResponse.self) }
         if has("threads", "from") { return roundTrip(ThreadsResponse.self) }
         if has("now", "check", "queue") { return roundTrip(CyclePlan.self) }
         if has("days", "next", "judge_error") { return roundTrip(CycleDaysResponse.self) }

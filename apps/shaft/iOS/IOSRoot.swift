@@ -71,6 +71,8 @@ struct ChatsLayout: View {
     @State private var switching = false
     @State private var settings = false
     @State private var meetingsAfterSwitcher = false
+    /// A pinned artifact tapped in the switcher: asked for once the switcher has gone, so its sheet can show.
+    @State private var artifactAfterSwitcher: PinnedArtifact?
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var compactColumn = NavigationSplitViewColumn.detail
     /// The documents, not the operator, put the sidebar away: closing them brings it back.
@@ -122,6 +124,10 @@ struct ChatsLayout: View {
         }
         .environment(\.openConversationSwitcher, { switching = true })
         .sheet(isPresented: $switching, onDismiss: {
+            if let pin = artifactAfterSwitcher {
+                artifactAfterSwitcher = nil
+                store.artifactRequest = pin
+            }
             if meetingsAfterSwitcher {
                 meetingsAfterSwitcher = false
                 meetings = true
@@ -135,6 +141,10 @@ struct ChatsLayout: View {
                     settings = true
                 }, meetings: session.isDemo ? nil : {
                     meetingsAfterSwitcher = true
+                    switching = false
+                }, openArtifact: { pin in
+                    artifactAfterSwitcher = pin
+                    showInstance(pin.instance)
                     switching = false
                 })
                 .listStyle(.plain)
@@ -153,7 +163,11 @@ struct ChatsLayout: View {
         NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
             InstancesList(selection: Binding(get: { selection }, set: { chosen in if let chosen { open(chosen) } }),
                           settings: { settings = true },
-                          meetings: session.isDemo ? nil : { meetings = true })
+                          meetings: session.isDemo ? nil : { meetings = true },
+                          openArtifact: { pin in
+                              showInstance(pin.instance)
+                              store.artifactRequest = pin
+                          })
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 380)
         } detail: {
             NavigationStack(path: $path) {
@@ -277,6 +291,17 @@ struct ChatsLayout: View {
         last = chosen.instance
         compactColumn = .detail
         if documentsTakeSidebar { columns = .detailOnly }       // the sidebar laid over the chat goes with the choice
+    }
+
+    /// The instance's chat for a pinned artifact: the one on screen when it is that instance's and open, else its Main.
+    private func showInstance(_ instance: String) {
+        path.removeAll()
+        // The chat on screen when it is that instance's and still open (a thread that ended reads as earlier)
+        if let shown = selection, shown.instance == instance, !store.resolve(shown).isEarlier {
+            compactColumn = .detail
+        } else {
+            open(ChatSelection(instance))
+        }
     }
 
     /// The chat open last time, else the first instance; a tap's chat wins.

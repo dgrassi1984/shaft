@@ -2168,15 +2168,25 @@
       button.setAttribute("role", "menuitem"); button.disabled = disabled;
       button.addEventListener("click", () => { closeRailMenu(); run(); }); menu.appendChild(button);
     };
-    const at = railItems(row).indexOf(row), last = railItems(row).length - 1;
-    if (row.classList.contains("threadrow")) add("Rename…", () => {
-      const title = window.prompt("Thread title", row.dataset.title);
-      if (title?.trim()) railAction(row, "rename", { title: title.trim() });
+    // A pinned artifact: its one action is Unpin, by the row's own form (its answer and refresh are a form's), found
+    // again at the click: a rail refresh may have replaced the row since the menu opened
+    const pin = row.classList.contains("pinrow") ? row.querySelector("a[data-pin]")?.dataset.pin : null;
+    if (pin) add("Unpin", () => {
+      const live = [...document.querySelectorAll("nav .pinrow a[data-pin]")].find(a => a.dataset.pin === pin);
+      const form = live?.closest(".pinrow").querySelector("form.railunpin");
+      if (form) form.requestSubmit ? form.requestSubmit() : form.querySelector("button").click();
     });
-    add("Move to top", () => railStep(row, -at), at === 0 || railMoving);
-    add("Move up", () => railStep(row, -1), at === 0 || railMoving);
-    add("Move down", () => railStep(row, 1), at === last || railMoving);
-    if (row.classList.contains("threadrow")) add("Close thread", () => railAction(row, "end"));
+    else {
+      const at = railItems(row).indexOf(row), last = railItems(row).length - 1;
+      if (row.classList.contains("threadrow")) add("Rename…", () => {
+        const title = window.prompt("Thread title", row.dataset.title);
+        if (title?.trim()) railAction(row, "rename", { title: title.trim() });
+      });
+      add("Move to top", () => railStep(row, -at), at === 0 || railMoving);
+      add("Move up", () => railStep(row, -1), at === 0 || railMoving);
+      add("Move down", () => railStep(row, 1), at === last || railMoving);
+      if (row.classList.contains("threadrow")) add("Close thread", () => railAction(row, "end"));
+    }
     (row.closest("nav") || document.body).appendChild(menu); railMenu = menu;
     const bounds = opener.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(bounds.left, window.innerWidth - menu.offsetWidth - 8))}px`;
@@ -2190,14 +2200,14 @@
   });
   document.addEventListener("contextmenu", ev => {
     const link = ev.target.closest && ev.target.closest(".railrow a");
-    if (link) { ev.preventDefault(); openRailMenu(link.closest(".threadrow, .railinstance"), link); }
+    if (link) { ev.preventDefault(); openRailMenu(link.closest(".threadrow, .railinstance, .pinrow"), link); }
   });
   let railPress = null;
   document.addEventListener("pointerdown", ev => {
     const link = ev.target.closest && ev.target.closest(".railrow a");
     if (!link || ev.pointerType !== "touch") return;
     if (railPress) clearTimeout(railPress.timer);
-    railPress = { x: ev.clientX, y: ev.clientY, timer: setTimeout(() => { openRailMenu(link.closest(".threadrow, .railinstance"), link); railPress.open = true; }, 550) };
+    railPress = { x: ev.clientX, y: ev.clientY, timer: setTimeout(() => { openRailMenu(link.closest(".threadrow, .railinstance, .pinrow"), link); railPress.open = true; }, 550) };
   });
   document.addEventListener("pointermove", ev => {
     if (railPress && Math.hypot(ev.clientX - railPress.x, ev.clientY - railPress.y) > 8) clearTimeout(railPress.timer);

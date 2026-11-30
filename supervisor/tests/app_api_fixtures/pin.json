@@ -1,0 +1,10 @@
+{
+  "pins": [
+    {
+      "instance": "wisp",
+      "slug": "ledger-board",
+      "title": "Ledger board",
+      "version": "f6dd107703c46bee"
+    }
+  ]
+}

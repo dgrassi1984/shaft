@@ -401,6 +401,121 @@ assert.equal(inserted, true);
         self.assertEqual(self.api("/app/v1/artifacts/wisp/page").status, 400)
         self.assertEqual(self.api("/app/v1/artifacts/wisp", bearer=False).status, 401)
 
+    # -- pinned to the sidebar (operator, 2026-11-30: pin each artifact on its own, on web, iPhone/iPad and Mac) -------
+    def pin(self, slug="board", pinned=True, **extra):
+        return self.api("/app/v1/artifacts/wisp/pin", "POST", {"slug": slug, "pinned": pinned, **extra})
+
+    def put(self, slug, title):
+        d = self.inst / "wisp" / "notes" / "artifacts" / slug
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "index.html").write_text(f"<title>{title}</title>")
+        return d
+
+    def test_an_artifact_pinned_on_one_device_is_in_every_sidebar_the_last_pinned_first(self):
+        self.put("costs", "Costs")
+        self.assertEqual(self.get("/app/v1/instances")["pins"], [])
+        self.assertEqual([a["pinned"] for a in self.get("/app/v1/artifacts/wisp")["artifacts"]], [False, False])
+        before = self.api("/app/v1/instances").headers["ETag"]
+        r = self.pin("board")
+        self.assertEqual(r.status, 200, r.body)
+        board = {"instance": "wisp", "slug": "board", "title": "Board",
+                 "version": artifacts.summary("wisp", "board")["version"]}
+        self.assertEqual(json.loads(r.body)["pins"], [board])
+        # the list the apps poll changes with it (a new ETag): another device's sidebar shows it at its next poll
+        self.assertNotEqual(self.api("/app/v1/instances", headers={"if-none-match": before}).status, 304)
+        self.assertEqual(self.pin("costs").status, 200)
+        self.assertEqual([p["slug"] for p in self.get("/app/v1/instances")["pins"]], ["costs", "board"])
+        self.assertEqual({a["slug"]: a["pinned"] for a in self.get("/app/v1/artifacts/wisp")["artifacts"]},
+                         {"board": True, "costs": True})
+        # pinning again is idempotent and keeps its place; unpinning one leaves the other
+        self.assertEqual([p["slug"] for p in json.loads(self.pin("board").body)["pins"]], ["costs", "board"])
+        self.assertEqual(json.loads(self.pin("costs", False).body)["pins"], [board])
+        self.assertEqual(json.loads(self.pin("costs", False).body)["pins"], [board])
+        self.assertEqual(json.loads((self.sup / "web" / "artifact-pins.json").read_text())["ids"], ["wisp/board"])
+
+    def test_a_pin_needs_a_real_artifact_and_a_boolean(self):
+        self.assertEqual(self.pin("nope").status, 404)
+        self.assertEqual(self.pin("../x").status, 400)
+        self.assertEqual(self.pin("board", "yes").status, 400)
+        self.assertEqual(self.api("/app/v1/artifacts/wisp/pin", "POST", {}).status, 400)
+        self.assertEqual(self.api("/app/v1/artifacts/ghost/pin", "POST", {"slug": "board"}).status, 404)
+        self.assertEqual(self.api("/app/v1/artifacts/wisp/pin", "POST", {"slug": "board"}, bearer=False).status, 401)
+        self.assertEqual(self.pin("nope", False).status, 200)       # unpinning what is not pinned changes nothing
+        self.assertEqual(self.get("/app/v1/instances")["pins"], [])
+
+    def test_a_pin_whose_artifact_is_gone_is_left_out_until_it_comes_back_and_a_paused_instance_hides_its_pins(self):
+        self.assertEqual(self.pin("board").status, 200)
+        d = self.inst / "wisp" / "notes" / "artifacts" / "board"
+        shutil.rmtree(d)
+        artifacts._cache.clear()
+        self.assertEqual(self.get("/app/v1/instances")["pins"], [])
+        self.put("board", "Board again")
+        self.assertEqual([p["title"] for p in self.get("/app/v1/instances")["pins"]], ["Board again"])
+        (self.sup / "paused-wisp").write_text("")
+        self.assertEqual(self.get("/app/v1/instances")["pins"], [])
+        self.assertNotIn("Board again", self.req("/fragment/rail", cookie=self.cookie).body.decode())
+
+    def test_a_pinned_artifact_past_the_listed_hundred_is_still_listed(self):
+        """Review 2026-11-30: the listing reads the 100 last changed folders, so an older pinned artifact opened from
+        its sidebar row as "not there any more" on the web and in the apps."""
+        self.assertEqual(self.pin("board").status, 200)
+        newer = artifacts.MAX_ARTIFACTS
+        root = self.inst / "wisp" / "notes" / "artifacts"
+        old = (root / "board").stat().st_mtime
+        for i in range(newer):
+            d = self.put(f"n{i:03}", f"N{i}")
+            os.utime(d, (old + 10 + i, old + 10 + i))
+        slugs = [a["slug"] for a in self.get("/app/v1/artifacts/wisp")["artifacts"]]
+        self.assertEqual(len(slugs), newer + 1)
+        self.assertIn("board", slugs)
+        frame = self.req("/fragment/artifacts/wisp?a=board&part=frame", cookie=self.cookie).body.decode()
+        self.assertNotIn("data-art-missing", frame)
+        self.assertEqual(self.pin("board", False).status, 200)        # unpinned, it is past the hundred again
+        self.assertNotIn("board", [a["slug"] for a in self.get("/app/v1/artifacts/wisp")["artifacts"]])
+
+    def test_a_pin_of_the_instance_on_screen_keeps_its_thread_open(self):
+        """Review 2026-11-30: the rail's pin link opened Main over the thread on screen; the apps keep that thread."""
+        from supervisor import web_chat
+        self.assertEqual(self.pin("board").status, 200)
+        chat = web_chat.new_thread("wisp", "operator")
+        rail = self.req(f"/fragment/rail?c=i:wisp&t={chat['id']}", cookie=self.cookie).body.decode()
+        self.assertIn(f'href="/i/wisp/chat?id={chat["id"]}&amp;art=board" class="pin"', rail)
+        elsewhere = self.req("/fragment/rail?c=i:wisp&t=from", cookie=self.cookie).body.decode()
+        self.assertIn('href="/i/wisp/chat?art=board" class="pin"', elsewhere)
+        page = self.req(f"/i/wisp/chat?id={chat['id']}&art=board", cookie=self.cookie)
+        self.assertEqual(page.status, 200, page.body)
+        self.assertIn(f'data-poll="/fragment/docs/wisp?art=board&amp;id={chat["id"]}"'.encode(), page.body)
+
+    def test_the_web_rail_lists_pins_above_the_chats_and_the_picker_pins_and_unpins(self):
+        page = self.req("/fragment/docs/wisp?art=board", cookie=self.cookie).body.decode()
+        self.assertIn('data-post="/artifacts/wisp/pin"', page)
+        self.assertIn('name="pinned" value="1"', page)
+        self.assertNotIn('class="railpins"', self.req("/fragment/rail", cookie=self.cookie).body.decode())
+        headers = {"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(self.cookie),
+                   "content-type": "application/x-www-form-urlencoded"}
+        # without the page's CSRF token, nothing
+        self.assertEqual(self.req("/artifacts/wisp/pin", "POST", cookie=self.cookie, body=b"slug=board",
+                                  headers={"content-type": "application/x-www-form-urlencoded"}).status, 403)
+        r = self.req("/artifacts/wisp/pin", "POST", cookie=self.cookie, body=b"slug=board&pinned=1", headers=headers)
+        self.assertEqual(r.status, 200, r.body)
+        self.assertIn(b"Pinned to the sidebar", r.body)
+        rail = self.req("/fragment/rail", cookie=self.cookie).body.decode()
+        self.assertIn('class="railpins"', rail)
+        self.assertLess(rail.index('class="railpins"'), rail.index(">Chats<"))
+        self.assertIn('href="/i/wisp/chat?art=board" class="pin" data-pin="wisp/board"', rail)
+        self.assertIn('<span class="ttl">Board</span><span class="pinof">wisp</span>', rail)
+        self.assertIn('aria-label="Unpin Board"', rail)
+        for path in ("/fragment/docs/wisp?art=board", "/i/wisp/artifacts?a=board"):
+            shown = self.req(path, cookie=self.cookie).body.decode()
+            self.assertIn('name="pinned" value="0"', shown)
+            self.assertIn('aria-pressed="true"', shown[shown.index('class="act artpin"'):])
+        self.assertEqual(self.get("/app/v1/instances")["pins"][0]["slug"], "board")      # the apps see the same pin
+        self.assertEqual(self.req("/artifacts/wisp/pin", "POST", cookie=self.cookie, body=b"slug=nope",
+                                  headers=headers).status, 404)
+        r = self.req("/artifacts/wisp/pin", "POST", cookie=self.cookie, body=b"slug=board&pinned=0", headers=headers)
+        self.assertEqual(r.status, 200, r.body)
+        self.assertNotIn('class="railpins"', self.req("/fragment/rail", cookie=self.cookie).body.decode())
+
     # -- comments on an artifact (operator, 2026-11-29: "commentare su un artifact come su un documento") ------------
     def comment(self, text="Make the bars blue", **extra):
         return self.api("/app/v1/docs/wisp/comment", "POST", {"pid": "p-" + "a" * 16, "doc": "notes/artifacts/board/",

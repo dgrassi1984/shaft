@@ -337,6 +337,11 @@ public final class APIClient: Sendable {
         try await get("/app/v1/artifacts/\(instance)")
     }
 
+    /// Pin an artifact to the sidebar, or unpin it (§10.9): one list for every device.
+    public func setPin(_ instance: String, slug: String, pinned: Bool) async throws -> PinsResponse {
+        try await post("/app/v1/artifacts/\(instance)/pin", json: PinRequest(slug: slug, pinned: pinned))
+    }
+
     public func artifactPage(_ instance: String, slug: String) async throws -> ArtifactPage {
         try await get("/app/v1/artifacts/\(instance)/page", query: [URLQueryItem(name: "slug", value: slug)])
     }
@@ -775,4 +780,9 @@ private struct InstanceMove: Encodable {
         try box.encode(name, forKey: .name)
         try box.encode(after, forKey: .after)
     }
+}
+
+private struct PinRequest: Encodable {
+    var slug: String
+    var pinned: Bool
 }

@@ -151,8 +151,22 @@ def artifacts_list(name: str, listing: list[dict], chosen: str) -> Html:
                          on=Html(' selected aria-current="page"') if current else ""))
     if not options:
         return Html('<p class="dim">No artifacts yet. Ask the instance for a dashboard or a page.</p>')
-    return h('<label class="artpicker">Artifact <select data-art-picker="{n}" data-focus="artifact-picker">'
-             '{options}</select></label>', n=name, options=join(options))
+    return h('<div class="artpickrow"><label class="artpicker">Artifact <select data-art-picker="{n}" '
+             'data-focus="artifact-picker">{options}</select></label>{pin}</div>', n=name, options=join(options),
+             pin=pin_button(name, chosen) if any(a["slug"] == chosen for a in listing) else "")
+
+
+def pin_button(name: str, slug: str) -> Html:
+    """Pin the artifact to the sidebar (the rail's Pinned, and the apps'), or unpin it: one list for every device."""
+    from . import order
+    from .web_actions import post_attrs
+    on = slug in order.pinned(name)
+    return h('<form class="act artpin" data-post="/artifacts/{n}/pin"{a}><input type="hidden" name="slug" value="{s}">'
+             '<input type="hidden" name="pinned" value="{v}"><button type="submit" class="small" data-focus="art-pin" '
+             'aria-pressed="{pressed}" title="{tip}">{i} {label}</button></form>',
+             n=q(name), s=slug, v="0" if on else "1", pressed=str(on).lower(), i=icon("pin", 14),
+             label="Pinned" if on else "Pin", tip="Unpin it from the sidebar" if on else "Pin it to the sidebar",
+             a=post_attrs("the sidebar"))
 
 
 def artifact_frame(name: str, shown: dict | None, chosen: str) -> Html:

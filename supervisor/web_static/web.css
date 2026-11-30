@@ -992,6 +992,21 @@ main { container: page / inline-size; }
 .railheading { display: flex; align-items: center; justify-content: space-between; }
 .railedit { display: none; }
 .railinstance { min-width: 0; position: relative; }
+/* Artifacts pinned to the sidebar, above the chats: one list for every browser and app (order.pins). */
+.railpins { display: flex; flex-direction: column; gap: 1px; margin: 0 0 .6rem; }
+nav .railrow a.pin { display: flex; align-items: center; padding: 5px 2px; gap: 6px; font-size: .86rem; }
+nav .railrow a.pin .i { flex: none; color: var(--dim); }
+nav .railrow a.pin .ttl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+nav .railrow a.pin .pinof { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--dim); font-size: .76rem; }
+.railrow .railunpin { display: flex; flex: none; margin: 0; opacity: 0; }
+.railrow .railunpin .iconbtn { min-width: 20px; width: 20px; min-height: 28px; padding: 2px; border: 0; background: transparent; color: var(--dim); }
+.pinrow:hover > .railunpin, .pinrow:focus-within > .railunpin { opacity: 1; }
+@media (hover: none) { .railrow .railunpin { opacity: 1; } }
+.artpickrow { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.artpin { margin: 0; }
+.artpin button { display: inline-flex; align-items: center; gap: .3rem; }
+.artpin button[aria-pressed="true"] { color: var(--accent); }
 .railrow { display: flex; flex-wrap: wrap; align-items: center; position: relative; min-width: 0; gap: 0; border-radius: 6px; }
 nav .railrow > a { flex: 1; min-width: 0; margin: 0; }
 nav .railrow > a.inst { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px; padding: 6px 2px; border: 0; }

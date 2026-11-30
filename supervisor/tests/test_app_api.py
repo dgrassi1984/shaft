@@ -1579,6 +1579,8 @@ class FixturesTest(AppTest):
         (art / "data.json").write_text('{"total": 1234.5, "days": [["2026-11-02", 600], ["2026-11-03", 634.5]]}')
         for f in art.iterdir():
             os.utime(f, (1793710800.0, 1793710800.0))
+        self.keep("pin", self.get("/app/v1/artifacts/wisp/pin", method="POST",
+                                  data={"slug": "ledger-board", "pinned": True}))
         self.keep("artifacts", self.get("/app/v1/artifacts/wisp"))
         self.keep("artifact-page", self.get("/app/v1/artifacts/wisp/page?slug=ledger-board"))
         webpush._save_queue({self.device: {"pending": [
@@ -1663,7 +1665,7 @@ class FixturesTest(AppTest):
 
     def check(self) -> None:
         names = {"idle", "live", "live-partial", "queued", "quotes", "attachments", "sent", "feedback", "failed",
-                 "earlier", "ended", "cleared", "instances", "docs", "doc-comments", "artifacts", "artifact-page", "push-latest", "errors", "pair", "chats",
+                 "earlier", "ended", "cleared", "instances", "docs", "doc-comments", "artifacts", "artifact-page", "pin", "push-latest", "errors", "pair", "chats",
                  "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from"}
         self.assertEqual(set(self.out), names)
         write_or_check_fixtures(self, self.out)

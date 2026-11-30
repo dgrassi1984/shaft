@@ -302,7 +302,7 @@ def _instances(req: Request) -> Response:
                      "next_cycle": web._next_cycle(n),
                      "voice_mode": opconfig.voice_mode(core.instance_config(n))})
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
-                          "badge": sum(unread.values())})
+                          "badge": sum(unread.values()), "pins": order.pins(names)})
 
 
 def _etagged(req: Request, data: dict) -> Response:
@@ -851,11 +851,34 @@ def _artifacts(req: Request, n: str) -> Response:
     except (Exception, SystemExit) as e:          # comments never take the artifacts down with them
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
         counts, revs = {}, {}
+    pins = order.pinned(n)
     return _json(200, {"dir": artifacts.DIR, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
          "version": a["version"], "problems": a["problems"],
          "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
-         "comments_rev": revs.get(f"{artifacts.DIR}/{a['slug']}/", "")} for a in listing]})
+         "comments_rev": revs.get(f"{artifacts.DIR}/{a['slug']}/", ""), "pinned": a["slug"] in pins} for a in listing]})
+
+
+def _visible_names() -> list[str]:
+    """The instances the sidebar lists: every one but those paused on their own (`_instances`)."""
+    from . import core
+    return [x for x in web._names() if not core.paused_alone(x)]
+
+
+def _pin(req: Request, n: str) -> Response:
+    """§10.9: pin one artifact to the sidebar (`pinned` true) or unpin it; the answer is the sidebar's pins as
+    `GET /app/v1/instances` lists them."""
+    data = _body(req)
+    on = data.get("pinned", True)
+    if type(on) is not bool:
+        raise Refusal(400, "bad_request", "pinned is true or false.")
+    try:
+        order.set_pin(n, _str(data, "slug"), on)
+    except order.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except order.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"pins": order.pins(_visible_names())})
 
 
 def _artifact_page(req: Request, n: str) -> Response:
@@ -1865,6 +1888,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/comment(?:/(?P<act>edit|delete|send|state))?", {"POST": _comment}),
     (rf"/artifacts/{N}", {"GET": _artifacts}),
     (rf"/artifacts/{N}/page", {"GET": _artifact_page}),
+    (rf"/artifacts/{N}/pin", {"POST": _pin}),
     (r"/push/register", {"POST": _register, "DELETE": _unregister}),
     (r"/push/status", {"GET": _push_status}),
     (r"/push/latest", {"GET": _latest}),

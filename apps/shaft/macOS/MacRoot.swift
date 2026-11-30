@@ -209,7 +209,17 @@ struct MacChats: View {
         NavigationSplitView(columnVisibility: $columns) {
             InstancesList(selection: Binding(get: { state.selection }, set: { chosen in
                               if let chosen { state.open(chosen) }
-                          }), settings: { openSettings() })
+                          }), settings: { openSettings() }, openArtifact: { pin in
+                              // The instance's chat on screen when it is that instance's, else its Main
+                              state.path.removeAll()
+                              if let shown = state.selection, shown.instance == pin.instance,
+                                 !store.resolve(shown).isEarlier {
+                                  // the chat on screen is that instance's and open: it shows the artifact
+                              } else {
+                                  state.open(ChatSelection(pin.instance))
+                              }
+                              store.artifactRequest = pin
+                          })
                 .scrollContentBackground(.hidden)
                 .background(Color.elevated.ignoresSafeArea())
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }

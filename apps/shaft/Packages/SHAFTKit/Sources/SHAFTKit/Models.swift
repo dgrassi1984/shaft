@@ -32,6 +32,30 @@ public struct InstancesResponse: Codable, Sendable, Equatable {
     public var badge: Int
     public var instancesRev: OrderRevision? = nil
     public var paused: [PausedInstance]? = nil
+    /// Artifacts pinned to the sidebar (§10.9), the last pinned first; nil from a server before pins.
+    public var pins: [PinnedArtifact]? = nil
+}
+
+/// An artifact pinned to the sidebar (§10.9): one list for every device, as the server keeps it.
+public struct PinnedArtifact: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var instance: String
+    public var slug: String
+    public var title: String
+    public var version: String
+
+    public var id: String { "\(instance)/\(slug)" }
+
+    public init(instance: String, slug: String, title: String, version: String) {
+        self.instance = instance
+        self.slug = slug
+        self.title = title
+        self.version = version
+    }
+}
+
+/// `POST /app/v1/artifacts/<n>/pin`'s answer: the sidebar's pins now.
+public struct PinsResponse: Codable, Sendable, Equatable {
+    public var pins: [PinnedArtifact]
 }
 
 public struct PausedInstance: Codable, Sendable, Equatable {
@@ -760,11 +784,13 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var openComments: Int
     /// Moves whenever one of its comment threads changes (an answer, a resolve): the open page's threads are read again.
     public var commentsRev: String
+    /// Pinned to the sidebar (§10.9); nil from a server before pins, which offers no Pin.
+    public var pinned: Bool?
 
     public var id: String { slug }
 
     private enum CodingKeys: String, CodingKey {
-        case slug, title, mtime, bytes, version, problems, openComments, commentsRev
+        case slug, title, mtime, bytes, version, problems, openComments, commentsRev, pinned
     }
 
     public init(from decoder: any Decoder) throws {
@@ -777,6 +803,7 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
         problems = try c.decode([String].self, forKey: .problems)
         openComments = try c.decodeIfPresent(Int.self, forKey: .openComments) ?? 0
         commentsRev = try c.decodeIfPresent(String.self, forKey: .commentsRev) ?? ""
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned)
     }
 }
 

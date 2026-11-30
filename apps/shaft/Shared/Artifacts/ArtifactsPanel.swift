@@ -8,6 +8,7 @@ import WebKit
 struct ArtifactsPanel: View {
     let artifacts: ArtifactsStore
     @Environment(ChatScreenModel.self) private var screen
+    @Environment(InstancesStore.self) private var store
     @State private var path: [String] = []
     @State private var seen = ArtifactsSeen.shared
 
@@ -15,10 +16,19 @@ struct ArtifactsPanel: View {
         NavigationStack(path: $path) {
             List(artifacts.list?.artifacts ?? []) { entry in
                 NavigationLink(value: entry.slug) {
-                    ArtifactRow(entry: entry, changed: seen.changed(screen.instance, entry))
+                    ArtifactRow(entry: entry, changed: seen.changed(screen.instance, entry),
+                                pinned: store.isPinned(screen.instance, slug: entry.slug))
                 }
                 .listRowBackground(Color.clear)
                 .listRowSeparatorTint(Color.hairline)
+                .contextMenu {
+                    if store.pinsSupported { PinButton(instance: screen.instance, entry: entry) }
+                }
+                #if os(iOS)
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    if store.pinsSupported { PinButton(instance: screen.instance, entry: entry).tint(Color.brand) }
+                }
+                #endif
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -66,10 +76,41 @@ struct ArtifactsPanel: View {
 
 /// An artifact in the list, as a document's row reads: its title, when it last changed and its size, and how many
 /// problems it has (what it names but lacks, or asks of the network), which the page lists above itself.
+/// Pin to Sidebar / Unpin from Sidebar for one artifact (§10.9): the sidebars of every device list it under Pinned.
+struct PinButton: View {
+    let instance: String
+    let slug: String
+    let title: String
+    let version: String
+    @Environment(InstancesStore.self) private var store
+
+    init(instance: String, entry: ArtifactEntry) {
+        self.init(instance: instance, slug: entry.slug, title: entry.title, version: entry.version)
+    }
+
+    init(instance: String, slug: String, title: String, version: String) {
+        self.instance = instance
+        self.slug = slug
+        self.title = title
+        self.version = version
+    }
+
+    var body: some View {
+        let pinned = store.isPinned(instance, slug: slug)
+        Button {
+            Task { await store.setPin(instance, slug: slug, title: title, version: version, pinned: !pinned) }
+        } label: {
+            Label(pinned ? "Unpin from Sidebar" : "Pin to Sidebar", systemImage: pinned ? "pin.slash" : "pin")
+        }
+    }
+}
+
 private struct ArtifactRow: View {
     let entry: ArtifactEntry
     /// Changed since this device last showed it (ArtifactsSeen).
     var changed = false
+    /// Pinned to the sidebar (§10.9).
+    var pinned = false
     @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -89,6 +130,10 @@ private struct ArtifactRow: View {
                     if changed {
                         Circle().fill(Color.brand).frame(width: 7, height: 7)
                             .accessibilityLabel("changed since you looked")
+                    }
+                    if pinned {
+                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Color.textSecondary)
+                            .accessibilityLabel("pinned to the sidebar")
                     }
                 }
                 Text("\(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))")
@@ -140,8 +185,26 @@ private struct ArtifactDetail: View {
     #endif
 
     @Environment(ChatScreenModel.self) private var screen
+    @Environment(InstancesStore.self) private var store
     /// What is selected in the page now (its script reports it): Comment on the selection.
     @State private var selection: CommentAnchor?
+
+    /// Pin or unpin the artifact shown (§10.9), once the server says it keeps pins.
+    @ViewBuilder
+    private func pinControl(_ title: String) -> some View {
+        if store.pinsSupported {
+            let pinned = store.isPinned(artifacts.instance, slug: slug)
+            Button {
+                let version = artifacts.open.flatMap { $0.slug == slug ? $0.version : nil }
+                    ?? artifacts.list?.artifacts.first { $0.slug == slug }?.version ?? ""
+                Task {
+                    await store.setPin(artifacts.instance, slug: slug, title: title, version: version, pinned: !pinned)
+                }
+            } label: { Image(systemName: pinned ? "pin.fill" : "pin") }
+                .accessibilityLabel(pinned ? "Unpin from Sidebar" : "Pin to Sidebar")
+                .help(pinned ? "Unpin from Sidebar" : "Pin to Sidebar")
+        }
+    }
 
     var body: some View {
         let title = ArtifactPageView.title(of: slug, in: artifacts)
@@ -153,6 +216,7 @@ private struct ArtifactDetail: View {
             #if os(macOS)
             .toolbar {
                 InspectorHeader(title: title, symbol: "chevron.left", label: "Back", action: { dismiss() }) {
+                    pinControl(title)
                     Button {
                         openWindow(id: ArtifactWindowRef.windowID,
                                    value: ArtifactWindowRef(instance: artifacts.instance, slug: slug))
@@ -165,6 +229,9 @@ private struct ArtifactDetail: View {
             #else
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    pinControl(title)
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button { fullScreen = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
                         .accessibilityLabel("Open full screen")

@@ -194,6 +194,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `instances_rev` | int | saved instance order revision |
   | `badge` | int | listed instances with something the operator has not seen (`web_seen.badge`, §12) |
   | `paused` | list | instances paused on their own, in the saved order: `{"name": str, "since": str \| null}` (§1.6 stamp of the pause flag; absent from an older server) |
+  | `pins` | list | artifacts pinned to the sidebar (§10.9), the last pinned first: `{"instance", "slug", "title", "version"}`; only those of listed instances whose artifact exists now (absent from a server before pins) |
 
   Each row:
 
@@ -1099,7 +1100,8 @@ app reads the document again (§10.2).
 ### 10.7 `GET /app/v1/artifacts/<n>`
 
 The instance's artifacts: interactive pages it writes under `notes/artifacts/<slug>/` (`index.html`, an optional
-`data.json`, `.js` and `.css` files beside them; web-and-api.md, "Artifacts"). The last changed first, at most 100.
+`data.json`, `.js` and `.css` files beside them; web-and-api.md, "Artifacts"). The last changed first, at most 100,
+and any pinned one (§10.9) past those.
 
 | Field | Type | |
 |---|---|---|
@@ -1112,6 +1114,7 @@ The instance's artifacts: interactive pages it writes under `notes/artifacts/<sl
 | `version` | str | changes whenever anything the page shows does (its files, its data): poll this list and load the page again only when the shown one's version moved |
 | `problems` | list of str | what the page lacks or wants from the network, an invalid `data.json`, a size over the limits: shown above the page |
 | `open_comments` | int | Number of open comment threads on the artifact |
+| `pinned` | bool | pinned to the sidebar (§10.9); absent from a server before pins, which offers no Pin |
 
 `500 internal` "artifacts not readable: …" when the folder cannot be read (no folder yet is an empty list). One
 artifact that cannot be assembled is listed with why in `problems`, never dropping the others.
@@ -1133,6 +1136,18 @@ operator confirms the address (a script can make a navigation look like a tap). 
 `doc` `notes/artifacts/<slug>/`) has `anchor` null (the whole artifact) or that selection. A refresh
 that fails, or an open artifact gone from the list, is said above the page, which stays. `404 not_found` when there is no such artifact; `409 refused` for a bad slug or a page over the size limits;
 `400 bad_request` without `slug`.
+
+### 10.9 `POST /app/v1/artifacts/<n>/pin`
+
+Pin one artifact to the sidebar, or unpin it: body `{"slug": str, "pinned": bool}` (`pinned` defaults to true). One
+list for every device, kept in `.supervisor/web/artifact-pins.json` (`supervisor.order`), as the hand order is; the
+web rail shows the same pins. A new pin goes to the top. Both are idempotent. The answer is `{"pins": [...]}`, as
+`GET /app/v1/instances` lists them (§3). Every client shows a pinned artifact under **Pinned**, above the chats, and
+opens it in its instance's chat (the chat already open when it is that instance's), in the Artifacts panel.
+
+A pin whose artifact is gone (its folder deleted) is left out of the list but kept: an instance that writes it again
+has it pinned again. Pins of a paused instance are hidden with it. `404 not_found` when pinning an artifact that does not
+exist; `400 bad_request` for a bad slug or a `pinned` that is not a boolean.
 
 ## 11. Push
 

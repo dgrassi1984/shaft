@@ -13,6 +13,10 @@ class Refused(ValueError):
     """Explain why a stale or invalid move cannot apply."""
 
 
+class Missing(Refused):
+    """What was named does not exist (an artifact to pin)."""
+
+
 def _thread_path(name: str) -> Path:
     if not core.NAME_RE.fullmatch(name):
         raise Refused("invalid instance name")
@@ -132,3 +136,70 @@ def instance_rev() -> int:
     """Let clients discard stale instance order responses."""
     with _lock:
         return _read(_instance_path())["rev"]
+
+
+# -- artifacts pinned to the sidebar ------------------------------------------------------------------------------------
+# One list for every device (web rail, apps' sidebars), as the hand order is: "instance/slug" ids, the last pinned first.
+def _pins_path() -> Path:
+    return core.SUP_DIR / "web" / "artifact-pins.json"
+
+
+def _pin_id(name: str, slug: str) -> str:
+    from . import artifacts
+    if not core.NAME_RE.fullmatch(name):
+        raise Refused("invalid instance name")
+    if not artifacts.SLUG.fullmatch(slug or ""):
+        raise Refused("invalid artifact name: one folder in notes/artifacts/")
+    return f"{name}/{slug}"
+
+
+def pins(names: list[str]) -> list[dict]:
+    """The pinned artifacts of `names` (the instances the sidebar shows) that exist now, the last pinned first: instance,
+    slug, title and version (a client marks one changed since it looked). A pin whose artifact is gone is left out, not
+    forgotten: an instance that writes it again gets it back pinned."""
+    from . import artifacts
+    shown = set(names)
+    with _lock:
+        ids = _read(_pins_path())["ids"]
+    out = []
+    for pid in ids:
+        name, _, slug = pid.partition("/")
+        if name not in shown:
+            continue
+        try:
+            found = artifacts.summary(name, slug)
+        except Exception:                       # noqa: BLE001 — one unreadable artifact never empties the sidebar
+            found = None
+        if found:
+            out.append({"instance": name, "slug": slug, "title": found["title"], "version": found["version"]})
+    return out
+
+
+def pinned(name: str) -> set[str]:
+    """The slugs of `name`'s artifacts that are pinned."""
+    with _lock:
+        ids = _read(_pins_path())["ids"]
+    return {pid.partition("/")[2] for pid in ids if pid.partition("/")[0] == name}
+
+
+def set_pin(name: str, slug: str, on: bool) -> dict:
+    """Pin an artifact (to the top) or unpin it; either is idempotent. Only an artifact that exists can be pinned. Pins
+    of instances that no longer exist are dropped as the list is written."""
+    from . import artifacts
+    pid = _pin_id(name, slug)
+    if on and artifacts.summary(name, slug) is None:
+        raise Missing(f"{name} has no artifact {slug}.")
+    with _lock:
+        path = _pins_path()
+        data = _read(path)
+        names = set(core.instance_names())
+        ids = [i for i in data["ids"] if i.partition("/")[0] in names]
+        if on and pid not in ids:
+            ids.insert(0, pid)                  # pinned again (another device): it keeps its place
+        elif not on:
+            ids = [i for i in ids if i != pid]
+        if ids == data["ids"]:
+            return data
+        out = {"rev": data["rev"] + 1, "ids": ids}
+        _write(path, out)
+        return out
