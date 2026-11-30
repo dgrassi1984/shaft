@@ -1010,7 +1010,7 @@ def _latest(req: Request) -> Response:
     events = [{**e, "instance": m[1] if (m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/(?:chat|from)",
                                                        urllib.parse.urlsplit(e.get("url", "")).path)) else None,
                **({"meeting": mid} if (mid := webpush.meeting_of(e)) else {}),
-               **({"reminder": rid} if (rid := reminder_of(e)) else {})}
+               **({"reminder": rid, "reminder_at": e.get("reminder_at")} if (rid := reminder_of(e)) else {})}
               for e in webpush.take(req.device, instance=instance, meeting=meeting, reminder=reminder)]
     return _json(200, {"events": events, "badge": web_seen.badge(req.device)})
 
@@ -1070,14 +1070,18 @@ def _reminder_action(req: Request, rid: str, act: str) -> Response:
     rev = data.get("expect_rev")
     if rev is not None and type(rev) is not int:
         raise Refusal(400, "bad_request", "expect_rev must be an integer.")
+    fired = data.get("fired_for")   # a notification's button: the firing it showed (moved since: refused)
+    if fired is not None and not isinstance(fired, str):
+        raise Refusal(400, "bad_request", "fired_for must be the fire time the notification showed.")
     try:
         if act in ("complete", "cancel"):
-            row = reminders.finish(rid, "done" if act == "complete" else "cancelled", by="operator", expect_rev=rev)
+            row = reminders.finish(rid, "done" if act == "complete" else "cancelled", by="operator", expect_rev=rev,
+                                   fired_for=fired)
         elif act == "reopen":
             row = reminders.reopen(rid, by="operator", expect_rev=rev)
         elif act == "snooze":
             row = reminders.snooze(rid, by="operator", preset=data.get("preset"), until=data.get("until"),
-                                   tz=data.get("timezone") or None, expect_rev=rev)
+                                   tz=data.get("timezone") or None, expect_rev=rev, fired_for=fired)
         else:
             notify = data.get("notify_operator")
             if notify is not None and type(notify) is not bool:

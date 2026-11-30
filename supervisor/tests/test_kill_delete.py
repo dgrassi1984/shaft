@@ -441,6 +441,20 @@ class DeleteTest(unittest.TestCase):
         self.assertEqual(delete.delete("kdx", keep_archive=False, say=lambda s: None), 0)
         self.assertEqual(json.loads(pins.read_text()), {"rev": 4, "ids": ["kdx-2/board"]})
 
+    def test_delete_takes_its_reminders_so_a_new_instance_of_that_name_never_gets_them(self):
+        """Review 2026-11-30: a deleted instance's reminders stayed in .supervisor/reminders/, and one falling due was
+        delivered to a later instance of the same name (or recreated the deleted folder)."""
+        store = self.sup / "reminders" / "reminders.json"
+        store.parent.mkdir(parents=True, exist_ok=True)
+        rows = {"r-20261130-00000001": {"id": "r-20261130-00000001", "instance": "kdx", "title": "mine"},
+                "r-20261130-00000002": {"id": "r-20261130-00000002", "instance": "kdx-2", "title": "theirs"},
+                "r-20261130-00000003": {"id": "r-20261130-00000003", "instance": None, "title": "the operator's"}}
+        store.write_text(json.dumps({"reminders": rows}))
+        with mock.patch.object(core, "SUP_DIR", self.sup):
+            self.assertEqual(delete.delete("kdx", keep_archive=False, say=lambda s: None), 0)
+        self.assertEqual(sorted(json.loads(store.read_text())["reminders"]),
+                         ["r-20261130-00000002", "r-20261130-00000003"])
+
     def test_refused_while_a_run_holds_it(self):
         with run_lock("kdx", wait=False, kind="live"):
             with self.assertRaises(delete.Refused) as e:

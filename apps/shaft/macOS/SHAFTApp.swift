@@ -208,7 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
             if let reminder, ReminderNotification.action(response.actionIdentifier) != nil {
-                await actOnReminder(reminder, response.actionIdentifier)
+                await actOnReminder(reminder, response.actionIdentifier, NotificationContent.reminderAt(from: userInfo))
                 return
             }
             let request = NotificationQuestion.answer(actionIdentifier: response.actionIdentifier, userInfo: userInfo,
@@ -223,8 +223,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    private func actOnReminder(_ reminder: String, _ action: String) async {
-        await model.actOnReminderNotification(reminder, actionIdentifier: action)
+    private func actOnReminder(_ reminder: String, _ action: String, _ firedFor: String?) async {
+        await model.actOnReminderNotification(reminder, actionIdentifier: action, firedFor: firedFor)
     }
 }
 

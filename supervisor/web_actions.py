@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta
 
 from . import actions
 from .web_pages import Html, h, join
@@ -97,14 +96,7 @@ def _reminder_action(verb: str, form: dict, names: list[str]) -> tuple[int, str]
         except ValueError:
             raise Refused("expect_rev must be an integer.") from None
         if verb == "reminder-snooze":
-            preset = form.get("preset")
-            if preset == "tomorrow":
-                # Parse tomorrow as a local wall time so it uses tomorrow's offset.
-                tomorrow = datetime.now().date() + timedelta(days=1)
-                until = f"{tomorrow.isoformat()}T{reminders.TOMORROW_HOUR:02d}:00"
-                reminders.snooze(rid, by="operator", until=until, expect_rev=rev)
-            else:
-                reminders.snooze(rid, by="operator", preset=preset, expect_rev=rev)
+            reminders.snooze(rid, by="operator", preset=form.get("preset"), expect_rev=rev)
             return _ok("Reminder snoozed.")
         if verb == "reminder-reopen":
             reminders.reopen(rid, by="operator", expect_rev=rev)

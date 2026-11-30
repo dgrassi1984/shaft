@@ -176,7 +176,7 @@ def _all(*fns):
 
 
 def shared_edits(name: str) -> list[Edit]:
-    from . import autonomy, battery, consult, jobs
+    from . import autonomy, battery, consult, jobs, reminders
     s = SUP_DIR
     mine = lambda v: v == name or (isinstance(v, str) and v.startswith(name + "@"))   # 'wisp@trial:t-…:0A' too
 
@@ -217,6 +217,15 @@ def shared_edits(name: str) -> list[Edit]:
             data["rev"] = int(data.get("rev") or 0) + 1
         return gone
 
+    def reminder_rows(data):
+        rows = data.get("reminders") if isinstance(data, dict) else None
+        if not isinstance(rows, dict):
+            return None
+        gone = [r for r in rows.values() if isinstance(r, dict) and r.get("instance") == name]
+        for r in gone:
+            del rows[r["id"]]
+        return gone
+
     def dismissed_consults(data):
         gone = [r for r in data if mine(r.get("instance"))]
         data[:] = [r for r in data if not mine(r.get("instance"))]
@@ -233,6 +242,8 @@ def shared_edits(name: str) -> list[Edit]:
              Edit(s / "telegram.json", _json(telegram_state)),
              Edit(s / "top_dismissed.json", _json(dismissed)),
              Edit(s / "web" / "artifact-pins.json", _json(pins), lambda: order._lock),
+             # its reminders (reminders.py): a later instance of the same name never gets the deleted one's
+             Edit(s / "reminders" / "reminders.json", _json(reminder_rows), reminders.store_lock),
              Edit(s / "cloud_usage.jsonl", _jsonl(lambda r: mine(r.get("instance")))),
              Edit(s / "consult_usage.jsonl", _jsonl(lambda r: mine(r.get("instance"))), consult.editing_lock),
              Edit(s / "consult_reservations.json", _json(dismissed_consults), consult.editing_lock),

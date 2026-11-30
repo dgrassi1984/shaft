@@ -103,11 +103,14 @@ public struct ReminderAction: Codable, Sendable, Equatable {
     public var expectRev: Int?
     public var preset: String?
     public var until: String?
+    /// A notification's button: the firing it showed. The server refuses it for a reminder moved since.
+    public var firedFor: String?
 
-    public init(expectRev: Int? = nil, preset: Snooze? = nil, until: Date? = nil) {
+    public init(expectRev: Int? = nil, preset: Snooze? = nil, until: Date? = nil, firedFor: String? = nil) {
         self.expectRev = expectRev
         self.preset = preset?.rawValue
         self.until = until.map(SHAFTJSON.formatLocalStamp)
+        self.firedFor = firedFor
     }
 }
 
@@ -191,9 +194,10 @@ public final class RemindersStore {
             error = nil
             return true
         } catch {
-            if let error = APIError.from(error) { self.error = error }
+            let refused = APIError.from(error)
             etag = nil
             await refresh()
+            if let refused { self.error = refused }   // after the refresh, which clears it: the reason stays shown
             return false
         }
     }

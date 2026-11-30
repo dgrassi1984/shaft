@@ -175,6 +175,81 @@ class RemindersTest(test_app_api.AppTest):
         reminders.finish(b["id"], "cancelled", by="operator")
         self.assertEqual(self.fire()[0], 0)
 
+    # -- review 2026-11-30 regressions ---------------------------------------------------------------------------
+    def test_regression_an_instance_cannot_move_or_snooze_the_operators_reminder_for_it(self):
+        """Bug: the instance could push the operator's reminder a year ahead; only notify_operator was guarded."""
+        self.switch(True)
+        mine = reminders.create(INSTANCE, "the operator's", iso(timedelta(hours=1)), by="operator")
+        for tool, args in (("reminder_update", {"due_at": iso(timedelta(days=300))}),
+                           ("reminder_update", {"title": "changed"})):
+            self.assertIn("only he", self.broker.call(tool, {"id": mine["id"], **args})["error"])
+        with self.assertRaises(reminders.Refused):
+            reminders.snooze(mine["id"], by=INSTANCE, instance=INSTANCE, preset="1h")
+        self.assertEqual(reminders.get(mine["id"])["due_at"], mine["due_at"])
+
+    def test_regression_a_reopened_reminder_past_its_time_fires_again(self):
+        """Bug: reopen kept fired_for, so a reopened past reminder never fired again."""
+        row = self.due_now(notify_operator=True)
+        self.assertEqual(self.fire()[0], 1)
+        reminders.finish(row["id"], "done", by="operator")
+        reminders.reopen(row["id"], by="operator")
+        self.assertEqual(self.fire()[0], 1)
+
+    def test_regression_a_malformed_row_never_holds_back_the_others(self):
+        """Bug: an offset-less time in one row made fire_due fire nothing; a missing field raised after the claims."""
+        good = self.due_now()
+        path = self.sup / "reminders" / "reminders.json"
+        data = json.loads(path.read_text())
+        data["reminders"]["r-20261130-0000bad1"] = {"id": "r-20261130-0000bad1", "instance": INSTANCE, "status": "open",
+                                                   "due_at": "2026-01-01T09:00:00"}
+        data["reminders"]["r-20261130-0000bad2"] = {"id": "r-20261130-0000bad2", "status": "open"}
+        path.write_text(json.dumps(data))
+        fired, wakes, _ = self.fire()
+        self.assertIn((INSTANCE, f"reminder {good['id']} due"), wakes)
+
+    def test_regression_tomorrow_keeps_nine_oclock_across_a_dst_change(self):
+        """Bug: the Tomorrow preset carried today's UTC offset, so the night before DST it fired at 10:00."""
+        import os, time
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Rome"
+        time.tzset()
+        try:
+            row = reminders.create(None, "x", iso(timedelta(hours=1)), by="operator")
+            eve = datetime(2026, 3, 28, 20, 0).astimezone()
+            with mock.patch.object(reminders, "_now", return_value=eve):
+                got = reminders.snooze(row["id"], by="operator", preset="tomorrow")
+            self.assertEqual(got["snoozed_until"], "2026-03-29T09:00:00+02:00")
+        finally:
+            os.environ.pop("TZ") if old is None else os.environ.__setitem__("TZ", old)
+            time.tzset()
+
+    def test_regression_a_stale_notification_cannot_finish_a_moved_reminder(self):
+        """Bug: Done on an old notification completed a reminder moved since; the button sends the firing it showed."""
+        row = self.due_now(notify_operator=True)
+        self.fire()
+        shown = reminders.get(row["id"])["fired_for"]
+        reminders.update(row["id"], by="operator", due_at=iso(timedelta(days=1)))
+        with self.assertRaises(reminders.Refused):
+            reminders.finish(row["id"], "done", by="operator", fired_for=shown)
+        self.assertEqual(reminders.get(row["id"])["status"], "open")
+
+    def test_regression_finished_reminders_leave_after_thirty_days_without_a_new_one(self):
+        """Bug: only create() pruned, so the last finished reminder stayed (and kept the entry) forever."""
+        row = reminders.create(None, "x", iso(timedelta(hours=1)), by="operator")
+        reminders.finish(row["id"], "done", by="operator")
+        self.fire(timedelta(days=31))
+        self.assertIsNone(reminders.get(row["id"]))
+
+    def test_regression_the_operators_own_reminder_cannot_be_made_silent(self):
+        row = reminders.create(None, "x", iso(timedelta(hours=1)), by="operator")
+        with self.assertRaises(reminders.Refused):
+            reminders.update(row["id"], by="operator", notify_operator=False)
+
+    def test_regression_a_deleted_instance_is_never_recreated_by_its_reminder(self):
+        row = reminders.create("gone", "x", iso(timedelta(minutes=5)), by="operator")
+        self.assertEqual(self.fire()[0], 1)
+        self.assertFalse((self.inst / "gone").exists())
+
     # -- trial replays -------------------------------------------------------------------------------------------------
     def test_a_replay_checks_but_never_saves(self):
         self.switch(True)
@@ -184,6 +259,16 @@ class RemindersTest(test_app_api.AppTest):
         replay._tag = lambda tag: None
         out = broker.ReplayBroker._reminder_create(replay, title="x", due_at=iso(timedelta(hours=1)))
         self.assertIn("set", out)
+        self.assertNotEqual(out, broker.ReplayBroker._reminder_create(replay, title="x", due_at=iso(timedelta(hours=1))))
+        replay.name = INSTANCE
+        with self.assertRaises(reminders.Refused):   # a reminder it never had is not "done"
+            broker.ReplayBroker._reminder_complete(replay, id="r-20261130-ffffffff", note="x")
+        # a reminder finished after the replayed start reads as still open in the replay
+        row = reminders.create(INSTANCE, "y", iso(timedelta(hours=2)), by=INSTANCE)
+        replay.as_of = datetime.now() + timedelta(seconds=1)
+        with mock.patch.object(reminders, "_now", return_value=datetime.now().astimezone() + timedelta(minutes=1)):
+            reminders.finish(row["id"], "done", by="operator")
+        self.assertIn(f"{row['id']} [open]", broker.ReplayBroker._reminder_list(replay, "active"))
         self.assertEqual(reminders.listing(), [])
         with self.assertRaises(reminders.Refused):
             broker.ReplayBroker._reminder_create(replay, title="x", due_at=iso(-timedelta(hours=1)))

@@ -106,7 +106,7 @@ struct ChatsLayout: View {
             }
         }
         .environment(shell)
-        .environment(\.chatCovered, switching || settings || meetings)
+        .environment(\.chatCovered, switching || settings || meetings || reminders)
         .sheet(isPresented: $settings) { SettingsView(session: session) }
         .onChange(of: model.openReminder) { _, reminder in if reminder != nil { switching = false } }
         .onAppear(perform: restore)

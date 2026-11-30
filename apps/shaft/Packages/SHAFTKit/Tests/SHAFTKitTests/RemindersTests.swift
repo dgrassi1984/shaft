@@ -42,7 +42,8 @@ struct RemindersTests {
     @Test func aReminderPushShowsItsOwnEventWithItsButtons() throws {
         let events = [
             PushEvent(title: "wisp: Renew the passport", body: "Reminder", url: "/reminders?reminder=r-20261130-0123abcd",
-                      tag: "reminder-r-20261130-0123abcd", instance: nil, reminder: "r-20261130-0123abcd"),
+                      tag: "reminder-r-20261130-0123abcd", instance: nil, reminder: "r-20261130-0123abcd",
+                      reminderAt: "2026-11-30T11:29:00+01:00"),
             PushEvent(title: "wisp", body: "a newer chat message", url: "/i/wisp/chat", tag: "t", instance: "wisp"),
         ]
         let latest = PushLatest(events: events, badge: 1)
@@ -53,6 +54,8 @@ struct RemindersTests {
         filled.apply(to: content)
         #expect(content.categoryIdentifier == ReminderNotification.category)
         #expect(NotificationContent.reminder(from: content.userInfo) == "r-20261130-0123abcd")
+        // the buttons act on the firing shown: a reminder moved since is refused by the server
+        #expect(NotificationContent.reminderAt(from: content.userInfo) == "2026-11-30T11:29:00+01:00")
     }
 
     @Test func aPickedTimeKeepsTheDevicesOffset() throws {

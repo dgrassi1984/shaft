@@ -4254,21 +4254,65 @@ class ReplayBroker(Broker):
         at = reminders.parse_time(due_at, timezone or None, self.as_of.astimezone())
         reminders._check_due(at, self.as_of.astimezone())
         self._tag("simulated: not saved")
-        row = {"id": f"r-{self.as_of:%Y%m%d}-00000000", "title": " ".join(str(title).split()),
+        import secrets as _secrets
+        row = {"id": f"r-{self.as_of:%Y%m%d}-{_secrets.token_hex(4)}", "title": " ".join(str(title).split()),
                "fire_at": at.isoformat(timespec="seconds"), "notify_operator": bool(notify_operator)}
         return self._reminder_line("set", row)
 
+    def _replay_reminders(self) -> list[dict]:
+        """Its reminders as they stood at the replayed cycle's start: made before it, and shown as still active when
+        finished after it (the later Done is not seen). Approximate: an edit made since shows its later text."""
+        from . import reminders
+        start = self.as_of.astimezone()
+        out = []
+        for r in reminders.listing(self.name, "all", limit=500):
+            if datetime.fromisoformat(r["created_at"]) > start:
+                continue
+            if r.get("completed_at") and datetime.fromisoformat(r["completed_at"]) > start:
+                r = {**r, "status": "open", "completed_at": None, "completed_by": None, "note": None}
+            out.append(r)
+        return out
+
+    def _reminder_list(self, status: str = "active") -> str:
+        from . import reminders
+        status = status or "active"
+        if status not in ("active", "all", *reminders.STATUSES):
+            raise reminders.Refused(f"status must be active, all or one of {', '.join(reminders.STATUSES)}")
+        rows = [r for r in self._replay_reminders() if status == "all" or (
+            r["status"] in reminders.ACTIVE if status == "active" else r["status"] == status)]
+        return "\n".join(f"- {r['id']} [{r['status']}] {r['title']} — fires {r['fire_at']}" for r in rows) \
+            or f"No {status} reminders."
+
+    def _replay_active(self, id: str) -> dict:   # noqa: A002
+        """The reminder a simulated write names: its own and active at the replayed start, as a live call checks."""
+        from . import reminders
+        row = next((r for r in self._replay_reminders() if r["id"] == str(id).strip()), None)
+        if row is None:
+            raise reminders.Refused(f"no reminder {str(id)[:40]!r} of yours")
+        if row["status"] not in reminders.ACTIVE:
+            raise reminders.Refused(f"reminder {row['id']} is {row['status']} already")
+        if row["created_by"] == "operator":
+            raise reminders.Refused("the operator made this reminder: only he changes it")
+        return row
+
     def _reminder_update(self, id: str = "", **_) -> str:   # noqa: A002
+        row = self._replay_active(id)
         self._tag("simulated: not saved")
-        return f"Reminder {id} updated."
+        return f"Reminder {row['id']} updated."
 
     def _reminder_complete(self, id: str = "", note: str = "") -> str:   # noqa: A002
+        from . import reminders
+        row = self._replay_active(id)
+        reminders._text(note, "note", reminders.REASON_CHARS, required=True)
         self._tag("simulated: not saved")
-        return f"Reminder {id} done."
+        return f"Reminder {row['id']} done."
 
     def _reminder_cancel(self, id: str = "", reason: str = "") -> str:   # noqa: A002
+        from . import reminders
+        row = self._replay_active(id)
+        reminders._text(reason, "note", reminders.REASON_CHARS, required=True)
         self._tag("simulated: not saved")
-        return f"Reminder {id} cancelled."
+        return f"Reminder {row['id']} cancelled."
 
     def _make_egress(self):
         from .core import SUP_DIR

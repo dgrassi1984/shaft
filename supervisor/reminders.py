@@ -48,13 +48,21 @@ def _dir():
 
 
 @contextmanager
+def store_lock():
+    """The lock every writer of reminders.json holds (the store's own changes, an instance's deletion)."""
+    folder = _dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
 def _store(write: bool = False):
     """The store's rows by id, under an exclusive lock across processes; written back (atomically) when `write`."""
     folder = _dir()
-    folder.mkdir(parents=True, exist_ok=True)
     path = folder / "reminders.json"
-    with (folder / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with store_lock():
         try:
             rows = json.loads(path.read_text()).get("reminders", {})
         except FileNotFoundError:
@@ -173,9 +181,13 @@ def create(instance: str | None, title, due_at, *, body="", tz: str | None = Non
 
 
 def _prune(rows: dict, now: datetime) -> None:
-    for rid in [rid for rid, r in rows.items() if r["status"] not in ACTIVE
-                and now - _parse(r["updated_at"]) > DONE_KEPT]:
-        del rows[rid]
+    """Finished reminders older than DONE_KEPT leave the store (each tick: fire_due), as the docs promise."""
+    for rid, r in list(rows.items()):
+        try:
+            if r["status"] not in ACTIVE and now - _parse(r["updated_at"]) > DONE_KEPT:
+                del rows[rid]
+        except (KeyError, TypeError, ValueError):
+            pass
 
 
 def get(rid: str) -> dict | None:
@@ -238,6 +250,8 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
 
     def apply(row, now):
         _active(row)
+        if instance is not None and row["created_by"] == "operator":
+            raise Refused("the operator made this reminder: only he changes it")
         if title is not None:
             row["title"] = _text(title, "title", TITLE_CHARS, True)
         if body is not None:
@@ -247,19 +261,22 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
             _check_due(at, now)
             row.update(due_at=at.isoformat(timespec="seconds"), status="open", snoozed_until=None)
         if notify_operator is not None:
-            if row["created_by"] == "operator" and by != "operator":
-                raise Refused("the operator made this reminder: only he changes whether it notifies him")
+            if not notify_operator and not row.get("instance"):
+                raise Refused("a reminder for no instance only notifies you: it cannot be silent")
             row["notify_operator"] = bool(notify_operator)
     return _change(rid, by, instance, expect_rev, "update", "", apply)
 
 
 def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str | None = None,
-           instance: str | None = None, expect_rev: int | None = None) -> dict:
+           instance: str | None = None, expect_rev: int | None = None, fired_for: str | None = None) -> dict:
     """Fire again later: at `until`, or a preset (15m, 1h, 3h, tomorrow = 09:00 the next day)."""
     def apply(row, now):
         _active(row)
-        if preset == "tomorrow":
-            at = (now + timedelta(days=1)).replace(hour=TOMORROW_HOUR, minute=0, second=0, microsecond=0)
+        _same_firing(row, fired_for)
+        if instance is not None and row["created_by"] == "operator":
+            raise Refused("the operator made this reminder: only he changes it")
+        if preset == "tomorrow":   # a wall time, localized for that date: a DST change overnight keeps 09:00
+            at = parse_time(f"{(now + timedelta(days=1)).date().isoformat()}T{TOMORROW_HOUR:02d}:00:00", tz, now)
         elif preset in SNOOZES:
             at = now + SNOOZES[preset]
         elif preset is not None:
@@ -272,7 +289,7 @@ def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str 
 
 
 def finish(rid: str, status: str, *, by: str, note: str = "", instance: str | None = None,
-           expect_rev: int | None = None) -> dict:
+           expect_rev: int | None = None, fired_for: str | None = None) -> dict:
     """Mark done or cancelled. An instance must say why (`note`), and cannot finish one the operator made."""
     if status not in ("done", "cancelled"):
         raise Refused("status must be done or cancelled")
@@ -280,6 +297,7 @@ def finish(rid: str, status: str, *, by: str, note: str = "", instance: str | No
 
     def apply(row, now):
         _active(row)
+        _same_firing(row, fired_for)
         if instance is not None and row["created_by"] == "operator":
             raise Refused("the operator made this reminder: only he completes or cancels it")
         row.update(status=status, completed_at=now.isoformat(timespec="seconds"),
@@ -287,12 +305,20 @@ def finish(rid: str, status: str, *, by: str, note: str = "", instance: str | No
     return _change(rid, by, instance, expect_rev, status, note, apply)
 
 
+def _same_firing(row: dict, fired_for: str | None) -> None:
+    """A notification's button acts on the firing it showed: a reminder moved to another time since is not finished
+    or snoozed by it."""
+    if fired_for is not None and fire_at(row) != fired_for:
+        raise Refused(f"reminder {row['id']} was moved to {fire_at(row)} since this notification: open Reminders")
+
+
 def reopen(rid: str, *, by: str, expect_rev: int | None = None) -> dict:
     """The operator's undo of Done/Cancel: open again; one past its time fires again at once."""
     def apply(row, now):
         if row["status"] in ACTIVE:
             raise Refused(f"reminder {row['id']} is {row['status']} already")
-        row.update(status="open", snoozed_until=None, completed_at=None, completed_by=None, note=None)
+        # fired_for too: one past its time fires again at once, as this promises
+        row.update(status="open", snoozed_until=None, completed_at=None, completed_by=None, note=None, fired_for=None)
     return _change(rid, by, None, expect_rev, "reopen", "", apply)
 
 
@@ -301,10 +327,14 @@ def _claim_due(now: datetime) -> list[dict]:
     """Active reminders whose fire time has come and not fired yet, marked fired (claimed) before they are told."""
     with _store(True) as rows:
         due = []
-        for row in rows.values():
-            if row["status"] in ACTIVE and (at := fire_at(row)) != row.get("fired_for") and _parse(at) <= now:
-                row["fired_for"] = at
-                due.append(dict(row))
+        for rid, row in rows.items():
+            try:   # one malformed row (an offset-less time, a missing field) never holds back the others
+                if row["status"] in ACTIVE and (at := fire_at(row)) != row.get("fired_for") and _parse(at) <= now:
+                    row["fired_for"] = at
+                    due.append(dict(row))
+            except (KeyError, TypeError, ValueError) as e:
+                core.log(f"reminders: {rid} skipped, malformed: {type(e).__name__}: {e}")
+        _prune(rows, now)
     return due
 
 
@@ -341,23 +371,26 @@ def fire_due(now: datetime | None = None) -> int:
         core.log(f"reminders: due reminders not read: {type(e).__name__}: {e}")
         return 0
     for row in due:
-        if row.get("instance"):
+        if row.get("instance") and not (core.INSTANCES / row["instance"]).is_dir():
+            # deleted since (its reminders go with it: delete.py); never recreate its folder by delivering
+            core.log(f"reminders: {row['id']} not told to {row['instance']}: no such instance")
+        elif row.get("instance"):
             try:
                 _to_inbox(row["instance"], _instance_note(row))
                 from .autonomy import event_wake
                 event_wake(row["instance"], f"reminder {row['id']} due")
             except Exception as e:   # an instance deleted since: the operator's notice still goes
                 core.log(f"reminders: {row['id']} not told to {row['instance']}: {type(e).__name__}: {e}")
-        if row["notify_operator"]:
+        if row.get("notify_operator"):
             try:
                 from . import webpush
                 webpush.notify({"title": (f"{row['instance']}: " if row.get("instance") else "") + row["title"],
                                 "body": row.get("body") or "Reminder", "url": reminder_url(row["id"]),
-                                "tag": "reminder-" + row["id"]})
+                                "tag": "reminder-" + row["id"], "reminder_at": row["fired_for"]})
             except Exception as e:
                 core.log(f"reminders: {row['id']} not pushed: {type(e).__name__}: {e}")
         core.log(f"reminders: {row['id']} fired" + (f" for {row['instance']}" if row.get("instance") else "")
-                 + (" (operator notified)" if row["notify_operator"] else ""))
+                 + (" (operator notified)" if row.get("notify_operator") else ""))
     return len(due)
 
 

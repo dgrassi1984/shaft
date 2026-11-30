@@ -984,6 +984,8 @@ public struct PushEvent: Codable, Sendable, Equatable {
     public var meeting: String? = nil
     /// The reminder it is about (fallen due), nil for any other event or from an older server.
     public var reminder: String? = nil
+    /// The firing of that reminder it shows: its buttons act on that one only (a reminder moved since is refused).
+    public var reminderAt: String? = nil
 }
 
 // MARK: - Errors (§1.5)

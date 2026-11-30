@@ -130,7 +130,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
             if let reminder, ReminderNotification.action(response.actionIdentifier) != nil {
-                await actOnReminder(reminder, response.actionIdentifier)
+                await actOnReminder(reminder, response.actionIdentifier, NotificationContent.reminderAt(from: userInfo))
                 return
             }
             let request = NotificationQuestion.answer(actionIdentifier: response.actionIdentifier, userInfo: userInfo,
@@ -142,9 +142,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         await MainActor.run { model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder) }
     }
 
-    private func actOnReminder(_ reminder: String, _ action: String) async {
+    private func actOnReminder(_ reminder: String, _ action: String, _ firedFor: String?) async {
         let background = BackgroundTask(name: "Reminder action")
-        let send = Task { await model.actOnReminderNotification(reminder, actionIdentifier: action) }
+        let send = Task { await model.actOnReminderNotification(reminder, actionIdentifier: action, firedFor: firedFor) }
         background.onExpiration = { send.cancel() }
         defer { background.end() }
         await send.value

@@ -24,6 +24,11 @@ public enum NotificationContent {
         return reminder
     }
 
+    /// The firing of the reminder the notification shows (`reminder_at`), for its buttons.
+    public static func reminderAt(from userInfo: [AnyHashable: Any]) -> String? {
+        userInfo["reminder_at"] as? String
+    }
+
     /// The thread a notification is about: the payload's `cid` (a chat id, or `"from"` for the From feed), or the one
     /// the extension found in the event it showed. Nil from a server before threads: the tap opens the instance's
     /// default conversation.
@@ -61,6 +66,7 @@ public enum NotificationContent {
             guard let event = latest.events.last(where: { $0.reminder == reminder }) else { return nil }
             var filled = Filled(title: event.title, body: event.body, badge: latest.badge, instance: nil)
             filled.reminder = reminder
+            filled.reminderAt = event.reminderAt
             return filled
         }
         if let meeting {
@@ -91,6 +97,7 @@ public enum NotificationContent {
         public var meeting: String? = nil
         /// The reminder the event is about: kept in `userInfo["reminder"]`, with the reminder category's actions.
         public var reminder: String? = nil
+        public var reminderAt: String? = nil
 
         public init(title: String, body: String, badge: Int, instance: String?, cid: String? = nil) {
             self.title = title
@@ -113,6 +120,7 @@ public enum NotificationContent {
             content.categoryIdentifier = ""
             if let reminder {
                 content.userInfo["reminder"] = reminder
+                if let reminderAt { content.userInfo["reminder_at"] = reminderAt }
                 content.categoryIdentifier = ReminderNotification.category
             }
             content.userInfo.removeValue(forKey: "question_file")

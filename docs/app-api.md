@@ -1200,7 +1200,7 @@ For a reminder push, send `?reminder=<id>` to take only that reminder's events. 
 
 | Field | Type | |
 |---|---|---|
-| `events` | list | `{title, body, url, tag, instance, cid}`, plus `meeting` on a meeting event or `reminder` on a reminder event. The extra field holds the corresponding ID. |
+| `events` | list | `{title, body, url, tag, instance, cid}`, plus `meeting` on a meeting event or `reminder` and `reminder_at` (the fire time it shows) on a reminder event. The extra field holds the corresponding ID. |
 | `title` | str | "example replied", "example's reply failed", "example asks", "example says" |
 | `body` | str | its first line, at most 160 characters |
 | `url` | str | the web path it opens (`/i/example/chat?id=web-abc` or `/i/example/from`); `/overview?meeting=<id>` for a meeting that is ready or failed, or has a speaker proposal (the APNs payload then carries `meeting`, and the apps open it in Meetings; the web UI has no meeting page, so a Web Push tap opens the overview) |
@@ -2016,7 +2016,10 @@ when omitted.
 
 ### `POST /app/v1/reminders/<id>/<action>`
 
-Each action returns `200 {reminder}`. Include the row's integer `expect_rev` to check for a concurrent edit.
+Each action returns `200 {reminder}`. Include the row's integer `expect_rev` to check for a concurrent edit. A
+notification's Done or Snooze sends `fired_for` (the event's `reminder_at`) instead: a reminder moved to another time
+since is refused with `409 refused`. An instance cannot change, snooze or finish a reminder the operator made, and a
+reminder with no instance cannot be made silent (`notify_operator: false` is refused).
 A stale revision or a store refusal returns `409 refused`.
 
 | Action | Additional fields |

@@ -153,12 +153,12 @@ public final class AppModel {
     }
 
     /// A reminder notification's Done or Snooze, without opening the app. A refusal (finished elsewhere) is shown.
-    public func actOnReminderNotification(_ reminder: String, actionIdentifier: String) async {
+    public func actOnReminderNotification(_ reminder: String, actionIdentifier: String, firedFor: String? = nil) async {
         guard let (act, snooze) = ReminderNotification.action(actionIdentifier) else { return }
         let reason: String
         do {
             guard let client = session?.store?.client else { throw APIError.notPaired }
-            _ = try await client.reminder(reminder, act, ReminderAction(preset: snooze))
+            _ = try await client.reminder(reminder, act, ReminderAction(preset: snooze, firedFor: firedFor))
             return
         } catch {
             reason = APIError.from(error)?.message ?? "The request was interrupted. Open Reminders to check it."
