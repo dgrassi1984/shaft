@@ -274,13 +274,12 @@ def busy_note(name: str, state: str) -> str | None:
     if state in ("idle", "?"):
         return None
     return {"paused by you": f"No cycles run until you resume {name}. It still answers your messages.",
-            "sleeping": "Your message pauses its sleep; the sleep resumes after the reply.",
-            "in a cycle": "Your message pauses its cycle; the cycle resumes after the reply.",
+            "sleeping": f"If you write now, {name} wakes up to answer you, then goes back to sleep.",
+            "in a cycle": f"If you write now, {name} pauses the cycle to answer you, then picks it back up.",
             # dashboard.instance_state: an open conversation and no run — nothing holds it, so it answers now
-            "in a conversation (waiting for you)": "A conversation with you is open, waiting for your next "
-                                                   "message. A message is answered now."
-            }.get(state, "Your message is answered once it pauses or finishes what it is doing; the reply's "
-                         "activity says which.")
+            "in a conversation (waiting for you)": f"{name} is waiting for your next message and answers it "
+                                                   "right away."
+            }.get(state, f"If you write now, {name} answers as soon as it pauses or finishes what it is doing.")
 
 
 def new_thread_form(name: str) -> Html:

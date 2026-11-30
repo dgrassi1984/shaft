@@ -25,19 +25,19 @@ class BusyStateHeaderTest(unittest.TestCase):
         # An SVG icon (the emoji read as disabled and were blobs in dark mode), the state in words beside
         # it, under the name; its notice says in plain words what a message does now (api.py work()).
         expected = [
-            ("in a cycle", "busy", "Your message pauses its cycle; the cycle resumes after the reply."),
+            ("in a cycle", "busy", "If you write now, example pauses the cycle to answer you, then picks it back up."),
             ("working", "busy", None),
-            ("sleeping", "sleep", "Your message pauses its sleep; the sleep resumes after the reply."),
+            ("sleeping", "sleep", "If you write now, example wakes up to answer you, then goes back to sleep."),
             ("paused by you", "pause", "No cycles run until you resume example. It still answers your messages."),
-            ("in a conversation (waiting for you)", "clock", "A conversation with you is open, waiting for your "
-                                                             "next message. A message is answered now."),
+            ("in a conversation (waiting for you)", "clock", "example is waiting for your next message and "
+                                                             "answers it right away."),
             ("reflecting", "busy", None),
             ("talking", "busy", None),
             ("answering (API)", "busy", None),
             ("writing up a conversation", "busy", None),
             ("being updated", "busy", None),
         ]
-        fallback = "Your message is answered once it pauses or finishes what it is doing; the reply&#x27;s activity says which."
+        fallback = "If you write now, example answers as soon as it pauses or finishes what it is doing."
         for state, name, words in expected:
             with self.subTest(state=state):
                 body = str(web_views.chat_header("example", {"name": "example", "model": "m", "state": state},

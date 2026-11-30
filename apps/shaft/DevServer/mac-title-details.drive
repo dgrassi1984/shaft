@@ -1,0 +1,18 @@
+# The chat title's popover (state, what a message does now, model and spend, notes for the next cycle, settings) for
+# an instance in a cycle with notes waiting, one idle and one asleep, in light and dark. Runs behind other apps' windows
+# (no activate, no float); `titledetails` draws the popover's content offscreen.
+wait 5
+open tundra
+wait 3
+titledetails details-tundra
+open wisp
+wait 3
+titledetails details-wisp
+open ada
+wait 3
+titledetails details-ada
+appearance dark
+open tundra
+wait 3
+titledetails details-tundra-dark
+quit
