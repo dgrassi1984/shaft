@@ -97,6 +97,7 @@ ICON_PATHS = {
     "busy": '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
     "waiting": '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 21l1.9-5.4A8 8 0 1 1 21 12Z"/>',
     "select": '<path d="M5 4h4M7 4v16M5 20h4M13 8h7M13 12h7M13 16h5"/>',
+    "pin": '<path d="M9 3h6M10 3v6l-3 4h10l-3-4V3M12 13v8"/>',
 }
 _FILLED = {"more", "stop"}                     # drawn as solid shapes, not outlines
 
@@ -198,6 +199,25 @@ def thread_rows(n: str, threads: list[dict], from_last: str, on: str = "", from_
              n=n, rows=join(rows))
 
 
+def pinned_rows(names: list[str]) -> Html:
+    """Artifacts pinned to the sidebar (order.pins: one list for every browser and app), above the chats: each opens
+    its instance's chat with the artifact in the drawer; Unpin beside it."""
+    from . import order
+    from .web_actions import post_attrs
+    pins = order.pins(names)
+    if not pins:
+        return Html("")
+    rows = [h('<div class="railrow pinrow" data-title="{t}"><a href="/i/{n}/chat?art={s}" class="pin" data-pin="{n}/{slug}" '
+              'title="{t} ({n})">{i}<span class="ttl">{t}</span><span class="pinof">{n}</span></a>'
+              '<form class="act railunpin" data-post="/artifacts/{n}/pin"{a}><input type="hidden" name="slug" '
+              'value="{slug}"><input type="hidden" name="pinned" value="0"><button type="submit" class="iconbtn" '
+              'data-focus="unpin-{n}-{slug}" aria-label="Unpin {t}" title="Unpin">{x}</button></form></div>',
+              n=p["instance"], s=quote(p["slug"], safe=""), slug=p["slug"], t=p["title"], i=icon("pin", 13),
+              x=icon("close", 12), a=post_attrs("the sidebar")) for p in pins]
+    return h('<div class="railpins" role="group" aria-labelledby="rail-pinned"><div class="railheading">'
+             '<span class="group" id="rail-pinned">Pinned</span></div>{rows}</div>', rows=join(rows))
+
+
 def rail(names: list[str], current: str = "", snap: dict | None = None, chats: dict | None = None,
          thread: str = "") -> Html:
     """Visible instances and their children retain server order; individual pauses are hidden."""
@@ -254,10 +274,10 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
                 on="on" if current in (href, href.strip("/")) else "",
                 badge=h(' <span class="badge bad" title="alerts">{n}</span>', n=alerts) if href == "/overview" and alerts else Html(""))
               for href, label in MANAGE]
-    return h('<div class="railheading"><span class="group">Chats</span><button type="button" class="railedit" '
+    return h('{pins}<div class="railheading"><span class="group">Chats</span><button type="button" class="railedit" '
              'data-rail-edit aria-pressed="false">Edit</button></div>{items}'
              '<details class="manage" data-key="manage"{opened}><summary>Manage{chevron}</summary>{manage}{version}</details>',
-             items=join(items), manage=join(manage), version=_nav_version(current), chevron=icon("back", 12), opened="" if current.startswith("i:") else Html(" open"))
+             pins=pinned_rows([n for n in names if not core.paused_alone(n)]), items=join(items), manage=join(manage), version=_nav_version(current), chevron=icon("back", 12), opened="" if current.startswith("i:") else Html(" open"))
 
 
 def _nav_version(current: str) -> Html:

@@ -722,6 +722,19 @@ def _post(req: Request, dev: str) -> Response:
         except web_chat.Refused as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t=said))
+    if m := re.fullmatch(r"/artifacts/([A-Za-z0-9_-]+)/pin", req.path):
+        from . import order
+        if m[1] not in _names():
+            return _not_found(req.path)
+        form = req.form()
+        on = form.get("pinned", "1") != "0"
+        try:
+            order.set_pin(m[1], form.get("slug", ""), on)
+        except order.Missing as e:
+            return _html(404, web_pages.h("<p>{t}</p>", t=str(e)))
+        except order.Refused as e:
+            return _html(400, web_pages.h("<p>{t}</p>", t=str(e)))
+        return _html(200, web_pages.h("<p>{t}</p>", t="Pinned to the sidebar." if on else "Unpinned."))
     if req.path == "/instances/move" or re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/move", req.path):
         from . import order
         form = req.form()
