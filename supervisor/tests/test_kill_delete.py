@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from supervisor import api, battery, core, delete, jobs, kill, metrics, mind, telegram, trial
+from supervisor import api, battery, core, delete, jobs, kill, metrics, mind, reminders, telegram, trial
 from supervisor.kill import Proc
 from supervisor.runner import run_lock
 
@@ -438,6 +438,7 @@ class DeleteTest(unittest.TestCase):
         pins = self.sup / "web" / "artifact-pins.json"
         pins.parent.mkdir(parents=True, exist_ok=True)
         pins.write_text(json.dumps({"rev": 3, "ids": ["kdx/board", "kdx-2/board", "kdx/costs"]}))
+        self.addCleanup(pins.unlink, missing_ok=True)
         self.assertEqual(delete.delete("kdx", keep_archive=False, say=lambda s: None), 0)
         self.assertEqual(json.loads(pins.read_text()), {"rev": 4, "ids": ["kdx-2/board"]})
 
@@ -446,14 +447,23 @@ class DeleteTest(unittest.TestCase):
         delivered to a later instance of the same name (or recreated the deleted folder)."""
         store = self.sup / "reminders" / "reminders.json"
         store.parent.mkdir(parents=True, exist_ok=True)
-        rows = {"r-20261130-00000001": {"id": "r-20261130-00000001", "instance": "kdx", "title": "mine"},
-                "r-20261130-00000002": {"id": "r-20261130-00000002", "instance": "kdx-2", "title": "theirs"},
-                "r-20261130-00000003": {"id": "r-20261130-00000003", "instance": None, "title": "the operator's"}}
+        created_at = "2026-11-30T09:00:00+01:00"
+        defaults = dict(body="", due_at="2026-12-01T09:00:00+01:00", status="open", snoozed_until=None,
+                        notify_operator=False, created_by="instance", source=None, created_at=created_at,
+                        updated_at=created_at, completed_at=None, completed_by=None, note="", rev=1, fired_for=None)
+        mine, theirs, operator = (f"r-20261130-{n:08x}" for n in (1, 2, 3))
+        completed_at = "2026-11-30T10:00:00+01:00"
+        rows = {mine: dict(defaults, id=mine, instance="kdx", title="mine"),
+                theirs: dict(defaults, id=theirs, instance="kdx-2", title="theirs", status="done",
+                             updated_at=completed_at, completed_at=completed_at, completed_by="kdx-2", rev=2),
+                operator: dict(defaults, id=operator, instance=None, title="the operator's", notify_operator=True,
+                               created_by="operator")}
         store.write_text(json.dumps({"reminders": rows}))
+        self.addCleanup(store.unlink, missing_ok=True)
         with mock.patch.object(core, "SUP_DIR", self.sup):
             self.assertEqual(delete.delete("kdx", keep_archive=False, say=lambda s: None), 0)
-        self.assertEqual(sorted(json.loads(store.read_text())["reminders"]),
-                         ["r-20261130-00000002", "r-20261130-00000003"])
+            self.assertEqual(reminders.counts()["open"], 1)
+        self.assertEqual(set(json.loads(store.read_text())["reminders"]), {theirs, operator})
 
     def test_refused_while_a_run_holds_it(self):
         with run_lock("kdx", wait=False, kind="live"):
