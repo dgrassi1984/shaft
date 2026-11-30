@@ -301,8 +301,10 @@ def _instances(req: Request) -> Response:
                      "unread_threads": sum(v for cid, v in conversations[n].items() if cid != "from"),
                      "next_cycle": web._next_cycle(n),
                      "voice_mode": opconfig.voice_mode(core.instance_config(n))})
+    from . import reminders
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
-                          "badge": sum(unread.values()), "pins": order.pins(names)})
+                          "badge": sum(unread.values()), "pins": order.pins(names),
+                          "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)}})
 
 
 def _etagged(req: Request, data: dict) -> Response:
@@ -1001,11 +1003,98 @@ def _latest(req: Request) -> Response:
     meeting = query.get("meeting", [None])[0]
     if meeting is not None and not re.fullmatch(webpush.MEETING_ID, meeting):
         raise Refusal(400, "bad_request", "meeting must be a meeting id.")
+    from .reminders import ID as REMINDER_ID, reminder_of
+    reminder = query.get("reminder", [None])[0]
+    if reminder is not None and not REMINDER_ID.fullmatch(reminder):
+        raise Refusal(400, "bad_request", "reminder must be a reminder id.")
     events = [{**e, "instance": m[1] if (m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/(?:chat|from)",
                                                        urllib.parse.urlsplit(e.get("url", "")).path)) else None,
-               **({"meeting": mid} if (mid := webpush.meeting_of(e)) else {})}
-              for e in webpush.take(req.device, instance=instance, meeting=meeting)]
+               **({"meeting": mid} if (mid := webpush.meeting_of(e)) else {}),
+               **({"reminder": rid, "reminder_at": e.get("reminder_at")} if (rid := reminder_of(e)) else {})}
+              for e in webpush.take(req.device, instance=instance, meeting=meeting, reminder=reminder)]
     return _json(200, {"events": events, "badge": web_seen.badge(req.device)})
+
+
+# -- reminders --------------------------------------------------------------------------------------------------------
+RID = r"(?P<rid>r-[0-9]{8}-[0-9a-f]{8})"
+
+
+def _reminders(req: Request) -> Response:
+    """Every reminder, active first (?status=active|all|open|snoozed|done|cancelled, default all; ?instance=<n>),
+    with the due and active counts the sidebar badge shows and the instances that may set them."""
+    from . import core, reminders
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query)
+    instance = query.get("instance", [None])[0]
+    if instance is not None and not NAME_RE.fullmatch(instance):
+        raise Refusal(400, "bad_request", "instance must be an instance name.")
+    try:
+        rows = reminders.listing(instance, query.get("status", ["all"])[0])
+    except reminders.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _etagged(req, {"reminders": rows, **reminders.counts(instance),
+                          "enabled": [n for n in web._names() if core.reminders_enabled(n)]})
+
+
+def _reminder_refused(e: Exception):
+    from . import reminders
+    if isinstance(e, reminders.Refused):
+        raise Refusal(409, "refused", str(e)) from None
+    raise e
+
+
+def _create_reminder(req: Request) -> Response:
+    """The operator's own reminder: {title, due_at, timezone?, body?, instance?}. It always notifies him; with an
+    instance, that instance is also told when it falls due."""
+    from . import reminders
+    data = _body(req)
+    instance = data.get("instance")
+    if instance is not None and (not isinstance(instance, str) or instance not in web._names()):
+        raise Refusal(400, "bad_request", "instance must be one of your instances, or null.")
+    for k in ("title", "due_at", "timezone", "body"):
+        if k in data and not isinstance(data[k], str):
+            raise Refusal(400, "bad_request", f"{k} must be a string.")
+    try:
+        row = reminders.create(instance, data.get("title"), data.get("due_at"), body=data.get("body", ""),
+                               tz=data.get("timezone") or None, by="operator", source={"app": req.device})
+    except Exception as e:
+        _reminder_refused(e)
+    log(f"{_who(req)}: operator set reminder {row['id']}" + (f" for {instance}" if instance else ""))
+    return _json(200, {"reminder": row})
+
+
+def _reminder_action(req: Request, rid: str, act: str) -> Response:
+    """complete | cancel | reopen | snooze {preset: 15m|1h|3h|tomorrow | until, timezone?} |
+    update {title?, body?, due_at?, timezone?, notify_operator?}; each takes expect_rev (409 when it changed)."""
+    from . import reminders
+    data = _body(req)
+    rev = data.get("expect_rev")
+    if rev is not None and type(rev) is not int:
+        raise Refusal(400, "bad_request", "expect_rev must be an integer.")
+    fired = data.get("fired_for")   # a notification's button: the firing it showed (moved since: refused)
+    if fired is not None and not isinstance(fired, str):
+        raise Refusal(400, "bad_request", "fired_for must be the fire time the notification showed.")
+    try:
+        if act in ("complete", "cancel"):
+            row = reminders.finish(rid, "done" if act == "complete" else "cancelled", by="operator", expect_rev=rev,
+                                   fired_for=fired)
+        elif act == "reopen":
+            row = reminders.reopen(rid, by="operator", expect_rev=rev)
+        elif act == "snooze":
+            row = reminders.snooze(rid, by="operator", preset=data.get("preset"), until=data.get("until"),
+                                   tz=data.get("timezone") or None, expect_rev=rev, fired_for=fired)
+        else:
+            notify = data.get("notify_operator")
+            if notify is not None and type(notify) is not bool:
+                raise Refusal(400, "bad_request", "notify_operator must be true or false.")
+            row = reminders.update(rid, by="operator", expect_rev=rev, title=data.get("title"),
+                                   body=data.get("body"), due_at=data.get("due_at"),
+                                   tz=data.get("timezone") or None, notify_operator=notify)
+    except Refusal:
+        raise
+    except Exception as e:
+        _reminder_refused(e)
+    log(f"{_who(req)}: operator {act} reminder {rid}")
+    return _json(200, {"reminder": row})
 
 
 # -- instance settings and services (§15) -----------------------------------------------------------------------------
@@ -1590,7 +1679,8 @@ def _setup_hello(req: Request, n: str) -> Response:
 # -- access (§18.6) ---------------------------------------------------------------------------------------------------
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "writable"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
-                "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"}}
+                "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
+                "reminders": set()}
 GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -1616,6 +1706,8 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return []
     if grant == "claude":
         return [["claude-notes", n, "on" if action == "grant" else "off"]]
+    if grant == "reminders":
+        return [["reminders", n, "on" if action == "grant" else "off"]]
     if grant == "shortcut":
         return [["shortcuts", n, action, _text(data, "what", 200)]]
     if grant == "meetings" and "unfiled" in data:
@@ -1892,6 +1984,8 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/push/register", {"POST": _register, "DELETE": _unregister}),
     (r"/push/status", {"GET": _push_status}),
     (r"/push/latest", {"GET": _latest}),
+    (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
+    (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),
     (r"/setup/instance", {"POST": _setup_instance}),
     (r"/setup/drives", {"GET": _setup_drives}),
     (r"/setup/secret", {"POST": _setup_secret}),

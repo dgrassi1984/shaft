@@ -24,6 +24,7 @@ struct ChatScreen: View {
     @Environment(InstancesStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.chatCovered) private var externallyCovered
+    @Environment(\.openReminders) private var openReminders
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -125,7 +126,12 @@ struct ChatScreen: View {
                         }
                     }
                     // Above the fade, not under it: the feed's own inset sat beneath the header's fade, washed out.
-                    .safeAreaInset(edge: .top, spacing: 0) { questionsWaiting }
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        VStack(spacing: 0) {
+                            remindersDue
+                            questionsWaiting
+                        }
+                    }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         VStack(spacing: 0) {
                             connectionNotice
@@ -289,6 +295,25 @@ struct ChatScreen: View {
             .frame(maxHeight: .infinity)
         } else {
             ProgressView("Loading the chat…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// "A reminder is due": where no sidebar shows Reminders (the phone), until the due ones are dealt with.
+    @ViewBuilder
+    private var remindersDue: some View {
+        if let openReminders, let due = store.reminders?.due, due > 0 {
+            Button(action: openReminders) {
+                Label(due == 1 ? "A reminder is due" : "\(due) reminders are due", systemImage: "bell.badge.fill")
+                    .font(Design.Text.pill)
+                    .foregroundStyle(Color.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Design.Space.gutter)
+                    .padding(.vertical, Design.Space.s8)
+                    .quietHitArea()
+            }
+            .buttonStyle(.plain)
+            .background(Color.canvas)
+            .accessibilityHint("Opens Reminders")
         }
     }
 

@@ -22,5 +22,11 @@
   "paused": [],
   "instances_rev": 0,
   "badge": 1,
-  "pins": []
+  "pins": [],
+  "reminders": {
+    "due": 0,
+    "open": 0,
+    "kept": 0,
+    "enabled": false
+  }
 }

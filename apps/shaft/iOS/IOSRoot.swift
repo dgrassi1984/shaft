@@ -10,10 +10,11 @@ struct IOSRoot: View {
     let model: AppModel
     let recorder: IOSMeetingRecorder
     @State private var meetings = false
+    @State private var reminders = false
 
     var body: some View {
         SessionRoot(model: model) { session, store in
-            ChatsLayout(session: session, store: store, meetings: $meetings)
+            ChatsLayout(session: session, store: store, meetings: $meetings, reminders: $reminders)
                 .task { await VoiceReporter.atLaunch(client: store.client) }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -57,6 +58,16 @@ struct IOSRoot: View {
         .onChange(of: model.openMeeting, initial: true) { _, meeting in
             if meeting != nil { meetings = true }
         }
+        // Reminders over everything, as Meetings: opened from the sidebar's row, the phone's due line or a notification.
+        .sheet(isPresented: $reminders, onDismiss: { model.openReminder = nil }) {
+            if let store = model.session?.store {
+                RemindersScreen(client: store.client, focus: model.openReminder) { reminders = false }
+                    .environment(store)
+            }
+        }
+        .onChange(of: model.openReminder, initial: true) { _, reminder in
+            if reminder != nil { reminders = true }
+        }
     }
 }
 
@@ -64,6 +75,7 @@ struct ChatsLayout: View {
     let session: SHAFTSession
     let store: InstancesStore
     @Binding var meetings: Bool
+    @Binding var reminders: Bool
     @Environment(AppModel.self) private var model
     @AppStorage("chat.last") private var last = ""
     @State private var selection: ChatSelection?
@@ -71,6 +83,7 @@ struct ChatsLayout: View {
     @State private var switching = false
     @State private var settings = false
     @State private var meetingsAfterSwitcher = false
+    @State private var remindersAfterSwitcher = false
     /// A pinned artifact tapped in the switcher: asked for once the switcher has gone, so its sheet can show.
     @State private var artifactAfterSwitcher: PinnedArtifact?
     @State private var columns = NavigationSplitViewVisibility.all
@@ -93,8 +106,9 @@ struct ChatsLayout: View {
             }
         }
         .environment(shell)
-        .environment(\.chatCovered, switching || settings || meetings)
+        .environment(\.chatCovered, switching || settings || meetings || reminders)
         .sheet(isPresented: $settings) { SettingsView(session: session) }
+        .onChange(of: model.openReminder) { _, reminder in if reminder != nil { switching = false } }
         .onAppear(perform: restore)
         .onDisappear { inspectorRestore?.cancel() }
         .onChange(of: shell.screen.map(ObjectIdentifier.init)) {
@@ -123,6 +137,7 @@ struct ChatsLayout: View {
                 }
         }
         .environment(\.openConversationSwitcher, { switching = true })
+        .environment(\.openReminders, { reminders = true })
         .sheet(isPresented: $switching, onDismiss: {
             if let pin = artifactAfterSwitcher {
                 artifactAfterSwitcher = nil
@@ -131,6 +146,10 @@ struct ChatsLayout: View {
             if meetingsAfterSwitcher {
                 meetingsAfterSwitcher = false
                 meetings = true
+            }
+            if remindersAfterSwitcher {
+                remindersAfterSwitcher = false
+                reminders = true
             }
         }) {
             NavigationStack {
@@ -141,6 +160,9 @@ struct ChatsLayout: View {
                     settings = true
                 }, meetings: session.isDemo ? nil : {
                     meetingsAfterSwitcher = true
+                    switching = false
+                }, reminders: {
+                    remindersAfterSwitcher = true
                     switching = false
                 }, openArtifact: { pin in
                     artifactAfterSwitcher = pin
@@ -164,6 +186,7 @@ struct ChatsLayout: View {
             InstancesList(selection: Binding(get: { selection }, set: { chosen in if let chosen { open(chosen) } }),
                           settings: { settings = true },
                           meetings: session.isDemo ? nil : { meetings = true },
+                          reminders: { reminders = true },
                           openArtifact: { pin in
                               showInstance(pin.instance)
                               store.artifactRequest = pin

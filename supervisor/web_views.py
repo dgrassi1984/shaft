@@ -2230,6 +2230,71 @@ def calendar_proposals_page(rows: list[dict], names: list[str], csrf: str) -> Ht
     return frame('Action approvals', body, names, csrf, current='/calendar/proposals')
 
 
+def reminders_body(rows: list[dict], selected: str) -> Html:
+    from . import reminders
+    from .web_actions import button
+
+    def render(row: dict) -> Html:
+        fields = {"id": row["id"], "expect_rev": row["rev"]}
+        active = row["status"] in reminders.ACTIVE
+        if active:
+            acts = [button("reminder-complete", "Done", fields=fields)]
+            acts.extend(button("reminder-snooze", label, fields={**fields, "preset": preset})
+                        for preset, label in (("15m", "Snooze 15m"), ("1h", "Snooze 1h"),
+                                              ("tomorrow", "Snooze until tomorrow at 9:00")))
+            acts.append(button("reminder-cancel", "Cancel", fields=fields))
+        else:
+            acts = [button("reminder-reopen", "Reopen", fields=fields)]
+        body = h('<p class="wrap">{body}</p>', body=row["body"]) if row["body"] else Html("")
+        fire = datetime.fromisoformat(row["fire_at"]).astimezone()
+        return h('<article class="panel reminder" id="{id}"{target}><h3 class="wrap">{title}</h3>'
+                 '<p>{instance} · <time datetime="{at}">{local}</time>{status}</p>{body}'
+                 '<p class="dim">Made by {creator} · Operator notification {notify}</p>'
+                 '<div class="actions">{actions}</div></article>',
+                 id=row["id"], target=Html(" data-reminder-target") if row["id"] == selected else "",
+                 title=row["title"], instance=row["instance"] or "you", at=row["fire_at"],
+                 local=fire.strftime("%Y-%m-%d %H:%M %Z"),
+                 status=f" · {row['status'].capitalize()}" if not active else "", body=body,
+                 creator="you" if row["created_by"] == "operator" else row["instance"],
+                 notify="on" if row["notify_operator"] else "off", actions=join(acts))
+
+    due, upcoming, finished = [], [], []
+    cutoff = datetime.now().astimezone() - reminders.DONE_KEPT
+    for row in rows:
+        if row["due"]:
+            due.append(row)
+        elif row["status"] in reminders.ACTIVE:
+            upcoming.append(row)
+        elif datetime.fromisoformat(row["completed_at"]) >= cutoff:
+            finished.append(row)
+    return h('<section><h2>Due now</h2>{due}</section><section><h2>Upcoming</h2>{upcoming}</section>'
+             '<details class="panel" data-key="finished-reminders"{opened}>'
+             '<summary>Done/Cancelled (last 30 days)</summary>{finished}</details>',
+             due=join(map(render, due)) or Html('<p class="dim">No reminders due.</p>'),
+             upcoming=join(map(render, upcoming)) or Html('<p class="dim">No upcoming reminders.</p>'),
+             finished=join(map(render, finished)) or Html('<p class="dim">No recently finished reminders.</p>'),
+             opened=Html(" open") if any(row["id"] == selected for row in finished) else "")
+
+
+def reminders_page(rows: list[dict], names: list[str], csrf: str, selected: str) -> Html:
+    from . import reminders
+    from .web_actions import CHECK, post_attrs
+
+    verb = "reminder-create"
+    form = h('<section class="panel"><h2>New reminder</h2>'
+             '<form class="reminder-form" data-post="/action/{verb}" data-reset="1"{attrs}>'
+             '<label>Title<input name="title" maxlength="{title_chars}" required></label>'
+             '<label>When (Mac local time)<input type="datetime-local" name="due_at" required></label>'
+             '<label>Body (optional)<textarea name="body" rows="2" maxlength="{body_chars}"></textarea></label>'
+             '<label>Instance<select name="instance"><option value="">None</option>{options}</select></label>'
+             '<div><button type="submit">Create reminder</button></div><div data-refusal></div></form></section>',
+             verb=verb, attrs=post_attrs(CHECK[verb]), title_chars=reminders.TITLE_CHARS, body_chars=reminders.BODY_CHARS,
+             options=join(h('<option value="{name}">{name}</option>', name=name) for name in names))
+    body = h('<h1>Reminders</h1>{form}<div data-poll="/fragment/reminders{query}">{rows}</div>',
+             form=form, query=f"?reminder={q(selected)}" if selected else "", rows=reminders_body(rows, selected))
+    return frame("Reminders", body, names, csrf, current="/reminders")
+
+
 # -- bake-offs judged by the operator (supervisor/bakeoff.py § the operator as judge) --------------------------------
 def bakeoffs_page(items: list[dict], names: list[str], csrf: str, rankings: dict | None = None) -> Html:
     body = [r for r in items]

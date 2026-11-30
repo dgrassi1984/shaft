@@ -34,6 +34,8 @@ public struct InstancesResponse: Codable, Sendable, Equatable {
     public var paused: [PausedInstance]? = nil
     /// Artifacts pinned to the sidebar (§10.9), the last pinned first; nil from a server before pins.
     public var pins: [PinnedArtifact]? = nil
+    /// The reminder counts for the sidebar; nil from a server before reminders.
+    public var reminders: ReminderCounts? = nil
 }
 
 /// An artifact pinned to the sidebar (§10.9): one list for every device, as the server keeps it.
@@ -980,6 +982,10 @@ public struct PushEvent: Codable, Sendable, Equatable {
     public var question: NotificationQuestion? = nil
     /// The meeting it is about (ready or failed), nil for any other event or from an older server.
     public var meeting: String? = nil
+    /// The reminder it is about (fallen due), nil for any other event or from an older server.
+    public var reminder: String? = nil
+    /// The firing of that reminder it shows: its buttons act on that one only (a reminder moved since is refused).
+    public var reminderAt: String? = nil
 }
 
 // MARK: - Errors (§1.5)

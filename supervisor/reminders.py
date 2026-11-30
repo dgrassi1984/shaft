@@ -1,0 +1,407 @@
+"""Reminders: an instance's (or the operator's) reminder for a moment, kept by the supervisor and shown in the apps.
+
+One supervisor-owned store, .supervisor/reminders/reminders.json, outside instances/: an instance cannot forge the
+operator's Done or Snooze, nor read another instance's reminders. Every change goes through `_store()` (flock on a
+side lock file + atomic replace), since the broker of each run, the web/app API and the scheduler all write it; each
+change also appends one line to audit.jsonl.
+
+When a reminder falls due (`fire_due`, from the scheduler's tick) the supervisor always tells its instance — a note in
+its inbox and an event wake — and pushes it to the operator's devices only when whoever made it asked
+(`notify_operator`): the instance decides whether its reminder reaches the operator. A reminder the operator made
+always notifies him. Each fire time fires once (`fired_for`, claimed before anything is sent): a crash after the claim
+loses that one notice rather than repeating it every tick.
+
+Instances use reminders only when the operator switched them on for that instance (core.reminders_enabled); switched
+off, the broker neither offers nor runs the reminder tools, while the reminders already made still fire and stay
+the operator's to finish."""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import secrets
+import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+
+from . import core
+
+STATUSES = ("open", "snoozed", "done", "cancelled")
+ACTIVE = ("open", "snoozed")
+ID = re.compile(r"r-\d{8}-[0-9a-f]{8}")
+TITLE_CHARS, BODY_CHARS, REASON_CHARS = 140, 2000, 300
+ACTIVE_PER_INSTANCE = 50
+CREATES_PER_RUN = 5
+MAX_AHEAD = timedelta(days=366)
+SNOOZES = {"15m": timedelta(minutes=15), "1h": timedelta(hours=1), "3h": timedelta(hours=3)}
+TOMORROW_HOUR = 9
+DONE_KEPT = timedelta(days=30)       # finished reminders older than this leave the store (the audit keeps them)
+
+
+class Refused(ValueError):
+    """A request the store refuses: its message says why, for the instance or the operator."""
+
+
+def _dir():
+    return core.SUP_DIR / "reminders"
+
+
+@contextmanager
+def store_lock():
+    """The lock every writer of reminders.json holds (the store's own changes, an instance's deletion)."""
+    folder = _dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
+def _store(write: bool = False):
+    """The store's rows by id, under an exclusive lock across processes; written back (atomically) when `write`."""
+    folder = _dir()
+    path = folder / "reminders.json"
+    with store_lock():
+        try:
+            rows = json.loads(path.read_text()).get("reminders", {})
+        except FileNotFoundError:
+            rows = {}
+        except (OSError, ValueError) as e:   # never silently start over on top of a store that could not be read
+            raise RuntimeError(f"reminders store {path} unreadable: {type(e).__name__}: {e}") from e
+        yield rows
+        if write:
+            fd, tmp = tempfile.mkstemp(dir=folder, prefix=".reminders-")
+            with os.fdopen(fd, "w") as f:
+                json.dump({"reminders": rows}, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+
+
+def _audit(row: dict, op: str, by: str, note: str = "") -> None:
+    try:
+        with (_dir() / "audit.jsonl").open("a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            f.write(json.dumps({"at": _now_iso(), "id": row["id"], "instance": row.get("instance"), "op": op,
+                                "by": by, "rev": row["rev"], "status": row["status"], "note": note[:REASON_CHARS]},
+                               ensure_ascii=False) + "\n")
+    except OSError as e:   # the change is saved already: a lost audit line is logged, never undoes it
+        core.log(f"reminders: audit line for {row['id']} not written: {e}")
+
+
+def _now() -> datetime:
+    return datetime.now().astimezone()
+
+
+def _now_iso() -> str:
+    return _now().isoformat(timespec="seconds")
+
+
+def parse_time(value, tz: str | None = None, now: datetime | None = None) -> datetime:
+    """An aware datetime from ISO-8601: with an offset, or naive with an IANA `tz`, or naive in this Mac's zone."""
+    if not isinstance(value, str) or not value.strip():
+        raise Refused("due_at is required: an ISO-8601 date-time such as 2026-12-01T09:00:00+01:00")
+    try:
+        at = datetime.fromisoformat(value.strip())
+    except ValueError:
+        raise Refused(f"due_at {value[:60]!r} is not an ISO-8601 date-time (e.g. 2026-12-01T09:00:00+01:00)")
+    if at.tzinfo is None:
+        if tz:
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+            try:
+                at = at.replace(tzinfo=ZoneInfo(tz))
+            except (ZoneInfoNotFoundError, ValueError):
+                raise Refused(f"unknown time zone {tz[:60]!r} (an IANA name such as Europe/Rome)")
+        else:
+            at = at.astimezone()            # this Mac's local zone
+    return at
+
+
+def _check_due(at: datetime, now: datetime) -> None:
+    if at <= now:
+        raise Refused(f"due_at {at.isoformat(timespec='minutes')} is not in the future (now "
+                      f"{now.isoformat(timespec='minutes')})")
+    if at - now > MAX_AHEAD:
+        raise Refused("due_at is more than a year ahead")
+
+
+def _text(value, field: str, limit: int, required: bool = False) -> str:
+    text = str(value or "").strip()
+    if field == "title":
+        text = " ".join(text.split())
+    if required and not text:
+        raise Refused(f"{field} is required")
+    if len(text) > limit:
+        raise Refused(f"{field} is {len(text)} characters; at most {limit}")
+    return text
+
+
+def fire_at(row: dict) -> str:
+    """When this reminder fires next (ISO): its snooze, else its due time."""
+    return row["snoozed_until"] if row["status"] == "snoozed" and row.get("snoozed_until") else row["due_at"]
+
+
+def public(row: dict) -> dict:
+    """A reminder as the apps and the instance see it."""
+    keys = ("id", "instance", "title", "body", "due_at", "status", "snoozed_until", "notify_operator", "created_by",
+            "created_at", "updated_at", "completed_at", "completed_by", "note", "source", "rev", "fired_for")
+    out = {k: row.get(k) for k in keys}
+    out["fire_at"] = fire_at(row)
+    out["due"] = row["status"] in ACTIVE and _parse(fire_at(row)) <= _now()
+    return out
+
+
+def _parse(iso: str) -> datetime:
+    return datetime.fromisoformat(iso)
+
+
+def create(instance: str | None, title, due_at, *, body="", tz: str | None = None, notify_operator: bool = False,
+           by: str, source: dict | None = None) -> dict:
+    """A new open reminder. `by`: "operator" or the instance's name. One the operator makes always notifies him and,
+    with an `instance`, also tells that instance when it falls due."""
+    now = _now()
+    title, body = _text(title, "title", TITLE_CHARS, True), _text(body, "body", BODY_CHARS)
+    at = parse_time(due_at, tz, now)
+    _check_due(at, now)
+    row ={"id": f"r-{now:%Y%m%d}-{secrets.token_hex(4)}", "instance": instance, "title": title, "body": body,
+           "due_at": at.isoformat(timespec="seconds"), "status": "open", "snoozed_until": None,
+           "notify_operator": True if by == "operator" else bool(notify_operator),
+           "created_by": "operator" if by == "operator" else "instance", "source": source or None,
+           "created_at": now.isoformat(timespec="seconds"), "updated_at": now.isoformat(timespec="seconds"),
+           "completed_at": None, "completed_by": None, "rev": 1, "fired_for": None}
+    with _store(True) as rows:
+        if instance is not None and sum(r["instance"] == instance and r["status"] in ACTIVE
+                                        for r in rows.values()) >= ACTIVE_PER_INSTANCE:
+            raise Refused(f"{instance} has {ACTIVE_PER_INSTANCE} active reminders already: complete or cancel some")
+        rows[row["id"]] = row
+        _prune(rows, now)
+    _audit(row, "create", by)
+    return public(row)
+
+
+def _prune(rows: dict, now: datetime) -> None:
+    """Finished reminders older than DONE_KEPT leave the store (each tick: fire_due), as the docs promise."""
+    for rid, r in list(rows.items()):
+        try:
+            if r["status"] not in ACTIVE and now - _parse(r["updated_at"]) > DONE_KEPT:
+                del rows[rid]
+        except (KeyError, TypeError, ValueError):
+            pass
+
+
+def get(rid: str) -> dict | None:
+    with _store() as rows:
+        row = rows.get(rid)
+    return public(row) if row else None
+
+
+def listing(instance: str | None = None, status: str = "active", limit: int = 200) -> list[dict]:
+    """Reminders, active ones by fire time, finished ones newest first. `instance`: only that instance's (the operator's
+    own reminders have none). `status`: active, all, or one of STATUSES."""
+    if status not in ("active", "all", *STATUSES):
+        raise Refused(f"status must be active, all or one of {', '.join(STATUSES)}")
+    with _store() as rows:
+        picked = [r for r in rows.values() if (instance is None or r["instance"] == instance)
+                  and (status == "all" or (r["status"] in ACTIVE if status == "active" else r["status"] == status))]
+    active = sorted((r for r in picked if r["status"] in ACTIVE), key=lambda r: _parse(fire_at(r)))
+    done = sorted((r for r in picked if r["status"] not in ACTIVE), key=lambda r: r["updated_at"], reverse=True)
+    return [public(r) for r in (active + done)[:limit]]
+
+
+def counts(instance: str | None = None) -> dict:
+    """{"due": active ones past their fire time, "open": all active ones, "kept": every one still in the store, finished
+    ones of the last DONE_KEPT included}: the Reminders entry stays while there is any, so finishing the last one does
+    not take away the way to set a new one."""
+    now = _now()
+    with _store() as rows:
+        mine = [r for r in rows.values() if instance is None or r["instance"] == instance]
+    active = [r for r in mine if r["status"] in ACTIVE]
+    return {"due": sum(_parse(fire_at(r)) <= now for r in active), "open": len(active), "kept": len(mine)}
+
+
+def _change(rid: str, by: str, instance: str | None, expect_rev: int | None, op: str, note: str, apply) -> dict:
+    """Apply `apply(row, now)` to one reminder under the lock. An instance (`instance` given) changes only its own."""
+    now = _now()
+    with _store(True) as rows:
+        row = rows.get(str(rid or "").strip())
+        if row is None or (instance is not None and row["instance"] != instance):
+            raise Refused(f"no reminder {str(rid)[:40]!r}" + (" of yours" if instance is not None else ""))
+        if expect_rev is not None and int(expect_rev) != row["rev"]:
+            raise Refused(f"reminder {row['id']} changed meanwhile (now at revision {row['rev']}): reload it")
+        apply(row, now)
+        row["rev"] += 1
+        row["updated_at"] = now.isoformat(timespec="seconds")
+        saved = dict(row)
+    _audit(saved, op, by, note)
+    return public(saved)
+
+
+def _active(row: dict) -> None:
+    if row["status"] not in ACTIVE:
+        raise Refused(f"reminder {row['id']} is {row['status']} already")
+
+
+def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | None = None, title=None, body=None,
+           due_at=None, tz: str | None = None, notify_operator=None) -> dict:
+    """Change an active reminder's text, time or notice. A new due time reopens a snoozed one and fires again."""
+    if title is None and body is None and due_at is None and notify_operator is None:
+        raise Refused("nothing to change: give title, body, due_at or notify_operator")
+
+    def apply(row, now):
+        _active(row)
+        if instance is not None and row["created_by"] == "operator":
+            raise Refused("the operator made this reminder: only he changes it")
+        if title is not None:
+            row["title"] = _text(title, "title", TITLE_CHARS, True)
+        if body is not None:
+            row["body"] = _text(body, "body", BODY_CHARS)
+        if due_at is not None:
+            at = parse_time(due_at, tz, now)
+            _check_due(at, now)
+            row.update(due_at=at.isoformat(timespec="seconds"), status="open", snoozed_until=None)
+        if notify_operator is not None:
+            if not notify_operator and not row.get("instance"):
+                raise Refused("a reminder for no instance only notifies you: it cannot be silent")
+            row["notify_operator"] = bool(notify_operator)
+    return _change(rid, by, instance, expect_rev, "update", "", apply)
+
+
+def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str | None = None,
+           instance: str | None = None, expect_rev: int | None = None, fired_for: str | None = None) -> dict:
+    """Fire again later: at `until`, or a preset (15m, 1h, 3h, tomorrow = 09:00 the next day)."""
+    def apply(row, now):
+        _active(row)
+        _same_firing(row, fired_for)
+        if instance is not None and row["created_by"] == "operator":
+            raise Refused("the operator made this reminder: only he changes it")
+        if preset == "tomorrow":   # a wall time, localized for that date: a DST change overnight keeps 09:00
+            at = parse_time(f"{(now + timedelta(days=1)).date().isoformat()}T{TOMORROW_HOUR:02d}:00:00", tz, now)
+        elif preset in SNOOZES:
+            at = now + SNOOZES[preset]
+        elif preset is not None:
+            raise Refused(f"preset must be one of {', '.join([*SNOOZES, 'tomorrow'])}")
+        else:
+            at = parse_time(until, tz, now)
+        _check_due(at, now)
+        row.update(status="snoozed", snoozed_until=at.isoformat(timespec="seconds"))
+    return _change(rid, by, instance, expect_rev, "snooze", "", apply)
+
+
+def finish(rid: str, status: str, *, by: str, note: str = "", instance: str | None = None,
+           expect_rev: int | None = None, fired_for: str | None = None) -> dict:
+    """Mark done or cancelled. An instance must say why (`note`), and cannot finish one the operator made."""
+    if status not in ("done", "cancelled"):
+        raise Refused("status must be done or cancelled")
+    note = _text(note, "note", REASON_CHARS, required=instance is not None)
+
+    def apply(row, now):
+        _active(row)
+        _same_firing(row, fired_for)
+        if instance is not None and row["created_by"] == "operator":
+            raise Refused("the operator made this reminder: only he completes or cancels it")
+        row.update(status=status, completed_at=now.isoformat(timespec="seconds"),
+                   completed_by="operator" if by == "operator" else by, note=note or None)
+    return _change(rid, by, instance, expect_rev, status, note, apply)
+
+
+def _same_firing(row: dict, fired_for: str | None) -> None:
+    """A notification's button acts on the firing it showed: a reminder moved to another time since is not finished
+    or snoozed by it."""
+    if fired_for is not None and fire_at(row) != fired_for:
+        raise Refused(f"reminder {row['id']} was moved to {fire_at(row)} since this notification: open Reminders")
+
+
+def reopen(rid: str, *, by: str, expect_rev: int | None = None) -> dict:
+    """The operator's undo of Done/Cancel: open again; one past its time fires again at once."""
+    def apply(row, now):
+        if row["status"] in ACTIVE:
+            raise Refused(f"reminder {row['id']} is {row['status']} already")
+        # fired_for too: one past its time fires again at once, as this promises
+        row.update(status="open", snoozed_until=None, completed_at=None, completed_by=None, note=None, fired_for=None)
+    return _change(rid, by, None, expect_rev, "reopen", "", apply)
+
+
+# -- falling due -------------------------------------------------------------------------------------------------------
+def _claim_due(now: datetime) -> list[dict]:
+    """Active reminders whose fire time has come and not fired yet, marked fired (claimed) before they are told."""
+    with _store(True) as rows:
+        due = []
+        for rid, row in rows.items():
+            try:   # one malformed row (an offset-less time, a missing field) never holds back the others
+                if row["status"] in ACTIVE and (at := fire_at(row)) != row.get("fired_for") and _parse(at) <= now:
+                    row["fired_for"] = at
+                    due.append(dict(row))
+            except (KeyError, TypeError, ValueError) as e:
+                core.log(f"reminders: {rid} skipped, malformed: {type(e).__name__}: {e}")
+        _prune(rows, now)
+    return due
+
+
+def _instance_note(row: dict) -> str:
+    who = "The operator's reminder" if row["created_by"] == "operator" else "Your reminder"
+    lines = [f"{who} {row['id']} is due now: {row['title']}"]
+    if row.get("body"):
+        lines.append(row["body"])
+    lines.append("He was notified on his devices." if row["notify_operator"] else
+                 "The operator was not notified (you made it without notify_operator).")
+    if row["created_by"] != "operator":
+        lines.append("Act on it, then reminder_complete it, reminder_update a new time, or reminder_cancel it.")
+    return "\n\n".join(lines)
+
+
+def _to_inbox(name: str, text: str) -> None:
+    """The supervisor's note in the instance's inbox (from: supervisor (reminders), not the operator), logged."""
+    from . import messages
+    stamp = datetime.now()
+    sender = "supervisor (reminders)"
+    path = core.safe_write(core.INSTANCES / name, f"inbox/{stamp:%Y%m%d-%H%M%S-%f}-from-supervisor-reminders.md",
+                           f"From: {sender}\nTo: {name}\nKind: note\nDate: {stamp:%Y-%m-%d %H:%M}\n\n{text}\n")
+    messages.record(core.SUP_DIR, path, sender, name, "note", stamp, text)
+
+
+def fire_due(now: datetime | None = None) -> int:
+    """What the scheduler calls each tick: tell each reminder that fell due. Its instance gets a note in its inbox and
+    an event wake (never while paused: the unread note wakes it after the resume); the operator a push when
+    `notify_operator`. Returns how many fired. Never raises for one reminder's failure."""
+    now = now or _now()
+    try:
+        due = _claim_due(now)
+    except Exception as e:
+        core.log(f"reminders: due reminders not read: {type(e).__name__}: {e}")
+        return 0
+    for row in due:
+        if row.get("instance") and not (core.INSTANCES / row["instance"]).is_dir():
+            # deleted since (its reminders go with it: delete.py); never recreate its folder by delivering
+            core.log(f"reminders: {row['id']} not told to {row['instance']}: no such instance")
+        elif row.get("instance"):
+            try:
+                _to_inbox(row["instance"], _instance_note(row))
+                from .autonomy import event_wake
+                event_wake(row["instance"], f"reminder {row['id']} due")
+            except Exception as e:   # an instance deleted since: the operator's notice still goes
+                core.log(f"reminders: {row['id']} not told to {row['instance']}: {type(e).__name__}: {e}")
+        if row.get("notify_operator"):
+            try:
+                from . import webpush
+                webpush.notify({"title": (f"{row['instance']}: " if row.get("instance") else "") + row["title"],
+                                "body": row.get("body") or "Reminder", "url": reminder_url(row["id"]),
+                                "tag": "reminder-" + row["id"], "reminder_at": row["fired_for"]})
+            except Exception as e:
+                core.log(f"reminders: {row['id']} not pushed: {type(e).__name__}: {e}")
+        core.log(f"reminders: {row['id']} fired" + (f" for {row['instance']}" if row.get("instance") else "")
+                 + (" (operator notified)" if row.get("notify_operator") else ""))
+    return len(due)
+
+
+def reminder_url(rid: str) -> str:
+    """Where a reminder's push points: the web UI's Reminders page, naming it for the apps."""
+    return f"/reminders?reminder={rid}"
+
+
+def reminder_of(event: dict) -> str | None:
+    """The reminder a push is about (reminder_url), else None."""
+    import urllib.parse
+    parts = urllib.parse.urlsplit(event.get("url", ""))
+    found = urllib.parse.parse_qs(parts.query).get("reminder", [""])[0] if parts.path == "/reminders" else ""
+    return found if ID.fullmatch(found) else None

@@ -195,6 +195,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `badge` | int | listed instances with something the operator has not seen (`web_seen.badge`, §12) |
   | `paused` | list | instances paused on their own, in the saved order: `{"name": str, "since": str \| null}` (§1.6 stamp of the pause flag; absent from an older server) |
   | `pins` | list | artifacts pinned to the sidebar (§10.9), the last pinned first: `{"instance", "slug", "title", "version"}`; only those of listed instances whose artifact exists now (absent from a server before pins) |
+  | `reminders` | object | `{due, open, kept, enabled}`. `due` and `open` count all due and all active reminders, `kept` every reminder the server still keeps (finished ones of the last 30 days too). `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
 
   Each row:
 
@@ -1194,10 +1195,12 @@ shown again, or the plain one if it has none. `instance` must be a valid instanc
 by at most 30 lowercase letters, digits or hyphens); otherwise `400 bad_request`. Without it, all queued events
 are taken as before. The extension of a meeting's notification sends `?meeting=<id>` instead and takes only that
 meeting's events.
+For a reminder push, send `?reminder=<id>` to take only that reminder's events. An invalid reminder ID returns
+`400 bad_request`.
 
 | Field | Type | |
 |---|---|---|
-| `events` | list | `{title, body, url, tag, instance, cid}`, plus `meeting` (its id) on a meeting's event |
+| `events` | list | `{title, body, url, tag, instance, cid}`, plus `meeting` on a meeting event or `reminder` and `reminder_at` (the fire time it shows) on a reminder event. The extra field holds the corresponding ID. |
 | `title` | str | "example replied", "example's reply failed", "example asks", "example says" |
 | `body` | str | its first line, at most 160 characters |
 | `url` | str | the web path it opens (`/i/example/chat?id=web-abc` or `/i/example/from`); `/overview?meeting=<id>` for a meeting that is ready or failed, or has a speaker proposal (the APNs payload then carries `meeting`, and the apps open it in Meetings; the web UI has no meeting page, so a Web Push tap opens the overview) |
@@ -1205,6 +1208,8 @@ meeting's events.
 | `instance` | str or null | the instance to open: parsed from either chat or From URL; null for the plain one |
 | `cid` | str or null | Thread id, `"from"`, or null for an untargeted or legacy event |
 | `badge` | int | as §12 |
+
+Reminder events use `/reminders?reminder=<id>` as their URL. Their APNs payload carries a top-level `reminder` ID.
 
 ```json
 {"events": [{"title": "example replied", "body": "October's report is ready: 214 accounts reconciled.",
@@ -1754,6 +1759,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `meetings` | [{`account`}] (optional) | Accounts whose published meeting transcripts the instance may read. Omitted when there are no filed-account grants. |
 | `meetings_unfiled` | boolean | Whether the instance may read published unfiled meetings. |
 | `claude_notes` | bool | its inbox takes notes from the operator's Claude sessions (`shaft claude-notes`, integrations.md "Notes from your Claude sessions") |
+| `reminders` | bool | the instance may make and manage its reminders |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
 | `shortcuts_problem` | str or null | why they could not be listed (no Shortcuts on this computer, or `shortcuts list` failed) |
@@ -1773,6 +1779,7 @@ object:
 | `meetings` | Either `alias` or `"unfiled": true` | `meetings grant` or `meetings revoke` uses the alias or `--unfiled`. |
 | `claude` | | `claude-notes <n> on`; revoke: `claude-notes <n> off` |
 | `shortcut` | `what` (a shortcut's identifier or name) | `shortcuts <n> grant|revoke <what>`; a name not on the Mac: `409 refused` |
+| `reminders` | None | `reminders <n> on` for grant and `reminders <n> off` for revoke |
 
 `alias` is a Google account alias (`[a-z][a-z0-9-]{0,30}`); `all` and `writable` are booleans. A field another grant
 takes, or a missing one: `400 bad_request`. Web search and Telegram have no grant here: their key and token go
@@ -1983,6 +1990,47 @@ to `0`.
 `POST /meetings/proposals` takes the proposal's `id` and a boolean `approve`. Approval enrols the speaker
 voiceprint and returns state `confirmed`. Rejection returns state `rejected`. An unknown ID returns
 `404 not_found`. Confirming after reprocessing or reversing a decision returns `409 refused`.
+
+## 21. Reminders
+
+### `GET /app/v1/reminders`
+
+Returns an ETagged `{reminders, due, open, kept, enabled}` object (`kept`: every reminder still kept, as in the instances list). `due` counts active reminders at or past their
+fire time. `open` counts all active reminders, including snoozed ones. `enabled` lists instances with the
+Reminders grant. `?instance=<name>` filters the rows and counts. `?status=` filters the rows and accepts
+`all` (default), `active`, `open`, `snoozed`, `done`, or `cancelled`. The response lists up to 200 rows.
+Active rows are ordered by fire time, followed by finished rows newest first.
+
+| Row fields | Meaning |
+|---|---|
+| `id`, `instance` | Reminder ID and target instance. `instance` is null for an operator-only reminder. |
+| `title`, `body` | Reminder text. The body may be empty. |
+| `due_at`, `snoozed_until`, `fire_at`, `due` | Original time, optional snooze time, effective fire time, and whether the active reminder is due. |
+| `status`, `notify_operator` | `open`, `snoozed`, `done`, or `cancelled`, and a boolean that controls operator notifications. |
+| `created_by`, `created_at`, `updated_at` | Creator type (`operator` or `instance`) and timestamps. |
+| `completed_by`, `completed_at`, `note` | Who finished it, when, and any reason. These fields may be null. |
+| `source`, `rev`, `fired_for` | Optional creation metadata, integer revision, and the last fire time claimed by the scheduler, if any. |
+
+### `POST /app/v1/reminders`
+
+Accepts `{title, due_at, timezone?, body?, instance?}` and returns `200 {reminder}`. Omit `instance` or pass
+null for an operator-only reminder. An instance target must exist. Operator-created reminders always notify
+the operator. A time without an offset uses the supplied IANA `timezone`, or the server Mac's local zone
+when omitted.
+
+### `POST /app/v1/reminders/<id>/<action>`
+
+Each action returns `200 {reminder}`. Include the row's integer `expect_rev` to check for a concurrent edit. A
+notification's Done or Snooze sends `fired_for` (the event's `reminder_at`) instead: a reminder moved to another time
+since is refused with `409 refused`. An instance cannot change, snooze or finish a reminder the operator made, and a
+reminder with no instance cannot be made silent (`notify_operator: false` is refused).
+A stale revision or a store refusal returns `409 refused`.
+
+| Action | Additional fields |
+|---|---|
+| `complete`, `cancel`, `reopen` | None |
+| `snooze` | `preset` of `15m`, `1h`, `3h`, or `tomorrow` (09:00 the next day), or a date-time `until` with optional `timezone`. |
+| `update` | One or more of `title`, `body`, `due_at`, and `notify_operator`. A new time may include `timezone`. |
 
 ## Appendix A. Implementation notes
 

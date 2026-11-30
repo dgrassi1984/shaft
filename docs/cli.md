@@ -273,6 +273,13 @@ Google key.
 See [operator Drive access](integrations.md#the-operators-drive-shaft-gdrive) for reach, limits, and deletion
 failures.
 
+### Reminders
+
+`shaft reminders [<name> [on|off]]` controls the Reminders Access switch, which starts off for each instance.
+Without arguments, it shows all instances' switches and lists active reminders. With a name alone, it shows
+that instance's switch and counts. With `on` or `off`, it changes the switch.
+See [Reminders](integrations.md#reminders) for what the switch grants.
+
 ## Evaluation: gate, judges, trials, battery, experiments
 
 ```text

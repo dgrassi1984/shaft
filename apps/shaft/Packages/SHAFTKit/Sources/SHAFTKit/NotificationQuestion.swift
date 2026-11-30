@@ -91,6 +91,24 @@ actor QuestionCategoryRegistry {
         return await task.value
     }
 
+    /// The reminder category (Done, Snooze), added when missing: the app adds it at launch, the extension before it
+    /// delivers a reminder (an extension may run before the app ever launched after an install).
+    func ensureReminderCategory() async {
+        let previous = pending
+        let task = Task {
+            _ = await previous?.value
+            let center = UNUserNotificationCenter.current()
+            var existing = await center.notificationCategories()
+            if !existing.contains(where: { $0.identifier == ReminderNotification.category }) {
+                existing.insert(ReminderNotification.notificationCategory)
+                center.setNotificationCategories(existing)
+            }
+            return true
+        }
+        pending = task
+        _ = await task.value
+    }
+
     private static func install(_ category: NotificationQuestion.Category) async -> Bool {
         let key = "shaft.question.categories"
         let center = UNUserNotificationCenter.current()
@@ -100,8 +118,10 @@ actor QuestionCategoryRegistry {
         var kept = existing.filter {
             !$0.identifier.hasPrefix("shaft.question.") || recent.contains($0.identifier)
         }
-        kept = kept.filter { $0.identifier != category.identifier }
+        kept = kept.filter { $0.identifier != category.identifier && $0.identifier != ReminderNotification.category }
         kept.insert(category.notificationCategory)
+        // Always with the reminder's: the app and this extension each replace the whole set, and neither may drop it.
+        kept.insert(ReminderNotification.notificationCategory)
         center.setNotificationCategories(kept)
         UserDefaults.standard.set(recent, forKey: key)
         // Read back before delivering content that names the category. Expiry can still deliver while this waits.

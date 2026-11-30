@@ -439,8 +439,9 @@ public final class APIClient: Sendable {
     }
 
     /// With `meeting`, only that meeting's events are taken: another meeting's or chat's stay queued for their own push.
-    func pushLatest(instance: String?, meeting: String?) async throws -> PushLatest {
+    func pushLatest(instance: String?, meeting: String?, reminder: String? = nil) async throws -> PushLatest {
         let query = meeting.map { [URLQueryItem(name: "meeting", value: $0)] }
+            ?? reminder.map { [URLQueryItem(name: "reminder", value: $0)] }
             ?? instance.map { [URLQueryItem(name: "instance", value: $0)] } ?? []
         return try await get("/app/v1/push/latest", query: query)
     }
@@ -650,7 +651,7 @@ public final class APIClient: Sendable {
         return try Self.decode(data, path: path)
     }
 
-    private func conditionalGet<T: Decodable & Sendable>(
+    func conditionalGet<T: Decodable & Sendable>(
         _ path: String, etag: String?, query: [URLQueryItem] = []
     ) async throws -> Conditional<T> {
         var request = makeRequest("GET", path, query: query)
