@@ -7,6 +7,11 @@
       "busy_note": null,
       "model": "cloud mimo-v2.6-pro",
       "usd_today": 0.12,
+      "brief": {
+        "now": null,
+        "last": null,
+        "next": null
+      },
       "line": "The fees match the contract.",
       "last": "2026-11-03T14:14:00+01:00",
       "replying": false,
