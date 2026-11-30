@@ -242,12 +242,15 @@ struct CyclePlansView: View {
     var body: some View {
         List {
             Section("Left unfinished") { CycleLines(values: plan.unfinished, empty: "nothing recorded") }
-            if let step = plan.nextStep, let revise = step.reviseIf, !revise.isEmpty {
+            if let step = plan.nextStep {
                 Section("Its next step") {
                     Text(step.action)
-                    CycleLine(label: "Revise if", value: revise)
+                    if let revise = step.reviseIf, !revise.isEmpty { CycleLine(label: "Revise if", value: revise) }
                     CycleLine(label: "Set by the cycle of", value: step.at.map { Stamp.short($0) })
                 }
+            }
+            if !plan.check.skipped.isEmpty {
+                Section("Last skipped check") { Text(plan.check.skipped) }
             }
             Section(queueTitle) {
                 if plan.queue.state == "none" { Text("no task queue") }

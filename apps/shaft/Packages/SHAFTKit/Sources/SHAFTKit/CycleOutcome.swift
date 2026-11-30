@@ -97,7 +97,7 @@ public enum CycleWords {
         switch check.next {
         case "due": return "Next check now"
         case "never": return "No timed checks"
-        case "": return "Next check unknown"
+        case "", "unknown": return "Next check unknown"
         default: return "Next check at \(check.next)"
         }
     }

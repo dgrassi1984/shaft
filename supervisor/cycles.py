@@ -101,8 +101,10 @@ def _matches(row: dict, filt: str) -> bool:
         return False
     if filt == "yours":
         return row["origin"] == "operator"
-    if filt == "short":
-        return row["claim"] != "yes" or row["verdict"] in ("partial", "no")
+    if filt == "short":           # what the panels show: the judge's verdict when there is one, else the claim
+        if row["verdict"] in ("yes", "partial", "no"):
+            return row["verdict"] != "yes"
+        return row["claim"] != "yes"
     if filt == "delivered":
         return bool(row["delivered"])
     return False

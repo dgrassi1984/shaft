@@ -365,7 +365,9 @@ class TranscriptsTest(PagesTest):
         body = self.has("/i/shaft/transcripts", "<h2>Now</h2>", "<b>Idle</b>", "No timed checks",
                         "Then: check notes", "tidy notes", "Says done, unchecked", '<p class="dim">1 cycle</p>')
         self.assertNotIn("Promised to you", body)
-        self.assertNotIn("notes change", body)
+        now = body[body.index("<h2>Now</h2>"):body.index("</section>", body.index("<h2>Now</h2>"))]
+        self.assertNotIn("notes change", now)          # revise-if stays out of Now, under Its plans
+        self.assertIn("Set by the cycle of", body[body.index('data-key="cycles-plans"'):])
         self.has("/i/shaft/transcripts?ts=" + self.record["ts"], "Revise if", "notes change")
 
     def test_cycles_page_leads_with_now_and_plain_outcomes(self):

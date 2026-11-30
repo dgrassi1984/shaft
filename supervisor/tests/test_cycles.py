@@ -110,6 +110,15 @@ class CyclesDaysTest(unittest.TestCase):
         self.assertEqual([r["goal"] for r in delivered], ["sent"])
         self.assertTrue(delivered[0]["delivered"])
 
+    def test_a_judged_yes_is_not_short_though_the_claim_said_no(self):
+        # The "Fell short" filter listed rows the panels mark "Done": it must follow the outcome they show.
+        self.ep("2026-11-05", kind="live", ts="2026-11-05T09:00:00", intent={"goal": "modest"},
+                finish={"criterion_met": "no"})
+        self.judge(episode_ts="2026-11-05T09:00:00", criterion_met="yes", difficulty=2)
+        day = cycles.days("wisp")["days"][0]
+        self.assertEqual(day["counts"]["fell_short"], 0)
+        self.assertEqual(cycles.days("wisp", filt="short")["days"], [])
+
     def test_the_day_counts_agree_with_the_filters_the_panel_offers(self):
         # The Cycles panel's day line ("3 sent to you · 1 fell short") must count what its filters then show.
         self.ep("2026-11-05", kind="live", ts="2026-11-05T08:00:00", intent={"goal": "a", "origin": "operator"},

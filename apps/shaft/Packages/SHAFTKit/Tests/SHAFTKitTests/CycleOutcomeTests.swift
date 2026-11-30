@@ -64,5 +64,6 @@ struct CycleOutcomeTests {
         #expect(CycleWords.nextCheck(.init(next: "due", skipped: "", paused: false)) == "Next check now")
         #expect(CycleWords.nextCheck(.init(next: "paused", skipped: "", paused: true)).hasPrefix("Paused"))
         #expect(CycleWords.nextCheck(.init(next: "never", skipped: "", paused: false)) == "No timed checks")
+        #expect(CycleWords.nextCheck(.init(next: "unknown", skipped: "x", paused: false)) == "Next check unknown")
     }
 }

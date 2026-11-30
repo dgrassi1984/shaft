@@ -965,12 +965,18 @@ def _cycle_plans(plan: dict) -> Html:
     projects = plan["projects"]
     if projects["open"]:
         title.append(_cycle_count(projects["open"], "project"))
+    step, check = plan["next_step"], plan["check"]
+    nxt = (join([h('<h3>Its next step</h3>'),
+                 rows([("Action", step["action"]), ("Set by the cycle of", when(step["ts"]) if step["ts"] else "unknown")] +
+                      ([("Revise if", step["revise_if"])] if step["revise_if"] else []))]) if step else Html(""))
+    skipped = (h('<h3>Last skipped check</h3><p class="wrap">{s}</p>', s=check["skipped"]) if check["skipped"]
+               else Html(""))
     return h('<details class="panel" data-key="cycles-plans"><summary>{title}</summary>'
-             '<h3>Unfinished</h3>{left}<h3>Task queue</h3>{tasks}'
+             '{nxt}{skipped}<h3>Unfinished</h3>{left}<h3>Task queue</h3>{tasks}'
              '<details data-key="cycles-projects"><summary>{ptitle}</summary>{projects}</details>'
              '<details data-key="cycles-goals"><summary>Goals</summary>{goals}</details>'
              '<details data-key="cycles-improvement"><summary>Improvement plan</summary>{improve}</details></details>',
-             title=" · ".join(title), left=lines(plan["unfinished"], "nothing recorded", cls="lines wrap"),
+             nxt=nxt, skipped=skipped, title=" · ".join(title), left=lines(plan["unfinished"], "nothing recorded", cls="lines wrap"),
              tasks=tasks, ptitle=f"Projects · {projects['open']} open", projects=_cycle_projects(projects),
              goals=goals, improve=improve)
 
@@ -1064,7 +1070,8 @@ def cycle_page(name: str, cycle: dict, names: list[str], csrf: str) -> Html:
             body.append(h('<p class="wrap">Then: {action}</p>', action=action))
         details = _cycle_details(planned, did, result, left,
                                  [("Duration (seconds)", "duration_s"), ("Cost (USD)", "usd"),
-                                  *run_fields, ("Wrapped up", "wrapped_up")])
+                                  *run_fields, ("Wrapped up", "wrapped_up"),
+                                  ("Delivered via", "delivered_via")])
     body.append(h('<details class="panel"><summary>Details</summary>{content}</details>', content=details))
     return instance_frame(name, "transcripts", "cycle", join(body), names, csrf)
 
