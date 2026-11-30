@@ -25,9 +25,19 @@ struct MessageOperatorText: View {
     }
 }
 
+/// A document's text drawn as a message's (DocumentMarkdown on the Mac), so it selects in place: 💬 Comment beside the
+/// selection and first in its menu, ↩ Reply quoting it from the document; a commented passage opens its threads.
+struct MessageDocument {
+    let path: String
+    /// A comment on the selection: the text view's whole text and the selected range in it. Nil in an earlier chat.
+    var comment: ((_ text: String, _ range: NSRange) -> Void)?
+    var opens: ([String]) -> Void
+}
+
 struct MessageTextView: NSViewRepresentable {
     let source: String
     let markdown: Bool
+    var document: MessageDocument?
     @AppStorage(ChatTextSize.storageKey) private var rawSize = ChatTextSize.system.rawValue
     @Environment(\.messageMenu) private var menu
     @Environment(ChatScreenModel.self) private var screen
@@ -42,6 +52,7 @@ struct MessageTextView: NSViewRepresentable {
     func updateNSView(_ view: MessageNSView, context: Context) {
         context.coordinator.screen = screen
         context.coordinator.menu = menu
+        context.coordinator.document = document
         context.coordinator.show(source, markdown: markdown, scale: ChatTextSize.stored(rawSize).scale)
     }
 
@@ -56,6 +67,7 @@ struct MessageTextView: NSViewRepresentable {
         /// The chat screen and the message's menu, as of the last update.
         var screen: ChatScreenModel
         var menu: MessageMenuContext?
+        var document: MessageDocument?
         weak var view: MessageNSView?
         private var shown: (source: String, markdown: Bool, scale: CGFloat)?
 
@@ -73,10 +85,13 @@ struct MessageTextView: NSViewRepresentable {
             }
             shown = (source, markdown, scale)
             let appearance = view.effectiveAppearance
-            let key = RenderCache.Key(source: source, markdown: markdown, scale: scale, appearance: appearance.name)
+            let comments = document != nil
+            view.isDocument = comments
+            let key = RenderCache.Key(source: source, markdown: markdown, scale: scale, appearance: appearance.name,
+                                      comments: comments)
             appearance.performAsCurrentDrawingAppearance {
                 view.show(RenderCache.rendered(key) {
-                    markdown ? MarkdownAttributed.render(source, scale: scale)
+                    markdown ? MarkdownAttributed.render(source, scale: scale, comments: comments)
                              : MarkdownAttributed.operatorText(source, scale: scale)
                 })
             }
@@ -92,6 +107,10 @@ struct MessageTextView: NSViewRepresentable {
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
             guard let url else { return true }
+            if let document, let threads = CommentHighlight.threads(in: url) {
+                document.opens(threads)
+                return true
+            }
             if let path = ChatLink.document(url) {
                 screen.openDocument(path)
                 return true
@@ -106,8 +125,20 @@ struct MessageTextView: NSViewRepresentable {
         /// ↩ Reply / + Quote on the selection: a card in the composer, its answer focused.
         func quoteSelection() {
             guard let view, let selected = view.selectedText else { return }
-            screen.quote(selected)
+            if let document {
+                screen.quote(selected, doc: document.path)
+                if screen.documentsCover { screen.showDocuments = false }
+            } else {
+                screen.quote(selected)
+            }
             view.collapseSelection()
+        }
+
+        /// 💬 Comment on the selection of a document's text.
+        func commentOnSelection() {
+            guard let view, let comment = document?.comment, view.selectedText != nil,
+                  let range = view.selectedRange else { return }
+            comment(view.rendered.text.string, range)
         }
 
         func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
@@ -115,6 +146,11 @@ struct MessageTextView: NSViewRepresentable {
             var top: [NSMenuItem] = []
             // A selection made before the right-click (not the word the click itself selects, for Look Up).
             if !screen.archived, let message = self.view, message.selectedBeforeMenu, message.selectedText != nil {
+                if document?.comment != nil {
+                    top.append(MenuAction.item(String(localized: "Comment"), symbol: "text.bubble") { [weak self] in
+                        self?.commentOnSelection()
+                    })
+                }
                 top.append(MenuAction.item(quoteTitle, symbol: "arrowshape.turn.up.left") { [weak self] in
                     self?.quoteSelection()
                 })
@@ -180,6 +216,14 @@ final class MessageNSView: NSView {
     private let manager = MessageLayoutManager()
     private var parts: [Part] = []
     private let replyButton = SelectionReplyButton(title: "", target: nil, action: nil)
+    /// A document's text: links draw their own colour (a passage is a link too), and the button beside a selection
+    /// is 💬 Comment.
+    var isDocument = false {
+        didSet {
+            guard isDocument != oldValue else { return }
+            for part in parts { style(part.text) }
+        }
+    }
 
     /// A segment's view: the text alone, or the text inside a block.
     private struct Part {
@@ -254,8 +298,7 @@ final class MessageNSView: NSView {
         text.isVerticallyResizable = false
         text.isHorizontallyResizable = false
         text.clipsToBounds = false
-        text.linkTextAttributes = [.foregroundColor: MacColor.brand, .underlineStyle: NSUnderlineStyle.single.rawValue,
-                                   .cursor: NSCursor.pointingHand]
+        style(text)
         text.delegate = coordinator
         text.message = self
         let block = kind == .prose ? nil : MessageBlockView(text: text, code: kind == .code)
@@ -263,6 +306,12 @@ final class MessageNSView: NSView {
         addSubview(part.view)
         if replyButton.superview === self { addSubview(replyButton) }       // stays on top
         return part
+    }
+
+    private func style(_ text: MessageNSTextView) {
+        text.linkTextAttributes = isDocument ? [.cursor: NSCursor.pointingHand]
+            : [.foregroundColor: MacColor.brand, .underlineStyle: NSUnderlineStyle.single.rawValue,
+               .cursor: NSCursor.pointingHand]
     }
 
     override func layout() {
@@ -284,6 +333,12 @@ final class MessageNSView: NSView {
 
     /// The selected text, trimmed; nil when nothing is selected.
     var selectedText: String? { parts.first?.text.selectedText }
+
+    /// The selection's range in the text (the views of one layout share it).
+    var selectedRange: NSRange? {
+        guard let range = parts.first?.text.selectedRange(), range.length > 0 else { return nil }
+        return range
+    }
 
     /// Whether text was selected when the right-click came (a right-click on a word selects it, for Look Up).
     var selectedBeforeMenu = false
@@ -314,6 +369,10 @@ final class MessageNSView: NSView {
         coordinator?.quoteSelection()
     }
 
+    @objc private func commentClicked(_ sender: Any?) {
+        coordinator?.commentOnSelection()
+    }
+
     /// Show ↩ Reply (or + Quote) under the selection's end while there is one, in the current chat.
     func updateReplyButton() {
         guard let coordinator, !coordinator.screen.archived, selectedText != nil, holdsKeyboard,
@@ -321,12 +380,16 @@ final class MessageNSView: NSView {
             replyButton.removeFromSuperview()
             return
         }
-        replyButton.title = coordinator.quoteTitle
+        // In a document the selection is there to be commented on (↩ Reply stays in its right-click menu).
+        let comments = coordinator.document?.comment != nil
+        let title = comments ? String(localized: "Comment") : coordinator.quoteTitle
+        replyButton.title = title
         replyButton.refusesFirstResponder = true
         replyButton.target = self
-        replyButton.action = #selector(replyClicked(_:))
-        replyButton.setAccessibilityLabel(coordinator.quoteTitle)
-        replyButton.toolTip = String(localized: "Quote the selection in your message")
+        replyButton.action = comments ? #selector(commentClicked(_:)) : #selector(replyClicked(_:))
+        replyButton.setAccessibilityLabel(title)
+        replyButton.toolTip = comments ? String(localized: "Comment on the selection")
+                                       : String(localized: "Quote the selection in your message")
         replyButton.sizeToFit()
         let range = any.selectedRange()
         let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: max(NSMaxRange(range) - 1, range.location),

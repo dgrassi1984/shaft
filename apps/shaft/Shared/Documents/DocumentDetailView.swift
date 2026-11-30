@@ -3,7 +3,8 @@ import SwiftUI
 
 /// One document: rendered, with its comment threads (open first, resolved folded), what a later write dropped of the
 /// operator's (Restore yours), and its actions: Edit, Select text (↩ Reply into the composer, 💬 Comment on the
-/// selection), 💬 on the whole document, Download, Delete. In an earlier chat it only reads.
+/// selection; on the Mac the page's own text selects in place too), 💬 on the whole document, Download, Delete. In an
+/// earlier chat it only reads.
 struct DocumentDetailView: View {
     let path: String
     @Environment(DocumentsStore.self) private var docs
@@ -22,8 +23,12 @@ struct DocumentDetailView: View {
     /// The answer of a write made on this page, while it shows.
     @State private var said: String?
     @State private var rendered = ""
+    #if os(macOS)
+    @State private var pageWidth: CGFloat = 0
+    #endif
 
     private var doc: DocumentDetail? { docs.open?.path == path ? docs.open : nil }
+    private var canEdit: Bool { !screen.archived && doc != nil }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -33,7 +38,10 @@ struct DocumentDetailView: View {
                         if let overwritten = doc.overwritten, !screen.archived {
                             OverwrittenNotice(path: path, overwritten: overwritten, sha: doc.sha)
                         }
-                        DocumentMarkdown(doc: doc) { tapped = TappedThreads(ids: $0) }
+                        DocumentMarkdown(doc: doc,
+                                         comment: screen.archived ? nil : { composing = CommentDraft(anchor: $0) }) {
+                            tapped = TappedThreads(ids: $0)
+                        }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         threads(doc)
                     } else if let error = docs.error {
@@ -83,6 +91,7 @@ struct DocumentDetailView: View {
         #endif
         .toolbar { toolbar }
         #if os(macOS)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .inspectorPage()
         #endif
         .task(id: path) { await docs.load(path) }
@@ -142,8 +151,8 @@ struct DocumentDetailView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         #if os(macOS)
-        InspectorHeader(title: (path as NSString).lastPathComponent, symbol: "chevron.left", label: "Back",
-                        action: { dismiss() }) { toolbarActions }
+        InspectorHeader(title: (path as NSString).lastPathComponent, width: pageWidth, buttons: canEdit ? 1 : 0,
+                        menus: 1, symbol: "chevron.left", label: "Back", action: { dismiss() }) { toolbarActions }
         #else
         ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
         #endif
@@ -151,7 +160,7 @@ struct DocumentDetailView: View {
 
     @ViewBuilder
     private var toolbarActions: some View {
-        if !screen.archived && doc != nil {
+        if canEdit {
             Button { editing = true } label: { Image(systemName: "pencil") }
                 .accessibilityLabel("Edit")
         }

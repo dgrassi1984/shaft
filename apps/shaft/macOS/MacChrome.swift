@@ -4,7 +4,7 @@ import SwiftUI
 // The Mac's window chrome over Shared's views: the room the chat's title has, the inspector's toolbar, a sheet's title.
 
 extension View {
-    /// The chat's title in the toolbar at its own width, up to `limit`.
+    /// A toolbar title at its own width, up to `limit`.
     func titleWidth(limit: CGFloat) -> some View {
         WidthLimit(limit: max(0, limit)) { self }.fixedSize()
     }
@@ -16,6 +16,10 @@ enum MacChrome {
     private static let trailingControls: CGFloat = 132
     private static let collapsedLeadingControls: CGFloat = 180
     private static let backButton: CGFloat = 44
+    /// A toolbar menu needs extra room for its chevron.
+    private static let inspectorMenuChevron: CGFloat = 12
+    /// Leave room for the toolbar's edges and the flexible spacer.
+    private static let inspectorToolbarGaps = 4 * Design.Header.titleGap
 
     /// How wide the title may be in a chat column: it is centred, so the wider end counts twice, and `titleGap` stays
     /// clear at each end. `extraButtons` are the right end's buttons past those three (Meetings; Talk when shown). Past
@@ -24,6 +28,14 @@ enum MacChrome {
         let leading = (sidebar > 0 ? 0 : collapsedLeadingControls) + (earlier ? backButton : 0)
         let trailing = trailingControls + CGFloat(extraButtons) * Design.Header.height
         return column - 2 * (max(leading, trailing) + Design.Header.titleGap)
+    }
+
+    /// How wide an inspector page's title may be in the toolbar: what its back button and actions leave. Past this AppKit
+    /// drops the actions, with no overflow to reach them (a long document name hid ⋯ and its Select text).
+    static func inspectorTitleLimit(width: CGFloat, buttons: Int, menus: Int) -> CGFloat {
+        guard width > 0 else { return .infinity }
+        let actionWidth = CGFloat(buttons + menus) * (Design.Header.height + Design.Header.titleGap)
+        return max(0, width - backButton - actionWidth - CGFloat(menus) * inspectorMenuChevron - inspectorToolbarGaps)
     }
 
     // writingToolsAffordance: an `NSTextView` that takes Writing Tools draws AppKit's floating Siri tile for it
@@ -109,6 +121,9 @@ struct InspectorActions<Actions: View>: ToolbarContent {
 /// and shows no title.
 struct InspectorHeader<Actions: View>: ToolbarContent {
     let title: String
+    let width: CGFloat
+    let buttons: Int
+    let menus: Int
     let symbol: String
     let label: LocalizedStringKey
     var action: () -> Void
@@ -125,6 +140,7 @@ struct InspectorHeader<Actions: View>: ToolbarContent {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .accessibilityAddTraits(.isHeader)
+                .titleWidth(limit: MacChrome.inspectorTitleLimit(width: width, buttons: buttons, menus: menus))
         }
         .sharedBackgroundVisibility(.hidden)
         ToolbarSpacer(.flexible, placement: .primaryAction)
