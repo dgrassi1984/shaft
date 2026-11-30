@@ -65,10 +65,61 @@ fileprivate func iso(_ d: Date) -> String { ISO8601DateFormatter().string(from: 
 /// aligned; a longer one (the lid closed) is not, and `wallSeconds` says how long it lasted, as the iPhone's do.
 struct MeetingGap: Codable, Sendable, Equatable { var start: Double; var end: Double; var reason: String; var wallSeconds: Double? = nil }
 
+/// Interleaved float frames from the IO thread (the one producer) to the control queue (the one consumer), which writes
+/// them to the file. The IO thread never waits on the disk; the control queue writes four times a second, so a crash
+/// or a kill loses at most that much (bug 2026-11-30: `ExtAudioFileWriteAsync` held its whole 70 s buffer in memory
+/// before writing any of it, and a SHAFT ended by macOS lost the last minute of a meeting, a short one all of it).
+final class MeetingFrameRing: @unchecked Sendable {
+    let capacity: Int
+    let channels: Int
+    private let storage: UnsafeMutablePointer<Float>
+    private let head = Atomic<Int>(0)          // frames pushed since the start
+    private let tail = Atomic<Int>(0)          // frames handed to the writer since the start
+
+    init(frames: Int, channels: Int) {
+        capacity = max(frames, 1)
+        self.channels = channels
+        storage = .allocate(capacity: capacity * channels)
+        storage.initialize(repeating: 0, count: capacity * channels)
+    }
+
+    deinit { storage.deallocate() }
+
+    /// Frames waiting for the writer.
+    var count: Int { head.load(ordering: .acquiring) - tail.load(ordering: .acquiring) }
+
+    /// Copies up to `frames` frames in; returns how many fit (the rest is the caller's to count as lost).
+    func push(_ source: UnsafePointer<Float>, frames: Int) -> Int {
+        let h = head.load(ordering: .relaxed)
+        let n = min(frames, capacity - (h - tail.load(ordering: .acquiring)))
+        guard n > 0 else { return 0 }
+        let start = h % capacity, first = min(n, capacity - start)
+        (storage + start * channels).update(from: source, count: first * channels)
+        if n > first { storage.update(from: source + first * channels, count: (n - first) * channels) }
+        head.store(h + n, ordering: .releasing)
+        return n
+    }
+
+    /// Hands the waiting frames to `body`, oldest first, in at most two contiguous runs, then frees them; the count.
+    @discardableResult
+    func drain(_ body: (UnsafeMutablePointer<Float>, Int) -> Void) -> Int {
+        let t = tail.load(ordering: .relaxed)
+        let h = head.load(ordering: .acquiring)
+        let n = h - t
+        guard n > 0 else { return 0 }
+        let start = t % capacity, first = min(n, capacity - start)
+        body(storage + start * channels, first)
+        if n > first { body(storage, n - first) }
+        tail.store(h, ordering: .releasing)
+        return n
+    }
+}
+
 /// The Mac's meeting capture (docs/meetings.md): the microphone and, online, every other process's audio through a Core
 /// Audio process tap, in one private aggregate device (the mic is the clock, the tap drift-compensated), written as one
 /// IMA4 CAF file (it survives the app quitting or crashing mid-recording, as the iPhone's does) — channel 1 the mic,
-/// channel 2 the system audio. A watchdog rebuilds tap + aggregate when callbacks stop or
+/// channel 2 the system audio. The IO thread queues frames in a `MeetingFrameRing`; the control queue writes them
+/// every quarter second. A watchdog rebuilds tap + aggregate when callbacks stop or
 /// the tap turns to digital silence while the mic hears speech, and fills each stretch without audio with silence,
 /// recorded as a gap. Ported from the measured spike recorder; the IO thread and the control queue share state only
 /// through atomics, hence @unchecked Sendable.
@@ -81,6 +132,9 @@ final class MeetingCapture: @unchecked Sendable {
     let control = DispatchQueue(label: "shaft.meeting.control")
     let io = DispatchQueue(label: "shaft.meeting.io", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
+    private var writer: DispatchSourceTimer?
+    /// The frames on their way to the file (sized at the start, from the file's rate).
+    private(set) var ring: MeetingFrameRing?
     /// A live problem by cause ("write", "tap", "mic", "device"), or nil when that cause has cleared: the recorder
     /// shows the ones still standing (review 2026-11-27: a recovered device still said "Recording is paused").
     var onWarning: (@Sendable (String, String?) -> Void)?
@@ -121,9 +175,13 @@ final class MeetingCapture: @unchecked Sendable {
     /// a gap (review 2026-11-27: host time stops in sleep, and the hour asleep vanished from the timeline).
     let lastAudioWall = Atomic<UInt64>(0)
     let tapEverHeard = Atomic<Bool>(false)      // any non-zero system-audio sample since the start
+    /// Frames queued for the file: the position in the recording's timeline that gaps are placed at.
+    let framesQueued = Atomic<Int>(0)
+    /// Frames the file took (written by the control queue).
     let framesWritten = Atomic<Int>(0)
-    /// Frames the writer refused (`ExtAudioFileWriteAsync` failed): reported in the sidecar and to the operator, never
-    /// counted as recorded (review 2026-11-25: a refused write still counted, so a short file had a full-length sidecar).
+    /// Frames that never reached the file (the queue full, or the file refused them): reported in the sidecar and to
+    /// the operator, never counted as recorded (review 2026-11-25: a refused write still counted, so a short file had a
+    /// full-length sidecar).
     let framesLost = Atomic<Int>(0)
     let lastWriteError = Atomic<Int32>(0)
     let tapSilentFrames = Atomic<Int>(0)        // consecutive frames of exact-zero tap audio
@@ -170,13 +228,7 @@ final class MeetingCapture: @unchecked Sendable {
         inputName = (try? getString(inputDevice, kAudioObjectPropertyName)) ?? "?"
         try buildDevice()
         sampleRate = try getValue(ioDevice, kAudioDevicePropertyNominalSampleRate, initial: Float64(48_000))
-        var fmt = clientFormat(sampleRate)
-        // IMA4 in a CAF: an hour of two channels at 48 kHz is ~170 MB instead of 1.4 GB of float PCM, and a file cut
-        // short by a quit or a crash still opens (MeetingFiles.trimPartialPacket), where an .m4a has no index.
-        fileRate = sampleRate
-        let f = try openFile(fmt: &fmt)
-        do { try check(ExtAudioFileWriteAsync(f, 0, nil), "prime async writer") } catch { ExtAudioFileDispose(f); throw error }
-        file = f
+        try openWriter()
         started = Date()
         lastAudio.store(mach_absolute_time(), ordering: .relaxed)    // the clock starts at the start
         lastAudioWall.store(mach_continuous_time(), ordering: .relaxed)
@@ -188,7 +240,33 @@ final class MeetingCapture: @unchecked Sendable {
         timer.setEventHandler { [weak self] in self?.tick() }
         timer.resume()
         self.timer = timer
+        startWriter()
         log("recording \(online ? "online (mic + system)" : "in person (mic)") at \(Int(sampleRate)) Hz from \"\(inputName)\"; input buffers \(bufferChannels), mic buffers \(micBuffers)")
+    }
+
+    /// How often the control queue writes the queued frames to the file: about this much is lost to a kill (more
+    /// only while a rebuild holds the control queue).
+    static let writeInterval: DispatchTimeInterval = .milliseconds(250)
+
+    /// Writes the queued frames every `writeInterval` until the stop.
+    func startWriter() {
+        let writer = DispatchSource.makeTimerSource(queue: control)
+        writer.schedule(deadline: .now() + Self.writeInterval, repeating: Self.writeInterval)
+        writer.setEventHandler { [weak self] in self?.drain() }
+        writer.resume()
+        self.writer = writer
+    }
+
+    /// Opens the file at the device's rate now, and the queue that feeds it. IMA4 in a CAF: an hour of two channels at
+    /// 48 kHz is ~170 MB instead of 1.4 GB of float PCM, and a file cut short by a quit or a crash still opens
+    /// (MeetingFiles.trimPartialPacket), where an .m4a has no index.
+    func openWriter() throws {
+        fileRate = sampleRate
+        var fmt = clientFormat(sampleRate)
+        file = try openFile(fmt: &fmt)
+        // Room for a gap's silence queued in one go (up to maxGapFill) on top of live audio, and for the control queue
+        // being held up by a rebuild (~35 MB at 48 kHz, two channels).
+        ring = MeetingFrameRing(frames: Int((Self.maxGapFill + 30) * fileRate), channels: Int(channels))
     }
 
     /// Creates the IMA4 CAF file at `fileRate` and sets the client format (float PCM at the device's rate). IMA4 has a
@@ -203,11 +281,6 @@ final class MeetingCapture: @unchecked Sendable {
         guard let f = created else { throw NSError(domain: "MeetingCapture", code: 2, userInfo: [NSLocalizedDescriptionKey: "create file returned no file"]) }
         do {
             try check(ExtAudioFileSetProperty(f, kExtAudioFileProperty_ClientDataFormat, UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &fmt), "client format")
-            // Room for a gap's silence written in one go (up to maxGapFill) on top of live audio: the default buffer
-            // overflowed on two seconds of it (kExtAudioFileError_AsyncWriteBufferOverflow, found 2026-11-27), and
-            // the silence was counted lost.
-            var bytes = UInt32((Self.maxGapFill + 10) * fileRate * Double(channels) * 4)
-            try check(ExtAudioFileSetProperty(f, kExtAudioFileProperty_IOBufferSizeBytes, UInt32(MemoryLayout<UInt32>.size), &bytes), "writer buffer")
         } catch { ExtAudioFileDispose(f); throw error }
         return f
     }
@@ -343,17 +416,40 @@ final class MeetingCapture: @unchecked Sendable {
         }
     }
 
-    /// `frames` file-rate frames from `buffer` to the file; counted as written or lost.
+    /// `frames` file-rate frames from `buffer` queued for the file (IO thread; it never waits on the disk). Frames
+    /// the queue has no room for are lost, and counted.
     func write(_ buffer: UnsafeMutablePointer<Float>, frames: Int) {
-        guard let f = file, frames > 0 else { return }
-        var abl = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: channels,
-                                  mDataByteSize: UInt32(frames * Int(channels) * 4), mData: buffer))
-        let status = ExtAudioFileWriteAsync(f, UInt32(frames), &abl)
-        if status == noErr {
-            framesWritten.add(frames, ordering: .relaxed)
-        } else {
-            lastWriteError.store(status, ordering: .relaxed)       // before the count: the watchdog reads both
-            framesLost.add(frames, ordering: .releasing)
+        guard file != nil, let ring, frames > 0 else { return }
+        let queued = ring.push(buffer, frames: frames)
+        framesQueued.add(queued, ordering: .relaxed)
+        if queued < frames {
+            lastWriteError.store(Self.queueFull, ordering: .relaxed)    // before the count: the watchdog reads both
+            framesLost.add(frames - queued, ordering: .releasing)
+        }
+    }
+
+    /// The error a full queue reports (the writer fell more than a minute behind).
+    static let queueFull = OSStatus(kExtAudioFileError_AsyncWriteBufferOverflow)
+
+    /// Writes the queued frames to the file (control queue). The file takes them synchronously: once this returns
+    /// they are in the file, and a kill keeps them.
+    func drain() {
+        guard let f = file, let ring else { return }
+        ring.drain { start, frames in
+            var done = 0
+            while done < frames {
+                let n = min(frames - done, 32_768)
+                var abl = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: channels,
+                                          mDataByteSize: UInt32(n * Int(channels) * 4), mData: start + done * Int(channels)))
+                let status = ExtAudioFileWrite(f, UInt32(n), &abl)
+                if status == noErr {
+                    framesWritten.add(n, ordering: .relaxed)
+                } else {
+                    lastWriteError.store(status, ordering: .relaxed)
+                    framesLost.add(n, ordering: .releasing)
+                }
+                done += n
+            }
         }
     }
 
@@ -388,21 +484,21 @@ final class MeetingCapture: @unchecked Sendable {
         if seconds <= Self.maxGapFill {
             writeSilence(seconds: seconds, reason: reason)
         } else {
-            let at = Double(framesWritten.load(ordering: .relaxed)) / fileRate
+            let at = Double(framesQueued.load(ordering: .relaxed)) / fileRate
             record(MeetingGap(start: at, end: at, reason: reason, wallSeconds: seconds))
         }
     }
 
     func writeSilence(seconds: Double, reason: String) {
         guard seconds > 0.005 else { return }
-        let start = Double(framesWritten.load(ordering: .relaxed)) / fileRate
+        let start = Double(framesQueued.load(ordering: .relaxed)) / fileRate
         var left = Int(seconds * fileRate)
         while left > 0 {
             let n = min(left, 32_768)            // `silence` holds 32,768 frames of two channels
             write(silence, frames: n)
             left -= n
         }
-        record(MeetingGap(start: start, end: Double(framesWritten.load(ordering: .relaxed)) / fileRate, reason: reason))
+        record(MeetingGap(start: start, end: Double(framesQueued.load(ordering: .relaxed)) / fileRate, reason: reason))
     }
 
     private func record(_ gap: MeetingGap) {
@@ -570,14 +666,18 @@ final class MeetingCapture: @unchecked Sendable {
         control.sync { () -> [String: Any] in
         timer?.cancel()
         timer = nil
+        writer?.cancel()
+        writer = nil
         teardownDevice()
+        drain()                                 // room in the queue for the padding below
         // Audio that never came before the stop is still time on the meeting's clock: pad it, as a gap.
         let missing = hostSeconds(mach_continuous_time()) - hostSeconds(lastAudioWall.load(ordering: .relaxed))
         if file != nil, missing > 0.5 { fillGap(seconds: missing, reason: "no audio before stop") }
+        drain()
         var finalise: OSStatus = noErr
         if let f = file { finalise = ExtAudioFileDispose(f); file = nil }
-        // The writes the async writer accepted are not proof the audio reached the file (it reports a failure on a
-        // later call, or only at the dispose): the length is read back from the file itself.
+        // The writes the file accepted are not proof the audio is readable (the encoder can still fail at the dispose):
+        // the length is read back from the file itself.
         let accepted = Double(framesWritten.load(ordering: .relaxed)) / fileRate
         let held = Self.secondsInFile(url)
         let seconds = held ?? 0

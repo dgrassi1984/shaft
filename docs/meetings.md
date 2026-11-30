@@ -51,8 +51,9 @@ The same Siri phrases and Shortcuts actions work on Mac. **Record Meeting** defa
 Choose **In Person** in Shortcuts to record only the microphone.
 
 The Mac records IMA4 audio in a `.caf` file (two channels at the microphone's rate, about 2.9 MB a minute at
-48 kHz). Quitting SHAFT while recording finishes the file first; if SHAFT crashes, the file stays readable up to
-that moment, and at the next launch SHAFT trims it, writes a sidecar that says it was cut short, and sends it.
+48 kHz). Quitting SHAFT while recording finishes the file first; if SHAFT crashes or macOS ends it, the file stays
+readable up to that moment (audio reaches the file about four times a second, so a crash loses well under a second), and at
+the next launch SHAFT trims it, writes a sidecar that says it was cut short, and sends it.
 A recording that holds no readable audio is kept in `~/Library/Application Support/SHAFT/Meetings/`, never sent,
 and listed in the Meetings window and the Meeting menu with **Show in Finder**. While recording, the Mac does not
 go to sleep on its own; closing the lid still sleeps it, and the time asleep becomes a gap: up to a minute is

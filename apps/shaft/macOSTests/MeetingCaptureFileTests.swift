@@ -90,17 +90,78 @@ final class MeetingCaptureFileTests: XCTestCase {
         let path = url("gap")
         defer { try? FileManager.default.removeItem(at: path) }
         let capture = MeetingCapture(online: true, url: path, stallSeconds: 20)
-        var fmt = capture.clientFormat(48_000)
-        capture.file = try capture.openFile(fmt: &fmt)
-        XCTAssertEqual(ExtAudioFileWriteAsync(capture.file!, 0, nil), noErr)
+        try capture.openWriter()
         capture.fillGap(seconds: 3600, reason: "no audio (the Mac asleep, or a stall)")
         capture.fillGap(seconds: 59, reason: "rebuild")
-        _ = capture.control.sync {}
+        capture.control.sync { capture.drain() }
         XCTAssertEqual(capture.gaps.first?.wallSeconds, 3600)
         XCTAssertEqual(capture.gaps.first?.end, 0)
         XCTAssertEqual(capture.gaps.last?.end ?? 0, 59, accuracy: 0.01)
         XCTAssertEqual(capture.framesLost.load(ordering: .relaxed), 0, "write error \(capture.lastWriteError.load(ordering: .relaxed))")
         XCTAssertEqual(capture.framesWritten.load(ordering: .relaxed), 59 * 48_000)
         ExtAudioFileDispose(capture.file!)
+    }
+
+    /// Bug 2026-11-30: the writer was `ExtAudioFileWriteAsync` with a 70 s buffer, which writes nothing to the file
+    /// until that buffer is full. macOS ended SHAFT (out of swap) 13 minutes into a meeting and the last 63 s were
+    /// gone; a recording ended after 48 s held no audio at all. Queued audio now reaches the file at every drain
+    /// (four times a second), so a copy taken without closing the file (what a kill leaves) holds it.
+    func testQueuedAudioIsInTheFileBeforeItIsClosed() throws {
+        let path = url("killed"), copy = url("killed-copy")
+        defer { for p in [path, copy] { try? FileManager.default.removeItem(at: p) } }
+        let capture = MeetingCapture(online: true, url: path, stallSeconds: 20)
+        try capture.openWriter()
+        capture.startWriter()                                                   // the recording's own timer
+        let frames = 512
+        for block in 0..<(5 * 48_000 / frames) {
+            for i in 0..<frames * 2 { capture.scratch[i] = 0.3 * sin(Float(block * frames + i) * 0.05) }
+            capture.write(capture.scratch, frames: frames)
+        }
+        Thread.sleep(forTimeInterval: 0.8)                                      // a few writer ticks, no explicit drain
+        try FileManager.default.copyItem(at: path, to: copy)                    // the file as a kill leaves it
+        try MeetingFiles.trimPartialPacket(of: copy)
+        let held = try XCTUnwrap(MeetingCapture.secondsInFile(copy), "a file never closed opens no audio")
+        XCTAssertGreaterThan(held, 4.9, "queued audio was not in the file before it was closed")
+        XCTAssertEqual(capture.framesLost.load(ordering: .relaxed), 0)
+        XCTAssertEqual(capture.framesWritten.load(ordering: .relaxed), capture.framesQueued.load(ordering: .relaxed))
+        ExtAudioFileDispose(capture.file!)
+    }
+
+    /// The queue between the IO thread and the writer keeps frames in order across its wrap, and a push it has no room
+    /// for is refused, not written over unwritten audio.
+    func testTheFrameRingKeepsOrderAcrossTheWrapAndRefusesWhenFull() {
+        let ring = MeetingFrameRing(frames: 10, channels: 2)
+        var next: Float = 0, expected: Float = 0
+        var source = [Float](repeating: 0, count: 14)
+        for round in 0..<25 {
+            let n = 3 + round % 5                          // 3...7 frames, so the runs cross the end of the storage
+            for i in 0..<n * 2 { source[i] = next + Float(i) }
+            XCTAssertEqual(source.withUnsafeBufferPointer { ring.push($0.baseAddress!, frames: n) }, n)
+            next += Float(n * 2)
+            ring.drain { start, frames in
+                for i in 0..<frames * 2 { XCTAssertEqual(start[i], expected, "round \(round)"); expected += 1 }
+            }
+        }
+        XCTAssertEqual(expected, next)
+        XCTAssertEqual(source.withUnsafeBufferPointer { ring.push($0.baseAddress!, frames: 7) }, 7)
+        XCTAssertEqual(source.withUnsafeBufferPointer { ring.push($0.baseAddress!, frames: 7) }, 3, "a full ring took more than it holds")
+        XCTAssertEqual(ring.count, 10)
+    }
+
+    /// The stop writes what is still queued before closing the file.
+    func testStopWritesWhatIsStillQueued() throws {
+        let path = url("stop")
+        defer {
+            try? FileManager.default.removeItem(at: path)
+            try? FileManager.default.removeItem(at: path.deletingPathExtension().appendingPathExtension("json"))
+        }
+        let capture = MeetingCapture(online: false, url: path, stallSeconds: 20)
+        try capture.openWriter()
+        capture.lastAudioWall.store(mach_continuous_time(), ordering: .relaxed)
+        for i in 0..<48_000 { capture.scratch[i % 65_536] = 0.2 * sin(Float(i) * 0.05) }
+        for _ in 0..<(2 * 48_000 / 4_800) { capture.write(capture.scratch, frames: 4_800) }
+        let sidecar = capture.stop()
+        XCTAssertEqual(sidecar["seconds"] as? Double ?? 0, 2, accuracy: 0.05)
+        XCTAssertEqual(sidecar["problems"] as? [String], [])
     }
 }
