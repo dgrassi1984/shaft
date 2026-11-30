@@ -51,6 +51,31 @@ struct NavigationTests {
         #expect(ConversationLabels.header(instance: "example", state: "idle", replying: true, inThread: false) == "replying")
     }
 
+    /// The operator's ask, 2026-11-30: what an instance in a cycle works on, at a glance in the header.
+    @Test func headerSaysTheGoalOfTheCycleRunningButNotWhileReplying() {
+        #expect(ConversationLabels.header(instance: "example", state: "in a cycle", replying: false, inThread: false,
+                                          working: "Reconcile November") == "in a cycle · Reconcile November")
+        #expect(ConversationLabels.header(instance: "example", state: "in a cycle", replying: false, inThread: true,
+                                          working: "Reconcile November") == "example · in a cycle · Reconcile November")
+        #expect(ConversationLabels.header(instance: "example", state: "in a cycle", replying: true, inThread: false,
+                                          working: "Reconcile November") == "replying")
+        #expect(ConversationLabels.header(instance: "example", state: "idle", replying: false, inThread: false,
+                                          working: "") == "idle")
+    }
+
+    @Test func briefDecodesAndSaysNowOrLastAndNextAsTheWebDoes() throws {
+        let decoder = SHAFTJSON.decoder()
+        let json = Self.instances.replacingOccurrences(of: #""unread_threads":1}"#, with: #""unread_threads":1,"brief":{"now":null,"last":{"goal":"Draft the reply","at":"2026-11-30T10:00:00Z","claim":"no"},"next":"Send it"}}"#)
+        let brief = try #require(try decoder.decode(InstancesResponse.self, from: Data(json.utf8)).instances[0].brief)
+        #expect(brief.lines.map(\.label) == ["Last cycle", "Next"])
+        #expect(brief.lines.map(\.text) == ["Draft the reply (fell short)", "Send it"])
+        #expect(brief.last?.at != nil)
+        let running = InstanceBrief(now: "Reconcile November", last: .init(goal: "Old"), next: "Later")
+        #expect(running.lines.map(\.text) == ["Reconcile November"])
+        #expect(InstanceBrief(last: .init(goal: "Unjudged")).lines.map(\.text) == ["Unjudged"])
+        #expect(try decoder.decode(InstancesResponse.self, from: Data(Self.instances.utf8)).instances[0].brief == nil)
+    }
+
     @Test func navigationFieldsDecodeWithEitherRevisionTypeAndMayBeAbsent() throws {
         let decoder = SHAFTJSON.decoder()
         let list = try decoder.decode(InstancesResponse.self, from: Data(Self.instances.utf8))

@@ -295,6 +295,7 @@ def _instances(req: Request) -> Response:
         rows.append({"name": n, "state": state, "since": live.get("since") or "",
                      "busy_note": None if replying else web_views.busy_note(n, state),
                      "model": live.get("model") or "", "usd_today": live.get("usd_today") or 0,
+                     "brief": _brief(n, live),
                      "line": s.get("line") or "", "last": stamp(s.get("last")), "replying": replying,
                      "threads": len(threads), "threads_rev": _threads_rev(n, threads), "unread": unread.get(n, False),
                      "unread_main": conversations[n].get("from", False),
@@ -321,6 +322,17 @@ def _due_stamp(value: str | None) -> str | None:
     """Keep a valid plain date; offset a timestamp; leave unparseable text out of date fields."""
     parsed = stamp(value)
     return value if parsed and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else parsed
+
+
+def _brief(n: str, live: dict) -> dict:
+    """cycles.brief with its last cycle's time stamped (§2): the header's one-line answers."""
+    from . import cycles
+    out = cycles.brief(n, live)
+    if out["last"] is not None:
+        last = dict(out["last"])
+        last["at"] = stamp(last.pop("ts"))
+        out["last"] = last
+    return out
 
 
 def _plan(req: Request, n: str) -> Response:

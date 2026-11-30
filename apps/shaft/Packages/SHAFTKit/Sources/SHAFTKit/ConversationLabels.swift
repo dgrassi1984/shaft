@@ -10,8 +10,12 @@ public enum ConversationLabels {
         return main?.line ?? row.line
     }
 
-    public static func header(instance: String, state: String, replying: Bool, inThread: Bool) -> String {
-        let status = replying ? String(localized: "replying") : state
+    /// The title's second line. `working`: the goal of the cycle running (`brief.now`), said after the state so what it
+    /// works on reads at a glance; not while replying.
+    public static func header(instance: String, state: String, replying: Bool, inThread: Bool,
+                              working: String? = nil) -> String {
+        var status = replying ? String(localized: "replying") : state
+        if !replying, let working, !working.isEmpty { status += " · \(working)" }
         return inThread ? "\(instance) · \(status)" : status
     }
 }

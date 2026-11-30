@@ -282,6 +282,25 @@ def busy_note(name: str, state: str) -> str | None:
             }.get(state, f"If you write now, {name} answers as soon as it pauses or finishes what it is doing.")
 
 
+CLAIMS = {"yes": "done", "partial": "partly done", "no": "fell short"}
+
+
+def brief_lines(brief: dict | None) -> list[tuple[str, str]]:
+    """The header's one-sentence answers (cycles.brief): while in a cycle, what it works on; otherwise what its last
+    cycle was about (with how it ended, by its own claim) and what it said it would do next. The apps say the same."""
+    if not brief:
+        return []
+    if brief.get("now"):
+        return [("Working on", brief["now"])]
+    out = []
+    if last := brief.get("last"):
+        outcome = CLAIMS.get(last.get("claim") or "")
+        out.append(("Last cycle", last["goal"] + (f" ({outcome})" if outcome else "")))
+    if brief.get("next"):
+        out.append(("Next", brief["next"]))
+    return out
+
+
 def new_thread_form(name: str) -> Html:
     """Start a topic thread (POST /chat/<n>/new): the other threads stay open; web.js opens the new one
     (data-after="open-thread", from the answer's data-cid)."""
@@ -350,10 +369,22 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
     buttons, danger = instance_buttons(live, split=True) if live.get("name") else (Html(""), Html(""))
     earlier = join([h('<p class="dim">latest {limit} of {total}</p>', limit=min(20, len(past)), total=len(past)),
                     earlier_chats(name, past[:20]), link(f"/i/{q(name)}/chats", "All earlier chats")])
+    from . import cycles
+    told = brief_lines(cycles.brief(name, live)) if live.get("name") else []
+    told_html = join(h('<p class="brief"><span class="dim">{k}:</span> {v}</p>', k=k, v=v) for k, v in told)
     if (what := busy_note(name, state)) and not replying:
+        working = dict(told).get("Working on")
         sub = h('<details class="menu busystate" data-key="busy-state"><summary data-focus="busy" '
-                'aria-label="{n} is {s}">{icon}<span>{s}</span></summary><div class="menubody">{w}</div></details>',
-                n=name, s=state, w=what, icon=state_dot if state in ("in a cycle", "working") else icon(BUSY_ICONS.get(state, "busy"), 14))
+                'aria-label="{n} is {s}">{icon}<span>{s}</span>{goal}</summary><div class="menubody">{told}<p>{w}</p>'
+                '</div></details>',
+                n=name, s=state, w=what, told=told_html,
+                goal=h('<span class="briefgoal"> · {g}</span>', g=working) if working else Html(""),
+                icon=state_dot if state in ("in a cycle", "working") else icon(BUSY_ICONS.get(state, "busy"), 14))
+    elif told and not replying:   # not busy: the same menu, in the calm colour, for its last cycle and next step
+        sub = h('<details class="menu busystate calm" data-key="busy-state"><summary data-focus="busy" '
+                'aria-label="{n} is {s}">{icon}<span>{s}</span></summary><div class="menubody">{told}</div></details>',
+                n=name, s=state if state != "?" else "state unknown", told=told_html,
+                icon=icon(BUSY_ICONS[state], 14) if state in BUSY_ICONS else Html(""))
     else:
         sub = h('<span class="state">{dot}{s}</span>', dot=state_dot if replying else Html(""),
                 s="replying…" if replying else state if state != "?" else "")

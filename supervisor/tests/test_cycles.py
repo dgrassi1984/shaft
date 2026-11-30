@@ -666,3 +666,47 @@ class CyclesDaysTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CyclesBriefTest(unittest.TestCase):
+    """The chat header's one-line answers: what it works on, what its last cycle was, what comes next."""
+    setUp = CyclesDaysTest.setUp   # its folders, not its tests (a subclass would run them twice)
+    ep = CyclesDaysTest.ep
+
+    def test_brief_says_the_running_goal_only_while_in_a_cycle(self):
+        live = {"state": "in a cycle", "goal": "Reconcile November"}
+        self.assertEqual(cycles.brief("wisp", live)["now"], "Reconcile November")
+        self.assertIsNone(cycles.brief("wisp", {"state": "idle", "goal": "Reconcile November"})["now"])
+
+    def test_brief_names_the_newest_finished_cycle_and_the_next_action(self):
+        self.ep("2026-11-29", kind="live", ts="2026-11-29T09:00:00", intent={"goal": "Older goal"},
+                finish={"criterion_met": "yes", "next_action": {"action": "Check the ledger"}})
+        self.ep("2026-11-30", kind="sleep", ts="2026-11-30T03:00:00")
+        self.ep("2026-11-30", kind="live", ts="2026-11-30T10:00:00", intent={"goal": "Draft the reply"},
+                finish={"criterion_met": "no"})
+        brief = cycles.brief("wisp", {"state": "idle"})
+        self.assertEqual(brief["last"], {"goal": "Draft the reply", "ts": "2026-11-30T10:00:00", "claim": "no"})
+        # The newest cycle named no next action: the one before it did.
+        self.assertEqual(brief["next"], "Check the ledger")
+        # A new finished cycle is read at once (kept only until a file changes).
+        self.ep("2026-11-30", kind="live", ts="2026-11-30T11:00:00", intent={"goal": "Send it"},
+                finish={"criterion_met": "yes", "next_action": {"action": "Wait for the answer"}})
+        brief = cycles.brief("wisp", {"state": "idle"})
+        self.assertEqual((brief["last"]["goal"], brief["next"]), ("Send it", "Wait for the answer"))
+
+    def test_brief_never_names_an_older_goal_for_a_cycle_that_stated_none_and_ignores_odd_claims(self):
+        self.ep("2026-11-30", kind="live", ts="2026-11-30T10:00:00", intent={"goal": "Draft the reply"},
+                finish={"criterion_met": "yes"})
+        self.ep("2026-11-30", kind="live", ts="2026-11-30T11:00:00", finish={"criterion_met": ["yes"]})
+        self.assertEqual(cycles.brief("wisp", {"state": "idle"})["last"],
+                         {"goal": "No goal stated", "ts": "2026-11-30T11:00:00", "claim": None})
+
+    def test_an_unreadable_log_gives_an_empty_brief_not_an_error(self):
+        self.ep("2026-11-30", kind="live", ts="2026-11-30T10:00:00", intent={"goal": "Draft the reply"})
+        with mock.patch.object(metrics, "_episode_file_records", side_effect=PermissionError("denied")):
+            self.assertEqual(cycles.brief("wisp", {"state": "in a cycle", "goal": "Now"}),
+                             {"now": "Now", "last": None, "next": None})
+
+    def test_brief_of_an_instance_with_no_logs_is_empty_not_an_error(self):
+        self.assertEqual(cycles.brief("wisp", {"state": "idle"}), {"now": None, "last": None, "next": None})
+        self.assertEqual(cycles.brief("nobody", {"state": "idle"}), {"now": None, "last": None, "next": None})
