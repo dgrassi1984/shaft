@@ -71,15 +71,13 @@ struct MeetingMenuLabel: View {
     let recorder: MeetingRecorder
 
     var body: some View {
-        if case .recording(let started, _) = recorder.phase {
-            // The time recorded, in the menu bar (review 2026-11-27: only a dot said a recording ran).
-            TimelineView(.periodic(from: started, by: 1)) { context in
-                Label(Duration.seconds(context.date.timeIntervalSince(started)).formatted(.time(pattern: .minuteSecond)),
-                      systemImage: "record.circle.fill")
-                    .labelStyle(.titleAndIcon)
-                    .monospacedDigit()
-            }
-            .accessibilityLabel("SHAFT is recording a meeting")
+        if recorder.isRecording {
+            // A TimelineView in a MenuBarExtra label rerenders the status item in a loop, pegging the main thread and growing memory without bound.
+            Label(Duration.seconds(recorder.recordedSeconds).formatted(.time(pattern: .minuteSecond)),
+                  systemImage: "record.circle.fill")
+                .labelStyle(.titleAndIcon)
+                .monospacedDigit()
+                .accessibilityLabel("SHAFT is recording a meeting")
         } else {
             Image(systemName: "waveform.circle")
                 .accessibilityLabel("SHAFT meetings")
