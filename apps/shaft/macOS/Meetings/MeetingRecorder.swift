@@ -23,6 +23,7 @@ final class MeetingRecorder {
     }
 
     private(set) var phase: Phase = .idle
+    private(set) var recordedSeconds: Int = 0
     /// Said by the capture while recording (the system audio silent: the permission is the likely cause), and what
     /// the stopped recording could not keep: shown until the next recording starts, also after it was sent.
     var warning: String? {
@@ -49,6 +50,7 @@ final class MeetingRecorder {
     private(set) var inputNotice: String?
 
     @ObservationIgnored private var capture: MeetingCapture?
+    @ObservationIgnored private var recordingTimer: Timer?
     @ObservationIgnored private var sendTask: Task<Void, Never>?
     /// Recordings waiting for the send task, in order: a Stop during another upload joins it (review 2026-11-27: it
     /// was dropped, and the menu said the earlier one's "Sent").
@@ -149,7 +151,20 @@ final class MeetingRecorder {
             holdSleep(true)
             recordingFrom = capture.inputName
             inputNotice = input.warning ?? capture.inputFallback
-            phase = .recording(started: Date(), online: online)
+            let started = Date()
+            phase = .recording(started: started, online: online)
+            recordedSeconds = 0
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+                guard let self else {
+                    timer.invalidate()
+                    return
+                }
+                MainActor.assumeIsolated {
+                    self.recordedSeconds = Int(max(0, Date().timeIntervalSince(started)))
+                }
+            }
+            recordingTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
         } catch {
             phase = .failed("Could not start recording: \(error.localizedDescription)")
         }
@@ -177,6 +192,9 @@ final class MeetingRecorder {
         recordingFrom = nil
         inputNotice = nil
         phase = .idle
+        recordingTimer?.invalidate()
+        recordingTimer = nil
+        recordedSeconds = 0
         liveWarnings = [:]
         if let problems = sidecar["problems"] as? [String], !problems.isEmpty {
             stopWarning = "The recording is incomplete: " + problems.joined(separator: "; ") + "."
