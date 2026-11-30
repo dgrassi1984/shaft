@@ -13,7 +13,7 @@ fakes is what lies outside the web service, as supervisor/tests/test_app_api.py 
   "wide" answers with a 12-column table and a 400-character line of code;
 - APNs: a push is written to <dir>/pushes/ with the payload supervisor/apns.py would send, and with `--simctl`
   delivered to that simulator by `xcrun simctl push`;
-- the instances' live state (`web._live`) and Next cycle's hint: from <dir>/state.json;
+- the instances' live state (`web._live`, `dashboard.live_state`) and Next cycle's hint: from <dir>/state.json;
 - settings: config and tool settings belong to the fixture's instances, and writes run in process;
 - services: fake records start with this process's live pid; restarts change only those records. No CLI or launchd
   is called. Only docs, limits, channel, pause, resume, api on, api restart, web restart and autonomy restart are
@@ -502,6 +502,8 @@ def setup(base: Path, port: int):
               mock.patch.object(telegram_mod, "tokens",
                                 side_effect=lambda: {n: "fixture" for n in _read_json(setup_state).get("telegram", [])}),
               mock.patch.object(web, "_live", side_effect=lambda n: _state(base).get(n, {})),
+              # /app/v1/instances reads it here (state, busy note, model, spend): the same state.json
+              mock.patch.object(dashboard, "live_state", side_effect=lambda n, now=None: _state(base).get(n, {})),
               mock.patch.object(web, "_next_cycle", side_effect=lambda n: _next(base, n)),
               mock.patch.object(autonomy, "next_cycle", side_effect=lambda n: _next(base, n)),
               mock.patch.object(autonomy, "next_wake",

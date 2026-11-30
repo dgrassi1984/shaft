@@ -640,30 +640,13 @@ struct ChatTitle: View {
         .frame(minHeight: Design.Header.height)
         .glassSurface(in: Capsule())
         .popover(isPresented: $showNote) {
-            VStack(alignment: .leading, spacing: Design.Space.s8) {
-                if let note = row?.busyNote {
-                    Text(note)
-                        .foregroundStyle(Color.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)   // a popover would cut it to one line
+            if let row {
+                ChatTitleDetails(instance: instance, row: row, archived: screen.archived) {
+                    showNote = false
+                    screen.showInstanceSettings = true
                 }
-                if let model = row?.model, !model.isEmpty {
-                    Text("Model: \(model)").font(.footnote).foregroundStyle(Color.textSecondary)
-                }
-                if let usd = row?.usdToday, usd > 0 {
-                    Text("Cloud spend today: $\(usd, specifier: "%.2f")").font(.footnote).foregroundStyle(Color.textSecondary)
-                }
-                PendingNotesView(instance: instance)
-                if !screen.archived {
-                    Button("Settings for \(instance)") {
-                        showNote = false
-                        screen.showInstanceSettings = true
-                    }
-                    .foregroundStyle(Color.brand)
-                }
+                .presentationCompactAdaptation(.popover)
             }
-            .padding(Design.Space.s16)
-            .frame(maxWidth: 320)
-            .presentationCompactAdaptation(.popover)
         }
     }
 
@@ -725,33 +708,115 @@ enum StateIcon {
     }
 }
 
-/// Pending notes come from the instance-wide endpoint, including notes outside the feed window.
+/// What the title's popover says, top to bottom: what the instance is doing and what a message does now; its model
+/// and today's cloud spend; the notes waiting for its next cycle, only when there are some; its settings.
+struct ChatTitleDetails: View {
+    let instance: String
+    let row: InstanceRow
+    let archived: Bool
+    let openSettings: () -> Void
+    @Environment(InstancesStore.self) private var store
+
+    var body: some View {
+        let notes = store.pendingNotes[instance] ?? []
+        VStack(alignment: .leading, spacing: Design.Space.s12) {
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Label(row.replying ? "\(instance) is replying" : "\(instance) is \(row.state)",
+                      systemImage: StateIcon.symbol(row.state, replying: row.replying))
+                    .font(.headline)
+                    .foregroundStyle(Color.textPrimary)
+                if let note = row.busyNote, !row.replying {
+                    Text(note)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)   // a popover would cut it to one line
+                }
+            }
+            if hasFacts {
+                Divider()
+                Grid(alignment: .leading, horizontalSpacing: Design.Space.s12, verticalSpacing: Design.Space.s4) {
+                    if !row.model.isEmpty {
+                        GridRow {
+                            Text("Model").foregroundStyle(Color.textSecondary)
+                            Text(row.model).foregroundStyle(Color.textPrimary).textSelection(.enabled)
+                        }
+                    }
+                    if row.usdToday > 0 {
+                        GridRow {
+                            Text("Spent today").foregroundStyle(Color.textSecondary)
+                            Text(verbatim: String(format: "$%.2f", row.usdToday))   // $0.42 as the web writes it, in any locale
+                                .foregroundStyle(Color.textPrimary).monospacedDigit()
+                        }
+                    }
+                }
+                .font(.subheadline)
+            }
+            if !notes.isEmpty {
+                Divider()
+                PendingNotesView(instance: instance)
+            }
+            if !archived {
+                Divider()
+                Button(action: openSettings) {
+                    Label("Settings for \(instance)", systemImage: "gearshape")
+                }
+                .foregroundStyle(Color.brand)
+            }
+        }
+        .padding(Design.Space.s16)
+        .frame(width: 300, alignment: .leading)
+        .task { await store.refreshNotes(instance) }
+    }
+
+    private var hasFacts: Bool { !row.model.isEmpty || row.usdToday > 0 }
+}
+
+/// Pending notes come from the instance-wide endpoint, including notes outside the feed window. They are given to the
+/// instance when its next cycle starts, so one can still be taken back until then.
 private struct PendingNotesView: View {
     let instance: String
     @Environment(InstancesStore.self) private var store
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Design.Space.s12) {
-                Text("For next cycle").font(.headline)
-                if let error = store.notesError[instance] { Text(error.message).foregroundStyle(Color.warning) }
-                if (store.pendingNotes[instance] ?? []).isEmpty { Text("No pending notes.").foregroundStyle(Color.textSecondary) }
-                ForEach(store.pendingNotes[instance] ?? []) { note in
-                    VStack(alignment: .leading, spacing: Design.Space.s4) {
-                        Text(note.title ?? instance).font(.subheadline.weight(.semibold))
-                        Text(note.text ?? "")
-                        if note.cancellable == true {
-                            Button("Cancel") { Task { await store.cancelNote(instance, note: note) } }
-                        } else {
-                            Text("It may already have been read; it cannot be cancelled.")
-                                .font(.caption).foregroundStyle(Color.textSecondary)
-                        }
+        // Short lists take their own height; a long one scrolls inside the popover.
+        ViewThatFits(in: .vertical) {
+            list
+            ScrollView { list }
+        }
+        .frame(maxHeight: 400)
+        .task { await store.refreshNotes(instance) }
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s12) {
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Text("Notes for its next cycle").font(.headline)
+                Text("\(instance) reads these when its next cycle starts. Until then you can cancel one.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let error = store.notesError[instance] { Text(error.message).foregroundStyle(Color.warning) }
+            if (store.pendingNotes[instance] ?? []).isEmpty {
+                Text("No notes waiting.").foregroundStyle(Color.textSecondary)
+            }
+            ForEach(store.pendingNotes[instance] ?? []) { note in
+                VStack(alignment: .leading, spacing: Design.Space.s4) {
+                    Text(note.title ?? instance).font(.caption.weight(.semibold)).foregroundStyle(Color.textSecondary)
+                    Text(note.text ?? "").font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                    if note.cancellable == true {
+                        Button("Cancel note") { Task { await store.cancelNote(instance, note: note) } }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                            .foregroundStyle(Color.brand)
+                    } else {
+                        Text("It may already have been read; it cannot be cancelled.")
+                            .font(.caption).foregroundStyle(Color.textSecondary)
                     }
                 }
             }
         }
-        .frame(maxHeight: 400)
-        .task { await store.refreshNotes(instance) }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -204,7 +204,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `name` | str | |
   | `state` | str | what it is doing, as the web header says it: `"idle"`, `"in a cycle"`, `"sleeping"`, `"paused by you"`, `"in a conversation (waiting for you)"`, … `"?"` when unknown |
   | `since` | str | display text for how long (`dashboard.instance_state`), `""` when none |
-  | `busy_note` | str or null | what a message does now, when it is busy and not replying ("Your message pauses its cycle; the cycle resumes after the reply."); null when idle or replying |
+  | `busy_note` | str or null | what a message does now, when it is busy and not replying ("If you write now, example pauses the cycle to answer you, then picks it back up."); null when idle or replying |
   | `model` | str | its model, as the header's facts show it |
   | `usd_today` | number | cloud spend today, 0 when none |
   | `line` | str | the rail's last line: `"you: …"` for the operator's own, the instance's first line otherwise; at most 80 characters plus "…" when cut; `""` when none (`web_chat.summary`) |
@@ -222,7 +222,7 @@ app offers Resume from Settings. Pause-all hides nothing.
 {
   "instances": [
     {"name": "example", "state": "in a cycle", "since": "14:01", "model": "cloud claude-sonnet-5",
-     "busy_note": "Your message pauses its cycle; the cycle resumes after the reply.", "usd_today": 0.42,
+     "busy_note": "If you write now, example pauses the cycle to answer you, then picks it back up.", "usd_today": 0.42,
      "line": "Merged the ledger fix; the nightly report is in notes/docs/ledger.md.",
      "last": "2026-11-03T14:06:40+01:00", "replying": false, "threads": 1, "unread": true,
      "next_cycle": "a cycle is running and read its inbox when it began: this starts the next one once it ends",

@@ -46,6 +46,7 @@ import SwiftUI
 ///     divider <width>               drag the inspector's divider so the inspector is that wide
 ///     state                         log the chat's draft, quotes, selection and focus
 ///     shot <name>                   screenshot of the window to $SHAFT_DEV_DIR/<name>.png
+///     titledetails <name>           the chat title's popover for the chat shown, drawn on its own to <name>.png
 ///     close / notify <instance>     close the window / act as a click on a notification about <instance>
 ///     nofocus                       take the keyboard from whatever has it
 ///     capture <name>                the window as the screen shows it (with a terminal that answers, see the step)
@@ -174,6 +175,25 @@ enum MacDevDriver {
             log("chat=\(state.selection.map { [$0.instance, state.store?.resolve($0).seenID].compactMap { $0 }.joined(separator: "/") } ?? "-") archived=\(state.screen?.archived ?? false) draft=\(String(reflecting: chat?.draft.text ?? "")) quotes=\(chat?.draft.quotes.map(\.quote) ?? []) answers=\(chat?.draft.quotes.map(\.answer) ?? []) files=\(chat?.draft.attachments.map(\.name) ?? []) first=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") said=\(chat?.said ?? "-") error=\(chat?.actionError?.message ?? "-") visibleChat=\(model.visibleChat.map { [$0.instance, $0.cid].compactMap { $0 }.joined(separator: "/") } ?? "-") docs=\(state.screen?.showDocuments ?? false) dock=\(NSApp.dockTile.badgeLabel ?? "-") window=[key \(window?.isKeyWindow ?? false) occluded \(!(window?.occlusionState.contains(.visible) ?? false)) active \(NSApp.isActive)] replying=\(chat?.feed?.reply != nil) feed=\(chat?.feed != nil) polling=\(chat?.isPolling ?? false) connection=\(String(describing: chat?.connection)) queued=\(chat?.content?.queued.count ?? -1) unsent=\(chat?.unsent.count ?? -1)")
         case "shot":
             shot(rest, dir: dir)
+        case "titledetails":
+            // A popover is a window of its own that `shot` misses: its content drawn in an offscreen window instead.
+            guard let store = state.store, let name = state.selection?.instance, let row = store.row(name) else {
+                return log("no chat shown")
+            }
+            let host = NSHostingView(rootView: ChatTitleDetails(instance: name, row: row, archived: false) {}
+                .environment(store)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            let offscreen = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
+                                     backing: .buffered, defer: false)
+            offscreen.contentView = host
+            try? await Task.sleep(for: .milliseconds(800))   // the notes' refresh
+            host.setFrameSize(host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return log("no bitmap") }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let url = dir.appending(path: "\(rest).png")
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            log("shot \(url.path) \(Int(host.bounds.width))x\(Int(host.bounds.height))")
         case "voicestate":
             log(voiceState())
         case "voicewait":

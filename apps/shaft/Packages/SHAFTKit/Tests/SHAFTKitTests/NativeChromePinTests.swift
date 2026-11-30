@@ -267,9 +267,13 @@ struct NativeChromePinTests {
         #expect(menu.contains("screen.showInstanceSettings = true"))
         let titleStart = try #require(source.range(of: "struct ChatTitle: View"))
         let title = source[titleStart.lowerBound...]
-        #expect(title.contains("if !screen.archived {"))
-        #expect(title.contains(#"Button("Settings for \(instance)")"#))
-        #expect(title.contains("showNote = false\n                        screen.showInstanceSettings = true"))
+        #expect(title.contains("ChatTitleDetails(instance: instance, row: row, archived: screen.archived) {\n"
+                               + "                    showNote = false\n                    screen.showInstanceSettings = true"))
+        let details = try #require(source.range(of: "struct ChatTitleDetails: View"))
+        #expect(source[details.lowerBound...].contains(#"Label("Settings for \(instance)", systemImage: "gearshape")"#))
+        // The popover once showed "For next cycle" / "No pending notes." to everyone, read as an unexplained control:
+        // the notes section appears only when notes wait.
+        #expect(source[details.lowerBound...].contains("if !notes.isEmpty {\n                Divider()\n                PendingNotesView(instance: instance)"))
         #expect(source.contains(".sheet(isPresented: $screen.showInstanceSettings)"))
         #expect(source.contains("|| screen.showInstanceSettings ||"))
         #expect(try shared("Shared/Chat/ChatScreenModel.swift").contains("var showInstanceSettings = false"))
