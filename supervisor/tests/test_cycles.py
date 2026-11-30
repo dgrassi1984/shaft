@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from supervisor import autonomy, commitments, core, cycles, metrics, panel
+from supervisor import autonomy, commitments, core, cycles, messages, metrics, panel
 
 
 class NoteLinesTest(unittest.TestCase):
@@ -307,10 +307,10 @@ class CyclesDaysTest(unittest.TestCase):
                 tools=[{"result": "PRIVATE TOOL LOG"}],
                 finish={"next_action": {"action": "check"}, "unfinished": ["notes"]})
         self.ep("2026-11-05", kind="sleep", ts="2026-11-05T04:00:00")
-        with mock.patch.object(cycles, "_lines", wraps=cycles._lines) as parse:
+        with mock.patch.object(metrics, "safe_read", wraps=metrics.safe_read) as read:
             first = cycles.plan("wisp", {})
             second = cycles.plan("wisp", {})
-        self.assertEqual(parse.call_count, 2)
+        self.assertEqual(sum(c.args[1].startswith("memory/episodes/") for c in read.call_args_list), 2)
         self.assertEqual(first["next_step"], second["next_step"])
         self.assertEqual(second["next_step"]["action"], "check")
         self.assertNotIn("PRIVATE TOOL LOG", repr(panel._memo))
@@ -485,17 +485,97 @@ class CyclesDaysTest(unittest.TestCase):
                              [{"id": "c1", "promise": "send notes", "due": "2026-11-05T14:00:00",
                                "status": "open"}])
 
-    def test_two_plan_calls_read_the_commitments_ledger_once(self):
-        ledger = {"c1": {"id": "c1", "promise": "send notes", "due": "2026-11-05T11:00:00",
-                         "status": "overdue", "made_to": "operator"}}
-        with mock.patch.object(panel.time, "time", return_value=1000), \
-                mock.patch.object(commitments, "ledger", return_value=ledger) as read:
-            first = cycles.plan("wisp", {})
-            second = cycles.plan("wisp", {})
-        read.assert_called_once_with("wisp", None)
-        expected = [{"id": "c1", "promise": "send notes", "due": "2026-11-05T11:00:00", "status": "overdue"}]
-        self.assertEqual(first["commitments"], expected)
-        self.assertEqual(second["commitments"], expected)
+    def plan_records(self):
+        for module in (commitments, metrics, messages):
+            self.enterContext(mock.patch.object(module, "INSTANCES", self.inst))
+            self.enterContext(mock.patch.object(module, "SUP_DIR", self.sup))
+        self.enterContext(mock.patch.object(messages, "OPERATOR_INBOX", self.sup / "operator-inbox"))
+        made = {"event": "made", "id": "c1105-0900-1", "at": "2026-11-05T09:00:00",
+                "promise": "Send notes", "due": "2026-11-05T11:00:00", "criterion": "Notes arrive",
+                "source": "talk", "made_to": "operator", "sourced": True, "talk_id": "conversation"}
+        self.write(commitments.FILE, json.dumps(made) + "\n")
+        self.project_events({"event": "opened", "id": "p1105-0900-1", "at": "2026-11-05T09:00:00",
+                             "deadline": "2026-11-05T11:30:00", "name": "Notes", "success": "Sent"})
+        self.ep("2026-11-05", kind="talk", role="user", talk_id="conversation")
+        self.ep("2026-11-04", kind="sleep")
+        return made
+
+    def test_cold_plan_parses_each_episode_file_once(self):
+        self.plan_records()
+        self.ep("2026-11-05", kind="live", ts="2026-11-05T09:30:00",
+                finish={"next_action": {"action": "Send notes"}})
+        with mock.patch.object(metrics, "safe_read", wraps=metrics.safe_read) as read, \
+                mock.patch.object(panel, "_episode_text", wraps=panel._episode_text) as panel_read:
+            plan = cycles.plan("wisp", {}, datetime(2026, 11, 5, 10))
+        self.assertEqual(plan["commitments"][0]["promise"], "Send notes")
+        self.assertEqual(plan["projects"]["open"], 1)
+        self.assertEqual(plan["next_step"]["action"], "Send notes")
+        self.assertEqual([c.args[1] for c in read.call_args_list if c.args[1].startswith("memory/episodes/")],
+                         ["memory/episodes/2026-11-04.jsonl", "memory/episodes/2026-11-05.jsonl"])
+        panel_read.assert_not_called()
+
+    def test_warm_plan_reuses_heavy_work_until_episodes_or_commitments_change(self):
+        made = self.plan_records()
+        now = datetime(2026, 11, 5, 10)
+        with mock.patch.object(commitments, "_source_rows", wraps=commitments._source_rows) as sources, \
+                mock.patch.object(metrics, "_parsed_episodes", wraps=metrics._parsed_episodes) as episodes, \
+                mock.patch.object(metrics, "judgments_for_stats", wraps=metrics.judgments_for_stats) as judgments:
+            first = cycles.plan("wisp", {}, now)
+            counts = (sources.call_count, episodes.call_count, judgments.call_count)
+            self.assertEqual(cycles.plan("wisp", {}, now), first)
+            self.assertEqual((sources.call_count, episodes.call_count, judgments.call_count), counts)
+            self.ep("2026-11-05", kind="live", ts="2026-11-05T10:00:00", intent={"project": "p1105-0900-1"},
+                    project_usage={"calls": 3, "usd": 0.1})
+            updated = cycles.plan("wisp", {}, now)
+            self.assertEqual(updated["projects"]["rows"][0]["calls"], 3)
+            self.assertEqual((sources.call_count, judgments.call_count), (2, 2))
+            self.write(commitments.FILE, json.dumps({**made, "promise": "Send revised notes"}) + "\n")
+            updated = cycles.plan("wisp", {}, now)
+            self.assertEqual(updated["commitments"][0]["promise"], "Send revised notes")
+            self.assertEqual((sources.call_count, judgments.call_count), (3, 2))
+
+    def test_warm_plan_recomputes_overdue_and_project_deadline_with_now(self):
+        self.plan_records()
+        first = cycles.plan("wisp", {}, datetime(2026, 11, 5, 10))
+        later = cycles.plan("wisp", {}, datetime(2026, 11, 5, 12))
+        self.assertEqual(first["commitments"][0]["status"], "open")
+        self.assertEqual(later["commitments"][0]["status"], "overdue")
+        self.assertEqual(first["projects"]["rows"][0]["health"], "on track")
+        self.assertEqual(later["projects"]["rows"][0]["health"], "past boundary: deadline")
+
+    def test_warm_plan_invalidates_commitment_sources_when_message_evidence_changes(self):
+        made = self.plan_records()
+        now = datetime(2026, 11, 5, 10)
+        del made["talk_id"]
+        incoming = "20261105-090000-000000-from-operator.md"
+        self.write(commitments.FILE, json.dumps({**made, "inbox_file": incoming}) + "\n")
+        self.assertEqual(cycles.plan("wisp", {}, now)["commitments"], [])
+        logged = {"from": "operator", "to": "wisp", "file": incoming, "ts": "2026-11-05T09:00:00"}
+        (self.sup / messages.LOG_NAME).write_text(json.dumps(logged) + "\n")
+        self.assertEqual(cycles.plan("wisp", {}, now)["commitments"][0]["promise"], "Send notes")
+
+        outgoing = "20261105-090000-000000-from-wisp.md"
+        self.write(commitments.FILE, json.dumps({**made, "message_file": outgoing}) + "\n")
+        self.assertEqual(cycles.plan("wisp", {}, now)["commitments"], [])
+        archived = self.sup / "operator-inbox" / "read" / outgoing
+        archived.parent.mkdir(parents=True)
+        archived.write_text("From: wisp\nTo: operator\n\nNotes")
+        self.assertEqual(cycles.plan("wisp", {}, now)["commitments"][0]["promise"], "Send notes")
+        archived.unlink()
+        self.assertEqual(cycles.plan("wisp", {}, now)["commitments"], [])
+
+    def test_warm_plan_updates_project_health_when_judgments_arrive(self):
+        self.plan_records()
+        times = ("2026-11-05T09:15:00", "2026-11-05T09:30:00")
+        for ts in times:
+            self.ep("2026-11-05", kind="live", ts=ts, intent={"project": "p1105-0900-1"},
+                    project_usage={"calls": 1, "usd": 0.1})
+        now = datetime(2026, 11, 5, 10)
+        self.assertEqual(cycles.plan("wisp", {}, now)["projects"]["rows"][0]["health"], "on track")
+        for ts in times:
+            self.judge(episode_ts=ts, criterion_met="no")
+        self.assertEqual(cycles.plan("wisp", {}, now)["projects"]["rows"][0]["health"],
+                         "at risk: repeated failure")
 
     def test_a_failed_commitments_ledger_is_not_cached(self):
         with mock.patch.object(commitments, "ledger", side_effect=[OSError("unreadable"), {}]) as read:

@@ -21,12 +21,13 @@ import re
 import secrets
 import subprocess
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import judge
-from .core import (jsonl_lines, INSTANCES, SUP_DIR, UnsafePath, config_values, dir_beneath, git_wt, journal_note, knob, list_beneath,
-                   positive_int, log, safe_read, safe_write)
+from .core import (jsonl_lines, INSTANCES, SUP_DIR, UnsafePath, _stat_stamp, config_values, dir_beneath, file_stamp,
+                   git_wt, journal_note, knob, list_beneath, positive_int, log, safe_read, safe_write)
 
 PROBATION_CYCLES, _ = knob(
     "SHAFT_PROBATION_CYCLES", "6", positive_int, "judged cycles a kept self-change stays on probation (reverted on a "
@@ -501,7 +502,7 @@ def _episode_files_key(name: str) -> tuple:
 
 
 def _episode_key(root: Path) -> tuple:
-    """(name, inode, mtime, size) of each episode log (memory/episodes/*.jsonl), stat'ed through the folder's descriptor with
+    """Name and stamp of each episode log (memory/episodes/*.jsonl), stat'ed through the folder's descriptor with
     no link followed (core.dir_beneath): a link there is never stat'ed through, nor counted. () if the folder is
     missing or reached through a link."""
     import stat
@@ -515,7 +516,7 @@ def _episode_key(root: Path) -> tuple:
             if fname.endswith(".jsonl"):
                 st = os.stat(fname, dir_fd=fd, follow_symlinks=False)
                 if stat.S_ISREG(st.st_mode):
-                    out.append((fname, st.st_ino, st.st_mtime_ns, st.st_size))
+                    out.append((fname, *_stat_stamp(st)))
         return tuple(out)
     finally:
         os.close(fd)
@@ -539,32 +540,51 @@ def _instance_text(name: str, rel: str) -> str:
     return safe_read(INSTANCES / name, rel, "", errors="replace")
 
 
-_REBUILD = threading.local()   # .episodes: parsed logs shared by one stats_text's sections, then dropped — the web
-                               # service imports this module, and parsed histories of every instance run to gigabytes
+_REBUILD = threading.local()   # Parsed logs are dropped at scope exit. In the web process, retaining the parsed
+                               # histories of every instance would use gigabytes.
+
+
+@contextmanager
+def shared_episodes():
+    """Share parsed episode files for one operation, reusing any enclosing scope."""
+    if getattr(_REBUILD, "episodes", None) is not None:
+        yield
+        return
+    _REBUILD.episodes = {}
+    try:
+        yield
+    finally:
+        del _REBUILD.episodes
 
 
 def _parsed_episodes(root: Path) -> list[dict]:
-    """Parsed episode logs, read without following links; within one stats rebuild each file is parsed once."""
+    """Parsed episode logs, read without following links; reuse unchanged files within a shared scope."""
+    return [rec for stamp in _episode_key(root) for rec in _parse_episode_file(root, stamp)]
+
+
+def _episode_file_records(root: Path, fname: str) -> list[dict]:
+    stamp = file_stamp(root, f"memory/episodes/{fname}")
+    return _parse_episode_file(root, (fname, *stamp)) if stamp is not None else []
+
+
+def _parse_episode_file(root: Path, stamp: tuple) -> list[dict]:
     cache = getattr(_REBUILD, "episodes", None)
-    previous = cache.get(root, {}) if cache is not None else {}
-    current = {}
-    for stamp in _episode_key(root):
-        fname = stamp[0]
-        hit = previous.get(fname)
-        if hit is None or hit[0] != stamp:
-            rows = []
-            for line in jsonl_lines(safe_read(root, f"memory/episodes/{fname}", "", errors="replace")):
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(rec, dict):
-                    rows.append(rec)
-            hit = (stamp, rows)
-        current[fname] = hit
-    if cache is not None:
-        cache[root] = current
-    return [rec for _, rows in current.values() for rec in rows]
+    files = cache.setdefault(root, {}) if cache is not None else None
+    fname = stamp[0]
+    hit = files.get(fname) if files is not None else None
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    rows = []
+    for line in jsonl_lines(safe_read(root, f"memory/episodes/{fname}", "", errors="replace")):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            rows.append(rec)
+    if files is not None:
+        files[fname] = (stamp, rows)
+    return rows
 
 
 def _episode_records(name: str):
@@ -1892,10 +1912,7 @@ def stats_text(name: str, save: bool = False) -> str:
     """self/stats.md's text: its title, the head (stats_head.py: what the instance reads on every run), then the
     tables. Its sections share one parse of the episode logs (review C3), kept only while it runs. `save`: the build
     that writes the page also keeps the head's verdicts for the panel."""
-    outer = getattr(_REBUILD, "episodes", None)
-    if outer is None:
-        _REBUILD.episodes = {}
-    try:
+    with shared_episodes():
         text = _stats_text(name)
         from . import stats_head
         try:
@@ -1906,9 +1923,6 @@ def stats_text(name: str, save: bool = False) -> str:
         if head and text.startswith(TITLE + "\n\n"):
             text = TITLE + "\n\n" + "\n".join(head) + "\n" + text[len(TITLE) + 2:]
         return text
-    finally:
-        if outer is None:
-            _REBUILD.episodes = None
 
 
 def plan_lines(name: str) -> list[str]:

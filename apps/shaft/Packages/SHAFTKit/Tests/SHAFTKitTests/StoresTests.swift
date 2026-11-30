@@ -313,6 +313,50 @@ struct CyclesStoresTests {
         }
     }
 
+    /// Bug: the Cycles panel showed a spinner until the slow /plan answered, though the days were ready: refresh
+    /// awaited the plan before asking for the days.
+    @Test func theDaysShowWhileThePlanIsStillLoading() async throws {
+        let plan = fixtureText(try DecodingTests.fixture("plan"))
+        let cycles = fixtureText(try DecodingTests.fixture("cycles"))
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        var held = StubServer.Response.json(200, plan)
+        held.beforeReply = { for await _ in release.stream { break } }
+        let heldPlan = held
+        let server = StubServer { request in
+            request.path == "/app/v1/plan/wisp" ? heldPlan : .json(200, cycles)
+        }
+        let store = CyclesStore(client: server.client, instance: "wisp")
+        let refresh = Task { await store.refresh() }
+        var waited = 0
+        while store.days.isEmpty && waited < 500 {
+            try await Task.sleep(for: .milliseconds(10))
+            waited += 1
+        }
+        #expect(!store.days.isEmpty)
+        #expect(store.plan == nil)
+        #expect(!store.pageLoading)          // the panel's spinner waits on the page only
+        #expect(store.pageLoaded)
+        release.continuation.yield(())
+        await refresh.value
+        #expect(store.plan != nil)
+        #expect(store.error == nil)
+    }
+
+    /// Bug (review of the kept store): reopening a cycle whose reload failed showed the last copy, not the failure.
+    @Test func aFailedReloadOfTheSameCycleDoesNotShowTheOldCopy() async throws {
+        let detail = fixtureText(try DecodingTests.fixture("cycle"))
+        let server = StubServer { _ in .json(200, detail) }
+        let store = CyclesStore(client: server.client, instance: "wisp")
+        let id = try #require((try JSONSerialization.jsonObject(with: DecodingTests.fixture("cycle")) as? [String: Any])?["id"] as? String)
+        await store.load(id)
+        #expect(store.open?.id == id)
+        server.setAnswer { _ in .json(500, #"{"error":{"code":"internal","message":"boom"}}"#) }
+        await store.load(id)
+        #expect(store.open == nil)
+        #expect(store.detailError != nil)
+    }
+
     @Test func overlappingEarlierLoadsDoNotAppendTheSameDateTwice() async throws {
         let server = try server(next: "2026-11-02")
         let store = CyclesStore(client: server.client, instance: "wisp")
@@ -429,7 +473,8 @@ struct CyclesStoresTests {
         #expect(store.plan == plan)
         #expect(store.error == nil)
         #expect(store.loading == false)
-        #expect(server.requests.suffix(2).map { $0.header("If-None-Match") } == ["\"plan\"", "\"page\""])
+        // The plan and the page go out side by side, in either order.
+        #expect(Set(server.requests.suffix(2).map { $0.header("If-None-Match") }) == ["\"plan\"", "\"page\""])
     }
 
     @Test(arguments: [200, 500])
@@ -515,7 +560,7 @@ struct CyclesStoresTests {
         #expect(store.judgeError.isEmpty)
         server.setAnswer { _ in .notModified }
         await store.refresh()
-        #expect(server.requests.last?.header("If-None-Match") == "\"newest\"")
+        #expect(server.requests.last { $0.path == "/app/v1/cycles/wisp" }?.header("If-None-Match") == "\"newest\"")
     }
 
     @Test(arguments: [200, 500], [false, true])
@@ -645,9 +690,12 @@ struct CyclesStoresTests {
         #expect(store.days.isEmpty)
         #expect(store.next == nil)
         #expect(store.error == nil)
-        #expect(server.requests.last?.query("filter") == "short")
-        #expect(server.requests.last?.header("If-None-Match") == nil)
-        #expect(server.requests.dropLast().last?.header("If-None-Match") == "\"plan\"")
+        // The plan and the page go out side by side, in either order.
+        let page = server.requests.last { $0.path == "/app/v1/cycles/wisp" }
+        let plan = server.requests.last { $0.path == "/app/v1/plan/wisp" }
+        #expect(page?.query("filter") == "short")
+        #expect(page?.header("If-None-Match") == nil)
+        #expect(plan?.header("If-None-Match") == "\"plan\"")
     }
 
     @Test func aFailureKeepsWhatIsShownAndSetsError() async throws {

@@ -54,6 +54,10 @@ def _fold(text: str) -> dict[str, dict]:
 
 def assess(pid: str, item: dict, episodes: list[dict], judged: dict, now: datetime) -> dict:
     """An open project against its boundaries: the one computation behind the stats-head line and the Cycles panel."""
+    return _health(item, _usage(pid, episodes, judged), now)
+
+
+def _usage(pid: str, episodes: list[dict], judged: dict) -> tuple[int, float, int, int, int]:
     eps = sorted((ep for ep in episodes if ep.get("kind") == "live" and
                   (ep.get("intent") or {}).get("project") == pid), key=lambda ep: ep["ts"])
     streak = 0
@@ -77,6 +81,11 @@ def assess(pid: str, item: dict, episodes: list[dict], judged: dict, now: dateti
             dollars += usd
         else:
             missing_usd += 1
+    return calls, dollars, streak, missing_calls, missing_usd
+
+
+def _health(item: dict, usage: tuple[int, float, int, int, int], now: datetime) -> dict:
+    calls, dollars, streak, missing_calls, missing_usd = usage
     left = (_at(item["deadline"]) - _at(now.isoformat())).total_seconds()
     span = (_at(item["deadline"]) - _at(item["at"])).total_seconds()
     share = left / span
@@ -139,6 +148,27 @@ def section(name: str) -> list[str]:
         return [f"Projects could not be read: {type(e).__name__}: {e}"]
 
 
+_USAGE_MEMO: dict[str, tuple] = {}
+
+
+def _panel_usage(name: str, opened: list[tuple[str, dict]]) -> dict:
+    from . import use_regrade
+
+    paths = (metrics._judgments_path(name), metrics._seconds_path(name), use_regrade.path(name))
+    key = (tuple(pid for pid, _ in opened), metrics.INSTANCES, metrics._episode_files_key(name),
+           tuple((p, core.file_stamp(p)) for p in paths))
+    hit = _USAGE_MEMO.get(name)
+    if hit and hit[0] == key:
+        return hit[1]
+
+    episodes = metrics.live_episodes(name)
+    judged = {r["episode_ts"]: r.get("criterion_met")
+              for r in metrics.judgments_for_stats(name) if not r.get("left_out")}
+    usage = {pid: _usage(pid, episodes, judged) for pid, _ in opened}
+    _USAGE_MEMO[name] = (key, usage)
+    return usage
+
+
 def panel(name: str, now: datetime | None = None) -> dict:
     """The instance's projects for the Cycles panel: open ones first (soonest deadline first) with how they stand
     against their boundaries, then closed ones (newest first) with their outcome and evidence. Never raises: an
@@ -148,13 +178,11 @@ def panel(name: str, now: datetime | None = None) -> dict:
         now = now or datetime.now()
         opened = [(pid, it) for pid, it in items.items() if it["status"] == "open"]
         if opened:
-            episodes = metrics.live_episodes(name)
-            judged = {r["episode_ts"]: r.get("criterion_met")
-                      for r in metrics.judgments_for_stats(name) if not r.get("left_out")}
+            usage = _panel_usage(name, opened)
             plan = _plan_channel(name)
         rows = []
         for pid, it in sorted(opened, key=lambda kv: _at(kv[1]["deadline"])):
-            a = assess(pid, it, episodes, judged, now)
+            a = _health(it, usage[pid], now)
             rows.append({"id": pid, "name": it["name"], "success": it["success"], "status": "open",
                          "opened_at": it["at"], "deadline": it["deadline"], "health": a["status"],
                          "hours_left": round(a["left"] / 3600, 1), "calls": a["calls"],

@@ -12,10 +12,12 @@ import os
 import re
 import shutil
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
-from .core import jsonl_lines, INSTANCES, PROJECT, SUP_DIR, instance_root, list_beneath, log, safe_read, safe_write, safe_write_bytes
+from .core import (jsonl_lines, INSTANCES, PROJECT, SUP_DIR, file_stamp, instance_root, list_beneath, log, safe_read,
+                   safe_write, safe_write_bytes)
 
 OPERATOR_INBOX = SUP_DIR / "operator-inbox"
 LOG_NAME = "messages.jsonl"
@@ -140,6 +142,7 @@ def attachment_lines(atts: list[dict], key: str = "rel") -> str:
 
 
 _cache: dict = {"key": None, "rows": []}
+_cache_lock = threading.Lock()
 
 
 def logged_rows(path: Path) -> list[dict]:
@@ -185,17 +188,18 @@ def _unread(to: str) -> set[str]:
 def history() -> list[dict]:
     """Every logged message, oldest first, each with `read` (False while it sits in the recipient's inbox)."""
     path = SUP_DIR / LOG_NAME
-    try:
-        st = path.stat()
-    except OSError:
+    stamp = file_stamp(path)
+    if stamp is None:
         return []
-    key = (st.st_mtime_ns, st.st_size)
-    if _cache["key"] != key:
-        rows = logged_rows(path)
-        rows.sort(key=lambda m: (m["ts"], m["file"]))   # file names carry microseconds: ties keep their order
-        _cache.update(key=key, rows=rows)
-    waiting = {to: _unread(to) for to in {m["to"] for m in _cache["rows"]}}
-    return [{**m, "read": m["file"] not in waiting[m["to"]]} for m in _cache["rows"]]
+    key = (path, stamp)
+    with _cache_lock:   # key and rows read and published together: a request on an older log never publishes its
+        if _cache["key"] != key:   # rows over a newer one (memoized commitments would keep them under the new stamp)
+            rows = logged_rows(path)
+            rows.sort(key=lambda m: (m["ts"], m["file"]))   # file names carry microseconds: ties keep their order
+            _cache.update(key=key, rows=rows)
+        rows = _cache["rows"]
+    waiting = {to: _unread(to) for to in {m["to"] for m in rows}}
+    return [{**m, "read": m["file"] not in waiting[m["to"]]} for m in rows]
 
 
 def appended(offset: int | None) -> tuple[list[tuple[dict, int]], int]:

@@ -6,9 +6,10 @@ enum SidePanelKind: Hashable {
 }
 
 /// The panel beside the chat (an inspector on a wide screen, a sheet on a phone): one bar for all of it — the
-/// Documents / Artifacts / Cycles picker and ✕, there on every page — then the chosen panel. The artifacts' store lives
-/// here, not in its panel, so switching segments keeps the artifact open and the "changed" dot follows the instance
-/// while another segment shows.
+/// Documents / Artifacts / Cycles picker and ✕, there on every page — then the chosen panel. The artifacts' and the
+/// cycles' stores live here, not in their panels, so switching segments keeps the artifact open, the "changed" dot
+/// follows the instance while another segment shows, and Cycles comes back with what it last loaded instead of a
+/// spinner (it refreshes behind what it shows).
 struct SidePanel: View {
     let store: InstancesStore
     let instance: String
@@ -25,6 +26,7 @@ private struct SidePanelContent: View {
     let cid: String?
     @Environment(ChatScreenModel.self) private var screen
     @State private var artifacts: ArtifactsStore
+    @State private var cycles: CyclesStore
     @State private var seen = ArtifactsSeen.shared
 
     init(store: InstancesStore, instance: String, cid: String?) {
@@ -32,6 +34,7 @@ private struct SidePanelContent: View {
         self.instance = instance
         self.cid = cid
         _artifacts = State(initialValue: ArtifactsStore(client: store.client, instance: instance))
+        _cycles = State(initialValue: CyclesStore(client: store.client, instance: instance))
     }
 
     var body: some View {
@@ -65,8 +68,7 @@ private struct SidePanelContent: View {
             case .artifacts:
                 ArtifactsPanel(artifacts: artifacts)
             case .cycles:
-                CyclesPanel(store: store, instance: instance)
-                    .id(instance)
+                CyclesPanel(cycles: cycles)
             }
         }
         .background(Color.elevated)

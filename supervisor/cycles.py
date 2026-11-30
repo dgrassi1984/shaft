@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .core import jsonl_lines
-from . import core, panel
+from . import core, metrics, panel
 
 FILTERS = ("", "yours", "short", "delivered")
 GOAL_CHARS = 300
@@ -251,25 +251,21 @@ def plan(name: str, live: dict, now: datetime | None = None) -> dict:
         nxt, skipped = "unknown", f"{type(e).__name__}: {e}"
     check = {"next": nxt, "skipped": skipped, "paused": paused}
 
-    next_step, unfinished = _next_step(name)
-
     root = core.instance_root(name)
     commitments_error = ""
-    try:
-        ledger = panel.cached(f"cycles-commitments:{name}", [root / "memory/commitments.jsonl"],
-                              lambda: commitments.ledger(name, now), ttl=60)
-    except Exception as e:
-        ledger, commitments_error = {}, f"{type(e).__name__}: {e}"
+    with metrics.shared_episodes():
+        try:
+            ledger = commitments.ledger(name, now)
+        except Exception as e:
+            ledger, commitments_error = {}, f"{type(e).__name__}: {e}"
+        project_rows = projects.panel(name, now)
+        next_step, unfinished = _next_step(name)
     items = [{"id": it["id"], "promise": it["promise"], "due": it["due"], "status": it["status"]}
              for it in ledger.values()
              if it["status"] in ("open", "overdue") and it.get("made_to") not in ("self", "own", name)]
     items.sort(key=lambda it: it["due"])
 
     queue = _queue(root, now)
-    # Health depends on the clock and on judged episodes too, hence the ttl; a given `now` (tests) is never cached.
-    project_rows = (projects.panel(name, now) if now is not None else
-                    panel.cached(f"cycles-projects:{name}", [root / projects.FILE], lambda: projects.panel(name), ttl=60))
-    project_rows = {**project_rows, "rows": [dict(r) for r in project_rows["rows"]]}   # callers restamp the copies
     try:
         goals = core.safe_read(root, "self/goals.md", errors="replace")
         goals_error = ""
@@ -303,7 +299,9 @@ def _next_step(name: str) -> tuple[dict | None, list[str]]:
     """The newest live cycle with a next action, walking back over at most the two newest day files, and what that
     cycle left unfinished. A next_action that is not an object, or with no action, is skipped."""
     def read(date: str) -> tuple[dict | None, list[str]]:
-        for _, r in reversed(_lines(name, date)[0]):
+        if "\\" in date or date in (".", ".."):
+            return None, []
+        for r in reversed(metrics._episode_file_records(core.instance_root(name), f"{date}.jsonl")):
             if r.get("kind") != "live":
                 continue
             fin = r.get("finish")
