@@ -432,6 +432,15 @@ class DeleteTest(unittest.TestCase):
         for p in kept:
             self.assertEqual(p.read_text(), "{}\n")
 
+    def test_delete_unpins_its_artifacts_so_a_new_instance_of_that_name_starts_with_none(self):
+        """Review 2026-11-30: a deleted instance's pins stayed in .supervisor/web/artifact-pins.json, and a new
+        instance with the same name and an artifact of the same slug came back pinned."""
+        pins = self.sup / "web" / "artifact-pins.json"
+        pins.parent.mkdir(parents=True, exist_ok=True)
+        pins.write_text(json.dumps({"rev": 3, "ids": ["kdx/board", "kdx-2/board", "kdx/costs"]}))
+        self.assertEqual(delete.delete("kdx", keep_archive=False, say=lambda s: None), 0)
+        self.assertEqual(json.loads(pins.read_text()), {"rev": 4, "ids": ["kdx-2/board"]})
+
     def test_refused_while_a_run_holds_it(self):
         with run_lock("kdx", wait=False, kind="live"):
             with self.assertRaises(delete.Refused) as e:

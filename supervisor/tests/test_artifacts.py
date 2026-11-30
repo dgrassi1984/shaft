@@ -455,6 +455,37 @@ assert.equal(inserted, true);
         self.assertEqual(self.get("/app/v1/instances")["pins"], [])
         self.assertNotIn("Board again", self.req("/fragment/rail", cookie=self.cookie).body.decode())
 
+    def test_a_pinned_artifact_past_the_listed_hundred_is_still_listed(self):
+        """Review 2026-11-30: the listing reads the 100 last changed folders, so an older pinned artifact opened from
+        its sidebar row as "not there any more" on the web and in the apps."""
+        self.assertEqual(self.pin("board").status, 200)
+        newer = artifacts.MAX_ARTIFACTS
+        root = self.inst / "wisp" / "notes" / "artifacts"
+        old = (root / "board").stat().st_mtime
+        for i in range(newer):
+            d = self.put(f"n{i:03}", f"N{i}")
+            os.utime(d, (old + 10 + i, old + 10 + i))
+        slugs = [a["slug"] for a in self.get("/app/v1/artifacts/wisp")["artifacts"]]
+        self.assertEqual(len(slugs), newer + 1)
+        self.assertIn("board", slugs)
+        frame = self.req("/fragment/artifacts/wisp?a=board&part=frame", cookie=self.cookie).body.decode()
+        self.assertNotIn("data-art-missing", frame)
+        self.assertEqual(self.pin("board", False).status, 200)        # unpinned, it is past the hundred again
+        self.assertNotIn("board", [a["slug"] for a in self.get("/app/v1/artifacts/wisp")["artifacts"]])
+
+    def test_a_pin_of_the_instance_on_screen_keeps_its_thread_open(self):
+        """Review 2026-11-30: the rail's pin link opened Main over the thread on screen; the apps keep that thread."""
+        from supervisor import web_chat
+        self.assertEqual(self.pin("board").status, 200)
+        chat = web_chat.new_thread("wisp", "operator")
+        rail = self.req(f"/fragment/rail?c=i:wisp&t={chat['id']}", cookie=self.cookie).body.decode()
+        self.assertIn(f'href="/i/wisp/chat?id={chat["id"]}&amp;art=board" class="pin"', rail)
+        elsewhere = self.req("/fragment/rail?c=i:wisp&t=from", cookie=self.cookie).body.decode()
+        self.assertIn('href="/i/wisp/chat?art=board" class="pin"', elsewhere)
+        page = self.req(f"/i/wisp/chat?id={chat['id']}&art=board", cookie=self.cookie)
+        self.assertEqual(page.status, 200, page.body)
+        self.assertIn(f'data-poll="/fragment/docs/wisp?art=board&amp;id={chat["id"]}"'.encode(), page.body)
+
     def test_the_web_rail_lists_pins_above_the_chats_and_the_picker_pins_and_unpins(self):
         page = self.req("/fragment/docs/wisp?art=board", cookie=self.cookie).body.decode()
         self.assertIn('data-post="/artifacts/wisp/pin"', page)

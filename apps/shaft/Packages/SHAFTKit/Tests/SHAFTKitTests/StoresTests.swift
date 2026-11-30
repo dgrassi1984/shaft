@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import Testing
 @testable import SHAFTKit
 
@@ -41,6 +42,73 @@ struct StoresTests {
         #expect(await store.markSeen("wisp", version: "shown"))
         #expect(store.badge == 0)
         #expect(reported == [0, 0, 0, 0])
+    }
+
+    /// Pins (§10.9): the sidebar shows a pin at once, then the server's list; a refused pin puts the list back and says
+    /// why; a server without pins offers none.
+    @Test func aPinShowsAtOnceTakesTheServersListAndARefusalPutsItBack() async throws {
+        let folder = try temporaryFolder("pins")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let board = #"{"instance": "wisp", "slug": "board", "title": "Board", "version": "v2"}"#
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/instances": return .json(200, #"{"instances": [], "badge": 0}"#)
+            default: return .json(200, "{\"pins\": [\(board)]}")
+            }
+        }
+        let store = try makeStore(server, folder: folder)
+        await store.refresh()
+        #expect(!store.pinsSupported)                  // a server before pins: no Pin offered
+        #expect(store.pins.isEmpty)
+
+        #expect(await store.setPin("wisp", slug: "board", title: "Board", version: "v1", pinned: true))
+        #expect(store.pins == [PinnedArtifact(instance: "wisp", slug: "board", title: "Board", version: "v2")])
+        #expect(store.isPinned("wisp", slug: "board"))
+        let sent = try #require(server.requests.last)
+        #expect(sent.path == "/app/v1/artifacts/wisp/pin")
+        #expect(sent.json?["slug"] as? String == "board")
+        #expect(sent.json?["pinned"] as? Bool == true)
+
+        server.setAnswer { request in
+            request.path == "/app/v1/instances"
+                ? .json(200, "{\"instances\": [], \"badge\": 0, \"pins\": [\(board)]}")
+                : .json(404, #"{"error": {"code": "not_found", "message": "wisp has no artifact gone."}}"#)
+        }
+        await store.refresh()
+        #expect(store.pinsSupported)
+        #expect(!(await store.setPin("wisp", slug: "gone", title: "Gone", version: "x", pinned: true)))
+        #expect(store.pins.map(\.slug) == ["board"])         // put back as it was
+        #expect(store.error?.message == "wisp has no artifact gone.")
+    }
+
+    /// Review 2026-11-30: two pins at once, the first refused after the second succeeded: putting the whole list back
+    /// as it was before the first dropped the second from the sidebar. Only the refused pin goes back.
+    @Test func aRefusedPinNeverUndoesAnotherThatSucceededMeanwhile() async throws {
+        let folder = try temporaryFolder("pins-overlap")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let released = Atomic<Bool>(false)
+        let server = StubServer { request in
+            switch request.json?["slug"] as? String {
+            case "a":
+                var refused = StubServer.Response.json(404, #"{"error": {"code": "not_found", "message": "wisp has no artifact a."}}"#)
+                refused.beforeReply = {        // held, without blocking B, until B has succeeded
+                    while !released.load(ordering: .relaxed) { try? await Task.sleep(for: .milliseconds(5)) }
+                }
+                return refused
+            case "b": return .json(200, #"{"pins": [{"instance": "wisp", "slug": "b", "title": "B", "version": "1"}]}"#)
+            default: return .json(200, #"{"instances": [], "badge": 0, "pins": []}"#)
+            }
+        }
+        let store = try makeStore(server, folder: folder)
+        await store.refresh()
+        let first = Task { await store.setPin("wisp", slug: "a", title: "A", version: "1", pinned: true) }
+        while !server.requests.contains(where: { $0.json?["slug"] as? String == "a" }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await store.setPin("wisp", slug: "b", title: "B", version: "1", pinned: true))
+        released.store(true, ordering: .relaxed)
+        #expect(!(await first.value))
+        #expect(store.pins.map(\.slug) == ["b"])
     }
 
     @Test func seenPostsTheVersionShownAndAStaleOneIsNotAnError() async throws {

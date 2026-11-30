@@ -178,6 +178,8 @@ private final class DemoState: @unchecked Sendable {
     private var revision = 1
     /// Comments on the demo artifact, kept on this device only (nothing is sent anywhere in the demo).
     private var artifactThreads: [[String: Any]] = []
+    /// The demo artifact pinned to the sidebar (§10.9): only on this device, gone with the demo.
+    private var artifactPinned = false
 
     init() {
         for name in names {
@@ -283,7 +285,7 @@ private final class DemoState: @unchecked Sendable {
                      "unread": unread.contains(name), "unread_main": name == "wisp" && unread.contains(name),
                      "unread_threads": unread.contains(name) ? 1 : 0, "threads": order[name]!.count,
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
-                }, "paused": [], "badge": unread.count, "instances_rev": revision])
+                }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON()])
             }
             if parts == ["push", "status"], method == "GET" {
                 return .json(["on": false, "reason": "Not used in the demo"])
@@ -429,7 +431,14 @@ private final class DemoState: @unchecked Sendable {
                 entry["mtime"] = DemoData.stamp(now)
                 entry["bytes"] = Self.artifactHTML.utf8.count
                 entry["open_comments"] = artifactThreads.count { $0["state"] as? String == "open" }
+                entry["pinned"] = artifactPinned
                 return .json(["dir": "notes/artifacts", "artifacts": name == "tundra" ? [entry] : []])
+            case ("POST", "artifacts") where parts.count == 3 && action == "pin":
+                guard name == "tundra", json["slug"] as? String == Self.artifact["slug"] as? String else {
+                    return .error(404, code: "not_found", message: "Artifact not found.")
+                }
+                artifactPinned = json["pinned"] as? Bool ?? true
+                return .json(["pins": pinsJSON()])
             case ("GET", "artifacts") where parts.count == 3 && action == "page":
                 guard name == "tundra", value("slug") == Self.artifact["slug"] as? String else {
                     return .error(404, code: "not_found", message: "Artifact not found.")
@@ -485,6 +494,11 @@ private final class DemoState: @unchecked Sendable {
     }
 
     private static let artifactTarget = "notes/artifacts/build-times/"
+
+    private func pinsJSON() -> [[String: Any]] {
+        artifactPinned ? [["instance": "tundra", "slug": Self.artifact["slug"] ?? "", "title": Self.artifact["title"] ?? "",
+                           "version": Self.artifact["version"] ?? ""]] : []
+    }
 
     private static var artifact: [String: Any] {
         ["slug": "build-times", "title": "Build times", "version": "a1b2c3d4e5f60718",

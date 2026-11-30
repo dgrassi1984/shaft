@@ -570,6 +570,8 @@ struct InstancesList: View {
     @Binding var selection: ChatSelection?
     var settings: () -> Void
     var meetings: (() -> Void)? = nil
+    /// Show a pinned artifact in its instance's chat (§10.9); nil: no Pinned section.
+    var openArtifact: ((PinnedArtifact) -> Void)? = nil
     @Environment(InstancesStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(SidebarDisclosure.key) private var expanded = ""
@@ -587,6 +589,13 @@ struct InstancesList: View {
             if store.loaded, let error = store.error {
                 Label(error.message, systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(Color.warning)
+            }
+            if openArtifact != nil, !store.pins.isEmpty {
+                Section {
+                    ForEach(store.pins) { pin in pinRow(pin) }
+                } header: {
+                    Text("Pinned").font(.caption.weight(.semibold)).foregroundStyle(Color.textSecondary)
+                }
             }
             #if os(macOS)
             Section {
@@ -752,6 +761,33 @@ struct InstancesList: View {
         .accessibilityLabel("New thread with \(name)")
     }
 
+    /// A pinned artifact: its title and instance; a tap shows it in that instance's chat, Unpin in its menu.
+    private func pinRow(_ pin: PinnedArtifact) -> some View {
+        Button { openArtifact?(pin) } label: {
+            PinnedRowView(pin: pin, changed: ArtifactsSeen.shared.changed(pin.instance, slug: pin.slug, version: pin.version))
+        }
+        .buttonStyle(.plain)
+        .help("\(pin.title) (\(pin.instance))")
+        .listRowInsets(SidebarMetrics.rowInsets)
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .contextMenu {
+            Text(pin.title)
+            Button("Open") { openArtifact?(pin) }
+            Button("Unpin from Sidebar") { unpin(pin) }
+        }
+        .accessibilityAction(named: "Unpin from Sidebar") { unpin(pin) }
+        #if os(iOS)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button("Unpin") { unpin(pin) }.tint(Color.brand)
+        }
+        #endif
+    }
+
+    private func unpin(_ pin: PinnedArtifact) {
+        Task { await store.setPin(pin.instance, slug: pin.slug, title: pin.title, version: pin.version, pinned: false) }
+    }
+
     private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
         ForEach(threads.threads) { thread in
             threadRow(name, thread)
@@ -877,6 +913,41 @@ struct InstancesList: View {
             .fill(selected ? Color.rowSelected : Color.clear)
             .padding(.horizontal, Design.Space.s8)
         #endif
+    }
+}
+
+/// A pinned artifact's row in the sidebar (§10.9): the artifact's mark, its title, its instance; a dot when it changed
+/// since this device last showed it (ArtifactsSeen).
+struct PinnedRowView: View {
+    let pin: PinnedArtifact
+    var changed = false
+
+    var body: some View {
+        HStack(spacing: SidebarMetrics.stateGap) {
+            Image(systemName: "chart.bar.doc.horizontal")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.brand)
+                .frame(width: SidebarMetrics.state)
+                .accessibilityHidden(true)
+            Text(pin.title).font(.subheadline).fontWeight(changed ? .bold : .medium).lineLimit(1)
+                .layoutPriority(1)
+            Spacer(minLength: 4)
+            if changed { Circle().fill(Color.brand).frame(width: 6, height: 6) }
+            Text(pin.instance).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                .lineLimit(1)
+        }
+        .foregroundStyle(Color.textPrimary)
+        .padding(.trailing, SidebarMetrics.threadTrailing)
+        .contentShape(Rectangle())
+        #if os(macOS)
+        .frame(minHeight: 24)
+        #else
+        .frame(minHeight: 44)
+        #endif
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(changed ? "\(pin.title), artifact of \(pin.instance), changed since you looked"
+                                    : "\(pin.title), artifact of \(pin.instance)")
+        .accessibilityAddTraits(.isButton)
     }
 }
 

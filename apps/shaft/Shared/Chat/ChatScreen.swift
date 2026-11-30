@@ -244,7 +244,10 @@ struct ChatScreen: View {
                 if open { screen.showDocuments = true }
             }
             follow()
+            takeArtifactRequest()
         }
+        // A pinned artifact of this instance, tapped in the sidebar: shown in this chat's Artifacts panel
+        .onChange(of: store.artifactRequest) { takeArtifactRequest() }
         .onDisappear {
             screen.stopReadAloud()
             visible = false
@@ -521,6 +524,14 @@ struct ChatScreen: View {
     // MARK: Lifecycle
 
     /// The long-poll runs while the chat is visible (§4); leaving says `away` (§7.6).
+    /// The sidebar asked for an artifact of this instance (a pinned row, §10.9): this chat on screen shows it in its
+    /// Artifacts panel. An earlier chat leaves it for the current one.
+    private func takeArtifactRequest() {
+        guard visible, !chat.isEarlier, let request = store.artifactRequest, request.instance == chat.instance else { return }
+        store.artifactRequest = nil
+        screen.openArtifact(request.slug)
+    }
+
     private func follow() {
         chat.setWatching(watched)
         if !chat.isEarlier {

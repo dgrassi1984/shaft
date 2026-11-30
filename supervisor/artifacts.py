@@ -189,11 +189,15 @@ def listing(name: str) -> list[dict]:
     finally:
         os.close(fd)
     slugs = [x for _, x in sorted(dirs, reverse=True)[:MAX_ARTIFACTS]]
+    # a pinned artifact is listed even past the cap: its sidebar row opens it (order.pins), never "not there any more"
+    from . import order
+    present = {x for _, x in dirs}
+    slugs += sorted(x for x in order.pinned(name) if x in present and x not in slugs)
     out = [a for x in slugs if (a := summary(name, x))]
     found = {(name, a["slug"]) for a in out}
     for key in [k for k in _cache if k[0] == name and k not in found]:
         _cache.pop(key, None)
-    return sorted(out, key=lambda a: a["mtime"], reverse=True)[:MAX_ARTIFACTS]
+    return sorted(out, key=lambda a: a["mtime"], reverse=True)
 
 
 def snapshot(name: str) -> dict[str, str]:

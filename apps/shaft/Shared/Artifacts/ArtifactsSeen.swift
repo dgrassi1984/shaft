@@ -21,8 +21,12 @@ final class ArtifactsSeen {
     }
 
     func changed(_ instance: String, _ entry: ArtifactEntry) -> Bool {
+        changed(instance, slug: entry.slug, version: entry.version)
+    }
+
+    func changed(_ instance: String, slug: String, version: String) -> Bool {
         guard let versions = seen[instance] else { return false }
-        return versions[entry.slug] != entry.version
+        return versions[slug] != version
     }
 
     func anyChanged(_ instance: String, _ entries: [ArtifactEntry]) -> Bool {

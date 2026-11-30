@@ -8,6 +8,12 @@ import Observation
 public final class InstancesStore {
     public private(set) var instances: [InstanceRow] = []
     public private(set) var paused: [PausedInstance] = []
+    /// Artifacts pinned to the sidebar (§10.9), the last pinned first: one list for every device.
+    public private(set) var pins: [PinnedArtifact] = []
+    /// The server keeps pins (it lists them): Pin is offered.
+    public private(set) var pinsSupported = false
+    /// An artifact to show in its instance's chat (a pinned row's tap): the chat screen of that instance takes it.
+    public var artifactRequest: PinnedArtifact?
     /// Instances with something this device has not seen (§12): the app badge.
     public private(set) var badge = 0
     /// The last failure to load the list; nil once it loads again.
@@ -22,6 +28,10 @@ public final class InstancesStore {
     @ObservationIgnored private var orderRevisions: [String: Int] = [:]
     @ObservationIgnored private var instancesRev: OrderRevision?
     @ObservationIgnored private var listGeneration = 0
+    /// Pin writes on their way: a list read meanwhile keeps the pins shown (it may predate the write).
+    @ObservationIgnored private var pinning = 0
+    /// Moves at each pin write: a list read that began before one never sets the pins.
+    @ObservationIgnored private var pinGeneration = 0
     @ObservationIgnored private var migrated: Set<String> = []
     /// Created ids stay open until a successful list read checks them.
     @ObservationIgnored private var createdThreads: [String: Set<String>] = [:]
@@ -67,6 +77,7 @@ public final class InstancesStore {
     public func refresh() async {
         let generation = seenGeneration
         let listGeneration = self.listGeneration
+        let pinGeneration = self.pinGeneration
         do {
             switch try await client.instances(etag: etag) {
             case .notModified:
@@ -77,13 +88,19 @@ public final class InstancesStore {
                     guard rev >= (orderRevisions["instances"] ?? 0) else { return }
                     orderRevisions["instances"] = rev
                 }
-                self.etag = etag
+                // Pins read before a pin write ended may predate it: not applied, and asked for again next time
+                let pinsCurrent = pinning == 0 && pinGeneration == self.pinGeneration
+                self.etag = pinsCurrent ? etag : nil
                 if instancesRev != answer.instancesRev {
                     threadsReadAt.removeAll()
                     instancesRev = answer.instancesRev
                 }
                 instances = answer.instances
                 paused = answer.paused ?? []
+                if pinsCurrent {
+                    pins = answer.pins ?? []
+                    pinsSupported = answer.pins != nil
+                }
                 reportBadge(answer.badge)
             }
             loaded = true
@@ -92,6 +109,40 @@ public final class InstancesStore {
             guard let error = APIError.from(error) else { return }
             report(error)
         }
+    }
+
+    /// Pin an artifact to the sidebar, or unpin it (§10.9). The sidebar shows it at once; the server's answer is the
+    /// list from then on, and a refusal puts the list back and says why.
+    @discardableResult
+    public func setPin(_ instance: String, slug: String, title: String, version: String, pinned: Bool) async -> Bool {
+        let pin = PinnedArtifact(instance: instance, slug: slug, title: title, version: version)
+        let was = pins.firstIndex { $0.id == pin.id }
+        if pinned, was == nil { pins.insert(pin, at: 0) }
+        if !pinned, let was { pins.remove(at: was) }
+        pinning += 1
+        pinGeneration += 1
+        defer {
+            pinning -= 1
+            etag = nil                              // the next poll reads the pins again, whatever happened here
+        }
+        do {
+            let answer = try await client.setPin(instance, slug: slug, pinned: pinned)
+            if pinning == 1 { pins = answer.pins }  // another write on its way: its own answer follows
+            pinsSupported = true
+            return true
+        } catch {
+            // Only this pin goes back as it was: another write meanwhile keeps its own result
+            if pinned, was == nil { pins.removeAll { $0.id == pin.id } }
+            if !pinned, let was, !pins.contains(where: { $0.id == pin.id }) {
+                pins.insert(pin, at: min(was, pins.count))
+            }
+            if let error = APIError.from(error) { report(error) }
+            return false
+        }
+    }
+
+    public func isPinned(_ instance: String, slug: String) -> Bool {
+        pins.contains { $0.instance == instance && $0.slug == slug }
     }
 
     public func resume(_ name: String) async {

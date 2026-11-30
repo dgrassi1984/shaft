@@ -556,14 +556,15 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `data.json` becomes `window.SHAFT_DATA` (null when there is none; `window.SHAFT_ARTIFACT` holds `slug`, `version` and
   `problems`). Each named file is put in once; inlined, a script runs where its tag stands (`defer` and `async` mean
   nothing there, and are listed as problems). Limits: `index.html` and `data.json` 1 MB each, each `.js` or `.css`
-  2 MB, the page 4 MB, 16 files; the 100 most recently changed folders are read.
+  2 MB, the page 4 MB, 16 files; the 100 most recently changed folders are read, and any pinned one past them.
   The tab and drawer share a picker ordered by latest change. The tab opens the newest artifact by default and
   accepts `?a=<slug>`. In chat, switch between **Documents** and **Artifacts**, or open the artifact card on a
   reply that created or changed one. The chat address keeps the chosen artifact in `?art=<slug>`.
   A dot marks each artifact with a new version for this browser. The **Artifacts** switch shows a dot while any
   artifact has a new version. Showing the version in the preview clears the artifact's dot.
   **Pin** beside the picker pins the artifact to the sidebar: the rail lists pinned artifacts under **Pinned**, above
-  the chats, the last pinned first, each opening its instance's chat with the artifact in the drawer; ✕ on the row (or
+  the chats, the last pinned first, each opening its instance's chat with the artifact in the drawer (the thread on
+  screen when it is that instance's, else Main); ✕ on the row (or
   its menu, right-click or a long press) unpins it, as does **Pinned** beside the picker. The pins are one list for
   every browser and app (`.supervisor/web/artifact-pins.json`, app-api.md §10.9); a pin whose artifact is gone is
   left out until the instance writes it again.

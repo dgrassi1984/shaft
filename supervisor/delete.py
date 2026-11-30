@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from . import order
 from .core import INSTANCES, NAME_RE, PROJECT, SUP_DIR, git, jsonl_lines, log, set_paused
 
 ARCHIVES = "deleted"
@@ -207,6 +208,15 @@ def shared_edits(name: str) -> list[Edit]:
         gone = {k: data.pop(k) for k in [k for k in data if k.split(":")[0] == name]}
         return [gone] if gone else None
 
+    def pins(data):                  # its artifacts pinned to the sidebar (order.pins): a new instance of that name starts with none
+        if not isinstance(data, dict) or not isinstance(data.get("ids"), list):
+            return None
+        gone = [i for i in data["ids"] if isinstance(i, str) and i.partition("/")[0] == name]
+        if gone:
+            data["ids"] = [i for i in data["ids"] if i not in gone]
+            data["rev"] = int(data.get("rev") or 0) + 1
+        return gone
+
     def dismissed_consults(data):
         gone = [r for r in data if mine(r.get("instance"))]
         data[:] = [r for r in data if not mine(r.get("instance"))]
@@ -222,6 +232,7 @@ def shared_edits(name: str) -> list[Edit]:
              Edit(s / "evals" / "surprise-baseline.json", _json(_pop("instances", name))),
              Edit(s / "telegram.json", _json(telegram_state)),
              Edit(s / "top_dismissed.json", _json(dismissed)),
+             Edit(s / "web" / "artifact-pins.json", _json(pins), lambda: order._lock),
              Edit(s / "cloud_usage.jsonl", _jsonl(lambda r: mine(r.get("instance")))),
              Edit(s / "consult_usage.jsonl", _jsonl(lambda r: mine(r.get("instance"))), consult.editing_lock),
              Edit(s / "consult_reservations.json", _json(dismissed_consults), consult.editing_lock),

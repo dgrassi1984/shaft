@@ -2168,9 +2168,14 @@
       button.setAttribute("role", "menuitem"); button.disabled = disabled;
       button.addEventListener("click", () => { closeRailMenu(); run(); }); menu.appendChild(button);
     };
-    // A pinned artifact: its one action is Unpin (the row's own form, so its answer and refresh are a form's)
-    const unpin = row.classList.contains("pinrow") ? row.querySelector("form.railunpin") : null;
-    if (unpin) add("Unpin", () => unpin.requestSubmit ? unpin.requestSubmit() : unpin.querySelector("button").click());
+    // A pinned artifact: its one action is Unpin, by the row's own form (its answer and refresh are a form's), found
+    // again at the click: a rail refresh may have replaced the row since the menu opened
+    const pin = row.classList.contains("pinrow") ? row.querySelector("a[data-pin]")?.dataset.pin : null;
+    if (pin) add("Unpin", () => {
+      const live = [...document.querySelectorAll("nav .pinrow a[data-pin]")].find(a => a.dataset.pin === pin);
+      const form = live?.closest(".pinrow").querySelector("form.railunpin");
+      if (form) form.requestSubmit ? form.requestSubmit() : form.querySelector("button").click();
+    });
     else {
       const at = railItems(row).indexOf(row), last = railItems(row).length - 1;
       if (row.classList.contains("threadrow")) add("Rename…", () => {

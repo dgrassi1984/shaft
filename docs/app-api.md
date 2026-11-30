@@ -1100,7 +1100,8 @@ app reads the document again (§10.2).
 ### 10.7 `GET /app/v1/artifacts/<n>`
 
 The instance's artifacts: interactive pages it writes under `notes/artifacts/<slug>/` (`index.html`, an optional
-`data.json`, `.js` and `.css` files beside them; web-and-api.md, "Artifacts"). The last changed first, at most 100.
+`data.json`, `.js` and `.css` files beside them; web-and-api.md, "Artifacts"). The last changed first, at most 100,
+and any pinned one (§10.9) past those.
 
 | Field | Type | |
 |---|---|---|
