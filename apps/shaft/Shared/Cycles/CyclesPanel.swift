@@ -4,11 +4,8 @@ import SwiftUI
 struct CyclesPanel: View {
     @Environment(ChatScreenModel.self) private var screen
     @Environment(\.scenePhase) private var scenePhase
-    @State private var cycles: CyclesStore
-
-    init(store: InstancesStore, instance: String) {
-        _cycles = State(initialValue: CyclesStore(client: store.client, instance: instance))
-    }
+    /// Owned by the side panel, so it outlives a switch to another segment.
+    let cycles: CyclesStore
 
     var body: some View {
         NavigationStack {

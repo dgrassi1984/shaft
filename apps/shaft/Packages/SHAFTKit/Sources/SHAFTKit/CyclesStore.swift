@@ -29,27 +29,58 @@ public final class CyclesStore {
         self.instance = instance
     }
 
+    /// The plan and the first day page load side by side, and each shows as soon as it arrives: the day list never
+    /// waits for the slower plan (it used to, behind a spinner).
     public func refresh() async {
         generation += 1
         let requestedGeneration = generation
         let requestedFilter = filter
         let requestedPageETag = pageETag
-        await run(generation: requestedGeneration) { [self] in
-            let newPlan = try await client.plan(instance, etag: planETag)
-            guard generation == requestedGeneration else { return }
-            let page = try await client.cycles(instance, filter: requestedFilter, etag: requestedPageETag)
-            guard generation == requestedGeneration else { return }
-            if case .value(let value, let etag) = newPlan {
+        let requestedPlanETag = planETag
+        loading = true
+        defer { if generation == requestedGeneration { loading = false } }
+        let outcomes = await withTaskGroup(of: (any Error)?.self) { group in
+            group.addTask { await self.loadPlan(generation: requestedGeneration, etag: requestedPlanETag) }
+            group.addTask {
+                await self.loadPage(generation: requestedGeneration, filter: requestedFilter, etag: requestedPageETag)
+            }
+            var errors: [(any Error)?] = []
+            for await outcome in group { errors.append(outcome) }
+            return errors
+        }
+        guard generation == requestedGeneration else { return }
+        if let failure = outcomes.compactMap({ $0 }).first, let apiError = APIError.from(failure) {
+            error = apiError
+        } else if outcomes.allSatisfy({ $0 == nil }) {
+            error = nil
+        }
+    }
+
+    private func loadPlan(generation requestedGeneration: Int, etag: String?) async -> (any Error)? {
+        do {
+            let result = try await client.plan(instance, etag: etag)
+            guard generation == requestedGeneration else { return nil }
+            if case .value(let value, let etag) = result {
                 plan = value
                 planETag = etag
             }
-            if case .value(let value, let etag) = page {
+            return nil
+        } catch { return error }
+    }
+
+    private func loadPage(generation requestedGeneration: Int, filter requestedFilter: String,
+                          etag: String?) async -> (any Error)? {
+        do {
+            let result = try await client.cycles(instance, filter: requestedFilter, etag: etag)
+            guard generation == requestedGeneration else { return nil }
+            if case .value(let value, let etag) = result {
                 judgeError = value.judgeError
                 days = value.days
                 next = value.next
                 pageETag = etag
             }
-        }
+            return nil
+        } catch { return error }
     }
 
     public func loadEarlier() async {

@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import json
 import re
+from copy import deepcopy
 from datetime import datetime, timedelta
 
 from . import metrics
 from .ledger_mirror import CHECKED
-from .core import jsonl_lines, INSTANCES, SUP_DIR, safe_read
+from .core import jsonl_lines, INSTANCES, SUP_DIR, file_stamp, safe_read
 
 FILE = "memory/commitments.jsonl"
 STATUSES = ("kept", "broken", "superseded", "void")
@@ -231,15 +232,47 @@ def recorded(name: str, as_of: datetime | None = None) -> tuple[list[dict], dict
     return ledger_mirror.merged(name, "commitments", current, as_of=as_of)
 
 
+_SOURCE_MEMO: dict[str, tuple] = {}
+_OPERATOR_MESSAGE_DIRS = ("operator-inbox", "operator-inbox/read")
+
+
+def _delivery_stamp(file: str) -> tuple:
+    return tuple(file_stamp(SUP_DIR, f"{folder}/{file}") for folder in _OPERATOR_MESSAGE_DIRS)
+
+
+def _checked_rows(name: str) -> list[dict]:
+    from . import messages
+
+    root = INSTANCES / name
+    log = messages.SUP_DIR / messages.LOG_NAME
+    key = (root, file_stamp(root, FILE), metrics.INSTANCES, metrics._episode_files_key(name),
+           log, file_stamp(log), SUP_DIR)
+    hit = _SOURCE_MEMO.get(name)
+    if hit and hit[0] == key and all(_delivery_stamp(f) == stamp for f, stamp in hit[1].items()):
+        return hit[2]
+
+    deliveries = {}
+
+    def delivered(file: str) -> bool:
+        if file not in deliveries:
+            deliveries[file] = _delivery_stamp(file)
+        return bool(operator_message(name, file))
+
+    rows = _rows(safe_read(root, FILE, "", errors="replace"))
+    checked = _source_rows(rows, _episodes(name), delivered, name, _received(name))
+    _SOURCE_MEMO[name] = (key, deliveries, checked)
+    return checked
+
+
 def ledger(name: str, now: datetime | None = None, rows: list[dict] | None = None) -> dict[str, dict]:
     """The instance's commitments folded and source-checked; `rows`: the events to fold instead of its file's."""
     if not NAME.fullmatch(name):
         return {}
     if rows is None:
-        rows = _rows(safe_read(INSTANCES / name, FILE, "", errors="replace"))
-    rows = _source_rows(rows, _episodes(name), lambda file: bool(operator_message(name, file)), name,
-                        _received(name))
-    return _fold(rows, now if now is not None else datetime.now())
+        return deepcopy(_fold(_checked_rows(name), now if now is not None else datetime.now()))
+    checked = _source_rows(rows, _episodes(name), lambda file: bool(operator_message(name, file)), name,
+                           _received(name))
+    return _fold(checked, now if now is not None else datetime.now())
 
 
 def _received(name: str):
@@ -266,7 +299,7 @@ def operator_message(name: str, file: str) -> str:
     to operator-inbox/read/ under the same name), without following links."""
     if not NAME.fullmatch(name) or not _message_file(name).fullmatch(file):
         return ""
-    for folder in ("operator-inbox", "operator-inbox/read"):
+    for folder in _OPERATOR_MESSAGE_DIRS:
         text = safe_read(SUP_DIR, f"{folder}/{file}", "", errors="replace")
         head = text.split("\n\n", 1)[0]
         if re.search(r"(?m)^To: operator$", head) and re.search(r"(?m)^From: " + re.escape(name) + r"$", head):
@@ -303,7 +336,12 @@ def overdue_reminders(name: str, since: datetime | None, until: datetime) -> lis
 
 
 def _episodes(name: str) -> list[dict]:
-    return metrics.live_episodes(name) + metrics._episodes(name, "talk") + metrics._episodes(name, "sleep")
+    kinds = {"live": [], "talk": [], "sleep": []}
+    for ep in metrics._episode_records(name):
+        kind = ep.get("kind")
+        if isinstance(kind, str) and kind in kinds:
+            kinds[kind].append(ep)
+    return kinds["live"] + kinds["talk"] + kinds["sleep"]
 
 
 UNCHECKED = "verified (its evidence is built-in or plugin calls, or older than the record: not checked)"

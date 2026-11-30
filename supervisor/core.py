@@ -1391,6 +1391,29 @@ def _open_file_beneath(root: Path, parts, flags: int, mode: int = 0o644, make_di
     return fd
 
 
+def file_stamp(path: Path, rel: str | None = None) -> tuple | None:
+    """Cache stamp for a trusted path, or for a plain file beneath path with no links followed when rel is given."""
+    if rel is None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+    else:
+        try:
+            fd = _open_file_beneath(path, Path(rel).parts, os.O_RDONLY)
+        except (FileNotFoundError, UnsafePath):
+            return None
+        try:
+            st = os.fstat(fd)
+        finally:
+            os.close(fd)
+    return _stat_stamp(st)
+
+
+def _stat_stamp(st: os.stat_result) -> tuple:
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
 def read_beneath(root: Path, parts, limit: int | None = None) -> bytes:
     """A regular file's bytes, opened with open_beneath (no link followed anywhere); TooBig (a ValueError) past
     `limit` bytes, SHAFT_FILE_READ_MAX_MB when it is None. At most limit + 1 bytes are ever read: the size the file

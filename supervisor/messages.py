@@ -15,7 +15,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from .core import jsonl_lines, INSTANCES, PROJECT, SUP_DIR, instance_root, list_beneath, log, safe_read, safe_write, safe_write_bytes
+from .core import (jsonl_lines, INSTANCES, PROJECT, SUP_DIR, file_stamp, instance_root, list_beneath, log, safe_read,
+                   safe_write, safe_write_bytes)
 
 OPERATOR_INBOX = SUP_DIR / "operator-inbox"
 LOG_NAME = "messages.jsonl"
@@ -185,11 +186,10 @@ def _unread(to: str) -> set[str]:
 def history() -> list[dict]:
     """Every logged message, oldest first, each with `read` (False while it sits in the recipient's inbox)."""
     path = SUP_DIR / LOG_NAME
-    try:
-        st = path.stat()
-    except OSError:
+    stamp = file_stamp(path)
+    if stamp is None:
         return []
-    key = (st.st_mtime_ns, st.st_size)
+    key = (path, stamp)
     if _cache["key"] != key:
         rows = logged_rows(path)
         rows.sort(key=lambda m: (m["ts"], m["file"]))   # file names carry microseconds: ties keep their order

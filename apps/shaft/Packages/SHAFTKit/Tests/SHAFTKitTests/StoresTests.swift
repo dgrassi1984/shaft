@@ -313,6 +313,34 @@ struct CyclesStoresTests {
         }
     }
 
+    /// Bug: the Cycles panel showed a spinner until the slow /plan answered, though the days were ready: refresh
+    /// awaited the plan before asking for the days.
+    @Test func theDaysShowWhileThePlanIsStillLoading() async throws {
+        let plan = fixtureText(try DecodingTests.fixture("plan"))
+        let cycles = fixtureText(try DecodingTests.fixture("cycles"))
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        var held = StubServer.Response.json(200, plan)
+        held.beforeReply = { for await _ in release.stream { break } }
+        let heldPlan = held
+        let server = StubServer { request in
+            request.path == "/app/v1/plan/wisp" ? heldPlan : .json(200, cycles)
+        }
+        let store = CyclesStore(client: server.client, instance: "wisp")
+        let refresh = Task { await store.refresh() }
+        var waited = 0
+        while store.days.isEmpty && waited < 500 {
+            try await Task.sleep(for: .milliseconds(10))
+            waited += 1
+        }
+        #expect(!store.days.isEmpty)
+        #expect(store.plan == nil)
+        release.continuation.yield(())
+        await refresh.value
+        #expect(store.plan != nil)
+        #expect(store.error == nil)
+    }
+
     @Test func overlappingEarlierLoadsDoNotAppendTheSameDateTwice() async throws {
         let server = try server(next: "2026-11-02")
         let store = CyclesStore(client: server.client, instance: "wisp")
