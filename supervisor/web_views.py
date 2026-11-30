@@ -10,7 +10,7 @@ import json
 import re
 import time
 import urllib.parse
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from .web_pages import Html, esc, etag, h, icon, join, nav, page, pagebar
 
@@ -828,8 +828,8 @@ def activity_page(name: str, a: dict, names: list[str], csrf: str) -> Html:
 
 
 # -- instance › cycles (the transcripts route and tab key) ----------------------------------------------------------
-TX_FILTERS = {"": "all", "yours": "for you", "short": "fell short", "delivered": "delivered",
-              "conversations": "conversations"}
+TX_FILTERS = {"": "All", "yours": "You asked", "delivered": "Sent to you", "short": "Fell short",
+              "conversations": "Conversations"}
 STYLE_CLASS = {"bold": "b", "dim": "dim", "bold green": "b good", "bold yellow": "b warn", "bold cyan": "b talk-text",
                "cyan": "talk-text", "bold underline": "b u"}
 
@@ -849,6 +849,23 @@ def _cycle_notes(value, fields: tuple[str, ...]) -> Html:
 def _cycle_verdict(verdict) -> Html:
     return h('<span class="badge {tone}">{v}</span>', tone=MARK.get(verdict, ("?", ""))[1],
              v=_cycle_value(verdict))
+
+
+def _cycle_outcome(kind: str, verdict, claim) -> Html:
+    if kind != "cycle":
+        return Html("")
+    if verdict in ("yes", "partial", "no"):
+        label = {"yes": "Done", "partial": "Partly done", "no": "Not done"}[verdict]
+        tone = MARK[verdict][1]
+    elif claim == "yes":
+        label, tone = "Says done, unchecked", "dim"
+    elif claim == "partial":
+        label, tone = "Says partly done, unchecked", "dim"
+    elif claim == "no":
+        label, tone = "Says not done", "bad"
+    else:
+        label, tone = "Did not finish", "bad"
+    return h('<span class="badge {tone}">{label}</span>', tone=tone, label=label)
 
 
 def _cycle_filters(name: str, filt: str) -> Html:
@@ -888,20 +905,38 @@ def _cycle_projects(projects: dict) -> Html:
 
 def cycles_next(plan: dict) -> Html:
     now, check, step = plan["now"], plan["check"], plan["next_step"]
-    current = rows([("State", _cycle_value(now["state"]))] +
-                   ([("Since", now["since"])] if now["since"] else []) +
-                   ([("Goal", _cycle_value(now["goal"]))] if now["goal"] is not None else []))
-    checking = rows([("Next check", "paused" if check["paused"] else _cycle_value(check["next"]))] +
-                    ([("Last skipped check", check["skipped"])] if check["skipped"] else []))
-    said = (rows([("From cycle", when(step["ts"])), ("Action", step["action"])] +
-                 ([("Revise if", step["revise_if"])] if step["revise_if"] else [])) if step else
-            h('<p class="dim">no next action recorded</p>'))
-    commitments = lines([h('{p} · due {d} · <span class="{c}">{s}</span>',
-                          p=it["promise"], d=when(it["due"]) if it["due"] else "unknown", s=it["status"],
-                          c="warn" if it["status"] == "overdue" else "") for it in plan["commitments"]],
-                        "no open commitments", cls="lines wrap")
+    state = now["state"] or ""
+    current = f"Working on: {now['goal']}" if now["goal"] else state[:1].upper() + state[1:]
+    next_check = check["next"]
+    if check["paused"] or next_check == "paused":
+        checking = "Paused: no cycles until you resume it"
+    elif next_check == "due":
+        checking = "Next check now"
+    elif next_check == "never":
+        checking = "No timed checks"
+    elif not next_check or next_check == "unknown":
+        checking = "Next check unknown"
+    else:
+        checking = f"Next check at {next_check}"
+    if now["since"]:
+        checking = f"since {now['since']} · {checking}"
+    body = [section("Now", join([
+        h('<p class="wrap"><b>{current}</b></p>', current=current) if current else Html(""),
+        h('<p class="dim">{checking}</p>', checking=checking),
+        h('<p class="wrap">Then: {action}</p>', action=step["action"]) if step else Html(""),
+    ]))]
+    commitments = [h('<span class="{c}">{p} · due {d}</span>',
+                     p=it["promise"], d=when(it["due"]) if it["due"] else "unknown",
+                     c="warn" if it["status"] == "overdue" else "") for it in plan["commitments"]]
     if plan["commitments_error"]:
-        commitments = h('<p class="warn">{e}</p>', e=plan["commitments_error"])
+        body.append(section("Promised to you", h('<p class="warn">{e}</p>', e=plan["commitments_error"])))
+    elif commitments:
+        body.append(section("Promised to you", lines(commitments, cls="lines wrap")))
+    body.append(_cycle_plans(plan))
+    return join(body)
+
+
+def _cycle_plans(plan: dict) -> Html:
     queue = plan["queue"]
     if queue["state"] == "unreadable":
         tasks = h('<p class="warn">{e}</p>', e=queue["error"])
@@ -920,48 +955,75 @@ def cycles_next(plan: dict) -> Html:
                h('<p class="dim">no improvement plan recorded</p>'))
     if plan["improvement_error"]:
         improve = h('<p class="warn">{e}</p>', e=plan["improvement_error"])
-    return join([h('<h3>Now</h3>{now}{check}<h3>Said it would do next</h3>{said}<h3>Unfinished</h3>{left}'
-                   '<h3>Commitments</h3>{commitments}<h3>Task queue</h3>{tasks}',
-                   now=current, check=checking, said=said,
-                   left=lines(plan["unfinished"], "nothing recorded", cls="lines wrap"),
-                   commitments=commitments, tasks=tasks),
-                 h('<details data-key="cycles-projects"><summary>{ptitle}</summary>{projects}</details>'
-                   '<details data-key="cycles-goals"><summary>Goals</summary>{goals}</details>'
-                   '<details data-key="cycles-improvement"><summary>Improvement plan</summary>{improve}</details>',
-                   ptitle=f"Projects · {plan['projects']['open']} open", projects=_cycle_projects(plan["projects"]),
-                   goals=goals, improve=improve)])
+    title = ["Its plans"]
+    unfinished = len(plan["unfinished"])
+    if unfinished:
+        title.append(f"{unfinished} unfinished")
+    if queue["open"]:
+        task_count = _cycle_count(queue["open"], "task")
+        title.append(task_count + (f" ({queue['overdue']} overdue)" if queue["overdue"] else ""))
+    projects = plan["projects"]
+    if projects["open"]:
+        title.append(_cycle_count(projects["open"], "project"))
+    return h('<details class="panel" data-key="cycles-plans"><summary>{title}</summary>'
+             '<h3>Unfinished</h3>{left}<h3>Task queue</h3>{tasks}'
+             '<details data-key="cycles-projects"><summary>{ptitle}</summary>{projects}</details>'
+             '<details data-key="cycles-goals"><summary>Goals</summary>{goals}</details>'
+             '<details data-key="cycles-improvement"><summary>Improvement plan</summary>{improve}</details></details>',
+             title=" · ".join(title), left=lines(plan["unfinished"], "nothing recorded", cls="lines wrap"),
+             tasks=tasks, ptitle=f"Projects · {projects['open']} open", projects=_cycle_projects(projects),
+             goals=goals, improve=improve)
+
+
+def _cycle_count(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def _cycle_day_label(value: str, today: date) -> str:
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        return value
+    if day == today:
+        return "Today"
+    if day == today - timedelta(days=1):
+        return "Yesterday"
+    return f"{day:%a} {day.day} {day:%b}"
 
 
 def cycles_page(name: str, plan: dict, days: dict, filt: str, names: list[str], csrf: str) -> Html:
     done = []
+    today = date.today()
     if days["judge_error"]:
         done.append(h('<p class="warn">{e}</p>', e=days["judge_error"]))
     for day in days["days"]:
         counts = day["counts"]
-        count_text = (f"{counts['cycles']} {'cycle' if counts['cycles'] == 1 else 'cycles'} · "
-                      f"{counts['yes']} yes · {counts['partial']} partial · "
-                      f"{counts['no']} no (claimed) · {counts['judged']} judged · {counts['for_you']} for you")
-        done.append(h('<h3>{date}</h3><p>{counts}</p>', date=day["date"], counts=count_text))
+        totals = [_cycle_count(counts["cycles"], "cycle")]
+        totals.extend(f"{counts[key]} {label}" for key, label in
+                      [("for_you", "you asked"), ("delivered", "sent to you"), ("fell_short", "fell short")]
+                      if counts[key])
+        done.append(h('<h3>{date}</h3><p class="dim">{counts}</p>',
+                      date=_cycle_day_label(day["date"], today), counts=" · ".join(totals)))
         if day["skipped_lines"]:
             done.append(h('<p class="warn">{n} skipped lines</p>', n=day["skipped_lines"]))
         body = []
         for row in day["rows"]:
-            live = row["kind"] == "cycle"
-            claim = (f"claimed {row['claim']}" if row["claim"] is not None else "no finish") if live else ""
-            body.append([link(f"/i/{q(name)}/transcripts?ts={q(row['id'])}", when(row["ts"])), row["kind"],
-                         h('<span class="clip">{g}</span>',
-                           g=row["goal"] or ("no intent recorded" if live else row["kind"])),
-                         claim, _cycle_verdict(row["verdict"]) if row["verdict"] is not None else "",
-                         "delivered" if row["delivered"] else ""])
-        done.append(table(["End time", "Kind", "Goal", "Claim", "Judge", "Delivery"], body, cls="cycles-done"))
+            kind = row["kind"]
+            goal = row["goal"] or ("no intent recorded" if kind == "cycle" else kind.capitalize())
+            tags = [tag for show, tag in [(row["origin"] == "operator", "you asked"),
+                                          (row["delivered"], "sent to you")] if show]
+            body.append([link(f"/i/{q(name)}/transcripts?ts={q(row['id'])}", row["ts"][11:16]),
+                         h('<span class="clip wrap">{goal}</span>', goal=goal),
+                         _cycle_outcome(kind, row["verdict"], row["claim"]), " · ".join(tags)])
+        done.append(table(["Time", "Goal", "Outcome", "Tags"], body, cls="cycles-done"))
     if not days["days"]:
         done.append(h('<p class="dim">{empty}</p>',
                       empty="no cycles match this filter" if filt else "no cycles yet"))
     if days["next"]:
         done.append(link(f"/i/{q(name)}/transcripts?before={q(days['next'])}" + (f"&f={q(filt)}" if filt else ""),
                          "Earlier days"))
-    body = join([section("Next", h('<div data-poll="/fragment/i/{n}/cycles-next" data-every="15000">{next}</div>',
-                                   n=q(name), next=cycles_next(plan))),
+    body = join([h('<div data-poll="/fragment/i/{n}/cycles-next" data-every="15000">{next}</div>',
+                   n=q(name), next=cycles_next(plan)),
                  section("Done", join([_cycle_filters(name, filt), *done]))])
     return instance_frame(name, "transcripts", "cycles", body, names, csrf)
 
@@ -969,62 +1031,94 @@ def cycles_page(name: str, plan: dict, days: dict, filt: str, names: list[str], 
 def cycle_page(name: str, cycle: dict, names: list[str], csrf: str) -> Html:
     back = link(f"/i/{q(name)}/transcripts", "← Cycles")
     raw = link(f"/i/{q(name)}/transcript?id={q(cycle['where'])}", "Raw transcript")
-    body = [h('<p>{back} · {raw}</p><h2>{kind} {ts}</h2>',
-              back=back, raw=raw, kind=cycle["kind"], ts=when(cycle["ts"]))]
+    kind = cycle["kind"]
+    planned = cycle["planned"]
+    goal = _cycle_top_value(planned.get("goal")) if planned else None
+    body = [h('<p>{back} · {raw}</p><h2 class="wrap">{title}</h2><p class="dim">{ts}</p>',
+              back=back, raw=raw, title=goal or kind.capitalize(), ts=when(cycle["ts"]))]
     did = cycle["did"]
-    did_fields = [("What happened", "what_happened"), ("Duration (seconds)", "duration_s"), ("Cost (USD)", "usd"),
-                  ("Tool calls", "tool_calls"), ("Ended by", "ended_by"), ("Wrapped up", "wrapped_up"),
-                  ("Delivered via", "delivered_via")]
-    if cycle["kind"] != "cycle":
+    run_fields = [("Tool calls", "tool_calls"), ("Ended by", "ended_by")]
+    if kind != "cycle":
         content = cycle["content"]
-        body += [section("Content", markdown(content) if content else h('<p class="dim">no content recorded</p>')),
-                 section("Did", rows([(label, _cycle_value(did[key])) for label, key in did_fields[3:5]]))]
+        body.append(section("Content", markdown(content) if content else h('<p class="dim">no content recorded</p>')))
+        details = rows([(label, _cycle_value(did[key])) for label, key in run_fields])
     else:
-        planned = cycle["planned"]
-        planned_fields = [("Goal", "goal"), ("Success criterion", "success_criterion"), ("Origin", "origin"),
-                          ("Origin reference", "origin_ref"), ("Confidence", "confidence")]
-        body.append(section("Planned", rows([(label, _cycle_value(planned[key])) for label, key in planned_fields] +
-                                            [("Predictions", lines([p for p in planned["predictions"]
-                                                                    if isinstance(p, str)]
-                                                                   if isinstance(planned["predictions"], list) else [],
-                                                                   "none recorded"))] +
-                                            ([("Attention", _cycle_notes(planned["attention"], ("source", "why")))]
-                                             if planned["attention"] is not None else [])) if planned else
-                            h('<p class="dim">no intent recorded</p>')))
-        body.append(section("Did", rows([(label, _cycle_value(did[key])) for label, key in did_fields])))
-        result = cycle["result"]
-        judgments = [h('<p>{claim}</p>',
-                       claim=f"claimed {result['claim']}" if result["claim"] is not None else "no finish")]
-        if result["judge_error"]:
-            judgments.append(h('<p class="warn">{e}</p>', e=result["judge_error"]))
-        for key, label in [("judge", "Judge"), ("second", "Second judge")]:
-            judge = result[key]
-            if judge is None:
-                if key == "judge":
-                    judgments.append(h('<p class="dim">not judged</p>'))
-                continue
-            judgments.append(h('<h3>{label}</h3>', label=label))
-            if judge["error"]:
-                judgments.append(h('<p class="warn">{e}</p>', e=judge["error"]))
-                continue
-            judgments.append(h('<p>{verdict}</p>', verdict=_cycle_verdict(judge["verdict"])))
-            judgments.append(rows([(label, _cycle_value(judge[key])) for label, key in
-                                   [("Claim supported", "claim_supported"), ("First error", "first_error"),
-                                    ("Reasoning", "reasoning"), ("Model", "model")]]))
-        judgments.append(rows([("Surprises", _cycle_notes(result["surprises"], ("expected", "observed", "so_what"))),
-                               ("Doubts", _cycle_notes(result["doubts"], ("step", "what")))]))
-        body.append(section("Result", join(judgments)))
-        left = cycle["left"]
+        result, left = cycle["result"], cycle["left"]
+        judge = result["judge"]
         nxt = left["next_action"]
-        remaining = [("Next action", _cycle_value(nxt.get("action") if nxt else None))]
-        if nxt and nxt.get("revise_if"):
-            remaining.append(("Revise if", nxt["revise_if"]))
-        remaining.append(("The next cycle's goal",
-                          _cycle_value(left["next_goal"] if left["next_goal"] is not None else "no later cycle yet")))
-        body.append(section("Left", join([h('<h3>Unfinished</h3>{items}',
-                                            items=lines(left["unfinished"], "nothing recorded", cls="lines wrap")),
-                                            rows(remaining)])))
+        verdict = judge["verdict"] if judge else None
+        body.append(h('<p>{outcome}</p>', outcome=_cycle_outcome(kind, verdict, result["claim"])))
+        if happened := _cycle_top_value(did["what_happened"]):
+            body.append(section("What happened", h('<p class="wrap">{text}</p>', text=happened)))
+        if judge:
+            why = _cycle_top_value(judge["reasoning"])
+            first_error = _cycle_top_value(judge["first_error"])
+            why_parts = [str(why)] if why else []
+            if first_error and first_error != why:
+                why_parts.append(f"First error: {first_error}")
+            if why_parts:
+                body.append(section("Why", h('<p class="wrap">{text}</p>', text=" · ".join(why_parts))))
+        if (delivery := _cycle_top_value(did["delivered_via"])) and delivery != "none":
+            body.append(h('<p>Sent to you via {channel}</p>', channel=str(delivery).replace("_", " ")))
+        if nxt and (action := _cycle_top_value(nxt.get("action"))):
+            body.append(h('<p class="wrap">Then: {action}</p>', action=action))
+        details = _cycle_details(planned, did, result, left,
+                                 [("Duration (seconds)", "duration_s"), ("Cost (USD)", "usd"),
+                                  *run_fields, ("Wrapped up", "wrapped_up")])
+    body.append(h('<details class="panel"><summary>Details</summary>{content}</details>', content=details))
     return instance_frame(name, "transcripts", "cycle", join(body), names, csrf)
+
+
+def _cycle_top_value(value):
+    return value if value and value != "unknown" else None
+
+
+def _cycle_details(planned: dict | None, did: dict, result: dict, left: dict,
+                   did_fields: list[tuple[str, str]]) -> Html:
+    if planned:
+        planned_fields = [("Success criterion", "success_criterion"), ("Origin", "origin"),
+                          ("Origin reference", "origin_ref"), ("Confidence", "confidence")]
+        intent = [(label, _cycle_value(planned[key])) for label, key in planned_fields]
+        predictions = planned["predictions"]
+        intent.append(("Predictions", lines([p for p in predictions if isinstance(p, str)]
+                                            if isinstance(predictions, list) else [], "none recorded")))
+        if planned["attention"] is not None:
+            intent.append(("Attention", _cycle_notes(planned["attention"], ("source", "why"))))
+        planned_rows = rows(intent)
+    else:
+        planned_rows = h('<p class="dim">no intent recorded</p>')
+    judgments = [h('<p>{claim}</p>',
+                   claim=f"claimed {result['claim']}" if result["claim"] is not None else "no finish")]
+    if result["judge_error"]:
+        judgments.append(h('<p class="warn">{e}</p>', e=result["judge_error"]))
+    for key, label in [("judge", "Judge"), ("second", "Second judge")]:
+        judge = result[key]
+        if judge is None:
+            if key == "judge":
+                judgments.append(h('<p class="dim">not judged</p>'))
+            continue
+        judgments.append(h('<h3>{label}</h3>', label=label))
+        if judge["error"]:
+            judgments.append(h('<p class="warn">{e}</p>', e=judge["error"]))
+            continue
+        judgments.append(h('<p>{verdict}</p>', verdict=_cycle_verdict(judge["verdict"])))
+        judgments.append(rows([(label, _cycle_value(judge[key])) for label, key in
+                               [("Claim supported", "claim_supported"), ("First error", "first_error"),
+                                ("Reasoning", "reasoning"), ("Model", "model")]]))
+    judgments.append(rows([("Surprises", _cycle_notes(result["surprises"], ("expected", "observed", "so_what"))),
+                           ("Doubts", _cycle_notes(result["doubts"], ("step", "what")))]))
+    nxt = left["next_action"]
+    remaining = []
+    if nxt and nxt.get("revise_if"):
+        remaining.append(("Revise if", nxt["revise_if"]))
+    remaining.append(("The next cycle's goal",
+                      _cycle_value(left["next_goal"] if left["next_goal"] is not None else "no later cycle yet")))
+    return join([section("Planned", planned_rows),
+                 section("Did", rows([(label, _cycle_value(did[key])) for label, key in did_fields])),
+                 section("Result", join(judgments)),
+                 section("Left", join([h('<h3>Unfinished</h3>{items}',
+                                         items=lines(left["unfinished"], "nothing recorded", cls="lines wrap")),
+                                       rows(remaining)]))])
 
 
 def transcripts_page(name: str, es: list[dict], filt: str, summary, live: dict, names: list[str], csrf: str) -> Html:
