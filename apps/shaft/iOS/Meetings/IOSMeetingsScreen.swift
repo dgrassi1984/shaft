@@ -1,34 +1,22 @@
 import SHAFTKit
 import SwiftUI
 
+/// The iPhone's and iPad's meetings, with Record above the list: in the iPad's detail pane (`.pane`) or pushed over the
+/// phone's chat (`.stack`).
 struct IOSMeetingsScreen: View {
-    let client: APIClient?
+    let client: APIClient
     let recorder: IOSMeetingRecorder
     let model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    let layout: MeetingsLayout
 
     var body: some View {
-        Group {
-            if let client {
-                MeetingsBrowser(client: client, refreshID: recorder.lastSent,
-                                clipPlaybackAllowed: recorder.started == nil && !recorder.starting,
-                                requested: model.openMeeting, opened: { id in if model.openMeeting == id { model.openMeeting = nil } },
-                                stopRecording: recorder.started != nil ? { recorder.stop() } : nil,
-                                close: { dismiss() }) {
-                    // In the sidebar column, above the list: as an inset over the whole split view it covered the
-                    // list's first rows and the navigation title (2026-11-26, iPhone).
-                    controls
-                }
-            } else {
-                NavigationStack {
-                    ContentUnavailableView("Pair with SHAFT to browse meetings", systemImage: "waveform")
-                        .navigationTitle("Meetings")
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-                        }
-                        .safeAreaInset(edge: .top, spacing: 0) { controls }
-                }
-            }
+        MeetingsBrowser(client: client, layout: layout, refreshID: recorder.lastSent,
+                        clipPlaybackAllowed: recorder.started == nil && !recorder.starting,
+                        requested: model.openMeeting, opened: { id in if model.openMeeting == id { model.openMeeting = nil } },
+                        stopRecording: recorder.started != nil ? { recorder.stop() } : nil) {
+            // Above the list, in its column: as an inset over the whole view it covered the list's first rows and the
+            // navigation title (2026-11-26, iPhone).
+            controls
         }
     }
 
@@ -50,7 +38,7 @@ struct IOSMeetingsScreen: View {
                 }
                 Button("Stop", systemImage: "stop.fill") { recorder.stop() }
                     .buttonStyle(.borderedProminent)
-            } else if client != nil {
+            } else {
                 Text("Tell the people in the meeting that you are recording. This device records its own microphone "
                      + "only: a call on it is heard as the room hears it, record a call on the Mac.")
                     .font(.callout)

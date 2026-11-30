@@ -23,6 +23,10 @@ final class MeetingRecorder {
     }
 
     private(set) var phase: Phase = .idle
+    /// When the recording under way started; nil when none is.
+    var recordingStarted: Date? {
+        if case .recording(let started, _) = phase { started } else { nil }
+    }
     private(set) var recordedSeconds: Int = 0
     /// Said by the capture while recording (the system audio silent: the permission is the likely cause), and what
     /// the stopped recording could not keep: shown until the next recording starts, also after it was sent.
@@ -244,6 +248,18 @@ final class MeetingRecorder {
         }
         damaged = bad
         return ready
+    }
+
+    /// Move the recordings that hold no readable audio, and their sidecars, to the Trash (the operator's Delete beside
+    /// Show in Finder): never sent, they would otherwise stay in the folder for good. One that cannot be moved stays listed.
+    func trashDamaged() {
+        let manager = FileManager.default
+        for file in damaged {
+            try? manager.trashItem(at: file, resultingItemURL: nil)
+            let sidecar = file.deletingPathExtension().appendingPathExtension("json")
+            if manager.fileExists(atPath: sidecar.path) { try? manager.trashItem(at: sidecar, resultingItemURL: nil) }
+        }
+        damaged = damaged.filter { manager.fileExists(atPath: $0.path) }
     }
 
     /// New recordings are IMA4 CAF; .m4a ones from older builds are still sent.

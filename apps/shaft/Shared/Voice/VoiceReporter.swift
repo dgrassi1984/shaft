@@ -15,7 +15,7 @@ enum VoiceReporter {
 
     static func report(client: APIClient) async {
         do {
-            _ = try await client.reportVoices(voices: InstalledVoices.report())
+            _ = try await client.reportVoices(voices: await InstalledVoices.report())
         } catch {
             logger.error("Voice inventory report failed: \(error.localizedDescription, privacy: .public)")
         }

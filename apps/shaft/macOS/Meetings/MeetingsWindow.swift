@@ -2,20 +2,24 @@ import AppKit
 import SHAFTKit
 import SwiftUI
 
+/// The Mac's meetings with the record controls above the list: in the main window's detail pane (`.pane`, chosen from
+/// the sidebar), or in a window of their own (`.window`, the Meetings row's Open in New Window).
 struct MeetingsWindow: View {
     static let windowID = "meetings"
 
     let client: APIClient
     let recorder: MeetingRecorder
     let model: AppModel
+    var layout: MeetingsLayout = .window
 
     var body: some View {
-        MeetingsBrowser(client: client, refreshID: recorder.phase, requested: model.openMeeting,
+        MeetingsBrowser(client: client, layout: layout, refreshID: recorder.phase,
+                        requested: layout == .pane ? model.openMeeting : nil,
                         opened: { id in if model.openMeeting == id { model.openMeeting = nil } },
                         stopRecording: recorder.isRecording ? { Task { await recorder.stop() } } : nil) {
             MeetingRecordControls(recorder: recorder)
         }
-        .frame(minWidth: 700, minHeight: 460)
+        .frame(minWidth: layout == .window ? 700 : nil, minHeight: layout == .window ? 460 : nil)
     }
 }
 
@@ -23,6 +27,7 @@ struct MeetingsWindow: View {
 /// operator's own click, after the line about telling the people in the meeting.
 struct MeetingRecordControls: View {
     let recorder: MeetingRecorder
+    @State private var confirmDeleteDamaged = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -76,6 +81,15 @@ struct MeetingRecordControls: View {
                         Text("\(recorder.damaged.count) recording\(recorder.damaged.count == 1 ? " holds" : "s hold") no readable audio and \(recorder.damaged.count == 1 ? "was" : "were") not sent.")
                             .font(.callout).foregroundStyle(.orange)
                         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(recorder.damaged) }
+                        Button("Delete…", role: .destructive) { confirmDeleteDamaged = true }
+                    }
+                    .confirmationDialog(recorder.damaged.count == 1 ? "Delete the unreadable recording?"
+                                                                    : "Delete \(recorder.damaged.count) unreadable recordings?",
+                                        isPresented: $confirmDeleteDamaged, titleVisibility: .visible) {
+                        Button("Move to Trash", role: .destructive) { recorder.trashDamaged() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("They hold no audio SHAFT can read and were never sent. They go to the Trash.")
                     }
                 }
             }

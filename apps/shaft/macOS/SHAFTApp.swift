@@ -14,7 +14,7 @@ struct SHAFTApp: App {
 
     var body: some Scene {
         Window("SHAFT", id: MacRoot.windowID) {
-            MacRoot(model: delegate.model, state: delegate.state, setup: delegate.setup)
+            MacRoot(model: delegate.model, state: delegate.state, setup: delegate.setup, recorder: delegate.meetings)
                 .environment(\.appUpdates, delegate.updates)
                 .modifier(MacAppearance())
         }
@@ -22,7 +22,7 @@ struct SHAFTApp: App {
         .commands {
             MacCommands(state: delegate.state, menu: delegate.state.menu)
             CommandGroup(after: .appInfo) { CheckForUpdatesCommand(updates: delegate.updates) }
-            CommandMenu("Meeting") { MeetingMenuItems(recorder: delegate.meetings) }
+            CommandMenu("Meeting") { meetingItems }
         }
 
         Window("Meetings", id: MeetingsWindow.windowID) {
@@ -53,7 +53,7 @@ struct SHAFTApp: App {
 
         // Meeting recording from the menu bar, also with the window closed (docs/meetings.md).
         MenuBarExtra {
-            MeetingMenuItems(recorder: delegate.meetings)
+            meetingItems
         } label: {
             MeetingMenuLabel(recorder: delegate.meetings)
         }
@@ -62,6 +62,13 @@ struct SHAFTApp: App {
             MacSettings(model: delegate.model, setup: delegate.setup, updates: delegate.updates)
                 .modifier(MacAppearance())
         }
+    }
+}
+
+extension SHAFTApp {
+    private var meetingItems: MeetingMenuItems {
+        MeetingMenuItems(recorder: delegate.meetings, show: { [state = delegate.state] in state.show(.meetings) },
+                         openWindow: { [state = delegate.state] in state.openMeetingsWindow() })
     }
 }
 
@@ -219,7 +226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         await MainActor.run {
             model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder)
-            if meeting != nil && reminder == nil { state.bringMeetingsForward() } else { state.bringForward() }
+            // A meeting's or a reminder's shows in the main window's detail pane (MacChats); a chat's opens that chat.
+            state.bringForward()
         }
     }
 

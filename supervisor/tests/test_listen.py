@@ -255,6 +255,16 @@ class ListenTest(unittest.TestCase):
         self.assertTrue(error.startswith("The recording device reported: 62.1 s of audio could not be written"), error)
         self.assertIn("the file could not be finalised (OSStatus 560226676). Audio decode failed (ffmpeg exit", error)
 
+    def test_worker_fails_a_queued_meeting_with_missing_audio_before_decoding(self):
+        meeting_id = self.enqueue()
+        (self.root / "meetings" / meeting_id / "audio.wav").unlink()
+        with self.assertLogs("supervisor.listen_worker", level="ERROR"), \
+                mock.patch.object(listen_pipeline, "decode") as decode:
+            self.assertTrue(listen_worker.process_next(FakeEngines({}, {})))
+        decode.assert_not_called()
+        row = meetings.get(meeting_id)
+        self.assertEqual((row["state"], row["error"]), ("failed", "This meeting's audio file is missing."))
+
     def test_recorder_problems_tolerates_missing_or_malformed_sidecar(self):
         folder = self.root / "nowhere"
         folder.mkdir()

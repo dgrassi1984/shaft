@@ -5,23 +5,23 @@ import SwiftUI
 /// shows the instances in a sidebar beside the chat, at every window size: one layout, so a resize or a turn keeps the
 /// chat and the open document where they are (spec §5). The chat last open comes back at launch, and a notification tap
 /// opens its chat, its thread when it names one. An instance's threads are listed under it, in the switcher and the
-/// sidebar alike.
+/// sidebar alike. Meetings and Reminders show where a chat does: in the iPad's detail pane, pushed over the chat on a
+/// phone.
 struct IOSRoot: View {
     let model: AppModel
     let recorder: IOSMeetingRecorder
-    @State private var meetings = false
-    @State private var reminders = false
+    @State private var place = SidebarPlace.chat
 
     var body: some View {
         SessionRoot(model: model) { session, store in
-            ChatsLayout(session: session, store: store, meetings: $meetings, reminders: $reminders)
+            ChatsLayout(session: session, store: store, recorder: recorder, place: $place)
                 .task { await VoiceReporter.atLaunch(client: store.client) }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if recorder.started != nil, !meetings {
+            if recorder.started != nil, place != .meetings {
                 HStack(spacing: Design.Space.s8) {
                     Button {
-                        meetings = true
+                        place = .meetings
                     } label: {
                         Label(recorder.interrupted ? "Recording paused" : "Recording meeting", systemImage: "mic.fill")
                             .frame(maxWidth: .infinity)
@@ -36,9 +36,9 @@ struct IOSRoot: View {
                 .padding(.horizontal, Design.Space.s12)
                 .foregroundStyle(Color.danger)
                 .background(.regularMaterial)
-            } else if recorder.problemUnseen, let problem = recorder.problem, !meetings {
+            } else if recorder.problemUnseen, let problem = recorder.problem, place != .meetings {
                 // A recording that stopped early is said until Meetings is opened, not only inside it.
-                Button { meetings = true } label: {
+                Button { place = .meetings } label: {
                     Label(problem, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
                         .lineLimit(2)
@@ -51,31 +51,22 @@ struct IOSRoot: View {
                 .accessibilityHint("Opens Meetings")
             }
         }
-        .onChange(of: meetings) { _, open in if open { recorder.markProblemSeen() } }
-        .fullScreenCover(isPresented: $meetings) {
-            IOSMeetingsScreen(client: model.session?.store?.client, recorder: recorder, model: model)
+        .onChange(of: place) { _, shown in
+            if shown == .meetings { recorder.markProblemSeen() }
+            if shown != .reminders { model.openReminder = nil }
         }
-        .onChange(of: model.openMeeting, initial: true) { _, meeting in
-            if meeting != nil { meetings = true }
-        }
-        // Reminders over everything, as Meetings: opened from the sidebar's row, the phone's due line or a notification.
-        .sheet(isPresented: $reminders, onDismiss: { model.openReminder = nil }) {
-            if let store = model.session?.store {
-                RemindersScreen(client: store.client, focus: model.openReminder) { reminders = false }
-                    .environment(store)
-            }
-        }
-        .onChange(of: model.openReminder, initial: true) { _, reminder in
-            if reminder != nil { reminders = true }
-        }
+        // A notification about a meeting or a reminder shows it.
+        .onChange(of: model.openMeeting, initial: true) { _, meeting in if meeting != nil { place = .meetings } }
+        .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { place = .reminders } }
     }
 }
 
 struct ChatsLayout: View {
     let session: SHAFTSession
     let store: InstancesStore
-    @Binding var meetings: Bool
-    @Binding var reminders: Bool
+    let recorder: IOSMeetingRecorder
+    /// What shows where the chat does: the chat, Meetings or Reminders.
+    @Binding var place: SidebarPlace
     @Environment(AppModel.self) private var model
     @AppStorage("chat.last") private var last = ""
     @State private var selection: ChatSelection?
@@ -106,9 +97,18 @@ struct ChatsLayout: View {
             }
         }
         .environment(shell)
-        .environment(\.chatCovered, switching || settings || meetings || reminders)
+        .environment(\.chatCovered, switching || settings || place != .chat)
         .sheet(isPresented: $settings) { SettingsView(session: session) }
         .onChange(of: model.openReminder) { _, reminder in if reminder != nil { switching = false } }
+        .onChange(of: model.openMeeting) { _, meeting in if meeting != nil { switching = false } }
+        // Whatever set it (the sidebar, a notification, the recording banner): an earlier chat pushed over the last
+        // one goes, and a collapsed iPad split shows the pane (review 2026-11-30).
+        .onChange(of: place) { _, shown in
+            guard shown != .chat else { return }
+            inspectorRestore?.cancel()
+            path.removeAll()
+            compactColumn = .detail
+        }
         .onAppear(perform: restore)
         .onDisappear { inspectorRestore?.cancel() }
         .onChange(of: shell.screen.map(ObjectIdentifier.init)) {
@@ -135,9 +135,13 @@ struct ChatsLayout: View {
                 .navigationDestination(for: ArchivedRoute.self) { route in
                     ArchivedChatView(route: route) { path.removeAll() }
                 }
+                // Meetings and Reminders pushed over the chat, Back returning to it (HIG: a destination is pushed on
+                // a phone, not presented over it).
+                .navigationDestination(isPresented: shows(.meetings)) { meetingsScreen(.stack) }
+                .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
         }
         .environment(\.openConversationSwitcher, { switching = true })
-        .environment(\.openReminders, { reminders = true })
+        .environment(\.openReminders, { place = .reminders })
         .sheet(isPresented: $switching, onDismiss: {
             if let pin = artifactAfterSwitcher {
                 artifactAfterSwitcher = nil
@@ -145,11 +149,11 @@ struct ChatsLayout: View {
             }
             if meetingsAfterSwitcher {
                 meetingsAfterSwitcher = false
-                meetings = true
+                place = .meetings
             }
             if remindersAfterSwitcher {
                 remindersAfterSwitcher = false
-                reminders = true
+                place = .reminders
             }
         }) {
             NavigationStack {
@@ -183,10 +187,14 @@ struct ChatsLayout: View {
 
     private var pad: some View {
         NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
-            InstancesList(selection: Binding(get: { selection }, set: { chosen in if let chosen { open(chosen) } }),
+            // No chat row is chosen while Meetings or Reminders show: a tap on the chat last shown opens it again.
+            InstancesList(selection: Binding(get: { place == .chat ? selection : nil },
+                                             set: { chosen in if let chosen { open(chosen) } }),
                           settings: { settings = true },
-                          meetings: session.isDemo ? nil : { meetings = true },
-                          reminders: { reminders = true },
+                          meetings: session.isDemo ? nil : { show(.meetings) },
+                          reminders: { show(.reminders) },
+                          place: place,
+                          recordingSince: recorder.started,
                           openArtifact: { pin in
                               showInstance(pin.instance)
                               store.artifactRequest = pin
@@ -194,7 +202,7 @@ struct ChatsLayout: View {
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 380)
         } detail: {
             NavigationStack(path: $path) {
-                chat
+                padDetail
                     .navigationDestination(for: ArchivedRoute.self) { route in
                         // The stack's environment does not reach its pushed views (found on the Mac): an
                         // earlier chat's screen needs the shell for its own documents.
@@ -209,7 +217,7 @@ struct ChatsLayout: View {
         // The documents beside the chat, outside its navigation stack (ChatShell): inside it, their own pages
         // were pushed onto the chat's stack.
         .documentsInspector(shell, store: store,
-                            isPresented: Binding(get: { inspector }, set: inspectorChanged))
+                            isPresented: Binding(get: { place == .chat && inspector }, set: inspectorChanged))
         // The system turns an inspector into a sheet at compact width, keeping what it shows. It would stay beside the
         // chat down to about 680 pt: under 700 there is no room for both (spec §5), so that band reads as compact.
         .environment(\.horizontalSizeClass, shell.documentsCover ? .compact : .regular)
@@ -279,6 +287,39 @@ struct ChatsLayout: View {
         if !open || !sidebarLeaving { inspector = open }
     }
 
+    /// The iPad's detail pane: the chat chosen, Meetings or Reminders.
+    @ViewBuilder
+    private var padDetail: some View {
+        switch place {
+        case .chat: chat
+        case .meetings: meetingsScreen(.pane)
+        case .reminders: remindersScreen
+        }
+    }
+
+    private func meetingsScreen(_ layout: MeetingsLayout) -> some View {
+        IOSMeetingsScreen(client: store.client, recorder: recorder, model: model, layout: layout)
+            .id(ObjectIdentifier(store.client))
+    }
+
+    private var remindersScreen: some View {
+        RemindersScreen(client: store.client, focus: model.openReminder)
+            .environment(store)
+    }
+
+    /// Whether `shown` is pushed over the phone's chat; Back sets the chat again.
+    private func shows(_ shown: SidebarPlace) -> Binding<Bool> {
+        Binding(get: { place == shown }, set: { if !$0, place == shown { place = .chat } })
+    }
+
+    /// Meetings or Reminders in the iPad's detail pane, the sidebar's choice.
+    private func show(_ shown: SidebarPlace) {
+        inspectorRestore?.cancel()
+        path.removeAll()
+        place = shown
+        compactColumn = .detail
+    }
+
     @ViewBuilder
     private var chat: some View {
         if !store.loaded, let error = store.error {
@@ -301,14 +342,18 @@ struct ChatsLayout: View {
         switching = false
         settings = false
         meetingsAfterSwitcher = false
-        meetings = false
+        remindersAfterSwitcher = false
+        place = .chat
         path.removeAll()
         open(ChatSelection(target.instance, target.ref))
     }
 
-    private func open(_ chosen: ChatSelection) {
+    /// Show `chosen`. `showing: false` only chooses it (the chat restored at launch), leaving Meetings or Reminders on
+    /// screen when a notification opened one.
+    private func open(_ chosen: ChatSelection, showing: Bool = true) {
         inspectorRestore?.cancel()
-        if selection != chosen { path.removeAll() }
+        if selection != chosen || (showing && place != .chat) { path.removeAll() }
+        if showing { place = .chat }
         SidebarDisclosure.set(chosen.instance, expanded: true)
         selection = ChatSelection.settled(chosen.instance, store.resolve(chosen))
         last = chosen.instance
@@ -321,6 +366,7 @@ struct ChatsLayout: View {
         path.removeAll()
         // The chat on screen when it is that instance's and still open (a thread that ended reads as earlier)
         if let shown = selection, shown.instance == instance, !store.resolve(shown).isEarlier {
+            place = .chat                    // from Meetings or Reminders too: the artifact shows in that chat
             compactColumn = .detail
         } else {
             open(ChatSelection(instance))
@@ -336,7 +382,7 @@ struct ChatsLayout: View {
         }
         guard selection == nil, !store.instances.isEmpty else { return }
         let names = store.instances.map(\.name)
-        open(ChatSelection(names.contains(last) ? last : names[0]))
+        open(ChatSelection(names.contains(last) ? last : names[0]), showing: false)
     }
 }
 

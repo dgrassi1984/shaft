@@ -6,6 +6,7 @@ import Testing
 @MainActor
 struct MeetingsStoreTests {
     nonisolated private static let id = "m-20261125-1402-00af"
+    nonisolated private static let secondID = "m-20261125-1403-00bf"
     nonisolated private static let base = "/app/v1/meetings"
     nonisolated private static let detail = "\(base)/\(id)"
     nonisolated private static let gallery = "/app/v1/speakers"
@@ -13,8 +14,11 @@ struct MeetingsStoreTests {
     nonisolated private static let segment = #"{"start":1.25,"end":8.5,"channel":2,"speaker":"S2","lang":"en","text":"Hello","words":[{"w":"Hello","start":1.25,"end":1.75}]}"#
     nonisolated private static let person = #"{"id":"p-12345678","name":"Ada","created":"2026-11-25T14:02:31+01:00","count":2}"#
 
-    nonisolated private static func metadata(_ state: String, transcript: String? = nil) -> String {
+    nonisolated private static func metadata(
+        _ state: String, id: String = MeetingsStoreTests.id, transcript: String? = nil, audioDeleted: String? = nil
+    ) -> String {
         let transcriptField = transcript.map { ", \"transcript\": \($0)" } ?? ""
+        let audioDeletedField = audioDeleted.map { ", \"audio_deleted\": \"\($0)\"" } ?? ""
         return """
         {
           "id": "\(id)", "title": "Planning", "created": "2026-11-25T14:02:31+01:00",
@@ -22,7 +26,7 @@ struct MeetingsStoreTests {
           "mode": "online", "device": "example", "account": null, "state": "\(state)",
           "error": null, "size": 10, "sha256": null, "ext": "m4a", "channels": null,
           "chunk_size": 8388608, "chunks_received": [],
-          "processed_with": \(state == "ready" ? processing : "null")\(transcriptField)
+          "processed_with": \(state == "ready" ? processing : "null")\(transcriptField)\(audioDeletedField)
         }
         """
     }
@@ -237,6 +241,102 @@ struct MeetingsStoreTests {
 
         let deletes = server.requests.filter { $0.method == "DELETE" }
         #expect(deletes.map { $0.query("forget_voices") } == ["1", nil])
+    }
+
+    @Test func decodesAudioDeletedWhenPresentAndLeavesItNilWhenAbsent() throws {
+        let decoder = SHAFTJSON.decoder()
+        let before = try decoder.decode(Meeting.self, from: Data(Self.metadata("ready").utf8))
+        let after = try decoder.decode(Meeting.self, from: Data(Self.metadata(
+            "ready", audioDeleted: "2026-11-25T14:02:31+01:00").utf8))
+        #expect(before.audioDeleted == nil)
+        #expect(after.audioDeleted == before.created)
+    }
+
+    @Test func bulkDeleteRemovesAllSelectedMeetingsInRequestOrder() async {
+        let ids = [Self.id, Self.secondID]
+        let rows = ids.map { Self.metadata("ready", id: $0) }.joined(separator: ",")
+        let server = StubServer { request in
+            if request.method == "GET", request.path == Self.base {
+                return .json(200, "{\"meetings\":[\(rows)]}")
+            }
+            guard request.method == "DELETE", request.query("forget_voices") == "1",
+                  let id = ids.first(where: { request.path == "\(Self.base)/\($0)" }) else { return Self.unexpected }
+            return .json(200, #"{"id":"\#(id)","deleted":true}"#)
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.refresh()
+        #expect(store.meetings.map(\.id) == ids)
+
+        await store.delete(ids, forgetVoices: true)
+
+        #expect(store.meetings.isEmpty)
+        #expect(store.actionError == nil)
+        #expect(server.requests.filter { $0.method == "DELETE" }.map(\.path) == ids.map { "\(Self.base)/\($0)" })
+    }
+
+    /// Bug (review 2026-11-30): a bulk delete stopped at the first failed request, so a meeting already deleted
+    /// elsewhere (404) kept the ones after it from ever being tried, and stayed in the list to fail every retry.
+    @Test func bulkDeleteGoesPastAMeetingAlreadyGoneAndTriesEveryOne() async {
+        let third = "m-20261125-1500-cccc"
+        let ids = [Self.id, Self.secondID, third]
+        let rows = ids.map { Self.metadata("ready", id: $0) }.joined(separator: ",")
+        let server = StubServer { request in
+            if request.method == "GET", request.path == Self.base {
+                return .json(200, "{\"meetings\":[\(rows)]}")
+            }
+            guard request.method == "DELETE", let id = ids.first(where: { request.path == "\(Self.base)/\($0)" }) else {
+                return Self.unexpected
+            }
+            if id == Self.secondID {
+                return .json(404, #"{"error":{"code":"not_found","message":"No such meeting."}}"#)
+            }
+            return .json(200, #"{"id":"\#(id)","deleted":true}"#)
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.refresh()
+
+        await store.delete(ids, forgetVoices: false)
+
+        #expect(store.meetings.isEmpty, "the one already gone left the list too")
+        #expect(store.actionError == nil)
+        #expect(server.requests.filter { $0.method == "DELETE" }.count == 3, "every meeting was tried")
+    }
+
+    @Test func bulkAudioDeleteUpdatesRowsInPlaceAndKeepsTheOpenTranscript() async {
+        let ids = [Self.id, Self.secondID]
+        let rows = ids.map { Self.metadata("ready", id: $0) }.joined(separator: ",")
+        let timestamp = "2026-11-25T14:02:31+01:00"
+        let deleted = Mutex(Set<String>())
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", Self.base):
+                return .json(200, "{\"meetings\":[\(rows)]}")
+            case ("GET", Self.detail):
+                let date = deleted.withLock { $0.contains(Self.id) } ? timestamp : nil
+                return .json(200, Self.metadata("ready", transcript: Self.transcript(), audioDeleted: date))
+            case ("DELETE", "\(Self.detail)/audio"), ("DELETE", "\(Self.base)/\(Self.secondID)/audio"):
+                let id = request.path == "\(Self.detail)/audio" ? Self.id : Self.secondID
+                _ = deleted.withLock { $0.insert(id) }
+                return .json(200, Self.metadata("ready", id: id, audioDeleted: timestamp))
+            default:
+                return Self.unexpected
+            }
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.refresh()
+        await store.load(Self.id)
+        let originalSegments = store.segments
+        #expect(originalSegments.count == 1)
+
+        await store.deleteAudio(Array(ids.reversed()))
+
+        #expect(store.actionError == nil)
+        #expect(store.meetings.map(\.id) == ids)
+        #expect(store.meetings.map(\.audioDeleted) == store.meetings.map { Optional($0.created) })
+        #expect(store.detail?.audioDeleted == store.meetings.first?.audioDeleted)
+        #expect(store.segments == originalSegments)
+        #expect(server.requests.filter { $0.method == "DELETE" }.map(\.path) ==
+                ids.reversed().map { "\(Self.base)/\($0)/audio" })
     }
 
     @Test func decodesServerTranscriptAndLoadsTheLastPage() async throws {

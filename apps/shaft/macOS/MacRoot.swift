@@ -7,6 +7,8 @@ import SwiftUI
 @MainActor
 @Observable
 final class MacState {
+    /// What the detail pane shows: the chat chosen, Meetings or Reminders.
+    var place: SidebarPlace = .chat
     /// The instance whose chat is shown, and which of its conversations (nil: its default, `InstancesStore.resolve`).
     var selection: ChatSelection?
     /// Earlier chats pushed over the current one.
@@ -19,12 +21,13 @@ final class MacState {
     let menu = MacMenu()
     @ObservationIgnored var openWindow: OpenWindowAction?
 
-    /// The screen of the chat on display.
-    var screen: ChatScreenModel? { shell.screen }
+    /// The screen of the chat on display; none while Meetings or Reminders show (the shell keeps the last chat's,
+    /// and the menu's chat commands acted on that hidden chat: review 2026-11-30).
+    var screen: ChatScreenModel? { place == .chat ? shell.screen : nil }
 
     /// The current chat's screen, not an earlier chat's: what sending, Stop and End act on.
     var currentScreen: ChatScreenModel? {
-        guard let screen = shell.screen, !screen.archived else { return nil }
+        guard let screen, !screen.archived else { return nil }
         return screen
     }
 
@@ -32,9 +35,11 @@ final class MacState {
         open(ChatSelection(name))
     }
 
-    /// Show `chosen`: an instance's default conversation, or one thread of it.
-    func open(_ chosen: ChatSelection) {
-        if selection != chosen { path.removeAll() }
+    /// Show `chosen`: an instance's default conversation, or one thread of it. `showing: false` only chooses it (the
+    /// chat restored at launch), leaving Meetings or Reminders on screen when a notification opened one.
+    func open(_ chosen: ChatSelection, showing: Bool = true) {
+        if selection != chosen || (showing && place != .chat) { path.removeAll() }
+        if showing { place = .chat }
         SidebarDisclosure.set(chosen.instance, expanded: true)
         selection = store.map { ChatSelection.settled(chosen.instance, $0.resolve(chosen)) } ?? chosen
         UserDefaults.standard.set(chosen.instance, forKey: "chat.last")
@@ -103,16 +108,22 @@ final class MacState {
         }
     }
 
-    /// Bring the Meetings window to the front (a tapped meeting notification), opening it when it is closed.
-    func bringMeetingsForward() {
+    /// Show Meetings or Reminders in the window's detail pane, the window brought to the front (a notification about
+    /// one, the Meeting menu's Show Meetings).
+    func show(_ place: SidebarPlace) {
+        if place != .chat { path.removeAll() }
+        self.place = place
+        bringForward()
+    }
+
+    /// Meetings in a window of their own, beside a chat (the Meetings row's Open in New Window).
+    func openMeetingsWindow() {
         NSApp.activate()
         if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix(MeetingsWindow.windowID) == true }) {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
-        } else if let openWindow {
-            openWindow(id: MeetingsWindow.windowID)
         } else {
-            bringForward()
+            openWindow?(id: MeetingsWindow.windowID)
         }
     }
 
@@ -146,6 +157,7 @@ struct MacRoot: View {
     let model: AppModel
     let state: MacState
     let setup: MacSetup
+    let recorder: MeetingRecorder
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -164,7 +176,7 @@ struct MacRoot: View {
                 LocalPairingView(setup: setup, session: session)
             } else {
                 SessionRoot(model: model) { session, store in
-                    MacChats(session: session, store: store, state: state)
+                    MacChats(session: session, store: store, state: state, recorder: recorder)
                         .task { await VoiceReporter.atLaunch(client: store.client) }
                 }
             }
@@ -180,8 +192,6 @@ struct MacRoot: View {
         .containerBackground(Color.canvas, for: .window)
         .onAppear {
             state.openWindow = openWindow
-            // A meeting notification clicked at launch, before the window could open Meetings: open it now.
-            if model.openMeeting != nil { state.bringMeetingsForward() }
         }
         // shaft://chat/<instance>[/<cid>]: the chat a notification click opens, from a link too.
         .onOpenURL { url in
@@ -195,6 +205,7 @@ struct MacChats: View {
     let session: SHAFTSession
     let store: InstancesStore
     let state: MacState
+    let recorder: MeetingRecorder
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
     @State private var presence = MacPresence()
@@ -203,18 +214,20 @@ struct MacChats: View {
     @State private var sidebarYielded = false
     /// The sidebar's width as last shown: it can be dragged wider than its usual 260.
     @State private var sidebarWidth: CGFloat = 260
-    /// Reminders, opened from the sidebar's row or a reminder's notification.
-    @State private var reminders = false
 
     var body: some View {
         @Bindable var state = state
         NavigationSplitView(columnVisibility: $columns) {
-            InstancesList(selection: Binding(get: { state.selection }, set: { chosen in
+            // No chat row is chosen while Meetings or Reminders show: a click on the chat last shown opens it again.
+            InstancesList(selection: Binding(get: { state.place == .chat ? state.selection : nil }, set: { chosen in
                               if let chosen { state.open(chosen) }
-                          }), settings: { openSettings() }, reminders: { reminders = true }, openArtifact: { pin in
+                          }), settings: { openSettings() }, meetings: { state.show(.meetings) },
+                          reminders: { state.show(.reminders) }, place: state.place,
+                          recordingSince: recorder.recordingStarted,
+                          meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { pin in
                               // The instance's chat on screen when it is that instance's, else its Main
                               state.path.removeAll()
-                              if let shown = state.selection, shown.instance == pin.instance,
+                              if state.place == .chat, let shown = state.selection, shown.instance == pin.instance,
                                  !store.resolve(shown).isEarlier {
                                   // the chat on screen is that instance's and open: it shows the artifact
                               } else {
@@ -228,7 +241,7 @@ struct MacChats: View {
                 .navigationSplitViewColumnWidth(min: ChatShell.sidebarMinimum, ideal: 260, max: 360)
         } detail: {
             NavigationStack(path: $state.path) {
-                chat
+                detail
                     .navigationDestination(for: ArchivedRoute.self) { route in
                         // The stack's environment does not reach its pushed views: an earlier chat's screen needs the
                         // shell too, or the documents and the menus stay on the current chat's.
@@ -246,8 +259,8 @@ struct MacChats: View {
             // guard ended the app (crash of 2026-11-04, a document opened from the chat).
             .navigationSplitViewColumnWidth(min: MacRoot.splitChatMinimum, ideal: 700)
         }
-        // The documents beside the chat, outside its navigation stack (ChatShell).
-        .documentsInspector(state.shell, store: store)
+        // The documents beside the chat, outside its navigation stack (ChatShell); none beside Meetings or Reminders.
+        .documentsInspector(state.shell, store: store, isPresented: state.place == .chat ? nil : .constant(false))
         .background(WindowReader { window in
             presence.track(window)
             window?.titlebarSeparatorStyle = .none   // the feed fades under the header (spec §2.4), not at a line
@@ -255,6 +268,12 @@ struct MacChats: View {
         .onChange(of: presence.width) { fitColumns() }
         .onChange(of: sidebarWidth) { fitColumns() }
         .onChange(of: state.screen?.showDocuments ?? false) { fitColumns() }
+        .onChange(of: state.place) { _, place in
+            // Whatever set it (the sidebar, a notification, a menu): an earlier chat pushed over the last one goes.
+            if place != .chat { state.path.removeAll() }
+            fitColumns()
+            if place != .reminders { model.openReminder = nil }
+        }
         .onChange(of: columns) { sidebarAsked() }
         .onAppear {
             state.store = store
@@ -271,11 +290,23 @@ struct MacChats: View {
         .onChange(of: model.openChat) { restore() }
         // Threads read: the default named by its thread, an ended thread given way.
         .onChange(of: store.threadStates) { settle() }
-        .sheet(isPresented: $reminders, onDismiss: { model.openReminder = nil }) {
-            RemindersScreen(client: store.client, focus: model.openReminder) { reminders = false }
+        // A notification about a reminder or a meeting shows it here (AppDelegate brings the window forward).
+        .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { state.place = .reminders } }
+        .onChange(of: model.openMeeting, initial: true) { _, meeting in if meeting != nil { state.place = .meetings } }
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        switch state.place {
+        case .chat:
+            chat
+        case .meetings:
+            MeetingsWindow(client: store.client, recorder: recorder, model: model, layout: .pane)
+                .id(ObjectIdentifier(store.client))
+        case .reminders:
+            RemindersScreen(client: store.client, focus: model.openReminder)
                 .environment(store)
         }
-        .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { reminders = true } }
     }
 
     @ViewBuilder
@@ -298,7 +329,7 @@ struct MacChats: View {
 
     /// Whether the sidebar has to leave room for the documents in this window.
     private var tight: Bool {
-        (state.screen?.showDocuments ?? false) && presence.width < ChatShell.threeColumnWidth(sidebar: sidebarWidth)
+        state.place == .chat && (state.screen?.showDocuments ?? false) && presence.width < ChatShell.threeColumnWidth(sidebar: sidebarWidth)
     }
 
     /// Sidebar, chat and documents need the window's width together: in a narrow one the sidebar gives way while the
@@ -340,7 +371,7 @@ struct MacChats: View {
         guard state.selection == nil, !store.instances.isEmpty else { return }
         let names = store.instances.map(\.name)
         let last = UserDefaults.standard.string(forKey: "chat.last") ?? ""
-        state.open(names.contains(last) ? last : names[0])
+        state.open(ChatSelection(names.contains(last) ? last : names[0]), showing: false)
     }
 
     private func settle() {

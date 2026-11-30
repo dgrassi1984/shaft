@@ -1825,7 +1825,7 @@ def _meeting_call(operation, *args, **kwargs):
 def _meeting_metadata(row: dict) -> dict:
     private = {"notified", "notification_owed", "ready_revision", "account_suggestion_dismissed"}
     public = {key: value for key, value in row.items() if key not in private}
-    return {**public, **{key: stamp(row[key]) for key in ("created", "started", "ended")}}
+    return {**public, **{key: stamp(row[key]) for key in ("created", "started", "ended", "audio_deleted") if key in row}}
 
 
 def _create_meeting(req: Request) -> Response:
@@ -1895,6 +1895,10 @@ def _delete_meeting(req: Request, meeting_id: str) -> Response:
     return _json(200, {"id": meeting_id, "deleted": True})
 
 
+def _delete_meeting_audio(req: Request, meeting_id: str) -> Response:
+    return _json(200, _meeting_metadata(_meeting_call(meetings.delete_audio, meeting_id)))
+
+
 def _meeting_flag(req: Request, key: str) -> bool:
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query, keep_blank_values=True)
     value = query.get(key, ["0"])
@@ -1946,6 +1950,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/meetings", {"GET": _list_meetings, "POST": _create_meeting}),
     (r"/meetings/proposals", {"GET": _meeting_proposals, "POST": _decide_meeting_proposal}),
     (rf"/meetings/{MEETING_ID}", {"GET": _show_meeting, "POST": _update_meeting, "DELETE": _delete_meeting}),
+    (rf"/meetings/{MEETING_ID}/audio", {"DELETE": _delete_meeting_audio}),
     (meetings.CHUNK_ROUTE, {"PUT": _meeting_chunk}),
     (rf"/meetings/{MEETING_ID}/upload", {"GET": _meeting_upload}),
     (rf"/meetings/{MEETING_ID}/finish", {"POST": _finish_meeting}),

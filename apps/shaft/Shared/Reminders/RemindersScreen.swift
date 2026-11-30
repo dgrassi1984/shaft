@@ -3,40 +3,36 @@ import SwiftUI
 
 /// Reminders (docs/app-api.md "Reminders"): what the instances set, and the operator's own. Due ones first, then the
 /// upcoming, then the finished; Done, Snooze, Cancel and Reopen act at once. New sets one of the operator's own: it
-/// always notifies him, and with an instance chosen that instance is told when it falls due too. Opened from the
-/// sidebar's Reminders row (the iPhone's chat switcher and due strip) and from a reminder's notification.
+/// always notifies him, and with an instance chosen that instance is told when it falls due too. Shown in the main
+/// window's detail pane, chosen from the sidebar's Reminders row (pushed on the phone, from its chat switcher and due
+/// strip) and from a reminder's notification. It sits in the navigation stack of the pane that shows it.
 struct RemindersScreen: View {
     let client: APIClient
     /// The reminder a notification tap named: shown highlighted.
     var focus: String? = nil
-    var close: () -> Void
     @State private var store: RemindersStore?
     @State private var composing = false
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let store { RemindersList(store: store, focus: focus) } else { ProgressView() }
-            }
-            .navigationTitle("Reminders")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close", action: close) }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { composing = true } label: { Label("New reminder", systemImage: "plus") }
-                }
-            }
-            .sheet(isPresented: $composing) {
-                if let store {
-                    NewReminderForm(store: store) { composing = false }
-                }
+        Group {
+            if let store { RemindersList(store: store, focus: focus) } else { ProgressView() }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.canvas)
+        .navigationTitle("Reminders")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { composing = true } label: { Label("New reminder", systemImage: "plus") }
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 480, idealWidth: 560, minHeight: 420, idealHeight: 560)
-        #endif
+        .sheet(isPresented: $composing) {
+            if let store {
+                NewReminderForm(store: store) { composing = false }
+            }
+        }
         .task {
             let store = self.store ?? RemindersStore(client: client)
             self.store = store

@@ -193,18 +193,18 @@ public final class MeetingsStore {
     public func file(_ id: String, account: String?, title: String?) async {
         await mutate {
             let updated = try await client.fileMeeting(id, account: account, title: title)
-            await applyFilingUpdate(updated, to: id)
+            await applyMetadataUpdate(updated, to: id)
         }
     }
 
     public func dismissAccountSuggestion(_ id: String) async {
         await mutate {
             let updated = try await client.dismissMeetingAccountSuggestion(id)
-            await applyFilingUpdate(updated, to: id)
+            await applyMetadataUpdate(updated, to: id)
         }
     }
 
-    private func applyFilingUpdate(_ updated: Meeting, to id: String) async {
+    private func applyMetadataUpdate(_ updated: Meeting, to id: String) async {
         if let index = meetings.firstIndex(where: { $0.id == id }) {
             invalidateListRefresh()
             meetings[index] = updated
@@ -231,8 +231,18 @@ public final class MeetingsStore {
     }
 
     public func delete(_ id: String, forgetVoices: Bool) async {
-        await mutate {
-            _ = try await client.deleteMeeting(id, forgetVoices: forgetVoices)
+        await delete([id], forgetVoices: forgetVoices)
+    }
+
+    /// Each meeting on its own: one that fails does not stop the others, and one already gone (404: deleted from
+    /// another device or window) leaves the list as deleted. What failed is said once, after all were tried.
+    public func delete(_ ids: [String], forgetVoices: Bool) async {
+        await each(ids) { id in
+            do {
+                _ = try await client.deleteMeeting(id, forgetVoices: forgetVoices)
+            } catch where APIError.from(error)?.status == 404 {
+                // gone already: it leaves the list as a deleted one does
+            }
             invalidateListRefresh()
             meetings.removeAll { $0.id == id }
             if requestedID == id {
@@ -244,6 +254,37 @@ public final class MeetingsStore {
                 detailError = nil
             }
         }
+    }
+
+    /// The audio of each meeting on its own, as `delete`; one already gone leaves the list.
+    public func deleteAudio(_ ids: [String]) async {
+        await each(ids) { id in
+            do {
+                let updated = try await client.deleteMeetingAudio(id)
+                await applyMetadataUpdate(updated, to: id)
+            } catch where APIError.from(error)?.status == 404 {
+                invalidateListRefresh()
+                meetings.removeAll { $0.id == id }
+            }
+        }
+    }
+
+    /// Run `action` for every id, through to the last; the failures are said together in `actionError`.
+    private func each(_ ids: [String], _ action: (String) async throws -> Void) async {
+        guard !mutating else { return }
+        mutating = true
+        actionError = nil
+        defer { mutating = false }
+        var failed: [String] = []
+        for id in ids {
+            do {
+                try await action(id)
+            } catch {
+                let title = meetings.first(where: { $0.id == id })?.title ?? id
+                failed.append("\(title.isEmpty ? id : title): \(APIError.from(error)?.message ?? error.localizedDescription)")
+            }
+        }
+        if !failed.isEmpty { actionError = failed.joined(separator: "\n") }
     }
 
     public func clip(_ id: String, label: String) async throws -> Data {

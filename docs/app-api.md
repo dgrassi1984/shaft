@@ -1890,6 +1890,7 @@ See [meeting storage and CLI](meetings.md).
 | POST | `/meetings/proposals` | `{id, approve}` | 200, decided proposal (§20.6) |
 | POST | `/meetings/<id>/reprocess` | | 200, queued meeting metadata (§20.4) |
 | DELETE | `/meetings/<id>` | Optional `?forget_voices=1` | 200, `{id, deleted: true}` (§20.4) |
+| DELETE | `/meetings/<id>/audio` | | 200, updated meeting metadata (§20.4) |
 | GET | `/meetings/<id>/clip` | `?speaker=<label>&n=0` | 200, `audio/wav` (§20.5) |
 | POST | `/meetings/<id>/speakers` | `{label, name}` or `{label, merge_into}` | 200, speaker entry with `label` (§20.5) |
 | GET | `/speakers` | | 200, `{people: [{id, name, created, count}]}` (§20.5) |
@@ -1962,6 +1963,12 @@ processing, and after a failed attempt. A successful attempt replaces it.
 
 Delete removes the meeting, including its audio or any saved chunks. Use `forget_voices=1` to also remove
 gallery samples learned from it. The flag defaults to `0`. Routes for an unknown meeting return `404 not_found`.
+
+`DELETE /meetings/<id>/audio` removes the audio and any saved chunks from a ready or failed meeting.
+It keeps the transcript, summary, and metadata. The metadata includes `audio_deleted`, the time of deletion
+in the same format as `created`. Repeating the request returns the metadata with the original deletion time.
+Other states return `409 refused`. After deletion, reprocessing and clip playback return `409 refused`; naming a
+speaker still works, its voiceprint being kept apart from the audio.
 
 ### 20.5 Speakers
 

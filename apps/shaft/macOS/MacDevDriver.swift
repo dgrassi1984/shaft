@@ -172,7 +172,7 @@ enum MacDevDriver {
             mouse(.leftMouseUp, at: centre)
         case "state":
             let chat = state.screen?.chat
-            log("chat=\(state.selection.map { [$0.instance, state.store?.resolve($0).seenID].compactMap { $0 }.joined(separator: "/") } ?? "-") archived=\(state.screen?.archived ?? false) draft=\(String(reflecting: chat?.draft.text ?? "")) quotes=\(chat?.draft.quotes.map(\.quote) ?? []) answers=\(chat?.draft.quotes.map(\.answer) ?? []) files=\(chat?.draft.attachments.map(\.name) ?? []) first=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") said=\(chat?.said ?? "-") error=\(chat?.actionError?.message ?? "-") visibleChat=\(model.visibleChat.map { [$0.instance, $0.cid].compactMap { $0 }.joined(separator: "/") } ?? "-") docs=\(state.screen?.showDocuments ?? false) dock=\(NSApp.dockTile.badgeLabel ?? "-") window=[key \(window?.isKeyWindow ?? false) occluded \(!(window?.occlusionState.contains(.visible) ?? false)) active \(NSApp.isActive)] replying=\(chat?.feed?.reply != nil) feed=\(chat?.feed != nil) polling=\(chat?.isPolling ?? false) connection=\(String(describing: chat?.connection)) queued=\(chat?.content?.queued.count ?? -1) unsent=\(chat?.unsent.count ?? -1)")
+            log("place=\(state.place) chat=\(state.selection.map { [$0.instance, state.store?.resolve($0).seenID].compactMap { $0 }.joined(separator: "/") } ?? "-") archived=\(state.screen?.archived ?? false) draft=\(String(reflecting: chat?.draft.text ?? "")) quotes=\(chat?.draft.quotes.map(\.quote) ?? []) answers=\(chat?.draft.quotes.map(\.answer) ?? []) files=\(chat?.draft.attachments.map(\.name) ?? []) first=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") said=\(chat?.said ?? "-") error=\(chat?.actionError?.message ?? "-") visibleChat=\(model.visibleChat.map { [$0.instance, $0.cid].compactMap { $0 }.joined(separator: "/") } ?? "-") docs=\(state.screen?.showDocuments ?? false) dock=\(NSApp.dockTile.badgeLabel ?? "-") window=[key \(window?.isKeyWindow ?? false) occluded \(!(window?.occlusionState.contains(.visible) ?? false)) active \(NSApp.isActive)] replying=\(chat?.feed?.reply != nil) feed=\(chat?.feed != nil) polling=\(chat?.isPolling ?? false) connection=\(String(describing: chat?.connection)) queued=\(chat?.content?.queued.count ?? -1) unsent=\(chat?.unsent.count ?? -1)")
         case "shot":
             shot(rest, dir: dir)
         case "titledetails":
@@ -490,6 +490,36 @@ enum MacDevDriver {
         case "quit":
             log("done")
             NSApp.terminate(nil)
+        case "place":
+            // What the sidebar's Meetings or Reminders row, or a chat's, shows in the detail pane (the rows are SwiftUI
+            // buttons a script cannot press).
+            switch rest {
+            case "meetings": state.show(.meetings)
+            case "reminders": state.show(.reminders)
+            default: if let chat = state.selection { state.open(chat) }
+            }
+            log("place \(state.place)")
+        case "tables":
+            // Each list in the window: its rows and their heights, left to right.
+            for table in descendants(of: window?.contentView).compactMap({ $0 as? NSTableView }) {
+                let heights = (0..<table.numberOfRows).map { Int(table.rect(ofRow: $0).height) }
+                log("list at x \(Int(table.convert(table.bounds, to: nil).minX)): rows \(table.numberOfRows) heights \(heights)")
+            }
+        case "tablerow":
+            // `<n> [cmd|shift]`: a click on row n of the rightmost list in the window (Meetings' beside the sidebar's).
+            let parts = rest.split(separator: " ").map(String.init)
+            guard let row = parts.first.flatMap(Int.init) else { return log("tablerow <n> [cmd|shift]") }
+            let tables = descendants(of: window?.contentView).compactMap { $0 as? NSTableView }
+                .filter { $0.window != nil && $0.numberOfRows > 0 }
+                .sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+            guard let table = tables.last, row < table.numberOfRows else { return log("no list with row \(row)") }
+            let rect = table.rect(ofRow: row)
+            let centre = table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            let flags: NSEvent.ModifierFlags = parts.contains("cmd") ? .command : parts.contains("shift") ? .shift : []
+            mouse(.leftMouseDown, at: centre, flags: flags)
+            mouse(.leftMouseUp, at: centre, flags: flags)
+            try? await Task.sleep(for: .milliseconds(300))
+            log("list rows \(table.numberOfRows), selected \(Array(table.selectedRowIndexes))")
         case "notify":
             // What `userNotificationCenter(_:didReceive:)` does with a click on a notification about `rest`.
             model.notificationTapped(instance: rest)
@@ -504,7 +534,7 @@ enum MacDevDriver {
     private static let codes: [String: (UInt16, String)] = [
         "return": (36, "\r"), "down": (125, "\u{F701}"), "up": (126, "\u{F700}"), ".": (47, "."), "slash": (44, "/"),
         "escape": (53, "\u{1B}"), "a": (0, "a"), "n": (45, "n"), "N": (45, "N"), "d": (2, "d"), "r": (15, "r"),
-        "e": (14, "e"), "E": (14, "E"), "y": (16, "y"), "Y": (16, "Y"),
+        "e": (14, "e"), "E": (14, "E"), "y": (16, "y"), "Y": (16, "Y"), "delete": (51, "\u{7F}"),
     ]
 
     private static func key(_ combo: String, literal: Bool = false) {
@@ -626,8 +656,9 @@ enum MacDevDriver {
         return NSPoint(x: end ? inWindow.maxX - 1 : inWindow.minX + 1, y: inWindow.midY)
     }
 
-    private static func mouse(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1, in target: NSWindow? = nil) {
-        guard let window = target ?? window, let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+    private static func mouse(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1, in target: NSWindow? = nil,
+                              flags: NSEvent.ModifierFlags = []) {
+        guard let window = target ?? window, let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags,
                                                          timestamp: ProcessInfo.processInfo.systemUptime,
                                                          windowNumber: window.windowNumber, context: nil,
                                                          eventNumber: 0, clickCount: clicks, pressure: 1) else { return }

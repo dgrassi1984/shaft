@@ -7,14 +7,15 @@ import SwiftUI
 /// meeting is shown before every start.
 struct MeetingMenuItems: View {
     let recorder: MeetingRecorder
-    @Environment(\.openWindow) private var openWindow
+    /// Meetings in the main window's detail pane, the window brought forward.
+    let show: () -> Void
+    /// Meetings in a window of their own.
+    let openWindow: () -> Void
 
     var body: some View {
-        Button("Show Meetings") {
-            NSApp.activate()
-            openWindow(id: MeetingsWindow.windowID)
-        }
-        .keyboardShortcut("m", modifiers: [.option, .command])
+        Button("Show Meetings", action: show)
+            .keyboardShortcut("m", modifiers: [.option, .command])
+        Button("Open Meetings in New Window", action: openWindow)
         Divider()
 
         switch recorder.phase {
