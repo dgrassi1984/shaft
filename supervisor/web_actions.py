@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta
 
 from . import actions
 from .web_pages import Html, h, join
@@ -76,7 +77,48 @@ def run(verb: str, form: dict, snap: dict, names: list[str], services: list[str]
         return 409, str(e)
 
 
+REMINDER_ACTIONS = ("reminder-create", "reminder-complete", "reminder-snooze", "reminder-cancel", "reminder-reopen")
+
+
+def _reminder_action(verb: str, form: dict, names: list[str]) -> tuple[int, str]:
+    from . import reminders
+
+    try:
+        if verb == "reminder-create":
+            instance = form.get("instance") or None
+            if instance is not None and instance not in names:
+                raise Refused(f"no instance {instance!r}")
+            reminders.create(instance, form.get("title"), form.get("due_at"), body=form.get("body", ""),
+                             by="operator")
+            return _ok("Reminder created.")
+        rid = form.get("id", "")
+        try:
+            rev = int(form["expect_rev"]) if "expect_rev" in form else None
+        except ValueError:
+            raise Refused("expect_rev must be an integer.") from None
+        if verb == "reminder-snooze":
+            preset = form.get("preset")
+            if preset == "tomorrow":
+                # Parse tomorrow as a local wall time so it uses tomorrow's offset.
+                tomorrow = datetime.now().date() + timedelta(days=1)
+                until = f"{tomorrow.isoformat()}T{reminders.TOMORROW_HOUR:02d}:00"
+                reminders.snooze(rid, by="operator", until=until, expect_rev=rev)
+            else:
+                reminders.snooze(rid, by="operator", preset=preset, expect_rev=rev)
+            return _ok("Reminder snoozed.")
+        if verb == "reminder-reopen":
+            reminders.reopen(rid, by="operator", expect_rev=rev)
+            return _ok("Reminder reopened.")
+        status = "done" if verb == "reminder-complete" else "cancelled"
+        reminders.finish(rid, status, by="operator", expect_rev=rev)
+        return _ok(f"Reminder marked {status}.")
+    except reminders.Refused as e:
+        raise Refused(str(e)) from None
+
+
 def _run(verb: str, form: dict, snap: dict, names: list[str], services: list[str]) -> tuple[int, str]:
+    if verb in REMINDER_ACTIONS:
+        return _reminder_action(verb, form, names)
     if verb in ("calendar-approve", "calendar-decline", "calendar-overreach"):
         from . import calendar_proposals
         try:
@@ -193,7 +235,7 @@ CHECK = {"calendar-approve": "Action approvals", "calendar-decline": "Action app
          "drive-remove": "Drive", "limit": "Access", "jobs": "Access", "share": "Access", "mail": "Access",
          "calendar": "Access", "gdrive": "Access", "gchat": "Access", "meetings": "Access", "shortcuts": "Access", "claude-notes": "Access", "reminders": "Access", "battery": "Access", "battery-switch": "Access", "settings-set": "Settings",
          "settings-unset": "Settings", "chat-stop": "this chat", "chat-end": "this chat", "orders-add": "Config",
-         "orders-drop": "Config"}
+         "orders-drop": "Config", **dict.fromkeys(REMINDER_ACTIONS, "Reminders")}
 
 
 def page_wait(server_s: float) -> int:

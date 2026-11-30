@@ -136,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         #endif
         model.registerForRemoteNotifications = { NSApplication.shared.registerForRemoteNotifications() }
+        Task { await ReminderNotification.install() }
         if MacDevSession.asksForNotifications {
             Task {
                 // APNs may change the token: register at every launch (§11.1).
@@ -203,8 +204,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let instance = NotificationContent.instance(from: userInfo)
         let cid = NotificationContent.cid(from: userInfo)
         let meeting = NotificationContent.meeting(from: userInfo)
+        let reminder = NotificationContent.reminder(from: userInfo)
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
+            if let reminder, ReminderNotification.action(response.actionIdentifier) != nil {
+                await actOnReminder(reminder, response.actionIdentifier)
+                return
+            }
             let request = NotificationQuestion.answer(actionIdentifier: response.actionIdentifier, userInfo: userInfo,
                 typedText: (response as? UNTextInputNotificationResponse)?.userText,
                 requestIdentifier: response.notification.request.identifier)
@@ -212,9 +218,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return
         }
         await MainActor.run {
-            model.notificationTapped(instance: instance, cid: cid, meeting: meeting)
-            if meeting != nil { state.bringMeetingsForward() } else { state.bringForward() }
+            model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder)
+            if meeting != nil && reminder == nil { state.bringMeetingsForward() } else { state.bringForward() }
         }
+    }
+
+    private func actOnReminder(_ reminder: String, _ action: String) async {
+        await model.actOnReminderNotification(reminder, actionIdentifier: action)
     }
 }
 

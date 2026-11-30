@@ -12,6 +12,9 @@ public final class InstancesStore {
     public private(set) var pins: [PinnedArtifact] = []
     /// The server keeps pins (it lists them): Pin is offered.
     public private(set) var pinsSupported = false
+    /// Due and active reminders and whether any instance may set them (the sidebar's Reminders row); nil from a server
+    /// before reminders.
+    public private(set) var reminders: ReminderCounts?
     /// An artifact to show in its instance's chat (a pinned row's tap): the chat screen of that instance takes it.
     public var artifactRequest: PinnedArtifact?
     /// Instances with something this device has not seen (§12): the app badge.
@@ -97,6 +100,7 @@ public final class InstancesStore {
                 }
                 instances = answer.instances
                 paused = answer.paused ?? []
+                reminders = answer.reminders
                 if pinsCurrent {
                     pins = answer.pins ?? []
                     pinsSupported = answer.pins != nil

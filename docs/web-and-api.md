@@ -719,6 +719,17 @@ Sources: [terminal selection](../supervisor/__main__.py),
 Browser and phone instructions describe the intended client workflow; device behavior
 has not been exercised as part of this documentation check.
 
+### Reminders
+
+The rail shows **Reminders** beside Chats when any instance has the **Reminders** Access switch on or an active
+reminder exists. The badge counts due reminders.
+
+On `/reminders`, **Due now** lists reminders whose fire time has passed, and **Upcoming** lists later ones.
+**Done/Cancelled** holds the last 30 days of finished reminders and starts collapsed. Use **New reminder**
+to set a date and time in the server Mac's local zone. Choose an instance if it should receive a note when the
+reminder falls due. Use **Done**, **Cancel**, or **Snooze** on an active reminder, and **Reopen** on a finished one.
+A notification opens the page at its reminder.
+
 ### Reply feedback
 
 Thumbs up and down beside a reply's Copy/Reply actions, and in its long-press or
@@ -863,6 +874,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | GET | `/i/<n>/files`, `/i/<n>/file`, `/i/<n>/transcript` | File browser, file download, and transcript detail |
 | GET | `/i/<n>/artifacts[?a=<slug>]`, `/i/<n>/artifact?a=<slug>`, `/fragment/artifacts/<n>?a=<slug>&part=list\|frame` | Artifacts tab, one artifact's sandboxed page (its own CSP; only as a frame of this site, `Sec-Fetch-Dest: iframe`), and the tab's two polled parts |
 | GET | `/calendar/proposals` | Pending approval queue |
+| GET | `/reminders[?reminder=<id>]`, `/fragment/reminders[?reminder=<id>]` | Reminder page and its refreshed list |
 | GET | `/experiments`, `/trials`, `/trials/<n>/<id>` | Experiment and trial pages |
 | GET | `/settings`, `/services` | Settings and service status |
 | GET | `/fragment/overview`, `/fragment/changelog`, `/fragment/rail`, `/fragment/calendar-proposals` | Incremental page fragments |

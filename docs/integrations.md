@@ -671,6 +671,16 @@ shaft mcp install                 # Claude Code (user scope) and Claude Desktop;
   holding one of SHAFT's own secrets is refused. The count is logged, never the value.
 - **Off**: `shaft claude-notes <name> off` refuses the next note; `shaft mcp uninstall` removes the server.
 
+## Reminders
+
+Turn on **Reminders** in an instance's **Access** page to let it make and manage its own reminders.
+The switch starts off. When a reminder falls due, the instance receives a note and a wake request.
+It can also ask SHAFT to notify the operator. Operator-created reminders always notify the operator.
+Turning the switch off leaves existing reminders due at their scheduled times.
+
+Use [Reminders in the web UI](web-and-api.md#reminders) to create, complete, snooze, cancel, or reopen reminders.
+The [command reference](cli.md#reminders) covers the Access switch in a terminal.
+
 ## The operator's Shortcuts (`shaft shortcuts`)
 
 An instance can run the Shortcuts you grant it, on the server Mac, as you: a shortcut that reads Apple Notes, turns

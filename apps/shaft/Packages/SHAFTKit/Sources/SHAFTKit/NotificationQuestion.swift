@@ -91,6 +91,24 @@ actor QuestionCategoryRegistry {
         return await task.value
     }
 
+    /// The reminder category (Done, Snooze), added when missing: the app adds it at launch, the extension before it
+    /// delivers a reminder (an extension may run before the app ever launched after an install).
+    func ensureReminderCategory() async {
+        let previous = pending
+        let task = Task {
+            _ = await previous?.value
+            let center = UNUserNotificationCenter.current()
+            var existing = await center.notificationCategories()
+            if !existing.contains(where: { $0.identifier == ReminderNotification.category }) {
+                existing.insert(ReminderNotification.notificationCategory)
+                center.setNotificationCategories(existing)
+            }
+            return true
+        }
+        pending = task
+        _ = await task.value
+    }
+
     private static func install(_ category: NotificationQuestion.Category) async -> Bool {
         let key = "shaft.question.categories"
         let center = UNUserNotificationCenter.current()

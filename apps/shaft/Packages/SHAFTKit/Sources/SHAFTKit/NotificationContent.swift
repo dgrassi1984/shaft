@@ -18,6 +18,12 @@ public enum NotificationContent {
         return meeting
     }
 
+    /// The reminder a notification is about (fallen due): the payload's `reminder`, for Done/Snooze and the tap.
+    public static func reminder(from userInfo: [AnyHashable: Any]) -> String? {
+        guard let reminder = userInfo["reminder"] as? String, !reminder.isEmpty else { return nil }
+        return reminder
+    }
+
     /// The thread a notification is about: the payload's `cid` (a chat id, or `"from"` for the From feed), or the one
     /// the extension found in the event it showed. Nil from a server before threads: the tap opens the instance's
     /// default conversation.
@@ -28,7 +34,8 @@ public enum NotificationContent {
 
     /// What to show for a push about `instance`: the newest queued event for it. Nil on any failure. `session` is for
     /// tests; the extension's own is ephemeral, with `timeout` on the whole fetch.
-    public static func fetch(instance: String?, cid: String? = nil, meeting: String? = nil, store: any CredentialStore,
+    public static func fetch(instance: String?, cid: String? = nil, meeting: String? = nil, reminder: String? = nil,
+                             store: any CredentialStore,
                              timeout: TimeInterval = 20, session: URLSession? = nil) async -> Filled? {
         guard let credential = try? store.load() else { return nil }
         let own: URLSession? = session == nil ? {
@@ -39,8 +46,9 @@ public enum NotificationContent {
         }() : nil
         defer { own?.finishTasksAndInvalidate() }
         let client = APIClient(credential: credential, session: session ?? own!)
-        guard let latest = try? await client.pushLatest(instance: instance, meeting: meeting) else { return nil }
-        return choose(latest, instance: instance, cid: cid, meeting: meeting)
+        guard let latest = try? await client.pushLatest(instance: instance, meeting: meeting, reminder: reminder)
+        else { return nil }
+        return choose(latest, instance: instance, cid: cid, meeting: meeting, reminder: reminder)
     }
 
     /// The event to show: the newest for `instance` (or the newest of all when the payload named none), of the thread
@@ -48,7 +56,13 @@ public enum NotificationContent {
     /// from another instance's chat would be wrong, so the title stays alone. A push about a meeting shows only that
     /// meeting's event.
     public static func choose(_ latest: PushLatest, instance: String?, cid: String? = nil,
-                              meeting: String? = nil) -> Filled? {
+                              meeting: String? = nil, reminder: String? = nil) -> Filled? {
+        if let reminder {   // a reminder's push shows only its own event, with Done and Snooze
+            guard let event = latest.events.last(where: { $0.reminder == reminder }) else { return nil }
+            var filled = Filled(title: event.title, body: event.body, badge: latest.badge, instance: nil)
+            filled.reminder = reminder
+            return filled
+        }
         if let meeting {
             guard let event = latest.events.last(where: { $0.meeting == meeting }) else { return nil }
             var filled = Filled(title: event.title, body: event.body, badge: latest.badge, instance: nil)
@@ -75,6 +89,8 @@ public enum NotificationContent {
         public var question: NotificationQuestion? = nil
         /// The meeting the event is about: kept in `userInfo["meeting"]`, so the tap opens it.
         public var meeting: String? = nil
+        /// The reminder the event is about: kept in `userInfo["reminder"]`, with the reminder category's actions.
+        public var reminder: String? = nil
 
         public init(title: String, body: String, badge: Int, instance: String?, cid: String? = nil) {
             self.title = title
@@ -95,6 +111,10 @@ public enum NotificationContent {
             if let cid { content.userInfo["cid"] = cid }
             if let meeting { content.userInfo["meeting"] = meeting }
             content.categoryIdentifier = ""
+            if let reminder {
+                content.userInfo["reminder"] = reminder
+                content.categoryIdentifier = ReminderNotification.category
+            }
             content.userInfo.removeValue(forKey: "question_file")
             content.userInfo.removeValue(forKey: "question_option_count")
             if let question {
@@ -123,14 +143,16 @@ public final class NotificationDelivery: @unchecked Sendable {
 
     /// Fetch the body and deliver. Runs `NotificationContent.fetch` with the shared Keychain credential.
     public func run(store: any CredentialStore, timeout: TimeInterval = 20) {
-        let (instance, cid, meeting) = lock.withLock {
+        let (instance, cid, meeting, reminder) = lock.withLock {
             (content.flatMap { NotificationContent.instance(from: $0.userInfo) },
              content.flatMap { NotificationContent.cid(from: $0.userInfo) },
-             content.flatMap { NotificationContent.meeting(from: $0.userInfo) })
+             content.flatMap { NotificationContent.meeting(from: $0.userInfo) },
+             content.flatMap { NotificationContent.reminder(from: $0.userInfo) })
         }
         Task {
-            let filled = await NotificationContent.fetch(instance: instance, cid: cid, meeting: meeting, store: store,
-                                                         timeout: timeout)
+            let filled = await NotificationContent.fetch(instance: instance, cid: cid, meeting: meeting,
+                                                         reminder: reminder, store: store, timeout: timeout)
+            if filled?.reminder != nil { await QuestionCategoryRegistry.shared.ensureReminderCategory() }
             await self.deliverAfterRegistration(filled) { category in
                 await QuestionCategoryRegistry.shared.register(category)
             }

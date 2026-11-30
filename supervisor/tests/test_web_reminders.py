@@ -1,0 +1,126 @@
+"""Reminder pages and actions through the paired browser's routes."""
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
+from unittest import mock
+
+from supervisor import core, reminders, web
+from supervisor.tests import test_web
+
+
+class WebRemindersTest(test_web.WebTest):
+    def setUp(self):
+        super().setUp()
+        self.now = datetime.now().astimezone().replace(second=0, microsecond=0)
+        self.clock = self.enterContext(mock.patch.object(reminders, "_now", return_value=self.now))
+        self.enterContext(mock.patch.object(web, "_names", return_value=["example"]))
+        self.enterContext(mock.patch.object(web, "_rail_chats", return_value={}))
+        self.cookie = self.paired()
+
+    def get(self, path):
+        response = self.req(path, cookie=self.cookie)
+        self.assertEqual(response.status, 200, response.body)
+        return response.body.decode()
+
+    def post(self, action, *, csrf=True, **fields):
+        headers = {"sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded"}
+        if csrf:
+            headers["x-csrf-token"] = self.csrf(self.cookie)
+        return self.req(f"/action/reminder-{action}", "POST", cookie=self.cookie,
+                        headers=headers, body=urlencode(fields).encode())
+
+    def make(self, title, when=timedelta(hours=2), *, instance=None, by="operator", body=""):
+        due_at = (self.now + when).astimezone(timezone.utc).isoformat()
+        return reminders.create(instance, title, due_at, by=by, body=body)
+
+    def test_rail_visibility_and_due_count_refresh(self):
+        url = "/fragment/rail?c=/reminders"
+        self.assertNotIn('href="/reminders"', self.get(url))
+        core.set_reminders_enabled("example", True)
+        fragment = self.get(url)
+        self.assertLess(fragment.index(">Chats<"), fragment.index('href="/reminders"'))
+        self.assertLess(fragment.index('href="/reminders"'), fragment.index('<details class="manage"'))
+        self.assertIn('aria-current="page">Reminders <span class="badge dim" aria-label="0 due">0', fragment)
+        core.set_reminders_enabled("example", False)
+        row = self.make("Follow up")
+        self.assertIn('class="badge dim" aria-label="0 due">0', self.get(url))
+        self.clock.return_value = self.now + timedelta(hours=3)
+        self.assertIn('class="badge bad" aria-label="1 due">1', self.get(url))
+        reminders.finish(row["id"], "done", by="operator")
+        self.assertNotIn('href="/reminders"', self.get(url))
+
+    def test_sections_metadata_and_push_target(self):
+        self.clock.return_value = self.now - timedelta(hours=2)
+        due = self.make("Due <call>", timedelta(hours=-1), instance="example", by="example", body="<first>\nsecond")
+        self.clock.return_value = self.now
+        upcoming = self.make("Upcoming task")
+        done = self.make("Finished task")
+        reminders.finish(done["id"], "done", by="operator")
+        cancelled = self.make("Cancelled task")
+        reminders.finish(cancelled["id"], "cancelled", by="operator")
+        self.clock.return_value = self.now - timedelta(days=31)
+        old = self.make("Old task", timedelta(days=-30))
+        reminders.finish(old["id"], "done", by="operator")
+        self.clock.return_value = self.now
+
+        page = self.get("/reminders")
+        self.assertIn('data-poll="/fragment/rail?c=/reminders"', page)
+        self.assertIn('<input type="datetime-local" name="due_at" required>', page)
+        self.assertIn('<option value="">None</option><option value="example">example</option>', page)
+        self.assertIn('<details class="panel" data-key="finished-reminders">', page)
+        self.assertIn("Done/Cancelled (last 30 days)", page)
+        self.assertNotIn("Old task", page)
+        due_section, rest = page.split("<h2>Due now</h2>")[1].split("<h2>Upcoming</h2>")
+        upcoming_section, finished = rest.split('<details class="panel" data-key="finished-reminders">')
+        self.assertIn("Due &lt;call&gt;", due_section)
+        self.assertIn("&lt;first&gt;\nsecond", due_section)
+        self.assertIn("Made by example · Operator notification off", due_section)
+        local = datetime.fromisoformat(due["fire_at"]).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+        self.assertIn(f'example · <time datetime="{due["fire_at"]}">{local}</time>', due_section)
+        self.assertIn(f'id="{upcoming["id"]}"', upcoming_section)
+        self.assertIn("Made by you · Operator notification on", upcoming_section)
+        self.assertIn("Finished task", finished)
+        self.assertIn("Cancelled task", finished)
+        self.assertEqual(finished.count('data-post="/action/reminder-reopen"'), 2)
+
+        target = reminders.reminder_url(done["id"])
+        page = self.get(target)
+        self.assertIn(f'id="{done["id"]}" data-reminder-target', page)
+        self.assertIn('<details class="panel" data-key="finished-reminders" open>', page)
+        self.assertIn(f'data-poll="/fragment{target}"', page)
+        self.assertIn(f'id="{done["id"]}" data-reminder-target', self.get(f"/fragment{target}"))
+
+    def test_actions_save_and_refresh(self):
+        when = (self.now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+        self.assertEqual(self.post("create", title="Follow up", due_at=when, instance="example", body="Details").status,
+                         200)
+        row, = reminders.listing()
+        self.assertEqual((row["title"], row["instance"], row["body"], row["created_by"], row["notify_operator"]),
+                         ("Follow up", "example", "Details", "operator", True))
+        self.assertEqual(row["due_at"], datetime.fromisoformat(when).astimezone().isoformat())
+        rid = row["id"]
+        for preset, at in (("15m", self.now + timedelta(minutes=15)), ("1h", self.now + timedelta(hours=1)),
+                           ("tomorrow", (self.now.replace(tzinfo=None) + timedelta(days=1)).replace(hour=9, minute=0).astimezone())):
+            with self.subTest(preset=preset):
+                result = self.post("snooze", id=rid, expect_rev=row["rev"], preset=preset)
+                self.assertEqual(result.status, 200, result.body)
+                row = reminders.get(rid)
+                self.assertEqual((row["status"], row["fire_at"]), ("snoozed", at.isoformat()))
+        for action, status in (("complete", "done"), ("reopen", "open"), ("cancel", "cancelled"), ("reopen", "open")):
+            with self.subTest(action=action, status=status):
+                result = self.post(action, id=rid, expect_rev=row["rev"])
+                self.assertEqual(result.status, 200, result.body)
+                row = reminders.get(rid)
+                self.assertEqual(row["status"], status)
+        self.assertIn("Follow up", self.get("/fragment/reminders"))
+
+    def test_past_time_is_refused_and_post_requires_csrf(self):
+        past = (self.now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+        refused = self.post("create", title="Too late", due_at=past)
+        self.assertEqual(refused.status, 409)
+        self.assertIn(b"is not in the future", refused.body)
+        self.assertEqual(reminders.listing(), [])
+
+        row = self.make("Keep open")
+        denied = self.post("complete", csrf=False, id=row["id"], expect_rev=row["rev"])
+        self.assertEqual(denied.status, 403)
+        self.assertEqual(reminders.get(row["id"])["status"], "open")

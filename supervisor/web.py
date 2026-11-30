@@ -877,6 +877,15 @@ def _get(req: Request, csrf: str) -> Response | None:
     if path == "/calendar/proposals":
         from . import calendar_proposals
         return _html(200, v.calendar_proposals_page(calendar_proposals.listing(), names, csrf))
+    if path in ("/reminders", "/fragment/reminders"):
+        from . import reminders
+        selected = qs.get("reminder", "")
+        if not reminders.ID.fullmatch(selected):
+            selected = ""
+        rows = reminders.listing(status="all", limit=sys.maxsize)
+        if path == "/reminders":
+            return _html(200, v.reminders_page(rows, names, csrf, selected))
+        return _html(200, v.reminders_body(rows, selected))
     if path == "/overview":
         return _html(200, web_pages.overview_page(overview(), csrf))
     if path == "/fragment/overview":

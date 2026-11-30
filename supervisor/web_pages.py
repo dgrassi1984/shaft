@@ -224,7 +224,7 @@ def pinned_rows(names: list[str], current: str = "", thread: str = "") -> Html:
 def rail(names: list[str], current: str = "", snap: dict | None = None, chats: dict | None = None,
          thread: str = "") -> Html:
     """Visible instances and their children retain server order; individual pauses are hidden."""
-    from . import core, web_seen
+    from . import core, reminders, web_seen
     from .web_actions import post_attrs
     from .web_views import pending_notes_html
     live = {i["name"]: i for i in (snap or {}).get("instances", [])}
@@ -272,15 +272,25 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
                        accessible=", ".join(x for x in [n, state, "unread" if main else ""] if x),
                        disclosure=disclosure, compose=icon("compose", 14), controls=_rail_controls(n), a=post_attrs("the chats"),
                        threads=thread_rows(n, threads, c.get("from_last") or "", thread if selected else "") if threads else Html("")))
+    counts = reminders.counts()
+    reminder_link = Html("")
+    if counts["open"] or any(core.reminders_enabled(n) for n in names):
+        due = counts["due"]
+        reminder_link = h('<a href="/reminders"{current}>Reminders <span class="badge {tone}" '
+                          'aria-label="{due} due">{due}</span></a>',
+                          current=Html(' class="on" aria-current="page"') if current == "/reminders" else "",
+                          tone="bad" if due else "dim", due=due)
     alerts = len((snap or {}).get("alerts") or [])
     manage = [h('<a href="{href}" class="{on}">{label}{badge}</a>', href=href, label=label,
                 on="on" if current in (href, href.strip("/")) else "",
                 badge=h(' <span class="badge bad" title="alerts">{n}</span>', n=alerts) if href == "/overview" and alerts else Html(""))
               for href, label in MANAGE]
     return h('{pins}<div class="railheading"><span class="group">Chats</span><button type="button" class="railedit" '
-             'data-rail-edit aria-pressed="false">Edit</button></div>{items}'
+             'data-rail-edit aria-pressed="false">Edit</button></div>{items}{reminders}'
              '<details class="manage" data-key="manage"{opened}><summary>Manage{chevron}</summary>{manage}{version}</details>',
-             pins=pinned_rows([n for n in names if not core.paused_alone(n)], current, thread), items=join(items), manage=join(manage), version=_nav_version(current), chevron=icon("back", 12), opened="" if current.startswith("i:") else Html(" open"))
+             pins=pinned_rows([n for n in names if not core.paused_alone(n)], current, thread), items=join(items),
+             reminders=reminder_link, manage=join(manage), version=_nav_version(current), chevron=icon("back", 12),
+             opened="" if current.startswith("i:") else Html(" open"))
 
 
 def _nav_version(current: str) -> Html:

@@ -110,6 +110,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var meetingsUnfiled: Bool?
     /// Whether the operator's Claude sessions may leave notes, nil on older servers.
     public var claudeNotes: Bool?
+    /// Whether it may set reminders (shown in Reminders), nil on older servers.
+    public var reminders: Bool?
     /// The operator's Shortcuts it may run on the server Mac, nil on older servers.
     public var shortcuts: [ShortcutGrant]?
     /// Every shortcut on the server Mac (empty when they could not be listed), nil on older servers.

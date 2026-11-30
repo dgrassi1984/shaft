@@ -570,6 +570,8 @@ struct InstancesList: View {
     @Binding var selection: ChatSelection?
     var settings: () -> Void
     var meetings: (() -> Void)? = nil
+    /// Open Reminders; the row shows only when an instance may set reminders or one is active.
+    var reminders: (() -> Void)? = nil
     /// Show a pinned artifact in its instance's chat (§10.9); nil: no Pinned section.
     var openArtifact: ((PinnedArtifact) -> Void)? = nil
     @Environment(InstancesStore.self) private var store
@@ -583,6 +585,9 @@ struct InstancesList: View {
 
     var body: some View {
         List(selection: $selection) {
+            if let reminders, let counts = store.reminders, counts.shown {
+                RemindersRow(counts: counts, open: reminders)
+            }
             if let meetings {
                 Button(action: meetings) { Label("Meetings", systemImage: "mic") }
             }

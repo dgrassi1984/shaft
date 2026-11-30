@@ -3491,7 +3491,7 @@ class Broker:
         """Reminders are the operator's switch per instance (core.reminders_enabled), read on every call: in the
         instance's own runs and its trial replays (simulated there), never in a battery exam."""
         from .core import reminders_enabled
-        return self.grants_allowed and reminders_enabled(self.name)
+        return getattr(self, "grants_allowed", False) and reminders_enabled(self.name)
 
     def _reminder_source(self) -> dict | None:
         return {"cid": self.talk_id} if self.talk_id else {"run": self.run_kind} if self.run_kind else None

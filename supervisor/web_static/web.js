@@ -3126,6 +3126,7 @@
       if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "center" });
     }
     fitViewport();
+    document.querySelector("[data-reminder-target]")?.scrollIntoView({ block: "start" });
     if ("serviceWorker" in navigator) {             // the app's shell: offline page and cached static files
       navigator.serviceWorker.register("/sw.js").catch(() => { /* not over https, or refused: the page works */ });
     }

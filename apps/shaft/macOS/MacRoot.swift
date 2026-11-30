@@ -203,13 +203,15 @@ struct MacChats: View {
     @State private var sidebarYielded = false
     /// The sidebar's width as last shown: it can be dragged wider than its usual 260.
     @State private var sidebarWidth: CGFloat = 260
+    /// Reminders, opened from the sidebar's row or a reminder's notification.
+    @State private var reminders = false
 
     var body: some View {
         @Bindable var state = state
         NavigationSplitView(columnVisibility: $columns) {
             InstancesList(selection: Binding(get: { state.selection }, set: { chosen in
                               if let chosen { state.open(chosen) }
-                          }), settings: { openSettings() }, openArtifact: { pin in
+                          }), settings: { openSettings() }, reminders: { reminders = true }, openArtifact: { pin in
                               // The instance's chat on screen when it is that instance's, else its Main
                               state.path.removeAll()
                               if let shown = state.selection, shown.instance == pin.instance,
@@ -269,6 +271,11 @@ struct MacChats: View {
         .onChange(of: model.openChat) { restore() }
         // Threads read: the default named by its thread, an ended thread given way.
         .onChange(of: store.threadStates) { settle() }
+        .sheet(isPresented: $reminders, onDismiss: { model.openReminder = nil }) {
+            RemindersScreen(client: store.client, focus: model.openReminder) { reminders = false }
+                .environment(store)
+        }
+        .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { reminders = true } }
     }
 
     @ViewBuilder

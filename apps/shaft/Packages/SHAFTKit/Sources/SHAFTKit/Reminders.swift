@@ -1,0 +1,245 @@
+import Foundation
+import Observation
+import UserNotifications
+
+/// A reminder the supervisor keeps (docs/app-api.md "Reminders"): set by an instance, which decides whether it notifies
+/// the operator, or by the operator, whose own always do.
+public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    /// The instance it belongs to (told when it falls due); nil for the operator's own reminder for himself.
+    public var instance: String?
+    public var title: String
+    public var body: String?
+    public var dueAt: Date
+    /// When it fires next: its snooze, else its due time.
+    public var fireAt: Date
+    /// Active and past its fire time.
+    public var due: Bool
+    public var status: String
+    public var snoozedUntil: Date?
+    public var notifyOperator: Bool
+    /// "instance" or "operator".
+    public var createdBy: String
+    public var completedBy: String?
+    public var completedAt: Date?
+    public var note: String?
+    public var rev: Int
+
+    public var active: Bool { status == "open" || status == "snoozed" }
+
+    public init(id: String, instance: String?, title: String, body: String? = nil, dueAt: Date, fireAt: Date,
+                due: Bool, status: String, snoozedUntil: Date? = nil, notifyOperator: Bool, createdBy: String,
+                completedBy: String? = nil, completedAt: Date? = nil, note: String? = nil, rev: Int) {
+        self.id = id
+        self.instance = instance
+        self.title = title
+        self.body = body
+        self.dueAt = dueAt
+        self.fireAt = fireAt
+        self.due = due
+        self.status = status
+        self.snoozedUntil = snoozedUntil
+        self.notifyOperator = notifyOperator
+        self.createdBy = createdBy
+        self.completedBy = completedBy
+        self.completedAt = completedAt
+        self.note = note
+        self.rev = rev
+    }
+}
+
+/// `GET /app/v1/reminders`: every reminder, active ones by fire time first, with the counts the sidebar shows.
+public struct RemindersResponse: Codable, Sendable, Equatable {
+    public var reminders: [Reminder]
+    public var due: Int
+    public var open: Int
+    /// The instances that may set reminders (Access → Reminders).
+    public var enabled: [String]
+}
+
+/// The reminder counts `GET /app/v1/instances` carries: the sidebar's badge without a second request.
+public struct ReminderCounts: Codable, Sendable, Equatable {
+    public var due: Int
+    public var open: Int
+    /// Some instance may set reminders.
+    public var enabled: Bool
+
+    public init(due: Int, open: Int, enabled: Bool) {
+        self.due = due
+        self.open = open
+        self.enabled = enabled
+    }
+
+    /// The sidebar shows Reminders when an instance may set them or one is active.
+    public var shown: Bool { enabled || open > 0 }
+}
+
+/// The operator's new reminder: it always notifies him; with an instance, that instance is told too.
+public struct NewReminder: Codable, Sendable, Equatable {
+    public var title: String
+    public var dueAt: String
+    public var body: String?
+    public var instance: String?
+
+    public init(title: String, due: Date, body: String? = nil, instance: String? = nil) {
+        self.title = title
+        self.dueAt = SHAFTJSON.formatLocalStamp(due)
+        self.body = body?.isEmpty == true ? nil : body
+        self.instance = instance
+    }
+}
+
+/// One operator action on a reminder (`POST /app/v1/reminders/<id>/<act>`).
+public struct ReminderAction: Codable, Sendable, Equatable {
+    public enum Act: String, Sendable { case complete, cancel, reopen, snooze, update }
+    /// Snooze presets the server knows.
+    public enum Snooze: String, Sendable, CaseIterable { case fifteen = "15m", hour = "1h", threeHours = "3h", tomorrow }
+
+    public var expectRev: Int?
+    public var preset: String?
+    public var until: String?
+
+    public init(expectRev: Int? = nil, preset: Snooze? = nil, until: Date? = nil) {
+        self.expectRev = expectRev
+        self.preset = preset?.rawValue
+        self.until = until.map(SHAFTJSON.formatLocalStamp)
+    }
+}
+
+public struct ReminderResponse: Codable, Sendable, Equatable {
+    public var reminder: Reminder
+}
+
+extension SHAFTJSON {
+    /// A date with this device's UTC offset (`2026-12-01T09:00:00+01:00`): a time the operator picked, kept in his zone.
+    public static func formatLocalStamp(_ date: Date) -> String {
+        Date.ISO8601FormatStyle(timeZoneSeparator: .colon, timeZone: .current).format(date)
+    }
+}
+
+extension APIClient {
+    public func reminders(etag: String? = nil) async throws -> Conditional<RemindersResponse> {
+        try await conditionalGet("/app/v1/reminders", etag: etag)
+    }
+
+    public func createReminder(_ reminder: NewReminder) async throws -> Reminder {
+        let answer: ReminderResponse = try await post("/app/v1/reminders", json: reminder)
+        return answer.reminder
+    }
+
+    public func reminder(_ id: String, _ act: ReminderAction.Act, _ action: ReminderAction = ReminderAction())
+        async throws -> Reminder {
+        let answer: ReminderResponse = try await post("/app/v1/reminders/\(id)/\(act.rawValue)", json: action)
+        return answer.reminder
+    }
+}
+
+/// The Reminders screen's list: loaded on open and polled while shown; actions answer with the changed row, applied
+/// at once, and a refusal (changed elsewhere, past time) is shown and the list read again.
+@MainActor
+@Observable
+public final class RemindersStore {
+    public private(set) var reminders: [Reminder] = []
+    public private(set) var enabled: [String] = []
+    public private(set) var loaded = false
+    public var error: APIError?
+    /// Reminders with an action on its way: their buttons show it and take no second tap.
+    public private(set) var working: Set<String> = []
+    @ObservationIgnored public let client: APIClient
+    @ObservationIgnored private var etag: String?
+
+    public init(client: APIClient) {
+        self.client = client
+    }
+
+    public var due: [Reminder] { reminders.filter { $0.active && $0.due } }
+    public var upcoming: [Reminder] { reminders.filter { $0.active && !$0.due } }
+    public var finished: [Reminder] { reminders.filter { !$0.active } }
+
+    public func refresh() async {
+        do {
+            switch try await client.reminders(etag: etag) {
+            case .notModified:
+                break
+            case .value(let answer, let etag):
+                reminders = answer.reminders
+                enabled = answer.enabled
+                self.etag = etag
+            }
+            loaded = true
+            error = nil
+        } catch {
+            if let error = APIError.from(error) { self.error = error }
+        }
+    }
+
+    /// Done, Cancel, Reopen or a Snooze, for the revision shown.
+    @discardableResult
+    public func act(_ reminder: Reminder, _ act: ReminderAction.Act, snooze: ReminderAction.Snooze? = nil) async -> Bool {
+        guard !working.contains(reminder.id) else { return false }
+        working.insert(reminder.id)
+        defer { working.remove(reminder.id) }
+        do {
+            let changed = try await client.reminder(reminder.id, act,
+                                                    ReminderAction(expectRev: reminder.rev, preset: snooze))
+            apply(changed)
+            error = nil
+            return true
+        } catch {
+            if let error = APIError.from(error) { self.error = error }
+            etag = nil
+            await refresh()
+            return false
+        }
+    }
+
+    @discardableResult
+    public func create(_ new: NewReminder) async -> Bool {
+        do {
+            apply(try await client.createReminder(new))
+            error = nil
+            return true
+        } catch {
+            if let error = APIError.from(error) { self.error = error }
+            return false
+        }
+    }
+
+    private func apply(_ changed: Reminder) {
+        etag = nil
+        if let at = reminders.firstIndex(where: { $0.id == changed.id }) { reminders[at] = changed }
+        else { reminders.append(changed) }
+        let active = reminders.filter(\.active).sorted { $0.fireAt < $1.fireAt }
+        let done = reminders.filter { !$0.active }.sorted { ($0.completedAt ?? $0.fireAt) > ($1.completedAt ?? $1.fireAt) }
+        reminders = active + done
+    }
+}
+
+/// A fallen-due reminder's notification: Done, two snoozes and Tomorrow 9:00, acted on without opening the app.
+public enum ReminderNotification {
+    public static let category = "shaft.reminder"
+    static let actions: [(id: String, title: String)] = [
+        ("reminder.done", "Done"), ("reminder.snooze.15m", "Snooze 15 min"), ("reminder.snooze.1h", "Snooze 1 hour"),
+        ("reminder.snooze.tomorrow", "Tomorrow 9:00"),
+    ]
+
+    static var notificationCategory: UNNotificationCategory {
+        UNNotificationCategory(identifier: category,
+                               actions: actions.map { UNNotificationAction(identifier: $0.id, title: $0.title, options: []) },
+                               intentIdentifiers: [], options: [])
+    }
+
+    /// What a notification button asks for; nil for anything that is not one of the reminder's buttons.
+    public static func action(_ identifier: String) -> (ReminderAction.Act, ReminderAction.Snooze?)? {
+        if identifier == "reminder.done" { return (.complete, nil) }
+        guard identifier.hasPrefix("reminder.snooze."),
+              let snooze = ReminderAction.Snooze(rawValue: String(identifier.dropFirst("reminder.snooze.".count)))
+        else { return nil }
+        return (.snooze, snooze)
+    }
+
+    /// Add the category at launch, so a reminder's buttons show even before the extension ever ran.
+    public static func install() async {
+        await QuestionCategoryRegistry.shared.ensureReminderCategory()
+    }
+}

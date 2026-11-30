@@ -21,6 +21,8 @@ public final class AppModel {
     /// The meeting a notification tap asked for (ready or failed): the Meetings screen opens on it, then sets this to
     /// nil.
     public var openMeeting: String?
+    /// The reminder a notification tap asked for: the Reminders screen opens on it, then sets this to nil.
+    public var openReminder: String?
     /// The chat on screen while the app is in front (its thread's `cid`, `"from"`, or nil for the current chat), nil
     /// otherwise: a notification about it shows no banner.
     public var visibleChat: ChatTarget?
@@ -116,8 +118,10 @@ public final class AppModel {
 
     /// A notification was tapped: open the meeting it is about, else the chat it is about (its thread when it names
     /// one).
-    public func notificationTapped(instance: String?, cid: String? = nil, meeting: String? = nil) {
-        if let meeting { openMeeting = meeting }
+    public func notificationTapped(instance: String?, cid: String? = nil, meeting: String? = nil,
+                                   reminder: String? = nil) {
+        if let reminder { openReminder = reminder }
+        else if let meeting { openMeeting = meeting }
         else if let instance { openChat = ChatTarget(instance: instance, cid: cid) }
     }
 
@@ -146,6 +150,25 @@ public final class AppModel {
         } catch {
             pushError = "\(content.body) The failure notification could not be posted: \(error.localizedDescription)"
         }
+    }
+
+    /// A reminder notification's Done or Snooze, without opening the app. A refusal (finished elsewhere) is shown.
+    public func actOnReminderNotification(_ reminder: String, actionIdentifier: String) async {
+        guard let (act, snooze) = ReminderNotification.action(actionIdentifier) else { return }
+        let reason: String
+        do {
+            guard let client = session?.store?.client else { throw APIError.notPaired }
+            _ = try await client.reminder(reminder, act, ReminderAction(preset: snooze))
+            return
+        } catch {
+            reason = APIError.from(error)?.message ?? "The request was interrupted. Open Reminders to check it."
+        }
+        let content = UNMutableNotificationContent()
+        content.title = act == .complete ? "Reminder not marked done" : "Reminder not snoozed"
+        content.body = reason
+        content.sound = .default
+        let notification = UNNotificationRequest(identifier: "reminder-failed-" + reminder, content: content, trigger: nil)
+        try? await UNUserNotificationCenter.current().add(notification)
     }
 
     /// Show the server's badge (§12) on the app icon.

@@ -230,6 +230,13 @@ private struct InstanceAccessSection: View {
                     ))
                     .disabled(saving)
                 }
+                if access.reminders != nil {
+                    Toggle("Reminders", isOn: Binding(
+                        get: { self.access?.reminders == true },
+                        set: { setGrant(AccessGrant(grant: "reminders", action: $0 ? "grant" : "revoke")) }
+                    ))
+                    .disabled(saving)
+                }
                 #if os(macOS)
                 ForEach(access.googleAccounts, id: \.alias) { account in
                     Toggle("Meetings (\(account.alias))", isOn: Binding(

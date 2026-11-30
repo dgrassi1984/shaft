@@ -95,6 +95,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Task {
             // APNs may change the token: register at every launch (§11.1).
             model.registerForRemoteNotifications = { UIApplication.shared.registerForRemoteNotifications() }
+            await ReminderNotification.install()
             if await model.requestNotifications() { application.registerForRemoteNotifications() }
         }
         return true
@@ -125,15 +126,28 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let instance = NotificationContent.instance(from: userInfo)
         let cid = NotificationContent.cid(from: userInfo)
         let meeting = NotificationContent.meeting(from: userInfo)
+        let reminder = NotificationContent.reminder(from: userInfo)
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
+            if let reminder, ReminderNotification.action(response.actionIdentifier) != nil {
+                await actOnReminder(reminder, response.actionIdentifier)
+                return
+            }
             let request = NotificationQuestion.answer(actionIdentifier: response.actionIdentifier, userInfo: userInfo,
                 typedText: (response as? UNTextInputNotificationResponse)?.userText,
                 requestIdentifier: response.notification.request.identifier)
             await sendAnswer(request, instance: instance)
             return
         }
-        await MainActor.run { model.notificationTapped(instance: instance, cid: cid, meeting: meeting) }
+        await MainActor.run { model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder) }
+    }
+
+    private func actOnReminder(_ reminder: String, _ action: String) async {
+        let background = BackgroundTask(name: "Reminder action")
+        let send = Task { await model.actOnReminderNotification(reminder, actionIdentifier: action) }
+        background.onExpiration = { send.cancel() }
+        defer { background.end() }
+        await send.value
     }
 
     private func sendAnswer(_ request: ChoiceAnswerRequest?, instance: String?) async {
