@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -141,6 +142,7 @@ def attachment_lines(atts: list[dict], key: str = "rel") -> str:
 
 
 _cache: dict = {"key": None, "rows": []}
+_cache_lock = threading.Lock()
 
 
 def logged_rows(path: Path) -> list[dict]:
@@ -190,12 +192,14 @@ def history() -> list[dict]:
     if stamp is None:
         return []
     key = (path, stamp)
-    if _cache["key"] != key:
-        rows = logged_rows(path)
-        rows.sort(key=lambda m: (m["ts"], m["file"]))   # file names carry microseconds: ties keep their order
-        _cache.update(key=key, rows=rows)
-    waiting = {to: _unread(to) for to in {m["to"] for m in _cache["rows"]}}
-    return [{**m, "read": m["file"] not in waiting[m["to"]]} for m in _cache["rows"]]
+    with _cache_lock:   # key and rows read and published together: a request on an older log never publishes its
+        if _cache["key"] != key:   # rows over a newer one (memoized commitments would keep them under the new stamp)
+            rows = logged_rows(path)
+            rows.sort(key=lambda m: (m["ts"], m["file"]))   # file names carry microseconds: ties keep their order
+            _cache.update(key=key, rows=rows)
+        rows = _cache["rows"]
+    waiting = {to: _unread(to) for to in {m["to"] for m in rows}}
+    return [{**m, "read": m["file"] not in waiting[m["to"]]} for m in rows]
 
 
 def appended(offset: int | None) -> tuple[list[tuple[dict, int]], int]:

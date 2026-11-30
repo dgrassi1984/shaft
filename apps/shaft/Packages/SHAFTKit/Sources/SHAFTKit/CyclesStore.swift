@@ -11,6 +11,10 @@ public final class CyclesStore {
     public private(set) var next: String?
     public private(set) var open: CycleDetail?
     public private(set) var loading = false
+    /// The day list is being fetched (the plan may still be loading after it): what the panel's spinner waits on.
+    public private(set) var pageLoading = false
+    /// A day page has arrived at least once (an empty one included).
+    public private(set) var pageLoaded = false
     public private(set) var error: APIError?
     public private(set) var detailLoading = false
     public private(set) var detailError: APIError?
@@ -70,6 +74,8 @@ public final class CyclesStore {
 
     private func loadPage(generation requestedGeneration: Int, filter requestedFilter: String,
                           etag: String?) async -> (any Error)? {
+        pageLoading = true
+        defer { if generation == requestedGeneration { pageLoading = false } }
         do {
             let result = try await client.cycles(instance, filter: requestedFilter, etag: etag)
             guard generation == requestedGeneration else { return nil }
@@ -79,6 +85,7 @@ public final class CyclesStore {
                 next = value.next
                 pageETag = etag
             }
+            pageLoaded = true
             return nil
         } catch { return error }
     }
@@ -121,6 +128,7 @@ public final class CyclesStore {
             detailError = nil
         } catch {
             guard detailGeneration == requestedGeneration, let apiError = APIError.from(error) else { return }
+            if open?.id == ts { open = nil }   // a kept store must not show the last copy over the failure
             detailError = apiError
         }
     }
