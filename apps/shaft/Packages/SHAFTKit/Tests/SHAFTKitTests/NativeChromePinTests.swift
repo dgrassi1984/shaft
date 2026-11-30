@@ -273,7 +273,7 @@ struct NativeChromePinTests {
         #expect(source[details.lowerBound...].contains(#"Label("Settings for \(instance)", systemImage: "gearshape")"#))
         // The popover once showed "For next cycle" / "No pending notes." to everyone, read as an unexplained control:
         // the notes section appears only when notes wait.
-        #expect(source[details.lowerBound...].contains("if !notes.isEmpty {\n                Divider()\n                PendingNotesView(instance: instance)"))
+        #expect(source[details.lowerBound...].contains("if !notes.isEmpty || store.notesError[instance] != nil {   // a failed fetch still says why\n                Divider()\n                PendingNotesView(instance: instance)"))
         #expect(source.contains(".sheet(isPresented: $screen.showInstanceSettings)"))
         #expect(source.contains("|| screen.showInstanceSettings ||"))
         #expect(try shared("Shared/Chat/ChatScreenModel.swift").contains("var showInstanceSettings = false"))

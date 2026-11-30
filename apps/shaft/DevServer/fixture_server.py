@@ -503,7 +503,7 @@ def setup(base: Path, port: int):
                                 side_effect=lambda: {n: "fixture" for n in _read_json(setup_state).get("telegram", [])}),
               mock.patch.object(web, "_live", side_effect=lambda n: _state(base).get(n, {})),
               # /app/v1/instances reads it here (state, busy note, model, spend): the same state.json
-              mock.patch.object(dashboard, "live_state", side_effect=lambda n, now=None: _state(base).get(n, {})),
+              mock.patch.object(dashboard, "live_state", side_effect=lambda n, now=None: {"name": n, **_state(base).get(n, {})}),
               mock.patch.object(web, "_next_cycle", side_effect=lambda n: _next(base, n)),
               mock.patch.object(autonomy, "next_cycle", side_effect=lambda n: _next(base, n)),
               mock.patch.object(autonomy, "next_wake",

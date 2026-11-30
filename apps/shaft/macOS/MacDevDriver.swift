@@ -180,7 +180,7 @@ enum MacDevDriver {
             guard let store = state.store, let name = state.selection?.instance, let row = store.row(name) else {
                 return log("no chat shown")
             }
-            let host = NSHostingView(rootView: ChatTitleDetails(instance: name, row: row, archived: false) {}
+            let host = NSHostingView(rootView: ChatTitleDetails(instance: name, row: row, archived: state.screen?.archived ?? false) {}
                 .environment(store)
                 .background(Color(nsColor: .windowBackgroundColor)))
             let offscreen = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,

@@ -751,7 +751,7 @@ struct ChatTitleDetails: View {
                 }
                 .font(.subheadline)
             }
-            if !notes.isEmpty {
+            if !notes.isEmpty || store.notesError[instance] != nil {   // a failed fetch still says why
                 Divider()
                 PendingNotesView(instance: instance)
             }
