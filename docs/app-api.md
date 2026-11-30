@@ -195,7 +195,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `badge` | int | listed instances with something the operator has not seen (`web_seen.badge`, §12) |
   | `paused` | list | instances paused on their own, in the saved order: `{"name": str, "since": str \| null}` (§1.6 stamp of the pause flag; absent from an older server) |
   | `pins` | list | artifacts pinned to the sidebar (§10.9), the last pinned first: `{"instance", "slug", "title", "version"}`; only those of listed instances whose artifact exists now (absent from a server before pins) |
-  | `reminders` | object | `{due, open, enabled}`. The counts cover all due and all active reminders, respectively. `enabled` is true when at least one instance has the Reminders grant. |
+  | `reminders` | object | `{due, open, kept, enabled}`. `due` and `open` count all due and all active reminders, `kept` every reminder the server still keeps (finished ones of the last 30 days too). `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
 
   Each row:
 
@@ -1991,7 +1991,7 @@ voiceprint and returns state `confirmed`. Rejection returns state `rejected`. An
 
 ### `GET /app/v1/reminders`
 
-Returns an ETagged `{reminders, due, open, enabled}` object. `due` counts active reminders at or past their
+Returns an ETagged `{reminders, due, open, kept, enabled}` object (`kept`: every reminder still kept, as in the instances list). `due` counts active reminders at or past their
 fire time. `open` counts all active reminders, including snoozed ones. `enabled` lists instances with the
 Reminders grant. `?instance=<name>` filters the rows and counts. `?status=` filters the rows and accepts
 `all` (default), `active`, `open`, `snoozed`, `done`, or `cancelled`. The response lists up to 200 rows.

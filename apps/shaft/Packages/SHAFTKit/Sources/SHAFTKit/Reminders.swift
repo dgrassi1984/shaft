@@ -53,6 +53,7 @@ public struct RemindersResponse: Codable, Sendable, Equatable {
     public var reminders: [Reminder]
     public var due: Int
     public var open: Int
+    public var kept: Int?
     /// The instances that may set reminders (Access → Reminders).
     public var enabled: [String]
 }
@@ -61,17 +62,21 @@ public struct RemindersResponse: Codable, Sendable, Equatable {
 public struct ReminderCounts: Codable, Sendable, Equatable {
     public var due: Int
     public var open: Int
+    /// Every reminder still kept (finished ones of the last 30 days too); nil from a server before it was sent.
+    public var kept: Int?
     /// Some instance may set reminders.
     public var enabled: Bool
 
-    public init(due: Int, open: Int, enabled: Bool) {
+    public init(due: Int, open: Int, kept: Int? = nil, enabled: Bool) {
         self.due = due
         self.open = open
+        self.kept = kept
         self.enabled = enabled
     }
 
-    /// The sidebar shows Reminders when an instance may set them or one is active.
-    public var shown: Bool { enabled || open > 0 }
+    /// The sidebar shows Reminders when an instance may set them or the server keeps any: finishing the last one
+    /// does not take away the way to set a new one.
+    public var shown: Bool { enabled || open > 0 || (kept ?? 0) > 0 }
 }
 
 /// The operator's new reminder: it always notifies him; with an instance, that instance is told too.

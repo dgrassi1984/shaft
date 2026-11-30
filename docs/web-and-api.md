@@ -721,8 +721,8 @@ has not been exercised as part of this documentation check.
 
 ### Reminders
 
-The rail shows **Reminders** beside Chats when any instance has the **Reminders** Access switch on or an active
-reminder exists. The badge counts due reminders.
+The rail shows **Reminders** beside Chats when any instance has the **Reminders** Access switch on or any reminder
+is kept (finished ones stay 30 days). The badge counts due reminders.
 
 On `/reminders`, **Due now** lists reminders whose fire time has passed, and **Upcoming** lists later ones.
 **Done/Cancelled** holds the last 30 days of finished reminders and starts collapsed. Use **New reminder**

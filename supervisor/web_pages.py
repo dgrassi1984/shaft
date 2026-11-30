@@ -274,7 +274,7 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
                        threads=thread_rows(n, threads, c.get("from_last") or "", thread if selected else "") if threads else Html("")))
     counts = reminders.counts()
     reminder_link = Html("")
-    if counts["open"] or any(core.reminders_enabled(n) for n in names):
+    if counts["kept"] or any(core.reminders_enabled(n) for n in names):
         due = counts["due"]
         reminder_link = h('<a href="/reminders"{current}>Reminders <span class="badge {tone}" '
                           'aria-label="{due} due">{due}</span></a>',

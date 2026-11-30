@@ -197,7 +197,7 @@ class RemindersTest(test_app_api.AppTest):
         got = self.get("/app/v1/reminders")
         self.assertEqual(([r["id"] for r in got["reminders"]], got["open"], got["enabled"]),
                          ([made["id"]], 1, [INSTANCE]))
-        self.assertEqual(self.get("/app/v1/instances")["reminders"], {"due": 0, "open": 1, "enabled": True})
+        self.assertEqual(self.get("/app/v1/instances")["reminders"], {"due": 0, "open": 1, "kept": 1, "enabled": True})
         snoozed = self.get_post(f"/app/v1/reminders/{made['id']}/snooze", {"preset": "tomorrow",
                                                                            "expect_rev": made["rev"]})["reminder"]
         self.assertEqual(snoozed["status"], "snoozed")

@@ -198,11 +198,14 @@ def listing(instance: str | None = None, status: str = "active", limit: int = 20
 
 
 def counts(instance: str | None = None) -> dict:
-    """{"due": active ones past their fire time, "open": all active ones}."""
+    """{"due": active ones past their fire time, "open": all active ones, "kept": every one still in the store, finished
+    ones of the last DONE_KEPT included}: the Reminders entry stays while there is any, so finishing the last one does
+    not take away the way to set a new one."""
     now = _now()
     with _store() as rows:
-        active = [r for r in rows.values() if r["status"] in ACTIVE and (instance is None or r["instance"] == instance)]
-    return {"due": sum(_parse(fire_at(r)) <= now for r in active), "open": len(active)}
+        mine = [r for r in rows.values() if instance is None or r["instance"] == instance]
+    active = [r for r in mine if r["status"] in ACTIVE]
+    return {"due": sum(_parse(fire_at(r)) <= now for r in active), "open": len(active), "kept": len(mine)}
 
 
 def _change(rid: str, by: str, instance: str | None, expect_rev: int | None, op: str, note: str, apply) -> dict:

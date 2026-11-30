@@ -26,6 +26,7 @@
   "reminders": {
     "due": 0,
     "open": 0,
+    "kept": 0,
     "enabled": false
   }
 }

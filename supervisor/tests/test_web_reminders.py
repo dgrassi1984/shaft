@@ -46,7 +46,8 @@ class WebRemindersTest(test_web.WebTest):
         self.clock.return_value = self.now + timedelta(hours=3)
         self.assertIn('class="badge bad" aria-label="1 due">1', self.get(url))
         reminders.finish(row["id"], "done", by="operator")
-        self.assertNotIn('href="/reminders"', self.get(url))
+        # Regression: finishing the last reminder hid the entry, and with it the only way to set a new one.
+        self.assertIn('class="badge dim" aria-label="0 due">0', self.get(url))
 
     def test_sections_metadata_and_push_target(self):
         self.clock.return_value = self.now - timedelta(hours=2)

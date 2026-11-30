@@ -26,6 +26,7 @@ struct RemindersTests {
         #expect(!ReminderCounts(due: 0, open: 0, enabled: false).shown)
         #expect(ReminderCounts(due: 0, open: 0, enabled: true).shown)
         #expect(ReminderCounts(due: 0, open: 1, enabled: false).shown)
+        #expect(ReminderCounts(due: 0, open: 0, kept: 1, enabled: false).shown)   // the last one finished
     }
 
     @Test func eachNotificationButtonSendsItsAction() {
