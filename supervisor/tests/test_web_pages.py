@@ -362,8 +362,21 @@ class TranscriptsTest(PagesTest):
             "\n".join(json.dumps(r) for r in [self.record, *self.talks, *extra]) + "\n")
 
     def test_next_and_done_render(self):
-        self.has("/i/shaft/transcripts", "Next check", "Said it would do next", "tidy notes", "claimed yes",
-                 "notes change", "1 cycle · 1 yes · 0 partial · 0 no (claimed) · 0 judged · 0 for you")
+        body = self.has("/i/shaft/transcripts", "<h2>Now</h2>", "<b>Idle</b>", "No timed checks",
+                        "Then: check notes", "tidy notes", "Says done, unchecked", '<p class="dim">1 cycle</p>')
+        self.assertNotIn("Promised to you", body)
+        now = body[body.index("<h2>Now</h2>"):body.index("</section>", body.index("<h2>Now</h2>"))]
+        self.assertNotIn("notes change", now)          # revise-if stays out of Now, under Its plans
+        self.assertIn("Set by the cycle of", body[body.index('data-key="cycles-plans"'):])
+        self.has("/i/shaft/transcripts?ts=" + self.record["ts"], "Revise if", "notes change")
+
+    def test_cycles_page_leads_with_now_and_plain_outcomes(self):
+        with mock.patch("supervisor.dashboard.live_state",
+                        return_value={"state": "in a cycle", "goal": "Sort the notes", "since": "09:00"}):
+            body = self.has("/i/shaft/transcripts", "Working on: Sort the notes", "<h2>Done</h2>",
+                            "Says done, unchecked")
+        self.assertLess(body.index("Working on: Sort the notes"), body.index("<h2>Done</h2>"))
+        self.assertNotIn("no (claimed)", body)
 
     def test_a_markdown_attachment_renders_under_either_extension(self):
         for name in ("report.md", "REPORT.MD", "report.markdown"):
@@ -379,11 +392,14 @@ class TranscriptsTest(PagesTest):
         ledger = {"one": {"id": "one", "promise": "promised work", "due": "2026-10-17T23:59:59.999999",
                           "status": "overdue"}}
         with mock.patch("supervisor.commitments.ledger", return_value=ledger):
-            body = self.has("/i/shaft/transcripts", "10-19 09:00", "10-18 23:59", "10-17 23:59", "overdue")
+            body = self.has("/i/shaft/transcripts", '>09:00</a>', "10-18 23:59",
+                            '<h2>Promised to you</h2>', '<span class="warn">promised work · due 10-17 23:59</span>',
+                            "Its plans · 1 unfinished · 1 task (1 overdue)")
             self.assertEqual(body.count('<ul class="lines wrap">'), 3)
             self.assertNotIn("23:59:59.999999", body)
-            self.assertNotIn('>Since</span>', body)
-        self.has("/i/shaft/transcripts?ts=" + self.record["ts"], '<h2>cycle 10-19 09:00</h2>',
+            self.assertNotIn('since ', body.split("<h2>Now</h2>")[1].split("</section>")[0])
+        self.has("/i/shaft/transcripts?ts=" + self.record["ts"],
+                 '<h2 class="wrap">tidy notes</h2><p class="dim">10-19 09:00</p>',
                  '<ul class="lines wrap">')
 
     def test_queue_free_text_and_date_only_due_are_not_sliced_as_timestamps(self):
@@ -402,7 +418,8 @@ class TranscriptsTest(PagesTest):
              "name": "Reconcile March", "success": "Balances match", "budget_calls": None, "budget_usd": None},
             {"event": "closed", "id": "p1101-0900-2", "at": "2026-11-02T17:00:00", "outcome": "done",
              "evidence": "Matched on 2 November"}]))
-        body = self.has("/fragment/i/shaft/cycles-next", '<details data-key="cycles-projects"><summary>Projects · 1 open',
+        body = self.has("/fragment/i/shaft/cycles-next", 'data-key="cycles-plans"><summary>Its plans · 1 project',
+                        '<details data-key="cycles-projects"><summary>Projects · 1 open',
                         "Monthly report", "done means: Report sent", "Reconcile March", "Matched on 2 November")
         self.assertLess(body.index("cycles-projects"), body.index("cycles-goals"))
 
@@ -416,7 +433,7 @@ class TranscriptsTest(PagesTest):
 
     def test_all_malformed_lines_render_the_day_and_skipped_count(self):
         (self.episodes / "2026-10-19.jsonl").write_text("broken\n[]\n")
-        self.has("/i/shaft/transcripts", "<h3>2026-10-19</h3>", "2 skipped lines", "0 cycles")
+        self.has("/i/shaft/transcripts", "<h3>Mon 19 Oct</h3>", "2 skipped lines", "0 cycles")
 
     def test_predictions_render_as_escaped_lines_and_empty_predictions_say_none_recorded(self):
         self.record["intent"]["predictions"] = ["first <b>check</b>", "second check"]
@@ -430,9 +447,10 @@ class TranscriptsTest(PagesTest):
     def test_failed_judge_does_not_render_an_unknown_verdict_badge(self):
         judge = {"episode_ts": self.record["ts"], "error": "judge failed"}
         with mock.patch.object(panel, "judgments", return_value=[judge]):
-            body = self.has("/i/shaft/transcripts?ts=" + self.record["ts"], "judge failed")
-        self.assertNotIn('class="badge ', body)
+            body = self.has("/i/shaft/transcripts?ts=" + self.record["ts"], "judge failed",
+                            'class="badge dim">Says done, unchecked</span>')
         judge_section = body.split("<h3>Judge</h3>", 1)[1].split('>Surprises</span>', 1)[0]
+        self.assertNotIn('class="badge ', judge_section)
         self.assertNotIn("unknown", judge_section)
         self.assertNotIn("Claim supported", judge_section)
 
@@ -442,24 +460,38 @@ class TranscriptsTest(PagesTest):
         plan["check"]["next"] = "12:30"
         plan["improvement"] = {"ts": "2026-10-18T14:20:00", "text": "improve"}
         with mock.patch.object(cycles, "plan", return_value=plan):
-            self.has("/fragment/i/shaft/cycles-next", ">Since</span>", "18:06", "12:30", "10-18 14:20")
+            self.has("/fragment/i/shaft/cycles-next",
+                     '<p class="dim">since 18:06 · Next check at 12:30</p>', "10-18 14:20")
 
     def test_done_has_its_own_table_class(self):
-        self.has("/i/shaft/transcripts", '<table class="cycles-done">', 'data-label="Goal"',
-                 'data-label="Kind"', 'data-label="Judge"', 'data-label="Delivery"')
+        self.record["intent"]["origin"] = "operator"
+        self.record["finish"].update(delivered_via="mail", criterion_met="no")
+        self.seed()
+        self.has("/i/shaft/transcripts", '<table class="cycles-done">', 'data-label="Time"', 'data-label="Goal"',
+                 'data-label="Outcome"><span class="badge bad">Says not done</span>',
+                 'data-label="Tags">you asked · sent to you',
+                 '<p class="dim">1 cycle · 1 you asked · 1 sent to you · 1 fell short</p>')
 
     def test_the_tab_says_cycles(self):
         self.has("/i/shaft", ">Cycles<")
 
     def test_a_claim_alone_says_not_judged_on_the_detail(self):
-        self.has("/i/shaft/transcripts?ts=2026-10-19T09:00:00", "not judged", "Planned", "Did", "Result", "Left",
-                 "unknown", "claimed yes", "/i/shaft/transcript?id=memory%2Fepisodes%2F2026-10-19.jsonl%3A1")
+        body = self.has("/i/shaft/transcripts?ts=2026-10-19T09:00:00",
+                        "/i/shaft/transcript?id=memory%2Fepisodes%2F2026-10-19.jsonl%3A1")
+        top, details = body.split('<details class="panel"><summary>Details</summary>', 1)
+        top = top.split("Raw transcript</a></p>", 1)[1]
+        self.assertIn('class="badge dim">Says done, unchecked</span>', top)
+        self.assertNotIn("claimed yes", top)
+        self.assertNotIn("unknown", top)
+        for text in ("not judged", "Planned", "Did", "Result", "Left", "unknown", "claimed yes"):
+            self.assertIn(text, details)
 
     def test_no_finish_and_no_later_cycle_say_so(self):
         self.record.pop("finish")
         self.seed()
-        self.has("/i/shaft/transcripts", "no finish")
-        body = self.has("/i/shaft/transcripts?ts=" + self.record["ts"], "no finish", "no later cycle yet")
+        self.has("/i/shaft/transcripts", "Did not finish")
+        body = self.has("/i/shaft/transcripts?ts=" + self.record["ts"], "Did not finish", "no finish",
+                        "no later cycle yet")
         self.assertNotIn("claimed unknown", body)
 
     def test_the_filters(self):
@@ -488,7 +520,7 @@ class TranscriptsTest(PagesTest):
 
     def test_the_next_fragment_polls(self):
         self.has("/i/shaft/transcripts", 'data-poll="/fragment/i/shaft/cycles-next"')
-        self.has("/fragment/i/shaft/cycles-next", "Next check", "check notes")
+        self.has("/fragment/i/shaft/cycles-next", "No timed checks", "Then: check notes")
         self.get("/fragment/i/absent/cycles-next", 404)
 
     def test_the_next_fragment_polls_every_fifteen_seconds(self):
@@ -496,7 +528,8 @@ class TranscriptsTest(PagesTest):
 
     def test_next_panels_have_stable_poll_keys(self):
         for path in ("/i/shaft/transcripts", "/fragment/i/shaft/cycles-next"):
-            self.has(path, '<details data-key="cycles-goals">', '<details data-key="cycles-improvement">')
+            self.has(path, 'data-key="cycles-plans">', '<details data-key="cycles-goals">',
+                     '<details data-key="cycles-improvement">')
 
     def test_empty_cycles_distinguish_all_from_a_filter(self):
         self.has("/i/shaft/transcripts?f=short", "no cycles match this filter")
@@ -543,26 +576,38 @@ class TranscriptsTest(PagesTest):
             (self.episodes / f"2026-10-{day}.jsonl").write_text(json.dumps(record))
         self.has("/i/shaft/transcripts?f=short", "Earlier days", "before=2026-10-16", "f=short")
         body = self.get("/i/shaft/transcripts?f=short")
-        self.assertIn("2026-10-17", body)
-        self.assertNotIn("<h3>2026-10-16</h3>", body)
-        self.has("/i/shaft/transcripts?f=short&before=2026-10-16", "2026-10-16", "2026-10-15",
-                 "2026-10-14", "before=2026-10-13")
+        self.assertIn("<h3>Sat 17 Oct</h3>", body)
+        self.assertNotIn("<h3>Fri 16 Oct</h3>", body)
+        self.has("/i/shaft/transcripts?f=short&before=2026-10-16", "<h3>Fri 16 Oct</h3>", "<h3>Thu 15 Oct</h3>",
+                 "<h3>Wed 14 Oct</h3>", "before=2026-10-13")
 
     def test_no_finish_sleep_and_reflection(self):
         del self.record["finish"]
         self.seed([{"kind": kind, "ts": ts, "content": "# rest", "ended_by": "answer"}
                    for kind, ts in [("sleep", "2026-10-19T11:00:00"), ("reflect", "2026-10-19T12:00:00")]])
-        body = self.has("/i/shaft/transcripts", "no finish", "sleep", "reflection")
-        self.assertNotIn("claimed", body.split("<tbody>")[1].split("tidy notes")[0])
-        self.has("/i/shaft/transcripts?ts=2026-10-19T11:00:00", "<h2>rest</h2>", "answer", "Tool calls")
+        body = self.has("/i/shaft/transcripts", "Did not finish", ">Sleep</span>", ">Reflection</span>")
+        self.assertEqual(body.count('<td data-label="Outcome"></td>'), 2)
+        detail = self.has("/i/shaft/transcripts?ts=2026-10-19T11:00:00", "<h2>rest</h2>", "answer", "Tool calls")
+        self.assertLess(detail.index("<h2>rest</h2>"), detail.index("<summary>Details</summary>"))
 
     def test_claim_and_verdict_are_distinct(self):
         judge = {"episode_ts": self.record["ts"], "criterion_met": "partial", "judge": "test model",
+                 "reasoning": "The notes were sorted", "first_error": "One note was missed",
                  "second": {"criterion_met": "no", "judge": "second model"}}
+        self.record["finish"].update(what_happened="Sorted the notes", delivered_via="mail")
+        self.seed()
         with mock.patch.object(panel, "judgments", return_value=[judge]):
-            self.has("/i/shaft/transcripts", "claimed yes", 'class="badge warn">partial</span>')
-            self.has("/i/shaft/transcripts?ts=" + self.record["ts"], "claimed yes", "test model", "Second judge",
-                     'class="badge bad">no</span>', "second model")
+            body = self.has("/i/shaft/transcripts", 'class="badge warn">Partly done</span>')
+            self.assertNotIn("claimed yes", body)
+            body = self.get("/i/shaft/transcripts?ts=" + self.record["ts"])
+        top, details = body.split('<details class="panel"><summary>Details</summary>', 1)
+        for text in ('class="badge warn">Partly done</span>', "<h2>What happened</h2>", "Sorted the notes",
+                     '<h2>Why</h2><p class="wrap">The notes were sorted · First error: One note was missed</p>',
+                     "Sent to you via mail", "Then: check notes"):
+            self.assertIn(text, top)
+        self.assertNotIn("claimed yes", top)
+        for text in ("claimed yes", "test model", "Second judge", 'class="badge bad">no</span>', "second model"):
+            self.assertIn(text, details)
 
     def test_reader_errors_and_skipped_lines_are_visible(self):
         with (self.episodes / "2026-10-19.jsonl").open("a") as f:

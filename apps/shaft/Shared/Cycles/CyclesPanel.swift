@@ -14,30 +14,44 @@ struct CyclesPanel: View {
         NavigationStack {
             List {
                 if let error = cycles.error { Text(error.message).foregroundStyle(Color.danger) }
-                if let plan = cycles.plan { next(plan) }
-                Section("Done") {
-                    if !cycles.judgeError.isEmpty {
-                        Text("verdicts could not be read: \(cycles.judgeError)")
-                            .foregroundStyle(Color.danger)
-                    }
-                    if cycles.days.isEmpty {
-                        if cycles.loading || (cycles.plan == nil && cycles.error == nil) {
-                            ProgressView()
-                        } else if cycles.error == nil {
-                            Text(cycles.filter.isEmpty ? "no cycles yet" : "no cycles match this filter")
+                if let plan = cycles.plan {
+                    now(plan)
+                    promised(plan)
+                    Section {
+                        NavigationLink {
+                            CyclePlansView(plan: plan)
+                        } label: {
+                            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                                Text("Its plans")
+                                Text(plansSummary(plan)).font(Design.Text.metadata)
+                                    .foregroundStyle(Color.textSecondary)
+                            }
                         }
+                    }
+                }
+                if !cycles.judgeError.isEmpty {
+                    Text("verdicts could not be read: \(cycles.judgeError)").foregroundStyle(Color.danger)
+                }
+                if cycles.days.isEmpty {
+                    if cycles.loading || (cycles.plan == nil && cycles.error == nil) {
+                        ProgressView()
+                    } else if cycles.error == nil {
+                        Text(cycles.filter.isEmpty ? "no cycles yet" : "no cycles match this filter")
+                            .foregroundStyle(Color.textSecondary)
                     }
                 }
                 ForEach(cycles.days, id: \.date) { day in
                     Section {
-                        if day.skippedLines > 0 { Text("\(day.skippedLines) skipped lines") }
+                        if day.skippedLines > 0 {
+                            Text("\(day.skippedLines) unreadable lines skipped").foregroundStyle(Color.warning)
+                        }
                         ForEach(day.rows) { row in
-                            NavigationLink(value: row.id) { cycleRow(row) }
+                            NavigationLink(value: row.id) { CycleRowView(row: row, judged: cycles.judgeError.isEmpty) }
                         }
                     } header: {
                         VStack(alignment: .leading, spacing: Design.Space.s4) {
-                            Text(day.date)
-                            Text(counts(day.counts))
+                            Text(CycleWords.day(day.date))
+                            Text(CycleWords.counts(day.counts)).font(Design.Text.metadata)
                         }
                     }
                 }
@@ -77,130 +91,240 @@ struct CyclesPanel: View {
 
     private var filterMenu: some View {
         Menu {
-            Picker("Filter", selection: Binding(get: { cycles.filter }, set: { value in
+            Picker("Show", selection: Binding(get: { cycles.filter }, set: { value in
                 Task { await cycles.setFilter(value) }
             })) {
                 Text("All").tag("")
-                Text("For you").tag("yours")
+                Text("You asked").tag("yours")
+                Text("Sent to you").tag("delivered")
                 Text("Fell short").tag("short")
-                Text("Delivered").tag("delivered")
             }
-        } label: { Label("Filter", systemImage: "line.3.horizontal.decrease") }
+        } label: {
+            Label("Show", systemImage: cycles.filter.isEmpty ? "line.3.horizontal.decrease"
+                                                              : "line.3.horizontal.decrease.circle.fill")
+        }
+        .accessibilityLabel(cycles.filter.isEmpty ? "Show all cycles" : "Filtered: \(filterName)")
     }
 
+    private var filterName: String {
+        ["yours": "You asked", "delivered": "Sent to you", "short": "Fell short"][cycles.filter] ?? "All"
+    }
+
+    /// What it is doing now and what it said comes next: the panel's first answer.
     @ViewBuilder
-    private func next(_ plan: CyclePlan) -> some View {
-        Section("Next") {
-            CycleLine(label: "Now", value: plan.now.state)
-            if let since = plan.now.since { CycleLine(label: "Since", value: since) }
-            if let goal = plan.now.goal { Text(goal) }
-            CycleLine(label: "Next check", value: plan.check.next)
-            if plan.check.paused && plan.check.next != "paused" { Text("paused") }
-            if !plan.check.skipped.isEmpty { CycleLine(label: "Last skipped check", value: plan.check.skipped) }
+    private func now(_ plan: CyclePlan) -> some View {
+        Section("Now") {
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                if let goal = plan.now.goal, !goal.isEmpty {
+                    Text("Working on").font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                    Text(goal).lineLimit(4)
+                } else {
+                    Text((plan.now.state ?? "state unknown").capitalizedFirst)
+                }
+                Text(nowLine(plan)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+            }
+            if let step = plan.nextStep, !step.action.isEmpty {
+                VStack(alignment: .leading, spacing: Design.Space.s4) {
+                    Text("Then").font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                    Text(step.action).lineLimit(4)
+                }
+            }
         }
-        Section("Said it would do next") {
-            if let step = plan.nextStep {
-                Text(step.action)
-                CycleLine(label: "From cycle", value: step.at.map { Stamp.short($0) })
-                if let revise = step.reviseIf { CycleLine(label: "Revise if", value: revise) }
-            } else { Text("no next action recorded") }
-        }
-        Section("Unfinished") { CycleLines(values: plan.unfinished, empty: "nothing recorded") }
-        Section {
-            if !plan.commitmentsError.isEmpty {
+    }
+
+    private func nowLine(_ plan: CyclePlan) -> String {
+        var parts: [String] = []
+        if let since = plan.now.since, !since.isEmpty { parts.append("since \(since)") }
+        parts.append(CycleWords.nextCheck(plan.check))
+        return parts.joined(separator: " · ")
+    }
+
+    /// Its open promises to the operator, soonest first; nothing at all when there are none.
+    @ViewBuilder
+    private func promised(_ plan: CyclePlan) -> some View {
+        if !plan.commitmentsError.isEmpty {
+            Section("Promised to you") {
                 Text("could not read commitments: \(plan.commitmentsError)").foregroundStyle(Color.danger)
-            } else if plan.commitments.isEmpty {
-                Text("no open commitments")
-            } else {
-                DisclosureGroup("Commitments · \(plan.commitments.count)"
-                                + (plan.commitments.contains { $0.status == "overdue" } ? " · overdue" : "")) {
-                    ForEach(plan.commitments, id: \.id) { item in
-                        VStack(alignment: .leading, spacing: Design.Space.s4) {
-                            Text(item.promise)
-                            CycleLine(label: "Due", value: item.due.map { due in
-                                SHAFTJSON.parseStamp(due).map { Stamp.short($0) } ?? due
-                            })
-                            if item.status == "overdue" { Text("overdue").foregroundStyle(Color.danger) }
-                        }
+            }
+        } else if !plan.commitments.isEmpty {
+            Section("Promised to you") {
+                ForEach(plan.commitments, id: \.id) { item in
+                    VStack(alignment: .leading, spacing: Design.Space.s4) {
+                        Text(item.promise)
+                        Text(promiseDue(item)).font(Design.Text.metadata)
+                            .foregroundStyle(item.status == "overdue" ? Color.danger : Color.textSecondary)
                     }
                 }
             }
         }
-        Section {
-            if plan.queue.state == "none" { Text("no task queue") }
-            else if plan.queue.state == "unreadable" {
-                Text(plan.queue.error).foregroundStyle(Color.danger)
-            } else if plan.queue.rows.isEmpty {
-                Text("no open tasks")
-            } else {
-                DisclosureGroup("Task queue · \(plan.queue.open) open · \(plan.queue.overdue) overdue") {
+    }
+
+    private func promiseDue(_ item: CyclePlan.Commitment) -> String {
+        let due = item.due.map { due in SHAFTJSON.parseStamp(due).map { Stamp.short($0) } ?? due }
+        if item.status == "overdue" { return "overdue" + (due.map { " · was due \($0)" } ?? "") }
+        return due.map { "due \($0)" } ?? "no due time"
+    }
+
+    private func plansSummary(_ plan: CyclePlan) -> String {
+        var parts: [String] = []
+        if !plan.unfinished.isEmpty { parts.append("\(plan.unfinished.count) unfinished") }
+        if plan.queue.state == "unreadable" { parts.append("task queue unreadable") }
+        else if plan.queue.open > 0 {
+            parts.append("\(plan.queue.open) tasks" + (plan.queue.overdue > 0 ? " (\(plan.queue.overdue) overdue)" : ""))
+        }
+        if let projects = plan.projects, projects.open > 0 {
+            parts.append("\(projects.open) \(projects.open == 1 ? "project" : "projects")")
+        }
+        parts.append("goals")
+        parts.append("improvement plan")
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// One finished cycle in the list: its goal, then one outcome mark and who it was for.
+struct CycleRowView: View {
+    let row: CycleRow
+    /// False when the verdicts could not be read: no outcome is shown rather than a claim dressed as one.
+    let judged: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Text(row.goal ?? row.kind.capitalizedFirst).lineLimit(2)
+            HStack(spacing: Design.Space.s8) {
+                if judged { CycleOutcomeMark(outcome: CycleOutcome(row)) }
+                Text(meta).font(Design.Text.metadata).foregroundStyle(Color.textSecondary).lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var meta: String {
+        var parts = [row.at.map { Stamp.time($0) } ?? "time unknown"]
+        if row.kind != "cycle", row.goal != nil { parts.append(row.kind.capitalizedFirst) }   // else it is the title
+        if row.origin == "operator" { parts.append("you asked") }
+        if row.delivered { parts.append("sent to you") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The one outcome mark: the judge's verdict, or the instance's claim said as unchecked.
+struct CycleOutcomeMark: View {
+    let outcome: CycleOutcome
+
+    var body: some View {
+        if outcome != .none {
+            HStack(spacing: Design.Space.s4) {
+                Image(systemName: outcome.symbol)
+                Text(outcome.label)
+            }
+            .font(Design.Text.metadata)
+            .foregroundStyle(tone)
+            .lineLimit(1)
+            .fixedSize()
+        }
+    }
+
+    private var tone: Color {
+        switch outcome {
+        case .judged(.yes): Color.brand
+        case .judged(.partial), .claimed(.partial): Color.warning
+        case .judged(.no), .claimed(.no), .unfinished: Color.danger
+        default: Color.textSecondary
+        }
+    }
+}
+
+/// The instance's own working state, one tap away from the panel: what it left unfinished, its task queue, projects,
+/// goals and improvement plan.
+struct CyclePlansView: View {
+    let plan: CyclePlan
+
+    var body: some View {
+        List {
+            Section("Left unfinished") { CycleLines(values: plan.unfinished, empty: "nothing recorded") }
+            if let step = plan.nextStep {
+                Section("Its next step") {
+                    Text(step.action)
+                    if let revise = step.reviseIf, !revise.isEmpty { CycleLine(label: "Revise if", value: revise) }
+                    CycleLine(label: "Set by the cycle of", value: step.at.map { Stamp.short($0) })
+                }
+            }
+            if !plan.check.skipped.isEmpty {
+                Section("Last skipped check") { Text(plan.check.skipped) }
+            }
+            Section(queueTitle) {
+                if plan.queue.state == "none" { Text("no task queue") }
+                else if plan.queue.state == "unreadable" {
+                    Text(plan.queue.error).foregroundStyle(Color.danger)
+                } else if plan.queue.rows.isEmpty {
+                    Text("no open tasks")
+                } else {
                     ForEach(plan.queue.rows, id: \.id) { row in
                         VStack(alignment: .leading, spacing: Design.Space.s4) {
                             Text(row.task)
-                            Text(queueDue(row))
-                            if row.overdue { Text("overdue").foregroundStyle(Color.danger) }
+                            Text(queueDue(row)).font(Design.Text.metadata)
+                                .foregroundStyle(row.overdue ? Color.danger : Color.textSecondary)
                         }
                     }
                     if plan.queue.open > plan.queue.rows.count {
-                        Text("\(plan.queue.open - plan.queue.rows.count) more")
+                        Text("\(plan.queue.open - plan.queue.rows.count) more").foregroundStyle(Color.textSecondary)
                     }
                 }
             }
-        }
-        Section {
             if let projects = plan.projects {
-                DisclosureGroup("Projects · \(projects.open) open") {
+                Section("Projects · \(projects.open) open") {
                     if !projects.error.isEmpty { Text(projects.error).foregroundStyle(Color.danger) }
                     else if projects.rows.isEmpty { Text("no projects") }
                     else { ForEach(projects.rows, id: \.id) { ProjectRow(project: $0) } }
                 }
             }
-            DisclosureGroup("Goals") {
-                if !plan.goalsError.isEmpty { Text(plan.goalsError) }
-                else if plan.goals.isEmpty { Text("nothing recorded") }
-                else { MarkdownText(source: plan.goals) }
-            }
-            DisclosureGroup("Improvement plan") {
-                if !plan.improvementError.isEmpty { Text(plan.improvementError) }
-                else if let improvement = plan.improvement {
-                    CycleLine(label: "From", value: improvement.at.map { Stamp.full($0) })
-                    MarkdownText(source: improvement.text)
-                } else { Text("no improvement plan recorded") }
+            Section {
+                DisclosureGroup("Goals") {
+                    if !plan.goalsError.isEmpty { Text(plan.goalsError).foregroundStyle(Color.danger) }
+                    else if plan.goals.isEmpty { Text("nothing recorded") }
+                    else { MarkdownText(source: plan.goals) }
+                }
+                DisclosureGroup("Improvement plan") {
+                    if !plan.improvementError.isEmpty { Text(plan.improvementError).foregroundStyle(Color.danger) }
+                    else if let improvement = plan.improvement {
+                        CycleLine(label: "From", value: improvement.at.map { Stamp.full($0) })
+                        MarkdownText(source: improvement.text)
+                    } else { Text("no improvement plan recorded") }
+                }
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Color.elevated)
+        .navigationTitle("Its plans")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    private var queueTitle: String {
+        guard plan.queue.state != "none", plan.queue.state != "unreadable" else { return "Task queue" }
+        return "Task queue · \(plan.queue.open) open" + (plan.queue.overdue > 0 ? " · \(plan.queue.overdue) overdue" : "")
     }
 
     private func queueDue(_ row: CyclePlan.Queue.Row) -> String {
-        if let text = row.dueAtText { return text }
-        guard let date = row.dueAt else { return "due now" }
+        let late = row.overdue ? "overdue · " : ""
+        if let text = row.dueAtText { return late + text }
+        guard let date = row.dueAt else { return late + "due now" }
         if row.dueAtIsDate {
             let formatter = DateFormatter()
             formatter.timeZone = TimeZone(secondsFromGMT: 0)
             formatter.dateStyle = .medium
             formatter.timeStyle = .none
-            return formatter.string(from: date)
+            return late + "due " + formatter.string(from: date)
         }
-        return Stamp.short(date)
+        return late + "due " + Stamp.short(date)
     }
+}
 
-    private func counts(_ c: CycleDay.Counts) -> String {
-        "\(c.cycles) \(c.cycles == 1 ? "cycle" : "cycles") · \(c.yes) yes · \(c.partial) partial · "
-            + "\(c.no) no (claimed) · "
-            + "\(c.judged) judged · \(c.forYou) for you"
-    }
-
-    private func cycleRow(_ row: CycleRow) -> some View {
-        VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Text(row.at.map { Stamp.time($0) } ?? "unknown").font(Design.Text.metadata)
-            Text(row.goal ?? row.kind.capitalized).lineLimit(2)
-            if row.kind == "cycle" { Text(row.claim.map { "claimed \($0)" } ?? "no finish") }
-            if cycles.judgeError.isEmpty {
-                if let verdict = row.verdict { CycleVerdict(verdict: verdict) }
-                else if row.kind == "cycle" { Text("Not judged").font(Design.Text.metadata) }
-            }
-            if row.delivered { Label("Delivered", systemImage: "paperplane") }
-        }
-    }
+extension String {
+    /// "in a cycle" → "In a cycle": only the first letter, unlike `capitalized`.
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
 /// One of the instance's projects: an open one with how it stands against its boundaries, a closed one with its
@@ -243,17 +367,6 @@ struct ProjectRow: View {
         if health.hasPrefix("past boundary") { return Color.danger }
         if health.hasPrefix("at risk") { return Color.warning }
         return Color.textSecondary
-    }
-}
-
-struct CycleVerdict: View {
-    let verdict: String
-    var body: some View {
-        Text(verdict)
-            .font(Design.Text.pill)
-            .foregroundStyle(Color.brand)
-            .padding(Design.Space.s4)
-            .pill()
     }
 }
 

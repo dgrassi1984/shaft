@@ -101,8 +101,10 @@ def _matches(row: dict, filt: str) -> bool:
         return False
     if filt == "yours":
         return row["origin"] == "operator"
-    if filt == "short":
-        return row["claim"] != "yes" or row["verdict"] in ("partial", "no")
+    if filt == "short":           # what the panels show: the judge's verdict when there is one, else the claim
+        if row["verdict"] in ("yes", "partial", "no"):
+            return row["verdict"] != "yes"
+        return row["claim"] != "yes"
     if filt == "delivered":
         return bool(row["delivered"])
     return False
@@ -136,6 +138,8 @@ def days(name: str, before: str | None = None, limit: int = 7, filt: str = "") -
             "none": sum(1 for r in live if r["claim"] not in ("yes", "partial", "no")),
             "judged": sum(1 for r in live if r["verdict"] is not None),
             "for_you": sum(1 for r in live if r["origin"] == "operator"),
+            "delivered": sum(1 for r in live if _matches(r, "delivered")),
+            "fell_short": sum(1 for r in live if _matches(r, "short")),
         }
         out.append({"date": day, "skipped_lines": skipped, "counts": counts, "rows": shown})
     return {"days": out, "next": next_day, "judge_error": judge_error}

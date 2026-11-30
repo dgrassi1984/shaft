@@ -1148,6 +1148,10 @@ public struct CycleDay: Codable, Sendable, Equatable {
         public var none: Int
         public var judged: Int
         public var forYou: Int
+        /// Cycles that delivered something; nil from a server before v0.92.0.
+        public var delivered: Int?
+        /// Cycles the `short` filter keeps (claim not "yes", or a judge's partial or no); nil before v0.92.0.
+        public var fellShort: Int?
     }
 }
 

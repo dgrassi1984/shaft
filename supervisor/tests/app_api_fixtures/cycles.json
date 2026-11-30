@@ -10,7 +10,9 @@
         "no": 0,
         "none": 1,
         "judged": 1,
-        "for_you": 1
+        "for_you": 1,
+        "delivered": 1,
+        "fell_short": 2
       },
       "rows": [
         {

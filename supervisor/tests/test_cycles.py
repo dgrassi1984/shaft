@@ -68,7 +68,8 @@ class CyclesDaysTest(unittest.TestCase):
         self.ep("2026-11-05", kind="sleep", ts="2026-11-05T04:00:00", content="slept")
         d = cycles.days("wisp")["days"][0]
         self.assertEqual(d["counts"],
-                         {"cycles": 1, "yes": 0, "partial": 1, "no": 0, "none": 0, "judged": 0, "for_you": 1})
+                         {"cycles": 1, "yes": 0, "partial": 1, "no": 0, "none": 0, "judged": 0, "for_you": 1,
+                          "delivered": 1, "fell_short": 1})
         self.assertEqual([r["kind"] for r in d["rows"]], ["cycle", "sleep"])
 
     def test_fell_short_is_live_cycles_only(self):
@@ -87,7 +88,8 @@ class CyclesDaysTest(unittest.TestCase):
         self.assertEqual([r["goal"] for r in d["rows"]], ["overclaimed"])
         self.assertEqual((d["rows"][0]["claim"], d["rows"][0]["verdict"]), ("yes", "partial"))
         self.assertEqual(d["counts"],
-                         {"cycles": 2, "yes": 2, "partial": 0, "no": 0, "none": 0, "judged": 2, "for_you": 0})
+                         {"cycles": 2, "yes": 2, "partial": 0, "no": 0, "none": 0, "judged": 2, "for_you": 0,
+                          "delivered": 0, "fell_short": 1})
 
     def test_the_for_you_and_delivered_filters(self):   # delivered_via "none" and None are not delivered
         self.ep("2026-11-05", kind="live", ts="2026-11-05T08:00:00",
@@ -107,6 +109,31 @@ class CyclesDaysTest(unittest.TestCase):
         delivered = cycles.days("wisp", filt="delivered")["days"][0]["rows"]
         self.assertEqual([r["goal"] for r in delivered], ["sent"])
         self.assertTrue(delivered[0]["delivered"])
+
+    def test_a_judged_yes_is_not_short_though_the_claim_said_no(self):
+        # The "Fell short" filter listed rows the panels mark "Done": it must follow the outcome they show.
+        self.ep("2026-11-05", kind="live", ts="2026-11-05T09:00:00", intent={"goal": "modest"},
+                finish={"criterion_met": "no"})
+        self.judge(episode_ts="2026-11-05T09:00:00", criterion_met="yes", difficulty=2)
+        day = cycles.days("wisp")["days"][0]
+        self.assertEqual(day["counts"]["fell_short"], 0)
+        self.assertEqual(cycles.days("wisp", filt="short")["days"], [])
+
+    def test_the_day_counts_agree_with_the_filters_the_panel_offers(self):
+        # The Cycles panel's day line ("3 sent to you · 1 fell short") must count what its filters then show.
+        self.ep("2026-11-05", kind="live", ts="2026-11-05T08:00:00", intent={"goal": "a", "origin": "operator"},
+                finish={"criterion_met": "yes", "delivered_via": "message"})
+        self.ep("2026-11-05", kind="live", ts="2026-11-05T09:00:00", intent={"goal": "b", "origin": "self"},
+                finish={"criterion_met": "no", "delivered_via": "none"})
+        self.ep("2026-11-05", kind="live", ts="2026-11-05T10:00:00", intent={"goal": "c", "origin": "self"},
+                finish={"criterion_met": "yes", "delivered_via": "artifact"})
+        self.judge(episode_ts="2026-11-05T10:00:00", criterion_met="partial", difficulty=2)
+        self.ep("2026-11-05", kind="sleep", ts="2026-11-05T04:00:00", content="slept")
+        counts = cycles.days("wisp")["days"][0]["counts"]
+        for key, filt in (("delivered", "delivered"), ("fell_short", "short"), ("for_you", "yours")):
+            shown = cycles.days("wisp", filt=filt)["days"][0]["rows"]
+            self.assertEqual(counts[key], len(shown), key)
+        self.assertEqual((counts["delivered"], counts["fell_short"]), (2, 2))
 
     def test_paging_runs_over_gaps_between_days(self):
         for day in ("2026-11-01", "2026-11-04", "2026-11-05"):
