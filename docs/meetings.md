@@ -11,7 +11,8 @@ removes the chunk directory. See the [meeting API](app-api.md#20-meetings) for r
 
 ## Record on iPhone or iPad
 
-Open **Meetings** from the chat switcher on iPhone or the sidebar on iPad. Tell the people in the meeting
+Open **Meetings** from the chat switcher on iPhone (it opens over the chat, **Back** returns to it) or the sidebar on
+iPad (it shows where a chat does: the meetings beside the meeting open). Tell the people in the meeting
 that you are recording, then tap **Record**. SHAFT records one channel from the microphone. iOS keeps
 other apps' audio and phone call audio out of the recording. End voice mode before recording a meeting.
 
@@ -45,8 +46,11 @@ system default and says so while recording. The sidecar names the input recorded
 Core Audio UID as `input_device_uid`, and the choice as `input_chosen` (`default` when none was chosen). A
 microphone unplugged and plugged back in during a recording is picked up again by its UID.
 
-Record from the Meeting menu, the menu bar icon or the Meetings window (⌥⌘M), which has **Record Online**,
-**Record In Person** and **Stop Recording** while one runs (also in the open meeting's toolbar).
+Record from the Meeting menu, the menu bar icon or **Meetings** in the sidebar (⌥⌘M, **Show Meetings**), which shows
+the meetings where a chat shows, with **Record Online**, **Record In Person** and **Stop Recording** while one runs (also
+in the open meeting's toolbar). While a recording runs, the sidebar's Meetings row shows a red mark and its time.
+**Open in New Window** in that row's menu (or **Open Meetings in New Window** in the Meeting menu) puts them in a window
+of their own, beside a chat.
 The same Siri phrases and Shortcuts actions work on Mac. **Record Meeting** defaults to **Online**.
 Choose **In Person** in Shortcuts to record only the microphone.
 
@@ -55,7 +59,7 @@ The Mac records IMA4 audio in a `.caf` file (two channels at the microphone's ra
 readable up to that moment (audio reaches the file about four times a second, so a crash loses well under a second), and at
 the next launch SHAFT trims it, writes a sidecar that says it was cut short, and sends it.
 A recording that holds no readable audio is kept in `~/Library/Application Support/SHAFT/Meetings/`, never sent,
-and listed in the Meetings window and the Meeting menu with **Show in Finder**. While recording, the Mac does not
+and listed in Meetings and the Meeting menu with **Show in Finder** and **Delete…** (to the Trash). While recording, the Mac does not
 go to sleep on its own; closing the lid still sleeps it, and the time asleep becomes a gap: up to a minute is
 filled with silence, a longer one is only marked, with its clock length (`wall_seconds`), as the iPhone's are. The recording says so while it runs when the
 microphone has heard nothing for 30 seconds, when the system audio stays silent (the permission), when audio
@@ -160,8 +164,16 @@ If the top two people score within `0.05`, the label stays unknown.
 
 Forgetting a person removes their voiceprints and saved clip ranges. Existing transcript names remain unless
 the operator chooses `--anonymise`, which replaces them with labels such as `Speaker S2`. The worker preserves
-anonymisation for those meeting labels on reprocessing. To delete a recording and its outputs, delete the
-meeting. The paired app can also remove gallery samples learned from that meeting when it deletes it.
+anonymisation for those meeting labels on reprocessing.
+
+To delete the audio of a ready or failed meeting, run `shaft meetings delete-audio <id>`. The transcript,
+summary, and metadata stay available. Reprocessing, clip playback, and voiceprint enrolment then return an error.
+To delete the recording and its outputs, run `shaft meetings delete <id>`. The paired app can also remove gallery
+samples learned from that meeting when it deletes it.
+
+The apps delete one meeting or several at once. Choose them in the list (Command- or Shift-click on the Mac,
+**Select** on iPhone and iPad), then press Delete, choose **Delete…** in the list's menu, or swipe a row. One
+confirmation names how many and offers **Audio only** (the default: the transcript stays) or **Whole meeting**.
 
 ## Instance access
 
@@ -232,6 +244,7 @@ The recorder files new meetings automatically when there is exactly one configur
 | `shaft meetings show <id>` | Prints the meeting metadata. |
 | `shaft meetings reprocess <id>` | Queues a ready or failed meeting again using its stored audio. |
 | `shaft meetings delete <id>` | Deletes the meeting folder and its contents. |
+| `shaft meetings delete-audio <id>` | Deletes the audio and leftover upload chunks from a ready or failed meeting. |
 | `shaft meetings import FILE [--title T] [--mode online\|inperson]` | Copies local audio into a new queued meeting. The file stem supplies the default title. The default mode is `inperson`. |
 | `shaft meetings file <id> <alias>` | Files a meeting under a configured Google account. |
 | `shaft meetings grant <instance> <alias>` | Grants access to published transcripts filed under the account. |

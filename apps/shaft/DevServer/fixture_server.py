@@ -162,6 +162,7 @@ def setup(base: Path, port: int):
     def respond(req):                                  # what `tailscale serve` adds to every request
         if not mac_app(req):
             req.headers = {**req.headers, "tailscale-user-login": ME}
+        # Fixture meetings live in the temporary supervisor directory. Both meeting DELETE routes use the real API.
         response = real_respond(req)
         # `act version`: answer as an older server would (§19), once the real route has checked the device.
         old = _read_json(base / "version.json")

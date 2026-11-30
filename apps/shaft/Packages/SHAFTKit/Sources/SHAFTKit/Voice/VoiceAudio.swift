@@ -526,7 +526,15 @@ public enum VoicePermissions {
 /// The speaking voices installed on this device, as reported to the server (§17) for the instance to choose from:
 /// English and Italian only, novelty voices (Bells, Zarvox…) left out since nobody holds a conversation in them.
 public enum InstalledVoices {
-    public static func report() -> [VoicesResponse.AvailableVoice] {
+    /// Read off the main thread. On iOS 27 `speechVoices()` waits for the main thread (an accessibility forced sync), so
+    /// asked from it the app froze for good right after pairing, the launch voice report holding it (2026-11-30, iPad
+    /// simulator).
+    public static func report() async -> [VoicesResponse.AvailableVoice] {
+        await Task.detached(priority: .utility) { reportHere() }.value
+    }
+
+    /// On the calling thread: never the main one.
+    static func reportHere() -> [VoicesResponse.AvailableVoice] {
         AVSpeechSynthesisVoice.speechVoices()
             .filter { isReported($0.language) && !$0.voiceTraits.contains(.isNoveltyVoice) }
             .map {

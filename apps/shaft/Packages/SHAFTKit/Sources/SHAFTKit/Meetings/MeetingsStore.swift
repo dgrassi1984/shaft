@@ -193,18 +193,18 @@ public final class MeetingsStore {
     public func file(_ id: String, account: String?, title: String?) async {
         await mutate {
             let updated = try await client.fileMeeting(id, account: account, title: title)
-            await applyFilingUpdate(updated, to: id)
+            await applyMetadataUpdate(updated, to: id)
         }
     }
 
     public func dismissAccountSuggestion(_ id: String) async {
         await mutate {
             let updated = try await client.dismissMeetingAccountSuggestion(id)
-            await applyFilingUpdate(updated, to: id)
+            await applyMetadataUpdate(updated, to: id)
         }
     }
 
-    private func applyFilingUpdate(_ updated: Meeting, to id: String) async {
+    private func applyMetadataUpdate(_ updated: Meeting, to id: String) async {
         if let index = meetings.firstIndex(where: { $0.id == id }) {
             invalidateListRefresh()
             meetings[index] = updated
@@ -231,17 +231,32 @@ public final class MeetingsStore {
     }
 
     public func delete(_ id: String, forgetVoices: Bool) async {
+        await delete([id], forgetVoices: forgetVoices)
+    }
+
+    public func delete(_ ids: [String], forgetVoices: Bool) async {
         await mutate {
-            _ = try await client.deleteMeeting(id, forgetVoices: forgetVoices)
-            invalidateListRefresh()
-            meetings.removeAll { $0.id == id }
-            if requestedID == id {
-                detailGeneration += 1
-                requestedID = nil
-                detail = nil
-                segments = []
-                loadingDetail = false
-                detailError = nil
+            for id in ids {
+                _ = try await client.deleteMeeting(id, forgetVoices: forgetVoices)
+                invalidateListRefresh()
+                meetings.removeAll { $0.id == id }
+                if requestedID == id {
+                    detailGeneration += 1
+                    requestedID = nil
+                    detail = nil
+                    segments = []
+                    loadingDetail = false
+                    detailError = nil
+                }
+            }
+        }
+    }
+
+    public func deleteAudio(_ ids: [String]) async {
+        await mutate {
+            for id in ids {
+                let updated = try await client.deleteMeetingAudio(id)
+                await applyMetadataUpdate(updated, to: id)
             }
         }
     }

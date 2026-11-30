@@ -483,8 +483,8 @@ final class VoiceAudioTests: XCTestCase {
 
     // MARK: - Voices
 
-    func testInstalledVoicesReportsOnlyEnglishAndItalianVoicesWithTheirQuality() {
-        let voices = InstalledVoices.report()
+    func testInstalledVoicesReportsOnlyEnglishAndItalianVoicesWithTheirQuality() async {
+        let voices = await InstalledVoices.report()
         XCTAssertFalse(voices.isEmpty, "no English or Italian voice reported on this device")
         for voice in voices {
             let language = voice.language.lowercased()

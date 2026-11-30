@@ -22,7 +22,7 @@ enum MacChrome {
     private static let inspectorToolbarGaps = 4 * Design.Header.titleGap
 
     /// How wide the title may be in a chat column: it is centred, so the wider end counts twice, and `titleGap` stays
-    /// clear at each end. `extraButtons` are the right end's buttons past those three (Meetings; Talk when shown). Past
+    /// clear at each end. `extraButtons` are the right end's buttons past those three (Talk, when shown). Past
     /// this the toolbar hides the buttons behind its overflow.
     static func titleLimit(column: CGFloat, sidebar: CGFloat, earlier: Bool, extraButtons: Int) -> CGFloat {
         let leading = (sidebar > 0 ? 0 : collapsedLeadingControls) + (earlier ? backButton : 0)

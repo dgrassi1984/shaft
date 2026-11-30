@@ -29,8 +29,6 @@ struct ChatScreen: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var recordingBlocksTalk = false
-    #elseif os(macOS)
-    @Environment(\.openWindow) private var openWindow
     #endif
     /// The shell that draws the documents beside the chat (an inspector outside its navigation stack). Without one,
     /// or on a phone, this screen presents them as a sheet.
@@ -411,9 +409,9 @@ struct ChatScreen: View {
                 #if os(iOS)
                 .frame(maxWidth: compactTitleLimit)
                 #else
-                // Meetings, and Talk when shown, are buttons more at the right.
+                // Talk, when shown, is a button more at the right (Meetings is the sidebar's row, not the header's).
                 .titleWidth(limit: MacChrome.titleLimit(column: columnWidth, sidebar: shell?.sidebarWidth ?? 0,
-                                                        earlier: chat.isEarlier, extraButtons: showsTalk ? 2 : 1))
+                                                        earlier: chat.isEarlier, extraButtons: showsTalk ? 1 : 0))
                 #endif
         }
         .sharedBackgroundVisibility(.hidden)     // its own capsule: the toolbar's drew a short name as a circle
@@ -455,14 +453,6 @@ struct ChatScreen: View {
                 .accessibilityLabel("Cycles")
                 .help("Cycles")
         }
-        #if os(macOS)
-        Button {
-            NSApp.activate()
-            openWindow(id: MeetingsWindow.windowID)
-        } label: { Image(systemName: "person.2.wave.2") }
-            .accessibilityLabel("Meetings")
-            .help("Meetings (⌥⌘M)")
-        #endif
         if hasThreads {
             // A thread more, beside this one: it ends nothing, so nothing to confirm.
             Button { newThread() } label: { NewThreadIcon(starting: store.creatingThread.contains(chat.instance)) }

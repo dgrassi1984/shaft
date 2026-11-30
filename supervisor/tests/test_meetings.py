@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import io
 import json
+from datetime import datetime
 from email.message import Message
 from unittest import mock
 
@@ -148,7 +149,7 @@ class MeetingTest(AppTest):
             self.assertEqual(self.get(MEETINGS, login=None, host=host), {"meetings": []})
             self.assert_error(self.api(MEETINGS, login=None, host=host, bearer=False), 401, "unpaired")
 
-    def test_list_delete_and_worker_states(self):
+    def test_lists_worker_states_and_deletes_two_meetings_successively(self):
         first, folder = self.create()
         second, _ = self.create()
         self.assertEqual(self.finish(first, b"", 0).status, 200)
@@ -162,6 +163,72 @@ class MeetingTest(AppTest):
         self.assertEqual(json.loads(response.body), {"id": folder.name, "deleted": True})
         self.assertFalse(folder.exists())
         self.assert_error(self.api(first), 404, "not_found")
+        self.assertEqual(self.api(second, "DELETE").status, 200)
+        self.assertEqual(self.get(MEETINGS), {"meetings": []})
+
+    def test_delete_audio_keeps_the_transcript_summary_and_metadata_and_is_idempotent(self):
+        path, folder = self.create()
+        self.assertEqual(self.finish(path, b"", 0).status, 200)
+        meetings.set_state(folder.name, "processing")
+        transcript = {"meeting": folder.name, "segments": [], "speakers": {}, "gaps": [],
+                      "processed_with": {"engine": "example"}}
+        meetings.complete_processing(folder.name, transcript, "Example transcript")
+        (folder / "summary.md").write_text("Example summary")
+        (folder / "upload").mkdir()
+        (folder / "upload" / "0").write_bytes(b"leftover")
+        before = meetings.get(folder.name)
+        saved = {name: (folder / name).read_bytes() for name in ("transcript.json", "transcript.md", "summary.md")}
+
+        row = meetings.delete_audio(folder.name)
+
+        deleted = datetime.fromisoformat(row["audio_deleted"])
+        self.assertIsNotNone(deleted.utcoffset())
+        self.assertEqual(row, {**before, "audio_deleted": row["audio_deleted"]})
+        self.assertEqual(json.loads((folder / "meeting.json").read_bytes()), row)
+        self.assertFalse((folder / "audio.caf").exists())
+        self.assertFalse((folder / "upload").exists())
+        self.assertEqual({name: (folder / name).read_bytes() for name in saved}, saved)
+        self.assertEqual(meetings.delete_audio(folder.name), row)
+        self.assertEqual(meetings.list_meetings(), [row])
+        self.assertEqual(meetings.detail(folder.name, 1)["transcript"],
+                         {**transcript, "page": 1, "total_segments": 0})
+
+    def test_delete_audio_refuses_uploading_queued_and_processing_meetings(self):
+        path, folder = self.create()
+        self.assert_error(self.api(path + "/audio", "DELETE"), 409, "refused")
+        self.assertEqual(self.finish(path, b"", 0).status, 200)
+        self.assert_error(self.api(path + "/audio", "DELETE"), 409, "refused")
+        meetings.set_state(folder.name, "processing")
+        self.assert_error(self.api(path + "/audio", "DELETE"), 409, "refused")
+        self.assertTrue((folder / "audio.caf").is_file())
+        self.assertNotIn("audio_deleted", self.get(path))
+
+    def test_delete_audio_route_returns_stamped_metadata_and_refuses_an_unknown_id(self):
+        path, folder = self.create()
+        self.assertEqual(self.finish(path, b"", 0).status, 200)
+        meetings.set_state(folder.name, "processing")
+        meetings.set_state(folder.name, "failed", error="Example error")
+        status, body = self.handler("DELETE", path + "/audio", 0, io.BytesIO())
+        self.assertEqual(status, 200, body)
+        deleted = datetime.fromisoformat(meetings.get(folder.name)["audio_deleted"])
+        row = json.loads(body)
+        self.assertEqual(row["audio_deleted"], deleted.isoformat(timespec="seconds"))
+        self.assertEqual(row, self.get(path))
+        self.assertEqual(self.get(path + "/audio", method="DELETE"), row)
+        self.assert_error(self.api(MEETINGS + "/m-20260101-1200-abcd/audio", "DELETE"), 404, "not_found")
+
+    def test_deleted_audio_blocks_reprocessing_and_automatic_requeue(self):
+        from supervisor import listen_setup
+
+        path, folder = self.create()
+        with mock.patch.object(listen_setup, "missing", return_value=listen_setup.NOT_SET_UP):
+            self.assertEqual(self.finish(path, b"", 0).status, 200)
+        meetings.delete_audio(folder.name)
+
+        self.assertEqual(meetings.requeue_waiting(), [])
+        self.assert_error(self.api(path + "/reprocess", "POST"), 409, "refused",
+                          "This meeting's audio was deleted, so it cannot be processed again.")
+        self.assertEqual(self.get(path)["state"], "failed")
 
     def test_a_meetings_own_vocabulary_is_saved_and_checked(self):
         # Review 2026-11-27: names and jargon of one meeting ("Foresight", a client's name) had nowhere to go but the
@@ -175,7 +242,7 @@ class MeetingTest(AppTest):
         self.assertEqual(self.get(path, method="POST", data={"others": 1})["others"], 1)
         self.assert_error(self.api(path, "POST", {"others": 0}), 400, "bad_request")
 
-    def test_cli_import_list_show_and_delete(self):
+    def test_cli_import_list_show_delete_audio_and_delete(self):
         from supervisor.__main__ import main
 
         def cli(*args):
@@ -194,6 +261,10 @@ class MeetingTest(AppTest):
         source.unlink()
         folder = self.sup / "meetings" / row["id"]
         self.assertEqual((folder / "audio.wav").read_bytes(), body)
+        meetings.set_state(row["id"], "processing")
+        meetings.set_state(row["id"], "failed", error="Example error")
+        self.assertIn("audio_deleted", cli("delete-audio", row["id"]))
+        self.assertFalse((folder / "audio.wav").exists())
         self.assertEqual(cli("delete", row["id"]), {"id": row["id"], "deleted": True})
         self.assertFalse(folder.exists())
 

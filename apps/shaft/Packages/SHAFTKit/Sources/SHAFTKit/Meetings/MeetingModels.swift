@@ -6,6 +6,7 @@ public struct Meeting: Decodable, Sendable, Equatable, Identifiable {
     public let created: Date
     public let started: Date
     public let ended: Date?
+    public let audioDeleted: Date?
     public let mode: String
     public let device: String
     public let account: String?

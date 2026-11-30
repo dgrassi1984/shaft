@@ -36,7 +36,7 @@ struct VoicePicker: View {
             }
         }
         .task {
-            installed = InstalledVoices.report().filter {
+            installed = await InstalledVoices.report().filter {
                 $0.language.lowercased() == language.rawValue || $0.language.lowercased().hasPrefix(language.rawValue + "-")
             }
             await load()

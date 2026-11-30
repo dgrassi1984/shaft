@@ -1,12 +1,35 @@
-# Meetings from the chat header: one Meeting menu, the header buttons' tooltips, and the toolbar button opening the
-# Meetings window. Runs behind other apps' windows (no activate, no float).
+# Meetings and Reminders in the main window's detail pane, where a chat shows: Show Meetings (the Meeting menu), a
+# meeting chosen, two chosen and the Delete key's confirmation, Reminders, a chat again, and the Meetings window kept
+# as an extra (Open Meetings in New Window). Needs two ready meetings (fixture `act meeting ready`). Runs behind other
+# apps' windows (no activate, no float).
 wait 5
 open tundra
-wait 4
+wait 3
 menus
-tooltips
-button Meetings
+menu Show Meetings
+wait 3
+state
+shot meetings-pane
+tablerow 0
+wait 2
+shot meeting-open
+tablerow 1 cmd
+wait 1
+shot meetings-two
+key delete
+wait 1
+shot meetings-delete
+key escape
+wait 1
+place reminders
+wait 3
+state
+shot reminders-pane
+place chat
+wait 3
+state
+shot chat-again
+menu Open Meetings in New Window
 wait 3
 windows
-menus
 quit

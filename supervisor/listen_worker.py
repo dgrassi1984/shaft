@@ -252,6 +252,7 @@ def process_next(engines) -> bool:
             meetings.set_state(meeting_id, "processing")
             LOG.info("%s processing", meeting_id)
             folder = meetings._root() / meeting_id
+            audio = meetings._require_audio(folder, row)
             sidecar = json.loads((folder / "sidecar.json").read_bytes())
             event, alias = calendar_event(row)
             title = " ".join(str((event or {}).get("summary") or "").split())
@@ -262,7 +263,7 @@ def process_next(engines) -> bool:
             people = [person["displayName"] for person in invited if person.get("displayName")]
             with tempfile.TemporaryDirectory(dir=meetings._root(), prefix=".listen-work-") as work:
                 transcript = listen_pipeline.transcribe_meeting(
-                    row, folder / f"audio.{row['ext']}", Path(work), sidecar, engines,
+                    row, audio, Path(work), sidecar, engines,
                     hints(people, row.get("vocabulary")), speaker_caps(row))
             transcript["warnings"] = _recording_warnings(sidecar)
             # The invitees' names, for naming its unknown speakers in the apps.

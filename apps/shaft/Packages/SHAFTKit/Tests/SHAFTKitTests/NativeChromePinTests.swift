@@ -16,10 +16,31 @@ struct NativeChromePinTests {
         #expect(source.components(separatedBy: #"CommandMenu("Meeting")"#).count - 1 == 1)
     }
 
-    @Test func meetingsOpenFromTheChatHeader() throws {
-        let source = try shared("Shared/Chat/ChatScreen.swift")
-        #expect(source.contains("openWindow(id: MeetingsWindow.windowID)"))
-        #expect(source.contains(#".help("Meetings (⌥⌘M)")"#))
+    /// Bug (2026-11-30): Meetings opened in a window of its own on the Mac and over the whole screen on the iPhone and
+    /// iPad, and Reminders as a sheet, where a sidebar row is a destination shown in the chat's pane.
+    @Test func meetingsAndRemindersShowWhereAChatDoes() throws {
+        let mac = try shared("macOS/MacRoot.swift")
+        #expect(mac.contains("case .meetings:"))
+        #expect(mac.contains("case .reminders:"))
+        #expect(!mac.contains("RemindersScreen(client: store.client, focus: model.openReminder) {"))
+        let ios = try shared("iOS/IOSRoot.swift")
+        #expect(!ios.contains(".fullScreenCover("))
+        #expect(!ios.contains(".sheet(isPresented: $reminders"))
+        #expect(ios.contains(".navigationDestination(isPresented: shows(.meetings))"))
+        #expect(ios.contains("case .meetings: meetingsScreen(.pane)"))
+        // The chat header's Meetings button opened the window; Meetings is the sidebar's row now.
+        #expect(try !shared("Shared/Chat/ChatScreen.swift").contains("MeetingsWindow.windowID"))
+        // The Mac keeps a window of their own as an extra: the row's menu and the Meeting menu.
+        #expect(try shared("Shared/Root/SessionViews.swift").contains(#"Button("Open in New Window", action: meetingsWindow)"#))
+        #expect(try shared("macOS/Meetings/MeetingMenu.swift").contains(#"Button("Open Meetings in New Window", action: openWindow)"#))
+    }
+
+    /// Bug (2026-11-30): the launch voice report asked AVSpeechSynthesisVoice for its voices on the main thread, which on
+    /// iOS 27 waits for the main thread itself: the app froze for good right after pairing.
+    @Test func installedVoicesAreNeverReadOnTheMainThread() throws {
+        let source = try shared("Packages/SHAFTKit/Sources/SHAFTKit/Voice/VoiceAudio.swift")
+        #expect(source.contains("await Task.detached(priority: .utility) { reportHere() }.value"))
+        #expect(source.contains("public static func report() async -> [VoicesResponse.AvailableVoice]"))
     }
 
     @Test func cycleConfidenceRemovesOnlyTheWholeNumbersDecimalSuffix() throws {
@@ -231,7 +252,9 @@ struct NativeChromePinTests {
     @Test func aSelectedRowIsNotTheSystemsAccent() throws {
         let source = try shared("Shared/Root/SessionViews.swift")
         #expect(source.contains(".fill(selected ? Color.rowSelected : Color.clear)"))
-        #expect(source.contains(".listRowBackground(rowFill(selected: selection == tag))"))
+        #expect(source.contains(".listRowBackground(rowFill(selected: place == .chat && selection == tag))"))
+        #expect(source.contains(".listRowBackground(rowFill(selected: place == .meetings))"))
+        #expect(source.contains(".listRowBackground(rowFill(selected: place == .reminders))"))
         #expect(source.contains("table.selectionHighlightStyle = .none"))
     }
 

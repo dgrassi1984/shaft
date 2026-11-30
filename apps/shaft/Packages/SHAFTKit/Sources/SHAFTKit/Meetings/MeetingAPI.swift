@@ -73,6 +73,12 @@ public extension APIClient {
         return try Self.decode(body, path: path)
     }
 
+    func deleteMeetingAudio(_ id: String) async throws -> Meeting {
+        let path = "/app/v1/meetings/\(id)/audio"
+        let (body, _) = try await send(makeRequest("DELETE", path), path: path)
+        return try Self.decode(body, path: path)
+    }
+
     func speakers() async throws -> [SpeakerPerson] {
         let result: SpeakersResponse = try await get("/app/v1/speakers")
         return result.people

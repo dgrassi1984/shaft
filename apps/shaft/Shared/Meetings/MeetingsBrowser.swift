@@ -2,136 +2,298 @@ import AVFoundation
 import SHAFTKit
 import SwiftUI
 
+/// Where the meetings are shown, which sets how the list and a meeting sit together.
+enum MeetingsLayout {
+    /// A window of their own (the Mac's Open in New Window): the list beside the meeting, in a split view.
+    case window
+    /// The main window's detail pane (Mac, iPad), the app's sidebar to its left: the list beside the meeting.
+    case pane
+    /// A phone's navigation stack: the list, and a meeting pushed over it.
+    case stack
+}
+
+/// The meetings: a list (several can be chosen and deleted together, the audio only or whole), and the meeting chosen.
 struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     let client: APIClient
+    let layout: MeetingsLayout
     let refreshID: RefreshID
     let clipPlaybackAllowed: Bool
     /// A meeting to open (a tapped notification about it): selected once the list has it, then `opened(id)` is called
     /// (also when the list answered without it: deleted since). A list that failed to load keeps it pending.
     let requested: String?
     private let opened: ((String) -> Void)?
-    /// Set while a recording runs: a Stop button in the meeting's toolbar too, where the sidebar's controls are out of
-    /// sight (an iPhone showing a meeting, an iPad with the sidebar hidden).
+    /// Set while a recording runs: a Stop button in the meeting's toolbar too, where the list's controls are out of
+    /// sight (a phone showing a meeting).
     private let stopRecording: (() -> Void)?
-    private let close: (() -> Void)?
     private let controls: () -> Controls
     @State private var store: MeetingsStore
-    @State private var selection: String?
+    /// The meetings chosen in the list: one is shown beside it; several are deleted together.
+    @State private var selection: Set<String> = []
+    /// The meeting pushed over the list (`.stack`).
+    @State private var pushed: String?
     @State private var columns = NavigationSplitViewVisibility.all
-    @State private var compactColumn = NavigationSplitViewColumn.sidebar
     @State private var aliases: [String]?
     @State private var accountError: String?
+    /// The meetings waiting for the operator to confirm their deletion.
+    @State private var deleting: [String]?
+    #if os(iOS)
+    @State private var editMode: EditMode = .inactive
+    #endif
 
-    init(client: APIClient, refreshID: RefreshID, clipPlaybackAllowed: Bool = true, requested: String? = nil,
-         opened: ((String) -> Void)? = nil, stopRecording: (() -> Void)? = nil, close: (() -> Void)? = nil,
+    init(client: APIClient, layout: MeetingsLayout, refreshID: RefreshID, clipPlaybackAllowed: Bool = true,
+         requested: String? = nil, opened: ((String) -> Void)? = nil, stopRecording: (() -> Void)? = nil,
          @ViewBuilder controls: @escaping () -> Controls) {
         self.client = client
+        self.layout = layout
         self.refreshID = refreshID
         self.clipPlaybackAllowed = clipPlaybackAllowed
         self.requested = requested
         self.opened = opened
         self.stopRecording = stopRecording
-        self.close = close
         self.controls = controls
         _store = State(initialValue: MeetingsStore(client: client))
     }
 
+    /// The one meeting chosen, shown beside the list.
+    private var shown: String? { selection.count == 1 ? selection.first : nil }
+
+    private var editing: Bool {
+        #if os(iOS)
+        editMode.isEditing
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
-            VStack(spacing: 0) {
-                controls()
-                if let error = store.listError { errorLine(error) }
-                if let error = store.actionError { errorLine(error) }
-                List(selection: $selection) {
-                    ForEach(store.meetings) { meeting in
+        content
+            .background(Color.canvas)
+            .tint(Color.brand)
+            .sheet(isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+                if let deleting {
+                    MeetingsDeleteSheet(meetings: store.meetings.filter { deleting.contains($0.id) }, store: store) {
+                        self.deleting = nil
                         #if os(iOS)
-                        NavigationLink(value: meeting.id) { meetingRow(meeting) }
-                            .contextMenu { CopyMeetingReference(meeting: meeting) }
-                        #else
-                        meetingRow(meeting).tag(meeting.id)
-                            .contextMenu { CopyMeetingReference(meeting: meeting) }
+                        editMode = .inactive
                         #endif
                     }
                 }
-                .listStyle(.sidebar)
-                .overlay {
-                    if store.meetings.isEmpty {
-                        if store.loading {
-                            ProgressView()
-                        } else if store.listError == nil {
-                            ContentUnavailableView("No meetings yet", systemImage: "waveform")
-                        }
-                    }
-                }
             }
-            #if os(iOS)
+            .task { await loadAccounts() }
+            .task(id: refreshID) { await store.refresh() }
+            .task(id: store.needsPolling) { await store.poll() }
+            .task(id: requested) {
+                guard let requested else { return }
+                await store.refresh()
+                guard !Task.isCancelled, store.listError == nil else { return }
+                if store.meetings.contains(where: { $0.id == requested }) {
+                    open(requested)
+                    await store.loadProposals()          // a proposal's tap: the meeting may already be on screen
+                }
+                opened?(requested)
+            }
+            .onChange(of: store.meetings.map(\.id)) { _, ids in
+                let kept = selection.filter(ids.contains)
+                if kept != selection { selection = kept }
+                if let pushed, !ids.contains(pushed) { self.pushed = nil }
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch layout {
+        case .window:
+            NavigationSplitView(columnVisibility: $columns) {
+                listColumn
+                    .navigationSplitViewColumnWidth(min: 220, ideal: 280)
+                    .toolbar { listToolbar }
+            } detail: {
+                detailColumn
+                    .toolbar { stopToolbar }
+            }
+        case .pane:
+            HStack(spacing: 0) {
+                listColumn
+                    .frame(width: 300)
+                Divider()
+                detailColumn
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             .navigationTitle("Meetings")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)   // Select's edit mode drew a large title over the list
             #endif
-            .navigationSplitViewColumnWidth(min: 220, ideal: 260)
             .toolbar {
-                if let close {
-                    ToolbarItem(placement: .cancellationAction) { Button("Close", action: close) }
+                listToolbar
+                stopToolbar
+            }
+        case .stack:
+            listColumn
+                .navigationTitle("Meetings")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar { listToolbar }
+                .navigationDestination(item: $pushed) { id in
+                    detail(id)
+                        .toolbar { stopToolbar }
                 }
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        Task {
-                            await store.refresh()
-                            if let selection, store.meetings.contains(where: { $0.id == selection }) {
-                                await store.load(selection)
-                            }
-                            await store.loadProposals()
-                            await loadAccounts()
-                        }
-                    } label: {
-                        Label("Refresh Meetings", systemImage: "arrow.clockwise")
+        }
+    }
+
+    private var listColumn: some View {
+        VStack(spacing: 0) {
+            controls()
+            if let error = store.listError { errorLine(error) }
+            if let error = store.actionError { errorLine(error) }
+            list
+        }
+        .background(Color.canvas)
+    }
+
+    private var list: some View {
+        List(selection: $selection) {
+            ForEach(store.meetings) { meeting in
+                row(meeting)
+            }
+        }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .contextMenu(forSelectionType: String.self) { ids in
+            if ids.count == 1, let id = ids.first, let meeting = store.meetings.first(where: { $0.id == id }) {
+                CopyMeetingReference(meeting: meeting)
+            }
+            if !ids.isEmpty {
+                Button(ids.count == 1 ? "Delete…" : "Delete \(ids.count) Meetings…", role: .destructive) {
+                    askDelete(ids)
+                }
+                .disabled(store.mutating)
+            }
+        }
+        #if os(macOS)
+        .onDeleteCommand { if !selection.isEmpty, !store.mutating { askDelete(selection) } }
+        #else
+        .environment(\.editMode, $editMode)
+        #endif
+        .overlay {
+            if store.meetings.isEmpty {
+                if store.loading {
+                    ProgressView()
+                } else if store.listError == nil {
+                    ContentUnavailableView("No meetings yet", systemImage: "waveform")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ meeting: Meeting) -> some View {
+        #if os(iOS)
+        // A tap opens the meeting; in Select mode the list's own checkmarks choose rows instead.
+        meetingRow(meeting)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { if !editing { open(meeting.id) } }
+            .tag(meeting.id)
+            .listRowBackground(!editing && layout == .pane && shown == meeting.id
+                               ? RoundedRectangle(cornerRadius: Design.Radius.card).fill(Color.rowSelected) : nil)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button("Delete", role: .destructive) { askDelete([meeting.id]) }
+            }
+        #else
+        meetingRow(meeting).tag(meeting.id)
+        #endif
+    }
+
+    @ToolbarContentBuilder
+    private var listToolbar: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                Task {
+                    await store.refresh()
+                    if let shown, store.meetings.contains(where: { $0.id == shown }) {
+                        await store.load(shown)
                     }
-                    .disabled(store.loading || store.mutating)
+                    await store.loadProposals()
+                    await loadAccounts()
                 }
+            } label: {
+                Label("Refresh Meetings", systemImage: "arrow.clockwise")
             }
-        } detail: {
-            Group {
-                if let meeting = store.meetings.first(where: { $0.id == selection }) {
-                    MeetingDetail(meeting: meeting, store: store, aliases: aliases, accountError: accountError,
-                                  clipPlaybackAllowed: clipPlaybackAllowed)
-                        .id(meeting.id)
-                } else {
-                    ContentUnavailableView("Select a meeting", systemImage: "waveform")
-                }
-            }
-            .toolbar {
-                if let stopRecording {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Stop Recording", systemImage: "stop.fill", action: stopRecording)
-                            .tint(Color.danger)
-                    }
-                }
-            }
+            .disabled(store.loading || store.mutating)
         }
         #if os(iOS)
-        .navigationSplitViewStyle(.balanced)
+        ToolbarItem(placement: .primaryAction) {
+            Button(editing ? "Done" : "Select") {
+                withAnimation {
+                    editMode = editing ? .inactive : .active
+                    selection = []
+                }
+            }
+            .disabled(store.meetings.isEmpty && !editing)
+        }
+        if editing {
+            ToolbarItem(placement: .bottomBar) {
+                Button(selection.isEmpty ? "Delete" : "Delete \(selection.count)", role: .destructive) {
+                    askDelete(selection)
+                }
+                .disabled(selection.isEmpty || store.mutating)
+            }
+        }
         #endif
-        .background(Color.canvas)
-        .tint(Color.brand)
-        .task { await loadAccounts() }
-        .task(id: refreshID) { await store.refresh() }
-        .task(id: store.needsPolling) { await store.poll() }
-        .task(id: requested) {
-            guard let requested else { return }
-            await store.refresh()
-            guard !Task.isCancelled, store.listError == nil else { return }
-            if store.meetings.contains(where: { $0.id == requested }) {
-                selection = requested
-                compactColumn = .detail
-                await store.loadProposals()          // a proposal's tap: the meeting may already be on screen
-            }
-            opened?(requested)
-        }
-        .onChange(of: store.meetings.map(\.id)) { _, ids in
-            if let selection, !ids.contains(selection) {
-                self.selection = nil
-                compactColumn = .sidebar
+    }
+
+    @ToolbarContentBuilder
+    private var stopToolbar: some ToolbarContent {
+        if let stopRecording {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Stop Recording", systemImage: "stop.fill", action: stopRecording)
+                    .tint(Color.danger)
             }
         }
+    }
+
+    @ViewBuilder
+    private var detailColumn: some View {
+        if let shown {
+            detail(shown)
+        } else if selection.count > 1 {
+            ContentUnavailableView {
+                Label("\(selection.count) meetings selected", systemImage: "waveform")
+            } actions: {
+                Button("Delete \(selection.count) Meetings…", role: .destructive) { askDelete(selection) }
+                    .disabled(store.mutating)
+            }
+        } else {
+            ContentUnavailableView("Select a meeting", systemImage: "waveform")
+        }
+    }
+
+    @ViewBuilder
+    private func detail(_ id: String) -> some View {
+        if let meeting = store.meetings.first(where: { $0.id == id }) {
+            MeetingDetail(meeting: meeting, store: store, aliases: aliases, accountError: accountError,
+                          clipPlaybackAllowed: clipPlaybackAllowed, delete: { askDelete([id]) })
+                .id(meeting.id)
+        } else {
+            ContentUnavailableView("This meeting is no longer here", systemImage: "waveform")
+        }
+    }
+
+    /// Show `id`: beside the list, or pushed over it on a phone.
+    private func open(_ id: String) {
+        if layout == .stack {
+            pushed = id
+        } else {
+            selection = [id]
+            columns = .all
+        }
+    }
+
+    /// Ask before deleting: in the list's order, so the confirmation names them as the list shows them.
+    private func askDelete(_ ids: Set<String>) {
+        let ordered = store.meetings.map(\.id).filter(ids.contains)
+        if !ordered.isEmpty { deleting = ordered }
     }
 
     private func loadAccounts() async {
@@ -189,13 +351,13 @@ private struct MeetingDetail: View {
     let aliases: [String]?
     let accountError: String?
     let clipPlaybackAllowed: Bool
+    /// Ask to delete this meeting (MeetingsDeleteSheet: its audio only, or all of it).
+    let delete: () -> Void
     @State private var draftTitle: String?
     @State private var draftAccount: String?
-    @State private var confirmDelete = false
     @State private var editingVocabulary = false
     @State private var vocabulary = ""
     @State private var others = ""
-    @State private var forgetVoices = false
     @State private var clipLabel: String?
     @State private var player: AVAudioPlayer?
     @State private var playbackError: String?
@@ -239,7 +401,6 @@ private struct MeetingDetail: View {
         .onChange(of: meeting.state) { stopClip() }
         .onChange(of: meeting.title) { if draftTitle == meeting.title { draftTitle = nil } }
         .onChange(of: meeting.account) { if draftAccount == (meeting.account ?? "") { draftAccount = nil } }
-        .sheet(isPresented: $confirmDelete) { deleteSheet }
         .alert("Words and people", isPresented: $editingVocabulary) {
             TextField("Foresight, BPER, Patricia", text: $vocabulary)
             TextField("People besides you (empty: any)", text: $others)
@@ -265,6 +426,12 @@ private struct MeetingDetail: View {
                 Label("The recording is incomplete: " + warnings.joined(separator: "; "), systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .foregroundStyle(Color.warning)
+            }
+            if let deleted = meeting.audioDeleted {
+                Label("Audio deleted \(deleted.formatted(date: .abbreviated, time: .shortened)): the transcript stays, "
+                      + "it cannot be processed again.", systemImage: "waveform.slash")
+                    .font(.callout)
+                    .foregroundStyle(Color.textSecondary)
             }
             // A failed meeting says why at the top of its page, not only in the list (review 2026-11-27).
             if meeting.state == "failed", let error = meeting.error, transcript == nil {
@@ -294,18 +461,20 @@ private struct MeetingDetail: View {
     private var meetingActions: some View {
         CopyMeetingReference(meeting: meeting)
         Button("Reprocess") { Task { await store.reprocess(meeting.id) } }
-            .disabled(store.mutating || !["ready", "failed"].contains(meeting.state))
+            .disabled(store.mutating || !canReprocess)
         Button("Words and People…") {
             vocabulary = meeting.vocabulary ?? ""
             others = meeting.others.map(String.init) ?? ""
             editingVocabulary = true
         }
-        .disabled(store.mutating || !["ready", "failed"].contains(meeting.state))
-        Button("Delete…", role: .destructive) {
-            forgetVoices = false
-            confirmDelete = true
-        }
-        .disabled(store.mutating)
+        .disabled(store.mutating || !canReprocess)
+        Button("Delete…", role: .destructive, action: delete)
+            .disabled(store.mutating)
+    }
+
+    /// Processing again needs the audio.
+    private var canReprocess: Bool {
+        ["ready", "failed"].contains(meeting.state) && meeting.audioDeleted == nil
     }
 
     private var filingFields: some View {
@@ -403,7 +572,7 @@ private struct MeetingDetail: View {
                     MeetingSpeakerRow(label: label, speaker: speaker, transcript: transcript,
                                       otherLabels: labels.filter { $0 != label }, people: store.people,
                                       proposals: store.proposals.filter { $0.meeting == meeting.id && $0.speaker == label },
-                                      playbackAllowed: clipPlaybackAllowed, play: { clipLabel = label },
+                                      playbackAllowed: clipPlaybackAllowed && meeting.audioDeleted == nil, play: { clipLabel = label },
                                       save: { name in Task { await store.name(meeting.id, label: label, name: name) } },
                                       merge: { target in Task { await store.merge(meeting.id, label: label, into: target) } },
                                       decide: { proposal, approve in Task { await store.decide(proposal, approve: approve) } },
@@ -444,31 +613,6 @@ private struct MeetingDetail: View {
             Text("Transcript").font(.title3.bold())
         }
         .textSelection(.enabled)
-    }
-
-    private var deleteSheet: some View {
-        VStack(alignment: .leading, spacing: Design.Space.s16) {
-            Text("Delete this meeting?").font(.headline)
-            Text("This deletes the recording and transcript. Text already sent to instances cannot be recalled.")
-            Toggle("Also forget voices learned in this meeting", isOn: $forgetVoices)
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { confirmDelete = false }
-                    .keyboardShortcut(.cancelAction)
-                Button("Delete", role: .destructive) {
-                    let forget = forgetVoices
-                    confirmDelete = false
-                    Task { await store.delete(meeting.id, forgetVoices: forget) }
-                }
-            }
-        }
-        .padding(Design.Space.gutter)
-        #if os(macOS)
-        .frame(width: 420)
-        #else
-        .frame(maxWidth: 420)
-        .presentationDetents([.medium, .large])
-        #endif
     }
 
     private func play(_ label: String) async {
@@ -640,7 +784,7 @@ private struct CopyMeetingReference: View {
     }
 }
 
-private extension Meeting {
+extension Meeting {
     var displayTitle: String { title.isEmpty ? "Untitled meeting" : title }
 }
 

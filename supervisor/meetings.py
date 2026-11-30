@@ -309,6 +309,30 @@ def delete(meeting_id: str) -> None:
         _delete_folder(folder)
 
 
+def delete_audio(meeting_id: str) -> dict:
+    with _locked(meeting_id) as (folder, metadata):
+        if metadata["state"] not in ("ready", "failed"):
+            raise Conflict("Only ready or failed meetings can have their audio deleted.")
+        if metadata.get("audio_deleted"):
+            return metadata
+        upload = folder / "upload"
+        if upload.exists():
+            shutil.rmtree(upload)
+        (folder / f"audio.{metadata['ext']}").unlink(missing_ok=True)
+        metadata["audio_deleted"] = datetime.now().astimezone().isoformat(timespec="microseconds")
+        _save(folder, metadata)
+        return metadata
+
+
+def _require_audio(folder: Path, metadata: dict) -> Path:
+    if metadata.get("audio_deleted"):
+        raise Conflict("This meeting's audio was deleted.")
+    audio = folder / f"audio.{metadata['ext']}"
+    if not audio.is_file():
+        raise Conflict("This meeting's audio file is missing.")
+    return audio
+
+
 def _delete_folder(folder: Path) -> None:
     with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".delete-") as trash:
         os.replace(folder, Path(trash) / folder.name)
@@ -461,8 +485,11 @@ def tell_operator(metadata: dict, speakers: dict | None = None) -> None:
 
 def reprocess(meeting_id: str) -> dict:
     with _locked(meeting_id) as (folder, metadata):
+        if metadata.get("audio_deleted"):
+            raise Conflict("This meeting's audio was deleted, so it cannot be processed again.")
         if metadata["state"] not in ("ready", "failed"):
             raise Conflict("Only ready or failed meetings can be reprocessed.")
+        _require_audio(folder, metadata)
         if metadata["state"] == "ready":
             metadata.setdefault("notified", [])  # Already ready before watches were introduced.
             metadata["published"] = True  # Preserve access for older meetings once they leave ready.
@@ -495,7 +522,8 @@ def requeue_waiting() -> list[str]:
             continue
         try:
             with _locked(row["id"]) as (folder, metadata):
-                if metadata["state"] == "failed" and metadata.get("waiting_for_listen"):
+                if (metadata["state"] == "failed" and metadata.get("waiting_for_listen")
+                        and not metadata.get("audio_deleted")):
                     _queue(metadata)
                     if metadata["state"] == "queued":   # still not set up: left as it was
                         _save(folder, metadata)
@@ -695,6 +723,9 @@ def command(args) -> int:
             delete(args.id)
             result = {"id": args.id, "deleted": True}
             line = f"Deleted {args.id}."
+        elif args.action == "delete-audio":
+            result = delete_audio(args.id)
+            line = f"Deleted audio for {args.id}."
         elif args.action == "name":
             from . import speakers
             result = speakers.name_label(args.id, args.label, args.name)

@@ -57,6 +57,17 @@ class SpeakerBase(test_app_api.AppTest):
 
 class SpeakerTest(SpeakerBase):
 
+    def test_clip_and_voiceprint_enrolment_refuse_after_audio_deletion(self):
+        meeting_id, path = self.meeting({"ch1": {"A": (1, 0)}})
+        meetings.delete_audio(meeting_id)
+
+        clip = self.api(path + "/clip?speaker=M1")
+        enrolment = self.api(path + "/speakers", "POST", {"label": "M1", "name": "Example Person"})
+        for response in (clip, enrolment):
+            self.assertEqual(response.status, 409, response.body)
+            self.assertEqual(json.loads(response.body)["error"]["message"], "This meeting's audio was deleted.")
+        self.assertEqual(self.get(self.people), {"people": []})
+
     def test_confirmation_updates_transcript_and_matching_on_reprocess(self):
         from supervisor.__main__ import main
 

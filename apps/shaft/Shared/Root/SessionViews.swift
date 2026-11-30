@@ -572,6 +572,13 @@ struct InstancesList: View {
     var meetings: (() -> Void)? = nil
     /// Open Reminders; the row shows only when an instance may set reminders or one is active.
     var reminders: (() -> Void)? = nil
+    /// What the detail pane shows: a chat, Meetings or Reminders. Meetings and Reminders are destinations as a chat
+    /// is (HIG, Sidebars): their row is drawn selected while they are on screen, and no chat row is.
+    var place: SidebarPlace = .chat
+    /// A meeting recording on this device since then: said on the Meetings row, wherever the app is.
+    var recordingSince: Date? = nil
+    /// The Mac's Meetings in a window of its own, from the Meetings row's menu.
+    var meetingsWindow: (() -> Void)? = nil
     /// Show a pinned artifact in its instance's chat (§10.9); nil: no Pinned section.
     var openArtifact: ((PinnedArtifact) -> Void)? = nil
     @Environment(InstancesStore.self) private var store
@@ -587,9 +594,21 @@ struct InstancesList: View {
         List(selection: $selection) {
             if let reminders, let counts = store.reminders, counts.shown {
                 RemindersRow(counts: counts, open: reminders)
+                    .listRowInsets(SidebarMetrics.rowInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowFill(selected: place == .reminders))
+                    .accessibilityAddTraits(place == .reminders ? .isSelected : [])
             }
             if let meetings {
-                Button(action: meetings) { Label("Meetings", systemImage: "mic") }
+                MeetingsRow(recordingSince: recordingSince, open: meetings)
+                    .listRowInsets(SidebarMetrics.rowInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowFill(selected: place == .meetings))
+                    .accessibilityAddTraits(place == .meetings ? .isSelected : [])
+                    .contextMenu {
+                        Button("Open") { meetings() }
+                        if let meetingsWindow { Button("Open in New Window", action: meetingsWindow) }
+                    }
             }
             if store.loaded, let error = store.error {
                 Label(error.message, systemImage: "exclamationmark.triangle")
@@ -735,7 +754,7 @@ struct InstancesList: View {
         .onHover { hovering = $0 ? row.name : nil }
         .listRowInsets(SidebarMetrics.rowInsets)
         .listRowSeparator(.hidden)
-        .listRowBackground(rowFill(selected: selection == tag))
+        .listRowBackground(rowFill(selected: place == .chat && selection == tag))
         .contextMenu {
             Button("New thread") { newThread(row.name) }.disabled(store.threads(row.name) == nil)
             moveInstanceMenu(row.name)
@@ -811,7 +830,7 @@ struct InstancesList: View {
             .help(thread.title)
             .listRowInsets(SidebarMetrics.rowInsets)
             .listRowSeparator(.hidden)
-            .listRowBackground(rowFill(selected: selection == tag))
+            .listRowBackground(rowFill(selected: place == .chat && selection == tag))
             .contextMenu {
                 Text(thread.title)
                 moveThreadMenu(name, thread.id)
