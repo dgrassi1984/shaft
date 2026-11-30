@@ -21,7 +21,7 @@ from .web_pages import Html, h, join
 
 WHO = "web"
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat",
-         "meetings", "shortcuts", "claude-notes", "battery-switch", "channel", "orders-add", "orders-drop")
+         "meetings", "shortcuts", "claude-notes", "reminders", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
 
 
@@ -113,6 +113,10 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if op not in ("grant", "revoke") or not which:
             raise Refused("shortcuts grant or revoke needs a shortcut")
         return _ran(["shortcuts", name, op, which])
+    if verb == "reminders":
+        if form.get("op") not in ("on", "off"):
+            raise Refused("reminders on or off?")
+        return _ran(["reminders", name, form["op"]])
     if verb == "claude-notes":
         if form.get("op") not in ("on", "off"):
             raise Refused("notes from Claude on or off?")
@@ -461,6 +465,15 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                f"{'Stop' if notes_on else 'Let'} your Claude sessions {'leaving' if notes_on else 'leave'} notes in {n}'s inbox?",
                {"name": n, "op": "off" if notes_on else "on"}, cls="small")])
 
+    reminders_on = a.get("reminders", False)
+    reminder_access = join([
+        h('<p>Reminders: <b>{s}</b>. When on, {n} may set reminders that show in your Reminders and fall due as a note '
+          'in its inbox that wakes it; it decides whether each one also notifies your devices. Switched off, the '
+          'reminders it set still fall due and stay yours to finish.</p>', s="on" if reminders_on else "off", n=n),
+        button("reminders", "Turn off" if reminders_on else "Turn on",
+               f"{'Stop' if reminders_on else 'Let'} {n} {'setting' if reminders_on else 'set'} reminders?",
+               {"name": n, "op": "off" if reminders_on else "on"}, cls="small")])
+
     bat_op = "on" if a["battery_off"] else "off"
     battery = join([h('<p>The capability battery is <b>{s}</b> for {n}.</p>', s="off" if a["battery_off"] else "on",
                       n=n),
@@ -490,6 +503,7 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                 ("meetings", "Meeting transcripts it may read (shaft meetings)", meeting_access),
                 ("shortcuts", "Your Shortcuts it may run (shaft shortcuts)", shortcut_access),
                 ("claude-notes", "Notes from your Claude sessions (shaft claude-notes)", claude_access),
+                ("reminders", "Reminders (shaft reminders)", reminder_access),
                 ("", "Google accounts", google_accounts(n, a.get("google_accounts", {}))),
                 ("battery-switch", "Capability battery", battery),
                 ("", "Its own keys (shaft secret): names only", join([keys, h(
@@ -517,6 +531,7 @@ def _shortcuts(name: str) -> dict:
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import autonomy, battery, cloudllm, google, jobs
+    from .core import reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, read_secrets, meetings_grants, shared_folder)
     from . import channel
@@ -530,7 +545,8 @@ def access(name: str) -> dict:
             "cloud_cap_own": cap != cloudllm.DAILY_USD, "spent_today": cloudllm.spent_today(name),
             "jobs_off": jobs.jobs_off(name), "jobs_text": jobs.describe(name), "shared": str(shared_folder(name) or ""),
             "mail": mail_grants(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
-            "meetings": meetings_grants(name), "claude_notes": claude_notes(name), **_shortcuts(name),
+            "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
+            "reminders": reminders_enabled(name), **_shortcuts(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},
             "battery_off": battery.off_path(name).exists(),

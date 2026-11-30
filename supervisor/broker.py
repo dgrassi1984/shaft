@@ -788,6 +788,40 @@ SHORTCUT_RUNS_PER_RUN = 10
 SHORTCUT_TEXT_CHARS = 5000      # longer text output is saved whole and shown in part, as `run` output is
 SHORTCUT_INPUT_BYTES = 50_000_000
 
+_REMINDER_ID = {"type": "string", "description": "the reminder's id (r-YYYYMMDD-xxxxxxxx), from reminder_list"}
+SPECS["reminder_create"] = _spec(
+    "reminder_create", "Set a reminder for a moment: the supervisor keeps it, shows it in the operator's SHAFT apps "
+    "(Reminders), and when it falls due puts a note in your inbox and wakes you. You decide whether the operator is "
+    "notified on his devices too (notify_operator): only when he should act or be told at that moment; otherwise it "
+    "reaches only you. He may complete, snooze or edit it in the app (reminder_list shows what he did). At most "
+    "5 per run and 50 active.",
+    {"title": {"type": "string", "description": "one line, at most 140 characters"},
+     "due_at": {"type": "string", "description": "ISO-8601 date-time in the future, with an offset "
+                "(2026-12-01T09:00:00+01:00) or with timezone"},
+     "timezone": {"type": "string", "description": "IANA zone for a due_at without offset; default the Mac's"},
+     "body": {"type": "string", "description": "details, at most 2000 characters"},
+     "notify_operator": {"type": "boolean", "default": False,
+                         "description": "also notify the operator's devices when it falls due"}},
+    ["title", "due_at"])
+SPECS["reminder_list"] = _spec(
+    "reminder_list", "Your reminders (and the operator's reminders for you): active ones by when they fire, or "
+    "finished ones with who finished them.",
+    {"status": {"type": "string", "enum": ["active", "all", "open", "snoozed", "done", "cancelled"],
+                "description": "default active"}}, [])
+SPECS["reminder_update"] = _spec(
+    "reminder_update", "Change one of your active reminders: its title, body, due time (it fires again at the new "
+    "time) or whether it notifies the operator.",
+    {"id": _REMINDER_ID, "title": S, "body": S, "due_at": S, "timezone": S, "notify_operator": {"type": "boolean"}},
+    ["id"])
+SPECS["reminder_complete"] = _spec(
+    "reminder_complete", "Mark one of your reminders done, saying what was done. The operator's own reminders are "
+    "his to complete.", {"id": _REMINDER_ID, "note": {"type": "string", "description": "what was done"}})
+SPECS["reminder_cancel"] = _spec(
+    "reminder_cancel", "Cancel one of your reminders that is no longer needed, saying why.",
+    {"id": _REMINDER_ID, "reason": S})
+REMINDER_CREATES_PER_RUN = 5
+REMINDER_TOOLS = ("reminder_create", "reminder_list", "reminder_update", "reminder_complete", "reminder_cancel")
+
 CALENDAR_WRITE_TOOLS = ("calendar_create", "calendar_move")
 for _tool in CALENDAR_WRITE_TOOLS:
     SPECS[_tool] = _spec(
@@ -1559,6 +1593,10 @@ class Broker:
                 self._action_denied(tool, {}, result['error'])
         elif tool == "shortcut_run" and self.counts.get(tool, 0) > SHORTCUT_RUNS_PER_RUN:
             result = {"ok": False, "error": f"at most {SHORTCUT_RUNS_PER_RUN} shortcut runs per run"}
+        elif tool in REMINDER_TOOLS and not self.reminders_on():
+            result = {"ok": False, "error": "reminders are not switched on for you (the operator's setting)"}
+        elif tool == "reminder_create" and self.counts.get(tool, 0) > REMINDER_CREATES_PER_RUN:
+            result = {"ok": False, "error": f"at most {REMINDER_CREATES_PER_RUN} reminders created per run"}
         elif tool in CALENDAR_TOOLS and not self.calendar_grants():
             result = {"ok": False, "error": "no calendar granted to you"}
             if tool in CALENDAR_WRITE_TOOLS:
@@ -1898,12 +1936,14 @@ class Broker:
         out = []
         grants, calendars, drives = self.mail_grants(), self.calendar_grants(), self.gdrive_grants()
         chats, meetings, shortcuts = self.gchat_grants(), self._meeting_aliases(), self.shortcut_grants()
+        reminders_on = self.reminders_on()
         for tool, spec in SPECS.items():
             if tool == "read_thread" and self.as_of is not None:
                 continue
             if tool in self.disabled or (tool in MAIL_ALL_TOOLS and not grants) or (tool in CALENDAR_TOOLS and not calendars) \
                     or (tool in DRIVE_TOOLS and not drives) or (tool in GCHAT_TOOLS and not chats) \
                     or (tool in MEETING_TOOLS and not meetings) or (tool in SHORTCUT_TOOLS and not shortcuts) \
+                    or (tool in REMINDER_TOOLS and not reminders_on) \
                     or (tool in CALENDAR_WRITE_TOOLS and (self.as_of or not any(g.get("write") for g in calendars))):
                 continue
             if tool in MAIL_DRAFT_TOOLS and not any(g.get('draft') for g in grants):
@@ -3447,6 +3487,63 @@ class Broker:
                     "it in the SHAFT app; until then the speaker keeps its current label.")
 
     # -- the operator's Shortcuts: only the granted ones, read again on every call; never in a trial replay ---------
+    def reminders_on(self) -> bool:
+        """Reminders are the operator's switch per instance (core.reminders_enabled), read on every call: in the
+        instance's own runs and its trial replays (simulated there), never in a battery exam."""
+        from .core import reminders_enabled
+        return self.grants_allowed and reminders_enabled(self.name)
+
+    def _reminder_source(self) -> dict | None:
+        return {"cid": self.talk_id} if self.talk_id else {"run": self.run_kind} if self.run_kind else None
+
+    def _reminder_create(self, title: str = "", due_at: str = "", timezone: str = "", body: str = "",
+                         notify_operator: bool = False) -> str:
+        from . import reminders
+        row = reminders.create(self.name, title, due_at, body=body, tz=timezone or None,
+                               notify_operator=bool(notify_operator), by=self.name, source=self._reminder_source())
+        return self._reminder_line("set", row)
+
+    @staticmethod
+    def _reminder_line(verb: str, row: dict) -> str:
+        when = row["fire_at"]
+        return (f"Reminder {row['id']} {verb}: {row['title']!r}, fires {when}; "
+                + ("the operator is notified then." if row["notify_operator"] else "only you are told then."))
+
+    def _reminder_list(self, status: str = "active") -> str:
+        from . import reminders
+        rows = reminders.listing(self.name, status or "active", limit=100)
+        if not rows:
+            return f"No {status or 'active'} reminders."
+        out = []
+        for r in rows:
+            line = f"- {r['id']} [{r['status']}] {r['title']} — fires {r['fire_at']}"
+            line += ", notifies the operator" if r["notify_operator"] else ""
+            line += ", made by the operator" if r["created_by"] == "operator" else ""
+            if r["status"] in ("done", "cancelled"):
+                line += f"; {r['status']} by {r['completed_by']} {r['completed_at']}" + (
+                    f": {r['note']}" if r.get("note") else "")
+            if r.get("body"):
+                line += "\n  " + r["body"][:300]
+            out.append(line)
+        return "\n".join(out)
+
+    def _reminder_update(self, id: str = "", title=None, body=None, due_at=None, timezone: str = "",  # noqa: A002
+                         notify_operator=None) -> str:
+        from . import reminders
+        row = reminders.update(id, by=self.name, instance=self.name, title=title, body=body, due_at=due_at,
+                               tz=timezone or None, notify_operator=notify_operator)
+        return self._reminder_line("updated", row)
+
+    def _reminder_complete(self, id: str = "", note: str = "") -> str:   # noqa: A002
+        from . import reminders
+        row = reminders.finish(id, "done", by=self.name, note=note, instance=self.name)
+        return f"Reminder {row['id']} done."
+
+    def _reminder_cancel(self, id: str = "", reason: str = "") -> str:   # noqa: A002
+        from . import reminders
+        row = reminders.finish(id, "cancelled", by=self.name, note=reason, instance=self.name)
+        return f"Reminder {row['id']} cancelled."
+
     def shortcut_grants(self) -> list[dict]:
         from .core import shortcut_grants
         return shortcut_grants(self.name) if self.grants_allowed and not self.as_of else []
@@ -4147,6 +4244,31 @@ class ReplayBroker(Broker):
     def envelope(self) -> dict:
         """The instance's envelope at the replayed cycle's start, with this run's call count."""
         return self._operational_envelope(self.as_of)
+
+    def _reminder_create(self, title: str = "", due_at: str = "", timezone: str = "", body: str = "",
+                         notify_operator: bool = False) -> str:
+        """Checked as a live call is, never saved: a replay neither sets nor fires a reminder."""
+        from . import reminders
+        reminders._text(title, "title", reminders.TITLE_CHARS, True)
+        reminders._text(body, "body", reminders.BODY_CHARS)
+        at = reminders.parse_time(due_at, timezone or None, self.as_of.astimezone())
+        reminders._check_due(at, self.as_of.astimezone())
+        self._tag("simulated: not saved")
+        row = {"id": f"r-{self.as_of:%Y%m%d}-00000000", "title": " ".join(str(title).split()),
+               "fire_at": at.isoformat(timespec="seconds"), "notify_operator": bool(notify_operator)}
+        return self._reminder_line("set", row)
+
+    def _reminder_update(self, id: str = "", **_) -> str:   # noqa: A002
+        self._tag("simulated: not saved")
+        return f"Reminder {id} updated."
+
+    def _reminder_complete(self, id: str = "", note: str = "") -> str:   # noqa: A002
+        self._tag("simulated: not saved")
+        return f"Reminder {id} done."
+
+    def _reminder_cancel(self, id: str = "", reason: str = "") -> str:   # noqa: A002
+        self._tag("simulated: not saved")
+        return f"Reminder {id} cancelled."
 
     def _make_egress(self):
         from .core import SUP_DIR

@@ -531,6 +531,9 @@ def cmd_status(names: list[str]) -> int:
         from .core import claude_notes
         if claude_notes(name):
             print(f"  claude      takes notes from your Claude sessions (shaft claude-notes {name} off)")
+        from .core import reminders_enabled
+        if reminders_enabled(name):
+            print(f"  reminders   may set reminders shown in your apps (shaft reminders {name} off)")
         if entries:
             lines = entries[-1].splitlines()
             print("  latest:     " + lines[0].lstrip("# "))
@@ -1105,6 +1108,30 @@ def cmd_claude_notes(target: str | None, action: str | None) -> int:
     if action:
         set_claude_notes(target, action == "on")
         log(f"{target}: claude notes {action} by the operator")
+    show(target)
+    return 0
+
+
+def cmd_reminders(target: str | None, action: str | None) -> int:
+    """Show or change which instances may make and manage reminders (reminders.py); alone, also the active ones."""
+    from . import reminders
+    from .core import reminders_enabled, set_reminders_enabled
+
+    def show(name: str) -> None:
+        c = reminders.counts(name)
+        print(f"{name}: reminders " + ("on" if reminders_enabled(name) else "off")
+              + (f" — {c['open']} active, {c['due']} due" if c["open"] else ""))
+
+    if not target:
+        for name in instance_names():
+            show(name)
+        for r in reminders.listing(status="active"):
+            print(f"  {r['id']} [{r['status']}] {r['instance'] or 'operator'}: {r['title']} — fires {r['fire_at']}")
+        return 0
+    instance_root(target)
+    if action:
+        set_reminders_enabled(target, action == "on")
+        log(f"{target}: reminders {action} by the operator")
     show(target)
     return 0
 
@@ -2175,6 +2202,10 @@ def main(argv: list[str]) -> int:
                                             "(shaft mcp): '<name> on|off'; alone lists them")
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("on", "off"))
+    p = sub.add_parser("reminders", help="whether an instance may set reminders shown in your apps: '<name> on|off'; "
+                                         "alone lists the switches and the active reminders")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("on", "off"))
     p = sub.add_parser("shortcuts", help="which of your Shortcuts (the macOS app) an instance may run: "
                                          "'<name> grant|revoke <shortcut>', '<name> off'; --available lists this "
                                          "Mac's; alone lists the grants")
@@ -2422,6 +2453,8 @@ def _dispatch(args, parser) -> int:
         return cmd_shortcuts(args.target, args.action, args.shortcut, args.available)
     if args.cmd == "claude-notes":
         return cmd_claude_notes(args.target, args.action)
+    if args.cmd == "reminders":
+        return cmd_reminders(args.target, args.action)
     if args.cmd == "mcp":
         from . import mcp_server
         return mcp_server.command(args.action)

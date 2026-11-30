@@ -1073,6 +1073,15 @@ def set_claude_notes(name: str, on: bool) -> None:
     _update_tool_settings(name, claude_notes=True if on else None)
 
 
+def reminders_enabled(name: str) -> bool:
+    """Whether the operator lets this instance make and manage reminders (reminders.py); off by default."""
+    return _tool_settings(name).get("reminders") is True
+
+
+def set_reminders_enabled(name: str, on: bool) -> None:
+    _update_tool_settings(name, reminders=True if on else None)
+
+
 def remove_gchat_copies(name: str, alias: str = "") -> None:
     _remove_google_copies(name, "gchat", alias)
 

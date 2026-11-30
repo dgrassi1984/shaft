@@ -258,7 +258,8 @@ def _fields(event: dict) -> dict:
     return {**{k: v for k, v in event.items() if k != "at"}, "cid": event.get("cid")}
 
 
-def take(device: str, instance: str | None = None, now: float | None = None, meeting: str | None = None) -> list[dict]:
+def take(device: str, instance: str | None = None, now: float | None = None, meeting: str | None = None,
+         reminder: str | None = None) -> list[dict]:
     """What this device shows for the push that woke it: every event still queued for it that its push service could
     still deliver (TTL_S), oldest first, taken off the queue. All of them, not one: a wake that failed (the network, a
     push service's error) left its event behind, and the next wake shows it too, beside its own (Codex review,
@@ -273,6 +274,9 @@ def take(device: str, instance: str | None = None, now: float | None = None, mee
         def matches(event):
             if meeting is not None:                # a meeting's push takes only its own events
                 return meeting_of(event) == meeting
+            if reminder is not None:               # so does a reminder's
+                from .reminders import reminder_of
+                return reminder_of(event) == reminder
             path = urllib.parse.urlsplit(event["url"]).path
             return instance is None or path in (f"/i/{instance}/chat", f"/i/{instance}/from")
         fresh = [e for e in pending if matches(e)]
@@ -283,7 +287,7 @@ def take(device: str, instance: str | None = None, now: float | None = None, mee
             lasts[event["url"]] = event
         fallback = (max((e for e in reversed(list(lasts.values())) if matches(e)),
                         key=lambda e: e.get("at", 0), default=None)
-                    if instance is not None or meeting is not None else mine.get("last"))
+                    if instance is not None or meeting is not None or reminder is not None else mine.get("last"))
         last = fresh[-1] if fresh else fallback
         if last:
             queue[device] = {"pending": [e for e in pending if not matches(e)],
@@ -334,6 +338,9 @@ def apns_payload(event: dict, badge: int) -> dict:
                        "thread-id": instance, "mutable-content": 1}, "instance": instance, "cid": event.get("cid")}
     if meeting := meeting_of(event):
         payload["meeting"] = meeting               # the tap opens it in Meetings
+    from .reminders import reminder_of
+    if reminder := reminder_of(event):
+        payload["reminder"] = reminder             # the tap opens it in Reminders; the extension adds Done/Snooze
     return payload
 
 

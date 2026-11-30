@@ -579,6 +579,10 @@ def serve(poll_s: int = 30) -> int:
         # Calendar expiry belongs to the supervisor, including when all instances are paused (plan M2).
         from . import calendar_proposals
         calendar_proposals.expire()
+        # Reminders fall due whatever is paused: the operator's notice goes now, a paused instance reads its note
+        # after the resume (reminders.fire_due; it never raises).
+        from . import reminders
+        reminders.fire_due()
         if not (SUP_DIR / "paused").exists():
             st, now = _state(), datetime.now()
             _batteries(children, now, sleep_due(now, st))

@@ -1,0 +1,229 @@
+"""Reminders (supervisor/reminders.py): the supervisor's store, the instance's broker tools behind the operator's
+per-instance switch, falling due (the instance is always told, the operator only when asked, each fire time once),
+and the app API the apps and web read."""
+from __future__ import annotations
+
+import io
+import json
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta
+from unittest import mock
+
+from supervisor import autonomy, broker, core, messages, reminders, webpush
+from supervisor.__main__ import main
+from supervisor.tests import test_app_api
+
+INSTANCE = "wisp"
+
+
+def iso(delta: timedelta) -> str:
+    return (datetime.now().astimezone() + delta).isoformat(timespec="seconds")
+
+
+class RemindersTest(test_app_api.AppTest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(core, "secrets_env", return_value={}))
+        self.enterContext(mock.patch.object(core, "log", lambda *_: None))
+        self.broker = broker.Broker(INSTANCE, self.sup, {}, self.sup / "broker.log", root=self.inst / INSTANCE,
+                                    share=True)
+
+    def switch(self, on: bool) -> None:
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["reminders", INSTANCE, "on" if on else "off"]), 0)
+
+    def offered(self) -> set[str]:
+        return {s["function"]["name"] for s in self.broker.tool_specs()} & set(broker.REMINDER_TOOLS)
+
+    def make(self, **kw) -> dict:
+        args = {"title": "Send the slides", "due_at": iso(timedelta(hours=1)), **kw}
+        r = self.broker.call("reminder_create", args)
+        self.assertTrue(r["ok"], r)
+        return reminders.listing(INSTANCE)[0]
+
+    # -- the operator's switch -------------------------------------------------------------------------------------
+    def test_off_by_default_neither_offered_nor_run(self):
+        self.assertEqual(self.offered(), set())
+        r = self.broker.call("reminder_create", {"title": "x", "due_at": iso(timedelta(hours=1))})
+        self.assertFalse(r["ok"])
+        self.assertIn("not switched on", r["error"])
+        self.assertEqual(reminders.listing(), [])
+
+    def test_switched_on_offers_all_five_and_off_again_refuses_the_next_call(self):
+        self.switch(True)
+        self.assertEqual(self.offered(), set(broker.REMINDER_TOOLS))
+        row = self.make()
+        self.switch(False)
+        self.assertFalse(self.broker.call("reminder_list", {})["ok"])
+        # what it set stays: it still falls due and the operator still finishes it
+        self.assertEqual(reminders.get(row["id"])["status"], "open")
+
+    def test_battery_exam_never_gets_reminders(self):
+        self.switch(True)
+        exam = broker.Broker(INSTANCE, self.sup, {}, self.sup / "b.log", root=self.inst / INSTANCE, share=False)
+        self.assertFalse(exam.call("reminder_list", {})["ok"])
+
+    # -- the instance's tools ----------------------------------------------------------------------------------------
+    def test_create_list_update_complete(self):
+        self.switch(True)
+        row = self.make(body="the Q4 deck", notify_operator=True)
+        self.assertEqual((row["status"], row["created_by"], row["notify_operator"]), ("open", "instance", True))
+        listed = self.broker.call("reminder_list", {})["result"]
+        self.assertIn(row["id"], listed)
+        self.assertIn("notifies the operator", listed)
+        later = iso(timedelta(hours=3))
+        self.assertTrue(self.broker.call("reminder_update", {"id": row["id"], "due_at": later})["ok"])
+        self.assertEqual(reminders.get(row["id"])["due_at"], later)
+        r = self.broker.call("reminder_complete", {"id": row["id"], "note": "sent them"})
+        self.assertTrue(r["ok"], r)
+        done = reminders.get(row["id"])
+        self.assertEqual((done["status"], done["completed_by"], done["note"]), ("done", INSTANCE, "sent them"))
+
+    def test_refuses_a_past_time_a_bad_zone_and_an_empty_title(self):
+        self.switch(True)
+        for args in ({"title": "x", "due_at": iso(-timedelta(minutes=1))},
+                     {"title": "x", "due_at": iso(timedelta(days=2))[:19], "timezone": "Mars/Base"},
+                     {"title": "x", "due_at": iso(timedelta(days=400))},
+                     {"title": "  ", "due_at": iso(timedelta(hours=1))}, {"title": "x", "due_at": "tomorrow"}):
+            self.assertFalse(self.broker.call("reminder_create", args)["ok"], args)
+        self.assertEqual(reminders.listing(), [])
+
+    def test_a_naive_time_with_a_zone_is_that_zone(self):
+        self.switch(True)
+        from zoneinfo import ZoneInfo
+        day = (datetime.now() + timedelta(days=40)).replace(hour=9, minute=0, second=0, microsecond=0)
+        row = self.make(due_at=day.isoformat(), timezone="America/New_York")
+        self.assertEqual(row["due_at"], day.replace(tzinfo=ZoneInfo("America/New_York")).isoformat())
+
+    def test_at_most_five_creates_per_run(self):
+        self.switch(True)
+        for i in range(broker.REMINDER_CREATES_PER_RUN):
+            self.make(title=f"r{i}")
+        r = self.broker.call("reminder_create", {"title": "one more", "due_at": iso(timedelta(hours=1))})
+        self.assertFalse(r["ok"])
+        self.assertIn("at most", r["error"])
+
+    def test_an_instance_touches_only_its_own_and_never_finishes_the_operators(self):
+        self.switch(True)
+        other = reminders.create("other", "theirs", iso(timedelta(hours=1)), by="other")
+        mine_by_op = reminders.create(INSTANCE, "the operator's", iso(timedelta(hours=1)), by="operator")
+        self.assertIn("no reminder", self.broker.call("reminder_complete", {"id": other["id"], "note": "x"})["error"])
+        r = self.broker.call("reminder_cancel", {"id": mine_by_op["id"], "reason": "x"})
+        self.assertIn("only he", r["error"])
+        r = self.broker.call("reminder_update", {"id": mine_by_op["id"], "notify_operator": False})
+        self.assertIn("only he", r["error"])
+        self.assertNotIn(other["id"], self.broker.call("reminder_list", {"status": "all"})["result"])
+
+    def test_completing_needs_a_note(self):
+        self.switch(True)
+        row = self.make()
+        self.assertFalse(self.broker.call("reminder_complete", {"id": row["id"], "note": ""})["ok"])
+
+    # -- falling due ---------------------------------------------------------------------------------------------------
+    def due_now(self, **kw) -> dict:
+        row = reminders.create(INSTANCE, "Call back", iso(timedelta(minutes=5)), by=kw.pop("by", INSTANCE), **kw)
+        return row
+
+    def fire(self, after: timedelta = timedelta(minutes=6)):
+        wakes = []
+        with mock.patch.object(autonomy, "event_wake", lambda n, why, **k: wakes.append((n, why))), \
+                mock.patch.object(webpush, "notify") as notify:
+            fired = reminders.fire_due(datetime.now().astimezone() + after)
+        return fired, wakes, notify
+
+    def inbox(self) -> list[str]:
+        return [p.read_text() for p in sorted((self.inst / INSTANCE / "inbox").glob("*.md"))]
+
+    def test_the_instance_is_always_told_and_the_operator_only_when_asked(self):
+        quiet = self.due_now()
+        fired, wakes, notify = self.fire()
+        self.assertEqual(fired, 1)
+        self.assertEqual(wakes, [(INSTANCE, f"reminder {quiet['id']} due")])
+        notify.assert_not_called()
+        note = next(t for t in self.inbox() if quiet["id"] in t)
+        self.assertIn("From: supervisor (reminders)", note)   # never dressed as the operator's message
+        self.assertIn("was not notified", note)
+        loud = self.due_now(notify_operator=True)
+        _, _, notify = self.fire()
+        event = notify.call_args.args[0]
+        self.assertEqual((event["title"], reminders.reminder_of(event)), (f"{INSTANCE}: Call back", loud["id"]))
+
+    def test_regression_each_fire_time_fires_once_not_every_tick(self):
+        """Bug guarded: a due reminder re-sent on every scheduler tick (30 s) until finished."""
+        self.due_now(notify_operator=True)
+        self.assertEqual(self.fire()[0], 1)
+        fired, wakes, notify = self.fire(timedelta(minutes=7))
+        self.assertEqual((fired, wakes), (0, []))
+        notify.assert_not_called()
+
+    def test_a_snooze_fires_again_at_its_time(self):
+        row = self.due_now(notify_operator=True)
+        self.fire()
+        reminders.snooze(row["id"], by="operator", preset="1h")
+        self.assertEqual(self.fire()[0], 0)
+        self.assertEqual(self.fire(timedelta(minutes=70))[0], 1)
+
+    def test_the_operators_own_reminder_notifies_him_without_an_instance(self):
+        row = reminders.create(None, "Dentist", iso(timedelta(minutes=5)), by="operator")
+        fired, wakes, notify = self.fire()
+        self.assertEqual((fired, wakes), (1, []))
+        self.assertEqual(reminders.reminder_of(notify.call_args.args[0]), row["id"])
+
+    def test_done_and_cancelled_never_fire(self):
+        a, b = self.due_now(), self.due_now()
+        reminders.finish(a["id"], "done", by="operator")
+        reminders.finish(b["id"], "cancelled", by="operator")
+        self.assertEqual(self.fire()[0], 0)
+
+    # -- trial replays -------------------------------------------------------------------------------------------------
+    def test_a_replay_checks_but_never_saves(self):
+        self.switch(True)
+        replay = broker.ReplayBroker.__new__(broker.ReplayBroker)
+        replay.as_of = datetime.now()
+        replay._tags = mock.Mock()
+        replay._tag = lambda tag: None
+        out = broker.ReplayBroker._reminder_create(replay, title="x", due_at=iso(timedelta(hours=1)))
+        self.assertIn("set", out)
+        self.assertEqual(reminders.listing(), [])
+        with self.assertRaises(reminders.Refused):
+            broker.ReplayBroker._reminder_create(replay, title="x", due_at=iso(-timedelta(hours=1)))
+
+    # -- the apps' API -------------------------------------------------------------------------------------------------
+    def test_app_lists_creates_snoozes_and_completes(self):
+        self.switch(True)
+        made = self.get_post("/app/v1/reminders", {"title": "Pay rent", "due_at": iso(timedelta(hours=2)),
+                                                   "instance": INSTANCE})["reminder"]
+        self.assertEqual((made["created_by"], made["notify_operator"]), ("operator", True))
+        got = self.get("/app/v1/reminders")
+        self.assertEqual(([r["id"] for r in got["reminders"]], got["open"], got["enabled"]),
+                         ([made["id"]], 1, [INSTANCE]))
+        self.assertEqual(self.get("/app/v1/instances")["reminders"], {"due": 0, "open": 1, "enabled": True})
+        snoozed = self.get_post(f"/app/v1/reminders/{made['id']}/snooze", {"preset": "tomorrow",
+                                                                           "expect_rev": made["rev"]})["reminder"]
+        self.assertEqual(snoozed["status"], "snoozed")
+        self.error(self.api(f"/app/v1/reminders/{made['id']}/complete", "POST", {"expect_rev": made["rev"]}),
+                   409, "refused")
+        done = self.get_post(f"/app/v1/reminders/{made['id']}/complete", {"expect_rev": snoozed["rev"]})["reminder"]
+        self.assertEqual((done["status"], done["completed_by"]), ("done", "operator"))
+
+    def test_app_refuses_an_unknown_instance_and_a_past_time(self):
+        self.error(self.api("/app/v1/reminders", "POST", {"title": "x", "due_at": iso(timedelta(hours=1)),
+                                                         "instance": "nobody"}), 400, "bad_request")
+        self.error(self.api("/app/v1/reminders", "POST", {"title": "x", "due_at": iso(-timedelta(hours=1))}),
+                   409, "refused")
+
+    def test_access_grant_switches_reminders(self):
+        self.assertFalse(self.get(f"/app/v1/access/{INSTANCE}")["reminders"])
+        self.ran.clear()
+        with mock.patch("supervisor.actions.run_now", side_effect=lambda args, **k: (self.switch(True), (True, ""))[1]):
+            self.get_post(f"/app/v1/access/{INSTANCE}", {"grant": "reminders", "action": "grant"})
+        self.assertTrue(core.reminders_enabled(INSTANCE))
+
+    def test_a_reminder_push_carries_its_id_for_the_app(self):
+        payload = webpush.apns_payload({"title": "t", "url": reminders.reminder_url("r-20261130-0123abcd")}, 0)
+        self.assertEqual(payload["reminder"], "r-20261130-0123abcd")
+
+    def get_post(self, path: str, data: dict) -> dict:
+        r = self.api(path, "POST", data)
+        self.assertEqual(r.status, 200, r.body)
+        return json.loads(r.body)
