@@ -95,7 +95,8 @@ public struct InstanceBrief: Codable, Sendable, Equatable {
     public struct Last: Codable, Sendable, Equatable {
         public var goal: String
         public var at: Date?
-        /// Its own claim on its success criterion: "yes", "partial", "no", or nil.
+        /// "No goal stated" for a cycle that named none. Its own claim on its success criterion: "yes", "partial",
+        /// "no", or nil.
         public var claim: String?
 
         public init(goal: String, at: Date? = nil, claim: String? = nil) {

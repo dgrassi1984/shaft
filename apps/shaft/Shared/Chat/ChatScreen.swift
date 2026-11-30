@@ -657,7 +657,8 @@ struct ChatTitle: View {
         HStack(spacing: Design.Space.s4) {
             if let openMain {
                 Button(action: openMain) {
-                    Text(label).lineLimit(1).truncationMode(.tail)
+                    // A goal is cut at its end; without one the state stays in view.
+                    Text(label).lineLimit(1).truncationMode(row.brief?.now == nil ? .middle : .tail)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(label). Open Main")

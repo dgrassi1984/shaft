@@ -694,6 +694,19 @@ class CyclesBriefTest(unittest.TestCase):
         brief = cycles.brief("wisp", {"state": "idle"})
         self.assertEqual((brief["last"]["goal"], brief["next"]), ("Send it", "Wait for the answer"))
 
+    def test_brief_never_names_an_older_goal_for_a_cycle_that_stated_none_and_ignores_odd_claims(self):
+        self.ep("2026-11-30", kind="live", ts="2026-11-30T10:00:00", intent={"goal": "Draft the reply"},
+                finish={"criterion_met": "yes"})
+        self.ep("2026-11-30", kind="live", ts="2026-11-30T11:00:00", finish={"criterion_met": ["yes"]})
+        self.assertEqual(cycles.brief("wisp", {"state": "idle"})["last"],
+                         {"goal": "No goal stated", "ts": "2026-11-30T11:00:00", "claim": None})
+
+    def test_an_unreadable_log_gives_an_empty_brief_not_an_error(self):
+        self.ep("2026-11-30", kind="live", ts="2026-11-30T10:00:00", intent={"goal": "Draft the reply"})
+        with mock.patch.object(metrics, "_episode_file_records", side_effect=PermissionError("denied")):
+            self.assertEqual(cycles.brief("wisp", {"state": "in a cycle", "goal": "Now"}),
+                             {"now": "Now", "last": None, "next": None})
+
     def test_brief_of_an_instance_with_no_logs_is_empty_not_an_error(self):
         self.assertEqual(cycles.brief("wisp", {"state": "idle"}), {"now": None, "last": None, "next": None})
         self.assertEqual(cycles.brief("nobody", {"state": "idle"}), {"now": None, "last": None, "next": None})

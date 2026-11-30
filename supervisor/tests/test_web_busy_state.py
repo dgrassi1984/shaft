@@ -83,7 +83,7 @@ class BusyStateHeaderTest(unittest.TestCase):
         brief = {"now": None, "last": {"goal": "Draft the reply", "at": "x", "claim": "no"}, "next": "Send it"}
         with mock.patch.object(cycles, "brief", return_value=brief):
             body = str(web_views.chat_header("example", {**live, "state": "idle"}, chat, []))
-        self.assertIn('data-key="busy-state"', body)
+        self.assertIn('<details class="menu busystate calm" data-key="busy-state">', body)   # not warn-coloured
         self.assertIn('<span class="dim">Last cycle:</span> Draft the reply (fell short)</p>', body)
         self.assertIn('<span class="dim">Next:</span> Send it</p>', body)
         self.assertNotIn("briefgoal", body)

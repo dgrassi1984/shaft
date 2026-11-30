@@ -420,27 +420,30 @@ def brief(name: str, live: dict) -> dict:
     next action the newest cycle that named one said it would take. Read from the two newest day files, kept until one
     changes, so the instances list can carry it on every poll. An unreadable log gives no `last` and `next` (logged)."""
     now = str(live.get("goal") or "").strip() if live.get("state") == "in a cycle" else ""
-    try:
-        files = sorted(panel._episode_files(name), key=lambda p: p.name, reverse=True)[:2]
-    except (OSError, SystemExit) as e:   # an unreadable log (or no such instance) never takes the header down
-        core.log(f"cycles.brief {name}: {type(e).__name__}: {e}")
-        return {"now": now[:GOAL_CHARS] or None, "last": None, "next": None}
+    empty = {"now": now[:GOAL_CHARS] or None, "last": None, "next": None}
 
-    def read() -> dict:
+    def read(files: list[Path]) -> dict:
         last = None
         for path in files:
             for r in reversed(metrics._episode_file_records(core.instance_root(name), path.name)):
+                if r.get("kind") != "live":
+                    continue
+                # The newest finished cycle, even one that stated no goal (never the one before it under its name).
                 intent, finish = r.get("intent"), r.get("finish")
                 goal = str(intent.get("goal") or "").strip() if isinstance(intent, dict) else ""
-                if r.get("kind") != "live" or not goal:
-                    continue
-                last = {"goal": goal[:GOAL_CHARS], "ts": r.get("ts") or "",
-                        "claim": finish.get("criterion_met") if isinstance(finish, dict) else None}
+                claim = finish.get("criterion_met") if isinstance(finish, dict) else None
+                last = {"goal": goal[:GOAL_CHARS] or "No goal stated", "ts": r.get("ts") or "",
+                        "claim": claim if claim in ("yes", "partial", "no") else None}
                 break
             if last:
                 break
         step, _ = _next_step(name)
         return {"last": last, "next": step["action"][:GOAL_CHARS] if step else None}
 
-    cached = panel.cached(f"cycles-brief:{name}", files, read)
-    return {"now": now[:GOAL_CHARS] or None, "last": cached["last"], "next": cached["next"]}
+    try:   # an unreadable log (or no such instance) never takes the header or the instances list down
+        files = sorted(panel._episode_files(name), key=lambda p: p.name, reverse=True)[:2]
+        cached = panel.cached(f"cycles-brief:{name}", files, lambda: read(files))
+    except (OSError, ValueError, core.UnsafePath, SystemExit) as e:
+        core.log(f"cycles.brief {name}: {type(e).__name__}: {e}")
+        return empty
+    return {**empty, "last": cached["last"], "next": cached["next"]}

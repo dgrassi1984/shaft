@@ -380,10 +380,10 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
                 n=name, s=state, w=what, told=told_html,
                 goal=h('<span class="briefgoal"> · {g}</span>', g=working) if working else Html(""),
                 icon=state_dot if state in ("in a cycle", "working") else icon(BUSY_ICONS.get(state, "busy"), 14))
-    elif told and not replying:
-        sub = h('<details class="menu busystate" data-key="busy-state"><summary data-focus="busy" '
+    elif told and not replying:   # not busy: the same menu, in the calm colour, for its last cycle and next step
+        sub = h('<details class="menu busystate calm" data-key="busy-state"><summary data-focus="busy" '
                 'aria-label="{n} is {s}">{icon}<span>{s}</span></summary><div class="menubody">{told}</div></details>',
-                n=name, s=state if state != "?" else "", told=told_html,
+                n=name, s=state if state != "?" else "state unknown", told=told_html,
                 icon=icon(BUSY_ICONS[state], 14) if state in BUSY_ICONS else Html(""))
     else:
         sub = h('<span class="state">{dot}{s}</span>', dot=state_dot if replying else Html(""),
