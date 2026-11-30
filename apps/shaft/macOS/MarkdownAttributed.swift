@@ -15,6 +15,8 @@ enum MacColor {
     static let textTertiary = token("textTertiary", tests: .tertiaryLabelColor)
     static let brand = token("accent", tests: .linkColor)
     static let onAccent = token("onAccent", tests: .white)
+    /// A commented passage in a document (Color.passage): `accent` at low strength, behind `textPrimary`.
+    static let passage = brand.withAlphaComponent(0.18)
     static var codeKeyword: NSColor { token("codeKeyword", tests: NSColor(Color.codeKeyword)) }
     static var codeString: NSColor { token("codeString", tests: NSColor(Color.codeString)) }
     static var codeComment: NSColor { token("codeComment", tests: NSColor(Color.codeComment)) }
@@ -86,8 +88,11 @@ enum MarkdownAttributed {
     /// A table's cell wraps here rather than make a line a screen wide (the same cap as iOS's).
     static let widestCell: CGFloat = 280
 
+    /// `comments`: a document's text (DocumentMarkdown), whose `CommentHighlight` links mark its commented passages:
+    /// each becomes a soft highlight, a link to its threads; its real links carry their own colour, since the text view
+    /// draws no link style of its own there (a passage must not look like a link).
     static func render(_ markdown: String, font: NSFont = .preferredFont(forTextStyle: .body),
-                       scale: CGFloat = 1) -> Rendered {
+                       scale: CGFloat = 1, comments: Bool = false) -> Rendered {
         let font = scale == 1 ? font : (NSFont(descriptor: font.fontDescriptor, size: font.pointSize * scale) ?? font)
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full,
                                                               failurePolicy: .returnPartiallyParsedIfPossible)
@@ -96,7 +101,7 @@ enum MarkdownAttributed {
                                                                                 .foregroundColor: MacColor.textPrimary])
             return finish(text: text, codeBlocks: [], tables: [], scale: scale)
         }
-        var builder = Builder(font: font, scale: scale, streamingCode: endsInsideCodeFence(markdown))
+        var builder = Builder(font: font, scale: scale, streamingCode: endsInsideCodeFence(markdown), comments: comments)
         for run in parsed.runs {
             builder.add(String(parsed[run.range].characters), intent: run.presentationIntent,
                         inline: run.inlinePresentationIntent, link: run.link)
@@ -245,6 +250,8 @@ enum MarkdownAttributed {
         let scale: CGFloat
         /// The source stops inside its last fenced block.
         let streamingCode: Bool
+        /// A document's text, with its commented passages marked (`render`'s `comments`).
+        var comments = false
         let out = NSMutableAttributedString()
         var codeBlocks: [CodeBlock] = []
         /// The leaf block the last run belonged to; a new one starts a new paragraph.
@@ -271,7 +278,8 @@ enum MarkdownAttributed {
             var end: Int?
         }
 
-        init(font: NSFont, scale: CGFloat, streamingCode: Bool) {
+        init(font: NSFont, scale: CGFloat, streamingCode: Bool, comments: Bool = false) {
+            self.comments = comments
             self.font = font
             self.scale = scale
             self.streamingCode = streamingCode
@@ -302,15 +310,24 @@ enum MarkdownAttributed {
             var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: style.paragraph,
                                                               .foregroundColor: style.color]
             attributes[.font] = runFont(base: style.font, inline: inline, code: style.code)
-            if let inline, inline.contains(.strikethrough) {
+            let passage = comments && CommentHighlight.threads(in: link) != nil
+            if let inline, inline.contains(.strikethrough), !passage {      // a passage's mark, not a strikethrough
                 attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             }
             if let inline, inline.contains(.code), !style.code {
                 attributes[.backgroundColor] = MacColor.elevated
                 attributes[.inlineCode] = true
             }
-            if let link, ChatLink.document(link) != nil || ChatLink.opensOutside(link) {
+            if passage, let link {
                 attributes[.link] = link
+                attributes[.backgroundColor] = MacColor.passage
+                attributes[.foregroundColor] = MacColor.textPrimary
+            } else if let link, ChatLink.document(link) != nil || ChatLink.opensOutside(link) {
+                attributes[.link] = link
+                if comments {
+                    attributes[.foregroundColor] = MacColor.brand
+                    attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                }
             }
             if style.rule {
                 // Foundation hands a rule over as three em-dashes: it is a line, not text.
@@ -801,16 +818,19 @@ enum RenderCache {
         let markdown: Bool
         let scale: CGFloat
         let appearance: NSAppearance.Name
+        /// A document's text (`render`'s `comments`).
+        var comments = false
 
         /// The source's exact bytes: String equality is canonical, so "é" written two ways would share one rendering
         /// and Copy code would hand back the other message's characters.
         static func == (lhs: Key, rhs: Key) -> Bool {
-            lhs.markdown == rhs.markdown && lhs.scale == rhs.scale && lhs.appearance == rhs.appearance
+            lhs.markdown == rhs.markdown && lhs.comments == rhs.comments && lhs.scale == rhs.scale && lhs.appearance == rhs.appearance
                 && lhs.source.utf8.elementsEqual(rhs.source.utf8)
         }
 
         func hash(into hasher: inout Hasher) {
             hasher.combine(markdown)
+            hasher.combine(comments)
             hasher.combine(scale)
             hasher.combine(appearance)
             for byte in source.utf8 { hasher.combine(byte) }

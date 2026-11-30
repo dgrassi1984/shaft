@@ -35,6 +35,9 @@ import SwiftUI
 ///     rows                          log the chat list's unread marks and the badge
 ///     selecttext <doc> | <text>     open Select text over <text> (<doc>: the document it is from, or "")
 ///     sheetpick <text> | <item>     in the sheet's text, select <text> and pick an item of its right-click menu
+///     toolbarmenu <item>            pick the item with that title in a toolbar item's menu (⋯), without opening it
+///     sheetstate                    log what the sheet's text has selected
+///     sheetdrag <text>              drag the mouse over <text> in the sheet's text (the window in front), log the result
 ///     hover <text>                  move the pointer over <text> in a message
 ///     until                         wait for the chat shown to have its feed; log how long it took
 ///     selection                     log what is selected in the message that has the keyboard
@@ -309,6 +312,40 @@ enum MacDevDriver {
                 return log("no item \"\(parts[1])\"")
             }
             NSApp.sendAction(action, to: item.target, from: item)
+        case "toolbarmenu":
+            // SwiftUI's toolbar Menu: an item whose overflow form holds the menu's items.
+            let menus = (window?.toolbar?.items ?? []).compactMap { $0.menuFormRepresentation?.submenu }
+            guard let (menu, index) = menus.lazy.compactMap({ menu in
+                menu.items.firstIndex(where: { $0.title == rest }).map { (menu, $0) }
+            }).first else {
+                return log("no toolbar menu item \"\(rest)\" in " + menus.map { $0.items.map(\.title).joined(separator: " · ") }.joined(separator: " | "))
+            }
+            menu.performActionForItem(at: index)
+        case "sheetstate":
+            // What the sheet's text has selected, and whether it still has the keyboard.
+            guard let sheet = window?.attachedSheet, let view = textView(in: sheet.contentView) else {
+                return log("no sheet with text")
+            }
+            let got = view.selectedRange()
+            log("sheet selection \(got) \(String(reflecting: (view.string as NSString).substring(with: got))) first=\(sheet.firstResponder.map { String(describing: type(of: $0)) } ?? "-") key=\(sheet.isKeyWindow)")
+        case "sheetdrag":
+            // A person's drag over <text> in the sheet's text (mouse events to the sheet's window).
+            guard let sheet = window?.attachedSheet, let view = textView(in: sheet.contentView) else {
+                return log("no sheet with text")
+            }
+            let range = (view.string as NSString).range(of: rest)
+            guard range.location != NSNotFound else { return log("the sheet does not show \"\(rest)\"") }
+            let (start, end) = (point(view, range.location), point(view, NSMaxRange(range) - 1, end: true))
+            mouse(.leftMouseDown, at: start, in: sheet)
+            for step in 1...4 {
+                let t = CGFloat(step) / 4
+                mouse(.leftMouseDragged, at: NSPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t),
+                      in: sheet)
+            }
+            mouse(.leftMouseUp, at: end, in: sheet)
+            try? await Task.sleep(for: .milliseconds(300))
+            let got = view.selectedRange()
+            log("sheet selection \(got) \(String(reflecting: (view.string as NSString).substring(with: got))) first=\(sheet.firstResponder.map { String(describing: type(of: $0)) } ?? "-") selectable=\(view.isSelectable)")
         case "hover":
             // The pointer moved over <text> in a message (the window must take mouse moves: in front).
             guard let (view, range) = find(rest) else { return log("no message shows \"\(rest)\"") }
@@ -569,8 +606,8 @@ enum MacDevDriver {
         return NSPoint(x: end ? inWindow.maxX - 1 : inWindow.minX + 1, y: inWindow.midY)
     }
 
-    private static func mouse(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1) {
-        guard let window, let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+    private static func mouse(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1, in target: NSWindow? = nil) {
+        guard let window = target ?? window, let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                                                          timestamp: ProcessInfo.processInfo.systemUptime,
                                                          windowNumber: window.windowNumber, context: nil,
                                                          eventNumber: 0, clickCount: clicks, pressure: 1) else { return }

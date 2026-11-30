@@ -30,7 +30,7 @@ struct NativeChromePinTests {
 
     @Test func anImprovementReadErrorIsShownBeforeTheNoPlanState() throws {
         let source = try shared("Shared/Cycles/CyclesPanel.swift")
-        #expect(source.contains("if !plan.improvementError.isEmpty { Text(plan.improvementError) }"))
+        #expect(source.contains("if !plan.improvementError.isEmpty { Text(plan.improvementError).foregroundStyle(Color.danger) }"))
         #expect(source.contains("else if let improvement = plan.improvement"))
     }
 

@@ -44,6 +44,47 @@ enum CommentHighlight {
     }
 }
 
+/// A selection made in the page's own text (the Mac's, MarkdownAttributed) as a comment's anchor in the document's
+/// rendered text (`RenderedText.plain`, what the server and the other apps anchor in). The two read the same within a
+/// paragraph, a list item or a table cell, not always across them (a list's marker, a table's cell breaks), so offsets
+/// differ: the selection is found again by its words and its place among their occurrences (the third "X" selected is
+/// the third "X" of the rendered text), never by its offset, which drifted onto a later "X" past a list's markers.
+enum DocumentSelection {
+    static func anchor(selecting range: NSRange, in shown: String, rendered: String) -> CommentAnchor? {
+        let text = shown as NSString
+        guard range.length > 0, NSMaxRange(range) <= text.length else { return nil }
+        // The selection without the blank around it: a drag past a line's end takes its break too.
+        var start = range.location, end = NSMaxRange(range)
+        let blank = CharacterSet.whitespacesAndNewlines
+        func isBlank(_ at: Int) -> Bool {
+            guard let scalar = Unicode.Scalar(text.character(at: at)) else { return false }
+            return blank.contains(scalar)
+        }
+        while start < end, isBlank(start) { start += 1 }
+        while end > start, isBlank(end - 1) { end -= 1 }
+        guard end > start else { return nil }
+        let exact = text.substring(with: NSRange(location: start, length: end - start))
+        let place = occurrences(of: exact, in: shown).firstIndex { $0.location == start }
+        let found = occurrences(of: exact, in: rendered)
+        guard let place, place < found.count else { return nil }
+        return Anchoring.anchor(in: rendered, range: found[place])
+    }
+
+    /// Where `exact` occurs in `text`, counted as `Anchoring.locate` counts them.
+    private static func occurrences(of exact: String, in text: String) -> [NSRange] {
+        let text = text as NSString
+        var found: [NSRange] = []
+        var from = 0
+        while from < text.length {
+            let range = text.range(of: exact, options: [], range: NSRange(location: from, length: text.length - from))
+            if range.location == NSNotFound { break }
+            found.append(range)
+            from = range.location + max(range.length, 1)
+        }
+        return found
+    }
+}
+
 /// Where each UTF-16 unit of the rendered text sits in the Markdown source. Rendered text is the source minus its
 /// markup, so the two are walked together, taking the earliest fit and stepping over what never renders.
 private struct SourceMap {

@@ -1481,7 +1481,11 @@ Any other filter, or an invalid nonempty date, returns `400 bad_request` in the 
 
 Counts are integers: `cycles` is the number of live cycles; `yes`, `partial`, `no`, and `none` count the instance's
 claims, with `none` counting missing or unknown claims. `judged` counts cycles with a verdict, and `for_you` counts
-cycles with operator origin. Judge verdicts are separate and never added to claim counts.
+cycles with operator origin. `delivered` counts cycles that delivered something (the `delivered` filter), and
+`fell_short` counts cycles the `short` filter keeps: a judge's `partial` or `no`, or, with no verdict, a claim other
+than `yes` (a judge's `yes` wins over a claim of `no`, as the apps' outcome mark does). Both
+were added in v0.92.0; an app reading an older server treats them as absent. Judge verdicts are separate and never
+added to claim counts.
 
 Each row:
 
