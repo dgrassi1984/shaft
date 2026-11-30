@@ -97,6 +97,7 @@ def setup(base: Path, port: int):
     from supervisor import setup as setup_access       # GET/POST /access answers (§18.6)
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
     from supervisor import telegram as telegram_mod    # the real pairing state, on this folder (SUP_DIR above)
+    from supervisor import shortcuts as shortcuts_mod  # never this Mac's Shortcuts (the `shortcuts` CLI)
 
     # setup can be called again in the same test process after supervisor imports are cached: move SUP_DIR and every
     # module-level path built from it at import (feedback.FILE = SUP_DIR / "feedback.jsonl"), or a second test file
@@ -493,6 +494,7 @@ def setup(base: Path, port: int):
               # never the Mac's own Playwright cache: the version `browser install` recorded here
               mock.patch("supervisor.browser.version", side_effect=lambda: _read_json(setup_state).get("browser")),
               mock.patch.object(setup_access, "access", side_effect=access),
+              mock.patch.object(shortcuts_mod, "available", return_value=[]),
               # the pickers' lists (§18.7) and a writable calendar's id: this fixture's, never Google's
               mock.patch.object(mail_mod, "labels",
                                 side_effect=lambda acct: {n: f"Label_{i}" for i, n in enumerate(GOOGLE_LABELS)}),

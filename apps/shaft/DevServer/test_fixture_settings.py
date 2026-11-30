@@ -100,7 +100,9 @@ class FixtureSettingsTest(unittest.TestCase):
                 self.assertEqual(scheduler["drain"]["state"], "drained")
                 # §19: the version gate's route, and an older server for driving the app's "needs a newer server".
                 from supervisor import app_api
-                self.assertEqual(api("/app/v1/version"), {"server": "fixture", "api": app_api.API_VERSION})
+                # The fixture is the Mac app's loopback server (web.LOCAL): it also names its port and id (§19).
+                self.assertEqual(api("/app/v1/version"), {"server": "fixture", "api": app_api.API_VERSION,
+                                                          "local_port": web.PORT, "local_id": app_api.LOCAL_ID})
                 fixture.act(base, web, chat, messages, push, "version", ["0", "v0.40.0"])
                 self.assertEqual(api("/app/v1/version"), {"server": "v0.40.0", "api": 0})
                 fixture.act(base, web, chat, messages, push, "version", ["missing"])
