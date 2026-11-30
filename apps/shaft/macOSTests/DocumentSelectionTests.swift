@@ -66,6 +66,32 @@ struct DocumentSelectionTests {
         #expect(second.start == rendered.range(of: "Net daily totals", options: .backwards).location)
     }
 
+    /// The review's case: past a list's markers (a bullet and a tab each, in the Mac's text only) the selection's offset
+    /// drifted onto a later "X", and the comment was saved on the wrong passage.
+    @Test func theOccurrenceSelectedPastAListsMarkersIsTheOneAnchored() throws {
+        let source = "- padding\n- padding\n- X\n\nX later"
+        let shown = MarkdownAttributed.render(source, comments: true).text.string as NSString
+        let rendered = RenderedText.plain(source) as NSString
+        let listX = shown.range(of: "X")
+        let anchor = try #require(DocumentSelection.anchor(selecting: listX, in: shown as String, rendered: rendered as String))
+        #expect(anchor.start == rendered.range(of: "X").location)
+        #expect(anchor.start != rendered.range(of: "X later").location)
+        let laterX = shown.range(of: "X later")
+        let later = try #require(DocumentSelection.anchor(selecting: NSRange(location: laterX.location, length: 1),
+                                                          in: shown as String, rendered: rendered as String))
+        #expect(later.start == rendered.range(of: "X later").location)
+    }
+
+    @Test func aRepeatedPassageWithTheSameSurroundingsKeepsItsPlace() throws {
+        let unit = String(repeating: "A", count: 32) + " needle " + String(repeating: "B", count: 32)
+        let source = unit + " " + unit
+        let shown = MarkdownAttributed.render(source, comments: true).text.string as NSString
+        let second = shown.range(of: "needle", options: .backwards)
+        let anchor = try #require(DocumentSelection.anchor(selecting: second, in: shown as String,
+                                                           rendered: RenderedText.plain(source)))
+        #expect(anchor.start == (RenderedText.plain(source) as NSString).range(of: "needle", options: .backwards).location)
+    }
+
     @Test func blankAroundTheSelectionIsLeftOut() throws {
         let shown = shown(source) as NSString
         let words = shown.range(of: "rounded once, at the end.")

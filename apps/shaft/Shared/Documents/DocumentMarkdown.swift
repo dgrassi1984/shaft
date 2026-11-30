@@ -58,6 +58,12 @@ struct DocumentMarkdown: View {
                 Text(problem).font(.footnote).foregroundStyle(Color.warning)
             }
         }
+        // Said for a moment, as a write's answer is: left up it outlived a comment made another way.
+        .task(id: problem) {
+            guard problem != nil else { return }
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { problem = nil }
+        }
         #else
         MarkdownText(source: source, theme: .document)
             .environment(\.openURL, OpenURLAction { url in
