@@ -57,16 +57,17 @@ class SpeakerBase(test_app_api.AppTest):
 
 class SpeakerTest(SpeakerBase):
 
-    def test_clip_and_voiceprint_enrolment_refuse_after_audio_deletion(self):
+    def test_clip_refuses_but_naming_still_enrols_after_audio_deletion(self):
+        """The voiceprint lives in speakers.npz, not in the audio: deleting the audio only ends the clips."""
         meeting_id, path = self.meeting({"ch1": {"A": (1, 0)}})
         meetings.delete_audio(meeting_id)
 
         clip = self.api(path + "/clip?speaker=M1")
-        enrolment = self.api(path + "/speakers", "POST", {"label": "M1", "name": "Example Person"})
-        for response in (clip, enrolment):
-            self.assertEqual(response.status, 409, response.body)
-            self.assertEqual(json.loads(response.body)["error"]["message"], "This meeting's audio was deleted.")
-        self.assertEqual(self.get(self.people), {"people": []})
+        self.assertEqual(clip.status, 409, clip.body)
+        self.assertEqual(json.loads(clip.body)["error"]["message"], "This meeting's audio was deleted.")
+        named = self.api(path + "/speakers", "POST", {"label": "M1", "name": "Example Person"})
+        self.assertEqual(named.status, 200, named.body)
+        self.assertEqual([p["name"] for p in self.get(self.people)["people"]], ["Example Person"])
 
     def test_confirmation_updates_transcript_and_matching_on_reprocess(self):
         from supervisor.__main__ import main

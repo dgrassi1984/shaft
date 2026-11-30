@@ -167,7 +167,7 @@ the operator chooses `--anonymise`, which replaces them with labels such as `Spe
 anonymisation for those meeting labels on reprocessing.
 
 To delete the audio of a ready or failed meeting, run `shaft meetings delete-audio <id>`. The transcript,
-summary, and metadata stay available. Reprocessing, clip playback, and voiceprint enrolment then return an error.
+summary, metadata and voiceprints stay available, so speakers can still be named. Reprocessing and clip playback then return an error.
 To delete the recording and its outputs, run `shaft meetings delete <id>`. The paired app can also remove gallery
 samples learned from that meeting when it deletes it.
 

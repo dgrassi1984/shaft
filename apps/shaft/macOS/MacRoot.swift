@@ -21,12 +21,13 @@ final class MacState {
     let menu = MacMenu()
     @ObservationIgnored var openWindow: OpenWindowAction?
 
-    /// The screen of the chat on display.
-    var screen: ChatScreenModel? { shell.screen }
+    /// The screen of the chat on display; none while Meetings or Reminders show (the shell keeps the last chat's,
+    /// and the menu's chat commands acted on that hidden chat: review 2026-11-30).
+    var screen: ChatScreenModel? { place == .chat ? shell.screen : nil }
 
     /// The current chat's screen, not an earlier chat's: what sending, Stop and End act on.
     var currentScreen: ChatScreenModel? {
-        guard let screen = shell.screen, !screen.archived else { return nil }
+        guard let screen, !screen.archived else { return nil }
         return screen
     }
 
@@ -34,10 +35,11 @@ final class MacState {
         open(ChatSelection(name))
     }
 
-    /// Show `chosen`: an instance's default conversation, or one thread of it.
-    func open(_ chosen: ChatSelection) {
-        if selection != chosen || place != .chat { path.removeAll() }
-        place = .chat
+    /// Show `chosen`: an instance's default conversation, or one thread of it. `showing: false` only chooses it (the
+    /// chat restored at launch), leaving Meetings or Reminders on screen when a notification opened one.
+    func open(_ chosen: ChatSelection, showing: Bool = true) {
+        if selection != chosen || (showing && place != .chat) { path.removeAll() }
+        if showing { place = .chat }
         SidebarDisclosure.set(chosen.instance, expanded: true)
         selection = store.map { ChatSelection.settled(chosen.instance, $0.resolve(chosen)) } ?? chosen
         UserDefaults.standard.set(chosen.instance, forKey: "chat.last")
@@ -267,6 +269,8 @@ struct MacChats: View {
         .onChange(of: sidebarWidth) { fitColumns() }
         .onChange(of: state.screen?.showDocuments ?? false) { fitColumns() }
         .onChange(of: state.place) { _, place in
+            // Whatever set it (the sidebar, a notification, a menu): an earlier chat pushed over the last one goes.
+            if place != .chat { state.path.removeAll() }
             fitColumns()
             if place != .reminders { model.openReminder = nil }
         }
@@ -367,7 +371,7 @@ struct MacChats: View {
         guard state.selection == nil, !store.instances.isEmpty else { return }
         let names = store.instances.map(\.name)
         let last = UserDefaults.standard.string(forKey: "chat.last") ?? ""
-        state.open(names.contains(last) ? last : names[0])
+        state.open(ChatSelection(names.contains(last) ? last : names[0]), showing: false)
     }
 
     private func settle() {

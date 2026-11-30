@@ -274,6 +274,34 @@ struct MeetingsStoreTests {
         #expect(server.requests.filter { $0.method == "DELETE" }.map(\.path) == ids.map { "\(Self.base)/\($0)" })
     }
 
+    /// Bug (review 2026-11-30): a bulk delete stopped at the first failed request, so a meeting already deleted
+    /// elsewhere (404) kept the ones after it from ever being tried, and stayed in the list to fail every retry.
+    @Test func bulkDeleteGoesPastAMeetingAlreadyGoneAndTriesEveryOne() async {
+        let third = "m-20261125-1500-cccc"
+        let ids = [Self.id, Self.secondID, third]
+        let rows = ids.map { Self.metadata("ready", id: $0) }.joined(separator: ",")
+        let server = StubServer { request in
+            if request.method == "GET", request.path == Self.base {
+                return .json(200, "{\"meetings\":[\(rows)]}")
+            }
+            guard request.method == "DELETE", let id = ids.first(where: { request.path == "\(Self.base)/\($0)" }) else {
+                return Self.unexpected
+            }
+            if id == Self.secondID {
+                return .json(404, #"{"error":{"code":"not_found","message":"No such meeting."}}"#)
+            }
+            return .json(200, #"{"id":"\#(id)","deleted":true}"#)
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.refresh()
+
+        await store.delete(ids, forgetVoices: false)
+
+        #expect(store.meetings.isEmpty, "the one already gone left the list too")
+        #expect(store.actionError == nil)
+        #expect(server.requests.filter { $0.method == "DELETE" }.count == 3, "every meeting was tried")
+    }
+
     @Test func bulkAudioDeleteUpdatesRowsInPlaceAndKeepsTheOpenTranscript() async {
         let ids = [Self.id, Self.secondID]
         let rows = ids.map { Self.metadata("ready", id: $0) }.joined(separator: ",")

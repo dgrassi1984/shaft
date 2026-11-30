@@ -214,7 +214,6 @@ def _name_label(meeting_id, label, name, *, expected_revision=_ANY_REVISION) -> 
     with _gallery() as root, meetings._locked(meeting_id) as (folder, metadata):
         if expected_revision is not _ANY_REVISION and metadata.get("ready_revision") != expected_revision:
             raise meetings.Conflict("The meeting was reprocessed after this proposal.")
-        meetings._require_audio(folder, metadata)
         transcript = _ready_transcript(folder, metadata)
         speaker = _speaker(transcript, label)
         vector = _read_vectors(folder / "speakers.npz").get(label)

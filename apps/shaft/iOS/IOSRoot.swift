@@ -101,6 +101,14 @@ struct ChatsLayout: View {
         .sheet(isPresented: $settings) { SettingsView(session: session) }
         .onChange(of: model.openReminder) { _, reminder in if reminder != nil { switching = false } }
         .onChange(of: model.openMeeting) { _, meeting in if meeting != nil { switching = false } }
+        // Whatever set it (the sidebar, a notification, the recording banner): an earlier chat pushed over the last
+        // one goes, and a collapsed iPad split shows the pane (review 2026-11-30).
+        .onChange(of: place) { _, shown in
+            guard shown != .chat else { return }
+            inspectorRestore?.cancel()
+            path.removeAll()
+            compactColumn = .detail
+        }
         .onAppear(perform: restore)
         .onDisappear { inspectorRestore?.cancel() }
         .onChange(of: shell.screen.map(ObjectIdentifier.init)) {
@@ -340,10 +348,12 @@ struct ChatsLayout: View {
         open(ChatSelection(target.instance, target.ref))
     }
 
-    private func open(_ chosen: ChatSelection) {
+    /// Show `chosen`. `showing: false` only chooses it (the chat restored at launch), leaving Meetings or Reminders on
+    /// screen when a notification opened one.
+    private func open(_ chosen: ChatSelection, showing: Bool = true) {
         inspectorRestore?.cancel()
-        if selection != chosen || place != .chat { path.removeAll() }
-        place = .chat
+        if selection != chosen || (showing && place != .chat) { path.removeAll() }
+        if showing { place = .chat }
         SidebarDisclosure.set(chosen.instance, expanded: true)
         selection = ChatSelection.settled(chosen.instance, store.resolve(chosen))
         last = chosen.instance
@@ -356,6 +366,7 @@ struct ChatsLayout: View {
         path.removeAll()
         // The chat on screen when it is that instance's and still open (a thread that ended reads as earlier)
         if let shown = selection, shown.instance == instance, !store.resolve(shown).isEarlier {
+            place = .chat                    // from Meetings or Reminders too: the artifact shows in that chat
             compactColumn = .detail
         } else {
             open(ChatSelection(instance))
@@ -371,7 +382,7 @@ struct ChatsLayout: View {
         }
         guard selection == nil, !store.instances.isEmpty else { return }
         let names = store.instances.map(\.name)
-        open(ChatSelection(names.contains(last) ? last : names[0]))
+        open(ChatSelection(names.contains(last) ? last : names[0]), showing: false)
     }
 }
 

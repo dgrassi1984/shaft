@@ -1967,8 +1967,8 @@ gallery samples learned from it. The flag defaults to `0`. Routes for an unknown
 `DELETE /meetings/<id>/audio` removes the audio and any saved chunks from a ready or failed meeting.
 It keeps the transcript, summary, and metadata. The metadata includes `audio_deleted`, the time of deletion
 in the same format as `created`. Repeating the request returns the metadata with the original deletion time.
-Other states return `409 refused`. After deletion, reprocessing, clip playback, and voiceprint enrolment
-return `409 refused`.
+Other states return `409 refused`. After deletion, reprocessing and clip playback return `409 refused`; naming a
+speaker still works, its voiceprint being kept apart from the audio.
 
 ### 20.5 Speakers
 
