@@ -251,6 +251,7 @@ targets:
       - path: Shared/Documents/DocumentStatus.swift
       - path: macOS/MarkdownAttributed.swift
       - path: macOS/SelectionReplyButton.swift
+      - path: macOS/MacChrome.swift
       - path: macOS/MenuAction.swift
       - path: macOS/MacDevSession.swift
       - path: macOS/UpdateFeed.swift

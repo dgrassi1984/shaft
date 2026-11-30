@@ -114,6 +114,9 @@ struct DocsListView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("docs.sort") private var sort = DocsTree.Sort.modified.rawValue
     @AppStorage("docs.ascending") private var ascending = false
+    #if os(macOS)
+    @State private var pageWidth: CGFloat = 0
+    #endif
 
     var body: some View {
         let order = DocsTree.Sort(rawValue: sort) ?? .modified
@@ -166,7 +169,8 @@ struct DocsListView: View {
             if folder.isEmpty {
                 InspectorActions { newButton; sortMenu(order) }      // ✕ and the name: the side panel's bar
             } else {
-                InspectorHeader(title: (folder as NSString).lastPathComponent, symbol: "chevron.left", label: "Back",
+                InspectorHeader(title: (folder as NSString).lastPathComponent, width: pageWidth,
+                                buttons: screen.archived ? 0 : 1, menus: 1, symbol: "chevron.left", label: "Back",
                                 action: { dismiss() }) { newButton; sortMenu(order) }
             }
             #else
@@ -175,6 +179,7 @@ struct DocsListView: View {
             #endif
         }
         #if os(macOS)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .inspectorPage()
         #endif
     }

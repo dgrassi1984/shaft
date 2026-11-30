@@ -180,6 +180,7 @@ private struct ArtifactDetail: View {
     @Environment(\.dismiss) private var dismiss
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    @State private var pageWidth: CGFloat = 0
     #else
     @State private var fullScreen = false
     #endif
@@ -214,8 +215,10 @@ private struct ArtifactDetail: View {
         }
             .navigationTitle(title)
             #if os(macOS)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .toolbar {
-                InspectorHeader(title: title, symbol: "chevron.left", label: "Back", action: { dismiss() }) {
+                InspectorHeader(title: title, width: pageWidth, buttons: store.pinsSupported ? 2 : 1, menus: 0,
+                                symbol: "chevron.left", label: "Back", action: { dismiss() }) {
                     pinControl(title)
                     Button {
                         openWindow(id: ArtifactWindowRef.windowID,

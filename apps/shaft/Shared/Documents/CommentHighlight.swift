@@ -44,6 +44,29 @@ enum CommentHighlight {
     }
 }
 
+/// A selection made in the page's own text (the Mac's, MarkdownAttributed) as a comment's anchor in the document's
+/// rendered text (`RenderedText.plain`, what the server and the other apps anchor in). The two read the same within a
+/// paragraph, a list item or a table cell, not always across them (a list's marker, a table's cell breaks): the
+/// selection is found again by its words, preferring the occurrence with the same text around it.
+enum DocumentSelection {
+    static func anchor(selecting range: NSRange, in shown: String, rendered: String) -> CommentAnchor? {
+        let text = shown as NSString
+        guard range.length > 0, NSMaxRange(range) <= text.length else { return nil }
+        // The selection without the blank around it: a drag past a line's end takes its break too.
+        var start = range.location, end = NSMaxRange(range)
+        let blank = CharacterSet.whitespacesAndNewlines
+        func isBlank(_ at: Int) -> Bool {
+            guard let scalar = Unicode.Scalar(text.character(at: at)) else { return false }
+            return blank.contains(scalar)
+        }
+        while start < end, isBlank(start) { start += 1 }
+        while end > start, isBlank(end - 1) { end -= 1 }
+        guard end > start, let draft = Anchoring.anchor(in: shown, range: NSRange(location: start, length: end - start)),
+              let found = Anchoring.locate(draft, in: rendered) else { return nil }
+        return Anchoring.anchor(in: rendered, range: found)
+    }
+}
+
 /// Where each UTF-16 unit of the rendered text sits in the Markdown source. Rendered text is the source minus its
 /// markup, so the two are walked together, taking the earliest fit and stepping over what never renders.
 private struct SourceMap {

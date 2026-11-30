@@ -4,11 +4,16 @@ import SwiftUI
 
 /// A document as the chat draws Markdown, with its commented passages highlighted (`CommentHighlight`); a tap on one
 /// opens its threads. Marking waits for nothing: the page shows the plain text until the marks arrive, and the two read
-/// the same, so nothing moves.
+/// the same, so nothing moves. On the Mac it is drawn as a message is (MessageTextView), so its text selects in place:
+/// 💬 Comment beside a selection (`comment`, nil in an earlier chat) and ↩ Reply in its right-click menu.
 struct DocumentMarkdown: View {
     let doc: DocumentDetail
+    var comment: ((CommentAnchor) -> Void)?
     var opens: ([String]) -> Void
     @State private var marked: (sha: String, source: String)?
+    #if os(macOS)
+    @State private var problem: String?
+    #endif
 
     private var source: String {
         if let marked, marked.sha == doc.sha { return marked.source }
@@ -21,12 +26,7 @@ struct DocumentMarkdown: View {
     }
 
     var body: some View {
-        MarkdownText(source: source, theme: .document)
-            .environment(\.openURL, OpenURLAction { url in
-                guard let threads = CommentHighlight.threads(in: url) else { return .systemAction }
-                opens(threads)
-                return .handled
-            })
+        page
             .task(id: marks) {
                 let (sha, text, threads) = (doc.sha, doc.text, doc.threads)
                 let source = await Task.detached(priority: .userInitiated) {
@@ -34,6 +34,38 @@ struct DocumentMarkdown: View {
                 }.value
                 if !Task.isCancelled { marked = (sha, source) }
             }
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        #if os(macOS)
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            MessageTextView(source: source, markdown: true, document: MessageDocument(
+                path: doc.path,
+                comment: comment.map { comment in
+                    { shown, range in
+                        if let anchor = DocumentSelection.anchor(selecting: range, in: shown,
+                                                                 rendered: RenderedText.plain(doc.text)) {
+                            problem = nil
+                            comment(anchor)
+                        } else {
+                            problem = String(localized: "That selection runs across parts of the page that cannot be commented as one: select within a paragraph, a list item or a table cell, or use Select text.")
+                        }
+                    }
+                },
+                opens: opens))
+            if let problem {
+                Text(problem).font(.footnote).foregroundStyle(Color.warning)
+            }
+        }
+        #else
+        MarkdownText(source: source, theme: .document)
+            .environment(\.openURL, OpenURLAction { url in
+                guard let threads = CommentHighlight.threads(in: url) else { return .systemAction }
+                opens(threads)
+                return .handled
+            })
+        #endif
     }
 }
 
