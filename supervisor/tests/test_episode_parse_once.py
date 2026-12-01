@@ -77,6 +77,38 @@ class EpisodeParseOnceTest(unittest.TestCase):
             prompts.system_prompt(State(self.root), cfg, "mode", "tools")   # a live cycle's, outside talk
         self.assertEqual(loads.call_count, 3, "the system prompt parsed the history more than once")
 
+    def test_a_stop_inside_the_block_never_leaves_it_on(self):
+        with self.assertRaises(KeyboardInterrupt), surprises.parsed_once():
+            surprises.episodes(self.root)
+            raise KeyboardInterrupt
+        self.assertEqual((surprises._REUSING, surprises._PARSED), (0, {}))
+
+    def test_a_reply_parses_each_day_once(self):
+        """Through talk.answer itself: the prompt, its fingerprint, the unwritten talks and recall's own read."""
+        import io, os
+        from shaft import talk
+        from shaft.llm import Client
+        from supervisor.tests.fakellm import FakeLLM
+        cfg = _config(self.root)
+        fake = FakeLLM([{"content": "Ciao."}])
+        self.addCleanup(fake.close)
+        client = Client(fake.url, "m", "", 30, self.root / "usage.jsonl")
+        parsed = []
+        real = surprises._day
+
+        def day(path):
+            if surprises._PARSED.get(path, (None,))[0] != (path.stat().st_size, path.stat().st_mtime_ns):
+                parsed.append(path.name)
+            return real(path)
+
+        with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(self.root)}, clear=True), \
+             mock.patch.object(surprises, "_day", side_effect=day), \
+             mock.patch("sys.stdout", new_callable=io.StringIO), mock.patch("sys.stderr", new_callable=io.StringIO):
+            talk.answer(cfg, State(self.root), client, {"talk_id": "t9", "client": "Test", "voice": True,
+                                                         "messages": [{"role": "user", "content": "ciao"}]})
+        self.assertEqual(parsed.count("2026-11-30.jsonl"), 1, f"an unchanged day was parsed again: {parsed}")
+        self.assertEqual((surprises._REUSING, surprises._PARSED), (0, {}))
+
     def test_an_appended_episode_is_seen(self):
         self.enterContext(surprises.parsed_once())
         surprises.episodes(self.root)
