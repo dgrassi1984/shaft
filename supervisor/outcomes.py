@@ -1,18 +1,19 @@
-"""Item-linked operator outcomes, computed for statistics only.
+"""Count deliveries and item-linked operator use for statistics only.
 
-No supervisor record links a delivered mail draft to a sent mail: `sent` is missing,
-not inferred from mail reads, feedback delivery, or unrelated operator activity.
-`no_link` means there is no item-linked evidence. Explicit app, web and Telegram
-replies use the delivered message's stable `file` identity. A quote in an operator
-message or conversation turn can also link to a unique delivery. Plain chat
-answers without an explicit link still leave the outcome unknown. Links count only
-within OUTCOME_WINDOW_H of delivery. These statistics never grade, reward or impose probation.
+Attachments distinguish documents from messages. The alert records Telegram delivery.
+Other messages and documents share the app and web inbox. Mail drafts have no link
+to sent mail. `no_link` means there is no item-linked evidence within OUTCOME_WINDOW_H.
+Explicit replies use the delivered message's stable `file` identity. An operator quote
+can link to a unique delivery. Thumbs and document comments also supply evidence.
+Plain chat answers without a link leave use unknown. These statistics never grade,
+reward, refuse or impose probation.
 """
 from __future__ import annotations
 
 import json
 import re
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from datetime import datetime, timedelta
 
 from .core import jsonl_lines
@@ -60,7 +61,7 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
     by_file = {r["file"]: r for r in delivered}
     replies = {}
 
-    def link_quote(text: object, stamp: str, at: datetime, evidence: str) -> None:
+    def link_quote(text: object, stamp: str, at: datetime, evidence: str, via: str) -> None:
         if not isinstance(text, str):
             return
         quoted = []
@@ -75,7 +76,7 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
         matched = {item["file"] for item in eligible if any(q in bodies[item["file"]] for q in quoted)}
         if len(matched) == 1:
             target, = matched
-            replies.setdefault(target, []).append((stamp, "followed_up", evidence))
+            replies.setdefault(target, []).append((stamp, "followed_up", evidence, via))
 
     for reply in rows:
         if reply.get("from") != "operator" or reply.get("to") != name:
@@ -83,24 +84,29 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
         at = times[reply["file"]]
         if target := reply.get("in_reply_to"):
             if isinstance(target, str) and target in by_file and at - window <= times[target] <= at:
-                replies.setdefault(target, []).append((reply["ts"], "followed_up", f"message:{reply['file']}"))
+                replies.setdefault(target, []).append(
+                    (reply["ts"], "followed_up", f"message:{reply['file']}", "app or web"))
         else:
-            link_quote(reply.get("text"), reply["ts"], at, f"quote:message:{reply['file']}")
+            link_quote(reply.get("text"), reply["ts"], at, f"quote:message:{reply['file']}", "inbox quote")
     for turn in metrics._episodes(name, "talk"):
         stamp, talk_id = turn.get("ts"), turn.get("talk_id")
         # The operator's own turns only: a guest's turn carries `speaker` (as commitments._source_rows reads it)
         if (turn.get("role") == "user" and not turn.get("speaker") and isinstance(talk_id, str) and talk_id
                 and (at := pushes._time(stamp)) and (since is None or since <= at) and at <= now):
-            link_quote(turn.get("content"), stamp, at, f"quote:talk:{talk_id}@{stamp}")
+            link_quote(turn.get("content"), stamp, at, f"quote:talk:{talk_id}@{stamp}", "conversation")
     for link in reply_links.records():
         target = link["in_reply_to"]
         if link.get("instance") == name and target in by_file:
-            replies.setdefault(target, []).append((link.get("ts"), "followed_up", f"reply:{link.get('key', '')}"))
+            key, via = str(link.get("key", "")), link.get("client")
+            if via not in ("app", "web", "telegram"):
+                prefix, sep, _ = key.partition(":")
+                via = {"send": "app or web", "telegram": "telegram"}.get(prefix, "") if sep else ""
+            replies.setdefault(target, []).append((link.get("ts"), "followed_up", f"reply:{key}", via))
     ratings = {}
     for rating in _ratings(name):
         if rating["target"].get("kind") == "message":
             ratings.setdefault(rating["target"].get("file"), []).append(
-                (rating["ts"], "followed_up", f"feedback:{rating['id']}"))
+                (rating["ts"], "followed_up", f"feedback:{rating['id']}", "thumb"))
     try:
         comments = doc_comments.threads(name)
     except doc_comments.Refused:
@@ -127,22 +133,105 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
             index = bisect_right(dates, at) - 1
             if index >= 0 and at - dates[index] <= window:
                 target = candidates[index]["file"]
-                replies.setdefault(target, []).append((post["ts"], "edited", f"comment:{thread['id']}:{post['pid']}"))
+                replies.setdefault(target, []).append(
+                    (post["ts"], "edited", f"comment:{thread['id']}:{post['pid']}", "doc comment"))
     out = []
     for row in delivered:
         sent = times[row["file"]]
         end = sent + window
         links = replies.get(row["file"], []) + ratings.get(row["file"], [])
-        links = sorted((at, kind, evidence) for ts, kind, evidence in links
-                       if (at := pushes._time(ts)) and sent <= at <= end and at <= now)
+        links = [(at, kind, evidence, via) for ts, kind, evidence, via in links
+                 if (at := pushes._time(ts)) and sent <= at <= end and at <= now]
         if links:
-            at, outcome, evidence = links[0]
+            links.sort(key=lambda link: link[:3])
+            at, outcome, evidence, via = links[0]
+            if via == "app or web":   # a choice answer also writes an in_reply_to message: name its client if recorded
+                via = next((v for *_, v in links if v in ("app", "web", "telegram")), via)
         else:
-            outcome, evidence = ("no_link" if now >= end else "open"), ""
+            outcome, evidence, via = ("no_link" if now >= end else "open"), "", ""
             at = end if now >= end else now
         out.append({"file": row["file"], "ts": row["ts"], "outcome": outcome,
-                    "evidence": evidence, "at": at.isoformat(timespec="seconds")})
+                    "evidence": evidence, "at": at.isoformat(timespec="seconds"), "via": via,
+                    "delivery": "document" if isinstance(row.get("attachments"), list) and row["attachments"] else "message",
+                    "channel": "telegram" if row.get("alert") == "telegram" else "app/web",
+                    "text": bodies[row["file"]]})
     return out
+
+
+def draft_records(name: str, now: datetime, since: datetime | None = None) -> list[dict]:
+    try:
+        drafts = json.loads((core.SUP_DIR / "mail-drafts" / f"{name}.json").read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(drafts, dict):
+        return []
+    rows = []
+    for draft_id, draft in drafts.items():
+        if not isinstance(draft, dict) or not (created := pushes._time(draft.get("created"))):
+            continue
+        if created > now or (since is not None and created < since):
+            continue
+        subject = draft.get("subject")
+        rows.append({"draft_id": draft_id, "ts": created.isoformat(), "delivery": "mail draft", "channel": "mail",
+                     "outcome": "open" if now < created + timedelta(hours=OUTCOME_WINDOW_H) else "no_link",
+                     "evidence": "", "via": "", "text": " ".join(subject.split()) if isinstance(subject, str) else ""})
+    return rows
+
+
+def _deliveries(name: str, now: datetime) -> list[dict]:
+    since = now - timedelta(days=7)
+    lookback = since - timedelta(hours=OUTCOME_WINDOW_H)
+    rows = [r for r in records(name, now, since=lookback) if pushes._time(r["ts"]) >= since]
+    return rows + draft_records(name, now, since=since)
+
+
+def _delivery_lines(rows: list[dict]) -> list[str]:
+    if not rows:
+        return []
+    groups = {}
+    uses = Counter()
+    for row in rows:
+        counts = groups.setdefault((row["delivery"], row["channel"]), Counter())
+        status = "linked" if row["evidence"] else row["outcome"]
+        counts[status] += 1
+        if row["via"]:
+            uses[row["via"]] += 1
+    lines = [f"deliveries by kind and channel (last 7 days, {OUTCOME_WINDOW_H} h window). "
+             "Linked as used is a floor. Plain chat answers and mail drafts have no use link."]
+    for (delivery, channel), counts in sorted(groups.items()):
+        total = sum(counts.values())
+        line = (f"{delivery} · {channel}: delivered {total} — linked as used {counts['linked']}, "
+                f"no link {counts['no_link']}, open {counts['open']}")
+        if delivery == "mail draft":
+            line += " (cannot be linked)"
+        elif total < 10:
+            line += " (too few to read a rate)"
+        else:
+            line += f"; used ≥ {100 * counts['linked'] // total}% of {total} (a floor)"
+        lines.append(line)
+    use_order = ("app", "web", "app or web", "telegram", "conversation", "inbox quote", "thumb", "doc comment")
+    labels = {"app or web": "app or web (before per-client recording)"}
+    linked = [f"{labels.get(via, via)} {uses[via]}" for via in use_order if uses[via]]
+    lines.append("linked uses by where he answered: " + (", ".join(linked) or "none"))
+    return lines
+
+
+def delivery_lines(name: str, now: datetime | None = None) -> list[str]:
+    return _delivery_lines(_deliveries(name, now or datetime.now()))
+
+
+def record_text(name: str, limit: int = 20, as_of: datetime | None = None) -> str:
+    rows = _deliveries(name, as_of or datetime.now())
+    if not rows:
+        return "No deliveries in the last 7 days."
+    lines = _delivery_lines(rows)
+    newest = sorted(rows, key=lambda row: pushes._time(row["ts"]))[-limit:] if limit > 0 else []
+    for row in newest:
+        at = pushes._time(row["ts"])
+        via = f" via {row['via']}" if row["via"] else ""
+        lines.append(f"{at:%Y-%m-%d %H:%M} · {row['delivery']} · {row['channel']} · "
+                     f"{row['outcome']}{via} · {row['text'][:80]}")
+    return "\n".join(lines)
 
 
 def lines(name: str, now: datetime | None = None) -> list[str]:

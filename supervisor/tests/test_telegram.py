@@ -804,6 +804,7 @@ class ReplyIdentityTest(unittest.TestCase):
                 chat = telegram.Chat("wisp", TOK["wisp"])
                 chat.handle(_msg(ME, "Yes", mid=102, reply_to={"message_id": 101, "text": "Keep?"})["message"])
             self.assertEqual(reply_links.records()[0]["in_reply_to"], "stable.md")
+            self.assertEqual(reply_links.records()[0]["client"], "telegram")
 
 
 class MarkdownTest(unittest.TestCase):

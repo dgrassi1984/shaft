@@ -31,7 +31,7 @@ def records() -> list[dict]:
     return rows
 
 
-def record(name: str, target: object, key: str) -> None:
+def record(name: str, target: object, key: str, client: str | None = None) -> None:
     """Record an accepted reply, once per client message. Never let optional evidence fail a send.
 
     Compare the untrusted identity to the log, scoped to this instance and the operator; never open it as a path.
@@ -58,8 +58,11 @@ def record(name: str, target: object, key: str) -> None:
                     continue
                 if isinstance(old, dict) and old.get("instance") == name and old.get("key") == key:
                     return
-            f.write(json.dumps({"instance": name, "in_reply_to": target, "key": key,
-                                "ts": datetime.now().isoformat(timespec="seconds")}) + "\n")
+            row = {"instance": name, "in_reply_to": target, "key": key,
+                   "ts": datetime.now().isoformat(timespec="seconds")}
+            if client is not None:
+                row["client"] = client
+            f.write(json.dumps(row) + "\n")
     except OSError:
         try:
             core.log("reply link: could not store optional evidence")

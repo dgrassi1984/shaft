@@ -684,7 +684,8 @@ def _post(req: Request, dev: str) -> Response:
         except ValueError:
             return _html(400, web_pages.h("<p>{t}</p>", t="picked must contain whole-number option indices"))
         try:
-            result = app_api.answer_question(m[1], (req.headers.get("tailscale-user-login") or "").lower(), data)
+            result = app_api._answer_question(m[1], (req.headers.get("tailscale-user-login") or "").lower(),
+                                              data, client="web")
         except app_api.Refusal as e:
             error = json.loads(e.response.body)["error"]
             return _html(e.response.status, web_pages.h("<p>{t}</p>", t=error["message"]))
@@ -707,7 +708,8 @@ def _post(req: Request, dev: str) -> Response:
                 extra["cid"] = fields.get("cid") or fields.get("thread") or ""
             _, said = send(m[1], (req.headers.get("tailscale-user-login") or "").lower(),
                                     fields.get("text", ""), files, mid=fields.get("mid", ""), **extra)
-            reply_links.record(m[1], fields.get("in_reply_to"), f"send:{m[1]}:{fields.get('mid') or secrets.token_hex(16)}")
+            reply_links.record(m[1], fields.get("in_reply_to"),
+                               f"send:{m[1]}:{fields.get('mid') or secrets.token_hex(16)}", client="web")
         except web_chat.Refused as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t=said))

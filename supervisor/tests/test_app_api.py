@@ -19,7 +19,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from supervisor import apns, app_api, autonomy, commitments, core, dashboard, docs, feedback, messages, panel, projects, web
+from supervisor import apns, app_api, autonomy, commitments, core, dashboard, docs, feedback, messages, metrics, panel, projects, web
 from supervisor import listen_setup, web_chat, web_seen, webpush, reply_links, outcomes
 from supervisor.tests.test_web import HOST, ME, WebTest, live_snap, snap
 
@@ -89,6 +89,7 @@ class AppTest(WebTest):
                   mock.patch.object(web, "_next_cycle", return_value=NEXT),
                   mock.patch.object(web_chat, "SUP_DIR", self.sup), mock.patch.object(core, "SUP_DIR", self.sup),
                   mock.patch.object(core, "INSTANCES", self.inst),
+                  mock.patch.object(metrics, "INSTANCES", self.inst),
                   mock.patch.object(messages, "SUP_DIR", self.sup), mock.patch.object(messages, "INSTANCES", self.inst),
                   mock.patch.object(messages, "OPERATOR_INBOX", self.sup / "operator-inbox"),
                   mock.patch.object(messages, "log", lambda *_: None),
@@ -263,6 +264,7 @@ class ChoiceAnswerTest(AppTest):
         from supervisor import questions
         self.assertEqual(questions.answers()["choice.md"]["answer"]["picked"], [0])
         self.assertEqual(reply_links.records()[0]["in_reply_to"], "choice.md")
+        self.assertEqual(reply_links.records()[0]["client"], "app")
 
     def test_an_answer_is_a_reply_never_a_cancellable_note_20261114(self):
         """Seen in the simulator: a card answered "Tomorrow morning" left a next-cycle note with Cancel under it, so the
@@ -399,6 +401,7 @@ class ChoiceAnswerTest(AppTest):
                                      "sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(cookie)})
         self.assertEqual(response.status, 200, response.body)
         self.assertEqual(json.loads((self.sup / "question-answers.json").read_text())["choice.md"]["answer"]["picked"], [1])
+        self.assertEqual(reply_links.records()[0]["client"], "web")
 
 
 class CyclesTest(AppTest):
@@ -945,6 +948,7 @@ class SendTest(AppTest):
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["instance"], rows[0]["key"], rows[0]["in_reply_to"]),
                          ("wisp", "send:wisp:cross-route", "stable.md"))
+        self.assertEqual(rows[0]["client"], "app")
         self.assertEqual(len(web_chat.target("wisp", chat_id, writing=False)["turns"]), 1)
 
     def test_absent_or_invalid_reply_identity_does_not_change_the_turn(self):
@@ -968,7 +972,7 @@ class SendTest(AppTest):
         for mode in ("now", "queue", "background"):
             r = self.send(mode=mode, mid=mode, text="Yes", in_reply_to="stable.md")
             self.assertEqual(r.status, 200, r.body)
-        self.assertEqual(len(reply_links.records()), 3)
+        self.assertEqual([row["client"] for row in reply_links.records()], ["app"] * 3)
         with mock.patch.object(core, "log") as log:
             for target in (42, [], {}, "bad\x7fname"):
                 reply_links.record("wisp", target, "malformed")
@@ -993,6 +997,7 @@ class SendTest(AppTest):
                                      "sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(cookie)}, cookie=cookie)
         self.assertEqual(response.status, 200, response.body)
         self.assertEqual(reply_links.records()[0]["in_reply_to"], "raw identity.md")
+        self.assertEqual(reply_links.records()[0]["client"], "web")
 
     def test_reply_identity_optional_store_failure_does_not_refuse(self):
         self.message(datetime.now().isoformat(), "stable.md", "Keep this?")

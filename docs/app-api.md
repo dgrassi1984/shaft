@@ -731,8 +731,9 @@ The web Reply button carries the same raw identity. Telegram keeps each forwarde
 text part's message id mapped to that identity. Outcomes count explicit links and
 quotes in operator messages or conversation turns as `followed_up` within 48 hours
 of delivery. A quote must identify a single delivered message. After the window,
-`no_link` means there is no item-linked evidence. These links have no grade,
-probation or reward consumers.
+`no_link` means there is no item-linked evidence. New reply links record the app,
+web, or Telegram client. Delivery stats count where the first use link came from.
+These links have no grade, probation or reward consumers.
 
 - **The quotes become the message's text** on the server, exactly as the web's composer writes them (`web.js`
   `quoteText`, `takeQuote`), so both clients send the same text:
