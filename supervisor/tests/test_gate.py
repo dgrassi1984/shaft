@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from supervisor import gate
+from supervisor import core, gate
 from supervisor.gate_suite import UNDER_TEST   # spelled out, the name would put this module in the instance part
 
 
@@ -131,6 +131,8 @@ class FakeProjectCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="shaft-gate-tree-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.project, self.inst = self.tmp / "project", self.tmp / "inst"
+        # A previous fixture's shared passes must not set this project's lock or stage timeout.
+        self.enterContext(mock.patch.object(core, "SUP_DIR", self.tmp / "supervisor-state"))
         tests = self.project / "supervisor" / "tests"
         tests.mkdir(parents=True)
         self.inst.mkdir()
@@ -218,10 +220,10 @@ class CommittedTreeTest(FakeProjectCase):
 
 
 # A shared supervisor test that says each time it runs, in a file outside the tree (the tree is the test's cwd).
-COUNTS_ITS_RUNS = ("import time, unittest\nfrom pathlib import Path\n\nclass C(unittest.TestCase):\n"
+COUNTS_ITS_RUNS = ("import threading, unittest\nfrom pathlib import Path\n\nclass C(unittest.TestCase):\n"
                    "    def test_counted(self):\n"
                    "        with open({log!r}, 'a') as f:\n            f.write('ran\\n')\n"
-                   "        if Path({hang!r}).exists():\n            time.sleep(120)\n"
+                   "        if Path({hang!r}).exists():\n            threading.Event().wait()\n"
                    "        if Path({fail!r}).exists():\n            self.fail('asked to fail')\n")
 # An instance-part test: it reads the instance under test, and fails when the instance holds a file named BAD.
 READS_THE_INSTANCE = ("import os, unittest\nfrom pathlib import Path\n\n"
@@ -344,11 +346,15 @@ class SharedRecordTest(SharedFixtureCase):
         tree, _ = gate.committed_tree(self.project)
         with open(tree.parent / gate.SHARED_LOCK, "a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            with mock.patch("supervisor.core.log"):
-                ok, out = self.gate(timeout_s=2)
+            # Only the shared lock is under test. Give the subsequent instance check its normal budget.
+            with mock.patch.object(gate, "shared_limit", return_value=gate.shared_limit(2)), \
+                    mock.patch("supervisor.core.log"):
+                ok, out = self.gate()
         self.assertFalse(ok, out)
         self.assertIn("shared part", out)
         self.assertIn("timed out after 2s, counted as failed", out)
+        self.assertIn("waiting for another gate", out)
+        self.assertTrue(out.waits, out)
         self.assertEqual(self.runs(), 0)
 
     def test_a_line_a_test_prints_cannot_pass_for_the_shared_part(self):
@@ -404,8 +410,10 @@ class WarmTest(SharedFixtureCase):
     life), so the first gate after a merge does not pay for it while holding its instance."""
 
     def warm(self, timeout_s: int = 120) -> tuple[int, list[str]]:
-        with mock.patch("supervisor.core.log") as log:
+        # warm prints the nested suite's failures. Keep their unittest headers out of the outer gate's stderr.
+        with mock.patch("supervisor.core.log") as log, mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
             code = gate.warm(timeout_s)
+        self.warm_stderr = stderr.getvalue()
         return code, [c.args[0] for c in log.call_args_list]
 
     def test_a_warm_up_records_the_pass_the_next_gate_reads(self):
@@ -441,6 +449,7 @@ class WarmTest(SharedFixtureCase):
         alerts = [l for l in logged if panel.ALERT_LINE.search(l) and "passed" not in l]   # what the panel shows
         self.assertEqual(len(alerts), 1, logged)
         self.assertIn("test_counted", alerts[0])
+        self.assertIn("FAIL: test_counted", self.warm_stderr)
         self.assertIn("every instance's code change fails its gate", alerts[0])
 
     def test_a_warm_up_lock_timeout_has_a_retryable_exit_code(self):
@@ -451,6 +460,7 @@ class WarmTest(SharedFixtureCase):
             code, logged = self.warm(timeout_s=2)
         self.assertEqual(code, gate.WARM_TIMED_OUT)
         self.assertTrue(any("FAILED" in l and "timed out after 2s" in l for l in logged), logged)
+        self.assertIn("waiting for another gate", self.warm_stderr)
         self.assertEqual(self.runs(), 0)
 
     def test_a_warm_up_and_a_gate_at_once_run_the_shared_part_once(self):

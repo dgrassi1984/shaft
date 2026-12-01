@@ -288,7 +288,12 @@ SPECS = {
                           "A message to the operator is checked against his standing orders (record_order).",
                           {"to": S, "text": S,
                            "urgent": {"type": "boolean", "default": False,
-                                      "description": "time-critical things only; bypasses quiet hours and push budget"},
+                                      "description": "time-critical things only. Bypasses quiet hours, push budget, "
+                                                     "and topic folding."},
+                           "topic": {"type": "string", "description":
+                                     "A short stable key for what this is about. Use the same topic for the same "
+                                     "meeting, thread, or task. The operator is notified once per topic within "
+                                     "a few hours. Later messages on it wait for the next digest unless urgent."},
                            "kind": {"type": "string", "enum": ["question", "note"],
                                     "description": "for the operator: question (wants an answer) or note"},
                            "choices": {"type": "object", "description":
@@ -1825,7 +1830,8 @@ class Broker:
         return f"{title}\n{final}\n\n{text[:max_chars]}{cut}".strip()
 
     def _send_message(self, to: str, text: str, kind: str = "note", attachments: list | None = None,
-                      urgent: bool = False, conversation: str = "", choices: dict | None = None) -> str:
+                      urgent: bool = False, conversation: str = "", choices: dict | None = None, *,
+                      topic: str = "") -> str:
         from . import messages
         if choices is not None:
             from .questions import validate_choices
@@ -1834,6 +1840,9 @@ class Broker:
             choices = validate_choices(choices)
         if type(urgent) is not bool:
             raise ValueError("urgent must be a boolean")
+        if not isinstance(topic, str):
+            raise ValueError("topic must be text")
+        topic = " ".join(topic.split())[:80]   # a key, not a text: kept short in the log, the hold reason and the digest
         if not isinstance(conversation, str):
             raise ValueError("conversation must be text: a conversation id (api-…) or a thread id (web-…)")
         conversation = conversation.strip()
@@ -1865,7 +1874,8 @@ class Broker:
             body = text.strip() + messages.attachment_lines(atts, "path")
             held = self._deliver("operator", f"{stem}.md",
                                  f"From: {self.name}\nTo: operator\nKind: {kind}\nDate: {stamp:%Y-%m-%d %H:%M}\n\n{body}\n",
-                                 kind, stamp, body, atts, urgent=urgent, thread=thread, re_=re_, choices=choices)
+                                 kind, stamp, body, atts, urgent=urgent, thread=thread, re_=re_, choices=choices,
+                                 topic=topic)
             if check:
                 try:
                     self._log_check(check)
@@ -1876,11 +1886,20 @@ class Broker:
             self._envelope = None
             push = self._push_usage(stamp)
             waited = self._waited_share(self.as_of or stamp)
-            return (f"delivered to the operator ({kind}){with_files}{where}; their reply, if any, will arrive in your "
-                    f"inbox; message_file {stem}.md"
+            delivery = f"delivered to the operator ({kind}){with_files}{where}"
+            notice = ""
+            if held:
+                due, reason = held
+                due = due[:16].replace("T", " ")
+                if reason.startswith("you notified on topic "):
+                    delivery = (f"delivered to the operator's inbox; no notification: {reason}; next digest at {due}"
+                                f"; sent as a {kind}{with_files}{where}")
+                else:
+                    notice = (f"; its notification is held for the operator's digest at {due} ({reason}): "
+                              "it is in his inbox now, and only urgent=true notifies him at once")
+            return (f"{delivery}; their reply, if any, will arrive in your inbox; message_file {stem}.md"
                     + (f"; pushes to the operator today: {push['today']} of budget {push['budget']}" if push else "")
-                    + (f"; its notification is held for the operator's digest at {held[0][:16].replace('T', ' ')} "
-                       f"({held[1]}): it is in his inbox now, and only urgent=true notifies him at once" if held else "")
+                    + notice
                     + (f"; should_have_waited=yes in your judged push cycles of the last 7 days: {waited}"
                        if waited else "") + checked)
         check, checked = self._check_orders(text, f"to-{to}", stamp, "message to another instance")
@@ -1888,7 +1907,8 @@ class Broker:
                            files)
         body = text.strip() + messages.attachment_lines(atts)
         self._deliver(to, f"inbox/{stamp:%Y%m%d-%H%M%S-%f}-from-{self.name}.md",
-                      f"From: {self.name}\nTo: {to}\nDate: {stamp:%Y-%m-%d %H:%M}\n\n{body}\n", kind, stamp, body, atts)
+                      f"From: {self.name}\nTo: {to}\nDate: {stamp:%Y-%m-%d %H:%M}\n\n{body}\n", kind, stamp, body,
+                      atts, topic=topic)
         if check:
             try:
                 self._log_check(check)
@@ -2258,7 +2278,7 @@ class Broker:
 
     def _deliver(self, to: str, rel: str, content: str, kind: str, stamp: datetime, text: str,
                  attachments: list[dict] | None = None, urgent: bool = False, thread: str | None = None,
-                 re_: str | None = None, choices: dict | None = None) -> tuple[str, str] | None:
+                 re_: str | None = None, choices: dict | None = None, *, topic: str = "") -> tuple[str, str] | None:
         """Put a message where its recipient reads it — the operator's inbox (with a notification), or another
         instance's inbox/ — and in the message log. Returns (when, why) when its notification waits for the digest.
         `thread`/`re_`: the open thread it is part of, or the ended one it answers (_conversation_target)."""
@@ -2276,7 +2296,7 @@ class Broker:
                 alert = ("web", f"the channel could not be chosen ({type(e).__name__}: {e})")
                 log(f"{self.name}: message to the operator: {alert[1]}")
             messages.record(self.project / ".supervisor", path, self.name, "operator", kind, stamp, text, attachments,
-                            alert, urgent=urgent, talk=self.talk_id, thread=thread, re_=re_, choices=choices)
+                            alert, urgent=urgent, talk=self.talk_id, thread=thread, re_=re_, choices=choices, topic=topic)
             from . import pushes
             row = next((r for r in pushes.records(self.project / ".supervisor") if r["file"] == path.name), {})
             held = (row["push_due"], row.get("push_held") or "held") if row.get("push_due") else None
@@ -2286,7 +2306,8 @@ class Broker:
             return held
         from .core import safe_write   # the recipient's folder is instance-controlled: no symlinks followed
         path = safe_write(self.project / "instances" / to, rel, content)
-        messages.record(self.project / ".supervisor", path, self.name, to, kind, stamp, text, attachments, talk=self.talk_id)
+        messages.record(self.project / ".supervisor", path, self.name, to, kind, stamp, text, attachments,
+                        talk=self.talk_id, topic=topic)
         from . import autonomy         # it wakes for this once idle, not at its next timed wake (review C15)
         autonomy.event_wake(to, f"message from {self.name}", from_instance=True)
         return None
@@ -4692,12 +4713,12 @@ class ReplayBroker(Broker):
 
     def _deliver(self, to: str, rel: str, content: str, kind: str, stamp: datetime, text: str,
                  attachments: list[dict] | None = None, urgent: bool = False, thread: str | None = None,
-                 re_: str | None = None, choices: dict | None = None) -> tuple[str, str] | None:
+                 re_: str | None = None, choices: dict | None = None, *, topic: str = "") -> tuple[str, str] | None:
         self._tag("simulated: not delivered")
         if to != "operator":
             return None
         from . import pushes   # held as the real send would have been then (the simulated sends counted as notified)
-        held = pushes.hold_until({"from": self.name, "to": "operator", "alert": True, "urgent": urgent},
+        held = pushes.hold_until({"from": self.name, "to": "operator", "alert": True, "urgent": urgent, "topic": topic},
                                  self.project / ".supervisor", self.as_of, sent=self.operator_sent, live=False)
         self.operator_sent += 1
         self.operator_files = self.operator_files | {rel}

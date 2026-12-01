@@ -252,7 +252,7 @@ class CommitmentsTest(unittest.TestCase):
                 mock.patch.object(box, "_read_attachments", return_value=[]), \
                 mock.patch.object(box, "_operator_sent_today", return_value=0), \
                 mock.patch.object(box, "_store", return_value=[]), \
-                mock.patch.object(box, "_deliver") as deliver, \
+                mock.patch.object(box, "_deliver", return_value=None) as deliver, \
                 mock.patch.object(box, "_push_usage", return_value=None):
             clock.now.return_value = NOW
             result = box._send_message("operator", "I will send the checked report.")

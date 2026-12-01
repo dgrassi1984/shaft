@@ -33,9 +33,13 @@ def heartbeat(sup_dir: Path) -> float | None:
 
 def _deploying(now: float) -> bool:
     drain = _read(core.SUP_DIR / "scheduler-drain.json")
-    at = drain.get("at")
+    at, deadline = drain.get("at"), drain.get("deadline")
     if drain.get("state") in ("draining", "drained") and isinstance(at, (int, float)):
         if 0 <= now - at < DEPLOY_GRACE_S:
+            return True
+        # A drain waits for the runs it started to end, up to its own deadline (hours with a long sleep); the old
+        # scheduler ticks no heartbeat meanwhile (the first deploy of the watchdog: a release before it has none).
+        if drain["state"] == "draining" and isinstance(deadline, (int, float)) and now < deadline + 5 * 60:
             return True
     try:
         with (core.SUP_DIR / "deploy.lock").open("r") as lock:

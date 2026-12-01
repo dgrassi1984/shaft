@@ -35,7 +35,10 @@ def _digest_at(value: str) -> int:
 
 
 PUSH_HOLD, _ = core.knob(
-    "SHAFT_PUSH_HOLD", "1", core.whole, "hold non-urgent device notifications (0: off)",
+    "SHAFT_PUSH_HOLD", "1", core.whole, "hold non-urgent notifications for quiet hours and the daily budget (0: off)",
+    group="Runs and conversations", services=("runs", "api", "web", "telegram"))
+PUSH_TOPIC_HOURS, _ = core.knob(
+    "SHAFT_PUSH_TOPIC_HOURS", "4", core.whole, "hours to fold repeat topic notifications into the digest (0: off)",
     group="Runs and conversations", services=("runs", "api", "web", "telegram"))
 QUIET_HOURS, _ = core.knob(
     "SHAFT_QUIET_HOURS", "22-07", _quiet_hours, "local quiet hours for device notifications (empty: none)",
@@ -54,30 +57,44 @@ def hold_until(row: dict, sup_dir: Path, now: datetime, sent: int = 0, live: boo
     is in it) notifies at once; a reply within 2 h of the operator's message waits no quiet hours but keeps to the
     budget (review I14: tundra sent 21 pushes against a budget of 6). `sent`: notifications a trial replay simulated;
     `live=False` (a replay) leaves out today's conversations."""
-    if not PUSH_HOLD or row.get("urgent") or row.get("to") != "operator" or not row.get("alert"):
+    if row.get("urgent") or row.get("to") != "operator" or not row.get("alert"):
         return None
-    from . import runner
-    if live and runner.open_conversations(row["from"]):
+    topic = row.get("topic") if PUSH_TOPIC_HOURS else None
+    if not topic and not PUSH_HOLD:
         return None
-    rows = records(sup_dir)
-    replying = any(r.get("from") == "operator" and r.get("to") == row["from"]
-                   and now - timedelta(hours=2) <= _time(r["ts"]) <= now for r in rows)
-    quiet = False
-    if QUIET_HOURS and not replying:
-        start, end = QUIET_HOURS
-        quiet = start <= now.hour < end if start < end else now.hour >= start or now.hour < end
-    used = sent + sum(_is_push(r, row["from"]) and not r.get("push_due") and _time(r["ts"]).date() == now.date()
-                      and _time(r["ts"]) <= now for r in rows)
-    over = bool(PUSH_BUDGET) and used >= PUSH_BUDGET
-    if not quiet and not over:
-        return None
+    rows = records(sup_dir) if topic else None
+    # As with the daily budget, the log records immediate dispatch decisions, not device receipts.
+    previous = max((at for r in rows or () if r.get("topic") == topic
+                    and _is_push(r, row["from"]) and not r.get("push_due")
+                    and 0 <= (now - (at := _time(r["ts"]))).total_seconds() < PUSH_TOPIC_HOURS * 3600), default=None)
+    if previous is not None:
+        why = f"you notified on topic {topic} at {previous:%H:%M}"
+    else:
+        if not PUSH_HOLD:
+            return None
+        from . import runner
+        if live and runner.open_conversations(row["from"]):
+            return None
+        if rows is None:
+            rows = records(sup_dir)
+        replying = any(r.get("from") == "operator" and r.get("to") == row["from"]
+                       and now - timedelta(hours=2) <= _time(r["ts"]) <= now for r in rows)
+        quiet = False
+        if QUIET_HOURS and not replying:
+            start, end = QUIET_HOURS
+            quiet = start <= now.hour < end if start < end else now.hour >= start or now.hour < end
+        used = sent + sum(_is_push(r, row["from"]) and not r.get("push_due") and _time(r["ts"]).date() == now.date()
+                          and _time(r["ts"]) <= now for r in rows)
+        over = bool(PUSH_BUDGET) and used >= PUSH_BUDGET
+        if not quiet and not over:
+            return None
+        why = "quiet hours" if quiet else f"over today's budget ({used} of {PUSH_BUDGET} sent)"
     minute = max(DIGEST_AT, QUIET_HOURS[1] * 60 if QUIET_HOURS else 0)
     if QUIET_HOURS and QUIET_HOURS[0] > QUIET_HOURS[1] and minute >= QUIET_HOURS[0] * 60:
         minute = QUIET_HOURS[1] * 60  # a digest configured inside overnight quiet hours waits for their end
     due = now.replace(hour=minute // 60, minute=minute % 60, second=0, microsecond=0)
     if due <= now:
         due += timedelta(days=1)
-    why = "quiet hours" if quiet else f"over today's budget ({used} of {PUSH_BUDGET} sent)"
     return due.isoformat(timespec="seconds"), why
 
 
@@ -127,7 +144,15 @@ def digest(send, now: datetime | None = None) -> int:
         claimed = sent | {r["file"] for r in due}
         _save_digest(path, claimed)
         from .web_md import first_line
-        body = "\n".join(f"{r['from']}: {first_line(r['text']) or '(a file)'}" for r in due)
+        groups: dict[tuple[str, str, str], list[str]] = {}
+        for row in due:
+            name, topic = row["from"], row.get("topic") or ""
+            line = first_line(row["text"]) or "(a file)"
+            if topic:
+                groups.setdefault((name, topic, ""), [f"{name} [{topic}]:"]).append(f"- {line}")
+            else:
+                groups[(name, "", row["file"])] = [f"{name}: {line}"]
+        body = "\n".join(line for group in groups.values() for line in group)
         delivered = send({"title": f"SHAFT digest ({len(due)})", "body": body,
                           "url": "/overview", "tag": "shaft-digest-" + due[-1]["file"]})
         if not delivered:  # no paired destinations: keep these eligible for the next service/loop
