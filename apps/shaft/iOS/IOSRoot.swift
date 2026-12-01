@@ -77,7 +77,7 @@ struct ChatsLayout: View {
         .sheet(isPresented: $settings) { SettingsView(session: session) }
         .onChange(of: model.openReminder) { _, reminder in if reminder != nil { switching = false } }
         .onChange(of: model.openMeeting) { _, meeting in if meeting != nil { switching = false } }
-        // Whatever set it (the sidebar, a notification, the recording banner): an earlier chat pushed over the last
+        // Whatever set it (the sidebar, a notification, the recording pill): an earlier chat pushed over the last
         // one goes, and a collapsed iPad split shows the pane (review 2026-11-30).
         .onChange(of: place) { _, shown in
             guard shown != .chat else { return }
@@ -403,7 +403,7 @@ private struct SidebarTiles: UIViewRepresentable {
     }
 }
 
-/// The recording bar, or what stopped a recording early, over the chats, an earlier chat and Reminders: inside each
+/// The recording pill, or what stopped a recording early, over the chats, an earlier chat and Reminders: inside each
 /// navigation stack, under its bar, where the chat's header stays in sight (applied over the whole layout it covered
 /// the header's buttons). Meetings holds the same controls and shows neither.
 private struct RecordingInset: ViewModifier {
@@ -417,8 +417,8 @@ private struct RecordingInset: ViewModifier {
                 EmptyView()
             } else if let started = recorder.started, place != .meetings {
                 // Stop from wherever the app is (review 2026-11-27: Stop was only in the Meetings sidebar).
-                RecordingBar(title: recorder.interrupted ? "Recording paused" : "Recording meeting", since: started,
-                             paused: recorder.interrupted, open: { place = .meetings }, stop: { recorder.stop() })
+                RecordingPill(title: recorder.interrupted ? "Recording paused" : "Recording meeting", since: started,
+                              paused: recorder.interrupted, open: { place = .meetings }, stop: { recorder.stop() })
             } else if recorder.problemUnseen, let problem = recorder.problem, place != .meetings {
                 // A recording that stopped early is said until Meetings is opened, not only inside it.
                 Button { place = .meetings } label: {

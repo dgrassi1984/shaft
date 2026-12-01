@@ -54,7 +54,7 @@ struct MeetingLiveActivity: Widget {
         }
     }
 
-    /// Red while recording, amber while paused, as the bar in the app: the system's own recording color.
+    /// Red while recording and amber while paused, matching the recording pill's status colors.
     private func tint(_ state: MeetingActivity.ContentState) -> Color {
         switch state {
         case .recording: .red

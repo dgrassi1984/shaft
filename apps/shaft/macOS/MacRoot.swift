@@ -254,8 +254,8 @@ struct MacChats: View {
             // A recording in sight over every chat and Reminders; Meetings holds the same controls.
             .safeAreaInset(edge: .top, spacing: 0) {
                 if case .recording(let started, let online) = recorder.phase, state.place != .meetings {
-                    RecordingBar(title: online ? "Recording the call" : "Recording in person", since: started,
-                                 open: { state.show(.meetings) }, stop: { Task { await recorder.stop() } })
+                    RecordingPill(title: online ? "Recording the call" : "Recording in person", since: started,
+                                  open: { state.show(.meetings) }, stop: { Task { await recorder.stop() } })
                 }
             }
             // The chat long-polls and is marked seen while this window shows it (MacPresence: visible, not hidden,
