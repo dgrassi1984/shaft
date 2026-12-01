@@ -464,7 +464,9 @@ private struct MeetingDetail: View {
         }
         .onChange(of: clipPlaybackAllowed) { if !clipPlaybackAllowed { stopClip() } }
         .onChange(of: meeting.state) { stopClip() }
-        .onChange(of: meeting.title) { if draftTitle == meeting.title { draftTitle = nil } }
+        .onChange(of: meeting.title) {
+            if draftTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == meeting.title { draftTitle = nil }
+        }
         .sheet(isPresented: $editingVocabulary) {
             WordsAndPeopleSheet(vocabulary: $vocabulary, others: $others) {
                 let count = Int(others.trimmingCharacters(in: .whitespaces))
@@ -541,7 +543,13 @@ private struct MeetingDetail: View {
             draftTitle = nil
             return
         }
-        Task { await store.file(meeting.id, account: meeting.account, title: title) }
+        let id = meeting.id
+        Task {
+            // The draft goes once the title saved is the one typed (spaces trimmed), unless a newer edit came since.
+            if await store.rename(id, title: title), draftTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == title {
+                draftTitle = nil
+            }
+        }
     }
 
     /// When, how long, how it was recorded, and the account it is filed under (a menu: picking one files it).

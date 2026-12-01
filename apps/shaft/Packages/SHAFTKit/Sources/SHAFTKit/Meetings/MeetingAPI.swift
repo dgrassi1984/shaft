@@ -40,6 +40,11 @@ public extension APIClient {
         return try await post("/app/v1/meetings/\(id)", json: fields)
     }
 
+    /// Rename only: the account is not sent, so a filing made meanwhile (or Listen's own, still pending) stands.
+    func renameMeeting(_ id: String, title: String) async throws -> Meeting {
+        try await post("/app/v1/meetings/\(id)", json: ["title": title])
+    }
+
     func dismissMeetingAccountSuggestion(_ id: String) async throws -> Meeting {
         try await post("/app/v1/meetings/\(id)", json: ["dismiss_account_suggestion": true])
     }

@@ -36,6 +36,21 @@ struct MeetingsStoreTests {
               : #"{"channel":2,"seconds":7.25,"clips":[[1.25,8.5]]}"#
     }
 
+    /// Review 2026-12-01: the title, saved as its field lost the keyboard, went with the account the screen showed
+    /// (`null` when unfiled), undoing a filing made meanwhile and Listen's pending one. A rename sends the title only.
+    @Test func renameSendsTheTitleOnly() async throws {
+        let server = StubServer { request in
+            guard request.method == "POST", request.path == Self.detail,
+                  let fields = request.json as? [String: Any] else { return Self.unexpected }
+            guard fields.count == 1, fields["title"] as? String == "Weekly sync" else { return Self.unexpected }
+            return .json(200, Self.metadata("ready")
+                .replacingOccurrences(of: #""title": "Planning""#, with: #""title": "Weekly sync""#))
+        }
+        let store = MeetingsStore(client: server.client)
+        #expect(await store.rename(Self.id, title: "Weekly sync"))
+        #expect(store.actionError == nil)
+    }
+
     @Test func fileMeetingSendsAliasAndTitleOrExplicitNullAccount() async throws {
         let server = StubServer { request in
             guard request.method == "POST", request.path == Self.detail,

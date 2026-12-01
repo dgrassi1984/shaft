@@ -197,6 +197,23 @@ public final class MeetingsStore {
         }
     }
 
+    /// Rename a meeting, sending its title only. Not dropped while another change runs (a title is saved when its field
+    /// loses the keyboard, often as another action starts): it goes as its own request. True when saved.
+    @discardableResult
+    public func rename(_ id: String, title: String) async -> Bool {
+        do {
+            let updated = try await client.renameMeeting(id, title: title)
+            if let index = meetings.firstIndex(where: { $0.id == id }) {
+                invalidateListRefresh()
+                meetings[index] = updated
+            }
+            return true
+        } catch {
+            actionError = APIError.from(error)?.message
+            return false
+        }
+    }
+
     public func dismissAccountSuggestion(_ id: String) async {
         await mutate {
             let updated = try await client.dismissMeetingAccountSuggestion(id)

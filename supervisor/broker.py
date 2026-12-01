@@ -3516,6 +3516,8 @@ class Broker:
         for r in rows:
             line = f"- {r['id']} [{r['status']}] {r['title']} — fires {r['fire_at']}"
             line += ", made by the operator" if r["created_by"] == "operator" else ""
+            # Made before every reminder notified the operator: it still reaches only you when it falls due.
+            line += ", does not notify the operator (an older one)" if not r["notify_operator"] else ""
             if r["status"] in ("done", "cancelled"):
                 line += f"; {r['status']} by {r['completed_by']} {r['completed_at']}" + (
                     f": {r['note']}" if r.get("note") else "")

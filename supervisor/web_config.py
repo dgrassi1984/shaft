@@ -468,8 +468,9 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
     reminders_on = a.get("reminders", False)
     reminder_access = join([
         h('<p>Reminders: <b>{s}</b>. When on, {n} may set reminders that show in your Reminders and fall due as a note '
-          'in its inbox that wakes it; it decides whether each one also notifies your devices. Switched off, the '
-          'reminders it set still fall due and stay yours to finish.</p>', s="on" if reminders_on else "off", n=n),
+          'in its inbox that wakes it. Every new reminder notifies your devices: reminders are for you to do or be '
+          'told something, never its own follow-ups. Switched off, the reminders it set still fall due and stay yours '
+          'to finish.</p>', s="on" if reminders_on else "off", n=n),
         button("reminders", "Turn off" if reminders_on else "Turn on",
                f"{'Stop' if reminders_on else 'Let'} {n} {'setting' if reminders_on else 'set'} reminders?",
                {"name": n, "op": "off" if reminders_on else "on"}, cls="small")])

@@ -173,6 +173,19 @@ class RemindersTest(test_app_api.AppTest):
         self.assertIn("The operator was not notified.", note)
         self.assertIs(reminders.get(quiet["id"])["notify_operator"], False)
 
+    def test_reminder_list_marks_an_older_silent_reminder_among_notifying_ones(self):
+        """Review 2026-12-01: once notify_operator left the tools, reminder_list showed a silent row (made before every
+        reminder notified the operator) like the others, though it still reaches only the instance."""
+        self.switch(True)
+        loud = reminders.create(INSTANCE, "Sign the lease", iso(timedelta(hours=1)), by=INSTANCE)
+        quiet = reminders.create(INSTANCE, "Old self note", iso(timedelta(hours=2)), by=INSTANCE)
+        with reminders._store(True) as rows:
+            rows[quiet["id"]]["notify_operator"] = False
+        listed = self.broker.call("reminder_list", {})["result"]
+        line = {r["id"]: next(l for l in listed.splitlines() if r["id"] in l) for r in (loud, quiet)}
+        self.assertIn("does not notify the operator", line[quiet["id"]])
+        self.assertNotIn("does not notify the operator", line[loud["id"]])
+
     def test_regression_each_fire_time_fires_once_not_every_tick(self):
         """Bug guarded: a due reminder re-sent on every scheduler tick (30 s) until finished."""
         self.due_now()
