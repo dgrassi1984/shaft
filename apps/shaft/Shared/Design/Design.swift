@@ -16,6 +16,12 @@ extension Color {
     static let onAccent = Color("onAccent")
     static let warning = Color("warning")
     static let danger = Color("danger")
+    /// The recording bar's fill, and while paused: the light appearance's danger and warning in both appearances, so
+    /// white keeps 4.5:1 on them (it does not on the dark appearance's lighter red and amber).
+    static let recording = Color("recording")
+    static let recordingPaused = Color("recordingPaused")
+    /// Text and marks on `recording` and `recordingPaused`.
+    static let onRecording = Color.white
     static let codeKeyword = Color("codeKeyword")
     static let codeString = Color("codeString")
     static let codeComment = Color("codeComment")

@@ -16,6 +16,7 @@ struct MeetingLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: MeetingActivity.self) { context in
             HStack {
+                mark(context.state).font(.title2)
                 VStack(alignment: .leading) {
                     Text(status(context.state)).font(.headline)
                     elapsed(context)
@@ -26,7 +27,12 @@ struct MeetingLiveActivity: Widget {
             .padding()
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { elapsed(context) }
+                DynamicIslandExpandedRegion(.leading) {
+                    HStack {
+                        mark(context.state)
+                        elapsed(context)
+                    }
+                }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack {
                         Text(status(context.state))
@@ -35,17 +41,37 @@ struct MeetingLiveActivity: Widget {
                     }
                 }
             } compactLeading: {
-                Image(systemName: "mic.fill")
-                    .accessibilityLabel("Meeting recording")
+                mark(context.state)
             } compactTrailing: {
                 elapsed(context)
                     .font(.caption2)
+                    .foregroundStyle(tint(context.state))
                     .frame(maxWidth: 54)
             } minimal: {
-                Image(systemName: "mic.fill")
-                    .accessibilityLabel("Meeting recording")
+                mark(context.state)
             }
+            .keylineTint(tint(context.state))
         }
+    }
+
+    /// Red while recording, amber while paused, as the bar in the app: the system's own recording color.
+    private func tint(_ state: MeetingActivity.ContentState) -> Color {
+        switch state {
+        case .recording: .red
+        case .interrupted: .orange
+        case .ended: .secondary
+        }
+    }
+
+    private func mark(_ state: MeetingActivity.ContentState) -> some View {
+        let symbol = switch state {
+        case .recording: "record.circle.fill"
+        case .interrupted: "pause.circle.fill"
+        case .ended: "stop.circle"
+        }
+        return Image(systemName: symbol)
+            .foregroundStyle(tint(state))
+            .accessibilityLabel(status(state))
     }
 
     private func status(_ state: MeetingActivity.ContentState) -> String {

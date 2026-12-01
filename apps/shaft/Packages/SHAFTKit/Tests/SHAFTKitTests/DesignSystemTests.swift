@@ -34,6 +34,18 @@ struct DesignSystemTests {
         }
     }
 
+    /// The recording bar (`recording`, `recordingPaused`) carries white text in both appearances: the dark appearance's
+    /// own danger and warning are too light for it (2.6:1 and 2.1:1).
+    @Test func theRecordingBarKeepsWhiteTextReadable() throws {
+        for dark in [false, true] {
+            for fill in ["recording", "recordingPaused"] {
+                let base = try luminance(fill, dark: dark)
+                let ratio = (1.0 + 0.05) / (base + 0.05)
+                #expect(ratio >= 4.5, "white on \(fill), dark=\(dark): \(ratio)")
+            }
+        }
+    }
+
     @Test func screensUseOnlyTheDesignSystem() throws {
         let rules = [
             ("rgb", #"\bColor\s*\(\s*red\s*:"#),

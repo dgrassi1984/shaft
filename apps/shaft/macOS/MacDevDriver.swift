@@ -46,6 +46,8 @@ import SwiftUI
 ///     divider <width>               drag the inspector's divider so the inspector is that wide
 ///     state                         log the chat's draft, quotes, selection and focus
 ///     shot <name>                   screenshot of the window to $SHAFT_DEV_DIR/<name>.png
+///     statusitem <name>             the menu bar extra (Meeting) as drawn, to <name>.png
+///     pretendrecording online|inperson|off  the recorder's state as while recording, no capture: for drawing checks
 ///     titledetails <name>           the chat title's popover for the chat shown, drawn on its own to <name>.png
 ///     close / notify <instance>     close the window / act as a click on a notification about <instance>
 ///     nofocus                       take the keyboard from whatever has it
@@ -175,6 +177,19 @@ enum MacDevDriver {
             log("place=\(state.place) chat=\(state.selection.map { [$0.instance, state.store?.resolve($0).seenID].compactMap { $0 }.joined(separator: "/") } ?? "-") archived=\(state.screen?.archived ?? false) draft=\(String(reflecting: chat?.draft.text ?? "")) quotes=\(chat?.draft.quotes.map(\.quote) ?? []) answers=\(chat?.draft.quotes.map(\.answer) ?? []) files=\(chat?.draft.attachments.map(\.name) ?? []) first=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") said=\(chat?.said ?? "-") error=\(chat?.actionError?.message ?? "-") visibleChat=\(model.visibleChat.map { [$0.instance, $0.cid].compactMap { $0 }.joined(separator: "/") } ?? "-") docs=\(state.screen?.showDocuments ?? false) dock=\(NSApp.dockTile.badgeLabel ?? "-") window=[key \(window?.isKeyWindow ?? false) occluded \(!(window?.occlusionState.contains(.visible) ?? false)) active \(NSApp.isActive)] replying=\(chat?.feed?.reply != nil) feed=\(chat?.feed != nil) polling=\(chat?.isPolling ?? false) connection=\(String(describing: chat?.connection)) queued=\(chat?.content?.queued.count ?? -1) unsent=\(chat?.unsent.count ?? -1)")
         case "shot":
             shot(rest, dir: dir)
+        case "statusitem":
+            // The menu bar extra is a window of its own (NSStatusBarWindow) that `shot` misses.
+            guard let item = NSApp.windows.first(where: { String(describing: type(of: $0)).contains("StatusBar") }),
+                  let view = item.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+                return log("no status item")
+            }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let url = dir.appending(path: "\(rest).png")
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            log("statusitem \(Int(view.bounds.width))x\(Int(view.bounds.height)) \(url.path)")
+        case "pretendrecording":
+            delegate.meetings.pretendRecording(online: rest == "off" ? nil : rest == "online")
+            log("recording=\(delegate.meetings.isRecording) since=\(delegate.meetings.recordingStarted.map { "\($0)" } ?? "-")")
         case "titledetails":
             // A popover is a window of its own that `shot` misses: its content drawn in an offscreen window instead.
             guard let store = state.store, let name = state.selection?.instance, let row = store.row(name) else {
