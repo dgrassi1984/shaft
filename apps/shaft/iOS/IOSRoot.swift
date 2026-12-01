@@ -17,40 +17,6 @@ struct IOSRoot: View {
             ChatsLayout(session: session, store: store, recorder: recorder, place: $place)
                 .task { await VoiceReporter.atLaunch(client: store.client) }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if recorder.started != nil, place != .meetings {
-                HStack(spacing: Design.Space.s8) {
-                    Button {
-                        place = .meetings
-                    } label: {
-                        Label(recorder.interrupted ? "Recording paused" : "Recording meeting", systemImage: "mic.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .accessibilityHint("Opens Meetings")
-                    // Stop from wherever the app is (review 2026-11-27: Stop was only in the Meetings sidebar).
-                    Button("Stop", systemImage: "stop.fill") { recorder.stop() }
-                        .labelStyle(.iconOnly)
-                        .accessibilityLabel("Stop recording")
-                }
-                .padding(.vertical, Design.Space.s8)
-                .padding(.horizontal, Design.Space.s12)
-                .foregroundStyle(Color.danger)
-                .background(.regularMaterial)
-            } else if recorder.problemUnseen, let problem = recorder.problem, place != .meetings {
-                // A recording that stopped early is said until Meetings is opened, not only inside it.
-                Button { place = .meetings } label: {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, Design.Space.s8)
-                        .padding(.horizontal, Design.Space.s12)
-                }
-                .foregroundStyle(Color.warning)
-                .background(.regularMaterial)
-                .accessibilityHint("Opens Meetings")
-            }
-        }
         .onChange(of: place) { _, shown in
             if shown == .meetings { recorder.markProblemSeen() }
             if shown != .reminders { model.openReminder = nil }
@@ -134,6 +100,7 @@ struct ChatsLayout: View {
             chat
                 .navigationDestination(for: ArchivedRoute.self) { route in
                     ArchivedChatView(route: route) { path.removeAll() }
+                        .modifier(RecordingInset(recorder: recorder, place: $place))
                 }
                 // Meetings and Reminders pushed over the chat, Back returning to it (HIG: a destination is pushed on
                 // a phone, not presented over it).
@@ -207,6 +174,7 @@ struct ChatsLayout: View {
                         // The stack's environment does not reach its pushed views (found on the Mac): an
                         // earlier chat's screen needs the shell for its own documents.
                         ArchivedChatView(route: route) { path.removeAll() }
+                        .modifier(RecordingInset(recorder: recorder, place: $place))
                             .environment(shell)
                     }
             }
@@ -305,6 +273,7 @@ struct ChatsLayout: View {
     private var remindersScreen: some View {
         RemindersScreen(client: store.client, focus: model.openReminder)
             .environment(store)
+            .modifier(RecordingInset(recorder: recorder, place: $place))
     }
 
     /// Whether `shown` is pushed over the phone's chat; Back sets the chat again.
@@ -320,8 +289,12 @@ struct ChatsLayout: View {
         compactColumn = .detail
     }
 
-    @ViewBuilder
     private var chat: some View {
+        chatContent.modifier(RecordingInset(recorder: recorder, place: $place))
+    }
+
+    @ViewBuilder
+    private var chatContent: some View {
         if !store.loaded, let error = store.error {
             InstancesLoadFailure(error: error, settings: { settings = true })
         } else if let selection {
@@ -415,6 +388,37 @@ private struct SidebarTiles: UIViewRepresentable {
                     return
                 }
                 next = responder.next
+            }
+        }
+    }
+}
+
+/// The recording bar, or what stopped a recording early, over the chats, an earlier chat and Reminders: inside each
+/// navigation stack, under its bar, where the chat's header stays in sight (applied over the whole layout it covered
+/// the header's buttons). Meetings holds the same controls and shows neither.
+private struct RecordingInset: ViewModifier {
+    let recorder: IOSMeetingRecorder
+    @Binding var place: SidebarPlace
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .top, spacing: 0) {
+            if let started = recorder.started, place != .meetings {
+                // Stop from wherever the app is (review 2026-11-27: Stop was only in the Meetings sidebar).
+                RecordingBar(title: recorder.interrupted ? "Recording paused" : "Recording meeting", since: started,
+                             paused: recorder.interrupted, open: { place = .meetings }, stop: { recorder.stop() })
+            } else if recorder.problemUnseen, let problem = recorder.problem, place != .meetings {
+                // A recording that stopped early is said until Meetings is opened, not only inside it.
+                Button { place = .meetings } label: {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, Design.Space.s8)
+                        .padding(.horizontal, Design.Space.s12)
+                }
+                .foregroundStyle(Color.warning)
+                .background(.regularMaterial)
+                .accessibilityHint("Opens Meetings")
             }
         }
     }

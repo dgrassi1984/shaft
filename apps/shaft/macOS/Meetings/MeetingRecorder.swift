@@ -157,22 +157,42 @@ final class MeetingRecorder {
             inputNotice = input.warning ?? capture.inputFallback
             let started = Date()
             phase = .recording(started: started, online: online)
-            recordedSeconds = 0
-            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
-                guard let self else {
-                    timer.invalidate()
-                    return
-                }
-                MainActor.assumeIsolated {
-                    self.recordedSeconds = Int(max(0, Date().timeIntervalSince(started)))
-                }
-            }
-            recordingTimer = timer
-            RunLoop.main.add(timer, forMode: .common)
+            startClock(from: started)
         } catch {
             phase = .failed("Could not start recording: \(error.localizedDescription)")
         }
     }
+
+    /// The menu bar's time recorded, once a second: the one timer of a recording, stopped with it.
+    private func startClock(from started: Date) {
+        recordingTimer?.invalidate()
+        recordedSeconds = 0
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            MainActor.assumeIsolated {
+                self.recordedSeconds = Int(max(0, Date().timeIntervalSince(started)))
+            }
+        }
+        recordingTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    #if DEBUG
+    /// The recording state alone, with no capture and no file, for the dev driver's drawing checks
+    /// (MacDevDriver `pretendrecording`); nil ends it.
+    func pretendRecording(online: Bool?) {
+        recordingTimer?.invalidate()
+        recordingTimer = nil
+        recordedSeconds = 0
+        guard let online else { return phase = .idle }
+        let started = Date()
+        phase = .recording(started: started, online: online)
+        startClock(from: started)
+    }
+    #endif
 
     /// Stop, finalise the file, and send it.
     func stop() async {

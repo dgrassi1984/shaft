@@ -37,8 +37,10 @@ struct MeetingRecordControls: View {
                     Label("\(online ? "Recording the call" : "Recording in person") · "
                           + Duration.seconds(context.date.timeIntervalSince(started))
                             .formatted(.time(pattern: .hourMinuteSecond)),
-                          systemImage: "record.circle")
+                          systemImage: "record.circle.fill")
                         .monospacedDigit()
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Color.danger)
                 }
                 if let from = recorder.recordingFrom { Text("From \(from)").font(.callout).foregroundStyle(.secondary) }
                 TimelineView(.periodic(from: .now, by: 0.2)) { _ in
@@ -49,6 +51,7 @@ struct MeetingRecordControls: View {
                 if let warning = recorder.warning { Text(warning).font(.callout).foregroundStyle(.red) }
                 Button("Stop Recording", systemImage: "stop.fill") { Task { await recorder.stop() } }
                     .buttonStyle(.borderedProminent)
+                    .tint(Color.danger)
             default:
                 Text("Tell the people in the meeting that you are recording.")
                     .font(.callout)

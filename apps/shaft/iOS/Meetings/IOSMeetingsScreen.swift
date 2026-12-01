@@ -24,8 +24,11 @@ struct IOSMeetingsScreen: View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             if let started = recorder.started {
                 TimelineView(.periodic(from: started, by: 1)) { context in
-                    Label(meetingClock(context.date.timeIntervalSince(started)), systemImage: "mic.fill")
+                    Label(meetingClock(context.date.timeIntervalSince(started)),
+                          systemImage: recorder.interrupted ? "pause.circle.fill" : "record.circle.fill")
                         .monospacedDigit()
+                        .fontWeight(.semibold)
+                        .foregroundStyle(recorder.interrupted ? Color.warning : Color.danger)
                         .accessibilityLabel("Recording elapsed time")
                         .accessibilityValue(meetingClock(context.date.timeIntervalSince(started)))
                 }
@@ -38,6 +41,7 @@ struct IOSMeetingsScreen: View {
                 }
                 Button("Stop", systemImage: "stop.fill") { recorder.stop() }
                     .buttonStyle(.borderedProminent)
+                    .tint(Color.danger)
             } else {
                 Text("Tell the people in the meeting that you are recording. This device records its own microphone "
                      + "only: a call on it is heard as the room hears it, record a call on the Mac.")
