@@ -1842,7 +1842,7 @@ class Broker:
             raise ValueError("urgent must be a boolean")
         if not isinstance(topic, str):
             raise ValueError("topic must be text")
-        topic = topic.strip()
+        topic = " ".join(topic.split())[:80]   # a key, not a text: kept short in the log, the hold reason and the digest
         if not isinstance(conversation, str):
             raise ValueError("conversation must be text: a conversation id (api-…) or a thread id (web-…)")
         conversation = conversation.strip()

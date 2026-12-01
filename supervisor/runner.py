@@ -321,30 +321,28 @@ def enforce_core(name: str, root: Path, before: str) -> str | None:
     return None
 
 
-def _sleep_attempt(root: Path, run) -> tuple[int, dict]:
-    """Return this attempt's new sleep episode on exit 1. Old episodes lack a run identifier."""
-    day = datetime.now().date()
-    folder = "memory/episodes"
-    prior = safe_read(root, f"{folder}/{day}.jsonl", "", errors="replace")
+def _sleep_attempt(root: Path, run) -> tuple[int, dict, float]:
+    """(exit code, this attempt's sleep episode on exit 1, seconds it took). The episode is the last sleep row stamped
+    at or after the attempt began, read from its start day to today: by time, not by file offsets, which the
+    end-of-run redaction may move (#104)."""
+    began = datetime.now().replace(microsecond=0)
+    started = time.monotonic()
     code = run()
+    took = time.monotonic() - started
     if code != 1:
-        return code, {}
-    end = datetime.now().date()
-    while end >= day:
-        text = safe_read(root, f"{folder}/{end}.jsonl", "", errors="replace")
-        if end == day:
-            if not text.startswith(prior):
-                break
-            text = text[len(prior):]
+        return code, {}, took
+    day = datetime.now().date()
+    while day >= began.date():
+        text = safe_read(root, f"memory/episodes/{day}.jsonl", "", errors="replace")
         for line in reversed(core.jsonl_lines(text)):
             try:
                 row = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if isinstance(row, dict) and row.get("kind") == "sleep":
-                return code, row
-        end -= timedelta(days=1)
-    return code, {}
+            if isinstance(row, dict) and row.get("kind") == "sleep" and str(row.get("ts", "")) >= began.isoformat():
+                return code, row, took
+        day -= timedelta(days=1)
+    return code, {}, took
 
 
 def _sleep_repeat(episode: dict) -> str:
@@ -369,8 +367,11 @@ def _run_sleep(name: str, root: Path, run) -> int:
 
     night = (datetime.now() - timedelta(hours=SLEEP_AT[0], minutes=SLEEP_AT[1])).date()
     retry_title = f"Supervisor: sleep retry for {night}"
-    code, episode = _sleep_attempt(root, run)
+    code, episode, took = _sleep_attempt(root, run)
     if episode.get("ended_by") != "repeating":
+        return code
+    if took > SLEEP_TIMEOUT_S / 2:   # a retry gets the whole budget again: only when it fits in the night's
+        log(f"{name}: sleep ended for repeating after {took:.0f}s; too late in the night to retry it")
         return code
     if any(entry.partition("\n")[0].endswith(f" — {retry_title}") for entry in core.journal_entries(root)):
         return code
@@ -381,7 +382,7 @@ def _run_sleep(name: str, root: Path, run) -> int:
                  "the work already recorded and continue from the next unfinished step.")
     log(f"{name}: retrying sleep once after repeating")
     try:
-        code, retry = _sleep_attempt(root, run)
+        code, retry, _ = _sleep_attempt(root, run)
     except RunRefused as e:
         code, retry = _refused(name, e), {}
     if code:

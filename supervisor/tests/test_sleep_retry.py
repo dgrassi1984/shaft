@@ -25,12 +25,14 @@ class SleepRetryTest(unittest.TestCase):
         self.enterContext(mock.patch.object(runner, "instance_root", return_value=self.root))
         self.enterContext(mock.patch.object(runner, "run_lock"))
         self.enterContext(mock.patch.object(runner, "datetime", wraps=datetime, now=lambda: now))
+        self.now = now
 
     def append_episode(self, ended_by):
         tools = [{"tool": "read_file", "args": '{"path": "memory/corrections.jsonl"}',
                   "result": "(repeat: not run)"}] if ended_by == "repeating" else []
         with self.episode.open("a") as out:
-            out.write(json.dumps({"kind": "sleep", "ended_by": ended_by, "tools": tools}) + "\n")
+            out.write(json.dumps({"ts": datetime.now().isoformat(timespec="seconds"), "kind": "sleep",
+                                  "ended_by": ended_by, "tools": tools}) + "\n")
 
     def sleeps(self, *outcomes):
         pending = iter(outcomes)
@@ -70,6 +72,17 @@ class SleepRetryTest(unittest.TestCase):
 
         self.assertEqual(self.sleeps((1, "repeating")), 1)
         self.assertEqual(len(self.at_launch), 3)
+
+    def test_a_sleep_episode_from_before_the_attempt_is_not_this_attempts(self):
+        with self.episode.open("a") as out:   # last night's repeating row: an earlier time, so no retry for it now
+            out.write(json.dumps({"ts": "2000-01-01T04:05:00", "kind": "sleep", "ended_by": "repeating"}) + "\n")
+        self.assertEqual(self.sleeps((1, None)), 1)
+        self.assertEqual(len(self.at_launch), 1)
+
+    def test_a_repeat_late_in_the_night_is_not_retried(self):
+        with mock.patch.object(runner.time, "monotonic", side_effect=[0, runner.SLEEP_TIMEOUT_S]):
+            self.assertEqual(self.sleeps((1, "repeating")), 1)
+        self.assertEqual(len(self.at_launch), 1)
 
     def test_retry_that_crashes_also_leaves_pending_steps(self):
         self.assertEqual(self.sleeps((1, "repeating"), (1, None)), 1)
