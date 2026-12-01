@@ -1219,6 +1219,7 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
             raise RunRefused(f"its code is too big to check ({too_big}); nothing was put back")
         _too_big_to_check(name, root, before["code"], config_writes, too_big)
     elif touched or configured:
+        kept_reason = ""
         if linked:   # fail closed, untested: code paths hold no links, hard links or pipes (gate.Link, gate.Invalid)
             ok, test_log = False, ("== links ==\nA link, a hard link or a pipe where code belongs is never kept, "
                                    "whatever it points to: " + ", ".join(
@@ -1226,8 +1227,9 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                                        else f"{p}: {after[p].why}" for p in linked))
         else:
             try:
-                with protected.copy(after, SUP_DIR / "protected" / name, name,
-                                    safe_read_bytes(root, "config.env", b""), instance=root) as tree:
+                config = safe_read_bytes(root, "config.env", b"")
+                copies = SUP_DIR / "protected" / name
+                with protected.copy(after, copies, name, config, instance=root) as tree:
                     ok, test_log = gate.run_tests(tree, HOME, env_root=root, data_root=root)
             except Exception as e:   # a failed copy is a failed gate, never an unchecked change kept
                 # The copy is the supervisor's machinery (a protected-copy regression reverted tundra's changes):
@@ -1238,6 +1240,19 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                     f"the gate's protected copy of my code failed ({type(e).__name__}: {e})")
         if getattr(test_log, "refused", False):
             raise RunRefused(test_log.why)   # keep code/config unsettled; no revert, hold attempt or probation
+        if not ok and getattr(test_log, "own_only", False) and test_log.own_signatures:
+            try:
+                if config_writes:
+                    config = gate.config_without(config.decode(), config_writes)[0].encode()
+                with protected.copy(before["code"], copies, name, config, instance=root) as base:
+                    old = gate.own_tests_failures(base, HOME, env_root=root, data_root=root)
+                if old and all(n in old and old[n].replace(str(base), str(tree)) == sig
+                               for n, sig in test_log.own_signatures.items()):
+                    kept_reason = ("kept: its only failures fail the same way before the change: "
+                                   + ", ".join(sorted(test_log.own_signatures)))
+                    ok = True
+            except Exception as e:  # no comparison: retain the original failed verdict
+                log(f"{name}: could not compare own tests with approved code: {type(e).__name__}: {e}")
         files = touched + (["config.env"] if configured else [])
         held_on, held_result = ("", "") if ok or configured or linked or not getattr(test_log, "waits", False) \
             else _hold_on_code(name, root, before["code"], after, touched, test_log, regating)
@@ -1247,7 +1262,11 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
             # committed with it, never left out of a commit whose code may depend on them (Codex review).
             riders = _riders(name, after, regating)
             kept = sorted(set(kept) | {p for m in riders for p in m["files"]})
-            log(f"{name}: code change passed tests: {touched} config: {configured}")
+            if kept_reason:
+                journal_note(root, "Supervisor: code change kept", kept_reason)
+                log(f"{name}: code change {kept_reason}")
+            else:
+                log(f"{name}: code change passed tests: {touched} config: {configured}")
             from . import gate_held
             gate_held.log_run(name, "re-gated" if regating else "kept", files, result="kept" if regating else "")
             if outcome is not None:

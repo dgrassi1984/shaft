@@ -858,6 +858,7 @@ class Output(str):
     refused = False   # profile infrastructure unavailable: leave the change unsettled, never a failed check
     waits = False     # only the shared part's clock failed: hold the change on the code (#243)
     own_only = False  # the instance's own tests are the only check that failed (a template merge compares them, #243)
+    own_signatures: dict[str, str] | None = None  # from the original, uncut own-test report
     secret_leak = False  # settlement skips copies of candidate bytes containing credentials
     cause: str | None
     why: str
@@ -924,9 +925,24 @@ def own_tests_failures(instance_root: Path, home: Path, env_root: Path, data_roo
             prof.unlink(missing_ok=True)
     if passed:
         return {}
+    return _comparison_signatures(whole)
+
+
+def _comparison_signatures(whole: str) -> dict[str, str] | None:
+    """Compare only complete failures. A partial traceback or an unexpected success has no signature."""
+    summary = re.search(r"^FAILED \(([^)]+)\)\s*\Z", whole, re.M)
+    if not summary:
+        return None
     signatures = failure_signatures(whole)
-    names = failing_tests(whole)
-    return signatures if names and set(names) == set(signatures) else None
+    if not signatures or set(signatures) != set(failing_tests(whole)):
+        return None
+    failures = sum(name.startswith("FAIL:") for name in signatures)
+    errors = len(signatures) - failures
+    expected = {f"{kind}={n}" for kind, n in (("failures", failures), ("errors", errors)) if n}
+    reported = {field for field in summary[1].split(", ") if not field.startswith(("skipped=", "expected failures="))}
+    if expected != reported:
+        return None
+    return signatures
 
 
 def failure_signatures(output: str) -> dict[str, str]:
@@ -1099,6 +1115,8 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
                  recheck if only_recheck else ())
     out.waits = shared_late and len(baseline) == 1 and not candidate
     out.own_only = candidate == ["my own tests fail"] and not baseline
+    if out.own_only:
+        out.own_signatures = _comparison_signatures(whole)
     return ok, out
 
 
