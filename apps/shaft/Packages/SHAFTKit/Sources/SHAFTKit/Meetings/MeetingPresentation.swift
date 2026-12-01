@@ -1,0 +1,108 @@
+import Foundation
+
+/// How the meetings screens arrange what the server sends: the list by day, a transcript by turns of speech, and the
+/// short durations both show. Pure, so the arrangement is tested here rather than read off a screenshot.
+public enum MeetingPresentation {
+    /// A list section: "Today", "Yesterday", "This Week", then one per month ("November 2026"). Meetings keep the order
+    /// they came in (newest first); a section appears where its first meeting does.
+    public struct DaySection: Equatable, Sendable {
+        public let title: String
+        public let meetings: [Meeting]
+    }
+
+    public static func daySections(_ meetings: [Meeting], now: Date = .now,
+                                   calendar: Calendar = .current) -> [DaySection] {
+        var order: [String] = []
+        var rows: [String: [Meeting]] = [:]
+        let today = calendar.startOfDay(for: now)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        let weekStart = calendar.date(byAdding: .day, value: -6, to: today) ?? today
+        for meeting in meetings {
+            let day = calendar.startOfDay(for: meeting.started)
+            let title: String
+            if day >= today {
+                title = "Today"
+            } else if day >= yesterday {
+                title = "Yesterday"
+            } else if day >= weekStart {
+                title = "This Week"
+            } else {
+                title = meeting.started.formatted(.dateTime.month(.wide).year().locale(calendar.locale ?? .current))
+            }
+            if rows[title] == nil { order.append(title) }
+            rows[title, default: []].append(meeting)
+        }
+        return order.map { DaySection(title: $0, meetings: rows[$0] ?? []) }
+    }
+
+    /// One block of the transcript: consecutive segments of one speaker joined into a turn, or a gap in the recording.
+    public enum TranscriptItem: Equatable, Sendable {
+        case turn(speaker: String, start: Double, text: String)
+        case gap(MeetingTranscript.Gap)
+
+        public var start: Double {
+            switch self {
+            case .turn(_, let start, _): start
+            case .gap(let gap): gap.start
+            }
+        }
+    }
+
+    /// A pause this long between two segments of the same speaker starts a new turn.
+    public static let turnPause: Double = 30
+
+    /// Segments (in time order) grouped into turns of speech, with the recording's gaps between them. A gap or a long
+    /// pause ends a turn even when the same voice goes on.
+    public static func transcriptItems(_ segments: [MeetingTranscript.Segment],
+                                       gaps: [MeetingTranscript.Gap]) -> [TranscriptItem] {
+        var items: [TranscriptItem] = []
+        var pendingGaps = gaps.sorted { $0.start < $1.start }[...]
+        var speaker: String?
+        var start = 0.0
+        var end = 0.0
+        var texts: [String] = []
+
+        func closeTurn() {
+            if let speaker, !texts.isEmpty { items.append(.turn(speaker: speaker, start: start, text: texts.joined(separator: " "))) }
+            speaker = nil
+            texts = []
+        }
+        for segment in segments.sorted(by: { $0.start < $1.start }) {
+            var gapped = false
+            while let gap = pendingGaps.first, gap.start <= segment.start {
+                closeTurn()
+                items.append(.gap(gap))
+                pendingGaps.removeFirst()
+                gapped = true
+            }
+            let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+            if gapped || speaker != segment.speaker || segment.start - end > turnPause {
+                closeTurn()
+                speaker = segment.speaker
+                start = segment.start
+            }
+            texts.append(text)
+            end = segment.end
+        }
+        closeTurn()
+        items.append(contentsOf: pendingGaps.map(TranscriptItem.gap))
+        return items
+    }
+
+    /// A length to read at a glance: "16 s", "42 min", "1 h 05 min".
+    public static func duration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        if total < 60 { return "\(total) s" }
+        let minutes = (total + 30) / 60
+        if minutes < 60 { return "\(minutes) min" }
+        return String(format: "%ld h %02ld min", minutes / 60, minutes % 60)
+    }
+
+    /// A position in the recording: "0:08", "12:34", "1:02:15".
+    public static func clock(_ seconds: Double) -> String {
+        let value = max(0, Int(seconds.rounded(.towardZero)))
+        if value >= 3600 { return String(format: "%ld:%02ld:%02ld", value / 3600, value / 60 % 60, value % 60) }
+        return String(format: "%ld:%02ld", value / 60, value % 60)
+    }
+}

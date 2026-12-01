@@ -1,0 +1,76 @@
+import Foundation
+import Testing
+@testable import SHAFTKit
+
+struct MeetingPresentationTests {
+    private static func meeting(_ id: String, _ started: String) throws -> Meeting {
+        let json = """
+        {"id": "\(id)", "title": "\(id)", "created": "\(started)", "started": "\(started)", "ended": null,
+         "mode": "online", "device": "example", "account": null, "state": "ready", "error": null, "size": 10,
+         "sha256": null, "ext": "m4a", "channels": null, "chunk_size": 8388608, "chunks_received": [],
+         "processed_with": null}
+        """
+        return try SHAFTJSON.decoder().decode(Meeting.self, from: Data(json.utf8))
+    }
+
+    private static var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Rome")!
+        calendar.locale = Locale(identifier: "en_GB")
+        return calendar
+    }
+
+    @Test func daySectionsKeepOrderAndNameTodayYesterdayWeekAndMonth() throws {
+        let now = try #require(SHAFTJSON.parseStamp("2026-12-01T13:00:00+01:00"))
+        let meetings = try [
+            Self.meeting("a", "2026-12-01T09:00:00+01:00"),
+            Self.meeting("b", "2026-12-01T00:10:00+01:00"),
+            Self.meeting("c", "2026-11-30T23:50:00+01:00"),
+            Self.meeting("d", "2026-11-27T10:00:00+01:00"),
+            Self.meeting("e", "2026-11-20T10:00:00+01:00"),
+            Self.meeting("f", "2026-10-02T10:00:00+02:00"),
+        ]
+        let sections = MeetingPresentation.daySections(meetings, now: now, calendar: Self.calendar)
+        #expect(sections.map(\.title) == ["Today", "Yesterday", "This Week", "November 2026", "October 2026"])
+        #expect(sections.map { $0.meetings.map(\.id) } == [["a", "b"], ["c"], ["d"], ["e"], ["f"]])
+    }
+
+    private static func segment(_ speaker: String, _ start: Double, _ end: Double, _ text: String) -> MeetingTranscript.Segment {
+        .init(start: start, end: end, channel: 0, speaker: speaker, text: text)
+    }
+
+    @Test func transcriptJoinsOneSpeakersSegmentsIntoTurnsAndBreaksAtGapsAndPauses() {
+        let segments = [
+            Self.segment("M1", 0, 4, "Shall we start"),
+            Self.segment("M1", 4.5, 7, " with the budget? "),
+            Self.segment("S1", 8, 12, "Yes."),
+            Self.segment("S1", 50, 52, "Still there?"),       // a pause of 38 s: a new turn
+            Self.segment("S1", 70, 72, "Back."),              // after the gap: a new turn
+            Self.segment("S2", 80, 81, "   "),                // empty text: dropped
+        ]
+        let gap = MeetingTranscript.Gap(start: 60, end: 60, reason: "phone call", wallSeconds: 40)
+        let items = MeetingPresentation.transcriptItems(segments, gaps: [gap])
+        #expect(items == [
+            .turn(speaker: "M1", start: 0, text: "Shall we start with the budget?"),
+            .turn(speaker: "S1", start: 8, text: "Yes."),
+            .turn(speaker: "S1", start: 50, text: "Still there?"),
+            .gap(gap),
+            .turn(speaker: "S1", start: 70, text: "Back."),
+        ])
+    }
+
+    @Test func aGapAfterTheLastSegmentIsKept() {
+        let gap = MeetingTranscript.Gap(start: 99, end: 120, reason: "upload cut")
+        #expect(MeetingPresentation.transcriptItems([Self.segment("M1", 0, 1, "Hi")], gaps: [gap])
+                == [.turn(speaker: "M1", start: 0, text: "Hi"), .gap(gap)])
+    }
+
+    @Test func durationsAndClocksReadAtAGlance() {
+        #expect(MeetingPresentation.duration(16.4) == "16 s")
+        #expect(MeetingPresentation.duration(42 * 60 + 10) == "42 min")
+        #expect(MeetingPresentation.duration(3600 + 5 * 60) == "1 h 05 min")
+        #expect(MeetingPresentation.clock(8) == "0:08")
+        #expect(MeetingPresentation.clock(12 * 60 + 34) == "12:34")
+        #expect(MeetingPresentation.clock(3735) == "1:02:15")
+    }
+}

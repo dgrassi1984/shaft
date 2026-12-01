@@ -48,8 +48,10 @@ Core Audio UID as `input_device_uid`, and the choice as `input_chosen` (`default
 microphone unplugged and plugged back in during a recording is picked up again by its UID.
 
 Record from the Meeting menu, the menu bar icon or **Meetings** in the sidebar (⌥⌘M, **Show Meetings**), which shows
-the meetings where a chat shows, with **Record Online**, **Record In Person** and **Stop Recording** while one runs (also
-in the open meeting's toolbar). While a recording runs, a red bar across the top of the chat (and of Reminders) says
+the meetings where a chat shows: the list by day (Today, Yesterday, This Week, then by month), with a filter field in
+the toolbar, and the meeting chosen beside it. The toolbar's **Record** menu says to tell the people in the meeting,
+then offers **Record Online Meeting**, **Record In-Person Meeting** and the microphone; it turns into **Stop Recording**
+while one runs, and a card above the list shows the recording, its upload, or what went wrong. While a recording runs, a red bar across the top of the chat (and of Reminders) says
 what is recording and for how long, with **Stop**; a click on it shows Meetings. The menu bar icon turns into a red dot
 with the time recorded, and the sidebar's Meetings row shows a red mark and its time.
 **Open in New Window** in that row's menu (or **Open Meetings in New Window** in the Meeting menu) puts them in a window
@@ -125,11 +127,11 @@ prompted with the terms in `SHAFT_LISTEN_VOCABULARY`, the people in the speaker 
 meeting's own vocabulary (in that order, because Whisper keeps the end of a long prompt: past 400 characters the
 general terms go first), then with the words kept from the chunk before it (none after 30 seconds of silence).
 
-In the apps, **Words and People…** on a meeting sets its own vocabulary (names and terms, comma-separated) and how
+In the apps, **Words and People…** (in a meeting's ⋯ menu) sets its own vocabulary (names and terms, comma-separated) and how
 many people spoke besides the operator, then processes it again: no more voices than that are told apart on the
 far end (online) or in the room (in person). The calendar alone never caps the voices, since two people can share
 one invitation; when a call has more unnamed far-end voices than its invitation has other people, the meeting says
-so and suggests Merge into…. The invitees' names are the first naming suggestions, and a speaker who never spoke
+so and suggests **Merge Into** (in the speaker's ⋯ menu). The invitees' names are the first naming suggestions, and a speaker who never spoke
 five seconds alone gets their longest clean stretch as a clip. Listen gives each word to the speaker whose diarised turn covers it
 and, online, whose channel carries it loudest against that channel's own speech; it changes speaker inside a
 phrase only on strong evidence. A speaker's time and voice clips come from their diarised turns. A channel's labels
@@ -232,9 +234,9 @@ past meetings (the same as `shaft speakers forget`).
 
 ## Point an instance at a meeting
 
-1. In the paired app, open **Meetings** and select the recording. If it is unfiled, choose an **Account** and click **Save**.
+1. In the paired app, open **Meetings** and select the recording. If it is unfiled, pick an account from the **Unfiled** button under its title: it is filed at once.
 2. Open the instance's settings. Under **Access**, turn on **Meetings** for the same account.
-3. In **Meetings**, click **Copy Reference** and paste the line into the instance's chat.
+3. In **Meetings**, click **Copy Reference** (the toolbar's copy button) and paste the line into the instance's chat.
 
 The instance uses `meeting_read` with the ID in the reference to read the transcript once the meeting is ready.
 The recorder files new meetings automatically when there is exactly one configured Google account.

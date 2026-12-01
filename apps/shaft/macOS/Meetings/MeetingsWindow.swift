@@ -2,8 +2,10 @@ import AppKit
 import SHAFTKit
 import SwiftUI
 
-/// The Mac's meetings with the record controls above the list: in the main window's detail pane (`.pane`, chosen from
-/// the sidebar), or in a window of their own (`.window`, the Meetings row's Open in New Window).
+/// The Mac's meetings: in the main window's detail pane (`.pane`, chosen from the sidebar), or in a window of their own
+/// (`.window`, the Meetings row's Open in New Window). Recording starts from the toolbar's Record menu, which says to
+/// tell the people in the meeting before its choices; what a recording is doing shows above the list only while there
+/// is something to show (HIG: toolbars hold a view's main actions; keep a recording in sight).
 struct MeetingsWindow: View {
     static let windowID = "meetings"
 
@@ -15,89 +17,149 @@ struct MeetingsWindow: View {
     var body: some View {
         MeetingsBrowser(client: client, layout: layout, refreshID: recorder.phase,
                         requested: layout == .pane ? model.openMeeting : nil,
-                        opened: { id in if model.openMeeting == id { model.openMeeting = nil } },
-                        stopRecording: recorder.isRecording ? { Task { await recorder.stop() } } : nil) {
-            MeetingRecordControls(recorder: recorder)
+                        opened: { id in if model.openMeeting == id { model.openMeeting = nil } }) {
+            MeetingRecordStatus(recorder: recorder)
         }
-        .frame(minWidth: layout == .window ? 700 : nil, minHeight: layout == .window ? 460 : nil)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                MeetingRecordButton(recorder: recorder)
+            }
+        }
+        .frame(minWidth: layout == .window ? 760 : nil, minHeight: layout == .window ? 460 : nil)
     }
 }
 
-/// Record and stop from the Meetings window, the same actions as the Meeting menu. Recording starts only from the
-/// operator's own click, after the line about telling the people in the meeting.
-struct MeetingRecordControls: View {
+/// Record (a menu: the line about telling the people in the meeting, online or in person, the microphone), or Stop
+/// while recording: the same actions as the Meeting menu. Recording starts only from the operator's own click.
+struct MeetingRecordButton: View {
+    let recorder: MeetingRecorder
+
+    var body: some View {
+        if recorder.isRecording {
+            Button("Stop Recording", systemImage: "stop.fill") { Task { await recorder.stop() } }
+                .tint(Color.danger)
+                .help("Stop recording and send it to SHAFT")
+        } else {
+            Menu {
+                Section("Tell the people in the meeting that you are recording.") {
+                    Button("Record Online Meeting", systemImage: "video") { Task { await recorder.start(online: true) } }
+                    Button("Record In-Person Meeting", systemImage: "person.2") {
+                        Task { await recorder.start(online: false) }
+                    }
+                }
+                Divider()
+                MeetingMicrophoneMenu(recorder: recorder)
+            } label: {
+                Label("Record", systemImage: "record.circle")
+            }
+            .help("Record a meeting")
+        }
+    }
+}
+
+/// Above the list, only while it says something: the recording under way (what, since when, from which microphone,
+/// its level, Stop), the upload, a failed send, what the last recording could not keep, unreadable recordings. Idle
+/// and well, it takes no room.
+struct MeetingRecordStatus: View {
     let recorder: MeetingRecorder
     @State private var confirmDeleteDamaged = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
             switch recorder.phase {
             case .recording(let started, let online):
-                TimelineView(.periodic(from: started, by: 1)) { context in
-                    Label("\(online ? "Recording the call" : "Recording in person") · "
-                          + Duration.seconds(context.date.timeIntervalSince(started))
-                            .formatted(.time(pattern: .hourMinuteSecond)),
-                          systemImage: "record.circle.fill")
-                        .monospacedDigit()
-                        .fontWeight(.semibold)
-                        .foregroundStyle(Color.danger)
+                card(tint: .danger) {
+                    HStack(spacing: Design.Space.s8) {
+                        Image(systemName: "record.circle.fill").foregroundStyle(Color.danger)
+                        Text(online ? "Recording the call" : "Recording in person").fontWeight(.semibold)
+                        Spacer(minLength: Design.Space.s8)
+                        Text(started, style: .timer).monospacedDigit()
+                    }
+                    if let from = recorder.recordingFrom {
+                        Text("From \(from)").font(.caption).foregroundStyle(Color.textSecondary).lineLimit(1)
+                    }
+                    HStack(spacing: Design.Space.s8) {
+                        TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                            ProgressView(value: Double(recorder.level))
+                                .tint(Color.danger)
+                                .accessibilityLabel("Microphone level")
+                        }
+                        Button("Stop", systemImage: "stop.fill") { Task { await recorder.stop() } }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Color.danger)
+                            .controlSize(.small)
+                    }
+                    if let notice = recorder.inputNotice { Text(notice).font(.caption).foregroundStyle(Color.warning) }
+                    if let warning = recorder.warning { Text(warning).font(.caption).foregroundStyle(Color.danger) }
                 }
-                if let from = recorder.recordingFrom { Text("From \(from)").font(.callout).foregroundStyle(.secondary) }
-                TimelineView(.periodic(from: .now, by: 0.2)) { _ in
-                    ProgressView(value: Double(recorder.level))
-                        .accessibilityLabel("Microphone level")
-                }
-                if let notice = recorder.inputNotice { Text(notice).font(.callout).foregroundStyle(.orange) }
-                if let warning = recorder.warning { Text(warning).font(.callout).foregroundStyle(.red) }
-                Button("Stop Recording", systemImage: "stop.fill") { Task { await recorder.stop() } }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.danger)
-            default:
-                Text("Tell the people in the meeting that you are recording.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                HStack {
-                    Button("Record Online", systemImage: "record.circle") { Task { await recorder.start(online: true) } }
-                        .buttonStyle(.borderedProminent)
-                    Button("Record In Person", systemImage: "person.2") { Task { await recorder.start(online: false) } }
-                }
-                switch recorder.phase {
-                case .uploading:
-                    HStack {
+            case .uploading:
+                card(tint: .brand) {
+                    HStack(spacing: Design.Space.s8) {
                         if let uploader = recorder.uploader, uploader.totalBytes > 0 {
-                            ProgressView("Sending to SHAFT…", value: Double(uploader.bytesSent), total: Double(uploader.totalBytes))
+                            ProgressView("Sending to SHAFT…", value: Double(uploader.bytesSent),
+                                         total: Double(uploader.totalBytes))
                         } else {
                             ProgressView("Sending to SHAFT…")
                         }
-                        Button("Stop Sending") { recorder.cancelUpload() }
+                        Button("Stop Sending") { recorder.cancelUpload() }.controlSize(.small)
                     }
-                case .failed(let message):
-                    Text(message).font(.callout).foregroundStyle(.red)
-                    Button("Send Again") { Task { await recorder.sendPending() } }
-                default:
-                    EmptyView()
                 }
+            case .failed(let message):
+                card(tint: .danger) {
+                    Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.danger)
+                    Button("Send Again") { Task { await recorder.sendPending() } }.controlSize(.small)
+                }
+            case .idle, .sent:
+                EmptyView()
+            }
+            if !recorder.isRecording {
                 // What the last recording could not keep stays said after it was sent (review 2026-11-27).
-                if let warning = recorder.warning { Text(warning).font(.callout).foregroundStyle(.orange) }
-                if !recorder.damaged.isEmpty {
-                    HStack {
-                        Text("\(recorder.damaged.count) recording\(recorder.damaged.count == 1 ? " holds" : "s hold") no readable audio and \(recorder.damaged.count == 1 ? "was" : "were") not sent.")
-                            .font(.callout).foregroundStyle(.orange)
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(recorder.damaged) }
-                        Button("Delete…", role: .destructive) { confirmDeleteDamaged = true }
-                    }
-                    .confirmationDialog(recorder.damaged.count == 1 ? "Delete the unreadable recording?"
-                                                                    : "Delete \(recorder.damaged.count) unreadable recordings?",
-                                        isPresented: $confirmDeleteDamaged, titleVisibility: .visible) {
-                        Button("Move to Trash", role: .destructive) { recorder.trashDamaged() }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text("They hold no audio SHAFT can read and were never sent. They go to the Trash.")
+                if let warning = recorder.warning {
+                    card(tint: .warning) {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
                     }
                 }
+                if !recorder.damaged.isEmpty { damaged }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
+        .font(.callout)
+        .padding(.horizontal, Design.Space.s8)
+        .padding(.top, hasContent ? Design.Space.s8 : 0)
+    }
+
+    private var hasContent: Bool {
+        switch recorder.phase {
+        case .recording, .uploading, .failed: true
+        case .idle, .sent: recorder.warning != nil || !recorder.damaged.isEmpty
+        }
+    }
+
+    private var damaged: some View {
+        card(tint: .warning) {
+            Text("\(recorder.damaged.count) recording\(recorder.damaged.count == 1 ? " holds" : "s hold") no readable "
+                 + "audio and \(recorder.damaged.count == 1 ? "was" : "were") not sent.")
+            HStack {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(recorder.damaged) }
+                Button("Delete…", role: .destructive) { confirmDeleteDamaged = true }
+            }
+            .controlSize(.small)
+        }
+        .confirmationDialog(recorder.damaged.count == 1 ? "Delete the unreadable recording?"
+                                                        : "Delete \(recorder.damaged.count) unreadable recordings?",
+                            isPresented: $confirmDeleteDamaged, titleVisibility: .visible) {
+            Button("Move to Trash", role: .destructive) { recorder.trashDamaged() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("They hold no audio SHAFT can read and were never sent. They go to the Trash.")
+        }
+    }
+
+    private func card<Content: View>(tint: Color, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Design.Space.s12)
+            .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
+                .strokeBorder(tint.opacity(0.30), lineWidth: 0.5))
     }
 }
