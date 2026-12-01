@@ -1,0 +1,308 @@
+"""Run the shipped dictation and composer handlers with a stub browser in Node."""
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+NODE = shutil.which("node")
+JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
+
+PAGE = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+const storage = new Map(), langKey = "shaft.dictation-lang";
+function page(api = "SpeechRecognition", language = "en-GB") {
+  const handlers = {}, windowHandlers = {}, elements = {}, runs = [];
+  let observer, now = 0, sent;
+  function emit(list, type, event) {
+    for (const fn of list[type] || []) {
+      fn(event);
+      if (event.stopped) break;
+    }
+  }
+  function event(target, extra) {
+    return { target, preventDefault() { this.defaultPrevented = true; },
+      stopImmediatePropagation() { this.stopped = true; }, ...extra };
+  }
+  function makeComposer() {
+    const attrs = {}, buttonHandlers = {}, classes = new Set();
+    const button = { hidden: true, attrs, classes, closest: () => form,
+      classList: { toggle: (k, on) => on ? classes.add(k) : classes.delete(k) },
+      setAttribute: (k, v) => { attrs[k] = v; },
+      addEventListener: (k, fn) => { (buttonHandlers[k] ||= []).push(fn); },
+      fire(type) { const ev = event(this); emit(buttonHandlers, type, ev); return ev; } };
+    const box = { name: "text", tagName: "TEXTAREA", value: "", style: {}, scrollHeight: 120,
+      selectionStart: 0, selectionEnd: 0,
+      closest: q => ["form[data-draft]", "form[data-files]"].includes(q) ? form : null,
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+      dispatchEvent(ev) { ev.target = this; emit(handlers, ev.type, ev); } };
+    const mid = { value: "" }, files = { files: [] };
+    const form = { dataset: { post: "/chat/example/send", draft: "example", multipart: "1" },
+      isConnected: true, contains: el => el === button || el === box,
+      closest: q => q === "form[data-post]" ? form : null,
+      querySelector: q => ({ "textarea[name=text]": box, "input[name=mid]": mid, "input[type=file]": files })[q] || null,
+      querySelectorAll: () => [] };
+    return { form, box, button };
+  }
+  let composer = makeComposer();
+  const document = { readyState: "loading", visibilityState: "visible", hidden: false,
+    body: { appendChild() {} },
+    addEventListener: (k, fn) => { (handlers[k] ||= []).push(fn); },
+    querySelector: q => ["form[data-draft]", "form[data-files]"].includes(q) ? composer.form : null,
+    querySelectorAll: q => q === "form.composer button.dictate" ? [composer.button] : [],
+    getElementById: id => elements[id] || null,
+    createElement() { return { set id(id) { elements[id] = this; }, setAttribute() {} }; } };
+  class Recognition {
+    start() { runs.push(this); }
+    abort() { this.aborted = true; }
+    result(...parts) {
+      this.onresult({ results: parts.map(([transcript, isFinal]) => Object.assign([{ transcript }], { isFinal })) });
+    }
+    error(error) { this.onerror({ error }); }
+    end() { this.onend(); }
+  }
+  vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), {
+    document, navigator: { language }, URL, AbortController,
+    Date: { now: () => now }, Event: class { constructor(type) { this.type = type; } },
+    window: { [api]: api ? Recognition : undefined, innerHeight: 900, matchMedia: () => ({ matches: false }),
+      addEventListener: (k, fn) => { (windowHandlers[k] ||= []).push(fn); } },
+    localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v),
+      removeItem: k => storage.delete(k) },
+    MutationObserver: class { constructor(fn) { observer = fn; } observe() {} },
+    FormData: class { constructor(form) { this.text = form.querySelector("textarea[name=text]").value; } },
+    crypto: { randomUUID: () => "message-id" },
+    location: { href: "https://shaft.test/i/example/chat" },
+    fetch(url, { body }) { sent = { text: body.text, stopped: runs.at(-1).aborted }; return new Promise(() => {}); },
+    setTimeout() {}, clearTimeout() {}, setInterval() {}
+  });
+  const fire = (type, target, extra) => {
+    const ev = event(target, extra); emit(handlers, type, ev); return ev;
+  };
+  fire("DOMContentLoaded", document);
+  return { ...composer, runs, fire, sent: () => sent, toast: () => elements.toast.textContent,
+    tick: ms => { now += ms; },
+    hide: () => { document.hidden = true; document.visibilityState = "hidden"; fire("visibilitychange", document); },
+    leave: () => emit(windowHandlers, "pagehide", event()),
+    replace: () => { composer.form.isConnected = false; composer = makeComposer(); observer(); return composer; },
+    feed: () => { fire("shaft:swapped", { dataset: { follow: "1" }, closest: () => null,
+      querySelector: () => null, querySelectorAll: () => [] }); observer(); } };
+}
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class DictationJsTest(unittest.TestCase):
+    def run_page(self, scenario):
+        result = subprocess.run([NODE, "-e", PAGE + scenario, str(JS)], text=True, capture_output=True, timeout=9)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_feature_detection_and_default_language(self):
+        self.run_page(r"""
+assert.equal(page(null).button.hidden, true);
+for (const [api, locale, lang] of [
+  ["SpeechRecognition", "en-GB", "en-US"], ["webkitSpeechRecognition", "it-CH", "it-IT"]
+]) {
+  const p = page(api, locale);
+  assert.equal(p.button.hidden, false);
+  assert.equal(p.button.attrs["aria-pressed"], "false");
+  p.button.fire("click");
+  assert.equal(p.runs[0].lang, lang);
+  assert.equal(p.runs[0].continuous, true);
+  assert.equal(p.runs[0].interimResults, true);
+  assert.equal(p.button.attrs["aria-pressed"], "true");
+  assert.equal(p.button.attrs["aria-label"], "Stop dictation");
+  assert.equal(p.button.title, "Stop dictation");
+  assert.ok(p.button.classes.has("listening"));
+}
+""")
+
+    def test_interim_and_final_update_the_caret_draft_and_height(self):
+        self.run_page(r"""
+for (const [before, inserted] of [["Dear", " "], ["Dear ", ""], ["", ""]]) {
+  const p = page(), after = "\nRegards";
+  p.box.value = before + after;
+  p.box.setSelectionRange(before.length, before.length);
+  p.button.fire("click");
+  const run = p.runs[0];
+  run.result(["fra", false]);
+  assert.equal(p.box.value, before + inserted + "fra" + after);
+  run.result(["friend", true], [" how", false]);
+  assert.equal(p.box.value, before + inserted + "friend how" + after);
+  run.result(["friend", true], [" how are you?", true]);
+  const prefix = before + inserted + "friend how are you?";
+  assert.equal(p.box.value, prefix + after);
+  assert.equal(p.box.selectionStart, prefix.length);
+  assert.equal(p.box.selectionEnd, prefix.length);
+  assert.equal(storage.get("shaft.draft.example"), prefix + after);
+  assert.equal(p.box.style.height, "122px");
+}
+""")
+
+    def test_results_without_leading_spaces_are_not_glued(self):
+        # Safari's later results carry no leading space (Chrome's do): joined raw they read "hellohow are you".
+        self.run_page(r"""
+const p = page();
+p.button.fire("click");
+p.runs[0].result(["hello", true], ["how are you", false]);
+assert.equal(p.box.value, "hello how are you");
+p.runs[0].result(["hello", true], ["how are you", true], ["  ", false]);
+assert.equal(p.box.value, "hello how are you");
+""")
+
+    def test_click_and_escape_stop_and_keep_interim(self):
+        self.run_page(r"""
+for (const stop of ["click", "Escape"]) {
+  storage.clear();
+  const p = page();
+  assert.equal(p.fire("keydown", p.box, { key: "Escape" }).defaultPrevented, undefined);
+  p.button.fire("click");
+  const run = p.runs[0];
+  run.result(["interim", false]);
+  if (stop === "click") p.button.fire("click");
+  else assert.equal(p.fire("keydown", p.box, { key: "Escape" }).defaultPrevented, true);
+  assert.equal(run.aborted, true);
+  assert.equal(p.button.attrs["aria-pressed"], "false");
+  assert.equal(p.button.attrs["aria-label"], "Dictate");
+  assert.ok(!p.button.classes.has("listening"));
+  run.result(["late", true]);
+  run.end();
+  assert.equal(p.runs.length, 1);
+  assert.equal(p.box.value, "interim");
+}
+""")
+
+    def test_submit_stops_before_reading_the_payload(self):
+        self.run_page(r"""
+const p = page();
+p.button.fire("click");
+p.runs[0].result(["send this", false]);
+p.fire("submit", p.form);
+assert.deepEqual(p.sent(), { text: "send this", stopped: true });
+""")
+
+    def test_typing_or_pasting_stops_without_overwriting_the_edit(self):
+        self.run_page(r"""
+for (const type of ["input", "paste"]) {
+  storage.clear();
+  const p = page();
+  p.button.fire("click");
+  const run = p.runs[0];
+  run.result(["words", false]);
+  if (type === "paste") {
+    p.fire("paste", p.box, { clipboardData: { files: [], getData: () => " pasted" } });
+    assert.equal(run.aborted, true);
+  }
+  p.box.value += " edit";
+  p.fire("input", p.box);
+  assert.equal(run.aborted, true);
+  run.result(["late", true]);
+  assert.equal(p.box.value, "words edit");
+  assert.equal(storage.get("shaft.draft.example"), "words edit");
+}
+""")
+
+    def test_an_end_restarts_and_keeps_interim_at_the_original_insertion_point(self):
+        self.run_page(r"""
+const p = page();
+p.box.value = "Text.\nEnd";
+p.box.setSelectionRange(5, 5);
+p.button.fire("click");
+const first = p.runs[0];
+first.result(["first", false]);
+first.error("no-speech");
+first.end();
+assert.equal(p.runs.length, 2);
+assert.equal(p.toast(), undefined);
+first.result(["late", true]);
+const next = p.runs[1];
+next.result(["next", true]);
+assert.equal(p.box.value, "Text. first next\nEnd");
+assert.equal(p.box.selectionStart, "Text. first next".length);
+""")
+
+    def test_restart_cap_resets_after_a_result_or_when_old_restarts_expire(self):
+        self.run_page(r"""
+for (const reset of ["result", "time", null]) {
+  const p = page();
+  p.button.fire("click");
+  for (let i = 0; i < 3; i++) p.runs.at(-1).end();
+  assert.equal(p.runs.length, 4);
+  if (reset === "result") p.runs.at(-1).result(["heard", true]);
+  if (reset === "time") p.tick(10001);
+  p.runs.at(-1).end();
+  assert.equal(p.runs.length, reset ? 5 : 4);
+  assert.equal(p.button.attrs["aria-pressed"], reset ? "true" : "false");
+}
+""")
+
+    def test_errors_use_the_page_toast_and_stop(self):
+        self.run_page(r"""
+for (const code of ["not-allowed", "service-not-allowed", "network", "language-not-supported", "audio-capture"]) {
+  storage.clear();
+  const p = page();
+  p.button.fire("click");
+  const run = p.runs[0];
+  run.result(["keep this", false]);
+  run.error(code);
+  assert.equal(p.button.attrs["aria-pressed"], "false");
+  assert.equal(p.box.value, "keep this");
+  assert.ok(p.toast().includes(code.endsWith("not-allowed") ? "blocked for this site" : code));
+  run.end();
+  assert.equal(p.runs.length, 1);
+}
+""")
+
+    def test_contextmenu_switches_language_and_restarts_a_live_run(self):
+        self.run_page(r"""
+const p = page();
+assert.equal(p.button.title, "Dictate (English) · right-click for Italiano");
+assert.equal(p.button.fire("contextmenu").defaultPrevented, true);
+assert.equal(p.button.title, "Dictate (Italiano) · right-click for English");
+assert.equal(storage.get(langKey), "it-IT");
+const q = page();
+q.button.fire("click");
+const first = q.runs[0];
+assert.equal(first.lang, "it-IT");
+first.result(["ciao", false]);
+q.button.fire("contextmenu");
+assert.equal(first.aborted, true);
+first.error("aborted");
+first.end();
+assert.equal(q.runs[1].lang, "en-US");
+assert.equal(q.button.attrs["aria-pressed"], "true");
+assert.equal(storage.get(langKey), "en-US");
+q.runs[1].result(["hello", true]);
+assert.equal(q.box.value, "ciao hello");
+""")
+
+    def test_feed_swaps_keep_listening_and_leaving_or_replacing_stops(self):
+        self.run_page(r"""
+for (const stop of ["hide", "leave", "replace"]) {
+  storage.clear();
+  const p = page();
+  p.button.fire("click");
+  p.runs[0].result(["draft", false]);
+  p.feed();
+  assert.equal(p.runs[0].aborted, undefined);
+  const replacement = p[stop]();
+  assert.equal(p.runs[0].aborted, true);
+  assert.equal(p.button.attrs["aria-pressed"], "false");
+  assert.equal(storage.get("shaft.draft.example"), "draft");
+  if (replacement) {
+    assert.equal(replacement.button.hidden, false);
+    assert.equal(replacement.box.value, "draft");
+  }
+}
+""")
+
+
+class DictationMarkupTest(unittest.TestCase):
+    def test_composer_renders_the_hidden_mic_between_the_textarea_and_send_group(self):
+        from supervisor.web_views import _composer
+
+        markup = str(_composer("example", cid="", draft="example", replying=False, mids=[], later=""))
+        self.assertRegex(
+            markup,
+            r'</textarea><button type="button" class="dictate iconbtn" hidden aria-pressed="false" '
+            r'title="Dictate" aria-label="Dictate"><svg[^>]*aria-hidden="true"[^>]*>.*?</svg>'
+            r'</button><div class="sendgroup">',
+        )

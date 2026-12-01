@@ -144,6 +144,23 @@ enum VoiceSetup {
         }
     }
 
+    /// Dictation into the composer: the permissions and the language's speech model, as voice mode checks them, then
+    /// the microphone into the on-device transcriber (Debug: the same test hooks as voice mode). The caller starts
+    /// and stops the source; `graph` is the source's own, stopped with it. Throws `VoiceStartProblem`.
+    static func makeDictation(language: VoiceLanguage) async throws -> (any TranscriptSource, VoiceAudioGraph) {
+        #if DEBUG
+        let hooks = try VoiceDevHooks.read()
+        #else
+        let hooks = VoiceDevHooks.none
+        #endif
+        if hooks.files == nil && !hooks.silent { try await askPermissions() }
+        try await checkModel(language)
+        let graph = VoiceAudioGraph(silent: hooks.silent, echoCancellation: false)
+        if let files = hooks.files { return (FileTranscriber(files), graph) }
+        if hooks.silent { return (FileTranscriber([]), graph) }
+        return (MicTranscriber(graph: graph), graph)
+    }
+
     // MARK: - Permissions
 
     /// The microphone and speech recognition: asked when not yet asked, a refusal said with Open Settings.
@@ -163,15 +180,15 @@ enum VoiceSetup {
             break
         case .restricted:
             throw VoiceStartProblem(message: "Speech recognition is restricted on \(deviceName) (Screen Time or a "
-                                        + "device profile), so voice cannot hear you.", fix: nil)
+                                        + "device profile), so SHAFT cannot hear you.", fix: nil)
         case .denied, .notDetermined:
-            throw VoiceStartProblem(message: "SHAFT may not use speech recognition, so voice cannot hear you. Allow "
+            throw VoiceStartProblem(message: "SHAFT may not use speech recognition, so it cannot hear you. Allow "
                                         + "it in \(settingsPath("Speech Recognition")).", fix: .openSettings)
         }
     }
 
     private static var microphoneRefused: VoiceStartProblem {
-        VoiceStartProblem(message: "SHAFT may not use the microphone, so voice cannot hear you. Allow it in "
+        VoiceStartProblem(message: "SHAFT may not use the microphone, so it cannot hear you. Allow it in "
                               + "\(settingsPath("Microphone")).", fix: .openSettings)
     }
 

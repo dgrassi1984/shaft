@@ -68,6 +68,8 @@ final class ChatScreenModel {
     /// A send asked for from outside the composer (the Mac's menu: Queue after reply, Next cycle): the composer sends
     /// its draft in that mode, through its own send.
     var sendRequest: SendMode?
+    /// Dictation started or stopped from outside the composer (the Mac's Chat → Dictate): the composer's 🎙 does it.
+    var dictateRequest = 0
     /// New chat asks first (the header's button, the Mac's menu).
     var confirmingNewChat = false
     var confirmingEnd = false

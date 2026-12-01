@@ -513,6 +513,7 @@
     const form = ev.target.closest("form[data-post]");
     if (!form) return;
     ev.preventDefault();
+    if (dictation?.form === form) stopDictation();
     const applying = ev.submitter && ev.submitter.hasAttribute && ev.submitter.hasAttribute("data-diff-apply");
     if (form.dataset.diff && !applying) {       // the diff first; Apply is what saves. No confirm over it.
       try {
@@ -845,6 +846,7 @@
   document.addEventListener("paste", (ev) => {
     const form = ev.target.closest && ev.target.closest("form[data-files]");
     if (!form) return;
+    if (dictation?.box === ev.target) stopDictation();
     const files = [...(ev.clipboardData && ev.clipboardData.files || [])];
     if (files.length) { ev.preventDefault(); addFiles(form, files); return; }
     const text = ev.clipboardData?.getData("text/plain") || "";
@@ -900,6 +902,137 @@
       try { localStorage.removeItem(pendingKey(form)); } catch (e) { /* none */ }
     }
   }
+
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const dictationLangKey = "shaft.dictation-lang";
+  const dictationButtons = "form.composer button.dictate";
+  let dictationLang, dictation, dictationInput;
+
+  function showDictation(button, listening = false) {
+    const [language, other] = dictationLang === "it-IT" ? ["Italiano", "English"] : ["English", "Italiano"];
+    button.classList.toggle("listening", listening);
+    button.setAttribute("aria-pressed", String(listening));
+    button.setAttribute("aria-label", listening ? "Stop dictation" : "Dictate");
+    button.title = listening ? "Stop dictation" : `Dictate (${language}) · right-click for ${other}`;
+  }
+
+  function stopDictation() {
+    if (!dictation) return;
+    const { button, recognition, switching } = dictation;
+    dictation = null;
+    showDictation(button);
+    if (!switching) recognition?.abort();
+  }
+
+  function dictationAttached({ button, box, form }) {
+    return form.isConnected && form.contains(button) && form.contains(box);
+  }
+
+  function dictationError(code) {
+    if (code === "no-speech" || code === "aborted") return;
+    stopDictation();
+    const blocked = ["not-allowed", "service-not-allowed", "NotAllowedError"].includes(code);
+    toast(blocked ? "Microphone or speech recognition is blocked for this site." : `Dictation failed (${code}).`, true);
+  }
+
+  function listen(session) {
+    const { box, value, caret } = session;
+    const before = value.slice(0, caret), after = value.slice(caret);
+    const space = before && !/\s$/.test(before) ? " " : "";
+    const recognition = new SpeechRecognition();
+    session.recognition = recognition;
+    recognition.lang = dictationLang;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    const current = () => dictation === session && session.recognition === recognition;
+    const canContinue = () => dictationAttached(session) && box.value === session.value;
+    recognition.onresult = (ev) => {
+      if (!current() || session.switching) return;
+      if (!canContinue()) { stopDictation(); return; }
+      if (ev.results.length) session.restarts = [];
+      // Each result event includes this run's final results followed by its current interim results. Chrome starts
+      // each later result with a space and Safari does not: trimmed and joined with one, words are never glued.
+      const transcript = Array.from(ev.results, result => result[0].transcript.trim()).filter(Boolean).join(" ");
+      const inserted = transcript ? space + transcript : "";
+      box.value = session.value = before + inserted + after;
+      session.caret = before.length + inserted.length;
+      box.setSelectionRange(session.caret, session.caret);
+      dictationInput = new Event("input", { bubbles: true });
+      box.dispatchEvent(dictationInput);
+      dictationInput = null;
+    };
+    recognition.onerror = (ev) => {
+      if (current() && !session.switching) dictationError(ev.error);
+    };
+    recognition.onend = () => {
+      if (!current()) return;
+      session.recognition = null;
+      if (!canContinue()) { stopDictation(); return; }
+      if (session.switching) {
+        session.switching = false;
+        session.restarts = [];
+      } else {
+        const now = Date.now();
+        session.restarts = session.restarts.filter(when => now - when < 10000);
+        if (session.restarts.length >= 3) { stopDictation(); return; }
+        session.restarts.push(now);
+      }
+      listen(session);
+    };
+    try { recognition.start(); }
+    catch (e) { dictationError(e.name || "unknown"); }
+  }
+
+  function setupDictation() {
+    if (!SpeechRecognition) return;
+    const saved = stored(dictationLangKey);
+    const defaultLang = /^it/i.test(navigator.language) ? "it-IT" : "en-US";
+    dictationLang = saved === "it-IT" || saved === "en-US" ? saved : defaultLang;
+    const refresh = () => {
+      const replaced = dictation && !dictationAttached(dictation) ? dictation : null;
+      if (replaced) stopDictation();
+      document.querySelectorAll(dictationButtons).forEach(button => {
+        if (replaced) {
+          const form = button.closest("form.composer");
+          const box = form.querySelector("textarea[name=text]");
+          if (box && box !== replaced.box && !box.value && form.dataset.draft === replaced.form.dataset.draft) {
+            box.value = replaced.box.value;
+            box.setSelectionRange(replaced.caret, replaced.caret);
+            grow(box);
+          }
+        }
+        if (!button.hidden) return;
+        showDictation(button);
+        button.hidden = false;
+        button.addEventListener("click", () => {
+          const wasListening = dictation?.button === button;
+          stopDictation();
+          if (wasListening) return;
+          const form = button.closest("form.composer");
+          const box = form.querySelector("textarea[name=text]");
+          if (!box) return;
+          dictation = { button, form, box, value: box.value, caret: box.selectionStart, restarts: [] };
+          showDictation(button, true);
+          listen(dictation);
+        });
+        button.addEventListener("contextmenu", (ev) => {
+          ev.preventDefault();
+          dictationLang = dictationLang === "it-IT" ? "en-US" : "it-IT";
+          store(dictationLangKey, dictationLang);
+          document.querySelectorAll(dictationButtons).forEach(b => showDictation(b, b === dictation?.button));
+          if (dictation && !dictation.switching) {
+            dictation.switching = true;
+            dictation.recognition?.abort();   // the end event starts the next run
+          }
+        });
+      });
+    };
+    refresh();
+    new MutationObserver(refresh).observe(document.body, { childList: true, subtree: true });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) stopDictation(); });
+    window.addEventListener("pagehide", stopDictation);
+  }
+
   window.addEventListener("beforeunload", (ev) => {
     const form = composer();
     if (!form || !form.querySelector("input[type=file]").files.length) return;
@@ -958,6 +1091,7 @@
       : "Unsaved edit restored";
   }
   document.addEventListener("input", (ev) => {
+    if (dictation?.box === ev.target && ev !== dictationInput) stopDictation();
     const reviewing = ev.target.closest && ev.target.closest("form[data-diff]");
     if (reviewing && ev.target.name === "text") hideDiff(reviewing);   // the shown diff is no longer this text
     const keeping = ev.target.closest && ev.target.closest("form[data-keep]");
@@ -1188,6 +1322,12 @@
   });
 
   document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && dictation?.box === ev.target) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      stopDictation();
+      return;
+    }
     const busySummary = ev.target && ev.target.closest && ev.target.closest('details[data-key="busy-state"] > summary');
     if (busySummary && (ev.key === "Enter" || ev.key === " ")) {
       ev.preventDefault();
@@ -3137,6 +3277,7 @@
     document.querySelectorAll(".docview").forEach(decorate);
     document.querySelectorAll(".docview").forEach(restoreDocDraft);
     restoreDraft();
+    setupDictation();
     try {
       if (sessionStorage.getItem("shaft.focus-composer")) {
         sessionStorage.removeItem("shaft.focus-composer");

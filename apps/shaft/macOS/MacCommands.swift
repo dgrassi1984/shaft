@@ -3,7 +3,7 @@ import SHAFTKit
 import SwiftUI
 
 /// The menu bar's commands: File → New Message and New Thread (New Chat on a server before threads); a Chat menu with Stop, End,
-/// Queue after reply, Next cycle, Talk (voice mode, ⇧⌘T), Documents, Earlier chats, the next and previous chat
+/// Queue after reply, Next cycle, Dictate (the composer's 🎙, ⇧⌘D), Talk (voice mode, ⇧⌘T), Documents, Earlier chats, the next and previous chat
 /// (Option-↓/↑) and Reload. Each acts on the chat on display and is off when it cannot (an earlier chat, nothing to
 /// send, no reply to stop, voice mode off for the instance).
 struct MacCommands: Commands {
@@ -49,6 +49,11 @@ struct MacCommands: Commands {
             Button("Send for the Next Cycle") { screen?.sendRequest = .background }
                 .disabled(!now.canSend)
             Divider()
+            // The composer's 🎙: dictation into the field starts, or stops when on. "Dictate" is what the scripted
+            // driver's `menu Dictate` picks.
+            Button("Dictate") { screen?.dictateRequest += 1 }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+                .disabled(!now.canDictate)
             // The voice panel in the chat window. "Talk" is what the scripted driver's `menu Talk` picks.
             Button("Talk") { screen?.showVoice = true }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
@@ -108,6 +113,8 @@ final class MacMenu: ObservableObject {
         var threads = false
         /// The composer holds something to send (and shows: the voice panel takes its place).
         var canSend = false
+        /// The composer shows for the current chat (the voice panel takes its place): Dictate.
+        var canDictate = false
         /// Voice mode is on for the current chat's instance.
         var canTalk = false
         var replying = false
@@ -133,6 +140,7 @@ final class MacMenu: ObservableObject {
                         canEnd: content?.canEnd == true, canClear: content?.canClear == true,
                         threads: state.selection.map { state.store?.threads($0.instance) != nil } ?? false,
                         canSend: screen.map { !$0.chat.draft.isEmpty && !$0.showVoice } ?? false,
+                        canDictate: screen.map { !$0.showVoice } ?? false,
                         canTalk: screen.map { state.store?.row($0.instance)?.voiceMode == "on" } ?? false,
                         replying: screen?.chat.feed?.reply != nil,
                         instances: !(state.store?.instances.isEmpty ?? true), paired: state.store != nil,

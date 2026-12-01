@@ -2167,6 +2167,8 @@ def _composer(name: str, *, cid: str, draft: str, replying: bool, mids: list[str
         # prose: the keyboard capitalises and corrects it (review C15)
         '<textarea name="text" rows="1" maxlength="20000" placeholder="Message {n}" aria-label="Message {n}" '
         'autocapitalize="sentences" autocorrect="on" spellcheck="true"></textarea>'
+        '<button type="button" class="dictate iconbtn" hidden aria-pressed="false" title="Dictate" '
+        'aria-label="Dictate">{mic}</button>'
         # One send arrow; the other two ways to send behind it (the operator's call, 2026-10-27: "One arrow + menu").
         '<div class="sendgroup">'
         '<details class="menu sendmenu" data-key="send-menu"><summary class="iconbtn" title="More ways to send" '
@@ -2182,7 +2184,7 @@ def _composer(name: str, *, cid: str, draft: str, replying: bool, mids: list[str
         cid=h('<input type="hidden" name="cid" value="{c}">', c=cid) if cid else Html(""),
         thread=Html('<input type="hidden" name="thread" value="current">') if not cid else Html(""),
         draft=draft,
-        attach=icon("attach"), send=icon("send"), more=icon("more"),
+        attach=icon("attach"), mic=icon("mic"), send=icon("send"), more=icon("more"),
         qh="" if replying else Html(" hidden"), later=later or "for its next cycle",
         n=name, mf=messages.ATTACH_MAX_BYTES, mt=messages.ATTACH_MAX_TOTAL, mn=messages.ATTACH_MAX_FILES,
         mids=json.dumps(mids))

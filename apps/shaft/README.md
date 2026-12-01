@@ -316,6 +316,27 @@ added or removed, another input picked) starts the engine again, and so does an 
 device. An iOS interruption (a call, Siri) pauses it until the system says the app may resume. A session goes on with
 the iPhone locked (`UIBackgroundModes` `audio`). The hooks cannot show any of this: it needs a device.
 
+### Dictation
+
+The composer's 🎙 (beside Send; Chat → Dictate, ⇧⌘D, on the Mac) writes what you say into the field as you say it,
+after what is already there, with the same on-device transcriber and speech model as voice mode
+(`Shared/Composer/ComposerDictation.swift`, SHAFTKit's `DictationText`). Nothing is sent: tap 🎙 again, type, paste
+or send to stop, and the text stays as it stands. Its menu (long press on iOS, right-click on the Mac) picks English or
+Italian, remembered per instance with voice mode's language. It plays nothing, so it listens without voice processing
+and other apps' sound is not ducked. A refused permission or a missing speech model comes up as an alert with Open
+Settings or Download. On an iPhone held upright 🎙 takes the chevron's place; Send's long press and + keep the other
+ways to send. The iOS 27 Simulator reports no on-device transcriber, so it shows that alert; drive it on the Mac with the voice
+test hooks above and the driver's `menu Dictate`, `dictationwait <phase> <seconds>` and `dictation` steps:
+
+```bash
+# Working directory: apps/shaft/
+say -o /tmp/shaft-mac/dict.aiff "Please check the garden notes tomorrow morning"
+printf 'open tundra\ncleardraft\nmenu Dictate\ndictationwait listening 20\nwait 7\ndictation\nmenu Dictate\ndictation\nquit\n' \
+  > /tmp/shaft-mac/dict.drive
+SHAFT_DEV_DIR=/tmp/shaft-mac SHAFT_DEV_VOICE_FILES=dict.aiff@1 SHAFT_DEV_VOICE_SILENT=1 \
+  SHAFT_DEV_DRIVE=/tmp/shaft-mac/dict.drive /tmp/SHAFT.app/Contents/MacOS/SHAFT
+```
+
 ### The Apple Watch app
 
 watchOS runs no VPN, so the watch can't reach the server on the tailnet: it holds no credential and makes no network
