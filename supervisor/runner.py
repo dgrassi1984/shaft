@@ -923,11 +923,11 @@ DRIVEN_POLL_S = 2      # how often the bound on a driven run looks
 
 
 def _bound_driven(name: str, kind: str, proc: subprocess.Popen, root: Path, budget: int | None,
-                  overran: threading.Event) -> threading.Event:
+                  overran: threading.Event) -> tuple[threading.Event, threading.Thread]:
     """Bound a driven run (#102), whose driver reads the agent's output until it closes: past `budget` the run is
     ended and `overran` set; and once the agent has exited, output still held open after DRIVEN_LINGER_S (something
     it started kept the pipe) is ended too, so the driver returns and the run lock is let go. Set the returned event
-    when the driver is back; the watch then stops. It waits on that event, never time.sleep (see api's sweeper)."""
+    when the driver is back and join the thread; the watch then stops. It waits on that event, never time.sleep (see api's sweeper)."""
     done = threading.Event()
 
     def watch() -> None:
@@ -947,8 +947,9 @@ def _bound_driven(name: str, kind: str, proc: subprocess.Popen, root: Path, budg
                 _end_run(proc, root)
                 return
 
-    threading.Thread(target=watch, daemon=True, name=f"bound-{name}").start()
-    return done
+    thread = threading.Thread(target=watch, daemon=True, name=f"bound-{name}")
+    thread.start()
+    return done, thread
 
 
 def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: bool,
@@ -978,11 +979,15 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         if driver:
             proc = _popen(cmd, root, env)
             overran = threading.Event()
-            watcher = _bound_driven(name, kind, proc, root, budget, overran)
+            watcher, watching = _bound_driven(name, kind, proc, root, budget, overran)
             try:
                 driver(proc)
+            except Exception:
+                if not overran.is_set():   # the driver failing because the bound ended the run is that end (124)
+                    raise
             finally:
                 watcher.set()
+                watching.join(timeout=30)   # its own ending of the run is over before _finish ends it again
                 _finish(proc, root)
             code = proc.returncode
             if overran.is_set():

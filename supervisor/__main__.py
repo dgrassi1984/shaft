@@ -2501,14 +2501,13 @@ def _dispatch(args, parser) -> int:
             return autonomy.restart(args.within, args.wait, args.cancel)
         return autonomy.autonomy(args.action)
     if args.cmd == "redact":
-        from . import redact
-        from .core import commit_state, instance_root
+        from . import core as _core, redact
         try:
             with run_lock(args.name, wait=False, kind="redact"):
-                n = redact.scrub_mind(args.name, instance_root(args.name), datetime(2000, 1, 1),
+                n = redact.scrub_mind(args.name, _core.instance_root(args.name), datetime(2000, 1, 1),
                                       {"memory/journal.md": 0})
                 if n:
-                    commit_state(args.name, "redact", [])
+                    _core.commit_state(args.name, "redact", [])
         except Busy:
             print(f"{args.name} is awake ({busy_with(args.name)}); run this again when it is not", file=sys.stderr)
             return 1

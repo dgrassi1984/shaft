@@ -166,13 +166,12 @@ def service(name: str, action: str) -> int:
         if not path.exists():
             return 1
         job = f"{domain}/{label}"
-        kick = ("-k",)
+        kick = ()   # never -k: a scheduler launchd started meanwhile is left running, not replaced
         if _launchctl("print", job, timeout=15).returncode != 0:
             r = _launchctl("bootstrap", domain, str(path), timeout=15)
             if r.returncode != 0:
                 print(f"{label}: launchctl bootstrap failed: {r.stderr.strip()}", file=sys.stderr)
                 return 1
-            kick = ()  # bootstrap can already have started the job
         r = _launchctl("kickstart", *kick, job, timeout=15)
         if r.returncode != 0:
             print(f"{label}: launchctl kickstart failed: {r.stderr.strip()}", file=sys.stderr)

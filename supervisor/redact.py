@@ -19,7 +19,7 @@ _FIELD_JSON_IN = re.compile(r'(?i)(\\")' + _KEYS + r'(\\"[ \t]*:[ \t]*\\")' + _N
                             r'((?:(?!\\")[^\n])+)(\\")')
 _FIELD_KV = re.compile(r'(?i)\b(password|passwd|access_token|refresh_token|client_secret|api[_-]?key)'   # not a bare
                        # token=: code the instance reads is full of token=session
-                       r'([ \t]*=[ \t]*)' + _NOT_DONE + r'([^\s"\'&,;]{6,})')
+                       r'([ \t]*=[ \t]*)' + _NOT_DONE + r'([^\s"\'&,;\\]{6,})')   # not \: a quoted line break
 _BEARER = re.compile(r"(?i)\b(Bearer|Basic)[ \t]+" + _NOT_DONE + r"[A-Za-z0-9._~+/-]{8,}=*")
 _KEY_SHAPE = re.compile(r"\b(?:eyJ[\w-]{8,}(?:\.[\w-]*)*|gh[pousr]_\w{8,}|sk-[\w-]{8,})")
 
@@ -107,6 +107,11 @@ def scrub_mind(name: str, root: Path, since: datetime, marks: dict[str, int] | N
         if since.date() <= day <= date.today():
             paths.append(f"{episodes}/{entry}")
     since_ns = since.timestamp() * 1e9
+    for entry in core.list_beneath(root, "memory"):   # a rewritten journal's copy (runner: journal.rejected-*.md)
+        if entry.startswith("journal.rejected-") and entry.endswith(".md"):
+            stamp = core.file_stamp(root, f"memory/{entry}")
+            if stamp is not None and max(stamp[2:4]) >= since_ns:
+                paths.append(f"memory/{entry}")
     for entry in core.list_beneath(root, messages):
         rel = f"{messages}/{entry}"
         stamp = core.file_stamp(root, rel)
@@ -120,8 +125,6 @@ def scrub_mind(name: str, root: Path, since: datetime, marks: dict[str, int] | N
         except (FileNotFoundError, core.UnsafePath):
             continue
         start = max(0, marks[rel] - OVERLAP) if rel in marks and marks[rel] <= len(data) else 0
-        if rel == JOURNAL and rel not in marks:
-            continue   # never the whole journal after a run: only with a mark
         clean, n = scrub(data[start:].decode("utf-8", errors="surrogateescape"), values)
         if n:
             _write_fresh(root, rel, data[:start] + clean.encode("utf-8", errors="surrogateescape"))

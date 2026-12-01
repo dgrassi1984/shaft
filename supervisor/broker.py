@@ -1749,7 +1749,12 @@ class Broker:
             self._current_action = actions.refuse(self.name, tool, args, reason)
 
     def _log_values(self) -> dict[str, str]:
-        return redact.secret_values(self._keys_root(), env=self.secrets)
+        """The values broker.log never shows (#104). A broker built without keys (tests, replays) has none of its own;
+        an unreadable key store still leaves the credential-field patterns, never a failed call."""
+        try:
+            return redact.secret_values(self._keys_root(), env=getattr(self, "secrets", None) or {})
+        except (Exception, SystemExit):
+            return {}
 
     def _log(self, line: str) -> None:
         line, _ = redact.scrub(line, self._log_values())

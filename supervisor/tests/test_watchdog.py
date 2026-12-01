@@ -81,6 +81,26 @@ class WatchdogTest(unittest.TestCase):
         self.restart.assert_not_called()
         self.send.assert_not_called()
 
+    def test_an_alert_no_device_took_is_sent_again_at_the_next_check(self):
+        self.running.return_value = True
+        self.send.return_value = "not sent: network down"
+        self.check(16)
+        self.check(31)
+        self.assertEqual(self.send.call_count, 2)
+        self.send.return_value = "200: "
+        self.check(36)
+        self.check(41)
+        self.assertEqual(self.send.call_count, 4)   # sent once more, then not again
+
+    def test_a_record_from_before_the_mac_slept_starts_over(self):
+        self.running.return_value = True
+        self.check(16)                        # stale: a record starts
+        self.check(16 + 600)                  # woken ten hours later, before the scheduler's first tick
+        self.send.assert_not_called()
+        self.heartbeat(self.start + (16 + 600) * 60 + 20)
+        self.check(16 + 605)
+        self.send.assert_not_called()
+
     def test_no_alert_or_restart_during_fresh_drain(self):
         (self.sup / "scheduler-drain.json").write_text(json.dumps({"state": "drained", "at": self.start}))
         self.check(15)
@@ -123,7 +143,7 @@ class WatchdogTest(unittest.TestCase):
         name, note = inbox.call_args.args
         self.assertEqual(name, "example")
         self.assertIn("Send the brief", note)
-        self.assertIn("Call the operator", note)
+        self.assertNotIn("Call the operator", note)   # the first tick fires it: listed here it would be told twice
         self.assertNotIn("Later promise", note)
         self.assertNotIn("Private promise", note)
 

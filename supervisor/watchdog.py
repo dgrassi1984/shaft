@@ -14,6 +14,7 @@ from pathlib import Path
 from . import core
 
 OUTAGE_S = 15 * 60
+STALE_S = 15 * 60    # a pending record not looked at for this long (the Mac slept) starts over
 DEPLOY_GRACE_S = 30 * 60
 
 
@@ -47,15 +48,19 @@ def _deploying(now: float) -> bool:
     return False
 
 
-def _push(title: str, body: str = "", *, urgent: bool = False) -> None:
+def _push(title: str, body: str = "", *, urgent: bool = False) -> bool:
+    """True if at least one device took it: an alert that reached none is tried again at the next check."""
     from . import apns, web
 
     event = {"title": title, "body": body, "url": "/overview", "standalone": True, "urgent": urgent}
+    sent = False
     for device, sub in apns.devices().items():
         if device in web.devices():
             # This command exits after the check. Wait for the send to finish.
             result = apns._send_one(device, sub, event)
             core.log(f"watchdog: APNs to device {device} ({title}): {result}")
+            sent = sent or result.startswith("2")
+    return sent
 
 
 def check() -> int:
@@ -81,16 +86,20 @@ def _check_scheduler() -> None:
     path = core.SUP_DIR / "watchdog.json"
     state = _read(path)
     if autonomy.running("scheduler") and last is not None and 0 <= now - last < OUTAGE_S:
-        path.unlink(missing_ok=True)
         if state.get("alerted"):
             down, up = datetime.fromtimestamp(state.get("last") or state["since"]), datetime.fromtimestamp(last)
-            _push(f"SHAFT is running again (down {down:%H:%M}–{up:%H:%M})")
+            if not _push(f"SHAFT is running again (down {down:%H:%M}–{up:%H:%M})"):
+                return   # told at the next check
+        path.unlink(missing_ok=True)
         return
+    if state and not state.get("alerted") and now - state.get("checked", state["since"]) > STALE_S:
+        state = {}   # a record from before the Mac slept: what it measured is not this outage
 
     if not state:   # measured from this first look, not from the last heartbeat: after the Mac slept, the
         # heartbeat is hours old while the scheduler, running again, ticks within its poll
         state = {"since": now, "last": last}
-        autonomy._write_json(path, state)
+    state["checked"] = now
+    autonomy._write_json(path, state)
     if state.get("alerted") or now - state["since"] < OUTAGE_S or _deploying(now):
         return
 
@@ -107,15 +116,16 @@ def _check_scheduler() -> None:
             core.log(f"watchdog: scheduler start failed: {e}")
         return   # judged at the next check: a started scheduler ticks well within the interval
 
-    state["alerted"] = True
-    autonomy._write_json(path, state)
     down = datetime.fromtimestamp(state.get("last") or state["since"])
     what = "not running" if not autonomy.running("scheduler") else "running but not ticking"
-    _push("SHAFT is stopped", f"The scheduler is {what}; last seen {down:%Y-%m-%d %H:%M}.", urgent=True)
+    if _push("SHAFT is stopped", f"The scheduler is {what}; last seen {down:%Y-%m-%d %H:%M}.", urgent=True):
+        state["alerted"] = True
+        autonomy._write_json(path, state)
 
 
 def catch_up(names: list[str], since: float, until: float) -> None:
-    """Leave a single summary for each instance with operator work due during the gap."""
+    """One note per instance listing the operator promises that came due while the scheduler was down. Reminders are
+    not listed: the first tick fires them (reminders.fire_due), and a note here would tell them twice."""
     from . import commitments, reminders
 
     start = datetime.fromtimestamp(since).astimezone()
@@ -124,15 +134,11 @@ def catch_up(names: list[str], since: float, until: float) -> None:
         try:
             lines = [f"- Commitment due {item['due_at']:%Y-%m-%d %H:%M}: {item['promise']}"
                      for item in commitments.coming_due(name, start, end) if item["made_to"] == "operator"]
-            for row in reminders.listing(name, limit=sys.maxsize):
-                due = datetime.fromisoformat(row["fire_at"]).astimezone()
-                if start < due <= end and row["fired_for"] != row["fire_at"]:
-                    lines.append(f"- Reminder due {due:%Y-%m-%d %H:%M}: {row['title']}")
             if lines:
-                reminders._to_inbox(name, f"These items came due while the SHAFT scheduler was down "
+                reminders._to_inbox(name, f"These promises came due while the SHAFT scheduler was down "
                                     f"({start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M}). "
                                     "Tell the operator about them together in your next cycle.\n\n"
                                     + "\n".join(lines))
-                core.log(f"watchdog: left a catch-up note for {name} with {len(lines)} due items")
+                core.log(f"watchdog: left a catch-up note for {name} with {len(lines)} due promise(s)")
         except Exception as e:
             core.log(f"watchdog: catch-up for {name} failed: {type(e).__name__}: {e}")
