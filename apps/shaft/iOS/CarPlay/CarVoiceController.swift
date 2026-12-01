@@ -32,6 +32,10 @@ final class CarVoiceController {
     }()
     /// What CarPlay shows now, and whether a dismissal or presentation is under way.
     private var shown = Modal.none
+    /// The template this controller presented and believes is up: what CarPlay presents is checked against it, since
+    /// an alert's button may dismiss the alert by itself, and a dismissal may fail.
+    private var presented: CPTemplate?
+    private var failedDismissals = 0
     private var moving = false
     private var stopped = false
     private var didFinish = false
@@ -75,11 +79,16 @@ final class CarVoiceController {
     private func render() {
         let phase = model.phase
         let closed = model.closed
-        if case .choosingVoice = phase, !choseSystemVoice {
+        if case .choosingVoice = phase {
             // Never asked in the car: voice mode opened on the iPhone may be waiting on its voice picker. The system
-            // voice speaks this time, and says so; the choice stays open on the iPhone.
-            choseSystemVoice = true
-            Task { await model.startWithSystemVoice() }
+            // voice speaks this time, and says so; the choice stays open on the iPhone. Once per visit to the picker
+            // (a language switch may bring it back).
+            if !choseSystemVoice {
+                choseSystemVoice = true
+                Task { await model.startWithSystemVoice() }
+            }
+        } else {
+            choseSystemVoice = false
         }
         let state = CarVoiceState(phase: phase, session: model.session?.state, muted: model.session?.muted)
         if #available(iOS 26.4, *), let language = template.trailingNavigationBarButtons.first {
@@ -106,6 +115,10 @@ final class CarVoiceController {
 
     private func reconcile(closed: Bool, phase: VoiceScreenModel.Phase) {
         guard !stopped, !moving, let interface else { return }
+        if shown != .none, let presented, interface.presentedTemplate !== presented {
+            shown = .none                            // gone without us (an alert's own button)
+            self.presented = nil
+        }
         let goal = Self.desired(closed: closed, phase: phase)
         guard goal != shown else {
             if goal == .none { finish() }
@@ -113,10 +126,25 @@ final class CarVoiceController {
         }
         moving = true
         if shown != .none {
-            interface.dismissTemplate(animated: true) { [weak self] _, _ in
+            interface.dismissTemplate(animated: true) { [weak self] _, error in
                 guard let self else { return }
-                self.shown = .none
                 self.moving = false
+                if let presented = self.presented, self.interface?.presentedTemplate === presented {
+                    // Still up: try again a few times, then let go rather than loop.
+                    self.failedDismissals += 1
+                    NSLog("SHAFT CarPlay: dismissing did not work (%d): %@", self.failedDismissals,
+                          String(describing: error))
+                    guard self.failedDismissals < 3 else {
+                        self.shown = .none
+                        self.presented = nil
+                        self.finish()
+                        return
+                    }
+                } else {
+                    self.shown = .none
+                    self.presented = nil
+                    self.failedDismissals = 0
+                }
                 self.reconcile()
             }
             return
@@ -126,6 +154,7 @@ final class CarVoiceController {
             moving = false
             finish()
         case .voice:
+            let template = template
             interface.presentTemplate(template, animated: true) { [weak self] presented, error in
                 guard let self else { return }
                 self.moving = false
@@ -134,13 +163,16 @@ final class CarVoiceController {
                     self.end()
                     return
                 }
+                self.presented = template
                 self.shown = .voice
+                guard !self.stopped else { return }
                 self.activate()
                 self.reconcile()
             }
         case .alert(let problem):
             NSLog("SHAFT CarPlay: voice did not start: %@", problem.message)
-            interface.presentTemplate(alert(problem), animated: true) { [weak self] presented, error in
+            let alert = alert(problem)
+            interface.presentTemplate(alert, animated: true) { [weak self] presented, error in
                 guard let self else { return }
                 self.moving = false
                 guard presented else {
@@ -148,6 +180,7 @@ final class CarVoiceController {
                     self.end()
                     return
                 }
+                self.presented = alert
                 self.shown = .alert(problem)
                 self.reconcile()
             }

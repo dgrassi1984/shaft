@@ -85,8 +85,9 @@ final class VoiceScreenModel {
     func begin() {
         guard !began else { return }
         began = true
-        // A second model (the audio already held by the first) never takes the place of the one talking.
-        if Self.openModel == nil { Self.current = self }
+        // Registered now so the car finds it while it starts; a model that then starts talking takes the place of any
+        // other (start), and a second one never displaces the one that holds the audio.
+        if Self.openModel?.session == nil { Self.current = self }
         ReadAloudRequests.shared.beginVoice(self)
         Task { await open() }
     }
@@ -127,15 +128,17 @@ final class VoiceScreenModel {
 
     /// CarPlay found it waiting on the voice picker: start with the system voice this time, without remembering that
     /// as the choice (the session says which voice stands in).
+    /// Nothing is prompted on the iPhone while it is in the car.
     func startWithSystemVoice() async {
         guard phase == .choosingVoice, !closed else { return }
         generation += 1
-        await start(generation)
+        await start(generation, mayPrompt: false)
     }
 
-    /// The problem's Download: the speech model, then the session.
+    /// The problem's Download: the speech model, then the session. Only from that problem, for its language: a Download
+    /// tapped on a stale alert (the car's, the iPhone's) after something else moved on does nothing.
     func download(_ model: VoiceLanguage) async {
-        guard !closed else { return }
+        guard !closed, case .problem(let problem) = phase, problem.fix == .downloadModel(model) else { return }
         generation += 1
         let mine = generation
         phase = .downloading(model)
@@ -174,7 +177,7 @@ final class VoiceScreenModel {
         ReadAloudRequests.shared.endVoice(self)
     }
 
-    private func start(_ mine: Int) async {
+    private func start(_ mine: Int, mayPrompt: Bool? = nil) async {
         let audioUse = IOSAudioUse.shared
         guard audioUse.claim(.voice) else {
             let message = switch audioUse.owner {
@@ -192,7 +195,7 @@ final class VoiceScreenModel {
         let made: VoiceSession
         do {
             made = try await VoiceSetup.makeSession(client: client, instance: instance, cid: cid, language: language,
-                                                    mayPrompt: !inCar)
+                                                    mayPrompt: mayPrompt ?? !inCar)
         } catch {
             guard mine == generation, !closed else { return }
             phase = .problem(Self.problem(error))
@@ -216,6 +219,7 @@ final class VoiceScreenModel {
         }
         started = true
         session = made
+        Self.current = self                          // it holds the audio: it is the conversation open now
         VoiceDebug.current = made
         phase = .running
     }
