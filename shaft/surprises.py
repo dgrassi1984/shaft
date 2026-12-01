@@ -144,11 +144,14 @@ _REUSING = 0
 def parsed_once():
     """Parse each episode file at most once per revision until the outermost of these ends (they nest)."""
     global _REUSING
-    _REUSING += 1
     try:
+        _REUSING += 1
         yield
     finally:
-        _REUSING -= 1
+        # Stop (SIGINT) can land anywhere in here, and a warm process carries on after it: never leave the count up
+        # (the history would stay in memory for good). An interrupt before the increment only ends an outer block's
+        # reuse early.
+        _REUSING = max(0, _REUSING - 1)
         if not _REUSING:
             _PARSED.clear()
 
@@ -173,6 +176,14 @@ def _day(path: Path) -> list[dict]:
     if _REUSING:
         _PARSED[path] = (revision, records)
     return records
+
+
+def each_day(root: Path):
+    """Each day's episodes in turn, oldest first, for a reader that only looks: within `parsed_once` they are the
+    records kept (never change them); outside it, one day is held at a time."""
+    base = Path(root) / "memory" / "episodes"
+    for path in sorted(base.glob("*.jsonl")) if base.is_dir() else []:
+        yield _day(path)
 
 
 def episodes(root: Path) -> list[dict]:

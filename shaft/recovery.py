@@ -36,11 +36,12 @@ def orphan_talks(state: State, include_open: bool = False) -> list[tuple[str, li
     """Conversation turns that no journal entry covers yet, per conversation. Turns that come after a
     conversation was written up (it was picked up again) form a new piece, so they are not lost."""
     talks: dict[str, list[dict]] = {}
-    for rec in surprises.episodes(state.root):
-        if rec.get("kind") == "talk" and rec.get("content"):
-            talks.setdefault(rec["talk_id"], []).append(rec)
-        elif rec.get("kind") in ("talk_summary", "talk_recovered"):
-            talks[rec["talk_id"]] = []
+    for day in surprises.each_day(state.root):   # a day at a time: only the talk turns are kept
+        for rec in day:
+            if rec.get("kind") == "talk" and rec.get("content"):
+                talks.setdefault(rec["talk_id"], []).append(rec)
+            elif rec.get("kind") in ("talk_summary", "talk_recovered"):
+                talks[rec["talk_id"]] = []
     still_open = set() if include_open else open_talks()
     return [(tid, turns) for tid, turns in talks.items()
             if tid not in still_open and any(t["role"] == "assistant" for t in turns)]
