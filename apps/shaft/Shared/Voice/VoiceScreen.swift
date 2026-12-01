@@ -5,8 +5,12 @@ import SwiftUI
 /// first when the instance has none for the language, builds and starts the session (`VoiceSetup`), turns a start
 /// failure into a problem with its fix, and swaps the session when the language changes.
 ///
-/// A session ends only through `close()` (End, the screen closing, the chat changing) or a language switch: nothing
-/// here follows the app's phase, so the app going to the background or the iPhone locking keeps it talking.
+/// A session ends only through `close()` (End, the screen closing, the chat changing, the car disconnecting) or a
+/// language switch: nothing here follows the app's phase, so the app going to the background or the iPhone locking
+/// keeps it talking.
+///
+/// One model talks at a time (the audio is claimed once): the iPhone's voice screen and CarPlay share the one that is
+/// open (`open(instance:cid:)`), so voice mode started on the phone carries on in the car and the other way round.
 @MainActor
 @Observable
 final class VoiceScreenModel {
@@ -35,13 +39,38 @@ final class VoiceScreenModel {
     /// being started is never ended halfway (its microphone would open after the end).
     private var generation = 0
     private var began = false
-    private var closed = false
+    /// Closed for good (End anywhere, the screen or the car gone): whatever shows it lets go.
+    private(set) var closed = false
+    /// Started from CarPlay: nothing is asked that needs the iPhone's screen. A missing voice for the language is not
+    /// asked for (the system voice speaks, and says so, without that being remembered as the choice), and a permission
+    /// not yet given is a problem to fix on the iPhone rather than a prompt nobody in the car can answer.
+    let inCar: Bool
 
-    init(client: APIClient, instance: String, cid: String? = nil) {
+    /// CarPlay shows it: the iPhone's voice screen going away (another chat opened) does not end it there.
+    var shownInCar = false
+
+    /// The model that began and is not closed yet (weak: whoever shows it holds it).
+
+    private static weak var current: VoiceScreenModel?
+
+    init(client: APIClient, instance: String, cid: String? = nil, inCar: Bool = false) {
         self.client = client
         self.instance = instance
         self.cid = cid
+        self.inCar = inCar
         language = VoicePreferences.language(for: instance)
+    }
+
+    /// The voice mode already open for this chat, to show rather than start a second one beside it.
+    static func open(instance: String, cid: String?) -> VoiceScreenModel? {
+        guard let model = current, !model.closed, model.instance == instance, model.cid == cid else { return nil }
+        return model
+    }
+
+    /// The voice mode open for any chat (CarPlay shows it, or ends it before starting another).
+    static var openModel: VoiceScreenModel? {
+        guard let model = current, !model.closed else { return nil }
+        return model
     }
 
     /// The language toggle is off while a session is being set up (two would hold the audio at once).
@@ -56,6 +85,9 @@ final class VoiceScreenModel {
     func begin() {
         guard !began else { return }
         began = true
+        // Registered now so the car finds it while it starts; a model that then starts talking takes the place of any
+        // other (start), and a second one never displaces the one that holds the audio.
+        if Self.openModel?.session == nil { Self.current = self }
         ReadAloudRequests.shared.beginVoice(self)
         Task { await open() }
     }
@@ -67,7 +99,7 @@ final class VoiceScreenModel {
         generation += 1
         let mine = generation
         phase = .checking
-        if !VoiceChoiceMemory.systemVoiceAccepted(instance: instance, language: language),
+        if !inCar, !VoiceChoiceMemory.systemVoiceAccepted(instance: instance, language: language),
            let voices = try? await client.voices(instance) {
             guard mine == generation, !closed else { return }
             if (voices.voices[language.rawValue] ?? nil) == nil {
@@ -94,9 +126,19 @@ final class VoiceScreenModel {
         await start(generation)
     }
 
-    /// The problem's Download: the speech model, then the session.
+    /// CarPlay found it waiting on the voice picker: start with the system voice this time, without remembering that
+    /// as the choice (the session says which voice stands in).
+    /// Nothing is prompted on the iPhone while it is in the car.
+    func startWithSystemVoice() async {
+        guard phase == .choosingVoice, !closed else { return }
+        generation += 1
+        await start(generation, mayPrompt: false)
+    }
+
+    /// The problem's Download: the speech model, then the session. Only from that problem, for its language: a Download
+    /// tapped on a stale alert (the car's, the iPhone's) after something else moved on does nothing.
     func download(_ model: VoiceLanguage) async {
-        guard !closed else { return }
+        guard !closed, case .problem(let problem) = phase, problem.fix == .downloadModel(model) else { return }
         generation += 1
         let mine = generation
         phase = .downloading(model)
@@ -127,13 +169,15 @@ final class VoiceScreenModel {
 
     /// End, the screen closing, the chat changing: the session ends for good. The chat stays as it is.
     func close() async {
+        guard !closed else { return }
         closed = true
+        if Self.current === self { Self.current = nil }
         generation += 1
         await stopSession()
         ReadAloudRequests.shared.endVoice(self)
     }
 
-    private func start(_ mine: Int) async {
+    private func start(_ mine: Int, mayPrompt: Bool? = nil) async {
         let audioUse = IOSAudioUse.shared
         guard audioUse.claim(.voice) else {
             let message = switch audioUse.owner {
@@ -150,7 +194,8 @@ final class VoiceScreenModel {
         phase = .starting
         let made: VoiceSession
         do {
-            made = try await VoiceSetup.makeSession(client: client, instance: instance, cid: cid, language: language)
+            made = try await VoiceSetup.makeSession(client: client, instance: instance, cid: cid, language: language,
+                                                    mayPrompt: mayPrompt ?? !inCar)
         } catch {
             guard mine == generation, !closed else { return }
             phase = .problem(Self.problem(error))
@@ -174,6 +219,7 @@ final class VoiceScreenModel {
         }
         started = true
         session = made
+        Self.current = self                          // it holds the audio: it is the conversation open now
         VoiceDebug.current = made
         phase = .running
     }
@@ -234,7 +280,8 @@ struct VoiceScreen: View {
     init(client: APIClient, instance: String, cid: String? = nil, style: Style, close: @escaping () -> Void) {
         self.style = style
         self.close = close
-        _model = State(initialValue: VoiceScreenModel(client: client, instance: instance, cid: cid))
+        _model = State(initialValue: VoiceScreenModel.open(instance: instance, cid: cid)
+            ?? VoiceScreenModel(client: client, instance: instance, cid: cid))
     }
 
     var body: some View {
@@ -245,10 +292,13 @@ struct VoiceScreen: View {
             }
         }
         .onAppear { model.begin() }
-        // The screen gone (closed, the chat changed, an earlier chat opened over it): the session ends. The app going
-        // to the background or the iPhone locking removes no view, so it does not end there.
+        // Ended elsewhere (End in CarPlay): the screen goes too.
+        .onChange(of: model.closed) { _, closed in if closed { close() } }
+        // The screen gone (closed, the chat changed, an earlier chat opened over it): the session ends, unless CarPlay
+        // shows it too (there End or the car leaving ends it). The app going to the background or the iPhone locking
+        // removes no view, so it does not end there.
         .onDisappear {
-            Task { await model.close() }
+            if !model.shownInCar { Task { await model.close() } }
             close()
         }
         // Back from the system Settings with the permission given: try again without a tap.

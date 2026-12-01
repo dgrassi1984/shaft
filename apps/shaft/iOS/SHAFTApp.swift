@@ -39,9 +39,12 @@ struct SHAFTApp: App {
 @MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     let model = AppModel()
+    /// The one app delegate, for the CarPlay scene (UIKit makes its delegate by class name, with no way to hand it this).
+    private(set) static weak var shared: AppDelegate?
 
     override init() {
         super.init()
+        Self.shared = self
         let openChat: OpenInstanceChatIntent.ChatOpener = { [weak self] instance in
             self?.model.notificationTapped(instance: instance)
         }

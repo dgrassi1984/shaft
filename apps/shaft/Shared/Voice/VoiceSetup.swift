@@ -84,8 +84,9 @@ enum VoiceSetup {
     /// Ask for the microphone and speech permissions when not yet asked, then build a session for `instance`: the
     /// microphone, the instance's voice and this device's tuning. Debug builds take recorded files instead of the
     /// microphone when SHAFT_DEV_VOICE_FILES is set. Throws `VoiceStartProblem`. The caller calls `start()`.
+    /// `mayPrompt` false (CarPlay): a permission not yet asked is a problem, never a prompt.
     static func makeSession(client: APIClient, instance: String, cid: String? = nil,
-                            language: VoiceLanguage) async throws -> VoiceSession {
+                            language: VoiceLanguage, mayPrompt: Bool = true) async throws -> VoiceSession {
         #if DEBUG
         let hooks = try VoiceDevHooks.read()
         #else
@@ -93,7 +94,7 @@ enum VoiceSetup {
         #endif
         // A test hook stands in for the microphone, and on-device transcription of a file needs no permission (the
         // engine's own tests transcribe with none): nothing is asked, so no prompt stops a scripted run.
-        if hooks.files == nil && !hooks.silent { try await askPermissions() }
+        if hooks.files == nil && !hooks.silent { try await askPermissions(mayPrompt: mayPrompt) }
         try await checkModel(language)
 
         let graph = VoiceAudioGraph(silent: hooks.silent)
@@ -163,18 +164,23 @@ enum VoiceSetup {
 
     // MARK: - Permissions
 
-    /// The microphone and speech recognition: asked when not yet asked, a refusal said with Open Settings.
-    private static func askPermissions() async throws {
+    /// The microphone and speech recognition: asked when not yet asked (unless `mayPrompt` is false: then not yet
+    /// asked is a problem too), a refusal said with Open Settings.
+    private static func askPermissions(mayPrompt: Bool = true) async throws {
         switch VoicePermissions.microphone() {
         case .granted:
             break
         case .notDetermined:
+            guard mayPrompt else { throw notYetAllowed }
             guard await VoicePermissions.requestMicrophone() else { throw microphoneRefused }
         case .denied, .restricted:
             throw microphoneRefused
         }
         var speech = VoicePermissions.speechRecognition()
-        if speech == .notDetermined { speech = await VoicePermissions.requestSpeechRecognition() }
+        if speech == .notDetermined {
+            guard mayPrompt else { throw notYetAllowed }
+            speech = await VoicePermissions.requestSpeechRecognition()
+        }
         switch speech {
         case .granted:
             break
@@ -185,6 +191,13 @@ enum VoiceSetup {
             throw VoiceStartProblem(message: "SHAFT may not use speech recognition, so it cannot hear you. Allow "
                                         + "it in \(settingsPath("Speech Recognition")).", fix: .openSettings)
         }
+    }
+
+    /// CarPlay: the permission prompts show only on the iPhone's screen, and the car never asks the driver to use it:
+    /// it says what is missing.
+    private static var notYetAllowed: VoiceStartProblem {
+        VoiceStartProblem(message: "Voice mode has not been allowed the microphone and speech recognition yet.",
+                          fix: nil)
     }
 
     private static var microphoneRefused: VoiceStartProblem {
