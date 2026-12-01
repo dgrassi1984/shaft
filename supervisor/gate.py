@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import sandbox
+from . import redact, sandbox
 from .core import knob, positive_int
 
 GATE_TIMEOUT_S, _ = knob(
@@ -858,6 +858,7 @@ class Output(str):
     refused = False   # profile infrastructure unavailable: leave the change unsettled, never a failed check
     waits = False     # only the shared part's clock failed: hold the change on the code (#243)
     own_only = False  # the instance's own tests are the only check that failed (a template merge compares them, #243)
+    secret_leak = False  # settlement skips copies of candidate bytes containing credentials
     cause: str | None
     why: str
     failing: tuple[str, ...]
@@ -951,6 +952,32 @@ def failure_signatures(output: str) -> dict[str, str]:
     return out
 
 
+def _secret_leak(instance_root: Path, env_root: Path) -> str | None:
+    """A credential in candidate code that differs from the real worktree's committed code."""
+    from .core import git_wt
+
+    values = redact.instance_values(env_root)
+    if not values:
+        return None
+    needles = [(value.encode(), name) for value, name in values.items()]
+    for path, data in snapshot(instance_root).items():
+        if not isinstance(data, bytes):
+            continue
+        name = next((name for value, name in needles if value in data), None)
+        if name is None:
+            continue
+        before = git_wt(env_root, "cat-file", "blob", f"HEAD:{path}", check=False, text=False)
+        if before.returncode:
+            if git_wt(env_root, "check-ignore", "-q", "--", path, check=False).returncode == 0:
+                continue  # the commit would skip an ignored new file
+        elif before.stdout == data:
+            continue
+        safe_path, _ = redact.scrub(path, values)
+        safe_name, _ = redact.scrub(name, values)
+        return f"{safe_path}: contains instance secret {safe_name}"
+    return None
+
+
 def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
               env_root: Path | None = None, data_root: Path | None = None) -> tuple[bool, str]:
     """Supervisor invariants against this instance's code (trusted test code, run from the last commit — never from
@@ -979,6 +1006,15 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
     failing: list[str] = []
     recheck: list[str] = []
 
+    try:
+        leak = _secret_leak(instance_root, Path(data_root or env_root))
+    except (Exception, SystemExit) as e:
+        reason = "the gate could not check changed code for instance secrets"
+        return False, Output(f"== instance secrets ==\n{reason} ({type(e).__name__})", "baseline", reason)
+    if leak:
+        out = Output(f"== instance secrets ==\n{leak}", "candidate", leak)
+        out.secret_leak = True
+        return False, out
     try:
         tree, label = committed_tree()
     except Exception as e:   # fail closed: a change kept unsettled would pass ungated as the next run's baseline

@@ -483,8 +483,19 @@ def _snapshot(root: Path, code=_READ) -> dict:
         except TreeTooBig as e:   # never an empty snapshot: the run's code is then not checked, nor kept (_settle)
             log(f"{root.name}: code snapshot NOT taken: {e}")
             code = None
+    from . import redact
     return {"code": code, "journal": safe_read(root, JOURNAL, "", errors="replace"), "personality": pers,
-            "core": _core_of(pers)}
+            "core": _core_of(pers), "started": datetime.now(), "marks": redact.marks(root)}
+
+
+def _scrub_mind(name: str, root: Path, before: dict) -> None:
+    """Secret values and credential fields out of what the run wrote to its mind, before it is committed (#104). A
+    failure is logged, never the run's end."""
+    from . import redact
+    try:
+        redact.scrub_mind(name, root, before.get("started") or datetime.now(), before.get("marks"))
+    except Exception as e:
+        log(f"{name}: secrets NOT scrubbed from its mind files — {type(e).__name__}: {e}")
 
 
 def _uncommitted_code(root: Path) -> dict[str, bytes | None]:
@@ -1058,6 +1069,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     if kind == "live":
         from . import metrics
         metrics.after_cycle(name)
+    _scrub_mind(name, root, run["before"])
     commit_state(name, "measurement", [])
     return code
 
@@ -1177,8 +1189,11 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                 _tell(name, root, "code change held on my code (the shared tests ran out of time)", text)
         else:
             approved = None   # a failed gate records nothing: the record before it is what was put back
-            saved = _keep_rejected(name, rejected_to, after, touched) if rejected_to else ""
-            mine, not_mine = _keep_for_instance(root, after, touched)
+            if getattr(test_log, "secret_leak", False):   # #104: no copy of a secret into notes/ or the mind store
+                saved, mine, not_mine = "", "", "it held one of my secrets"
+            else:
+                saved = _keep_rejected(name, rejected_to, after, touched) if rejected_to else ""
+                mine, not_mine = _keep_for_instance(root, after, touched)
             _put_back(name, root, before["code"], touched)
             back = gate.revert_config(root, list(config_writes))
             undone = touched + ([f"config.env ({', '.join(back)})"] if back else [])
@@ -1234,6 +1249,7 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
         (SUP_DIR / "code_changes").mkdir(parents=True, exist_ok=True)
         with (SUP_DIR / "code_changes" / f"{name}.jsonl").open("a") as f:
             f.write(json.dumps(record) + "\n")
+    _scrub_mind(name, root, before)
     committed = commit_state(name, kind, kept, note=note, gated=after)
     _check_kept(name, root, after, kept)
     if approved is not None:
