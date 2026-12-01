@@ -24,7 +24,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import core, messages
+from . import core, messages, redact
 from .core import SUP_DIR, instance_names, instance_root, log, safe_write_bytes
 
 SENDER = KIND = "claude"
@@ -41,7 +41,6 @@ TRUST = ("written by Claude in the operator's own session, at his request — no
 FORBIDDEN_PARTS = {".ssh", ".gnupg", ".aws", ".netrc", "keychains", "secrets", ".supervisor", ".git"}
 FORBIDDEN_NAME = re.compile(r"(?i)^(\.env.*|.*\.(pem|key|p12|pfx|keychain-db)|id_(rsa|ed25519|ecdsa|dsa).*|"
                             r"credentials(\.json)?|\.npmrc|\.pypirc)$")
-SECRET_MIN = 8          # a configured value shorter than this is a setting (a port, a flag), not a credential
 
 
 class Refused(ValueError):
@@ -58,22 +57,13 @@ def instances() -> list[str]:
 
 def secret_values() -> list[str]:
     """The supervisor's own secrets, by value: none of them ever leaves in a note, whatever pattern it has."""
-    return sorted({v for v in core.secrets_env().values() if len(v) >= SECRET_MIN}, key=len, reverse=True)
+    return sorted(redact.secret_values(), key=len, reverse=True)
 
 
 def scrub(text: str, values: list[str] | None = None) -> tuple[str, int]:
-    """(text with secrets replaced by [secret removed], how many): the supervisor's own secret values, then the
-    usual key shapes (recap.SECRETS: bearer and key=value pairs, JWTs, GitHub and sk- keys)."""
-    from .recap import SECRETS
-    count = 0
-    for v in secret_values() if values is None else values:
-        if v in text:
-            count += text.count(v)
-            text = text.replace(v, "[secret removed]")
-    for pattern, repl in SECRETS:
-        text, n = pattern.subn(repl.replace("[redacted]", "[secret removed]"), text)
-        count += n
-    return text, count
+    """Return the scrubbed note and the number of replacements."""
+    values = secret_values() if values is None else values
+    return redact.scrub(text, dict.fromkeys(values, ""), replacement="[secret removed]")
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -163,7 +153,8 @@ def send(name: str, title: str, text: str, files: list[str] | None = None) -> di
     if not granted(name):
         raise Refused(f"{name} does not take notes from Claude (the operator turns it on: shaft claude-notes {name} on, "
                       f"or the Access page); instances that do: {', '.join(instances()) or 'none'}")
-    values = secret_values()
+    root = instance_root(name)
+    values = list(redact.secret_values(root))
     title, m = scrub(" ".join(str(title or "").split()), values)       # scrubbed whole, then cut: no key half kept
     title = title[:TITLE_CHARS]
     text, n = scrub(str(text or "").strip(), values)
@@ -173,7 +164,6 @@ def send(name: str, title: str, text: str, files: list[str] | None = None) -> di
     removed += n + m
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + f"\n[… cut at {MAX_CHARS} characters]"
-    root = instance_root(name)
     with core._grant_lock(name, "claude-notes"):    # the hour's count and the delivery, one sender at a time
         since = datetime.fromtimestamp(time.time() - 3600).isoformat(timespec="seconds")
         recent = sum(1 for r in messages.history() if r["to"] == name and r.get("kind") == KIND and r["ts"] >= since)

@@ -352,6 +352,8 @@ def _one_at_a_time():
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise AlreadyRunning("another `shaft deploy` is running") from None
+        now = time.time()
+        os.utime(f.fileno(), (now, now))   # the watchdog measures the age of this lock only while held
         yield
 
 

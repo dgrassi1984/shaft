@@ -33,7 +33,7 @@ from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import judge
+from . import judge, redact
 from .core import NETWORK_ERRORS, NO_FALLBACK, any_model, fallback_model, jsonl_lines, knob, whole
 
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36"
@@ -1626,8 +1626,9 @@ class Broker:
         if tool in GCHAT_TOOLS:
             result = _gchat_capped(result)
         shown = {k: ("[value withheld]" if tool == "secret_set" and k == "value" else v) for k, v in args.items()}
-        brief = json.dumps(shown, ensure_ascii=False)[:160]
-        status = "ok" if result["ok"] else f"ERROR {result['error'][:200]}"
+        values = self._log_values()
+        brief = redact.scrub(json.dumps(shown, ensure_ascii=False), values)[0][:160]
+        status = "ok" if result["ok"] else f"ERROR {redact.scrub(result['error'], values)[0][:200]}"
         if tool in GCHAT_TOOLS:   # its arguments and errors can quote Chat: names, handles and the error's class only
             brief, status = _gchat_brief(tool, args, result["ok"]), "ok" if result["ok"] else f"ERROR {failure}"
         if tool in MEETING_TOOLS:
@@ -1635,7 +1636,7 @@ class Broker:
         if tool in SHORTCUT_TOOLS:   # a shortcut's error can quote its input or output: the error's class only
             status = "ok" if result["ok"] else f"ERROR {failure}"
         if tool == "shortcut_run":   # the shortcut and the input's size: never the input's or output's text
-            brief = json.dumps({"shortcut": str(args.get("shortcut", ""))[:80],
+            brief = json.dumps({"shortcut": redact.scrub(str(args.get("shortcut", "")), values)[0][:80],
                                 "input_chars": len(str(args.get("input") or "")),
                                 "input_file": str(args.get("input_file") or "")[:80]}, ensure_ascii=False)
         if tool in MAIL_DRAFT_TOOLS:
@@ -1747,7 +1748,16 @@ class Broker:
         if not self.as_of and not isinstance(self, ReplayBroker):
             self._current_action = actions.refuse(self.name, tool, args, reason)
 
+    def _log_values(self) -> dict[str, str]:
+        """The values broker.log never shows (#104). A broker built without keys (tests, replays) has none of its own;
+        an unreadable key store still leaves the credential-field patterns, never a failed call."""
+        try:
+            return redact.secret_values(self._keys_root(), env=getattr(self, "secrets", None) or {})
+        except (Exception, SystemExit):
+            return {}
+
     def _log(self, line: str) -> None:
+        line, _ = redact.scrub(line, self._log_values())
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         with self.log_path.open("a") as f:
             f.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {line}\n")

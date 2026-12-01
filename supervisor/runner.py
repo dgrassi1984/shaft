@@ -483,8 +483,19 @@ def _snapshot(root: Path, code=_READ) -> dict:
         except TreeTooBig as e:   # never an empty snapshot: the run's code is then not checked, nor kept (_settle)
             log(f"{root.name}: code snapshot NOT taken: {e}")
             code = None
+    from . import redact
     return {"code": code, "journal": safe_read(root, JOURNAL, "", errors="replace"), "personality": pers,
-            "core": _core_of(pers)}
+            "core": _core_of(pers), "started": datetime.now(), "marks": redact.marks(root)}
+
+
+def _scrub_mind(name: str, root: Path, before: dict) -> None:
+    """Secret values and credential fields out of what the run wrote to its mind, before it is committed (#104). A
+    failure is logged, never the run's end."""
+    from . import redact
+    try:
+        redact.scrub_mind(name, root, before.get("started") or datetime.now(), before.get("marks"))
+    except Exception as e:
+        log(f"{name}: secrets NOT scrubbed from its mind files — {type(e).__name__}: {e}")
 
 
 def _uncommitted_code(root: Path) -> dict[str, bytes | None]:
@@ -907,12 +918,50 @@ def _record_cycle(name: str) -> None:
         log(f"{name}: its cycle could not be recorded in schedule.json — {type(e).__name__}: {e}")
 
 
+DRIVEN_LINGER_S = 15   # how long a driven run's output may stay open after the agent itself has exited
+DRIVEN_POLL_S = 2      # how often the bound on a driven run looks
+
+
+def _bound_driven(name: str, kind: str, proc: subprocess.Popen, root: Path, budget: int | None,
+                  overran: threading.Event) -> tuple[threading.Event, threading.Thread]:
+    """Bound a driven run (#102), whose driver reads the agent's output until it closes: past `budget` the run is
+    ended and `overran` set; and once the agent has exited, output still held open after DRIVEN_LINGER_S (something
+    it started kept the pipe) is ended too, so the driver returns and the run lock is let go. Set the returned event
+    when the driver is back and join the thread; the watch then stops. It waits on that event, never time.sleep (see api's sweeper)."""
+    done = threading.Event()
+
+    def watch() -> None:
+        ends = time.monotonic() + budget if budget else None
+        exited = None
+        while not done.wait(DRIVEN_POLL_S):
+            now = time.monotonic()
+            if proc.poll() is not None:
+                exited = exited or now
+                if now - exited > DRIVEN_LINGER_S:
+                    log(f"{name}: {kind} exited but its output was still held open; ended what held it")
+                    _end_run(proc, root)
+                    return
+            elif ends is not None and now > ends:
+                overran.set()
+                log(f"{name}: {kind} still running after its {budget}s budget; ending it")
+                _end_run(proc, root)
+                return
+
+    thread = threading.Thread(target=watch, daemon=True, name=f"bound-{name}")
+    thread.start()
+    return done, thread
+
+
 def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: bool,
          output: list[str] | None = None, driver=None, held: _Held | None = None, talk_id: str | None = None) -> int:
     log(f"{name}: start {kind} {describe_knobs()}")
     _clean_tmp(root)
     run = {"before": _snapshot(root, _reconcile(name, root)), "seen": 0, "cseen": 0}
-    budget = None if interactive else (SLEEP_TIMEOUT_S if kind == "sleep" else CYCLE_TIMEOUT_S)
+    # A terminal talk is a whole conversation and has no budget. A driven reply (kind "api": one turn of a chat) does:
+    # it holds the instance's run lock, and one that never ended held it from 13:12 to 22:27 (2026-11-24, #102), so
+    # every wake of the instance, the due promises' among them, was skipped for nine hours.
+    budget = (CYCLE_TIMEOUT_S if driver and kind == "api" else None) if interactive else (
+        SLEEP_TIMEOUT_S if kind == "sleep" else CYCLE_TIMEOUT_S)
     broker, cmd, env = _launch(name, root, kind, agent_args, budget, run["before"].get("code"), talk_id=talk_id)
     run["deadline"] = float(env["SHAFT_DEADLINE"]) if env.get("SHAFT_DEADLINE") else None
     # In a conversation Ctrl-C belongs to the agent (it ends the talk and writes its journal
@@ -929,11 +978,20 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             _trap_stop(old_stop)
         if driver:
             proc = _popen(cmd, root, env)
+            overran = threading.Event()
+            watcher, watching = _bound_driven(name, kind, proc, root, budget, overran)
             try:
                 driver(proc)
+            except Exception:
+                if not overran.is_set():   # the driver failing because the bound ended the run is that end (124)
+                    raise
             finally:
+                watcher.set()
+                watching.join(timeout=30)   # its own ending of the run is over before _finish ends it again
                 _finish(proc, root)
             code = proc.returncode
+            if overran.is_set():
+                raise subprocess.TimeoutExpired(cmd, budget)
         else:
             proc = _start(cmd, root, env, output is not None, interactive)
             take_back, readers = None, []
@@ -1016,6 +1074,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     if kind == "live":
         from . import metrics
         metrics.after_cycle(name)
+    _scrub_mind(name, root, run["before"])
     commit_state(name, "measurement", [])
     return code
 
@@ -1135,8 +1194,11 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                 _tell(name, root, "code change held on my code (the shared tests ran out of time)", text)
         else:
             approved = None   # a failed gate records nothing: the record before it is what was put back
-            saved = _keep_rejected(name, rejected_to, after, touched) if rejected_to else ""
-            mine, not_mine = _keep_for_instance(root, after, touched)
+            if getattr(test_log, "secret_leak", False):   # #104: no copy of a secret into notes/ or the mind store
+                saved, mine, not_mine = "", "", "it held one of my secrets"
+            else:
+                saved = _keep_rejected(name, rejected_to, after, touched) if rejected_to else ""
+                mine, not_mine = _keep_for_instance(root, after, touched)
             _put_back(name, root, before["code"], touched)
             back = gate.revert_config(root, list(config_writes))
             undone = touched + ([f"config.env ({', '.join(back)})"] if back else [])
@@ -1192,6 +1254,7 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
         (SUP_DIR / "code_changes").mkdir(parents=True, exist_ok=True)
         with (SUP_DIR / "code_changes" / f"{name}.jsonl").open("a") as f:
             f.write(json.dumps(record) + "\n")
+    _scrub_mind(name, root, before)
     committed = commit_state(name, kind, kept, note=note, gated=after)
     _check_kept(name, root, after, kept)
     if approved is not None:

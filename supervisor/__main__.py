@@ -1932,6 +1932,11 @@ def main(argv: list[str]) -> int:
                    "(default: the sleep's and a cycle's budgets, SHAFT_SLEEP_TIMEOUT_S + SHAFT_CYCLE_TIMEOUT_S)")
     p.add_argument("--wait", action="store_true", help="restart: return once the new scheduler runs (or it gave up)")
     p.add_argument("--cancel", action="store_true", help="restart: withdraw a pending restart")
+    p = sub.add_parser("redact", help="scrub secret values and credential fields from all of an instance's journal, "
+                                      "episodes and messages, under its run lock (each run scrubs what it wrote itself)")
+    p.add_argument("name")
+    p = sub.add_parser("watchdog", help="check the scheduler from its independent launchd job")
+    p.add_argument("action", choices=["check"])
     p = sub.add_parser("top", help="live view of every instance, the services and the messages between instances; "
                                    "starts a cycle for an idle one (q quits)")
     p.add_argument("--once", action="store_true", help="print one snapshot as text and exit")
@@ -2495,6 +2500,22 @@ def _dispatch(args, parser) -> int:
         if args.action == "restart":
             return autonomy.restart(args.within, args.wait, args.cancel)
         return autonomy.autonomy(args.action)
+    if args.cmd == "redact":
+        from . import core as _core, redact
+        try:
+            with run_lock(args.name, wait=False, kind="redact"):
+                n = redact.scrub_mind(args.name, _core.instance_root(args.name), datetime(2000, 1, 1),
+                                      {"memory/journal.md": 0})
+                if n:
+                    _core.commit_state(args.name, "redact", [])
+        except Busy:
+            print(f"{args.name} is awake ({busy_with(args.name)}); run this again when it is not", file=sys.stderr)
+            return 1
+        print(f"{args.name}: {n} secret value(s) redacted")
+        return 0
+    if args.cmd == "watchdog":
+        from . import watchdog
+        return watchdog.check()
     if args.cmd == "status":
         return cmd_status(args.names or instance_names())
     if args.cmd == "log":

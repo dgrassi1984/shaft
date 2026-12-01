@@ -10,7 +10,16 @@ SHAFT runs from the primary checkout (the clone you installed from, on `main`) a
 - the long-running launchd services (`com.shaft.scheduler`, `com.shaft.web`, `com.shaft.api`, `com.shaft.telegram`,
   `com.shaft.model`, `com.shaft.embed`, `com.shaft.listen`)
   keep the code they started with until restarted;
+- `com.shaft.watchdog` runs `shaft watchdog check` at login and every five minutes. It stays installed through
+  deploys and scheduler restarts. `shaft autonomy on` installs it and `shaft autonomy off` removes it.
+  To add it to an existing install with a current scheduler, rerun `shaft install`.
 - template fixes reach an instance only through `shaft update`, under its run lock.
+
+After 15 minutes without a healthy scheduler, the watchdog tries to restart it once. If it is still unhealthy,
+the watchdog sends one APNs alert to each paired device with native push configured and a follow-up when the
+scheduler ticks again. A deploy or scheduler drain gets up to 30 minutes from its start. On scheduler startup
+after a gap longer than 15 minutes, each affected instance gets one catch-up note listing its due operator
+commitments and pending reminders.
 
 `shaft deploy TAG --json` runs the steps and the checks below as one command, one JSON line per step (the Mac app's
 Settings → Services → Update server runs it, after `shaft deploy --check --json` found a newer release). Each release

@@ -82,7 +82,7 @@ def _default_runner(step: str, operator: str, email: str | None) -> str:
     if step == "web":   # needs the api step's operator@local login
         return RUNNING if _web_right() else _verb(web.command, "on", local=True)
     if autonomy.service_current("scheduler"):
-        return RUNNING
+        return RUNNING if autonomy.loaded("watchdog") else _verb(autonomy.service, "watchdog", "on")
     return _verb(autonomy.autonomy, "on")   # no instances yet: the scheduler schedules nothing, harmlessly
 
 
