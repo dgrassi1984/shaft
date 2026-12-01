@@ -11,6 +11,8 @@ import UIKit
 /// once a card waits) and Send, or Stop while a reply runs and nothing waits to be sent (`ComposerAction`). With
 /// something to send, a chevron beside Send opens "More ways to send", as on the web: Queue after reply (only while
 /// replying) and Next cycle with when that is. On iOS, a long press on Send also opens these choices.
+/// 🎙 beside Send dictates into the field (`ComposerDictation`): tap to start and again to stop; its menu (a long press
+/// on iOS, a right-click on the Mac) picks English or Italian.
 /// The draft (text, cards, files) is the instance's and survives a quit.
 struct ComposerView: View {
     /// The tallest the field grows before it scrolls: a third of the visible height.
@@ -18,7 +20,9 @@ struct ComposerView: View {
     @Environment(ChatScreenModel.self) private var screen
     @Environment(InstancesStore.self) private var store
     @Environment(FilePreview.self) private var preview
+    @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .body) private var scaledDisc: CGFloat = 32
     @State private var textHeight: CGFloat = 40
     @State private var picking = false
@@ -26,6 +30,9 @@ struct ComposerView: View {
     @State private var importing = false
     @State private var sending = false
     @State private var stopping = false
+    @State private var dictation = ComposerDictation()
+    /// Dictation's language with this instance: voice mode's, switched from 🎙's menu (VoicePreferences).
+    @State private var dictationLanguage: VoiceLanguage?
     @FocusState private var focusedAnswer: Int?
 
     /// The button's disc grows with the text, up to what the capsule can hold beside the field at the largest sizes.
@@ -45,6 +52,8 @@ struct ComposerView: View {
     private var chat: ChatStore { screen.chat }
     private var replying: Bool { chat.feed?.reply != nil }
     private var nextCycle: String { store.row(screen.instance)?.nextCycle ?? "" }
+    private var language: VoiceLanguage { dictationLanguage ?? VoicePreferences.language(for: screen.instance) }
+
     /// A reply the server will not stop leaves the button as an idle Send.
     private var action: ComposerAction {
         ComposerAction.primary(hasContent: !chat.draft.isEmpty, replying: replying && chat.content?.canStop == true)
@@ -82,6 +91,7 @@ struct ComposerView: View {
                 HStack(alignment: .bottom, spacing: 0) {
                     attachMenu.padding(.bottom, controlLift)
                     field($chat.draft.text)
+                    dictateButton.padding(.bottom, controlLift)
                     if !chat.draft.isEmpty {
                         moreWaysToSend.padding(.bottom, controlLift)
                     }
@@ -136,12 +146,52 @@ struct ComposerView: View {
             focusedAnswer = index
             screen.focusQuoteRequest = nil
         }
+        .onChange(of: chat.draft.text) { _, text in dictation.draftChanged(to: text) }
+        .onChange(of: screen.dictateRequest) { toggleDictation() }
+        #if DEBUG
+        .onAppear { ComposerDictation.shown = dictation }
+        #endif
+        // The microphone never runs on behind you: not in the background, not for a chat no longer on show.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { Task { await dictation.stop() } }
+        }
+        .onChange(of: ObjectIdentifier(chat)) { Task { await dictation.stop() } }
+        .onDisappear { Task { await dictation.stop() } }
+        .alert("Dictation", isPresented: problemShown, presenting: dictation.problem) { problem in
+            switch problem.fix {
+            case .openSettings:
+                Button("Open Settings") { if let url = VoiceSystemSettings.url { openURL(url) } }
+            case .downloadModel(let model):
+                Button("Download") { Task { await dictation.download(model, chat: chat) } }
+            case nil:
+                EmptyView()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { problem in
+            Text(problem.message)
+        }
+    }
+
+    private var problemShown: Binding<Bool> {
+        Binding(get: { dictation.problem != nil }, set: { if !$0 { dictation.problem = nil } })
+    }
+
+    /// What the empty field says: that it listens, or that the speech model is on its way.
+    private var placeholder: String {
+        switch dictation.phase {
+        case .listening, .starting:
+            return String(localized: "Listening…")
+        case .downloading(let model):
+            let done = VoiceModelDownload.shared.fraction.map { " \(Int(($0 * 100).rounded()))%" } ?? ""
+            return String(localized: "Downloading the \(VoiceLabels.language(model)) speech model…\(done)")
+        case .idle:
+            return !chat.draft.quotes.isEmpty ? String(localized: "Anything else…")
+                : String(localized: "Message \(screen.instance)")
+        }
     }
 
     private func field(_ text: Binding<String>) -> some View {
-        ComposerTextView(text: text, height: $textHeight,
-                         placeholder: !chat.draft.quotes.isEmpty ? String(localized: "Anything else…")
-                             : String(localized: "Message \(screen.instance)"),
+        ComposerTextView(text: text, height: $textHeight, placeholder: placeholder,
                          maxHeight: maxHeight, focusRequest: screen.focusComposerRequest,
                          onKey: { key in send(key == .send ? .now : .queue) },
                          onPaste: { providers in
@@ -176,6 +226,79 @@ struct ComposerView: View {
         .iconMenu()
         .accessibilityLabel("Attach files")
         .accessibilityHint("Also Queue after reply and Next cycle")
+    }
+
+    /// 🎙: tap starts dictating (stop while it listens); its menu picks the language.
+    private var dictateButton: some View {
+        Group {
+            #if os(macOS)
+            Button(action: toggleDictation) { dictateFace }
+                .buttonStyle(.plain)
+                .contextMenu { languageChoices }
+            #else
+            Menu { languageChoices } label: { dictateFace } primaryAction: { toggleDictation() }
+                .iconMenu()
+            #endif
+        }
+        .disabled(sending)
+        .help(dictation.isActive ? "Stop dictation" : "Dictate in \(VoiceLabels.language(language))")
+        .accessibilityLabel(dictation.isActive ? "Stop dictation" : "Dictate")
+        .accessibilityValue(VoiceLabels.language(language))
+        #if os(macOS)
+        .accessibilityHint("Right-click to dictate in another language")
+        #else
+        .accessibilityHint("Touch and hold to dictate in another language")
+        #endif
+    }
+
+    @ViewBuilder
+    private var dictateFace: some View {
+        Group {
+            switch dictation.phase {
+            case .starting, .downloading:
+                ProgressView().controlSize(.small)
+            case .listening:
+                Image(systemName: "waveform")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Color.brand)
+                    .symbolEffect(.variableColor.iterative, isActive: !reduceMotion)
+            case .idle:
+                Image(systemName: "mic")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Color.textSecondary)
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .frame(width: control, height: control)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var languageChoices: some View {
+        ForEach(VoiceLanguage.allCases, id: \.self) { choice in
+            Button {
+                switchLanguage(to: choice)
+            } label: {
+                if choice == language {
+                    Label(VoiceLabels.language(choice), systemImage: "checkmark")
+                } else {
+                    Text(VoiceLabels.language(choice))
+                }
+            }
+        }
+    }
+
+    private func toggleDictation() {
+        Task { await dictation.toggle(chat: chat, language: language) }
+    }
+
+    /// Remembered for the instance, as voice mode's EN/IT is; dictating already, it goes on in the new language.
+    private func switchLanguage(to new: VoiceLanguage) {
+        guard new != language else { return }
+        VoicePreferences.setLanguage(new, for: screen.instance)
+        dictationLanguage = new
+        guard dictation.isActive else { return }
+        Task { await dictation.start(chat: chat, language: new) }
     }
 
     private var moreWaysToSend: some View {
@@ -291,6 +414,8 @@ struct ComposerView: View {
         if focusedAnswer != nil { screen.focusComposerRequest += 1 }
         #endif
         Task {
+            // What is sent is what the field shows: dictation stops first, its last words kept.
+            await dictation.stop()
             await chat.send(mode: mode)
             sending = false
         }

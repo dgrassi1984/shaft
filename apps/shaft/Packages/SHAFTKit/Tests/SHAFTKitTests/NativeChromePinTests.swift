@@ -197,6 +197,16 @@ struct NativeChromePinTests {
         #expect(!source.contains("HardwareKeyboard"))
     }
 
+    /// Dictation: 🎙 sits beside the ways to send without displacing them, and what is sent is what the field shows
+    /// (dictation stops, its last words kept, before the send reads the draft).
+    @Test func dictationSitsBesideSendAndStopsBeforeASend() throws {
+        let source = try shared("Shared/Composer/ComposerView.swift")
+        #expect(source.contains("field($chat.draft.text)\n                    dictateButton.padding(.bottom, controlLift)\n                    if !chat.draft.isEmpty {"))
+        #expect(source.contains("await dictation.stop()\n            await chat.send(mode: mode)"))
+        #expect(source.contains(".onChange(of: scenePhase)"))
+        #expect(source.contains(".onDisappear { Task { await dictation.stop() } }"))
+    }
+
     /// Bug: Queue after reply and Next cycle were hidden behind a long press on Send and the + menu.
     @Test func theWaysToSendAreVisibleBesideSendNotOnlyBehindALongPress() throws {
         let source = try shared("Shared/Composer/ComposerView.swift")

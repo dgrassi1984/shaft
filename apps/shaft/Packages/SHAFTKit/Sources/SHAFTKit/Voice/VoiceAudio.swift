@@ -47,7 +47,8 @@ public enum VoiceAudioError: Error, LocalizedError, Equatable, Sendable {
 /// The one audio engine of a voice session: the microphone input with voice processing (echo cancellation), and three
 /// players into the main mixer — the instance's speech, the working sound, the earcons. `silent` (tests): the main
 /// mixer's output volume is 0 and the input node is never touched, so nothing is heard and no microphone permission
-/// is asked. On iOS the audio session is `.playAndRecord` / `.voiceChat` while the graph runs.
+/// is asked. On iOS the audio session is `.playAndRecord` / `.voiceChat` while the graph runs (`.default` with no echo
+/// cancellation: dictation).
 ///
 /// The graph keeps itself going while a session runs (M3):
 /// - an engine configuration change (the system stopped the engine because a device's format changed: AirPods in or
@@ -68,6 +69,9 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     static let playerFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
 
     public let silent: Bool
+    /// Voice processing on the microphone (echo cancellation), for a voice session that speaks while it listens. Off
+    /// for dictation, which plays nothing: voice processing would duck every other app's sound while you dictate.
+    public let echoCancellation: Bool
     let engine = AVAudioEngine()
     let speechPlayer = AVAudioPlayerNode()
     let workingPlayer = AVAudioPlayerNode()
@@ -102,8 +106,9 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     }()
     private var observers: [NSObjectProtocol] = []
 
-    public init(silent: Bool = false) {
+    public init(silent: Bool = false, echoCancellation: Bool = true) {
         self.silent = silent
+        self.echoCancellation = echoCancellation
         observe()
     }
 
@@ -134,7 +139,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             if running && !interrupted && engine.isRunning { return false }
             try activateSession()
             if !built {
-                if !silent {
+                if !silent && echoCancellation {
                     do {
                         try engine.inputNode.setVoiceProcessingEnabled(true)
                     } catch {
@@ -315,7 +320,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             if silent {
                 try session.setCategory(.ambient, mode: .default, options: [.mixWithOthers])
             } else {
-                try session.setCategory(.playAndRecord, mode: .voiceChat,
+                try session.setCategory(.playAndRecord, mode: echoCancellation ? .voiceChat : .default,
                                         options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker])
             }
             try session.setActive(true)

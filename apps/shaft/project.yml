@@ -85,11 +85,12 @@ targets:
         UIBackgroundModes: [remote-notification, audio]
         NSSupportsLiveActivities: true
         NSMicrophoneUsageDescription: >-
-          SHAFT uses the microphone for voice mode and meeting recordings. Voice mode sends only the transcript.
+          SHAFT uses the microphone for voice mode, dictation and meeting recordings. Voice mode and dictation send
+          only the transcript.
           When you record a meeting, SHAFT sends the recording to your paired SHAFT server.
         NSSpeechRecognitionUsageDescription: >-
-          SHAFT turns what you say into text on this iPhone while voice mode is open. The audio stays on the device:
-          only the transcript is sent, as your message.
+          SHAFT turns what you say into text on this iPhone while voice mode is open or you dictate a message. The
+          audio stays on the device: only the transcript is sent, as your message.
         # shaft://chat/<instance> opens that chat, as a notification tap does (SHAFTApp.onOpenURL).
         CFBundleURLTypes:
           - CFBundleURLName: $(SHAFT_BUNDLE_PREFIX).shaft
@@ -168,16 +169,16 @@ targets:
         SHAFTKeychainAccessGroup: $(SHAFT_KEYCHAIN_GROUP)
         # Voice mode and meeting recording: asked when either first starts.
         NSMicrophoneUsageDescription: >-
-          SHAFT listens while voice mode is open, so you can talk with an instance; that audio stays on this Mac and
-          only the transcript is sent. When you record a meeting, the recording goes to your SHAFT server and nowhere
+          SHAFT listens while voice mode is open or you dictate a message, so you can talk with an instance; that
+          audio stays on this Mac and only the transcript is sent. When you record a meeting, the recording goes to your SHAFT server and nowhere
           else.
         # Meeting recording (online): the other participants, through the sound other apps play.
         NSAudioCaptureUsageDescription: >-
           SHAFT records the sound of your call while you record a meeting, so the transcript has everyone who spoke.
           The recording goes to your SHAFT server and nowhere else.
         NSSpeechRecognitionUsageDescription: >-
-          SHAFT turns what you say into text on this Mac while voice mode is open. The audio stays on the device: only
-          the transcript is sent, as your message.
+          SHAFT turns what you say into text on this Mac while voice mode is open or you dictate a message. The audio
+          stays on the device: only the transcript is sent, as your message.
         # shaft://chat/<instance> opens that chat, as a notification click does (MacRoot.onOpenURL).
         CFBundleURLTypes:
           - CFBundleURLName: $(SHAFT_BUNDLE_PREFIX).shaft

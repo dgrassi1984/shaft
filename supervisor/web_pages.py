@@ -91,6 +91,7 @@ ICON_PATHS = {
     "up": '<path d="m18 15-6-6-6 6"/>',
     "send": '<path d="M12 19V5M5 12l7-7 7 7"/>',
     "attach": '<path d="m21 11-8.6 8.6a5 5 0 0 1-7-7l8.5-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/>',
+    "mic": '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/>',
     "stop": '<rect x="6" y="6" width="12" height="12" rx="2.5"/>',
     "pause": '<rect x="6.5" y="5" width="3.5" height="14" rx="1"/><rect x="14" y="5" width="3.5" height="14" rx="1"/>',
     "sleep": '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/>',

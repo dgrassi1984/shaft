@@ -139,6 +139,7 @@ final class VoiceScreenModel {
             let message = switch audioUse.owner {
             case .meeting: IOSAudioUse.meetingInProgress
             case .readAloud: "Read-aloud is still stopping. Try voice mode again in a moment."
+            case .dictation: "Dictation is using the microphone. Stop it before starting voice mode."
             default: "Voice mode is already in use."
             }
             phase = .problem(VoiceStartProblem(message: message, fix: nil))

@@ -123,7 +123,9 @@ final class MeetingRecorder {
     func start(online: Bool) async {
         guard !isRecording, !starting else { return }
         guard IOSAudioUse.shared.claim(.meeting) else {
-            phase = .failed("End voice mode before recording a meeting: its replies would be recorded too.")
+            phase = .failed(IOSAudioUse.shared.owner == .dictation
+                ? "Stop dictating before recording a meeting."
+                : "End voice mode before recording a meeting: its replies would be recorded too.")
             return
         }
         starting = true

@@ -801,6 +801,15 @@ form.composer .cbox textarea { flex: 1 1 auto; min-width: 0; border: 0; backgrou
     min-height: 40px; padding: .55rem .3rem; line-height: 1.35; resize: none; }
 .composer label.pick.iconbtn { color: var(--dim); border-radius: 50%; }
 .composer label.pick.iconbtn:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.composer .dictate { flex: none; color: var(--dim); border-radius: 50%; }
+.composer .dictate.listening { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  .composer .dictate.listening { animation: dictation-pulse 1.6s ease-out infinite; }
+  @keyframes dictation-pulse {
+    from { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+    to { box-shadow: inset 0 0 0 2px transparent; }
+  }
+}
 .composer .sendgroup { display: flex; align-items: center; gap: 0; flex: none; border: 1px solid var(--line); border-radius: 999px; }
 .composer button.send { width: 36px; height: 36px; min-width: 36px; min-height: 36px; margin: 0; border: 0; border-radius: 0 999px 999px 0;
     background: var(--accent); color: #fff; }

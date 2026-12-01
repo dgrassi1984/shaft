@@ -122,9 +122,11 @@ final class IOSMeetingRecorder {
     func start() async {
         guard recording == nil, !starting else { return }
         guard audioUse.claim(.meeting) else {
-            problem = audioUse.owner == .readAloud
-                ? "Read-aloud is still stopping. Tap Record again in a moment."
-                : "End voice mode before recording a meeting."
+            problem = switch audioUse.owner {
+            case .readAloud: "Read-aloud is still stopping. Tap Record again in a moment."
+            case .dictation: "Stop dictating before recording a meeting."
+            default: "End voice mode before recording a meeting."
+            }
             return
         }
         starting = true
