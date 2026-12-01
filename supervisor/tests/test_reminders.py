@@ -1,6 +1,4 @@
-"""Reminders (supervisor/reminders.py): the supervisor's store, the instance's broker tools behind the operator's
-per-instance switch, falling due (the instance is always told, the operator only when asked, each fire time once),
-and the app API the apps and web read."""
+"""Reminder storage, broker tools, due delivery to the operator and instance, and the app API."""
 from __future__ import annotations
 
 import io
@@ -64,13 +62,34 @@ class RemindersTest(test_app_api.AppTest):
         self.assertFalse(exam.call("reminder_list", {})["ok"])
 
     # -- the instance's tools ----------------------------------------------------------------------------------------
+    def test_regression_an_instance_made_reminder_always_notifies_the_operator(self):
+        self.switch(True)
+        row = self.make()
+        self.assertIs(row["notify_operator"], True)
+        spec = broker.SPECS["reminder_create"]["function"]
+        self.assertNotIn("notify_operator", spec["parameters"]["properties"])
+
+    def test_reminder_create_describes_operator_use_and_where_follow_ups_belong(self):
+        description = broker.SPECS["reminder_create"]["function"]["description"]
+        for phrase in ("for the operator only", "goals", "notes", "commit_to"):
+            self.assertIn(phrase, description)
+
+    def test_an_instance_cannot_update_a_reminder_to_disable_operator_notifications(self):
+        self.switch(True)
+        row = self.make()
+        spec = broker.SPECS["reminder_update"]["function"]
+        self.assertNotIn("notify_operator", spec["parameters"]["properties"])
+        result = self.broker.call("reminder_update", {"id": row["id"], "notify_operator": False})
+        self.assertFalse(result["ok"], result)
+        self.assertIn("notify_operator", result["error"])
+        self.assertIs(reminders.get(row["id"])["notify_operator"], True)
+
     def test_create_list_update_complete(self):
         self.switch(True)
-        row = self.make(body="the Q4 deck", notify_operator=True)
-        self.assertEqual((row["status"], row["created_by"], row["notify_operator"]), ("open", "instance", True))
+        row = self.make(body="the Q4 deck")
+        self.assertEqual((row["status"], row["created_by"]), ("open", "instance"))
         listed = self.broker.call("reminder_list", {})["result"]
         self.assertIn(row["id"], listed)
-        self.assertIn("notifies the operator", listed)
         later = iso(timedelta(hours=3))
         self.assertTrue(self.broker.call("reminder_update", {"id": row["id"], "due_at": later})["ok"])
         self.assertEqual(reminders.get(row["id"])["due_at"], later)
@@ -110,8 +129,6 @@ class RemindersTest(test_app_api.AppTest):
         self.assertIn("no reminder", self.broker.call("reminder_complete", {"id": other["id"], "note": "x"})["error"])
         r = self.broker.call("reminder_cancel", {"id": mine_by_op["id"], "reason": "x"})
         self.assertIn("only he", r["error"])
-        r = self.broker.call("reminder_update", {"id": mine_by_op["id"], "notify_operator": False})
-        self.assertIn("only he", r["error"])
         self.assertNotIn(other["id"], self.broker.call("reminder_list", {"status": "all"})["result"])
 
     def test_completing_needs_a_note(self):
@@ -120,9 +137,8 @@ class RemindersTest(test_app_api.AppTest):
         self.assertFalse(self.broker.call("reminder_complete", {"id": row["id"], "note": ""})["ok"])
 
     # -- falling due ---------------------------------------------------------------------------------------------------
-    def due_now(self, **kw) -> dict:
-        row = reminders.create(INSTANCE, "Call back", iso(timedelta(minutes=5)), by=kw.pop("by", INSTANCE), **kw)
-        return row
+    def due_now(self) -> dict:
+        return reminders.create(INSTANCE, "Call back", iso(timedelta(minutes=5)), by=INSTANCE)
 
     def fire(self, after: timedelta = timedelta(minutes=6)):
         wakes = []
@@ -134,30 +150,52 @@ class RemindersTest(test_app_api.AppTest):
     def inbox(self) -> list[str]:
         return [p.read_text() for p in sorted((self.inst / INSTANCE / "inbox").glob("*.md"))]
 
-    def test_the_instance_is_always_told_and_the_operator_only_when_asked(self):
+    def test_falling_due_notifies_the_operator_and_wakes_the_instance(self):
+        row = self.due_now()
+        fired, wakes, notify = self.fire()
+        self.assertEqual((fired, wakes), (1, [(INSTANCE, f"reminder {row['id']} due")]))
+        notify.assert_called_once()
+        event = notify.call_args.args[0]
+        self.assertEqual((event["title"], reminders.reminder_of(event)), (f"{INSTANCE}: Call back", row["id"]))
+        self.assertIn("The operator was notified on his devices.", self.inbox()[0])
+
+    def test_legacy_silent_reminder_only_wakes_the_instance(self):
         quiet = self.due_now()
+        with reminders._store(True) as rows:
+            rows[quiet["id"]]["notify_operator"] = False
+        reminders.update(quiet["id"], by=INSTANCE, body="Updated body")
         fired, wakes, notify = self.fire()
         self.assertEqual(fired, 1)
         self.assertEqual(wakes, [(INSTANCE, f"reminder {quiet['id']} due")])
         notify.assert_not_called()
         note = next(t for t in self.inbox() if quiet["id"] in t)
         self.assertIn("From: supervisor (reminders)", note)   # never dressed as the operator's message
-        self.assertIn("was not notified", note)
-        loud = self.due_now(notify_operator=True)
-        _, _, notify = self.fire()
-        event = notify.call_args.args[0]
-        self.assertEqual((event["title"], reminders.reminder_of(event)), (f"{INSTANCE}: Call back", loud["id"]))
+        self.assertIn("The operator was not notified.", note)
+        self.assertIs(reminders.get(quiet["id"])["notify_operator"], False)
+
+    def test_reminder_list_marks_an_older_silent_reminder_among_notifying_ones(self):
+        """Review 2026-12-01: once notify_operator left the tools, reminder_list showed a silent row (made before every
+        reminder notified the operator) like the others, though it still reaches only the instance."""
+        self.switch(True)
+        loud = reminders.create(INSTANCE, "Sign the lease", iso(timedelta(hours=1)), by=INSTANCE)
+        quiet = reminders.create(INSTANCE, "Old self note", iso(timedelta(hours=2)), by=INSTANCE)
+        with reminders._store(True) as rows:
+            rows[quiet["id"]]["notify_operator"] = False
+        listed = self.broker.call("reminder_list", {})["result"]
+        line = {r["id"]: next(l for l in listed.splitlines() if r["id"] in l) for r in (loud, quiet)}
+        self.assertIn("does not notify the operator", line[quiet["id"]])
+        self.assertNotIn("does not notify the operator", line[loud["id"]])
 
     def test_regression_each_fire_time_fires_once_not_every_tick(self):
         """Bug guarded: a due reminder re-sent on every scheduler tick (30 s) until finished."""
-        self.due_now(notify_operator=True)
+        self.due_now()
         self.assertEqual(self.fire()[0], 1)
         fired, wakes, notify = self.fire(timedelta(minutes=7))
         self.assertEqual((fired, wakes), (0, []))
         notify.assert_not_called()
 
     def test_a_snooze_fires_again_at_its_time(self):
-        row = self.due_now(notify_operator=True)
+        row = self.due_now()
         self.fire()
         reminders.snooze(row["id"], by="operator", preset="1h")
         self.assertEqual(self.fire()[0], 0)
@@ -177,7 +215,7 @@ class RemindersTest(test_app_api.AppTest):
 
     # -- review 2026-11-30 regressions ---------------------------------------------------------------------------
     def test_regression_an_instance_cannot_move_or_snooze_the_operators_reminder_for_it(self):
-        """Bug: the instance could push the operator's reminder a year ahead; only notify_operator was guarded."""
+        """Bug: the instance could move the operator's reminder a year ahead."""
         self.switch(True)
         mine = reminders.create(INSTANCE, "the operator's", iso(timedelta(hours=1)), by="operator")
         for tool, args in (("reminder_update", {"due_at": iso(timedelta(days=300))}),
@@ -189,7 +227,7 @@ class RemindersTest(test_app_api.AppTest):
 
     def test_regression_a_reopened_reminder_past_its_time_fires_again(self):
         """Bug: reopen kept fired_for, so a reopened past reminder never fired again."""
-        row = self.due_now(notify_operator=True)
+        row = self.due_now()
         self.assertEqual(self.fire()[0], 1)
         reminders.finish(row["id"], "done", by="operator")
         reminders.reopen(row["id"], by="operator")
@@ -225,7 +263,7 @@ class RemindersTest(test_app_api.AppTest):
 
     def test_regression_a_stale_notification_cannot_finish_a_moved_reminder(self):
         """Bug: Done on an old notification completed a reminder moved since; the button sends the firing it showed."""
-        row = self.due_now(notify_operator=True)
+        row = self.due_now()
         self.fire()
         shown = reminders.get(row["id"])["fired_for"]
         reminders.update(row["id"], by="operator", due_at=iso(timedelta(days=1)))
@@ -239,11 +277,6 @@ class RemindersTest(test_app_api.AppTest):
         reminders.finish(row["id"], "done", by="operator")
         self.fire(timedelta(days=31))
         self.assertIsNone(reminders.get(row["id"]))
-
-    def test_regression_the_operators_own_reminder_cannot_be_made_silent(self):
-        row = reminders.create(None, "x", iso(timedelta(hours=1)), by="operator")
-        with self.assertRaises(reminders.Refused):
-            reminders.update(row["id"], by="operator", notify_operator=False)
 
     def test_regression_a_deleted_instance_is_never_recreated_by_its_reminder(self):
         row = reminders.create("gone", "x", iso(timedelta(minutes=5)), by="operator")
@@ -259,6 +292,7 @@ class RemindersTest(test_app_api.AppTest):
         replay._tag = lambda tag: None
         out = broker.ReplayBroker._reminder_create(replay, title="x", due_at=iso(timedelta(hours=1)))
         self.assertIn("set", out)
+        self.assertIn("The operator is notified then.", out)
         self.assertNotEqual(out, broker.ReplayBroker._reminder_create(replay, title="x", due_at=iso(timedelta(hours=1))))
         replay.name = INSTANCE
         with self.assertRaises(reminders.Refused):   # a reminder it never had is not "done"
@@ -296,6 +330,17 @@ class RemindersTest(test_app_api.AppTest):
                                                          "instance": "nobody"}), 400, "bad_request")
         self.error(self.api("/app/v1/reminders", "POST", {"title": "x", "due_at": iso(-timedelta(hours=1))}),
                    409, "refused")
+
+    def test_app_update_refuses_notify_operator(self):
+        self.switch(True)
+        row = self.make()
+        url = f"/app/v1/reminders/{row['id']}/update"
+        for value in (False, True, None):
+            with self.subTest(value=value):
+                result = self.api(url, "POST", {"title": "Changed", "notify_operator": value})
+                err = self.error(result, 400, "bad_request")
+                self.assertIn("notify_operator", err["message"])
+        self.assertEqual(reminders.get(row["id"]), row)
 
     def test_access_grant_switches_reminders(self):
         self.assertFalse(self.get(f"/app/v1/access/{INSTANCE}")["reminders"])

@@ -54,6 +54,9 @@ class WebRemindersTest(test_web.WebTest):
         due = self.make("Due <call>", timedelta(hours=-1), instance="example", by="example", body="<first>\nsecond")
         self.clock.return_value = self.now
         upcoming = self.make("Upcoming task")
+        legacy = self.make("Legacy task", instance="example", by="example")
+        with reminders._store(True) as rows:
+            rows[legacy["id"]]["notify_operator"] = False
         done = self.make("Finished task")
         reminders.finish(done["id"], "done", by="operator")
         cancelled = self.make("Cancelled task")
@@ -74,11 +77,12 @@ class WebRemindersTest(test_web.WebTest):
         upcoming_section, finished = rest.split('<details class="panel" data-key="finished-reminders">')
         self.assertIn("Due &lt;call&gt;", due_section)
         self.assertIn("&lt;first&gt;\nsecond", due_section)
-        self.assertIn("Made by example · Operator notification off", due_section)
+        self.assertIn("Made by example · Operator notification on", due_section)
         local = datetime.fromisoformat(due["fire_at"]).astimezone().strftime("%Y-%m-%d %H:%M %Z")
         self.assertIn(f'example · <time datetime="{due["fire_at"]}">{local}</time>', due_section)
         self.assertIn(f'id="{upcoming["id"]}"', upcoming_section)
         self.assertIn("Made by you · Operator notification on", upcoming_section)
+        self.assertIn("Made by example · Operator notification off", upcoming_section)
         self.assertIn("Finished task", finished)
         self.assertIn("Cancelled task", finished)
         self.assertEqual(finished.count('data-post="/action/reminder-reopen"'), 2)

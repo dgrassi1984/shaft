@@ -15,17 +15,31 @@ struct RemindersScreen: View {
 
     var body: some View {
         Group {
-            if let store { RemindersList(store: store, focus: focus) } else { ProgressView() }
+            if let store {
+                RemindersList(store: store, focus: focus) { composing = true }
+            } else {
+                ProgressView()
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas)
         .navigationTitle("Reminders")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        #elseif os(macOS)
+        .navigationSubtitle(subtitle)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { composing = true } label: { Label("New reminder", systemImage: "plus") }
+            ToolbarItemGroup(placement: .primaryAction) {
+                #if os(macOS)
+                Button {
+                    if let store { Task { await store.refresh() } }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .disabled(store == nil)
+                #endif
+                Button { composing = true } label: { Label("New Reminder", systemImage: "plus") }
             }
         }
         .sheet(isPresented: $composing) {
@@ -42,43 +56,131 @@ struct RemindersScreen: View {
             }
         }
     }
+
+    #if os(macOS)
+    private var subtitle: String {
+        guard let store, store.loaded else { return "" }
+        let due = store.due.count
+        let upcoming = store.upcoming.count
+        return [due > 0 ? "\(due) due" : nil, upcoming > 0 ? "\(upcoming) upcoming" : nil].compactMap { $0 }
+            .joined(separator: " · ")
+    }
+    #endif
 }
 
 private struct RemindersList: View {
     let store: RemindersStore
     let focus: String?
+    let newReminder: () -> Void
 
     var body: some View {
+        #if os(macOS)
+        // macOS List rows inserted after loading can stay stuck at 24 pt until the window resizes.
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Design.Space.s24) {
+                    if let error = store.error {
+                        Label(error.message, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(Color.warning)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(Design.Space.s12)
+                            .background(Color.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: Design.Radius.card))
+                    }
+                    if store.loaded && store.reminders.isEmpty { emptyState }
+                    section("Due", store.due, tint: .danger)
+                    section("Upcoming", store.upcoming, tint: .textPrimary)
+                    section("Done", store.finished, tint: .textSecondary)
+                }
+                .frame(maxWidth: 680, alignment: .leading)
+                .padding(Design.Space.gutter)
+                .frame(maxWidth: .infinity)
+            }
+            .onChange(of: availableFocus, initial: true) { _, target in
+                if let target { proxy.scrollTo(target, anchor: .center) }
+            }
+        }
+        #else
         List {
             if let error = store.error {
                 Label(error.message, systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(Color.warning)
             }
             if store.loaded && store.reminders.isEmpty {
-                Text(store.enabled.isEmpty
-                     ? "No reminders. An instance sets them once you switch Reminders on in its Access settings; New sets one of yours."
-                     : "No reminders yet. \(store.enabled.joined(separator: ", ")) may set them; New sets one of yours.")
-                    .foregroundStyle(Color.textSecondary)
+                emptyState
             }
             section("Due", store.due)
             section("Upcoming", store.upcoming)
             section("Done", store.finished)
         }
-        #if os(iOS)
         .listStyle(.insetGrouped)
-        #endif
         .refreshable { await store.refresh() }
+        #endif
     }
 
+    private var emptyState: some View {
+        ContentUnavailableView {
+            Label("No Reminders", systemImage: "bell")
+        } description: {
+            Text(store.enabled.isEmpty
+                 ? "No reminders. An instance sets them once you switch Reminders on in its Access settings; New sets one of yours."
+                 : "No reminders yet. \(store.enabled.joined(separator: ", ")) may set them; New sets one of yours.")
+        } actions: {
+            Button("New Reminder", action: newReminder)
+                .buttonStyle(.borderedProminent)
+        }
+    }
+
+    #if os(macOS)
+    private var availableFocus: String? {
+        guard let focus, store.reminders.contains(where: { $0.id == focus }) else { return nil }
+        return focus
+    }
+
+    @ViewBuilder
+    private func section(_ title: String, _ rows: [Reminder], tint: Color) -> some View {
+        if !rows.isEmpty {
+            let card = RoundedRectangle(cornerRadius: Design.Radius.card)
+            VStack(alignment: .leading, spacing: Design.Space.s8) {
+                HStack(spacing: Design.Space.s8) {
+                    Text(title).font(.headline).foregroundStyle(tint)
+                    Text(rows.count.formatted())
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(Color.textSecondary)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+
+                VStack(spacing: 0) {
+                    ForEach(rows) { reminder in
+                        if reminder.id != rows.first?.id {
+                            Divider().overlay(Color.hairline).padding(.leading, 44)
+                        }
+                        row(reminder).id(reminder.id)
+                    }
+                }
+                .background(Color.elevated, in: card)
+                .clipShape(card)
+                .overlay { card.stroke(Color.hairline, lineWidth: 0.5).allowsHitTesting(false) }
+            }
+        }
+    }
+    #else
     @ViewBuilder
     private func section(_ title: String, _ rows: [Reminder]) -> some View {
         if !rows.isEmpty {
             Section(title) {
                 ForEach(rows) { reminder in
-                    ReminderRow(reminder: reminder, store: store, focused: reminder.id == focus)
+                    row(reminder)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(reminder.id == focus ? Color.brand.opacity(0.14) : nil)
                 }
             }
         }
+    }
+    #endif
+
+    private func row(_ reminder: Reminder) -> some View {
+        ReminderRow(reminder: reminder, store: store, focused: reminder.id == focus)
     }
 }
 
@@ -86,73 +188,211 @@ private struct ReminderRow: View {
     let reminder: Reminder
     let store: RemindersStore
     let focused: Bool
+    #if os(macOS)
+    @State private var hovering = false
+    @State private var hoveringCheck = false
+    #else
+    @State private var choosingSnooze = false
+    #endif
+
+    private var busy: Bool { store.working.contains(reminder.id) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Design.Space.s4) {
-            HStack(alignment: .firstTextBaseline) {
-                Image(systemName: icon).foregroundStyle(tint)
-                Text(reminder.title).font(.body.weight(reminder.due ? .semibold : .regular))
+        HStack(alignment: .top, spacing: Design.Space.s12) {
+            statusControl
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Text(reminder.title)
+                    .font(.body.weight(reminder.due ? .semibold : .medium))
+                    .foregroundStyle(reminder.active ? Color.textPrimary : Color.textSecondary)
                     .strikethrough(reminder.status == "cancelled")
-                Spacer(minLength: Design.Space.s8)
-                if store.working.contains(reminder.id) { ProgressView().controlSize(.small) }
+                if let body = reminder.body, !body.isEmpty {
+                    Text(body).font(.callout).foregroundStyle(Color.textSecondary).lineLimit(4)
+                }
+                metadata
             }
-            if let body = reminder.body, !body.isEmpty {
-                Text(body).font(.callout).foregroundStyle(Color.textSecondary).lineLimit(4)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            #if os(macOS)
+            trailingActions
+                .opacity(hovering || focused ? 1 : 0)
+                .allowsHitTesting(hovering || focused)
+                .disabled(busy || !(hovering || focused))
+            #else
+            Menu {
+                rowActions
+            } label: {
+                Label("Reminder Actions", systemImage: "ellipsis.circle")
+                    .labelStyle(.iconOnly)
             }
-            Text(detail).font(.caption).foregroundStyle(Color.textSecondary)
-            actions
+            .buttonStyle(.borderless)
+            .disabled(busy)
+            #endif
         }
-        .padding(.vertical, Design.Space.s4)
-        .listRowBackground(focused ? Color.brand.opacity(0.12) : nil)
+        .padding(.horizontal, Design.Space.s16)
+        .padding(.vertical, Design.Space.s12)
+        .contentShape(Rectangle())
+        #if os(macOS)
+        .background(focused ? Color.brand.opacity(0.14) : Color.rowSelected.opacity(hovering ? 0.45 : 0))
+        .onHover { hovering = $0 }
+        #else
+        .swipeActions(allowsFullSwipe: false) {
+            if !busy && reminder.active {
+                cancelButton
+                Button {
+                    choosingSnooze = true
+                } label: {
+                    Label("Snooze", systemImage: "moon.zzz")
+                }
+                .tint(Color.brand)
+            }
+        }
+        .confirmationDialog("Snooze Reminder", isPresented: $choosingSnooze, titleVisibility: .visible) {
+            snoozePresets()
+        }
+        #endif
+        .contextMenu { if !busy { rowActions } }
         .accessibilityElement(children: .contain)
-    }
-
-    private var icon: String {
-        switch reminder.status {
-        case "done": "checkmark.circle.fill"
-        case "cancelled": "xmark.circle"
-        case "snoozed": "moon.zzz"
-        default: reminder.due ? "bell.badge.fill" : "bell"
+        .accessibilityActions {
+            if !busy {
+                if reminder.active {
+                    snoozePresets(prefix: "Snooze: ")
+                    cancelButton
+                } else {
+                    reopenButton
+                }
+            }
         }
     }
 
-    private var tint: Color {
-        reminder.due ? Color.danger : reminder.active ? Color.brand : Color.textSecondary
+    private var statusControl: some View {
+        Group {
+            if busy {
+                ProgressView().controlSize(.small)
+                    .accessibilityLabel("Updating \(reminder.title)")
+            } else if reminder.active {
+                Button { act(.complete) } label: {
+                    Image(systemName: completionIcon)
+                        .foregroundStyle(reminder.due ? Color.danger : Color.brand)
+                        .frame(width: Design.Space.s24, height: Design.Space.s24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Mark \(reminder.title) done")
+                #if os(macOS)
+                .help("Mark Done")
+                .onHover { hoveringCheck = $0 }
+                #endif
+            } else {
+                let cancelled = reminder.status == "cancelled"
+                Image(systemName: cancelled ? "xmark.circle" : "checkmark.circle.fill")
+                    .foregroundStyle(cancelled ? Color.textTertiary : Color.textSecondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .font(.system(size: 18))
+        .frame(width: Design.Space.s24, height: Design.Space.s24)
     }
 
-    private var detail: String {
-        let who = reminder.instance ?? "You"
-        let made = reminder.createdBy == "operator" ? "set by you" : "set by \(reminder.instance ?? "an instance")"
+    private var completionIcon: String {
+        #if os(macOS)
+        if hoveringCheck { return "checkmark.circle.fill" }
+        #endif
+        return "circle"
+    }
+
+    /// One line of facts that wraps as text does: when (red when due), whose, and "Only <instance>" for an old
+    /// reminder made not to notify. One Text, not a row of Labels: a List cell on iOS laid Labels out as its own
+    /// icon-and-title rows, a screen tall.
+    private var metadata: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            metadataLine
+            if !reminder.active, let note = reminder.note, !note.isEmpty {
+                Text(note).italic()
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(Color.textSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var metadataLine: Text {
         let when = reminder.fireAt.formatted(date: .abbreviated, time: .shortened)
+        let time: Text
         if !reminder.active {
             let at = (reminder.completedAt ?? reminder.fireAt).formatted(date: .abbreviated, time: .shortened)
-            let by = reminder.completedBy == "operator" ? "you" : (reminder.completedBy ?? "?")
-            return "\(who) · \(reminder.status) by \(by), \(at)" + (reminder.note.map { ": \($0)" } ?? "")
+            let by = reminder.completedBy == "operator" ? "you" : reminder.completedBy
+            time = Text(by.map { "\(reminder.status.capitalized) by \($0) · \(at)" } ?? "\(reminder.status.capitalized) · \(at)")
+        } else if reminder.due {
+            time = Text("\(Image(systemName: "bell.badge.fill")) \(when)").foregroundStyle(Color.danger).fontWeight(.medium)
+        } else if reminder.status == "snoozed" {
+            time = Text("\(Image(systemName: "moon.zzz")) Snoozed until \(when)").foregroundStyle(Color.brand)
+        } else {
+            time = Text("\(Image(systemName: "calendar")) \(when)")
         }
-        return "\(who) · \(reminder.status == "snoozed" ? "snoozed until" : "due") \(when) · \(made)"
-            + (reminder.notifyOperator ? " · notifies you" : " · tells only \(reminder.instance ?? "you")")
+        let owner = reminder.instance.map { reminder.createdBy == "operator" ? "\($0) · set by you" : $0 } ?? "You"
+        var line = time.monospacedDigit() + Text("  ·  \(owner)")
+        if !reminder.notifyOperator {
+            line = line + Text("  ·  \(Image(systemName: "bell.slash")) Only \(reminder.instance ?? "the instance")")
+                .foregroundStyle(Color.textTertiary)
+        }
+        return line
+    }
+
+    #if os(macOS)
+    private var trailingActions: some View {
+        HStack(spacing: Design.Space.s8) {
+            if reminder.active {
+                snoozeMenu.labelStyle(.iconOnly)
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Snooze")
+                cancelButton.labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Cancel Reminder")
+            } else {
+                reopenButton.buttonStyle(.bordered).fixedSize()
+            }
+        }
+        .controlSize(.small)
+    }
+    #endif
+
+    @ViewBuilder
+    private var rowActions: some View {
+        if reminder.active {
+            Button("Done", systemImage: "checkmark") { act(.complete) }
+            snoozeMenu
+            Divider()
+            cancelButton
+        } else {
+            reopenButton
+        }
+    }
+
+    private var snoozeMenu: some View {
+        Menu {
+            snoozePresets()
+        } label: {
+            Label("Snooze", systemImage: "moon.zzz")
+        }
     }
 
     @ViewBuilder
-    private var actions: some View {
-        HStack(spacing: Design.Space.s12) {
-            if reminder.active {
-                Button("Done", systemImage: "checkmark") { act(.complete) }
-                Menu {
-                    Button("15 minutes") { act(.snooze, .fifteen) }
-                    Button("1 hour") { act(.snooze, .hour) }
-                    Button("3 hours") { act(.snooze, .threeHours) }
-                    Button("Tomorrow 9:00") { act(.snooze, .tomorrow) }
-                } label: { Label("Snooze", systemImage: "moon.zzz") }
-                Button("Cancel", systemImage: "xmark", role: .destructive) { act(.cancel) }
-            } else {
-                Button("Reopen", systemImage: "arrow.uturn.backward") { act(.reopen) }
-            }
-        }
-        .buttonStyle(.borderless)
-        .labelStyle(.titleAndIcon)
-        .font(.caption)
-        .disabled(store.working.contains(reminder.id))
+    private func snoozePresets(prefix: String = "") -> some View {
+        Button(prefix + "15 minutes") { act(.snooze, .fifteen) }
+        Button(prefix + "1 hour") { act(.snooze, .hour) }
+        Button(prefix + "3 hours") { act(.snooze, .threeHours) }
+        Button(prefix + "Tomorrow 9:00") { act(.snooze, .tomorrow) }
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel Reminder", systemImage: "xmark", role: .destructive) { act(.cancel) }
+            .accessibilityLabel("Cancel \(reminder.title)")
+    }
+
+    private var reopenButton: some View {
+        Button("Reopen", systemImage: "arrow.uturn.backward") { act(.reopen) }
     }
 
     private func act(_ act: ReminderAction.Act, _ snooze: ReminderAction.Snooze? = nil) {

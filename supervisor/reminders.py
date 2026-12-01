@@ -1,15 +1,14 @@
-"""Reminders: an instance's (or the operator's) reminder for a moment, kept by the supervisor and shown in the apps.
+"""Reminders are for the operator to do, decide or be told something at a given time.
 
 One supervisor-owned store, .supervisor/reminders/reminders.json, outside instances/: an instance cannot forge the
 operator's Done or Snooze, nor read another instance's reminders. Every change goes through `_store()` (flock on a
 side lock file + atomic replace), since the broker of each run, the web/app API and the scheduler all write it; each
 change also appends one line to audit.jsonl.
 
-When a reminder falls due (`fire_due`, from the scheduler's tick) the supervisor always tells its instance — a note in
-its inbox and an event wake — and pushes it to the operator's devices only when whoever made it asked
-(`notify_operator`): the instance decides whether its reminder reaches the operator. A reminder the operator made
-always notifies him. Each fire time fires once (`fired_for`, claimed before anything is sent): a crash after the claim
-loses that one notice rather than repeating it every tick.
+When a reminder falls due, `fire_due` sends its instance an inbox note and a wake request if it has an instance.
+New reminders always notify the operator on his devices. The scheduler honors the stored `notify_operator` value
+for older reminders. It claims each fire time in `fired_for` before sending. A crash after the claim loses that notice.
+Instances keep their own follow-ups in goals or notes, or use `commit_to` for promised work.
 
 Instances use reminders only when the operator switched them on for that instance (core.reminders_enabled); switched
 off, the broker neither offers nor runs the reminder tools, while the reminders already made still fire and stay
@@ -156,17 +155,16 @@ def _parse(iso: str) -> datetime:
     return datetime.fromisoformat(iso)
 
 
-def create(instance: str | None, title, due_at, *, body="", tz: str | None = None, notify_operator: bool = False,
-           by: str, source: dict | None = None) -> dict:
-    """A new open reminder. `by`: "operator" or the instance's name. One the operator makes always notifies him and,
-    with an `instance`, also tells that instance when it falls due."""
+def create(instance: str | None, title, due_at, *, body="", tz: str | None = None, by: str,
+           source: dict | None = None) -> dict:
+    """Set an open reminder that notifies the operator and tells the associated instance, if any."""
     now = _now()
     title, body = _text(title, "title", TITLE_CHARS, True), _text(body, "body", BODY_CHARS)
     at = parse_time(due_at, tz, now)
     _check_due(at, now)
     row ={"id": f"r-{now:%Y%m%d}-{secrets.token_hex(4)}", "instance": instance, "title": title, "body": body,
            "due_at": at.isoformat(timespec="seconds"), "status": "open", "snoozed_until": None,
-           "notify_operator": True if by == "operator" else bool(notify_operator),
+           "notify_operator": True,
            "created_by": "operator" if by == "operator" else "instance", "source": source or None,
            "created_at": now.isoformat(timespec="seconds"), "updated_at": now.isoformat(timespec="seconds"),
            "completed_at": None, "completed_by": None, "rev": 1, "fired_for": None}
@@ -243,10 +241,10 @@ def _active(row: dict) -> None:
 
 
 def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | None = None, title=None, body=None,
-           due_at=None, tz: str | None = None, notify_operator=None) -> dict:
-    """Change an active reminder's text, time or notice. A new due time reopens a snoozed one and fires again."""
-    if title is None and body is None and due_at is None and notify_operator is None:
-        raise Refused("nothing to change: give title, body, due_at or notify_operator")
+           due_at=None, tz: str | None = None) -> dict:
+    """Change an active reminder's text or due time. A new due time reopens a snoozed reminder and fires again."""
+    if title is None and body is None and due_at is None:
+        raise Refused("nothing to change: give title, body or due_at")
 
     def apply(row, now):
         _active(row)
@@ -260,10 +258,6 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
             at = parse_time(due_at, tz, now)
             _check_due(at, now)
             row.update(due_at=at.isoformat(timespec="seconds"), status="open", snoozed_until=None)
-        if notify_operator is not None:
-            if not notify_operator and not row.get("instance"):
-                raise Refused("a reminder for no instance only notifies you: it cannot be silent")
-            row["notify_operator"] = bool(notify_operator)
     return _change(rid, by, instance, expect_rev, "update", "", apply)
 
 
@@ -343,10 +337,11 @@ def _instance_note(row: dict) -> str:
     lines = [f"{who} {row['id']} is due now: {row['title']}"]
     if row.get("body"):
         lines.append(row["body"])
-    lines.append("He was notified on his devices." if row["notify_operator"] else
-                 "The operator was not notified (you made it without notify_operator).")
+    lines.append("The operator was notified on his devices." if row["notify_operator"] else
+                 "The operator was not notified.")
     if row["created_by"] != "operator":
-        lines.append("Act on it, then reminder_complete it, reminder_update a new time, or reminder_cancel it.")
+        lines.append("Use reminder_complete when it is done, reminder_update to change its time, "
+                     "or reminder_cancel if it is no longer needed.")
     return "\n\n".join(lines)
 
 

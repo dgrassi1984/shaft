@@ -2004,6 +2004,9 @@ voiceprint and returns state `confirmed`. Rejection returns state `rejected`. An
 
 ### `GET /app/v1/reminders`
 
+Reminders are for the operator. New reminders notify the operator when they fall due. If a reminder has an
+associated instance, the instance receives an inbox note and a wake request.
+
 Returns an ETagged `{reminders, due, open, kept, enabled}` object (`kept`: every reminder still kept, as in the instances list). `due` counts active reminders at or past their
 fire time. `open` counts all active reminders, including snoozed ones. `enabled` lists instances with the
 Reminders grant. `?instance=<name>` filters the rows and counts. `?status=` filters the rows and accepts
@@ -2012,10 +2015,11 @@ Active rows are ordered by fire time, followed by finished rows newest first.
 
 | Row fields | Meaning |
 |---|---|
-| `id`, `instance` | Reminder ID and target instance. `instance` is null for an operator-only reminder. |
+| `id`, `instance` | Reminder ID and associated instance, if any. |
 | `title`, `body` | Reminder text. The body may be empty. |
 | `due_at`, `snoozed_until`, `fire_at`, `due` | Original time, optional snooze time, effective fire time, and whether the active reminder is due. |
-| `status`, `notify_operator` | `open`, `snoozed`, `done`, or `cancelled`, and a boolean that controls operator notifications. |
+| `status` | `open`, `snoozed`, `done`, or `cancelled`. |
+| `notify_operator` | Read-only boolean. True for all new reminders. Older reminders may store false. |
 | `created_by`, `created_at`, `updated_at` | Creator type (`operator` or `instance`) and timestamps. |
 | `completed_by`, `completed_at`, `note` | Who finished it, when, and any reason. These fields may be null. |
 | `source`, `rev`, `fired_for` | Optional creation metadata, integer revision, and the last fire time claimed by the scheduler, if any. |
@@ -2023,23 +2027,22 @@ Active rows are ordered by fire time, followed by finished rows newest first.
 ### `POST /app/v1/reminders`
 
 Accepts `{title, due_at, timezone?, body?, instance?}` and returns `200 {reminder}`. Omit `instance` or pass
-null for an operator-only reminder. An instance target must exist. Operator-created reminders always notify
-the operator. A time without an offset uses the supplied IANA `timezone`, or the server Mac's local zone
-when omitted.
+null to associate no instance. A supplied instance must exist. A time without an offset uses the supplied
+IANA `timezone`, or the server Mac's local zone when omitted.
 
 ### `POST /app/v1/reminders/<id>/<action>`
 
 Each action returns `200 {reminder}`. Include the row's integer `expect_rev` to check for a concurrent edit. A
 notification's Done or Snooze sends `fired_for` (the event's `reminder_at`) instead: a reminder moved to another time
-since is refused with `409 refused`. An instance cannot change, snooze or finish a reminder the operator made, and a
-reminder with no instance cannot be made silent (`notify_operator: false` is refused).
-A stale revision or a store refusal returns `409 refused`.
+since is refused with `409 refused`. An instance cannot change, snooze or finish a reminder the operator made.
+A stale revision or a store refusal returns `409 refused`. Including `notify_operator` in an update returns
+`400 bad_request` and names the field.
 
 | Action | Additional fields |
 |---|---|
 | `complete`, `cancel`, `reopen` | None |
 | `snooze` | `preset` of `15m`, `1h`, `3h`, or `tomorrow` (09:00 the next day), or a date-time `until` with optional `timezone`. |
-| `update` | One or more of `title`, `body`, `due_at`, and `notify_operator`. A new time may include `timezone`. |
+| `update` | One or more of `title`, `body`, and `due_at`. A new time may include `timezone`. |
 
 ## Appendix A. Implementation notes
 

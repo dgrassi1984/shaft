@@ -36,6 +36,8 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     @State private var accountError: String?
     /// The meetings waiting for the operator to confirm their deletion.
     @State private var deleting: [String]?
+    /// The list's filter (the Mac's toolbar search field): on title, account and a meeting not ready's state.
+    @State private var filter = ""
     #if os(iOS)
     @State private var editMode: EditMode = .inactive
     #endif
@@ -151,14 +153,35 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         .background(Color.canvas)
     }
 
+    /// The meetings the filter keeps, newest first.
+    private var filtered: [Meeting] {
+        let query = filter.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return store.meetings }
+        return store.meetings.filter { meeting in
+            [meeting.displayTitle, meeting.account ?? "Unfiled", meeting.state == "ready" ? "" : meeting.state]
+                .contains { $0.localizedCaseInsensitiveContains(query) }
+        }
+    }
+
     private var list: some View {
         List(selection: $selection) {
-            ForEach(store.meetings) { meeting in
-                row(meeting)
+            // By day (Today, Yesterday, This Week, then by month): a list of recordings is read by when they were.
+            ForEach(MeetingPresentation.daySections(filtered), id: \.title) { section in
+                Section(section.title) {
+                    ForEach(section.meetings) { meeting in
+                        row(meeting)
+                    }
+                }
             }
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        #if os(macOS)
+        // The sidebar style painted the chosen row a black slab on the dark canvas: the app's own quiet fill instead,
+        // as in the main sidebar.
+        .background(QuietListSelection())
+        .searchable(text: $filter, placement: .toolbar, prompt: "Filter Meetings")
+        #endif
         .contextMenu(forSelectionType: String.self) { ids in
             if ids.count == 1, let id = ids.first, let meeting = store.meetings.first(where: { $0.id == id }) {
                 CopyMeetingReference(meeting: meeting)
@@ -180,8 +203,11 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 if store.loading {
                     ProgressView()
                 } else if store.listError == nil {
-                    ContentUnavailableView("No meetings yet", systemImage: "waveform")
+                    ContentUnavailableView("No Meetings Yet", systemImage: "waveform",
+                                           description: Text("A meeting you record shows here once it is sent."))
                 }
+            } else if filtered.isEmpty {
+                ContentUnavailableView.search(text: filter)
             }
         }
     }
@@ -201,7 +227,11 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 Button("Delete", role: .destructive) { askDelete([meeting.id]) }
             }
         #else
-        meetingRow(meeting).tag(meeting.id)
+        meetingRow(meeting)
+            .tag(meeting.id)
+            .listRowBackground(RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous)
+                .fill(selection.contains(meeting.id) ? Color.rowSelected : Color.clear)
+                .padding(.horizontal, Design.Space.s8))
         #endif
     }
 
@@ -319,32 +349,68 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         case "ready": .brand
         default: .textSecondary
         }
-        return VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Text(meeting.displayTitle).font(.headline)
-            Text(meeting.started.formatted(date: .abbreviated, time: .shortened))
-                .font(.caption)
-                .foregroundStyle(Color.textSecondary)
+        // Two lines: the title and when; then the account (or what is under way, for a meeting not ready yet) and how
+        // long. "Ready" is the resting state, so it is not said on every row (HIG: show status only when it matters).
+        let calendar = Calendar.current
+        let recent = calendar.isDateInToday(meeting.started) || calendar.isDateInYesterday(meeting.started)
+        let ready = meeting.state == "ready"
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
+                if meeting.state == "failed" {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.danger)
+                } else if !ready {
+                    Image(systemName: "hourglass").foregroundStyle(Color.textSecondary)
+                        .accessibilityLabel(meetingStateLabel(meeting.state))
+                }
+                Text(meeting.displayTitle)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Color.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: Design.Space.s8)
+                Text(recent ? meeting.started.formatted(date: .omitted, time: .shortened)
+                            : meeting.started.formatted(.dateTime.day().month(.abbreviated)))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.textSecondary)
+                    .fixedSize()
+            }
             HStack(spacing: Design.Space.s8) {
-                Text(meeting.state.capitalized)
-                    .font(Design.Text.pill)
-                    .padding(.horizontal, Design.Space.s8)
-                    .padding(.vertical, Design.Space.s4)
-                    .foregroundStyle(color)
-                    .background(color.opacity(0.12), in: .capsule)
+                if !ready {
+                    Text(meetingStateLabel(meeting.state)).foregroundStyle(color)
+                } else if let account = meeting.account {
+                    Text(account).foregroundStyle(Color.textSecondary)
+                } else {
+                    Text("Unfiled").foregroundStyle(Color.textTertiary)
+                }
+                if meeting.account == nil, meeting.accountSuggestion != nil {
+                    Circle().fill(Color.brand).frame(width: 6, height: 6)
+                        .accessibilityLabel("Account suggested")
+                }
+                Spacer(minLength: Design.Space.s4)
+                if meeting.audioDeleted != nil {
+                    Image(systemName: "waveform.slash").foregroundStyle(Color.textTertiary)
+                        .help("Audio deleted")
+                        .accessibilityLabel("Audio deleted")
+                }
                 if let ended = meeting.ended {
-                    Text(meetingClock(ended.timeIntervalSince(meeting.started)))
-                        .font(Design.Text.table)
+                    Text(MeetingPresentation.duration(ended.timeIntervalSince(meeting.started)))
+                        .monospacedDigit()
                         .foregroundStyle(Color.textSecondary)
                 }
             }
-            if let error = meeting.error {
-                Text(error).font(.caption).foregroundStyle(Color.danger)
+            .font(.caption)
+            .lineLimit(1)
+            if meeting.state == "failed", let error = meeting.error {
+                Text(error).font(.caption).foregroundStyle(Color.danger).lineLimit(2)
             }
         }
         .padding(.vertical, Design.Space.s4)
     }
 }
 
+/// One meeting, read as a document: its title (edited in place), a line of facts with the account it is filed under,
+/// any notice, the speakers, then the transcript by turns of speech. The meeting's actions sit in the toolbar (Copy
+/// Reference, and a More menu with Delete last), not in the page (HIG: toolbars hold a view's actions; the content
+/// comes first).
 private struct MeetingDetail: View {
     let meeting: Meeting
     let store: MeetingsStore
@@ -354,7 +420,7 @@ private struct MeetingDetail: View {
     /// Ask to delete this meeting (MeetingsDeleteSheet: its audio only, or all of it).
     let delete: () -> Void
     @State private var draftTitle: String?
-    @State private var draftAccount: String?
+    @FocusState private var titleFocused: Bool
     @State private var editingVocabulary = false
     @State private var vocabulary = ""
     @State private var others = ""
@@ -369,22 +435,17 @@ private struct MeetingDetail: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: Design.Space.s20) {
+            LazyVStack(alignment: .leading, spacing: Design.Space.s16) {
                 header
-                #if os(iOS)
-                if let error = store.actionError { Text(error).foregroundStyle(Color.danger) }
-                #endif
-                if let error = store.detailError {
-                    Text(error).foregroundStyle(Color.danger)
-                }
+                notices
                 if let transcript {
                     if meeting.state == "ready" {
                         speakers(transcript)
-                        Divider()
+                            .padding(.top, Design.Space.s8)
                     }
-                    transcriptRows(transcript)
+                    transcriptSection(transcript)
                 } else if store.loadingDetail {
-                    ProgressView()
+                    ProgressView().frame(maxWidth: .infinity)
                 }
             }
             .frame(maxWidth: Design.measure, alignment: .leading)
@@ -392,84 +453,53 @@ private struct MeetingDetail: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color.canvas)
+        .toolbar { actions }
         .task(id: meeting.state) { await store.load(meeting.id) }
         .task(id: clipLabel) {
             if let clipLabel { await play(clipLabel) }
         }
-        .onDisappear { stopClip() }
+        .onDisappear {
+            stopClip()
+            saveTitle()
+        }
         .onChange(of: clipPlaybackAllowed) { if !clipPlaybackAllowed { stopClip() } }
         .onChange(of: meeting.state) { stopClip() }
-        .onChange(of: meeting.title) { if draftTitle == meeting.title { draftTitle = nil } }
-        .onChange(of: meeting.account) { if draftAccount == (meeting.account ?? "") { draftAccount = nil } }
-        .alert("Words and people", isPresented: $editingVocabulary) {
-            TextField("Foresight, BPER, Patricia", text: $vocabulary)
-            TextField("People besides you (empty: any)", text: $others)
-            Button("Cancel", role: .cancel) {}
-            Button("Reprocess") {
+        .onChange(of: meeting.title) {
+            if draftTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == meeting.title { draftTitle = nil }
+        }
+        .sheet(isPresented: $editingVocabulary) {
+            WordsAndPeopleSheet(vocabulary: $vocabulary, others: $others) {
                 let count = Int(others.trimmingCharacters(in: .whitespaces))
                 Task { await store.reprocess(meeting.id, vocabulary: vocabulary, others: count) }
             }
-        } message: {
-            Text("Names and terms this meeting uses, comma-separated: the transcription spells them as written. How "
-                 + "many people spoke besides you: no more voices than that are told apart. The meeting is processed "
-                 + "again with them.")
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: Design.Space.s8) {
-            Text(meeting.displayTitle).font(.title.bold())
-            Text(meeting.started.formatted(date: .long, time: .shortened))
-                .foregroundStyle(Color.textSecondary)
-            // A transcript of an incomplete recording says so here, not only in the push (Codex review 2026-11-27).
-            if let warnings = meeting.warnings, !warnings.isEmpty {
-                Label("The recording is incomplete: " + warnings.joined(separator: "; "), systemImage: "exclamationmark.triangle")
-                    .font(.callout)
-                    .foregroundStyle(Color.warning)
-            }
-            if let deleted = meeting.audioDeleted {
-                Label("Audio deleted \(deleted.formatted(date: .abbreviated, time: .shortened)): the transcript stays, "
-                      + "it cannot be processed again.", systemImage: "waveform.slash")
-                    .font(.callout)
-                    .foregroundStyle(Color.textSecondary)
-            }
-            // A failed meeting says why at the top of its page, not only in the list (review 2026-11-27).
-            if meeting.state == "failed", let error = meeting.error, transcript == nil {
-                Text(error).font(.callout).foregroundStyle(Color.danger).textSelection(.enabled)
-            }
-            filingFields
-            if let transcript {
-                if meeting.state != "ready" {
-                    Text(meeting.state.capitalized).foregroundStyle(Color.textSecondary)
-                    if let error = meeting.error {
-                        Text(error).foregroundStyle(Color.danger)
-                    }
+    @ToolbarContentBuilder
+    private var actions: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) {
+            CopyMeetingReference(meeting: meeting)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Menu {
+                Button("Reprocess", systemImage: "arrow.trianglehead.2.clockwise") {
+                    Task { await store.reprocess(meeting.id) }
                 }
-                let names = Set(transcript.speakers.values.compactMap(\.name)).sorted()
-                Label(names.isEmpty ? "No named speakers" : names.formatted(.list(type: .and)),
-                      systemImage: "person.2")
-                    .foregroundStyle(Color.textSecondary)
+                .disabled(store.mutating || !canReprocess)
+                Button("Words and People…", systemImage: "text.book.closed") {
+                    vocabulary = meeting.vocabulary ?? ""
+                    others = meeting.others.map(String.init) ?? ""
+                    editingVocabulary = true
+                }
+                .disabled(store.mutating || !canReprocess)
+                Divider()
+                Button("Delete…", systemImage: "trash", role: .destructive, action: delete)
+                    .disabled(store.mutating)
+            } label: {
+                Label("More", systemImage: "ellipsis.circle")
             }
-            ViewThatFits(in: .horizontal) {
-                HStack { meetingActions }
-                VStack(alignment: .leading) { meetingActions }
-            }
+            .help("Reprocess, words and people, delete")
         }
-    }
-
-    @ViewBuilder
-    private var meetingActions: some View {
-        CopyMeetingReference(meeting: meeting)
-        Button("Reprocess") { Task { await store.reprocess(meeting.id) } }
-            .disabled(store.mutating || !canReprocess)
-        Button("Words and People…") {
-            vocabulary = meeting.vocabulary ?? ""
-            others = meeting.others.map(String.init) ?? ""
-            editingVocabulary = true
-        }
-        .disabled(store.mutating || !canReprocess)
-        Button("Delete…", role: .destructive, action: delete)
-            .disabled(store.mutating)
     }
 
     /// Processing again needs the audio.
@@ -477,114 +507,201 @@ private struct MeetingDetail: View {
         ["ready", "failed"].contains(meeting.state) && meeting.audioDeleted == nil
     }
 
-    private var filingFields: some View {
-        let title = draftTitle ?? meeting.title
-        let savedAccount = meeting.account ?? ""
-        let account = draftAccount ?? savedAccount
-        return VStack(alignment: .leading, spacing: Design.Space.s8) {
-            LabeledContent("Title") {
-                TextField("Title", text: Binding(get: { title }, set: { draftTitle = $0 }))
-                    .labelsHidden()
+    // MARK: Header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            // The title is the heading, renamed in place: saved on Return or when it loses the keyboard, Escape puts
+            // the saved one back. No separate Title field and Save button under a second copy of it.
+            TextField("Untitled meeting", text: Binding(get: { draftTitle ?? meeting.title }, set: { draftTitle = $0 }))
+                .textFieldStyle(.plain)
+                .font(.title2.bold())
+                .foregroundStyle(Color.textPrimary)
+                .focused($titleFocused)
+                .onSubmit { saveTitle() }
+                .onChange(of: titleFocused) { _, focused in if !focused { saveTitle() } }
+                #if os(macOS)
+                .onExitCommand {
+                    draftTitle = nil
+                    titleFocused = false
+                }
+                #endif
+                .help("Rename this meeting")
+                .accessibilityLabel("Meeting title")
+                .disabled(store.mutating)
+            facts
+            if meeting.account == nil, let suggestion = meeting.accountSuggestion {
+                accountSuggestion(suggestion)
             }
-            Picker("Account", selection: Binding(get: { account }, set: { draftAccount = $0 })) {
+        }
+    }
+
+    private func saveTitle() {
+        guard let draft = draftTitle else { return }
+        let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title != meeting.title else {
+            draftTitle = nil
+            return
+        }
+        let id = meeting.id
+        Task {
+            // The draft goes once the title saved is the one typed (spaces trimmed), unless a newer edit came since.
+            if await store.rename(id, title: title), draftTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == title {
+                draftTitle = nil
+            }
+        }
+    }
+
+    /// When, how long, how it was recorded, and the account it is filed under (a menu: picking one files it).
+    private var facts: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Design.Space.s8) { factItems }
+            VStack(alignment: .leading, spacing: Design.Space.s4) { factItems }
+        }
+        .font(.subheadline)
+        .foregroundStyle(Color.textSecondary)
+    }
+
+    @ViewBuilder
+    private var factItems: some View {
+        Label(meeting.started.formatted(date: .abbreviated, time: .shortened), systemImage: "calendar")
+            .fixedSize()
+        if let ended = meeting.ended {
+            Label(MeetingPresentation.duration(ended.timeIntervalSince(meeting.started)), systemImage: "clock")
+                .monospacedDigit()
+                .fixedSize()
+        }
+        Label(meeting.mode == "online" ? "Online call" : "In person",
+              systemImage: meeting.mode == "online" ? "video" : "person.2")
+            .fixedSize()
+        accountMenu
+    }
+
+    private var accountMenu: some View {
+        Menu {
+            Picker("Account", selection: Binding(get: { meeting.account ?? "" }, set: { chosen in
+                Task { await store.file(meeting.id, account: chosen.isEmpty ? nil : chosen, title: nil) }
+            })) {
                 Text("Unfiled").tag("")
                 if let current = meeting.account, aliases?.contains(current) != true {
                     Text(current).tag(current)
                 }
                 ForEach(aliases ?? [], id: \.self) { alias in Text(alias).tag(alias) }
             }
-            .disabled(aliases == nil)
-            if let accountError {
-                Text(accountError).font(.callout).foregroundStyle(Color.danger)
+            .pickerStyle(.inline)
+            Section {
+                Text("An unfiled meeting can be read by instances with an unfiled grant.")
             }
-            if meeting.account == nil {
-                Text("Instances with an unfiled grant can read this transcript when it is ready.")
-                    .font(.callout)
-                    .foregroundStyle(Color.textSecondary)
-                if let suggestion = meeting.accountSuggestion {
-                    accountSuggestionCard(suggestion)
-                }
-            }
-            Button("Save") {
-                Task {
-                    await store.file(meeting.id, account: account.isEmpty ? nil : account,
-                                     title: title == meeting.title ? nil : title)
-                }
-            }
-            .disabled(title == meeting.title && account == savedAccount)
+        } label: {
+            Label(meeting.account ?? "Unfiled", systemImage: meeting.account == nil ? "tray" : "folder")
         }
-        .disabled(store.mutating)
+        .menuStyle(.button)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(aliases == nil || store.mutating)
+        .help(meeting.account.map { "Filed under \($0). Choose another account." }
+              ?? "Unfiled: instances with an unfiled grant can read this transcript. Choose an account to file it.")
+        .accessibilityLabel("Account: \(meeting.account ?? "Unfiled")")
     }
 
-    private func accountSuggestionCard(_ suggestion: Meeting.AccountSuggestion) -> some View {
+    private func accountSuggestion(_ suggestion: Meeting.AccountSuggestion) -> some View {
         let evidence = suggestion.people.prefix(3).map { person in
             "\(person.name): \(person.meetings) \(person.meetings == 1 ? "meeting" : "meetings") in \(suggestion.account)"
         }.joined(separator: ", ")
-        return VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Text("File under \(suggestion.account)?").fontWeight(.medium)
-            Text(evidence).font(.callout).foregroundStyle(Color.textSecondary)
-            HStack {
-                Button("File") {
-                    Task {
-                        await store.file(meeting.id, account: suggestion.account, title: nil)
-                        if store.meetings.first(where: { $0.id == meeting.id })?.account == suggestion.account {
-                            draftAccount = nil
-                        }
-                    }
-                }
-                Button("Dismiss") {
-                    Task { await store.dismissAccountSuggestion(meeting.id) }
-                }
+        return HStack(alignment: .center, spacing: Design.Space.s12) {
+            Image(systemName: "folder.badge.questionmark").foregroundStyle(Color.brand)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("File under \(suggestion.account)?").fontWeight(.medium)
+                Text(evidence).font(.caption).foregroundStyle(Color.textSecondary)
             }
+            Spacer(minLength: Design.Space.s8)
+            Button("Dismiss") { Task { await store.dismissAccountSuggestion(meeting.id) } }
+                .buttonStyle(.borderless)
+            Button("File") { Task { await store.file(meeting.id, account: suggestion.account, title: nil) } }
+                .buttonStyle(.borderedProminent)
         }
-        .padding(Design.Space.s8)
-        .background(Color.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: Design.Radius.chip, style: .continuous))
+        .controlSize(.small)
+        .padding(Design.Space.s12)
+        .background(Color.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
+        .disabled(store.mutating)
     }
+
+    // MARK: Notices
+
+    /// What the reader must know before the transcript: one quiet banner each, only when it applies.
+    @ViewBuilder
+    private var notices: some View {
+        // A transcript of an incomplete recording says so here, not only in the push (Codex review 2026-11-27).
+        if let warnings = meeting.warnings, !warnings.isEmpty {
+            MeetingNotice(icon: "exclamationmark.triangle.fill", tint: .warning,
+                          text: "The recording is incomplete: " + warnings.joined(separator: "; "))
+        }
+        if let deleted = meeting.audioDeleted {
+            MeetingNotice(icon: "waveform.slash", tint: .textSecondary,
+                          text: "Audio deleted \(deleted.formatted(date: .abbreviated, time: .shortened)): the transcript "
+                              + "stays, it cannot be processed again.")
+        }
+        // A failed meeting says why at the top of its page, not only in the list (review 2026-11-27).
+        if meeting.state == "failed", let error = meeting.error {
+            MeetingNotice(icon: "xmark.octagon.fill", tint: .danger, text: error,
+                          actionTitle: canReprocess ? "Reprocess" : nil) {
+                Task { await store.reprocess(meeting.id) }
+            }
+        } else if meeting.state != "ready" {
+            let state = meetingStateLabel(meeting.state)
+            MeetingNotice(icon: "hourglass", tint: .textSecondary,
+                          text: state + " The transcript shows here when it is ready.")
+        }
+        #if os(iOS)
+        if let error = store.actionError { MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: error) }
+        #endif
+        if let error = store.detailError { MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: error) }
+        if let accountError { MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: accountError) }
+    }
+
+    // MARK: Speakers
 
     private func speakers(_ transcript: MeetingTranscript) -> some View {
         let labels = transcript.speakers.keys.sorted()
-        return VStack(alignment: .leading, spacing: Design.Space.s12) {
-            Text("Speakers").font(.title3.bold())
+        let unnamed = labels.filter { transcript.speakers[$0]?.name == nil }.count
+        // More far-end voices than the invitation has other people: likely one voice split in two. Said, not merged:
+        // two people can share one invitation (review 2026-11-27).
+        let far = labels.filter { $0.hasPrefix("S") && transcript.speakers[$0]?.name == nil }.count
+        let invited = max(0, transcript.attendees.count - 1)
+        return VStack(alignment: .leading, spacing: Design.Space.s8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Speakers").font(.headline)
+                Text(unnamed == 0 ? "All named" : "\(unnamed) unnamed")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.textSecondary)
+            }
             if let error = store.peopleError {
-                HStack {
-                    Text(error).foregroundStyle(Color.danger)
-                    Button("Retry") {
-                        Task {
-                            await store.loadPeople()
-                            await store.loadProposals()
-                        }
+                MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: error, actionTitle: "Retry") {
+                    Task {
+                        await store.loadPeople()
+                        await store.loadProposals()
                     }
                 }
             }
-            if let playbackError { Text(playbackError).foregroundStyle(Color.danger) }
-            // More far-end voices than the invitation has other people: likely one voice split in two. Said, not
-            // merged: two people can share one invitation (review 2026-11-27).
-            let far = labels.filter { $0.hasPrefix("S") && transcript.speakers[$0]?.name == nil }.count
-            let invited = max(0, transcript.attendees.count - 1)
+            if let playbackError { MeetingNotice(icon: "speaker.slash", tint: .danger, text: playbackError) }
             if invited > 0, far > invited, meeting.others == nil {
                 Text("The invitation lists \(invited) other \(invited == 1 ? "person" : "people") and the call has \(far) "
-                     + "unnamed voices: one may be split in two. Use Merge into…, or Words and People… to give the count.")
+                     + "unnamed voices: one may be split in two. Use Merge Into, or Words and People… to give the count.")
                     .font(.callout)
                     .foregroundStyle(Color.textSecondary)
             }
-            ForEach(labels, id: \.self) { label in
-                if let speaker = transcript.speakers[label] {
-                    MeetingSpeakerRow(label: label, speaker: speaker, transcript: transcript,
-                                      otherLabels: labels.filter { $0 != label }, people: store.people,
-                                      proposals: store.proposals.filter { $0.meeting == meeting.id && $0.speaker == label },
-                                      playbackAllowed: clipPlaybackAllowed && meeting.audioDeleted == nil, play: { clipLabel = label },
-                                      save: { name in Task { await store.name(meeting.id, label: label, name: name) } },
-                                      merge: { target in Task { await store.merge(meeting.id, label: label, into: target) } },
-                                      decide: { proposal, approve in Task { await store.decide(proposal, approve: approve) } },
-                                      rename: { person, name in
-                                          Task { await store.renamePerson(person, name: name, meeting: meeting.id) }
-                                      },
-                                      forget: { person, anonymise in
-                                          Task { await store.forgetPerson(person, anonymise: anonymise, meeting: meeting.id) }
-                                      })
-                    .disabled(store.mutating || store.loadingDetail || clipLabel != nil)
+            VStack(spacing: 0) {
+                ForEach(Array(labels.enumerated()), id: \.element) { index, label in
+                    if let speaker = transcript.speakers[label] {
+                        if index > 0 { Divider().padding(.leading, 44) }
+                        speakerRow(label, speaker, transcript: transcript, labels: labels)
+                    }
                 }
             }
+            .elevatedBlock()
+            .overlay(RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
+                .strokeBorder(Color.hairline, lineWidth: 0.5))
         }
         .task {
             await store.loadPeople()
@@ -592,28 +709,81 @@ private struct MeetingDetail: View {
         }
     }
 
-    private func transcriptRows(_ transcript: MeetingTranscript) -> some View {
-        let segments = store.segments.map { segment in
-            (start: segment.start, text: "\(meetingClock(segment.start)) \(transcript.displaySpeaker(segment.speaker)): \(segment.text)",
-             isGap: false)
-        }
-        let gaps = transcript.recordingGaps.map { gap in
-            (start: gap.start, text: "[gap \(meetingClock(gap.start))–\(meetingClock(gap.end)): \(gap.reason)"
-                + (gap.wallSeconds.map { $0 > gap.end - gap.start + 1 ? ", \(meetingClock($0)) not recorded" : "" } ?? "") + "]",
-             isGap: true)
-        }
-        let rows = (segments + gaps).sorted { $0.start < $1.start }
+    private func speakerRow(_ label: String, _ speaker: MeetingTranscript.Speaker, transcript: MeetingTranscript,
+                            labels: [String]) -> some View {
+        MeetingSpeakerRow(label: label, speaker: speaker, transcript: transcript,
+                          color: SpeakerPalette.color(label, in: labels),
+                          otherLabels: labels.filter { $0 != label }, people: store.people,
+                          proposals: store.proposals.filter { $0.meeting == meeting.id && $0.speaker == label },
+                          playbackAllowed: clipPlaybackAllowed && meeting.audioDeleted == nil,
+                          loadingClip: clipLabel == label, play: { clipLabel = label },
+                          save: { name in Task { await store.name(meeting.id, label: label, name: name) } },
+                          merge: { target in Task { await store.merge(meeting.id, label: label, into: target) } },
+                          decide: { proposal, approve in Task { await store.decide(proposal, approve: approve) } },
+                          rename: { person, name in
+                              Task { await store.renamePerson(person, name: name, meeting: meeting.id) }
+                          },
+                          forget: { person, anonymise in
+                              Task { await store.forgetPerson(person, anonymise: anonymise, meeting: meeting.id) }
+                          })
+            .disabled(store.mutating || store.loadingDetail || clipLabel != nil)
+    }
+
+    // MARK: Transcript
+
+    /// The transcript by turns: who spoke (the speaker's colour, as in Speakers) and when, then what they said, at a
+    /// reading measure. Gaps in the recording are rules across the page. Selectable, laid out lazily turn by turn.
+    private func transcriptSection(_ transcript: MeetingTranscript) -> some View {
+        let labels = transcript.speakers.keys.sorted()
+        let items = MeetingPresentation.transcriptItems(store.segments, gaps: transcript.recordingGaps)
         return Section {
-            ForEach(rows.indices, id: \.self) { index in
-                let row = rows[index]
-                Text(row.text)
-                    .foregroundStyle(row.isGap ? Color.textSecondary : Color.textPrimary)
+            ForEach(items.indices, id: \.self) { index in
+                switch items[index] {
+                case .turn(let speaker, let start, let text):
+                    let name = transcript.speakers[speaker]?.name
+                    VStack(alignment: .leading, spacing: Design.Space.s4) {
+                        HStack(spacing: Design.Space.s8) {
+                            Circle().fill(SpeakerPalette.color(speaker, in: labels)).frame(width: 7, height: 7)
+                            Text(name ?? "Speaker \(speaker)")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(name == nil ? Color.textSecondary : Color.textPrimary)
+                            Text(MeetingPresentation.clock(start))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(Color.textTertiary)
+                        }
+                        Text(text)
+                            .font(Design.Text.prose)
+                            .lineSpacing(Design.Text.lineSpacing)
+                            .foregroundStyle(Color.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.bottom, Design.Space.s4)
+                case .gap(let gap):
+                    HStack(spacing: Design.Space.s8) {
+                        Rectangle().fill(Color.hairline).frame(height: 1)
+                        Label(gapText(gap), systemImage: "waveform.slash")
+                            .font(.caption)
+                            .foregroundStyle(Color.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Rectangle().fill(Color.hairline).frame(height: 1)
+                    }
+                }
             }
         } header: {
-            Text("Transcript").font(.title3.bold())
+            Text("Transcript").font(.headline).padding(.top, Design.Space.s16)
         }
         .textSelection(.enabled)
     }
+
+    private func gapText(_ gap: MeetingTranscript.Gap) -> String {
+        let span = gap.end > gap.start
+            ? "\(MeetingPresentation.clock(gap.start))–\(MeetingPresentation.clock(gap.end))"
+            : MeetingPresentation.clock(gap.start)
+        let missed = gap.wallSeconds.flatMap { $0 > gap.end - gap.start + 1 ? ", \(MeetingPresentation.duration($0)) not recorded" : nil }
+        return "Gap at \(span): \(gap.reason)\(missed ?? "")"
+    }
+
+    // MARK: Clips
 
     private func play(_ label: String) async {
         player?.stop()
@@ -640,14 +810,92 @@ private struct MeetingDetail: View {
     }
 }
 
+/// A notice above the transcript: an icon in its tint, the text (selectable), and an action when one helps.
+private struct MeetingNotice: View {
+    let icon: String
+    let tint: Color
+    let text: String
+    var actionTitle: String? = nil
+    var action: () -> Void = {}
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
+            Image(systemName: icon).foregroundStyle(tint)
+            Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            if let actionTitle {
+                Button(actionTitle, action: action).controlSize(.small)
+            }
+        }
+        .font(.callout)
+        .padding(Design.Space.s12)
+        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
+    }
+}
+
+/// Names and terms the transcription should spell as written, and how many people spoke besides the operator: the
+/// meeting is processed again with them. A sheet (HIG: input with explanation belongs in a sheet, not an alert).
+private struct WordsAndPeopleSheet: View {
+    @Binding var vocabulary: String
+    @Binding var others: String
+    let reprocess: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Names and terms", text: $vocabulary, prompt: Text("Foresight, BPER, Patricia"),
+                              axis: .vertical)
+                        .lineLimit(2...4)
+                    TextField("People besides you", text: $others, prompt: Text("Any"))
+                } footer: {
+                    Text("Names and terms this meeting uses, comma-separated: the transcription spells them as written. "
+                         + "How many people spoke besides you: no more voices than that are told apart. The meeting is "
+                         + "processed again with them.")
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Words and People")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Reprocess") {
+                        reprocess()
+                        dismiss()
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(width: 440, height: 300)
+        #else
+        .presentationDetents([.medium])
+        #endif
+    }
+}
+
+/// A colour per voice, the same in Speakers and in the transcript, so the eye ties a turn to its speaker.
+enum SpeakerPalette {
+    private static let colors: [Color] = [.blue, .orange, .teal, .purple, .pink, .indigo, .mint, .brown]
+
+    static func color(_ label: String, in labels: [String]) -> Color {
+        colors[(labels.firstIndex(of: label) ?? 0) % colors.count]
+    }
+}
+
+/// One voice on one line: play its clip, its colour, its name (or "Speaker S1") and how long it spoke; Name… for one
+/// not named yet; the rest (another name, rename everywhere, merge, forget) in its More menu. An instance's proposed
+/// name sits under it, to confirm or reject.
 private struct MeetingSpeakerRow: View {
     let label: String
     let speaker: MeetingTranscript.Speaker
     let transcript: MeetingTranscript
+    let color: Color
     let otherLabels: [String]
     let people: [SpeakerPerson]
     let proposals: [MeetingSpeakerProposal]
     let playbackAllowed: Bool
+    let loadingClip: Bool
     let play: () -> Void
     let save: (String) -> Void
     let merge: (String) -> Void
@@ -656,117 +904,187 @@ private struct MeetingSpeakerRow: View {
     let rename: (String, String) -> Void
     /// Forget the known person's voice (person id, anonymise past meetings).
     let forget: (String, Bool) -> Void
-    @State private var name = ""
-    /// Naming a speaker who already has a name: the same field as for an unknown one.
-    @State private var renaming = false
+    @State private var naming = false
     @State private var renamingPerson = false
     @State private var personName = ""
     @State private var confirmForget = false
 
+    private var hasClip: Bool { speaker.clips?.isEmpty == false }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
-            HStack {
-                Text(transcript.displaySpeaker(label)).fontWeight(.medium)
-                Text("\(speaker.seconds.formatted(.number.precision(.fractionLength(0...1)))) s")
-                    .font(Design.Text.table)
-                    .foregroundStyle(Color.textSecondary)
-                Spacer()
-                if !otherLabels.isEmpty {
-                    Menu("Merge into…") {
-                        ForEach(otherLabels, id: \.self) { target in
-                            Button("\(target) · \(transcript.displaySpeaker(target))") { merge(target) }
-                        }
+            HStack(spacing: Design.Space.s12) {
+                Button(action: play) {
+                    if loadingClip {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "play.circle.fill").imageScale(.large)
                     }
-                    .fixedSize()
-                    .accessibilityLabel("Merge Speaker \(label) into another speaker")
                 }
+                .buttonStyle(.borderless)
+                .frame(width: 20)
+                .disabled(!playbackAllowed || !hasClip)
+                .help(hasClip ? "Play a clip of this voice" : "No clip available")
+                .accessibilityLabel("Play clip for \(speaker.name ?? "Speaker \(label)")")
+                Circle().fill(color).frame(width: 8, height: 8)
+                if let current = speaker.name {
+                    Text(current).fontWeight(.medium).foregroundStyle(Color.textPrimary)
+                    Text(label).font(.caption.monospaced()).foregroundStyle(Color.textTertiary)
+                } else {
+                    Text("Speaker \(label)").foregroundStyle(Color.textSecondary)
+                }
+                Text(MeetingPresentation.duration(speaker.seconds))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.textSecondary)
+                Spacer(minLength: Design.Space.s8)
+                if speaker.name == nil {
+                    Button("Name…") { naming = true }
+                        .controlSize(.small)
+                        .accessibilityLabel("Name Speaker \(label)")
+                }
+                if speaker.person != nil || !otherLabels.isEmpty {
+                    more
+                }
+            }
+            .popover(isPresented: $naming, arrowEdge: .bottom) {
+                SpeakerNamingPopover(label: label, current: speaker.name, transcript: transcript, people: people) { name in
+                    save(name)
+                    naming = false
+                } cancel: { naming = false }
             }
             ForEach(proposals) { proposal in
-                VStack(alignment: .leading, spacing: Design.Space.s4) {
-                    Text("\(proposal.instance) suggests \(proposal.name)").fontWeight(.medium)
-                    Text(proposal.why).font(.callout).foregroundStyle(Color.textSecondary)
-                    HStack {
-                        Button("Confirm \(proposal.name)") { decide(proposal, true) }
-                        Button("Reject") { decide(proposal, false) }
+                HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
+                    Image(systemName: "sparkles").foregroundStyle(Color.brand)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(proposal.instance) suggests \(proposal.name)").fontWeight(.medium)
+                        Text(proposal.why).font(.caption).foregroundStyle(Color.textSecondary)
                     }
+                    Spacer(minLength: Design.Space.s8)
+                    Button("Reject") { decide(proposal, false) }.buttonStyle(.borderless)
+                    Button("Confirm") { decide(proposal, true) }.buttonStyle(.borderedProminent)
+                        .accessibilityLabel("Confirm \(proposal.name)")
                 }
+                .controlSize(.small)
                 .padding(Design.Space.s8)
-                .background(Color.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: Design.Radius.chip, style: .continuous))
-            }
-            if let person = speaker.person, let current = speaker.name, !renaming {
-                HStack {
-                    Button(action: play) { Image(systemName: "play.fill") }
-                        .accessibilityLabel("Play clip for \(current)")
-                        .disabled(!playbackAllowed || speaker.clips?.isEmpty != false)
-                    Spacer()
-                    Menu("Change") {
-                        Button("Not \(current): name this speaker…") {
-                            name = ""
-                            renaming = true
-                        }
-                        Button("Rename \(current) in every meeting…") {
-                            personName = current
-                            renamingPerson = true
-                        }
-                        Button("Forget \(current)'s voice…", role: .destructive) { confirmForget = true }
-                    }
-                    .fixedSize()
-                    .accessibilityLabel("Change the name of Speaker \(label)")
-                }
-                .alert("Rename \(current)", isPresented: $renamingPerson) {
-                    TextField("Name", text: $personName)
-                    Button("Cancel", role: .cancel) {}
-                    Button("Rename") {
-                        let trimmed = personName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty, trimmed != current { rename(person, trimmed) }
-                    }
-                } message: {
-                    Text("Every meeting that names \(current) shows the new name.")
-                }
-                .confirmationDialog("Forget \(current)'s voice?", isPresented: $confirmForget, titleVisibility: .visible) {
-                    Button("Forget, keep the name in past meetings", role: .destructive) { forget(person, false) }
-                    Button("Forget and anonymise past meetings", role: .destructive) { forget(person, true) }
-                } message: {
-                    Text("No meeting is matched to \(current) again. Text already sent to instances cannot be recalled.")
-                }
-            }
-            if speaker.name == nil || renaming {
-                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                // The event's invitees first (review 2026-11-27), then everyone the gallery knows.
-                let known = Set(people.map { $0.name.lowercased() })
-                let invited = transcript.attendees.filter { !known.contains($0.lowercased()) }
-                let matches = (invited + people.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending })
-                    .filter { trimmed.isEmpty || $0.localizedCaseInsensitiveContains(trimmed) }
-                HStack {
-                    Button(action: play) { Image(systemName: "play.fill") }
-                        .accessibilityLabel("Play clip for Speaker \(label)")
-                        .help(speaker.clips?.isEmpty == false ? "Play speaker clip" : "No clip available")
-                        .disabled(!playbackAllowed || speaker.clips?.isEmpty != false)
-                    TextField("Name Speaker \(label)", text: $name)
-                        .onSubmit {
-                            if !trimmed.isEmpty {
-                                save(trimmed)
-                                renaming = false
-                            }
-                        }
-                    if !people.isEmpty || !transcript.attendees.isEmpty {
-                        Menu("Suggestions") {
-                            ForEach(matches, id: \.self) { suggestion in
-                                Button(suggestion) { name = suggestion }
-                            }
-                        }
-                        .fixedSize()
-                        .disabled(matches.isEmpty)
-                    }
-                    Button("Save") {
-                        save(trimmed)
-                        renaming = false
-                    }
-                    .disabled(trimmed.isEmpty)
-                    if renaming { Button("Cancel") { renaming = false } }
-                }
+                .background(Color.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous))
+                .padding(.leading, 32)
             }
         }
+        .padding(.horizontal, Design.Space.s12)
+        .padding(.vertical, Design.Space.s8)
+    }
+
+    private var more: some View {
+        Menu {
+            if speaker.person != nil, let current = speaker.name {
+                Button("Not \(current): Name This Speaker…") { naming = true }
+                Button("Rename \(current) in Every Meeting…") {
+                    personName = current
+                    renamingPerson = true
+                }
+            }
+            if !otherLabels.isEmpty {
+                Menu("Merge Into") {
+                    ForEach(otherLabels, id: \.self) { target in
+                        Button(transcript.speakers[target]?.name.map { "\($0) (\(target))" } ?? "Speaker \(target)") {
+                            merge(target)
+                        }
+                    }
+                }
+            }
+            if let current = speaker.name, speaker.person != nil {
+                Divider()
+                Button("Forget \(current)'s Voice…", role: .destructive) { confirmForget = true }
+            }
+        } label: {
+            Label("More for Speaker \(label)", systemImage: "ellipsis.circle")
+                .labelStyle(.iconOnly)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .alert("Rename \(speaker.name ?? "")", isPresented: $renamingPerson) {
+            TextField("Name", text: $personName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") {
+                let trimmed = personName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let person = speaker.person, !trimmed.isEmpty, trimmed != speaker.name { rename(person, trimmed) }
+            }
+        } message: {
+            Text("Every meeting that names \(speaker.name ?? "this person") shows the new name.")
+        }
+        .confirmationDialog("Forget \(speaker.name ?? "this person")'s voice?", isPresented: $confirmForget,
+                            titleVisibility: .visible) {
+            if let person = speaker.person {
+                Button("Forget, keep the name in past meetings", role: .destructive) { forget(person, false) }
+                Button("Forget and anonymise past meetings", role: .destructive) { forget(person, true) }
+            }
+        } message: {
+            Text("No meeting is matched to \(speaker.name ?? "them") again. Text already sent to instances cannot be recalled.")
+        }
+    }
+}
+
+/// Naming a voice: the field, then the event's invitees and everyone the gallery knows, narrowed as you type; a click on
+/// one names the speaker at once.
+private struct SpeakerNamingPopover: View {
+    let label: String
+    let current: String?
+    let transcript: MeetingTranscript
+    let people: [SpeakerPerson]
+    let save: (String) -> Void
+    let cancel: () -> Void
+    @State private var name = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The event's invitees first (review 2026-11-27), then everyone the gallery knows.
+        let known = Set(people.map { $0.name.lowercased() })
+        let invited = transcript.attendees.filter { !known.contains($0.lowercased()) }
+        let matches = (invited + people.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+            .filter { $0 != current && (trimmed.isEmpty || $0.localizedCaseInsensitiveContains(trimmed)) }
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            Text(current.map { "Who is it, if not \($0)?" } ?? "Name Speaker \(label)").font(.headline)
+            TextField("Name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit { if !trimmed.isEmpty { save(trimmed) } }
+            if !matches.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(matches.prefix(12), id: \.self) { suggestion in
+                            Button { save(suggestion) } label: {
+                                HStack {
+                                    Text(suggestion)
+                                    Spacer()
+                                    if invited.contains(suggestion) {
+                                        Text("Invited").font(.caption).foregroundStyle(Color.textSecondary)
+                                    }
+                                }
+                                .padding(.vertical, Design.Space.s4)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 180)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Save") { save(trimmed) }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(trimmed.isEmpty)
+            }
+        }
+        .padding(Design.Space.s12)
+        .frame(width: 280)
+        .presentationCompactAdaptation(.popover)
+        .onAppear { focused = true }
     }
 }
 
@@ -775,9 +1093,11 @@ private struct CopyMeetingReference: View {
 
     var body: some View {
         let reference = meeting.chatReference()
-        Button("Copy Reference") {
+        Button {
             guard let reference else { return }
             Clipboard.copy(reference)
+        } label: {
+            Label("Copy Reference", systemImage: "doc.on.doc")
         }
         .disabled(reference == nil)
         .help(reference == nil ? "File the meeting under an account first." : "Copy a reference to paste into chat.")
@@ -788,9 +1108,14 @@ extension Meeting {
     var displayTitle: String { title.isEmpty ? "Untitled meeting" : title }
 }
 
-private extension MeetingTranscript {
-    func displaySpeaker(_ label: String) -> String {
-        speakers[label]?.name ?? "Speaker \(label) (unknown)"
+/// What a meeting not ready yet is doing, said the same in its row and on its page.
+func meetingStateLabel(_ state: String) -> String {
+    switch state {
+    case "uploading": "Sending…"
+    case "queued": "Waiting to be transcribed…"
+    case "processing": "Transcribing…"
+    case "failed": "Failed"
+    default: state.capitalized
     }
 }
 

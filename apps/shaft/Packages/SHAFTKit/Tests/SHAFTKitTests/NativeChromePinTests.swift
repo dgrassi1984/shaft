@@ -35,6 +35,18 @@ struct NativeChromePinTests {
         #expect(try shared("macOS/Meetings/MeetingMenu.swift").contains(#"Button("Open Meetings in New Window", action: openWindow)"#))
     }
 
+    /// Bug (2026-12-01): on the Mac the Reminders `List` (an NSTableView) inserted the rows that loaded after it appeared
+    /// at its 24 pt estimate and never measured them again until the window was resized: only each title showed, its
+    /// details and Done/Snooze/Cancel cut off. The Mac lays them out in a ScrollView; iOS keeps its List, which sizes.
+    @Test func macRemindersAreNotAnAppKitList() throws {
+        let source = try shared("Shared/Reminders/RemindersScreen.swift")
+        let mac = try #require(source.range(of: "// macOS List rows inserted after loading"))
+        let block = String(source[mac.lowerBound...].prefix(600))
+        #expect(block.contains("ScrollView {"))
+        #expect(block.contains("LazyVStack("))
+        #expect(!block.contains("List {"))
+    }
+
     /// Bug (2026-11-30): the launch voice report asked AVSpeechSynthesisVoice for its voices on the main thread, which on
     /// iOS 27 waits for the main thread itself: the app froze for good right after pairing.
     @Test func installedVoicesAreNeverReadOnTheMainThread() throws {

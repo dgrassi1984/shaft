@@ -1015,7 +1015,7 @@ struct ThreadRowView: View {
 #if os(macOS)
 /// A Mac sidebar paints the selected row itself, in the accent, with its text turned to the selection's colours, and no
 /// SwiftUI modifier turns that off: its table keeps the selection and the arrow keys, and `rowFill` is all that shows.
-private struct QuietListSelection: NSViewRepresentable {
+struct QuietListSelection: NSViewRepresentable {
     func makeNSView(context: Context) -> Finder { Finder() }
     func updateNSView(_ view: Finder, context: Context) { view.apply() }
 
