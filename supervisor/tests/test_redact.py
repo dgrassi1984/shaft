@@ -161,3 +161,15 @@ class RedactVerbTest(unittest.TestCase):
         lock.assert_called_once()
         commit.assert_called_once_with("example", "redact", [])
         self.assertNotIn(value, old.read_text() + (root / "memory" / "journal.md").read_text())
+
+
+class IdentitiesAreNotSecretsTest(unittest.TestCase):
+    def test_login_addresses_and_client_ids_are_never_redacted(self):
+        """2026-12-01: SHAFT_API_LOGINS (the operator's login email) was scrubbed as a secret from 2,833 places in an
+        instance's memory, so every mention of the operator's address became [redacted:SHAFT_API_LOGINS]."""
+        env = {"SHAFT_API_LOGINS": "someone@example.com", "GMAIL_HOME_CLIENT_ID": "1234567890-abc.apps.example",
+               "GMAIL_HOME_CLIENT_SECRET": token_hex(16), "SHAFT_API_KEY": token_hex(16)}
+        values = redact.secret_values(env=env)
+        self.assertEqual(sorted(values.values()), ["GMAIL_HOME_CLIENT_SECRET", "SHAFT_API_KEY"])
+        text, n = redact.scrub("mail someone@example.com about 1234567890-abc.apps.example", values)
+        self.assertEqual(n, 0)
