@@ -22,8 +22,9 @@ three hours), notes the gap and resumes in the same file if iOS allows it. Pause
 gap records its clock length (`wall_seconds` in the sidecar): the transcript marks each gap where audio paused and
 says how long nothing was recorded. If the microphone cannot resume, SHAFT keeps the partial recording and says why
 it stopped: a notification when SHAFT is in the background, and a banner above the chat until Meetings is opened.
-The banner above the chat and the meeting's toolbar both have **Stop**. The Live Activity shows elapsed time
-on the Lock Screen and Dynamic Island. Tap **Stop** on the Lock Screen or in the expanded Dynamic Island.
+While a recording runs, a red bar under the chat's header (and over Reminders) says **Recording meeting** with its
+time, amber while paused; tap it to open Meetings. The bar and the meeting's toolbar both have **Stop**. The Live
+Activity shows a red record mark and the elapsed time on the Lock Screen and Dynamic Island. Tap **Stop** on the Lock Screen or in the expanded Dynamic Island.
 The activity shows when recording is paused and briefly shows the reason if recording stops early.
 
 Say "Record a meeting with SHAFT" or "Stop recording my meeting with SHAFT" to Siri, or use
@@ -48,7 +49,9 @@ microphone unplugged and plugged back in during a recording is picked up again b
 
 Record from the Meeting menu, the menu bar icon or **Meetings** in the sidebar (⌥⌘M, **Show Meetings**), which shows
 the meetings where a chat shows, with **Record Online**, **Record In Person** and **Stop Recording** while one runs (also
-in the open meeting's toolbar). While a recording runs, the sidebar's Meetings row shows a red mark and its time.
+in the open meeting's toolbar). While a recording runs, a red bar across the top of the chat (and of Reminders) says
+what is recording and for how long, with **Stop**; a click on it shows Meetings. The menu bar icon turns into a red dot
+with the time recorded, and the sidebar's Meetings row shows a red mark and its time.
 **Open in New Window** in that row's menu (or **Open Meetings in New Window** in the Meeting menu) puts them in a window
 of their own, beside a chat.
 The same Siri phrases and Shortcuts actions work on Mac. **Record Meeting** defaults to **Online**.

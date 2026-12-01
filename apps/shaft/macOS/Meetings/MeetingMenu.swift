@@ -67,15 +67,19 @@ struct MeetingMenuItems: View {
     }
 }
 
-/// The menu bar icon: a filled record dot while recording.
+/// The menu bar icon: while recording, a red dot and the time recorded, the one colored item a menu bar extra keeps
+/// (a template image takes the menu bar's own color, which says nothing about recording).
 struct MeetingMenuLabel: View {
     let recorder: MeetingRecorder
 
     var body: some View {
         if recorder.isRecording {
             // A TimelineView in a MenuBarExtra label rerenders the status item in a loop, pegging the main thread and growing memory without bound.
-            Label(Duration.seconds(recorder.recordedSeconds).formatted(.time(pattern: .minuteSecond)),
-                  systemImage: "record.circle.fill")
+            Label {
+                Text(Duration.seconds(recorder.recordedSeconds).formatted(.time(pattern: .minuteSecond)))
+            } icon: {
+                Image(nsImage: Self.recordingDot)
+            }
                 .labelStyle(.titleAndIcon)
                 .monospacedDigit()
                 .accessibilityLabel("SHAFT is recording a meeting")
@@ -84,6 +88,16 @@ struct MeetingMenuLabel: View {
                 .accessibilityLabel("SHAFT meetings")
         }
     }
+
+    /// Made once: red in both appearances, never a template, so the menu bar does not repaint it in its own color.
+    static let recordingDot: NSImage = {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
+        let image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: "Recording")?
+            .withSymbolConfiguration(configuration) ?? NSImage()
+        image.isTemplate = false
+        return image
+    }()
 }
 
 /// The Meeting menu's Microphone submenu: System Default or one connected input, kept for the next recordings
