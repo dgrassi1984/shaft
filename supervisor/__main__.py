@@ -1932,6 +1932,8 @@ def main(argv: list[str]) -> int:
                    "(default: the sleep's and a cycle's budgets, SHAFT_SLEEP_TIMEOUT_S + SHAFT_CYCLE_TIMEOUT_S)")
     p.add_argument("--wait", action="store_true", help="restart: return once the new scheduler runs (or it gave up)")
     p.add_argument("--cancel", action="store_true", help="restart: withdraw a pending restart")
+    p = sub.add_parser("watchdog", help="check the scheduler from its independent launchd job")
+    p.add_argument("action", choices=["check"])
     p = sub.add_parser("top", help="live view of every instance, the services and the messages between instances; "
                                    "starts a cycle for an idle one (q quits)")
     p.add_argument("--once", action="store_true", help="print one snapshot as text and exit")
@@ -2495,6 +2497,9 @@ def _dispatch(args, parser) -> int:
         if args.action == "restart":
             return autonomy.restart(args.within, args.wait, args.cancel)
         return autonomy.autonomy(args.action)
+    if args.cmd == "watchdog":
+        from . import watchdog
+        return watchdog.check()
     if args.cmd == "status":
         return cmd_status(args.names or instance_names())
     if args.cmd == "log":

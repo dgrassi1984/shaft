@@ -239,7 +239,7 @@ class DefaultRunnerRerunTest(Hermetic):
         first, lines1 = run_install(None, "Ada", "ada@example.com")
         self.assertEqual(first, 0, lines1)
         self.assertEqual([l["step"] for l in lines1], list(install.STEPS))
-        self.assertEqual(len(list(self.agents.glob("*.plist"))), 3)       # api, web, scheduler
+        self.assertEqual(len(list(self.agents.glob("*.plist"))), 4)       # api, web, scheduler, watchdog
         before, self.calls[:] = self.snapshot(), []
         second, lines2 = run_install(None, "Ada", "ada@example.com")
         self.assertEqual(second, 0, lines2)
@@ -260,6 +260,25 @@ class DefaultRunnerRerunTest(Hermetic):
         self.assertEqual([l["detail"] == "running" for l in lines[2:]], [True, False, False])
         self.assertIn("bootstrap", {c[0] for c in self.calls})
         self.assertTrue(autonomy.service_current("web") and autonomy.service_current("scheduler"))
+
+    def test_install_adds_a_missing_watchdog_without_restarting_the_scheduler(self):
+        run_install(None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            autonomy.service("watchdog", "off")
+        self.calls[:] = []
+        code, lines = run_install(None)
+        self.assertEqual(code, 0, lines)
+        self.assertTrue(autonomy.service_current("watchdog"))
+        changes = [c for c in self.calls if c[0] != "print"]
+        self.assertTrue(changes)
+        self.assertTrue(all("com.shaft.watchdog" in c[-1] for c in changes))
+
+    def test_autonomy_off_removes_scheduler_and_watchdog(self):
+        run_install(None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(autonomy.autonomy("off"), 0)
+        self.assertEqual(self.loaded, {"com.shaft.api", "com.shaft.web"})
+        self.assertEqual({p.stem for p in self.agents.glob("*.plist")}, self.loaded)
 
 
 class ServicePathTest(Hermetic):

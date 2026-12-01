@@ -54,7 +54,7 @@ NOTHING_TO_DO = "nothing to do"         # how a timed wake the gate skipped is s
 
 # Long-running services (KeepAlive): SHAFT's own model server, the OpenAI-compatible API, the web UI, …. The model
 # server runs only while used (localmodel.py): not at login, restarted after a crash but not after its own idle exit
-# (code 0).
+# (code 0). The watchdog is the exception: a timed job (every 5 min) that deploys and restarts never stop (#103).
 SERVICES = {
     "model": {"label": localmodel.LABEL,
               "args": [str(PROJECT / ".venv-bonsai" / "bin" / "python"), "-E", "-s", "-m", "supervisor.bonsai_server"],
@@ -68,6 +68,9 @@ SERVICES = {
                "plist": {"ProcessType": "Background"}},
     "scheduler": {"label": "com.shaft.scheduler",
                   "args": [PYTHON, "-E", "-s", "-m", "supervisor", "autonomy", "serve"]},
+    "watchdog": {"label": "com.shaft.watchdog",
+                 "args": [PYTHON, "-E", "-s", "-m", "supervisor", "watchdog", "check"],
+                 "plist": {"StartInterval": 300, "KeepAlive": False}},
     "telegram": {"label": "com.shaft.telegram", "args": [PYTHON, "-E", "-s", "-m", "supervisor", "telegram", "serve"]},
     "web": {"label": "com.shaft.web", "args": [PYTHON, "-E", "-s", "-m", "supervisor", "web", "serve"],
             "plist": {"ProcessType": "Interactive"}},
@@ -159,6 +162,21 @@ def service(name: str, action: str) -> int:
         print(f"{label:16} {state} {pid} · {'installed' if path.exists() else 'not installed'}"
               + (" · starts on demand, exits when idle (localmodel.py)" if name == "model" else ""))
         return 0
+    if action == "start":
+        if not path.exists():
+            return 1
+        job = f"{domain}/{label}"
+        kick = ("-k",)
+        if _launchctl("print", job, timeout=15).returncode != 0:
+            r = _launchctl("bootstrap", domain, str(path), timeout=15)
+            if r.returncode != 0:
+                print(f"{label}: launchctl bootstrap failed: {r.stderr.strip()}", file=sys.stderr)
+                return 1
+            kick = ()  # bootstrap can already have started the job
+        r = _launchctl("kickstart", *kick, job, timeout=15)
+        if r.returncode != 0:
+            print(f"{label}: launchctl kickstart failed: {r.stderr.strip()}", file=sys.stderr)
+        return r.returncode
     _launchctl("bootout", f"{domain}/{label}")
     if action == "off":
         path.unlink(missing_ok=True)
@@ -180,8 +198,9 @@ def service(name: str, action: str) -> int:
         return 1
     _launchctl("kickstart", f"{domain}/{label}")   # an explicit start works even in on-demand-only mode
     log(f"service {name} on")
-    print(f"{label} installed: " + ("started now; exits when idle, started again on demand (localmodel.py)"
-                                    if name == "model" else "starts at login, restarted if it stops"))
+    detail = {"model": "started now; exits when idle, started again on demand (localmodel.py)",
+              "watchdog": "runs at login and every five minutes"}
+    print(f"{label} installed: {detail.get(name, 'starts at login, restarted if it stops')}")
     return 0
 
 
@@ -534,6 +553,18 @@ def _awake(name: str) -> str:
     return ""
 
 
+def _scheduler_heartbeat(first: bool = False) -> None:
+    from . import watchdog
+
+    now = time.time()
+    try:
+        if first and (last := watchdog.heartbeat(SUP_DIR)) is not None and now - last > watchdog.OUTAGE_S:
+            watchdog.catch_up(instance_names(), last, now)
+        _write_json(SUP_DIR / "scheduler-heartbeat", {"at": now})
+    except Exception as e:
+        log(f"scheduler: heartbeat failed: {type(e).__name__}: {e}")
+
+
 def serve(poll_s: int = 30) -> int:
     """The scheduler service: wake each instance on its own interval and run the nightly sleep, as child
     processes (an instance on a cloud model does not wait behind one on the local model); log every decision.
@@ -551,7 +582,9 @@ def serve(poll_s: int = 30) -> int:
     wake_skips: dict[str, tuple[str, datetime]] = {}
     stop_children_on_signal(children)
     drain: dict | None = None   # the drain-restart under way (drain_tick)
+    _scheduler_heartbeat(first=True)
     while True:
+        _scheduler_heartbeat()
         for job, (proc, started) in list(children.items()):
             if proc.poll() is not None and job == "gate warm":      # it says how it ended itself (warm_ended)
                 warm_ended(warm, proc.returncode, time.monotonic() - started)
@@ -1184,8 +1217,8 @@ def tick() -> int:
     return worst
 
 
-def _launchctl(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["launchctl", *args], capture_output=True, text=True)
+def _launchctl(*args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["launchctl", *args], capture_output=True, text=True, timeout=timeout)
 
 
 def autonomy(action: str) -> int:
@@ -1216,7 +1249,11 @@ def autonomy(action: str) -> int:
         if (line := drain_line()):
             print(line)
         return 0
+    if action == "off":
+        service("watchdog", "off")
     code = service("scheduler", "on" if action == "on" else "off")
+    if action == "on" and not code and not loaded("watchdog"):
+        code = service("watchdog", "on")
     log(f"autonomy {action}")
     print(f"autonomy {action}: " + (f"each instance wakes every WAKE_INTERVAL_MINUTES (default {WAKE_DEFAULT_MIN}), "
                                     f"sleep daily from {SLEEP_AT[0]:02d}:{SLEEP_AT[1]:02d}" if action == "on"

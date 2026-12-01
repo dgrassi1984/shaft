@@ -336,6 +336,12 @@ def apns_payload(event: dict, badge: int) -> dict:
     instance = parts[2] if len(parts) > 2 and parts[1] == "i" else ""
     payload = {"aps": {"alert": {"title": event["title"]}, "badge": badge, "sound": "default",
                        "thread-id": instance, "mutable-content": 1}, "instance": instance, "cid": event.get("cid")}
+    if event.get("standalone"):
+        payload["aps"].pop("mutable-content")
+        if event.get("body"):
+            payload["aps"]["alert"]["body"] = event["body"]
+    if event.get("urgent"):
+        payload["aps"]["interruption-level"] = "time-sensitive"
     if meeting := meeting_of(event):
         payload["meeting"] = meeting               # the tap opens it in Meetings
     from .reminders import reminder_of
