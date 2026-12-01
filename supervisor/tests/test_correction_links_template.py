@@ -88,6 +88,19 @@ class CorrectionReopenTest(unittest.TestCase):
         new, _ = self.record(RECAP_AGAIN, 8)
         self.assertIsNone(self.reopens(new))
 
+    def test_a_stalled_or_empty_embedding_records_as_sent(self):
+        self.record(RECAP, 0)
+        self.embed.side_effect = lambda texts, query: []   # an empty reply
+        new, result = self.record(RECAP_AGAIN, 1)
+        self.assertIsNone(self.reopens(new))
+        import threading
+        stall = threading.Event()
+        self.addCleanup(stall.set)
+        self.embed.side_effect = lambda texts, query: stall.wait()   # never answers
+        with mock.patch.object(corrections, "EMBED_WAIT_S", 0.1):
+            new, result = self.record(RECAP_AGAIN, 2)
+        self.assertEqual(result, f"correction {new} recorded")
+
     def test_no_embedding_service_records_as_sent(self):
         self.record(RECAP, 0)
         self.embed.side_effect = RuntimeError("no embedding service")

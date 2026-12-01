@@ -19,6 +19,7 @@ approved code; `shaft update` and `shaft delete` end a quiet one from their own 
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -1263,8 +1264,9 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
             riders = _riders(name, after, regating)
             kept = sorted(set(kept) | {p for m in riders for p in m["files"]})
             if kept_reason:
-                journal_note(root, "Supervisor: code change kept", kept_reason)
                 log(f"{name}: code change {kept_reason}")
+                with contextlib.suppress(OSError):   # a note that cannot be written never stops the commit
+                    journal_note(root, "Supervisor: code change kept", kept_reason)
             else:
                 log(f"{name}: code change passed tests: {touched} config: {configured}")
             from . import gate_held
