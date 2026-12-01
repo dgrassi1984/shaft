@@ -112,6 +112,17 @@ class WatchdogTest(unittest.TestCase):
         self.check(35)
         self.assertEqual(self.send.call_count, 2)
 
+    def test_a_drain_waiting_past_30_minutes_for_its_runs_is_no_outage_until_its_deadline(self):
+        self.running.return_value = True
+        (self.sup / "scheduler-drain.json").write_text(json.dumps(
+            {"state": "draining", "at": self.start, "deadline": self.start + 130 * 60}))
+        for minute in range(16, 135, 5):   # every five minutes, as launchd runs it
+            self.check(minute)
+        self.send.assert_not_called()
+        self.restart.assert_not_called()
+        self.check(140)   # past its deadline: the drain gave up, and a scheduler that still does not tick is told
+        self.assertEqual(self.send.call_count, 2)
+
     def test_services_only_deploy_lock_expires_even_if_still_held(self):
         self.now.return_value = self.start
         with deploy._one_at_a_time():
