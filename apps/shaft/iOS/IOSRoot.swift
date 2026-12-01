@@ -12,11 +12,21 @@ struct IOSRoot: View {
     let recorder: IOSMeetingRecorder
     @State private var place = SidebarPlace.chat
 
+    /// Whether SessionRoot shows the chats, where each navigation stack holds the bar itself.
+    private var showsChats: Bool {
+        guard let store = model.session?.store else { return false }
+        if case .needsNewerServer = store.compatibility { return false }
+        return true
+    }
+
     var body: some View {
         SessionRoot(model: model) { session, store in
             ChatsLayout(session: session, store: store, recorder: recorder, place: $place)
                 .task { await VoiceReporter.atLaunch(client: store.client) }
         }
+        // No chats shown (pairing, a server too old, a start that failed): a recording started from Siri or Shortcuts
+        // stays in sight, with Stop, over whatever shows instead.
+        .modifier(RecordingInset(recorder: recorder, place: $place, active: !showsChats))
         .onChange(of: place) { _, shown in
             if shown == .meetings { recorder.markProblemSeen() }
             if shown != .reminders { model.openReminder = nil }
@@ -399,10 +409,13 @@ private struct SidebarTiles: UIViewRepresentable {
 private struct RecordingInset: ViewModifier {
     let recorder: IOSMeetingRecorder
     @Binding var place: SidebarPlace
+    var active = true
 
     func body(content: Content) -> some View {
         content.safeAreaInset(edge: .top, spacing: 0) {
-            if let started = recorder.started, place != .meetings {
+            if !active {
+                EmptyView()
+            } else if let started = recorder.started, place != .meetings {
                 // Stop from wherever the app is (review 2026-11-27: Stop was only in the Meetings sidebar).
                 RecordingBar(title: recorder.interrupted ? "Recording paused" : "Recording meeting", since: started,
                              paused: recorder.interrupted, open: { place = .meetings }, stop: { recorder.stop() })

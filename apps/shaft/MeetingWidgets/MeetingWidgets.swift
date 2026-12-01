@@ -71,7 +71,7 @@ struct MeetingLiveActivity: Widget {
         }
         return Image(systemName: symbol)
             .foregroundStyle(tint(state))
-            .accessibilityLabel("Meeting recording")
+            .accessibilityLabel(status(state))
     }
 
     private func status(_ state: MeetingActivity.ContentState) -> String {

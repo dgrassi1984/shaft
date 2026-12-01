@@ -27,7 +27,7 @@ struct RecordingBar: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(paused ? "\(title), paused" : title)
+            .accessibilityLabel(title)
             .accessibilityValue(Text(since, style: .timer))
             .accessibilityHint("Opens Meetings")
             Button(action: stop) {
@@ -35,7 +35,7 @@ struct RecordingBar: View {
                     .fontWeight(.semibold)
                     .padding(.horizontal, Design.Space.s12)
                     .padding(.vertical, 4)
-                    .background(Capsule().fill(Color.onRecording.opacity(0.22)))
+                    .background(Capsule().fill(Color.black.opacity(0.25)))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Stop recording")

@@ -184,6 +184,7 @@ final class MeetingRecorder {
     /// The recording state alone, with no capture and no file, for the dev driver's drawing checks
     /// (MacDevDriver `pretendrecording`); nil ends it.
     func pretendRecording(online: Bool?) {
+        guard capture == nil, !starting else { return }      // a real recording is never pretended away
         recordingTimer?.invalidate()
         recordingTimer = nil
         recordedSeconds = 0
