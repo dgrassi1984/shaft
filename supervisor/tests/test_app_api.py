@@ -1335,8 +1335,45 @@ class DocsTest(AppTest):
                    400, "bad_request")
         self.error(self.api("/app/v1/docs/wisp/comment/send", "POST", {"pid": "p-0123456789abcdef", "when": "soon"}),
                    400, "bad_request")
+        self.error(self.api("/app/v1/docs/wisp/comment/send", "POST",
+                            {"pid": "p-0123456789abcdef", "when": "now", "cid": 42}), 400, "bad_request")
         self.error(self.api("/app/v1/docs/wisp/comment", "POST", {"pid": "bad", "doc": "plan.md", "anchor": None,
                                                                   "sha": sha, "text": "x"}), 409, "refused")
+
+    def test_sent_comments_follow_the_open_conversation_instead_of_main(self):
+        doc = {"doc": "plan.md", "sha": self.doc("plan.md", "A plan")}
+        route = "/app/v1/docs/wisp/comment"
+        kept = self.get(route, method="POST",
+                        data={**doc, "pid": "p-0000000000000000", "text": "Kept"})["thread"]
+        main_cid = "web-0123456789abcdef"
+        cases = [(kind, when, CID) for kind in ("new", "reply", "stored") for when in ("now", "cycle")]
+        cases += [("new", "now", ""), ("new", "cycle", "")]
+        for i, (kind, when, cid) in enumerate(cases, 1):
+            with self.subTest(kind=kind, when=when, cid=cid):
+                self.chat([])
+                self.chat([], cid=main_cid, kind=web_chat.FROM)
+                pid = f"p-{i:016x}"
+                post = {"pid": pid, "text": "Clarify the plan"}
+                destination = {"cid": cid} if cid else {}
+                if kind == "stored":
+                    self.get(route, method="POST", data={**doc, **post})
+                    got = self.get(route + "/send", method="POST", data={"pid": pid, "when": when, **destination})
+                else:
+                    subject = {"thread": kept} if kind == "reply" else doc
+                    got = self.get(route, method="POST", data={**subject, **post, "send": when, **destination})
+                self.assertNotIn("not sent", got["said"])
+                target = cid or main_cid
+                other = main_cid if cid else CID
+                self.assertEqual(web_chat.load(other)["turns"], [])
+                if when == "now":
+                    [sent] = web_chat.load(target)["turns"]
+                    self.assertEqual(sent["mid"], pid)
+                else:
+                    self.assertEqual(web_chat.load(target)["turns"], [])
+                    [note] = [row for row in messages.history() if row.get("mid") == pid]
+                    self.assertEqual(note["thread"], target)
+                    inbox = self.inst / "wisp" / "inbox" / note["file"]
+                    self.assertIn(f"Conversation: {target} (", inbox.read_text())
 
 
 # -- push (§11) ------------------------------------------------------------------------------------------------------------

@@ -379,15 +379,16 @@ public final class APIClient: Sendable {
 
     /// A new thread on `doc` (`anchor` nil: the whole document). `send`: `""` keeps it unsent, `"now"`, `"cycle"`.
     public func comment(_ instance: String, pid: String = APIClient.newPid(), doc: String, anchor: CommentAnchor?,
-                        sha: String, text: String, send: String) async throws -> CommentResponse {
+                        sha: String, text: String, send: String, cid: String? = nil) async throws -> CommentResponse {
         try await post("/app/v1/docs/\(instance)/comment",
-                       json: NewThreadBody(pid: pid, doc: doc, anchor: anchor, sha: sha, text: text, send: send))
+                       json: NewThreadBody(pid: pid, doc: doc, anchor: anchor, sha: sha, text: text, send: send, cid: cid))
     }
 
     public func reply(_ instance: String, pid: String = APIClient.newPid(), thread: String, text: String,
-                      send: String) async throws -> CommentResponse {
-        try await post("/app/v1/docs/\(instance)/comment",
-                       json: ["pid": pid, "thread": thread, "text": text, "send": send])
+                      send: String, cid: String? = nil) async throws -> CommentResponse {
+        var body = ["pid": pid, "thread": thread, "text": text, "send": send]
+        body["cid"] = cid
+        return try await post("/app/v1/docs/\(instance)/comment", json: body)
     }
 
     public func editComment(_ instance: String, pid: String, text: String) async throws -> CommentResponse {
@@ -399,8 +400,10 @@ public final class APIClient: Sendable {
     }
 
     /// Send a stored post: `when` `"now"` (a chat message) or `"cycle"` (its inbox).
-    public func sendComment(_ instance: String, pid: String, when: String) async throws -> CommentResponse {
-        try await post("/app/v1/docs/\(instance)/comment/send", json: ["pid": pid, "when": when])
+    public func sendComment(_ instance: String, pid: String, when: String, cid: String? = nil) async throws -> CommentResponse {
+        var body = ["pid": pid, "when": when]
+        body["cid"] = cid
+        return try await post("/app/v1/docs/\(instance)/comment/send", json: body)
     }
 
     /// `state` `"resolved"` or `"open"`.
@@ -617,10 +620,11 @@ public final class APIClient: Sendable {
         var sha: String
         var text: String
         var send: String
+        var cid: String?
 
         func encode(to encoder: any Encoder) throws {
             // `anchor` goes as null for the whole document, never absent.
-            enum Keys: String, CodingKey { case pid, doc, anchor, sha, text, send }
+            enum Keys: String, CodingKey { case pid, doc, anchor, sha, text, send, cid }
             var container = encoder.container(keyedBy: Keys.self)
             try container.encode(pid, forKey: .pid)
             try container.encode(doc, forKey: .doc)
@@ -628,6 +632,7 @@ public final class APIClient: Sendable {
             try container.encode(sha, forKey: .sha)
             try container.encode(text, forKey: .text)
             try container.encode(send, forKey: .send)
+            try container.encodeIfPresent(cid, forKey: .cid)
         }
     }
 

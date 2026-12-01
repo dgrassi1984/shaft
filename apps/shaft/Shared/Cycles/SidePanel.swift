@@ -33,7 +33,7 @@ private struct SidePanelContent: View {
         self.store = store
         self.instance = instance
         self.cid = cid
-        _artifacts = State(initialValue: ArtifactsStore(client: store.client, instance: instance))
+        _artifacts = State(initialValue: ArtifactsStore(client: store.client, instance: instance, cid: cid))
         _cycles = State(initialValue: CyclesStore(client: store.client, instance: instance))
     }
 
@@ -83,6 +83,7 @@ private struct SidePanelContent: View {
                 await artifacts.follow()
             }
         }
+        .onChange(of: cid) { artifacts.cid = cid }
         .onChange(of: artifacts.list) { seen.baseline(instance, artifacts.list?.artifacts ?? []) }
     }
 

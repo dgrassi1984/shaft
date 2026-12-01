@@ -111,14 +111,14 @@ public final class DocumentsStore: CommentWriting {
         guard let doc = open else { return false }
         return await write { [self] in
             try await client.comment(instance, pid: pid, doc: doc.path, anchor: anchor, sha: doc.sha, text: text,
-                                     send: send.rawValue).said
+                                     send: send.rawValue, cid: cid).said
         }
     }
 
     @discardableResult
     public func reply(thread: String, text: String, send: Delivery, pid: String = APIClient.newPid()) async -> Bool {
         await write { [self] in
-            try await client.reply(instance, pid: pid, thread: thread, text: text, send: send.rawValue).said
+            try await client.reply(instance, pid: pid, thread: thread, text: text, send: send.rawValue, cid: cid).said
         }
     }
 
@@ -135,7 +135,7 @@ public final class DocumentsStore: CommentWriting {
     /// Send a stored post: `.now` or `.cycle`.
     @discardableResult
     public func sendPost(pid: String, when: Delivery) async -> Bool {
-        await write { [self] in try await client.sendComment(instance, pid: pid, when: when.rawValue).said }
+        await write { [self] in try await client.sendComment(instance, pid: pid, when: when.rawValue, cid: cid).said }
     }
 
     @discardableResult

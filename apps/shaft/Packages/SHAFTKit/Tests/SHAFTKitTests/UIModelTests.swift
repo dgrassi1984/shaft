@@ -124,6 +124,51 @@ struct DocsTreeTests {
 }
 
 @MainActor
+struct CommentRoutingTests {
+    /// Bug: comments from the side panel went to Main even when a chat thread was open.
+    @Test(arguments: ["web-3f9a1c0d7e2b4a65" as String?, nil])
+    func commentWritesSendTheOpenConversation(_ cid: String?) async throws {
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/docs/tundra/doc":
+                return .json(200, fixtureText(try DecodingTests.fixture("doc-comments")))
+            case "/app/v1/docs/tundra":
+                return .json(200, #"{"dir":"notes/docs","max_bytes":262144,"docs":[]}"#)
+            case "/app/v1/artifacts/tundra/page":
+                return .json(200, fixtureText(try DecodingTests.fixture("artifact-page")))
+            case "/app/v1/artifacts/tundra":
+                return .json(200, #"{"dir":"notes/artifacts","artifacts":[]}"#)
+            case "/app/v1/docs/tundra/comment", "/app/v1/docs/tundra/comment/send":
+                return .json(200, #"{"said":"sent","thread":"c1"}"#)
+            default:
+                return .json(404, #"{"error":{"code":"not_found","message":"no"}}"#)
+            }
+        }
+        let documents = DocumentsStore(client: server.client, instance: "tundra", cid: cid)
+        let artifacts = ArtifactsStore(client: server.client, instance: "tundra", cid: cid)
+        await documents.load("ledger.md")
+        await artifacts.load("ledger-board")
+        let stores: [any CommentWriting] = [documents, artifacts]
+        for store in stores {
+            #expect(await store.comment(anchor: nil, text: "Clarify this", send: .now, pid: "p-0000000000000001"))
+            #expect(await store.reply(thread: "c1", text: "A follow-up", send: .cycle, pid: "p-0000000000000002"))
+            #expect(await store.sendPost(pid: "p-0000000000000003", when: .now))
+        }
+        let posts = server.requests.filter { $0.method == "POST" }
+        let comment = "/app/v1/docs/tundra/comment"
+        #expect(posts.map(\.path) == [comment, comment, comment + "/send", comment, comment, comment + "/send"])
+        for post in posts {
+            let body = try #require(post.json)
+            if let cid {
+                #expect(body["cid"] as? String == cid)
+            } else {
+                #expect(!body.keys.contains("cid"))
+            }
+        }
+    }
+}
+
+@MainActor
 struct DocumentsStoreTests {
     @Test func aStaleSaveComesBackWithTheDiffAndSavingAgainWithItsShaReplacesIt() async throws {
         let server = StubServer { request in
