@@ -53,7 +53,7 @@ targets:
     templates: [SHAFTTarget]
     sources:
       - path: iOS
-        excludes: ["**/*.md"]
+        excludes: ["**/*.md", "**/*.entitlements"]
       - path: Shared
         excludes: ["**/*.md", "**/*.py"]
     dependencies:
@@ -72,6 +72,8 @@ targets:
         # Everyday builds use development push; release-ios.sh overrides this for the App Store archive.
         SHAFT_APS_ENVIRONMENT: development
         SUPPORTS_MACCATALYST: NO
+        # CarPlay's entitlement in the Simulator only, until Apple grants it to the team (iOS/CarPlay/README.md).
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": iOS/CarPlay/Simulator.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     info:
@@ -96,8 +98,14 @@ targets:
           - CFBundleURLName: $(SHAFT_BUNDLE_PREFIX).shaft
             CFBundleURLSchemes: [shaft]
         UILaunchScreen: {}
+        # The app's own window stays SwiftUI's; CarPlay connects its own scene (iOS/CarPlay/CarPlayScene.swift).
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneClassName: CPTemplateApplicationScene
+                UISceneConfigurationName: CarPlay
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
         UISupportedInterfaceOrientations:
           [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad:
