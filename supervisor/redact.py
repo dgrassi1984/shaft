@@ -9,6 +9,9 @@ from pathlib import Path
 from . import core
 
 SECRET_MIN = 8
+# .env names whose values are identities, not credentials: an operator's login addresses or an OAuth client's public
+# id. Scrubbing them took the operator's own email address out of 2,833 places in an instance's memory (2026-12-01).
+_NOT_CREDENTIAL = re.compile(r"^SHAFT_API_LOGINS$|_CLIENT_ID$")
 # Linear patterns only: they run over whole journals (15 MB) after every run. An earlier nested pattern backtracked
 # for minutes on one (review of #104).
 _NOT_DONE = r"(?!\[redacted|\[secret removed)"
@@ -37,7 +40,7 @@ def instance_values(root: Path) -> dict[str, str]:
 def secret_values(root: Path | None = None, *, env: dict[str, str] | None = None) -> dict[str, str]:
     """Map configured credential values to names for the supervisor and, when given a root, the instance."""
     values = {value: name for name, value in (core.secrets_env() if env is None else env).items()
-              if len(value) >= SECRET_MIN}
+              if len(value) >= SECRET_MIN and not _NOT_CREDENTIAL.search(name)}
     if root is not None:
         values.update(instance_values(root))
     return values
