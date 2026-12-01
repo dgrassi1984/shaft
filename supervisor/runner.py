@@ -31,6 +31,7 @@ import threading
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 from . import core, gate, localmodel, protected, sandbox
@@ -320,9 +321,84 @@ def enforce_core(name: str, root: Path, before: str) -> str | None:
     return None
 
 
+def _sleep_attempt(root: Path, run) -> tuple[int, dict]:
+    """Return this attempt's new sleep episode on exit 1. Old episodes lack a run identifier."""
+    day = datetime.now().date()
+    folder = "memory/episodes"
+    prior = safe_read(root, f"{folder}/{day}.jsonl", "", errors="replace")
+    code = run()
+    if code != 1:
+        return code, {}
+    end = datetime.now().date()
+    while end >= day:
+        text = safe_read(root, f"{folder}/{end}.jsonl", "", errors="replace")
+        if end == day:
+            if not text.startswith(prior):
+                break
+            text = text[len(prior):]
+        for line in reversed(core.jsonl_lines(text)):
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(row, dict) and row.get("kind") == "sleep":
+                return code, row
+        end -= timedelta(days=1)
+    return code, {}
+
+
+def _sleep_repeat(episode: dict) -> str:
+    """The call the repeat guard refused, logged right before the run ended with "repeating" (template agent.py)."""
+    tools = episode.get("tools")
+    call = tools[-1] if isinstance(tools, list) and tools else None
+    if not isinstance(call, dict) or not isinstance(call.get("tool"), str):
+        return "an unrecorded tool call"
+    args = call.get("args")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, RecursionError):
+            args = None
+    path = args.get("path") if isinstance(args, dict) else None
+    detail = f"{call['tool'][:80]}({json.dumps(path[:240])})" if isinstance(path, str) else call["tool"][:80]
+    return " ".join(detail.split())
+
+
+def _run_sleep(name: str, root: Path, run) -> int:
+    from .autonomy import SLEEP_AT
+
+    night = (datetime.now() - timedelta(hours=SLEEP_AT[0], minutes=SLEEP_AT[1])).date()
+    retry_title = f"Supervisor: sleep retry for {night}"
+    code, episode = _sleep_attempt(root, run)
+    if episode.get("ended_by") != "repeating":
+        return code
+    if any(entry.partition("\n")[0].endswith(f" — {retry_title}") for entry in core.journal_entries(root)):
+        return code
+
+    detail = _sleep_repeat(episode)
+    journal_note(root, retry_title,
+                 f"My sleep stopped because I repeated {detail}. This is the retry. Do not repeat that call. Keep "
+                 "the work already recorded and continue from the next unfinished step.")
+    log(f"{name}: retrying sleep once after repeating")
+    try:
+        code, retry = _sleep_attempt(root, run)
+    except RunRefused as e:
+        code, retry = _refused(name, e), {}
+    if code:
+        log(f"{name}: sleep retry failed (exit {code})")
+        again = f" (it repeated {_sleep_repeat(retry)})" if retry.get("ended_by") == "repeating" else ""
+        journal_note(root, "Supervisor: sleep retry failed",
+                     f"My sleep and its retry both ended before finishing{again}, exit {code}. In my next sleep, "
+                     "start with the sleep steps these two did not finish: my files and tonight's sleep episodes "
+                     "show what was done (they record tool calls, so check before skipping a step).")
+        commit_state(name, "sleep retry failed", [], root=root)
+    return code
+
+
 def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wait_lock: bool = True,
               output: list[str] | None = None, driver=None, talk_id: str | None = None) -> int:
-    """Run the instance once. If `output` is given, the agent's stdout is captured into it.
+    """Run the instance, retrying a sleep once if it stops for repeating.
+    If `output` is given, the agent's stdout is captured into it.
     If `driver` is given, the agent runs in its own process group with pipes on stdin/stdout/stderr
     and driver(proc) talks to it; it returns when the run ends."""
     if not (PROJECT / ".git").exists():
@@ -332,7 +408,8 @@ def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wa
     held = _Held(name, kind)
     held.acquire(wait_lock)
     try:
-        return _run(name, root, kind, agent_args, interactive, output, driver, held=held, talk_id=talk_id)
+        run = partial(_run, name, root, kind, agent_args, interactive, output, driver, held=held, talk_id=talk_id)
+        return _run_sleep(name, root, run) if kind == "sleep" and not interactive and not driver else run()
     except RunRefused as e:
         return _refused(name, e)
     finally:
