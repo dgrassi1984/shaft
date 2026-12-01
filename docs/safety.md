@@ -283,7 +283,8 @@ count, and only a refused operator message restarts it. Drafts, calendar changes
 With `SHAFT_PUSH_HOLD=1`, the default, device notifications for non-urgent messages
 wait through quiet hours and after the daily push budget is reached. The inbox still receives the message. Urgent messages and open
 conversations bypass both holds. A reply within two hours bypasses quiet hours but keeps
-the budget (`supervisor/pushes.py`, `hold_until`).
+the budget. Non-urgent updates on a topic with a recent immediate notification from the same instance wait for
+the digest even when `SHAFT_PUSH_HOLD=0` (`supervisor/pushes.py`, `hold_until`).
 
 ## Filesystem reads and copies
 

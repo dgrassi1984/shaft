@@ -576,6 +576,8 @@ With `SHAFT_PUSH_HOLD=1`, the default, non-urgent device notifications are held 
 quiet hours or after the daily budget is reached.
 The message still enters the inbox. Urgent messages and open conversations bypass both holds;
 a reply within two hours of the operator's message bypasses quiet hours but keeps the budget.
+Non-urgent notifications from the same instance and topic wait for the digest if an immediate notification
+was logged within `SHAFT_PUSH_TOPIC_HOURS` (default 4). This also applies with `SHAFT_PUSH_HOLD=0`.
 See `supervisor/pushes.py`, `hold_until`. Replays reconstruct
 the instance's spend and trial starts strictly before the cycle start on that date, probation cycles
 judged before it, and the next scheduled sleep and wake. They carry no replay flag. Closed probation
