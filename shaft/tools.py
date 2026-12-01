@@ -72,12 +72,15 @@ def coerce_args(args: dict, spec: dict | None) -> dict:
     refused, so the corrections ledger got no row; read_file's offset and finish_cycle's step came as "120" and "11".
     Only a string whose declared types rule out that string is converted; anything else is left for the tool to
     judge."""
-    props = (((spec or {}).get("function") or {}).get("parameters") or {}).get("properties") or {}
+    function = (spec or {}).get("function") or {}
+    props = (function.get("parameters") or {}).get("properties") or {}
     out = dict(args)
     for key, value in args.items():
         declared = props.get(key) if isinstance(props, dict) else None
         if not isinstance(value, str) or not isinstance(declared, dict):
             continue
+        if key == "reopens" and value == "none" and function.get("name") == "record_correction":
+            continue  # explicit opt-out from automatic linking
         kinds = declared.get("type")
         kinds = [kinds] if isinstance(kinds, str) else list(kinds) if isinstance(kinds, list) else []
         text = value.strip()

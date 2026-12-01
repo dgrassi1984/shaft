@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -12,12 +13,20 @@ FILE = "memory/corrections.jsonl"
 CLOSED_BY = ("fact", "code", "test", "not_accepted")
 ID = re.compile(r"k\d{4}-\d{4}-[1-9]\d*")
 FIELDS = ("what_was_wrong", "what_operator_said", "when", "conversation")
+REOPEN_WINDOW = timedelta(days=7)
+# Cosine between embeddings of two corrections (what was wrong + what the operator said). Measured on one instance's
+# corrections of 2026-11-03..12-01: of 20 pairs it had linked by hand, 4 scored >= 0.75 and 7 >= 0.70; of 2,692 other
+# pairs recorded within 7 days of each other, 2 scored >= 0.75 and 7 >= 0.70. Words alone separated nothing (hand-linked
+# pairs shared 0-20% of their words). So: link at 0.75, name a candidate from 0.65, never guess below.
+REOPEN_LINK = 0.75
+REOPEN_HINT = 0.65
 RECORD = _spec("record_correction", "Record one fact the operator corrected or complaint about my behaviour. "
                "For the same correction within 7 days, name its previous id in reopens.", {
     "what_was_wrong": {"type": "string"}, "what_operator_said": {"type": "string"},
     "when": {"type": "string", "description": "Timestamp of the operator's correction in the transcript."},
-    "reopens": {"type": ["string", "null"], "description": "The earlier correction's id (kMMDD-HHMM-n), or null for a "
-                "new correction."}})
+    "reopens": {"type": ["string", "null"], "description": "The earlier correction's id (kMMDD-HHMM-n), null to "
+                'check for a similar correction, or "none" to record without a link.'}},
+    ["what_was_wrong", "what_operator_said", "when"])
 CLOSE = _spec("close_correction", "Close an open correction with a change or an explicit reason not to accept it.", {
     "id": {"type": "string"}, "closed_by": {"type": "string", "enum": list(CLOSED_BY)},
     "evidence": {"type": "string", "description": "Name the episode, commit or fact; for not_accepted, also say why."},
@@ -60,7 +69,7 @@ def fold(root: Path) -> dict[str, dict]:
                 continue
             previous = rec.get("reopens")
             if previous is not None and (not isinstance(previous, str) or previous not in items
-                    or not timedelta(0) <= _at(rec["when"]) - _at(items[previous]["when"]) <= timedelta(days=7)):
+                    or not timedelta(0) <= _at(rec["when"]) - _at(items[previous]["when"]) <= REOPEN_WINDOW):
                 continue
             items[cid] = {"id": cid, **{k: rec[k] for k in FIELDS}, "reopens": previous,
                           "status": "open", "closed_by": None, "evidence": None, "what_failed": None}
@@ -83,8 +92,35 @@ def _append(root: Path, event: dict) -> None:
         out.write(json.dumps(event, ensure_ascii=False) + "\n")
 
 
+def _topic(item: dict) -> str:
+    return f"{item['what_was_wrong']} {item['what_operator_said']}"
+
+
+def _similar_reopen(item: dict, when: datetime, items: dict[str, dict]) -> tuple[str, float] | None:
+    """The earlier correction (within the reopen window) closest in meaning, with its cosine, or None when there is
+    none or the embedding service is not reachable (a correction is then recorded as the instance sent it)."""
+    recent = [(cid, it) for cid, it in items.items() if timedelta(0) <= when - _at(it["when"]) <= REOPEN_WINDOW]
+    if not recent:
+        return None
+    from . import memory
+    try:
+        vectors = memory._embed([_topic(item)] + [_topic(it) for _, it in recent], query=False)
+    except Exception:
+        return None
+    q = vectors[0]
+    norm = math.sqrt(sum(x * x for x in q)) or 1.0
+
+    def cos(v):
+        return sum(x * y for x, y in zip(q, v)) / (norm * (math.sqrt(sum(y * y for y in v)) or 1.0))
+
+    score, cid = max((cos(v), cid) for (cid, _), v in zip(recent, vectors[1:]))
+    return (cid, score) if score >= REOPEN_HINT else None
+
+
 def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
-    """Each refusal names the field and the value it got, and says what to send: on mimo (2026-10-28..30) every
+    """#107: two same-topic corrections recorded with reopens empty.
+
+    Each refusal names the field and the value it got, and says what to send: on mimo (2026-10-28..30) every
     call was refused — reopens "null", or when copied with the transcript's brackets — and the writeups went on as
     if recorded. The writeup logs every result (recovery.log_corrections)."""
     item = {k: args.get(k) for k in FIELDS}
@@ -94,7 +130,8 @@ def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
     missing = [k for k in FIELDS if not isinstance(item[k], str) or not item[k].strip()]
     if missing:
         return f"ERROR: not recorded: {', '.join(missing)} must be non-empty text"
-    if _at(item["when"]) is None:
+    when = _at(item["when"])
+    if when is None:
         return (f"ERROR: not recorded: when {item['when'][:60]!r} is not a timestamp; give the transcript's, "
                 "like 2026-10-29T14:08:39")
     items = fold(root)
@@ -102,19 +139,36 @@ def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
         if all(it[k] == item[k] for k in ("conversation", "what_operator_said", "when", "what_was_wrong")):
             return f"correction {it['id']} already recorded"
     previous = args.get("reopens")
-    if previous is not None and (not isinstance(previous, str) or previous not in items
-            or not timedelta(0) <= _at(item["when"]) - _at(items[previous]["when"]) <= timedelta(days=7)):
+    auto_linked = hint = None
+    if previous == "none":
+        previous = None
+    elif previous is None:
+        if (similar := _similar_reopen(item, when, items)) is not None:
+            if similar[1] >= REOPEN_LINK:
+                previous = auto_linked = similar[0]
+            else:
+                hint = similar
+    elif (not isinstance(previous, str) or previous not in items
+          or not timedelta(0) <= when - _at(items[previous]["when"]) <= REOPEN_WINDOW):
         recent = [cid for cid, it in items.items()
-                  if timedelta(0) <= _at(item["when"]) - _at(it["when"]) <= timedelta(days=7)]
+                  if timedelta(0) <= when - _at(it["when"]) <= REOPEN_WINDOW]
         return (f"ERROR: not recorded: reopens {str(previous)[:60]!r} is not a correction recorded within the 7 "
-                f"days before {item['when']} (those are: {', '.join(recent) or 'none'}). For a new correction "
-                "leave reopens out or pass JSON null, not the text \"null\".")
-    prefix = f"k{_at(item['when']):%m%d-%H%M}-"
+                f"days before {item['when']} (those are: {', '.join(recent) or 'none'}). "
+                'Leave reopens out or pass JSON null to check for a similar correction. '
+                'Pass reopens: "none" to record without a link.')
+    prefix = f"k{when:%m%d-%H%M}-"
     n = 1
     while prefix + str(n) in items:
         n += 1
     cid = prefix + str(n)
     _append(root, {"event": "recorded", "id": cid, **item, "reopens": previous, "at": now.isoformat()})
+    if auto_linked is not None:
+        return (f"correction {cid} recorded as reopening {auto_linked} (closest earlier correction in meaning: "
+                f"{line(items[auto_linked])}). Give what_failed when closing it. Pass reopens: \"none\" next time when a "
+                "correction is not a repeat.")
+    if hint is not None:
+        return (f"correction {cid} recorded with no link; the closest earlier one is {hint[0]} "
+                f"({line(items[hint[0]])}). If it is the same topic, say so in your journal and close it with what failed.")
     return f"correction {cid} recorded"
 
 
