@@ -126,7 +126,7 @@ final class CarVoiceController {
         }
         moving = true
         if shown != .none {
-            interface.dismissTemplate(animated: true) { [weak self] _, error in
+            interface.dismissTemplate(animated: true) { @Sendable [weak self] _, error in CarMain.run {
                 guard let self else { return }
                 self.moving = false
                 if let presented = self.presented, self.interface?.presentedTemplate === presented {
@@ -146,7 +146,7 @@ final class CarVoiceController {
                     self.failedDismissals = 0
                 }
                 self.reconcile()
-            }
+            } }
             return
         }
         switch goal {
@@ -155,7 +155,7 @@ final class CarVoiceController {
             finish()
         case .voice:
             let template = template
-            interface.presentTemplate(template, animated: true) { [weak self] presented, error in
+            interface.presentTemplate(template, animated: true) { @Sendable [weak self] presented, error in CarMain.run {
                 guard let self else { return }
                 self.moving = false
                 guard presented else {
@@ -168,11 +168,11 @@ final class CarVoiceController {
                 guard !self.stopped else { return }
                 self.activate()
                 self.reconcile()
-            }
+            } }
         case .alert(let problem):
             NSLog("SHAFT CarPlay: voice did not start: %@", problem.message)
             let alert = alert(problem)
-            interface.presentTemplate(alert, animated: true) { [weak self] presented, error in
+            interface.presentTemplate(alert, animated: true) { @Sendable [weak self] presented, error in CarMain.run {
                 guard let self else { return }
                 self.moving = false
                 guard presented else {
@@ -183,7 +183,7 @@ final class CarVoiceController {
                 self.presented = alert
                 self.shown = .alert(problem)
                 self.reconcile()
-            }
+            } }
         }
     }
 
@@ -219,14 +219,16 @@ final class CarVoiceController {
         var buttons: [CPButton] = []
         if state.canMute {
             let muted = state == .muted
-            let mute = CPButton(image: CarVoiceImages.button(muted ? "mic.fill" : "mic.slash.fill")) { [weak self] _ in
-                guard let self else { return }
-                Task { await self.model.setMuted(!muted) }
+            let mute = CPButton(image: CarVoiceImages.button(muted ? "mic.fill" : "mic.slash.fill")) { @Sendable [weak self] _ in
+                CarMain.run {
+                    guard let self else { return }
+                    Task { await self.model.setMuted(!muted) }
+                }
             }
             mute.title = muted ? "Unmute" : "Mute"
             buttons.append(mute)
         }
-        let end = CPButton(image: CarVoiceImages.button("xmark")) { [weak self] _ in self?.end() }
+        let end = CPButton(image: CarVoiceImages.button("xmark")) { @Sendable [weak self] _ in CarMain.run { self?.end() } }
         end.title = "End"
         buttons.append(end)
         return Array(buttons.prefix(CPVoiceControlState.maximumActionButtonCount))
@@ -234,9 +236,11 @@ final class CarVoiceController {
 
     @available(iOS 26.4, *)
     private func languageButton() -> CPBarButton {
-        CPBarButton(title: model.language == .en ? "EN" : "IT") { [weak self] _ in
-            guard let self else { return }
-            Task { await self.model.switchLanguage(to: self.model.language == .en ? .it : .en) }
+        CPBarButton(title: model.language == .en ? "EN" : "IT") { @Sendable [weak self] _ in
+            CarMain.run {
+                guard let self else { return }
+                Task { await self.model.switchLanguage(to: self.model.language == .en ? .it : .en) }
+            }
         }
     }
 
@@ -259,11 +263,13 @@ final class CarVoiceController {
     /// A start problem, its words longest first. Download fetches a missing speech model (the model's phase then
     /// brings the voice template back); OK ends.
     private func alert(_ problem: VoiceStartProblem) -> CPAlertTemplate {
-        var actions = [CPAlertAction(title: "OK", style: .cancel) { [weak self] _ in self?.end() }]
+        var actions = [CPAlertAction(title: "OK", style: .cancel) { @Sendable [weak self] _ in CarMain.run { self?.end() } }]
         if case .downloadModel(let language) = problem.fix {
-            actions.insert(CPAlertAction(title: "Download", style: .default) { [weak self] _ in
-                guard let self else { return }
-                Task { await self.model.download(language) }
+            actions.insert(CPAlertAction(title: "Download", style: .default) { @Sendable [weak self] _ in
+                CarMain.run {
+                    guard let self else { return }
+                    Task { await self.model.download(language) }
+                }
             }, at: 0)
         }
         return CPAlertTemplate(titleVariants: CarVoiceState.problemTitles(problem), actions: actions)
@@ -286,6 +292,19 @@ extension CarVoiceState {
         case nil: "Voice mode did not start"
         }
         return [problem.message, short]
+    }
+}
+
+/// CarPlay calls some handlers off the main queue: a voice control template's buttons arrive on an XPC queue. A closure
+/// written inside a `@MainActor` type is isolated to it, and Swift traps when it runs elsewhere (End crashed the app in
+/// the car, 0.103.0). So every CarPlay handler and completion is `@Sendable` (not isolated) and comes here.
+enum CarMain {
+    nonisolated static func run(_ body: @escaping @MainActor @Sendable () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { body() }
+        } else {
+            DispatchQueue.main.async { body() }
+        }
     }
 }
 

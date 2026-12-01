@@ -30,7 +30,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let list = CPListTemplate(title: "SHAFT", sections: [])
         list.emptyViewTitleVariants = ["Loading…"]
         self.list = list
-        interfaceController.setRootTemplate(list, animated: false) { _, _ in }
+        interfaceController.setRootTemplate(list, animated: false) { @Sendable _, _ in }
         reload()
         if let open = VoiceScreenModel.openModel { show(open) }
     }
@@ -82,8 +82,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             let items = names.map { name in
                 let item = CPListItem(text: name, detailText: "Talk", image: UIImage(systemName: "waveform"))
                 item.accessoryType = .none
-                item.handler = { [weak self] _, done in
-                    self?.talk(to: name)
+                item.handler = { @Sendable [weak self] _, done in
+                    CarMain.run { self?.talk(to: name) }
                     done()
                 }
                 return item
