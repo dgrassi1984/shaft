@@ -1703,7 +1703,7 @@ def background(name: str, login: str, text: str, files: list[tuple[str, bytes]],
     return path.name, said
 
 
-def send_comment_background(name: str, login: str, pid: str) -> str:
+def send_comment_background(name: str, login: str, pid: str, cid: str = "") -> str:
     """A stored comment, sent for the instance's next cycle: its block goes to the inbox (background), the post is
     marked sent there (frozen, and a retry is refused), and the answer comes as a send_message with a "### c<n>"
     section (broker: doc_comments.parse_answer)."""
@@ -1716,7 +1716,7 @@ def send_comment_background(name: str, login: str, pid: str) -> str:
             block = doc_comments.block(name, post["thread"], pid, cycle=True)
             # mid: the post id — after a mark_sent that failed, a retry finds the delivered message, not a second one
             file, said = background(name, login, "", [], mid=pid, comment_block=block,
-                                    comments=[{"id": post["thread"], "doc": post["doc"]}])
+                                    comments=[{"id": post["thread"], "doc": post["doc"]}], cid=cid)
             if not file:                          # it went in the chat already (send_comment): not to the inbox too
                 return said
             doc_comments.mark_sent(name, pid, f"inbox/{file}")

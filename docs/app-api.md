@@ -1086,16 +1086,17 @@ app reads the document again (§10.2).
 
 | Route | Request | |
 |---|---|---|
-| `POST /app/v1/docs/<n>/comment` | `{pid, doc, anchor, sha, text, send}` | a new thread on `doc` (`anchor` null: the whole document; `sha`: the document's, as read) |
-| `POST /app/v1/docs/<n>/comment` | `{pid, thread, text, send}` | a reply in `thread` |
+| `POST /app/v1/docs/<n>/comment` | `{pid, doc, anchor, sha, text, send, cid?}` | a new thread on `doc` (`anchor` null: the whole document; `sha`: the document's, as read) |
+| `POST /app/v1/docs/<n>/comment` | `{pid, thread, text, send, cid?}` | a reply in `thread` |
 | `POST /app/v1/docs/<n>/comment/edit` | `{pid, text}` | edit an unsent, unanswered post |
 | `POST /app/v1/docs/<n>/comment/delete` | `{pid}` | delete an unsent, unanswered post (its thread goes with its last post) |
-| `POST /app/v1/docs/<n>/comment/send` | `{pid, when}` | send a stored post: `when` `"now"` (a chat message: "Send to <n>") or `"cycle"` (its inbox, for its next cycle) |
+| `POST /app/v1/docs/<n>/comment/send` | `{pid, when, cid?}` | send a stored post: `when` `"now"` (a chat message: "Send to <n>") or `"cycle"` (its inbox, for its next cycle) |
 | `POST /app/v1/docs/<n>/comment/state` | `{thread, state}` | `"resolved"` or `"open"` (Resolve / Reopen) |
 
 - `send` on a new post: `""` keeps it unsent (the instance sees it in `notes/comments/`; "kept, not sent: …"), `"now"`
   or `"cycle"` sends it at once. A send that fails after the post is stored answers 200 with "saved, but not sent:
   …".
+- `cid` is the optional conversation ID for delivery now or for the next cycle. Omit it to send to Main.
 - `pid` is made by the app (§1.3); posting the same `pid` again returns the thread that already holds it.
 - `text` at most 20000 characters; `anchor.exact` at most 2000, `prefix`/`suffix` at most 32, `start` ≥ 0.
 

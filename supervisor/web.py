@@ -1205,6 +1205,7 @@ def comment_action(name: str, login: str, action: str | None, form: dict) -> tup
     or state. (what to say, the thread's id); doc_comments.Refused or web_chat.Refused, in words."""
     from . import doc_comments, web_chat
     pid, text = form.get("pid", ""), form.get("text", "")
+    cid = form.get("cid", "")
     if action is None:
         if form.get("thread"):
             tid = doc_comments.reply(name, pid, form["thread"], text, "operator")
@@ -1217,7 +1218,7 @@ def comment_action(name: str, login: str, action: str | None, form: dict) -> tup
                                            form.get("sha", ""), text)
         if form.get("send") in ("1", "cycle"):     # cycle: for its next cycle
             try:
-                said = (web_chat.send_comment_background(name, login, pid) if form["send"] == "cycle"
+                said = (web_chat.send_comment_background(name, login, pid, cid=cid) if form["send"] == "cycle"
                         else web_chat.send_comment(name, login, pid, **({"cid": form["cid"]} if form.get("cid") else {}))[1])
             except (doc_comments.Refused, web_chat.Refused) as e:
                 said = f"saved, but not sent: {e}"
@@ -1244,7 +1245,7 @@ def comment_action(name: str, login: str, action: str | None, form: dict) -> tup
             web_chat._sync_copies(name, [post["doc"]])
             said = "comment deleted"
         elif form.get("when") == "cycle":
-            said = web_chat.send_comment_background(name, login, pid)
+            said = web_chat.send_comment_background(name, login, pid, cid=cid)
         else:
             _, said = web_chat.send_comment(name, login, pid, **({"cid": form["cid"]} if form.get("cid") else {}))
     return said, tid

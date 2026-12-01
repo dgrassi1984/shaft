@@ -263,15 +263,16 @@ class NextCycleCommentRouteTest(WebTest):
                         body=urllib.parse.urlencode(form).encode(), headers=headers)
 
     def test_send_cycle_and_the_next_cycle_button_reach_the_background_send(self):
+        cid = "web-c0ffee01"
         with mock.patch.object(web_chat, "send_comment_background", return_value="for wisp's next cycle") as later, \
                 mock.patch.object(web_chat, "send_comment") as now:
-            r = self.post(pid="p-0000000000000001", doc="plan.md", anchor="", sha="s", text="Later", send="cycle")
+            r = self.post(pid="p-0000000000000001", doc="plan.md", anchor="", sha="s", text="Later", send="cycle", cid=cid)
             self.assertEqual(r.status, 200, r.body)
-            later.assert_called_once_with("wisp", ME, "p-0000000000000001")
+            later.assert_called_once_with("wisp", ME, "p-0000000000000001", cid=cid)
             self.post(pid="p-0000000000000002", doc="plan.md", anchor="", sha="s", text="Kept")
-            r = self.post("send", pid="p-0000000000000002", when="cycle")
+            r = self.post("send", pid="p-0000000000000002", when="cycle", cid=cid)
             self.assertEqual(r.status, 200, r.body)
-            self.assertEqual(later.call_args_list[-1], mock.call("wisp", ME, "p-0000000000000002"))
+            self.assertEqual(later.call_args_list[-1], mock.call("wisp", ME, "p-0000000000000002", cid=cid))
             now.assert_not_called()
 
     def test_a_kept_post_offers_next_cycle_and_a_sent_one_says_where_it_went(self):

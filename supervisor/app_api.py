@@ -968,6 +968,8 @@ def _comment(req: Request, n: str, act: str | None = None) -> Response:
     from . import doc_comments, web_chat
     data = _body(req)
     form = {k: _str(data, k, "") for k in ("pid", "text", "thread", "doc", "sha", "state", "when")}
+    if act in (None, "send") and (cid := _str(data, "cid", "")):
+        form["cid"] = cid
     if act is None:
         if data.get("send", "") not in SEND_WHEN:
             raise Refusal(400, "bad_request", 'send is "", "now" or "cycle".')

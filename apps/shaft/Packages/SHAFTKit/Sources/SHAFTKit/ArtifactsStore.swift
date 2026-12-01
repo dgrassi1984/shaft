@@ -12,14 +12,16 @@ public final class ArtifactsStore: CommentWriting {
 
     private let client: APIClient
     public let instance: String
+    public var cid: String?
     @ObservationIgnored private var requestedSlug: String?
     /// The page being fetched, so a poll never asks for it again while an answer is on its way (two answers could
     /// land out of order: a late failure over a page already shown).
     @ObservationIgnored private var loading: String?
 
-    public init(client: APIClient, instance: String) {
+    public init(client: APIClient, instance: String, cid: String? = nil) {
         self.client = client
         self.instance = instance
+        self.cid = cid
     }
 
     public func refresh() async {
@@ -102,14 +104,16 @@ public final class ArtifactsStore: CommentWriting {
         guard let page = open else { return false }
         return await write { [self] in
             _ = try await client.comment(instance, pid: pid, doc: page.target, anchor: anchor, sha: page.version,
-                                         text: text, send: send.rawValue)
+                                         text: text, send: send.rawValue, cid: cid)
         }
     }
 
     @discardableResult
     public func reply(thread: String, text: String, send: CommentDelivery,
                       pid: String = APIClient.newPid()) async -> Bool {
-        await write { [self] in _ = try await client.reply(instance, pid: pid, thread: thread, text: text, send: send.rawValue) }
+        await write { [self] in
+            _ = try await client.reply(instance, pid: pid, thread: thread, text: text, send: send.rawValue, cid: cid)
+        }
     }
 
     @discardableResult
@@ -124,7 +128,7 @@ public final class ArtifactsStore: CommentWriting {
 
     @discardableResult
     public func sendPost(pid: String, when: CommentDelivery) async -> Bool {
-        await write { [self] in _ = try await client.sendComment(instance, pid: pid, when: when.rawValue) }
+        await write { [self] in _ = try await client.sendComment(instance, pid: pid, when: when.rawValue, cid: cid) }
     }
 
     @discardableResult
