@@ -26,25 +26,16 @@ a permission prompt and never asks for a voice: it speaks with the system voice 
 ## The entitlement
 
 CarPlay lists an app only when its signature carries `com.apple.developer.carplay-voice-based-conversation`, which Apple
-grants to a team on request. Until it is granted, only Simulator builds carry it
-(`CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]` → `Simulator.entitlements`). A device build signs with
-`Generated/iOS.entitlements` without it, because a provisioning profile that lacks it refuses the signature.
-
-Once Apple grants it:
-
-1. In the developer account, under Certificates, Identifiers & Profiles → Identifiers → the app's App ID →
-   Additional Capabilities, turn on the CarPlay voice-based conversation entitlement.
-2. Regenerate the App ID's development and App Store provisioning profiles, then install them. `release-ios.sh
-   --manual-signing` picks up the installed App Store profile.
-3. Add the key to SHAFT-iOS's `entitlements.properties` in `project.yml`, delete `Simulator.entitlements` and its
-   `CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]` line, then run `xcodegen generate`.
+grants to a team on request; it was granted to this team on 2026-12-01. SHAFT-iOS's entitlements in `project.yml` carry
+the key, so every build (Simulator and device) asks for it. The App ID has the capability turned on under Certificates,
+Identifiers & Profiles → Identifiers → Additional Capabilities (the App Store Connect API cannot turn it on), and a
+provisioning profile made before that refuses the signature: regenerate the App ID's development and App Store
+profiles whenever the capability changes. `release-ios.sh --manual-signing` picks up the installed App Store profile.
 
 ## Trying it
 
-In Xcode 27, the CarPlay screen is in Device Hub (the Simulator window's External Displays → CarPlay). Apple's CarPlay
-Developer Guide says the Simulator also wants a provisioning profile that carries the entitlement, so the SHAFT icon may
-show there only once it is granted. In Debug, `SHAFT_DEV_CARPLAY_TALK=<instance>` (as
-`SIMCTL_CHILD_SHAFT_DEV_CARPLAY_TALK` through `simctl launch`) opens that instance's conversation once the list has
+In Xcode 27, the CarPlay screen is in Device Hub (the Simulator window's External Displays → CarPlay). In Debug,
+`SHAFT_DEV_CARPLAY_TALK=<instance>` (as `SIMCTL_CHILD_SHAFT_DEV_CARPLAY_TALK` through `simctl launch`) opens that instance's conversation once the list has
 loaded, as a tap on its row would. `SHAFT CarPlay:` log lines record the connection, the list, and each state shown.
 The Simulator has no on-device speech recognition, so a real conversation needs an iPhone in a car or a CarPlay head
 unit.
