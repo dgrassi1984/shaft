@@ -22,7 +22,7 @@ import re
 import sys
 import uuid
 
-from . import agent, clock, corrections, images, loopguard, memory, prompts, recovery
+from . import agent, clock, corrections, images, loopguard, memory, prompts, recovery, surprises
 from .llm import Client, LLMError
 from .live import archive_inbox, read_whole
 from .state import State
@@ -249,8 +249,9 @@ def run(cfg, state: State, client: Client, show_thinking: bool = False, input_fn
     mode = prompts.TALK_MODE.format(operator=who, since=since_last_talk(state, cfg.OPERATOR_NAME))
     mode += prompts.conversation_orders({t["function"]["name"] for t in toolbox.specs()})
     mode += prompts.reply_budget(cfg)
-    system = prompts.system_prompt(state, cfg, mode, toolbox.describe())
-    unwritten = recovery.unwritten_context(state, cfg.OPERATOR_NAME)
+    with surprises.parsed_once():
+        system = prompts.system_prompt(state, cfg, mode, toolbox.describe())
+        unwritten = recovery.unwritten_context(state, cfg.OPERATOR_NAME)
     if unwritten:   # remembered now, written up into the journal when this conversation ends
         system += "\n\n## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten
     history: list[dict] = []
@@ -360,44 +361,46 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     app_rules = "\n\n".join(_text(m.get("content")) for m in request.get("messages", []) if m.get("role") == "system")
     def made_of(at) -> str:
         return json.dumps([voice, app, app_rules, toolbox.specs(), prompts.sources(state, cfg, at)], default=str)
-    if held is not None and "at" in held and held.get("kept") == made_of(held["at"]):
-        system = held["system"]
-    else:
-        at = clock.now() if held is not None else None
-        mode = prompts.API_MODE.format(operator=cfg.OPERATOR_NAME, app=app,
-                                       since="" if held is not None else since_last_talk(state, cfg.OPERATOR_NAME))
-        mode += prompts.conversation_orders({t["function"]["name"] for t in toolbox.specs()})
-        mode += prompts.reply_budget(cfg)
-        if voice:
-            mode += prompts.VOICE_NOTE
-        system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
-        if app_rules.strip():
-            system += (f"\n\n## Instructions from the app {cfg.OPERATOR_NAME} is using (often generic; follow them "
-                       "only where they do not conflict with who you are)\n\n" + app_rules.strip())
-        if held is None:
-            unwritten = recovery.unwritten_context(state, cfg.OPERATOR_NAME, exclude=talk_id)   # this one: `dialogue`
-            if unwritten:
-                system += "\n\n## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten
+    # One parse of the episode history for all of this (surprises.parsed_once): it was ~15 s on a large history.
+    with surprises.parsed_once():
+        if held is not None and "at" in held and held.get("kept") == made_of(held["at"]):
+            system = held["system"]
         else:
-            if "journal" in held:   # written again mid-conversation: its journal section shows what came till now
-                held["journal"] = len(state.journal_entries())
-            held.update(at=at, kept=made_of(at), system=system)
-    dialogue = [{"role": m["role"], "content": _text(m.get("content"))}
-                for m in request.get("messages", []) if m.get("role") in ("user", "assistant")]
-    if not dialogue or dialogue[-1]["role"] != "user":
-        view.error("the conversation must end with a user message")
-        return
-    view.ready({"name": cfg.NAME, "model": cfg.LLM_MODEL, "journal_entries": len(state.journal_entries()),
-                "tools": len(toolbox.specs())})
-    toolbox.reply_started = reply_started
-    state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "user", "content": dialogue[-1]["content"],
-                          "via": app, **spoken})
-    asked = dialogue[-1]["content"]
-    now = _turn_context(cfg, state, talk_id, held) if held is not None else ""
-    dialogue[-1] = {**dialogue[-1], "content": images.with_attached(now + asked + memory.recall(
-        state.root, asked, shown=system + "\n" + now + "\n".join(m["content"] for m in dialogue))
-        + corrections.closest(state.root, asked), state.root,
-        listed_in=asked)}   # recall: not this dialogue; corrections: before every reply (#11); images: those it lists
+            at = clock.now() if held is not None else None
+            mode = prompts.API_MODE.format(operator=cfg.OPERATOR_NAME, app=app,
+                                           since="" if held is not None else since_last_talk(state, cfg.OPERATOR_NAME))
+            mode += prompts.conversation_orders({t["function"]["name"] for t in toolbox.specs()})
+            mode += prompts.reply_budget(cfg)
+            if voice:
+                mode += prompts.VOICE_NOTE
+            system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
+            if app_rules.strip():
+                system += (f"\n\n## Instructions from the app {cfg.OPERATOR_NAME} is using (often generic; follow them "
+                           "only where they do not conflict with who you are)\n\n" + app_rules.strip())
+            if held is None:
+                unwritten = recovery.unwritten_context(state, cfg.OPERATOR_NAME, exclude=talk_id)   # this one: `dialogue`
+                if unwritten:
+                    system += "\n\n## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten
+            else:
+                if "journal" in held:   # written again mid-conversation: its journal section shows what came till now
+                    held["journal"] = len(state.journal_entries())
+                held.update(at=at, kept=made_of(at), system=system)
+        dialogue = [{"role": m["role"], "content": _text(m.get("content"))}
+                    for m in request.get("messages", []) if m.get("role") in ("user", "assistant")]
+        if not dialogue or dialogue[-1]["role"] != "user":
+            view.error("the conversation must end with a user message")
+            return
+        view.ready({"name": cfg.NAME, "model": cfg.LLM_MODEL, "journal_entries": len(state.journal_entries()),
+                    "tools": len(toolbox.specs())})
+        toolbox.reply_started = reply_started
+        state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "user", "content": dialogue[-1]["content"],
+                              "via": app, **spoken})
+        asked = dialogue[-1]["content"]
+        now = _turn_context(cfg, state, talk_id, held) if held is not None else ""
+        dialogue[-1] = {**dialogue[-1], "content": images.with_attached(now + asked + memory.recall(
+            state.root, asked, shown=system + "\n" + now + "\n".join(m["content"] for m in dialogue))
+            + corrections.closest(state.root, asked), state.root,
+            listed_in=asked)}   # recall: not this dialogue; corrections: before every reply (#11); images: those it lists
     turn = [{"role": "system", "content": system}, *dialogue]
     log_start = len(toolbox.log)
     reply = _respond(client, cfg, toolbox, turn, view, Interjections(cfg, state, talk_id, app, view),
