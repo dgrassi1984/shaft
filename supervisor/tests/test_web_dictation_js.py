@@ -25,12 +25,12 @@ function page(api = "SpeechRecognition", language = "en-GB") {
   }
   function makeComposer() {
     const attrs = {}, buttonHandlers = {}, classes = new Set();
-    const button = { hidden: true, attrs, classes, closest: () => form,
+    const button = { hidden: true, attrs, classes, closest: q => q === "form.composer" ? form : null,
       classList: { toggle: (k, on) => on ? classes.add(k) : classes.delete(k) },
       setAttribute: (k, v) => { attrs[k] = v; },
       addEventListener: (k, fn) => { (buttonHandlers[k] ||= []).push(fn); },
       fire(type) { const ev = event(this); emit(buttonHandlers, type, ev); return ev; } };
-    const box = { name: "text", tagName: "TEXTAREA", value: "", style: {}, scrollHeight: 120,
+    const box = { name: "text", tagName: "TEXTAREA", value: "", maxLength: 20000, style: {}, scrollHeight: 120,
       selectionStart: 0, selectionEnd: 0,
       closest: q => ["form[data-draft]", "form[data-files]"].includes(q) ? form : null,
       setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
@@ -44,11 +44,16 @@ function page(api = "SpeechRecognition", language = "en-GB") {
     return { form, box, button };
   }
   let composer = makeComposer();
+  const menu = { open: false };
   const document = { readyState: "loading", visibilityState: "visible", hidden: false,
     body: { appendChild() {} },
     addEventListener: (k, fn) => { (handlers[k] ||= []).push(fn); },
     querySelector: q => ["form[data-draft]", "form[data-files]"].includes(q) ? composer.form : null,
-    querySelectorAll: q => q === "form.composer button.dictate" ? [composer.button] : [],
+    querySelectorAll(q) {
+      if (q === "form.composer button.dictate") return [composer.button];
+      if (q === "details.menu[open]" && menu.open) return [menu];
+      return [];
+    },
     getElementById: id => elements[id] || null,
     createElement() { return { set id(id) { elements[id] = this; }, setAttribute() {} }; } };
   class Recognition {
@@ -78,7 +83,7 @@ function page(api = "SpeechRecognition", language = "en-GB") {
     const ev = event(target, extra); emit(handlers, type, ev); return ev;
   };
   fire("DOMContentLoaded", document);
-  return { ...composer, runs, fire, sent: () => sent, toast: () => elements.toast.textContent,
+  return { ...composer, menu, runs, fire, sent: () => sent, toast: () => elements.toast.textContent,
     tick: ms => { now += ms; },
     hide: () => { document.hidden = true; document.visibilityState = "hidden"; fire("visibilitychange", document); },
     leave: () => emit(windowHandlers, "pagehide", event()),
@@ -148,6 +153,48 @@ p.runs[0].result(["hello", true], ["how are you", true], ["  ", false]);
 assert.equal(p.box.value, "hello how are you");
 """)
 
+    def test_unchanged_result_preserves_restored_retry(self):
+        self.run_page(r"""
+const text = "unsent draft", pendingKey = "shaft.pending.example";
+const attempt = JSON.stringify({ text, mid: "retry-id", cid: "retry-thread" });
+storage.set("shaft.draft.example", text);
+storage.set(pendingKey, attempt);
+const p = page(), mid = p.form.querySelector("input[name=mid]");
+assert.equal(p.box.value, text);
+assert.equal(mid.value, "retry-id");
+assert.equal(p.form._pendingCid, "retry-thread");
+let writes = 0;
+Object.defineProperty(p.box, "value", { get: () => text, set: () => { writes++; } });
+p.button.fire("click");
+p.runs[0].result(["  ", false]);
+assert.equal(mid.value, "retry-id");
+assert.equal(p.form._pendingCid, "retry-thread");
+assert.equal(storage.get(pendingKey), attempt);
+assert.equal(writes, 0);
+""")
+
+    def test_insertion_before_a_word_adds_a_space(self):
+        self.run_page(r"""
+const p = page();
+p.box.value = "Hello world";
+p.box.setSelectionRange(6, 6);
+p.button.fire("click");
+p.runs[0].result(["new", true]);
+assert.equal(p.box.value, "Hello new world");
+""")
+
+    def test_maxlength_truncates_only_dictated_insertion(self):
+        self.run_page(r"""
+const p = page(), before = "a".repeat(19990) + " ", after = "world";
+p.box.value = before + after;
+p.box.setSelectionRange(before.length, before.length);
+p.button.fire("click");
+p.runs[0].result(["newer", false]);
+assert.equal(p.box.value.length, 20000);
+assert.ok(p.box.value.startsWith(before));
+assert.equal(p.box.value.slice(before.length), "new " + after);
+""")
+
     def test_click_and_escape_stop_and_keep_interim(self):
         self.run_page(r"""
 for (const stop of ["click", "Escape"]) {
@@ -158,7 +205,7 @@ for (const stop of ["click", "Escape"]) {
   const run = p.runs[0];
   run.result(["interim", false]);
   if (stop === "click") p.button.fire("click");
-  else assert.equal(p.fire("keydown", p.box, { key: "Escape" }).defaultPrevented, true);
+  else p.fire("keydown", p.box, { key: "Escape" });
   assert.equal(run.aborted, true);
   assert.equal(p.button.attrs["aria-pressed"], "false");
   assert.equal(p.button.attrs["aria-label"], "Dictate");
@@ -167,6 +214,20 @@ for (const stop of ["click", "Escape"]) {
   run.end();
   assert.equal(p.runs.length, 1);
   assert.equal(p.box.value, "interim");
+}
+""")
+
+    def test_escape_from_textarea_or_mic_also_closes_menu(self):
+        self.run_page(r"""
+for (const focus of ["box", "button"]) {
+  const p = page();
+  p.button.fire("click");
+  p.menu.open = true;
+  const ev = p.fire("keydown", p[focus], { key: "Escape" });
+  assert.equal(p.runs[0].aborted, true, focus);
+  assert.equal(p.menu.open, false, focus);
+  assert.equal(ev.stopped, undefined, focus);
+  assert.equal(ev.defaultPrevented, undefined, focus);
 }
 """)
 

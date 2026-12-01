@@ -324,9 +324,9 @@ after what is already there, with the same on-device transcriber and speech mode
 or send to stop, and the text stays as it stands. Its menu (long press on iOS, right-click on the Mac) picks English or
 Italian, remembered per instance with voice mode's language. It plays nothing, so it listens without voice processing
 and other apps' sound is not ducked. A refused permission or a missing speech model comes up as an alert with Open
-Settings or Download. On an iPhone held upright 🎙 takes the chevron's place; Send's long press and + keep the other
-ways to send. The iOS 27 Simulator reports no on-device transcriber, so it shows that alert; drive it on the Mac with the voice
-test hooks above and the driver's `menu Dictate`, `dictationwait <phase> <seconds>` and `dictation` steps:
+Settings or Download. The iOS 27 Simulator reports no on-device transcriber, so it shows that alert; drive it on the
+Mac with the voice test hooks above and the driver's `menu Dictate`, `dictationwait <phase> <seconds>` and `dictation`
+steps:
 
 ```bash
 # Working directory: apps/shaft/

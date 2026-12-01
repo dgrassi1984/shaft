@@ -938,7 +938,8 @@
   function listen(session) {
     const { box, value, caret } = session;
     const before = value.slice(0, caret), after = value.slice(caret);
-    const space = before && !/\s$/.test(before) ? " " : "";
+    const leadingSpace = before && !/\s$/.test(before) ? " " : "";
+    const trailingSpace = /^\S/.test(after) ? " " : "";
     const recognition = new SpeechRecognition();
     session.recognition = recognition;
     recognition.lang = dictationLang;
@@ -953,8 +954,12 @@
       // Each result event includes this run's final results followed by its current interim results. Chrome starts
       // each later result with a space and Safari does not: trimmed and joined with one, words are never glued.
       const transcript = Array.from(ev.results, result => result[0].transcript.trim()).filter(Boolean).join(" ");
-      const inserted = transcript ? space + transcript : "";
-      box.value = session.value = before + inserted + after;
+      const room = box.maxLength > 0 ? box.maxLength - value.length - leadingSpace.length - trailingSpace.length : Infinity;
+      const words = transcript.slice(0, Math.max(0, room));
+      const inserted = words ? leadingSpace + words + (/\s$/.test(words) ? "" : trailingSpace) : "";
+      const next = before + inserted + after;
+      if (next === box.value) return;
+      box.value = session.value = next;
       session.caret = before.length + inserted.length;
       box.setSelectionRange(session.caret, session.caret);
       dictationInput = new Event("input", { bubbles: true });
@@ -1322,11 +1327,8 @@
   });
 
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && dictation?.box === ev.target) {
-      ev.preventDefault();
-      ev.stopImmediatePropagation();
+    if (ev.key === "Escape" && dictation && (ev.target === dictation.box || ev.target === dictation.button)) {
       stopDictation();
-      return;
     }
     const busySummary = ev.target && ev.target.closest && ev.target.closest('details[data-key="busy-state"] > summary');
     if (busySummary && (ev.key === "Enter" || ev.key === " ")) {

@@ -34,6 +34,8 @@ final class ComposerDictation {
 
     @ObservationIgnored private var source: (any TranscriptSource)?
     @ObservationIgnored private var graph: VoiceAudioGraph?
+    /// This run holds `IOSAudioUse` (the microphone and, on iOS, the audio session) as `.dictation`.
+    @ObservationIgnored private var claimed = false
     @ObservationIgnored private weak var chat: ChatStore?
     @ObservationIgnored private var text = DictationText(base: "")
     /// What dictation last wrote into the draft: a draft that no longer reads so was changed by hand.
@@ -50,22 +52,36 @@ final class ComposerDictation {
         }
     }
 
+    /// Every start, stop and download takes its turn (`generation`) before its first wait, and gives up after any wait
+    /// once a later one has taken it: a stop, a send or the chat closing always wins over a start still on its way.
     func start(chat: ChatStore, language: VoiceLanguage) async {
-        await stop()
         generation += 1
         let mine = generation
         problem = nil
         phase = .starting
+        await release()                                  // a run before this one (a language switch)
+        guard mine == generation else { return }
+        let audioUse = IOSAudioUse.shared
+        guard audioUse.claim(.dictation) else {
+            phase = .idle
+            problem = VoiceStartProblem(message: Self.busy(audioUse.owner), fix: nil)
+            return
+        }
+        claimed = true
         let made: (any TranscriptSource, VoiceAudioGraph)
         do {
             made = try await VoiceSetup.makeDictation(language: language)
         } catch {
             guard mine == generation else { return }
+            await release()
             phase = .idle
             problem = Self.problem(error)
             return
         }
-        guard mine == generation else { return }
+        guard mine == generation else {
+            made.1.stop()
+            return
+        }
         let (source, graph) = made
         self.source = source
         self.graph = graph
@@ -77,6 +93,7 @@ final class ComposerDictation {
                 Task { @MainActor in self?.heard(event, generation: mine) }
             }
         } catch {
+            // A stop that came meanwhile already let go of this run (MicTranscriber never opened the microphone).
             guard mine == generation else { return }
             await release()
             phase = .idle
@@ -84,7 +101,7 @@ final class ComposerDictation {
             return
         }
         guard mine == generation else {
-            // Stopped while the microphone was opening: that stop found nothing running yet, so close it here.
+            // Stopped while the microphone was opening and after that stop let go: close what opened.
             await source.stop()
             graph.stop()
             return
@@ -95,18 +112,18 @@ final class ComposerDictation {
     /// Stop now, keeping the draft as it stands (the volatile words included). Safe when not dictating.
     func stop() async {
         generation += 1
-        guard phase != .idle || source != nil else { return }
         phase = .idle
         await release()
     }
 
     /// The problem's Download: the speech model, then dictation into `chat`.
     func download(_ language: VoiceLanguage, chat: ChatStore) async {
-        await stop()
         generation += 1
         let mine = generation
         problem = nil
         phase = .downloading(language)
+        await release()
+        guard mine == generation else { return }
         do {
             try await VoiceSetup.downloadModel(language)
         } catch {
@@ -139,15 +156,29 @@ final class ComposerDictation {
         chat.draft.text = new
     }
 
+    /// Let go of the run: what it holds is taken at once, so a release meanwhile never stops it twice, and the audio
+    /// claim goes back only once the microphone and the audio session are let go.
     private func release() async {
         let source = source
         let graph = graph
+        let wasClaimed = claimed
         self.source = nil
         self.graph = nil
+        claimed = false
         chat = nil
         written = nil
         await source?.stop()
         graph?.stop()
+        if wasClaimed { IOSAudioUse.shared.release(.dictation) }
+    }
+
+    private static func busy(_ owner: IOSAudioUse.Owner?) -> String {
+        switch owner {
+        case .meeting: "Stop the meeting recording before dictating."
+        case .voice: "Voice mode is using the microphone. End it before dictating."
+        case .readAloud: "Read-aloud is still stopping. Try dictating again in a moment."
+        case .dictation, nil: "Dictation is already running in another chat. Stop it there first."
+        }
     }
 
     private static func problem(_ error: Error) -> VoiceStartProblem {

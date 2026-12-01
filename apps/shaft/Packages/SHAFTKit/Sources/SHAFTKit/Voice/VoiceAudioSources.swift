@@ -105,6 +105,9 @@ public final class MicTranscriber: TranscriptSource, @unchecked Sendable {
     private let graph: VoiceAudioGraph
     private let lock = NSLock()
     private var pipeline: TranscriberPipeline?
+    /// Bumped by every start and stop: a start that a stop overtook while the transcriber was being readied never
+    /// opens the microphone (a stop then found nothing running to close).
+    private var turn = 0
 
     public init(graph: VoiceAudioGraph) {
         self.graph = graph
@@ -112,21 +115,36 @@ public final class MicTranscriber: TranscriptSource, @unchecked Sendable {
 
     public func start(language: VoiceLanguage, onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
         await stop()
+        let mine: Int = lock.withLock {
+            turn += 1
+            return turn
+        }
         if graph.silent { throw VoiceAudioError.silentGraphHasNoMicrophone }
         let pipeline = try await TranscriberPipeline.start(language: language, onResult: onResult)
+        let opened: Bool
         do {
-            // Through the graph, which installs the tap again in the input's new format after a route or
-            // configuration change (AirPods in or out): a tap installed here directly would stop hearing then.
-            try graph.installMicrophoneTap { pipeline.feed($0) }
+            // Under the lock, so a stop either comes first (and the microphone is never opened) or finds the
+            // pipeline to close. Through the graph, which installs the tap again in the input's new format after a
+            // route or configuration change (AirPods in or out): a tap installed here directly would stop hearing then.
+            opened = try lock.withLock {
+                guard turn == mine else { return false }
+                try graph.installMicrophoneTap { pipeline.feed($0) }
+                self.pipeline = pipeline
+                return true
+            }
         } catch {
             await pipeline.stop()
             throw error
         }
-        lock.withLock { self.pipeline = pipeline }
+        if !opened {
+            await pipeline.stop()
+            throw CancellationError()
+        }
     }
 
     public func stop() async {
         let running: TranscriberPipeline? = lock.withLock {
+            turn += 1
             defer { pipeline = nil }
             return pipeline
         }

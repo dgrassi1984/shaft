@@ -12,8 +12,7 @@ import UIKit
 /// something to send, a chevron beside Send opens "More ways to send", as on the web: Queue after reply (only while
 /// replying) and Next cycle with when that is. On iOS, a long press on Send also opens these choices.
 /// 🎙 beside Send dictates into the field (`ComposerDictation`): tap to start and again to stop; its menu (a long press
-/// on iOS, a right-click on the Mac) picks English or Italian. On an iPhone held upright the chevron gives its room to
-/// 🎙: Send's long press and + still hold the other ways to send.
+/// on iOS, a right-click on the Mac) picks English or Italian.
 /// The draft (text, cards, files) is the instance's and survives a quit.
 struct ComposerView: View {
     /// The tallest the field grows before it scrolls: a third of the visible height.
@@ -24,9 +23,6 @@ struct ComposerView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    #endif
     @ScaledMetric(relativeTo: .body) private var scaledDisc: CGFloat = 32
     @State private var textHeight: CGFloat = 40
     @State private var picking = false
@@ -57,15 +53,7 @@ struct ComposerView: View {
     private var replying: Bool { chat.feed?.reply != nil }
     private var nextCycle: String { store.row(screen.instance)?.nextCycle ?? "" }
     private var language: VoiceLanguage { dictationLanguage ?? VoicePreferences.language(for: screen.instance) }
-    /// The chevron beside Send, with something to send. Not on an iPhone held upright, where 🎙 takes its room.
-    private var showsMoreWaysToSend: Bool {
-        guard !chat.draft.isEmpty else { return false }
-        #if os(iOS)
-        return sizeClass != .compact
-        #else
-        return true
-        #endif
-    }
+
     /// A reply the server will not stop leaves the button as an idle Send.
     private var action: ComposerAction {
         ComposerAction.primary(hasContent: !chat.draft.isEmpty, replying: replying && chat.content?.canStop == true)
@@ -104,7 +92,7 @@ struct ComposerView: View {
                     attachMenu.padding(.bottom, controlLift)
                     field($chat.draft.text)
                     dictateButton.padding(.bottom, controlLift)
-                    if showsMoreWaysToSend {
+                    if !chat.draft.isEmpty {
                         moreWaysToSend.padding(.bottom, controlLift)
                     }
                     primaryButton.padding(.bottom, controlLift)
