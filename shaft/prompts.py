@@ -626,6 +626,11 @@ CORRECTIONS_HEADING = re.compile(r"\bcorrections?\b", re.IGNORECASE)   # "## Cor
 
 
 def system_prompt(state, cfg, mode_note: str, tools: str | None = None, at: datetime | None = None) -> str:
+    with surprises.parsed_once():   # it reads the episode history several times (surprises.parsed_once)
+        return _system_prompt(state, cfg, mode_note, tools, at)
+
+
+def _system_prompt(state, cfg, mode_note: str, tools: str | None = None, at: datetime | None = None) -> str:
     """`at`: a prompt kept for a whole voice conversation (talk.answer, `held`) is written as of this time, and its
     "Now" section says so: the current time comes with each message (TURN_CONTEXT)."""
     root = state.root
@@ -706,6 +711,11 @@ def context_sections(state, cfg, at: datetime | None = None) -> dict:
 
 
 def sources(state, cfg, at: datetime) -> dict:
+    with surprises.parsed_once():   # it reads the episode history several times (surprises.parsed_once)
+        return _sources(state, cfg, at)
+
+
+def _sources(state, cfg, at: datetime) -> dict:
     """What a prompt kept for a voice conversation is made of, uncut and as of `at` (so the ages it shows do not
     change by themselves): talk.answer writes the prompt again when any of it changed — the drive, self-model,
     personality, skills, facts, digests, goals, improvement plan, last sleep, projects, corrections, open surprises

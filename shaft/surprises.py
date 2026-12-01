@@ -12,6 +12,7 @@ two in step. Nothing rewards being surprised, or not being surprised.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 import random
 import re
 from datetime import datetime, timedelta
@@ -130,18 +131,71 @@ def _entry(e) -> dict | None:
     return {k: e[k][:FIELD_CHARS] if isinstance(e.get(k), str) else "" for k in FIELDS}
 
 
-def episodes(root: Path) -> list[dict]:
+# While a prompt is being built (`parsed_once`), each day's file is parsed once per revision (size, modification time):
+# building it reads the whole history several times (projects, surprises, commitments, unwritten conversations, the
+# prompt's fingerprint), and parsing months of episodes each time made a voice conversation's first reply wait ~15 s
+# before the model was asked. Outside it nothing is kept: the parsed history is the size of a large process (~1.4 GB
+# for 280 MB of episodes), and a warm voice process waits between replies.
+_PARSED: dict[Path, tuple[tuple[int, int], list[dict]]] = {}
+_REUSING = 0
+
+
+@contextmanager
+def parsed_once():
+    """Parse each episode file at most once per revision until the outermost of these ends (they nest)."""
+    global _REUSING
+    try:
+        _REUSING += 1
+        yield
+    finally:
+        # Stop (SIGINT) can land anywhere in here, and a warm process carries on after it: never leave the count up
+        # (the history would stay in memory for good). An interrupt before the increment only ends an outer block's
+        # reuse early.
+        _REUSING = max(0, _REUSING - 1)
+        if not _REUSING:
+            _PARSED.clear()
+
+
+def _day(path: Path) -> list[dict]:
+    try:
+        st = path.stat()
+    except OSError:
+        return []
+    revision = (st.st_size, st.st_mtime_ns)
+    kept = _PARSED.get(path)
+    if kept and kept[0] == revision:
+        return kept[1]
+    records = []
+    for line in path.read_text(errors="replace").splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            records.append(rec)
+    if _REUSING:
+        _PARSED[path] = (revision, records)
+    return records
+
+
+def each_day(root: Path):
+    """Each day's episodes in turn, oldest first, for a reader that only looks: within `parsed_once` they are the
+    records kept (never change them); outside it, one day is held at a time."""
     base = Path(root) / "memory" / "episodes"
-    out = []
     for path in sorted(base.glob("*.jsonl")) if base.is_dir() else []:
-        for line in path.read_text(errors="replace").splitlines():
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(rec, dict):
-                out.append(rec)
-    return out
+        yield _day(path)
+
+
+def episodes(root: Path) -> list[dict]:
+    """Every episode, oldest first. Within `parsed_once` each is a copy (top level) of the one kept, so a caller that
+    changes one changes nobody else's."""
+    base = Path(root) / "memory" / "episodes"
+    paths = sorted(base.glob("*.jsonl")) if base.is_dir() else []
+    if not _REUSING:
+        return [rec for path in paths for rec in _day(path)]
+    for gone in [p for p in _PARSED if p.parent == base and p not in paths]:
+        del _PARSED[gone]
+    return [dict(rec) for path in paths for rec in _day(path)]
 
 
 def _at(ts) -> datetime | None:

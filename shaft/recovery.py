@@ -13,7 +13,7 @@ import re
 import sys
 from datetime import datetime, timedelta
 
-from . import agent, clock, corrections, prompts
+from . import agent, clock, corrections, prompts, surprises
 from .llm import Client, LLMError
 from .state import State
 from .tools import Toolbox
@@ -36,12 +36,8 @@ def orphan_talks(state: State, include_open: bool = False) -> list[tuple[str, li
     """Conversation turns that no journal entry covers yet, per conversation. Turns that come after a
     conversation was written up (it was picked up again) form a new piece, so they are not lost."""
     talks: dict[str, list[dict]] = {}
-    for path in sorted(state.episodes_dir.glob("*.jsonl")):
-        for line in path.read_text().splitlines():
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
+    for day in surprises.each_day(state.root):   # a day at a time: only the talk turns are kept
+        for rec in day:
             if rec.get("kind") == "talk" and rec.get("content"):
                 talks.setdefault(rec["talk_id"], []).append(rec)
             elif rec.get("kind") in ("talk_summary", "talk_recovered"):
