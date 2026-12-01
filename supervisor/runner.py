@@ -907,12 +907,49 @@ def _record_cycle(name: str) -> None:
         log(f"{name}: its cycle could not be recorded in schedule.json — {type(e).__name__}: {e}")
 
 
+DRIVEN_LINGER_S = 15   # how long a driven run's output may stay open after the agent itself has exited
+DRIVEN_POLL_S = 2      # how often the bound on a driven run looks
+
+
+def _bound_driven(name: str, kind: str, proc: subprocess.Popen, root: Path, budget: int | None,
+                  overran: threading.Event) -> threading.Event:
+    """Bound a driven run (#102), whose driver reads the agent's output until it closes: past `budget` the run is
+    ended and `overran` set; and once the agent has exited, output still held open after DRIVEN_LINGER_S (something
+    it started kept the pipe) is ended too, so the driver returns and the run lock is let go. Set the returned event
+    when the driver is back; the watch then stops. It waits on that event, never time.sleep (see api's sweeper)."""
+    done = threading.Event()
+
+    def watch() -> None:
+        ends = time.monotonic() + budget if budget else None
+        exited = None
+        while not done.wait(DRIVEN_POLL_S):
+            now = time.monotonic()
+            if proc.poll() is not None:
+                exited = exited or now
+                if now - exited > DRIVEN_LINGER_S:
+                    log(f"{name}: {kind} exited but its output was still held open; ended what held it")
+                    _end_run(proc, root)
+                    return
+            elif ends is not None and now > ends:
+                overran.set()
+                log(f"{name}: {kind} still running after its {budget}s budget; ending it")
+                _end_run(proc, root)
+                return
+
+    threading.Thread(target=watch, daemon=True, name=f"bound-{name}").start()
+    return done
+
+
 def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: bool,
          output: list[str] | None = None, driver=None, held: _Held | None = None, talk_id: str | None = None) -> int:
     log(f"{name}: start {kind} {describe_knobs()}")
     _clean_tmp(root)
     run = {"before": _snapshot(root, _reconcile(name, root)), "seen": 0, "cseen": 0}
-    budget = None if interactive else (SLEEP_TIMEOUT_S if kind == "sleep" else CYCLE_TIMEOUT_S)
+    # A terminal talk is a whole conversation and has no budget. A driven reply (kind "api": one turn of a chat) does:
+    # it holds the instance's run lock, and one that never ended held it from 13:12 to 22:27 (2026-11-24, #102), so
+    # every wake of the instance, the due promises' among them, was skipped for nine hours.
+    budget = (CYCLE_TIMEOUT_S if driver and kind == "api" else None) if interactive else (
+        SLEEP_TIMEOUT_S if kind == "sleep" else CYCLE_TIMEOUT_S)
     broker, cmd, env = _launch(name, root, kind, agent_args, budget, run["before"].get("code"), talk_id=talk_id)
     run["deadline"] = float(env["SHAFT_DEADLINE"]) if env.get("SHAFT_DEADLINE") else None
     # In a conversation Ctrl-C belongs to the agent (it ends the talk and writes its journal
@@ -929,11 +966,16 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             _trap_stop(old_stop)
         if driver:
             proc = _popen(cmd, root, env)
+            overran = threading.Event()
+            watcher = _bound_driven(name, kind, proc, root, budget, overran)
             try:
                 driver(proc)
             finally:
+                watcher.set()
                 _finish(proc, root)
             code = proc.returncode
+            if overran.is_set():
+                raise subprocess.TimeoutExpired(cmd, budget)
         else:
             proc = _start(cmd, root, env, output is not None, interactive)
             take_back, readers = None, []
