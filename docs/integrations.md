@@ -673,10 +673,14 @@ shaft mcp install                 # Claude Code (user scope) and Claude Desktop;
 
 ## Reminders
 
-Turn on **Reminders** in an instance's **Access** page to let it make and manage its own reminders.
-The switch starts off. When a reminder falls due, the instance receives a note and a wake request.
-It can also ask SHAFT to notify the operator. Operator-created reminders always notify the operator.
+Reminders are for the operator to do, decide or be told something at a given time. Turn on **Reminders**
+in an instance's **Access** page to let it make and manage reminders for the operator. The switch starts off.
+When a new reminder falls due, SHAFT notifies the operator. An associated instance receives an inbox note and a
+wake request.
 Turning the switch off leaves existing reminders due at their scheduled times.
+
+Instances keep their own follow-ups in goals or notes, or record promised work with `commit_to`.
+Their cycles pick up that work.
 
 Use [Reminders in the web UI](web-and-api.md#reminders) to create, complete, snooze, cancel, or reopen reminders.
 The [command reference](cli.md#reminders) covers the Access switch in a terminal.

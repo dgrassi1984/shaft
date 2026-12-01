@@ -1172,7 +1172,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         name = args[0] if args else "tundra"
         row = reminders.create(name, " ".join(args[1:]) or "Send the signed lease back",
                                (datetime.now().astimezone() + timedelta(minutes=1)).isoformat(timespec="seconds"),
-                               body="The agency closes at 18:00.", notify_operator=True, by=name)
+                               body="The agency closes at 18:00.", by=name)
         reminders.fire_due(datetime.now().astimezone() + timedelta(minutes=2))
         print(f"reminder {row['id']} fell due")
     else:

@@ -449,15 +449,14 @@ class DeleteTest(unittest.TestCase):
         store.parent.mkdir(parents=True, exist_ok=True)
         created_at = "2026-11-30T09:00:00+01:00"
         defaults = dict(body="", due_at="2026-12-01T09:00:00+01:00", status="open", snoozed_until=None,
-                        notify_operator=False, created_by="instance", source=None, created_at=created_at,
+                        notify_operator=True, created_by="instance", source=None, created_at=created_at,
                         updated_at=created_at, completed_at=None, completed_by=None, note="", rev=1, fired_for=None)
         mine, theirs, operator = (f"r-20261130-{n:08x}" for n in (1, 2, 3))
         completed_at = "2026-11-30T10:00:00+01:00"
         rows = {mine: dict(defaults, id=mine, instance="kdx", title="mine"),
                 theirs: dict(defaults, id=theirs, instance="kdx-2", title="theirs", status="done",
                              updated_at=completed_at, completed_at=completed_at, completed_by="kdx-2", rev=2),
-                operator: dict(defaults, id=operator, instance=None, title="the operator's", notify_operator=True,
-                               created_by="operator")}
+                operator: dict(defaults, id=operator, instance=None, title="the operator's", created_by="operator")}
         store.write_text(json.dumps({"reminders": rows}))
         self.addCleanup(store.unlink, missing_ok=True)
         with mock.patch.object(core, "SUP_DIR", self.sup):

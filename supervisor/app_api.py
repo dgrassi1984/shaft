@@ -1078,7 +1078,7 @@ def _create_reminder(req: Request) -> Response:
 
 def _reminder_action(req: Request, rid: str, act: str) -> Response:
     """complete | cancel | reopen | snooze {preset: 15m|1h|3h|tomorrow | until, timezone?} |
-    update {title?, body?, due_at?, timezone?, notify_operator?}; each takes expect_rev (409 when it changed)."""
+    update {title?, body?, due_at?, timezone?}; each takes expect_rev (409 when it changed)."""
     from . import reminders
     data = _body(req)
     rev = data.get("expect_rev")
@@ -1097,12 +1097,11 @@ def _reminder_action(req: Request, rid: str, act: str) -> Response:
             row = reminders.snooze(rid, by="operator", preset=data.get("preset"), until=data.get("until"),
                                    tz=data.get("timezone") or None, expect_rev=rev, fired_for=fired)
         else:
-            notify = data.get("notify_operator")
-            if notify is not None and type(notify) is not bool:
-                raise Refusal(400, "bad_request", "notify_operator must be true or false.")
+            if "notify_operator" in data:
+                raise Refusal(400, "bad_request", "notify_operator is read-only.")
             row = reminders.update(rid, by="operator", expect_rev=rev, title=data.get("title"),
                                    body=data.get("body"), due_at=data.get("due_at"),
-                                   tz=data.get("timezone") or None, notify_operator=notify)
+                                   tz=data.get("timezone") or None)
     except Refusal:
         raise
     except Exception as e:
