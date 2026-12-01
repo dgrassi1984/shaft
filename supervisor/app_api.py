@@ -569,7 +569,7 @@ def _send(req: Request, n: str) -> Response:
     try:
         if mode == "background":
             file, said = web_chat.background(n, login, text, files, mid=mid, cid=fields.get("cid", ""))
-            reply_links.record(n, fields.get("in_reply_to"), f"send:{n}:{mid}")
+            reply_links.record(n, fields.get("in_reply_to"), f"send:{n}:{mid}", client="app")
             return _said(said, chat=None, file=file or None)
         if mode == "queue":
             chat, said = web_chat.queue(n, login, text, files, mid=mid, voice=voice, cid=fields.get("cid", ""))
@@ -577,7 +577,7 @@ def _send(req: Request, n: str) -> Response:
             chat, said = web_chat.send(n, login, text, files, mid=mid, retry_of=retry_of, voice=voice, cid=fields.get("cid", ""))
     except web_chat.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
-    reply_links.record(n, fields.get("in_reply_to"), f"send:{n}:{mid}")
+    reply_links.record(n, fields.get("in_reply_to"), f"send:{n}:{mid}", client="app")
     return _said(said, chat=web_chat.public_id(n, (chat or {}).get("id")), file=None)
 
 
@@ -587,6 +587,10 @@ def _answer(req: Request, n: str) -> Response:
 
 def answer_question(n: str, login: str, data: dict) -> dict:
     """Answer a choice card through the ordinary Reply delivery path, once per question."""
+    return _answer_question(n, login, data, client="app")
+
+
+def _answer_question(n: str, login: str, data: dict, *, client: str) -> dict:
     from . import questions, messages, web_chat, reply_links
     from .core import SUP_DIR
     import fcntl
@@ -639,7 +643,7 @@ def answer_question(n: str, login: str, data: dict) -> dict:
                 raise Refusal(409, "refused", str(e)) from None
             raise
         messages._archive(messages.OPERATOR_INBOX / file, "reply")
-        reply_links.record(n, file, f"send:{n}:{mid}")
+        reply_links.record(n, file, f"send:{n}:{mid}", client=client)
         stored[file] = {"mid": mid, "said": said, "answer": answer}
         questions.save_answers(stored)
         return {"said": said, "answer": {**answer, "ts": stamp(answer["ts"])}}

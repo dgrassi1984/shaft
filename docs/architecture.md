@@ -165,6 +165,7 @@ The `record` tool also exposes the following kinds through `supervisor/broker.py
 | `predictions` | Supervisor-stamped predictions, reports, scores and reasons. |
 | `unrecorded_orders` | Checks of future orders in ended, written-up conversations against recorded commitments and standing orders. |
 | `night_replays` | Each night's replays of the day's worst judged cycles with the judge's first error shown, and how each compared with its original (`supervisor/nightreplay.py`). |
+| `deliveries` | The last seven days of deliveries to the operator by kind and channel, with counts and the source of each use link (`supervisor/outcomes.py`, `record_text`). |
 
 **Night replay** (`supervisor/nightreplay.py`, scheduled by `autonomy._night_replays`): in the battery's night window,
 never beside the same instance's battery, an instance on a cloud model gets up to three of the last 24 hours' judged
@@ -586,7 +587,13 @@ and operator reactions separately. Reaction counts use the next operator message
 `start talk`/`start api` in the supervisor log: within 1 hour, 1–24 hours, or no response recorded yet
 within 24 hours as of the report. Several pushes can precede the same response; this measures sequence,
 not causation or approval. API starts include web and Telegram conversations. Timestamped archive and dismissal events live in `.supervisor/dismissals.jsonl`.
-No outcomes feed a combined score.
+
+`outcomes.delivery_lines` reports seven days of deliveries in these same views. An attachment makes a delivery a
+document. A Telegram alert sets its channel to Telegram. Other documents and messages share the app and web inbox.
+Mail drafts count under mail. Each group shows the sample size, how many deliveries have a use link within 48 hours,
+how many have no link after 48 hours, and how many still have an open window. Plain chat without a link leaves use
+unknown, and mail drafts cannot be linked. Linked use is a floor. Delivery counts have no effect on grades, rewards,
+refusals, or probation.
 
 ### Surprises and corrections
 

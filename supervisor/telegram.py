@@ -422,7 +422,7 @@ class Chat:
         state = load()
         reply_key = f"{self.name}:{quoted.get('message_id')}"
         target = (state.get("replies") or {}).get(reply_key) or (state.get("questions") or {}).get(reply_key)
-        reply_links.record(self.name, target, f"telegram:{msg['message_id']}")
+        reply_links.record(self.name, target, f"telegram:{msg['message_id']}", client="telegram")
         if quoted.get("text"):
             text = "> " + "\n> ".join(quoted["text"].splitlines()) + "\n\n" + text
             answer_question(self.name, quoted.get("message_id"))
