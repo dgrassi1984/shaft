@@ -10,6 +10,16 @@ struct RecordingPill: View {
     let open: () -> Void
     let stop: () -> Void
 
+    // A touch needs 44 pt on iOS (HIG, Buttons): Stop sits beside the status, and a near miss must not open Meetings
+    // while the recording goes on. A pointer is precise: 30 pt on the Mac, as its toolbar's buttons. Minimums, so Dynamic Type grows it.
+    #if os(iOS)
+    private static let height: CGFloat = 44
+    private static let stopWidth: CGFloat = 44
+    #else
+    private static let height: CGFloat = 30
+    private static let stopWidth: CGFloat = 32
+    #endif
+
     var body: some View {
         HStack(spacing: 0) {
             Button(action: open) {
@@ -22,11 +32,11 @@ struct RecordingPill: View {
                     Text(since, style: .timer)
                         .monospacedDigit()
                         .foregroundStyle(paused ? Color.warning : Color.danger)
-                        .fixedSize()
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 8)
-                .frame(height: 30)
+                .frame(minHeight: Self.height)
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -44,7 +54,7 @@ struct RecordingPill: View {
                 Image(systemName: "stop.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.danger)
-                    .frame(width: 32, height: 30)
+                    .frame(minWidth: Self.stopWidth, minHeight: Self.height)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
