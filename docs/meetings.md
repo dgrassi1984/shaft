@@ -22,9 +22,10 @@ three hours), notes the gap and resumes in the same file if iOS allows it. Pause
 gap records its clock length (`wall_seconds` in the sidecar): the transcript marks each gap where audio paused and
 says how long nothing was recorded. If the microphone cannot resume, SHAFT keeps the partial recording and says why
 it stopped: a notification when SHAFT is in the background, and a banner above the chat until Meetings is opened.
-While a recording runs, a red bar under the chat's header (and over Reminders) says **Recording meeting** with its
-time, amber while paused; tap it to open Meetings. The bar and the meeting's toolbar both have **Stop**. The Live
-Activity shows a red record mark and the elapsed time on the Lock Screen and Dynamic Island. Tap **Stop** on the Lock Screen or in the expanded Dynamic Island.
+A compact capsule centered below the header in chats and Reminders shows **Recording**, a red mark, and the elapsed
+time. While paused, it says **Paused** and the mark and time turn amber. Tap the status to open Meetings. The capsule
+and the meeting's toolbar both have a **Stop** button. The Live Activity shows a red record mark and the elapsed
+time on the Lock Screen and Dynamic Island. Tap **Stop** on the Lock Screen or in the expanded Dynamic Island.
 The activity shows when recording is paused and briefly shows the reason if recording stops early.
 
 Say "Record a meeting with SHAFT" or "Stop recording my meeting with SHAFT" to Siri, or use
@@ -51,9 +52,10 @@ Record from the Meeting menu, the menu bar icon or **Meetings** in the sidebar (
 the meetings where a chat shows: the list by day (Today, Yesterday, This Week, then by month), with a filter field in
 the toolbar, and the meeting chosen beside it. The toolbar's **Record** menu says to tell the people in the meeting,
 then offers **Record Online Meeting**, **Record In-Person Meeting** and the microphone; it turns into **Stop Recording**
-while one runs, and a card above the list shows the recording, its upload, or what went wrong. While a recording runs, a red bar across the top of the chat (and of Reminders) says
-what is recording and for how long, with **Stop**; a click on it shows Meetings. The menu bar icon turns into a red dot
-with the time recorded, and the sidebar's Meetings row shows a red mark and its time.
+while one runs, and a card above the list shows the recording, its upload, or what went wrong. A compact capsule
+centered below the header in chats and Reminders shows **Recording**, a red mark, and the elapsed time, with a
+**Stop** button. Click the status to open Meetings. The menu bar icon turns into a red dot with the time recorded,
+and the sidebar's Meetings row shows a red mark and its time.
 **Open in New Window** in that row's menu (or **Open Meetings in New Window** in the Meeting menu) puts them in a window
 of their own, beside a chat.
 The same Siri phrases and Shortcuts actions work on Mac. **Record Meeting** defaults to **Online**.

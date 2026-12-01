@@ -91,7 +91,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // SHAFT_START_DEMO=1 (SIMCTL_CHILD_SHAFT_START_DEMO through simctl): open the demo at launch, so the watch app
         // has the iPhone's sample instances for its App Store screenshot (AppStore/take-screenshots.sh).
         if ProcessInfo.processInfo.environment["SHAFT_START_DEMO"] == "1" { model.session?.startDemo() }
-        // SHAFT_DEV_RECORD=1: start a meeting recording at launch, as Record does, to see the recording bar and the
+        // SHAFT_DEV_RECORD=1: start a meeting recording at launch, as Record does, to see the recording pill and the
         // Live Activity in a simulator (its microphone granted with `simctl privacy`).
         if ProcessInfo.processInfo.environment["SHAFT_DEV_RECORD"] == "1" {
             Task { [weak self] in
