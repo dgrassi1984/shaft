@@ -4,8 +4,8 @@ import UIKit
 
 /// SHAFT in CarPlay: voice mode, and nothing else (a voice-based conversational app). The root is the list of the
 /// instances whose voice mode is on; choosing one opens its voice conversation over it (`CarVoiceController`), in the
-/// instance's current chat. Pairing, settings, the voice choice and the permissions stay on the iPhone: the car says
-/// what is missing and never asks to type.
+/// instance's Main conversation. Pairing, settings, the voice choice and the permissions stay on the iPhone: the car
+/// says what is missing, never asks to type, and never asks the driver to pick up the iPhone.
 ///
 /// Voice mode already open on the iPhone shows in the car as it connects, and the car's carries on on the iPhone's voice
 /// screen (`VoiceScreenModel.open`). The car disconnecting ends the conversation it shows: the microphone never keeps
@@ -16,6 +16,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var list: CPListTemplate?
     private var voice: CarVoiceController?
     private var loading: Task<Void, Never>?
+    /// A row was chosen and its conversation is not on screen yet: further choices wait (one modal at a time).
+    private var opening = false
     #if DEBUG
     private var devTalked = false
     #endif
@@ -39,6 +41,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         loading?.cancel()
         let shown = voice
         voice = nil
+        opening = false
         shown?.stop()
         if let model = shown?.model { Task { await model.close() } }
         interface = nil
@@ -86,7 +89,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 return item
             }
             list.emptyViewTitleVariants = ["No instance has voice mode on", "No voice instances"]
-            list.emptyViewSubtitleVariants = ["Turn it on in SHAFT on iPhone: an instance's Settings → Voice."]
+            list.emptyViewSubtitleVariants = ["Voice mode is an instance's setting."]
             list.updateSections(items.isEmpty ? [] : [CPListSection(items: items)])
         case .problem(let title, let subtitle):
             NSLog("SHAFT CarPlay: list empty: %@ (%@)", title, subtitle)
@@ -98,31 +101,35 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     // MARK: Voice
 
-    /// Talk to `instance` in its current chat: the conversation already open for it, else a new one (ending one open
-    /// for another instance first: one conversation holds the audio).
+    /// Talk to `instance` in Main (the `cid` the iPhone's Main chat uses, so the two find the same conversation): the
+    /// conversation already open for it, else a new one (ending one open for another instance first: one conversation
+    /// holds the audio).
     private func talk(to instance: String) {
-        if let open = VoiceScreenModel.open(instance: instance, cid: nil) {
+        guard voice == nil, !opening else { return }
+        if let open = VoiceScreenModel.open(instance: instance, cid: ChatRef.fromID) {
             show(open)
             return
         }
         guard let client = AppDelegate.shared?.model.session?.store?.client else {
-            showList(.problem("Pair SHAFT on iPhone first", "Open SHAFT on iPhone when parked and pair it."))
+            showList(CarInstances.notPaired)
             return
         }
+        opening = true
         let other = VoiceScreenModel.openModel
         Task { [weak self] in
             await other?.close()
-            guard let self, self.interface != nil else { return }
-            self.show(VoiceScreenModel(client: client, instance: instance, cid: nil, inCar: true))
+            guard let self, self.opening, self.interface != nil else { return }
+            self.opening = false
+            self.show(VoiceScreenModel(client: client, instance: instance, cid: ChatRef.fromID, inCar: true))
         }
     }
 
     private func show(_ model: VoiceScreenModel) {
-        guard let interface, voice?.model !== model else { return }
-        voice?.stop()
-        let controller = CarVoiceController(model: model, interface: interface) { [weak self] in
-            self?.voice = nil
-            self?.reload()
+        guard let interface, voice == nil else { return }
+        let controller = CarVoiceController(model: model, interface: interface) { [weak self] done in
+            guard let self, self.voice === done else { return }
+            self.voice = nil
+            self.reload()
         }
         voice = controller
         controller.present()
@@ -137,11 +144,9 @@ enum CarInstances: Equatable {
     @MainActor
     static func load(_ model: AppModel?) async -> CarInstances {
         guard let session = model?.session else {
-            return .problem("SHAFT could not start", "Open SHAFT on iPhone when parked.")
+            return .problem("SHAFT could not start", "Its pairing could not be read.")
         }
-        guard let client = session.store?.client else {
-            return .problem("Pair SHAFT on iPhone first", "Open SHAFT on iPhone when parked and pair it.")
-        }
+        guard let client = session.store?.client else { return notPaired }
         do {
             guard case .value(let list, _) = try await client.instances() else {
                 return .problem("The server sent no instance list", "Try again in a moment.")
@@ -151,5 +156,7 @@ enum CarInstances: Equatable {
             return .problem("SHAFT could not reach the server", WatchTurn.describe(error))
         }
     }
+
+    static let notPaired = CarInstances.problem("SHAFT is not paired", "It has no server to talk to yet.")
 
 }

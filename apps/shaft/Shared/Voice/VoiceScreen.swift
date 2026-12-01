@@ -46,7 +46,11 @@ final class VoiceScreenModel {
     /// not yet given is a problem to fix on the iPhone rather than a prompt nobody in the car can answer.
     let inCar: Bool
 
+    /// CarPlay shows it: the iPhone's voice screen going away (another chat opened) does not end it there.
+    var shownInCar = false
+
     /// The model that began and is not closed yet (weak: whoever shows it holds it).
+
     private static weak var current: VoiceScreenModel?
 
     init(client: APIClient, instance: String, cid: String? = nil, inCar: Bool = false) {
@@ -81,7 +85,8 @@ final class VoiceScreenModel {
     func begin() {
         guard !began else { return }
         began = true
-        Self.current = self
+        // A second model (the audio already held by the first) never takes the place of the one talking.
+        if Self.openModel == nil { Self.current = self }
         ReadAloudRequests.shared.beginVoice(self)
         Task { await open() }
     }
@@ -116,6 +121,14 @@ final class VoiceScreenModel {
     func useSystemVoice() async {
         guard phase == .choosingVoice, !closed else { return }
         VoiceChoiceMemory.acceptSystemVoice(instance: instance, language: language)
+        generation += 1
+        await start(generation)
+    }
+
+    /// CarPlay found it waiting on the voice picker: start with the system voice this time, without remembering that
+    /// as the choice (the session says which voice stands in).
+    func startWithSystemVoice() async {
+        guard phase == .choosingVoice, !closed else { return }
         generation += 1
         await start(generation)
     }
@@ -277,10 +290,11 @@ struct VoiceScreen: View {
         .onAppear { model.begin() }
         // Ended elsewhere (End in CarPlay): the screen goes too.
         .onChange(of: model.closed) { _, closed in if closed { close() } }
-        // The screen gone (closed, the chat changed, an earlier chat opened over it): the session ends. The app going
-        // to the background or the iPhone locking removes no view, so it does not end there.
+        // The screen gone (closed, the chat changed, an earlier chat opened over it): the session ends, unless CarPlay
+        // shows it too (there End or the car leaving ends it). The app going to the background or the iPhone locking
+        // removes no view, so it does not end there.
         .onDisappear {
-            Task { await model.close() }
+            if !model.shownInCar { Task { await model.close() } }
             close()
         }
         // Back from the system Settings with the permission given: try again without a tap.

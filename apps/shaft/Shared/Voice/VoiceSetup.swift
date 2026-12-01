@@ -193,10 +193,11 @@ enum VoiceSetup {
         }
     }
 
-    /// CarPlay: the permission prompts show on the iPhone's screen, so voice mode is opened there once first.
+    /// CarPlay: the permission prompts show only on the iPhone's screen, and the car never asks the driver to use it:
+    /// it says what is missing.
     private static var notYetAllowed: VoiceStartProblem {
-        VoiceStartProblem(message: "Open voice mode once in SHAFT on \(deviceName) to allow the microphone and speech "
-                              + "recognition.", fix: nil)
+        VoiceStartProblem(message: "Voice mode has not been allowed the microphone and speech recognition yet.",
+                          fix: nil)
     }
 
     private static var microphoneRefused: VoiceStartProblem {

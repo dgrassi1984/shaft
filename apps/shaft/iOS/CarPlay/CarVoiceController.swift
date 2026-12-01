@@ -6,51 +6,59 @@ import UIKit
 /// `VoiceScreenModel` (the one the iPhone's voice screen uses), with Mute and End as its buttons and EN/IT in the bar.
 ///
 /// The screen says only the state, in a few words: nothing to read while driving. A start that fails becomes an alert
-/// with what is missing (the fix is on the iPhone, except a speech model, which Download fetches).
+/// with what is missing; Download fetches a missing speech model, OK ends.
+///
+/// What is presented follows the model, one step at a time (`reconcile`): the voice template while it starts or runs,
+/// the alert while it has a problem, nothing once it closed. Each dismissal or presentation waits for the previous one
+/// to finish (CarPlay presents one modal at a time), and the model's phase, not the alert's buttons, decides what
+/// comes next: a problem fixed on the iPhone (Try again there) brings the voice template back by itself.
 @MainActor
 final class CarVoiceController {
+    private enum Modal: Equatable {
+        case none
+        case voice
+        case alert(VoiceStartProblem)
+    }
+
     let model: VoiceScreenModel
     private weak var interface: CPInterfaceController?
-    private let finished: () -> Void
-    private var template: CPVoiceControlTemplate?
-    private var alertShown = false
+    private let finished: (CarVoiceController) -> Void
+    private lazy var template: CPVoiceControlTemplate = {
+        let made = CPVoiceControlTemplate(voiceControlStates: CarVoiceState.allCases.map { state($0) })
+        if #available(iOS 26.4, *) {
+            made.trailingNavigationBarButtons = [languageButton()]
+        }
+        return made
+    }()
+    /// What CarPlay shows now, and whether a dismissal or presentation is under way.
+    private var shown = Modal.none
+    private var moving = false
     private var stopped = false
-    /// The state the template should show; the template drops changes that come too fast, so it is checked again
-    /// shortly after each one (`settle`).
+    private var didFinish = false
+    /// The state the template should show. It drops changes that come too fast, so `settle` keeps asking until the
+    /// template shows it.
     private var wanted: CarVoiceState = .starting
     private var settle: Task<Void, Never>?
+    private var choseSystemVoice = false
 
-    init(model: VoiceScreenModel, interface: CPInterfaceController, finished: @escaping () -> Void) {
+    init(model: VoiceScreenModel, interface: CPInterfaceController, finished: @escaping (CarVoiceController) -> Void) {
         self.model = model
         self.interface = interface
         self.finished = finished
     }
 
+    /// Show the conversation and start it (a model the iPhone already runs carries on).
     func present() {
-        guard let interface else { return }
-        let template = CPVoiceControlTemplate(voiceControlStates: CarVoiceState.allCases.map { state($0) })
-        if #available(iOS 26.4, *) {
-            template.trailingNavigationBarButtons = [languageButton()]
-        }
-        self.template = template
-        interface.presentTemplate(template, animated: true) { [weak self] presented, error in
-            guard let self else { return }
-            guard presented else {
-                NSLog("SHAFT CarPlay: the voice template did not show: %@", String(describing: error))
-                self.end()
-                return
-            }
-            NSLog("SHAFT CarPlay: voice shown (%@)", self.model.instance)
-            self.model.begin()
-            self.watch()
-        }
+        model.shownInCar = true
+        model.begin()
+        watch()
     }
 
-    /// The car let go (disconnected, or another conversation took its place): no more drawing. The model's owner
-    /// decides whether it ends.
+    /// The car let go (disconnected): no more drawing. The model's owner decides whether it ends.
     func stop() {
         stopped = true
         settle?.cancel()
+        model.shownInCar = false
     }
 
     // MARK: Following the model
@@ -65,41 +73,100 @@ final class CarVoiceController {
     }
 
     private func render() {
-        if model.closed {
-            dismiss()
+        let phase = model.phase
+        let closed = model.closed
+        if case .choosingVoice = phase, !choseSystemVoice {
+            // Never asked in the car: voice mode opened on the iPhone may be waiting on its voice picker. The system
+            // voice speaks this time, and says so; the choice stays open on the iPhone.
+            choseSystemVoice = true
+            Task { await model.startWithSystemVoice() }
+        }
+        let state = CarVoiceState(phase: phase, session: model.session?.state, muted: model.session?.muted)
+        if #available(iOS 26.4, *), let language = template.trailingNavigationBarButtons.first {
+            language.title = model.language == .en ? "EN" : "IT"
+            language.isEnabled = model.canSwitchLanguage
+        }
+        if wanted != state { NSLog("SHAFT CarPlay: voice %@ (%@)", state.rawValue, model.instance) }
+        wanted = state
+        reconcile(closed: closed, phase: phase)
+        if shown == .voice { activate() }
+    }
+
+    /// The modal the model asks for.
+    private static func desired(closed: Bool, phase: VoiceScreenModel.Phase) -> Modal {
+        if closed { return .none }
+        if case .problem(let problem) = phase { return .alert(problem) }
+        return .voice
+    }
+
+    /// One step towards what the model asks for; the step's completion takes the next.
+    private func reconcile() {
+        reconcile(closed: model.closed, phase: model.phase)
+    }
+
+    private func reconcile(closed: Bool, phase: VoiceScreenModel.Phase) {
+        guard !stopped, !moving, let interface else { return }
+        let goal = Self.desired(closed: closed, phase: phase)
+        guard goal != shown else {
+            if goal == .none { finish() }
             return
         }
-        switch model.phase {
-        case .problem(let problem):
-            showProblem(problem)
-        case .choosingVoice:
-            // Never asked in the car (inCar), but voice mode opened on the iPhone may be waiting on its
-            // voice picker: that choice is made on the iPhone.
-            showProblem(VoiceStartProblem(message: "Choose a voice for \(model.instance) on iPhone first.", fix: nil))
-        default:
-            let state = CarVoiceState(phase: model.phase, session: model.session?.state, muted: model.session?.muted)
-            if #available(iOS 26.4, *), let language = template?.trailingNavigationBarButtons.first {
-                language.title = model.language == .en ? "EN" : "IT"
-                language.isEnabled = model.canSwitchLanguage
+        moving = true
+        if shown != .none {
+            interface.dismissTemplate(animated: true) { [weak self] _, _ in
+                guard let self else { return }
+                self.shown = .none
+                self.moving = false
+                self.reconcile()
             }
-            activate(state)
+            return
+        }
+        switch goal {
+        case .none:
+            moving = false
+            finish()
+        case .voice:
+            interface.presentTemplate(template, animated: true) { [weak self] presented, error in
+                guard let self else { return }
+                self.moving = false
+                guard presented else {
+                    NSLog("SHAFT CarPlay: the voice template did not show: %@", String(describing: error))
+                    self.end()
+                    return
+                }
+                self.shown = .voice
+                self.activate()
+                self.reconcile()
+            }
+        case .alert(let problem):
+            NSLog("SHAFT CarPlay: voice did not start: %@", problem.message)
+            interface.presentTemplate(alert(problem), animated: true) { [weak self] presented, error in
+                guard let self else { return }
+                self.moving = false
+                guard presented else {
+                    NSLog("SHAFT CarPlay: the alert did not show: %@", String(describing: error))
+                    self.end()
+                    return
+                }
+                self.shown = .alert(problem)
+                self.reconcile()
+            }
         }
     }
 
-    private func activate(_ state: CarVoiceState) {
-        if wanted != state || template?.activeStateIdentifier == nil {
-            NSLog("SHAFT CarPlay: voice %@ (%@)", state.rawValue, model.instance)
-        }
-        wanted = state
-        guard let template, template.activeStateIdentifier != state.rawValue else { return }
-        template.activateVoiceControlState(withIdentifier: state.rawValue)
-        settle?.cancel()
+    /// Show `wanted`, asking again (every half second, for up to ten seconds) while the template's rate limit drops it.
+    private func activate() {
+        guard template.activeStateIdentifier != wanted.rawValue else { return }
+        template.activateVoiceControlState(withIdentifier: wanted.rawValue)
+        guard settle == nil else { return }
         settle = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(700))
-            guard let self, !Task.isCancelled, !self.stopped, let template = self.template else { return }
-            if template.activeStateIdentifier != self.wanted.rawValue {
-                template.activateVoiceControlState(withIdentifier: self.wanted.rawValue)
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled, !self.stopped, self.shown == .voice else { break }
+                if self.template.activeStateIdentifier == self.wanted.rawValue { break }
+                self.template.activateVoiceControlState(withIdentifier: self.wanted.rawValue)
             }
+            self?.settle = nil
         }
     }
 
@@ -142,46 +209,31 @@ final class CarVoiceController {
 
     // MARK: Ending
 
+    /// End (the button, OK, a presentation that failed): the model closes, and what shows follows it away.
     private func end() {
-        Task { await model.close() }       // render() sees it closed and dismisses
-        dismiss()
+        Task { await model.close() }
     }
 
-    private func dismiss() {
-        guard !stopped else { return }
+    private func finish() {
+        guard !didFinish else { return }
+        didFinish = true
         stopped = true
         settle?.cancel()
-        let finished = finished
-        guard let interface, interface.presentedTemplate != nil else {
-            finished()
-            return
-        }
-        interface.dismissTemplate(animated: true) { _, _ in finished() }
+        model.shownInCar = false
+        finished(self)
     }
 
-    /// The start failed: an alert in place of the voice template, its words ordered longest first. Download fetches a
-    /// missing speech model and starts again; OK ends.
-    private func showProblem(_ problem: VoiceStartProblem) {
-        guard !alertShown, let interface else { return }
-        alertShown = true
-        settle?.cancel()
-        NSLog("SHAFT CarPlay: voice did not start: %@", problem.message)
+    /// A start problem, its words longest first. Download fetches a missing speech model (the model's phase then
+    /// brings the voice template back); OK ends.
+    private func alert(_ problem: VoiceStartProblem) -> CPAlertTemplate {
         var actions = [CPAlertAction(title: "OK", style: .cancel) { [weak self] _ in self?.end() }]
         if case .downloadModel(let language) = problem.fix {
             actions.insert(CPAlertAction(title: "Download", style: .default) { [weak self] _ in
                 guard let self else { return }
-                self.alertShown = false
-                interface.dismissTemplate(animated: true) { _, _ in
-                    interface.presentTemplate(self.template ?? CPVoiceControlTemplate(voiceControlStates: []),
-                                              animated: true) { _, _ in }
-                    Task { await self.model.download(language) }
-                }
+                Task { await self.model.download(language) }
             }, at: 0)
         }
-        let alert = CPAlertTemplate(titleVariants: CarVoiceState.problemTitles(problem), actions: actions)
-        interface.dismissTemplate(animated: false) { _, _ in
-            interface.presentTemplate(alert, animated: true) { _, _ in }
-        }
+        return CPAlertTemplate(titleVariants: CarVoiceState.problemTitles(problem), actions: actions)
     }
 }
 
@@ -197,7 +249,7 @@ extension CarVoiceState {
     static func problemTitles(_ problem: VoiceStartProblem) -> [String] {
         let short = switch problem.fix {
         case .downloadModel: "Speech model needed"
-        case .openSettings: "Allow it on iPhone"
+        case .openSettings: "Microphone not allowed"
         case nil: "Voice mode did not start"
         }
         return [problem.message, short]
