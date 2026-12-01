@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -19,6 +20,7 @@ REOPEN_WINDOW = timedelta(days=7)
 # pairs recorded within 7 days of each other, 2 scored >= 0.75 and 7 >= 0.70. Words alone separated nothing (hand-linked
 # pairs shared 0-20% of their words). So: link at 0.75, name a candidate from 0.65, never guess below.
 REOPEN_LINK = 0.75
+EMBED_WAIT_S = 10   # the link is a help: a correction is never late for it
 REOPEN_HINT = 0.65
 RECORD = _spec("record_correction", "Record one fact the operator corrected or complaint about my behaviour. "
                "For the same correction within 7 days, name its previous id in reopens.", {
@@ -103,17 +105,25 @@ def _similar_reopen(item: dict, when: datetime, items: dict[str, dict]) -> tuple
     if not recent:
         return None
     from . import memory
+    got: list = []
+
+    def embed():
+        got.append(memory._embed([_topic(item)] + [_topic(it) for _, it in recent], query=False))
+
+    worker = threading.Thread(target=embed, daemon=True)   # a stalled service never holds the write-up
+    worker.start()
+    worker.join(EMBED_WAIT_S)
     try:
-        vectors = memory._embed([_topic(item)] + [_topic(it) for _, it in recent], query=False)
-    except Exception:
+        vectors = got[0]
+        q = vectors[0]
+        norm = math.sqrt(sum(x * x for x in q)) or 1.0
+
+        def cos(v):
+            return sum(x * y for x, y in zip(q, v)) / (norm * (math.sqrt(sum(y * y for y in v)) or 1.0))
+
+        score, cid = max((cos(v), cid) for (cid, _), v in zip(recent, vectors[1:]))
+    except Exception:   # no answer in time, an error, an empty or short reply: recorded as sent
         return None
-    q = vectors[0]
-    norm = math.sqrt(sum(x * x for x in q)) or 1.0
-
-    def cos(v):
-        return sum(x * y for x, y in zip(q, v)) / (norm * (math.sqrt(sum(y * y for y in v)) or 1.0))
-
-    score, cid = max((cos(v), cid) for (cid, _), v in zip(recent, vectors[1:]))
     return (cid, score) if score >= REOPEN_HINT else None
 
 
