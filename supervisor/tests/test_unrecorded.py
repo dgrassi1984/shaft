@@ -210,8 +210,10 @@ class UnrecordedTest(unittest.TestCase):
         self.assertNotIn("Unwritten later turn.", prompt["transcript"])
         self.assertIn(WORDS, prompt["transcript"])
         self.assertIn("agent: I will do that.", prompt["transcript"])
-        self.assertEqual(prompt["commitments"], [{"promise": "Send the checked report",
-                                                 "due": (NOW + timedelta(days=1)).isoformat()}])
+        self.assertEqual(prompt["commitments"], [{
+            "promise": "Send the checked report", "due": (NOW + timedelta(days=1)).isoformat(),
+            "criterion": "The operator has the report", "made_to": "operator", "status": "open",
+        }])
         self.assertEqual(prompt["standing_orders"], ["Use plain text for future reports."])
         self.assertEqual(call.kwargs, {"purpose": "unrecorded ember", "effort": "low",
                                        "exclude": ["example/agent"], "model": "example/judge"})
