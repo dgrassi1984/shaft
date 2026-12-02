@@ -199,6 +199,10 @@ struct SettingsView: View {
         .navigationTitle(pane.name)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        // Settings closes from any pane, as it did when it was one form.
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+        }
         #endif
     }
 

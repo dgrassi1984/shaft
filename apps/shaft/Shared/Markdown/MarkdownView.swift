@@ -87,6 +87,8 @@ extension Theme {
         .tableCell { configuration in
             configuration.label
                 .markdownTextStyle {
+                    // Tables keep the system's type whatever the reading typeface (Settings → Appearance).
+                    FontFamily(.system())
                     FontSize(.em(MarkdownTable.textScale))
                     FontDigitVariant(.monospaced)
                     if configuration.row == 0 {

@@ -67,6 +67,16 @@ struct MacLayoutPinTests {
     }
 
     /// Bug: Settings' Unpair and Forget were tinted pills inside a row. Paused instances' Resume is text too.
+    /// Review findings on the Settings panes: Done closed Settings only from the list of panes, and iOS tables took the
+    /// reading typeface that the Appearance pane says they keep out of.
+    @Test func settingsClosesFromAnyPaneAndTablesKeepTheSystemType() throws {
+        let settings = try source("Shared/Settings/SettingsView.swift")
+        #expect(settings.components(separatedBy: "Button(\"Done\") { dismiss() }").count == 3)
+        let markdown = try source("Shared/Markdown/MarkdownView.swift")
+        let cell = try #require(markdown.range(of: ".tableCell { configuration in"))
+        #expect(markdown[cell.upperBound...].prefix(400).contains("FontFamily(.system())"))
+    }
+
     @Test func settingsActionsAreText() throws {
         let settings = try source("Shared/Settings/SettingsView.swift")
         #expect(settings.components(separatedBy: ".rowTextButton()").count == 4)

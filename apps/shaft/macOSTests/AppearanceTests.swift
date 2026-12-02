@@ -127,6 +127,21 @@ struct AppearanceTests {
         #expect(key(.default) == RenderCache.Key(source: "Body", markdown: true, scale: 1, appearance: .aqua))
     }
 
+    /// Bug (review of the Appearance pane): a message drawn again in another typeface kept the old typeface's measured
+    /// segments, so its blocks sat where the old line breaks put them.
+    @Test @MainActor func aNewTypefaceIsMeasuredAfresh() {
+        let source = String(repeating: "A paragraph long enough to wrap at a narrow width, more than once. ", count: 12)
+            + "\n\n```\ncode\n```\n\nTail."
+        let plain = MarkdownAttributed.Measure(MarkdownAttributed.render(source))
+        for width in [CGFloat(280), 620] { _ = plain.layout(width: width) }
+        let serif = MarkdownAttributed.render(source, design: .serif)
+        #expect(serif.textDesign == .serif)
+        for width in [CGFloat(280), 620] {
+            #expect(MarkdownAttributed.Measure(serif, after: plain).layout(width: width)
+                    == MarkdownAttributed.Measure(serif).layout(width: width))
+        }
+    }
+
     /// A message is never laid out wider than the reading width chosen (the feed's column and the composer's).
     @Test @MainActor func aMessageIsNoWiderThanTheReadingWidth() {
         let long = String(repeating: "A long line of text that wraps. ", count: 60)

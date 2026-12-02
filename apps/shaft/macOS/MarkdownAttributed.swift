@@ -71,6 +71,8 @@ enum MarkdownAttributed {
     struct Rendered {
         let text: NSAttributedString
         var textScale: CGFloat = 1
+        /// The reading typeface it was drawn in: a measure of one typeface says nothing of another's line breaks.
+        var textDesign: NSFontDescriptor.SystemDesign = .default
         let codeBlocks: [CodeBlock]
         let tables: [Table]
         /// The text in order, end to end. Each but the last ends with its paragraph's break.
@@ -100,7 +102,7 @@ enum MarkdownAttributed {
         guard let parsed = try? AttributedString(markdown: TableColumns.aligned(AgentMarkdown.normalized(markdown)), options: options) else {
             let text = NSMutableAttributedString(string: markdown, attributes: [.font: font,
                                                                                 .foregroundColor: MacColor.textPrimary])
-            return finish(text: text, codeBlocks: [], tables: [], scale: scale)
+            return finish(text: text, codeBlocks: [], tables: [], scale: scale, design: design)
         }
         var builder = Builder(font: font, scale: scale, design: design, streamingCode: endsInsideCodeFence(markdown),
                               comments: comments)
@@ -146,7 +148,7 @@ enum MarkdownAttributed {
                                             language: nil))
             }
         }
-        return finish(text: out, codeBlocks: codeBlocks, tables: [], scale: scale)
+        return finish(text: out, codeBlocks: codeBlocks, tables: [], scale: scale, design: design)
     }
 
     /// The reading font: `font` at the reading scale, in the typeface chosen in Settings → Appearance (ReadingFont).
@@ -217,7 +219,8 @@ enum MarkdownAttributed {
 
     /// The text ends without a break, its blocks are cut to it, and it is split into segments.
     fileprivate static func finish(text: NSMutableAttributedString, codeBlocks: [CodeBlock],
-                                   tables: [Table], scale: CGFloat = 1) -> Rendered {
+                                   tables: [Table], scale: CGFloat = 1,
+                                   design: NSFontDescriptor.SystemDesign = .default) -> Rendered {
         trimTrailingNewline(text)
         let all = NSRange(location: 0, length: text.length)
         let code = codeBlocks.map { CodeBlock(range: NSIntersectionRange($0.range, all), code: $0.code,
@@ -232,7 +235,8 @@ enum MarkdownAttributed {
             copy.paragraphSpacingBefore = 0
             text.addAttribute(.paragraphStyle, value: copy, range: first)
         }
-        return Rendered(text: text, textScale: scale, codeBlocks: code, tables: tables, segments: segments)
+        return Rendered(text: text, textScale: scale, textDesign: design, codeBlocks: code, tables: tables,
+                        segments: segments)
     }
 
     private static func split(length: Int, code: [CodeBlock], tables: [Table]) -> [Segment] {
@@ -385,7 +389,8 @@ enum MarkdownAttributed {
             closeCode(unless: nil, finished: !streamingCode)
             closeCell()
             closeTable(unless: nil)
-            return MarkdownAttributed.finish(text: out, codeBlocks: codeBlocks, tables: finishTables(), scale: scale)
+            return MarkdownAttributed.finish(text: out, codeBlocks: codeBlocks, tables: finishTables(), scale: scale,
+                                             design: design)
         }
 
         private mutating func closeCode(unless leaf: Int?, finished: Bool = true) {
@@ -729,7 +734,8 @@ extension MarkdownAttributed {
         /// reply's tail does.
         init(_ rendered: Rendered, after previous: Measure?) {
             self.rendered = rendered
-            guard let previous, rendered.textScale == previous.rendered.textScale else { return }
+            guard let previous, rendered.textScale == previous.rendered.textScale,
+                  rendered.textDesign == previous.rendered.textDesign else { return }
             let count = min(rendered.segments.count, previous.rendered.segments.count) - 1
             guard count > 0 else { return }
             let new = rendered.text.string as NSString
