@@ -549,6 +549,61 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
     return paused
 
 
+class _YieldToReplies:
+    """While the supervisor measures a finished cycle (judges, stats, surprise ledger), a reply to the operator gets
+    the instance as soon as it asks: those steps read the instance and write the supervisor's records, and they ran
+    for minutes holding it — 23 on 2026-12-02 under load, while a question waited six of them unanswered. A watcher
+    gives the run lock up the moment a reply registers (as a pause does); take_back() waits for the replies to end and
+    takes it back before anything that changes the instance (check_probation, the scrub, the commit)."""
+
+    POLL_S = 0.5
+
+    def __init__(self, name: str, kind: str, held: _Held | None):
+        self.name, self.kind, self.held = name, kind, held
+        self.mu, self.stop = threading.Lock(), threading.Event()
+        self.given_at: float | None = None
+        self.thread = None
+
+    def __enter__(self):
+        if self.held is not None and self.held.stack is not None:
+            self.thread = threading.Thread(target=self._watch, name=f"yield-{self.name}", daemon=True)
+            self.thread.start()
+        return self
+
+    def _watch(self) -> None:
+        while not self.stop.wait(self.POLL_S):
+            try:
+                wanted = bool(replying(self.name))
+            except OSError:
+                continue
+            if wanted:
+                with self.mu:
+                    if self.stop.is_set() or self.given_at is not None:
+                        return
+                    self.held.release()
+                    self.given_at = time.monotonic()
+                log(f"{self.name}: {self.kind} measurement gave the instance to a reply to the operator")
+                return
+
+    def take_back(self) -> None:
+        """Idempotent. Stops the watcher; if it gave the instance away, waits for the replies, then takes it back."""
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join()
+            self.thread = None
+        with self.mu:
+            given, self.given_at = self.given_at, None
+        if given is None:
+            return
+        while replying(self.name):
+            time.sleep(1)
+        self.held.acquire(wait=True)
+        log(f"{self.name}: {self.kind} measurement took the instance back after {time.monotonic() - given:.0f}s")
+
+    def __exit__(self, *exc) -> None:
+        self.take_back()
+
+
 _READ = object()
 
 
@@ -1152,7 +1207,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         _tell_broken(name, broker)
     if kind == "live":
         from . import metrics
-        metrics.after_cycle(name)
+        with _YieldToReplies(name, kind, held) as yielding:
+            metrics.after_cycle(name, take_back=yielding.take_back)
     _scrub_mind(name, root, run["before"])
     commit_state(name, "measurement", [])
     return code
