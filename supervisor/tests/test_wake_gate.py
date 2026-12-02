@@ -249,8 +249,7 @@ class EventWakeTest(StateCase):
         super().setUp()
         self.addCleanup(lambda: [jobs.take_wake(n) for n in list(jobs.pending_wakes())])
         for p in (mock.patch.object(autonomy, "paused", return_value=False),
-                  mock.patch.object(autonomy, "wake_interval", return_value=TEN),
-                  mock.patch.object(autonomy, "wake_floor", return_value=10),
+                  mock.patch.object(autonomy, "instance_config", return_value={"WAKE_INTERVAL_MINUTES": "10"}),
                   mock.patch.object(autonomy, "log")):
             p.start()
             self.addCleanup(p.stop)
@@ -266,7 +265,7 @@ class EventWakeTest(StateCase):
             messages.deliver_background("evx", "rework section 2", shown="rework section 2")
         self.assertEqual(self.by("evx"), ["message from the operator"])   # before: it waited for the next timed wake
 
-    def test_another_instance_wakes_it_at_most_once_per_floor(self):
+    def test_another_instance_message_after_wake_interval_is_due_now(self):
         from supervisor.broker import Broker
         project = Path(tempfile.mkdtemp(prefix="shaft-proj-"))
         self.addCleanup(shutil.rmtree, project, True)
@@ -278,12 +277,10 @@ class EventWakeTest(StateCase):
         (self.sup / "schedule.json").write_text(json.dumps(st))
         b._deliver("evy", "inbox/m1.md", "hi", "message", NOW, "hi")
         self.assertTrue((project / "instances" / "evy" / "inbox" / "m1.md").exists())
-        self.assertEqual(self.by("evy"), ["message from wisp"])            # past the floor: due now
+        self.assertEqual(self.by("evy"), ["message from wisp"])
         self.assertNotIn("not_before", jobs.pending_wakes()["evy"])
 
-    def test_a_message_inside_the_floor_is_paced_not_dropped(self):
-        # Codex on the C15 lane: inside the recipient's floor the request was dropped (it waited for the timed wake,
-        # up to a full interval). Now it is queued for the floor's end and the jobs' tick holds it until then.
+    def test_wake_floor_removed_message_waits_until_recipients_interval_ends(self):
         from supervisor.broker import Broker
         project = Path(tempfile.mkdtemp(prefix="shaft-proj-"))
         self.addCleanup(shutil.rmtree, project, True)
@@ -295,14 +292,14 @@ class EventWakeTest(StateCase):
         (self.sup / "schedule.json").write_text(json.dumps({"cycles": {"evp": began.isoformat()}}))
         b._deliver("evp", "inbox/m1.md", "hi", "message", NOW, "hi")
         req = jobs.pending_wakes()["evp"]
-        self.assertEqual(req["by"], ["message from wisp"])                  # before: [] (dropped)
+        self.assertEqual(req["by"], ["message from wisp"])
         self.assertEqual(req["not_before"], (began + timedelta(minutes=10)).isoformat())
         started = []
         tick = lambda now: jobs.tick({}, now, lambda a: started.append(a) or object(), ["evp"], lambda n: "")
         with mock.patch.object(jobs, "log"), mock.patch("supervisor.core.paused", return_value=False), \
                 mock.patch.object(jobs, "declared", return_value=([], [])):
             tick(began + timedelta(minutes=9))
-            self.assertEqual(started, [])                                  # inside the floor: kept
+            self.assertEqual(started, [])
             self.assertIn("evp", jobs.pending_wakes())
             tick(began + timedelta(minutes=10))
         self.assertEqual(started, [["wake", "evp"]])

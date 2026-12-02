@@ -25,7 +25,7 @@ TEMPLATE = ('# A local server, or "broker".\nLLM_BASE_URL="http://127.0.0.1:8780
             '# How often I wake.\nWAKE_INTERVAL_MINUTES=120\n\nOPERATOR_NAME="the operator"\n')
 CONFIG = ('# SHAFT instance configuration\n\n# A local server, or "broker".\nLLM_BASE_URL="broker"\n'
           'LLM_MODEL="openrouter/openai/gpt-6.1-sol"\nLLM_API_KEY="sk-secret-value"\n# How hard I think.\n'
-          'LLM_REASONING_EFFORT="medium"\nWAKE_INTERVAL_MINUTES=5   # the operator, 2026-10-17 (floor 5)\n'
+          'LLM_REASONING_EFFORT="medium"\nWAKE_INTERVAL_MINUTES=5   # the operator, 2026-10-17 (set by hand)\n'
           'CUSTOM_KNOB=yes\n\nOPERATOR_NAME="the operator"\n')
 AGENT_CONFIG = 'CHOICES = {"LLM_REASONING_EFFORT": ("medium", "xhigh", "low")}\n'
 TODAY = date.today().isoformat()
@@ -51,7 +51,6 @@ class OpConfigTest(unittest.TestCase):
                   mock.patch("supervisor.cloudllm.CLOUD_MODELS", ["claude-haiku-5-5", "openrouter/xiaomi/mimo-v2.6-pro",
                                                                    "openrouter/openai/gpt-6.1-sol"]),
                   mock.patch("supervisor.selfhosted.SERVERS", {"gpu": {"url": "http://x"}}),
-                  mock.patch("supervisor.autonomy.wake_floor", return_value=5),
                   # OpenRouter's /models as probed 2026-11-13: mimo reports no levels
                   mock.patch("supervisor.cloudllm._effort_listing", return_value={
                       "xiaomi/mimo-v2.6-pro": {"levels": [], "default": None},
@@ -274,10 +273,9 @@ class SetTest(OpConfigTest):
         self.assertEqual(self.text(), CONFIG)
         self.assertEqual(self.committed, [])
 
-    def test_a_wake_below_the_floor_says_what_will_happen(self):
-        # setUp supplies the operator's 5-minute floor.
+    def test_setting_wake_interval_returns_no_notes(self):
         r = opconfig.set_values("wisp", {"WAKE_INTERVAL_MINUTES": "3"})
-        self.assertIn("wake floor is 5 min (shaft limits): it wakes every 5 min, not 3", r["notes"][0])
+        self.assertEqual(r["notes"], [])
 
 
 class CommitFailsTest(OpConfigTest):
@@ -318,7 +316,7 @@ class FieldsTest(OpConfigTest):
         self.assertIn("gpu/bonsai2", fs["LLM_MODEL"]["choices"])
         self.assertIn("ternary-bonsai-2-27b-mlx", fs["LLM_MODEL"]["choices"])
         self.assertEqual(fs["LLM_REASONING_EFFORT"]["help"], "How hard I think.")
-        self.assertIn("(the operator, 2026-10-17 (floor 5))", fs["WAKE_INTERVAL_MINUTES"]["help"])
+        self.assertIn("(the operator, 2026-10-17 (set by hand))", fs["WAKE_INTERVAL_MINUTES"]["help"])
         self.assertTrue(fs["WAKE_INTERVAL_MINUTES"]["numeric"])
         self.assertTrue(fs["CUSTOM_KNOB"]["set"])                        # a key the template does not know
 

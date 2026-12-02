@@ -548,7 +548,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   show the reason. `secrets/`, `config.env`, `.git/`, `mail/` and `.browser/` are hidden and refused at every
   depth. Links, absolute paths and `..` are refused. Both routes require the tailnet login and paired browser.
   Folder zip downloads are not available),
-  **Access** (tools, wake floor and cloud cap, jobs, shared folder,
+  **Access** (tools, cloud cap, jobs, shared folder,
   mail and calendar read/write grants, Google accounts and re-login, battery, key names),
   **Judge**, **Changes**, **Benchmarks**, **Cycles**,
   **Journal**, **Activity** (connections, plugins, jobs), with its actions and earlier chats.

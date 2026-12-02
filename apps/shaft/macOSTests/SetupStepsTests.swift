@@ -548,7 +548,7 @@ struct SetupStepsTests {
     {"instance":"ledger","paused":true,
      "model":{"value":"openrouter/x/y","choices":[{"model":"openrouter/x/y","label":"openrouter/x/y (cloud)"}]},
      "effort":{"value":"medium","choices":["low","medium","high"]},
-     "wake_interval":{"value":120,"floor":null,"effective":120},
+     "wake_interval":{"value":120,"effective":120},
      "cloud_cap":{"value":null,"spent_today":0.0},
      "channel":{"value":"auto","choices":["auto","web","telegram"]},
      "operator_name":{"value":"Ada"},

@@ -709,9 +709,9 @@ def _log_row(name: str, row: dict) -> None:
 def request_wake(name: str, plugin: str, not_before: datetime | None = None) -> None:
     """Kept once: several requests before the instance is idle make one wake, not a queue. `plugin`: the job that asked,
     or an event (autonomy.event_wake: "message from wisp", "commitment c… due") — an event's name has a space.
-    `not_before`: the wake may not start earlier (another instance's message inside the recipient's wake floor: paced,
-    not dropped); a request without one makes the wake due now. `last`: when the latest request came — a cycle that
-    began after it has seen what it asked for (tick)."""
+    `not_before`: the earliest the wake can start. For a paced message from another instance, this is one wake
+    interval after the recipient's last cycle started. A request without it makes the wake due now.
+    `last` records when the latest request came. A cycle that began after it has seen what it asked for (tick)."""
     now = datetime.now().isoformat(timespec="seconds")
     with _editing_state() as st:
         new = name not in st.setdefault("wake", {})

@@ -6,7 +6,7 @@ private let settingsExample = #"""
 {"instance":"wisp","paused":false,
  "model":{"value":"new-model","choices":[{"model":"new-model","label":"New model"}]},
  "effort":{"value":"medium","choices":["medium","xhigh","low"]},
- "wake_interval":{"value":5,"floor":10,"effective":10},
+ "wake_interval":{"value":5,"effective":5},
  "cloud_cap":{"value":null,"spent_today":0.25},
  "channel":{"value":"auto","choices":["auto","web","telegram"]},
  "operator_name":{"value":"the operator"},
@@ -52,8 +52,7 @@ struct SettingsTests {
         #expect(settings.effort.value == "medium")
         #expect(settings.effort.choices == ["medium", "xhigh", "low"])
         #expect(settings.wakeInterval.value == 5)
-        #expect(settings.wakeInterval.floor == 10)
-        #expect(settings.wakeInterval.effective == 10)
+        #expect(settings.wakeInterval.effective == 5)
         #expect(settings.cloudCap.value == nil)
         #expect(settings.cloudCap.spentToday == 0.25)
         #expect(settings.channel.value == "auto")
@@ -83,12 +82,10 @@ struct SettingsTests {
         #expect((encoded["voice_effort"] as? [String: Any])?["value"] as? String == "")
         let nullable = settingsExample.replacingOccurrences(of: #""value":"medium","choices":["medium","xhigh","low"]"#,
                                                            with: #""value":null,"choices":null"#)
-            .replacingOccurrences(of: #""floor":10"#, with: #""floor":null"#)
             .replacingOccurrences(of: #""value":null,"spent_today"#, with: #""value":2.5,"spent_today"#)
         let other = try SHAFTJSON.decoder().decode(InstanceSettings.self, from: Data(nullable.utf8))
         #expect(other.effort.value == nil)
         #expect(other.effort.choices == nil)
-        #expect(other.wakeInterval.floor == nil)
         #expect(other.cloudCap.value == 2.5)
         let response = try SHAFTJSON.decoder().decode(ServicesResponse.self,
             from: Data(serviceExample(drain: pendingDrain).utf8))

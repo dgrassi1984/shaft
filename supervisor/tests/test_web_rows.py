@@ -134,28 +134,13 @@ class SavedRowsTest(ActionsTest):
             self.assertIn(b'name="sha" value="empty-sha"', removed.body)
             self.assertNotIn(b"Remove drive.md", removed.body)
 
-    def test_removing_wake_floor_returns_no_floor_control(self):
-        with mock.patch.object(web_config, "access", return_value=ACCESS):
-            r = self.post_row("limit", name="wisp", limit="wake-floor", value="5")
-        self.assertEqual(r.status, 200)
-        self.assertIn(b"back to none", r.body)
-        self.assertIn(b'name="value" value="off"', r.body)
-        access = dict(ACCESS, wake_floor=1, wake_floor_own=False)
-        with mock.patch.object(web_config, "access", return_value=access):
-            r = self.post_row("limit", name="wisp", limit="wake-floor", value="off")
-        self.assertEqual(r.status, 200)
-        self.assertIn(b"No floor", r.body)
-        self.assertIn(b'already no floor', r.body)
-        self.assertNotIn(b"Default floor", r.body)
-
     def test_issue_17_access_returns_only_changed_control(self):
         """Reverting #17 leaves switches facing the old direction; a whole-page swap loses other edits."""
         with mock.patch.object(web_config, "access", return_value=ACCESS):
             for verb, form, wanted, absent in [
                 ("jobs", {"op": "on"}, "Switch jobs off", "Share</button>"),
                 ("battery-switch", {"op": "off"}, "Switch the battery on", "Switch jobs"),
-                ("limit", {"limit": "wake-floor", "value": "5"}, "5 min", "Set cloud cap"),
-                ("limit", {"limit": "cloud-cap", "value": "15"}, "$15.00", "Set wake floor"),
+                ("limit", {"limit": "cloud-cap", "value": "15"}, "$15.00", "Switch jobs"),
                 ("share", {"folder": "/Users/example/Shared"}, "Stop sharing", "Grant</button>"),
                 ("mail", {"op": "grant", "alias": "work", "what": "AssistantAccess"}, "AssistantAccess", "Your calendars"),
                 ("calendar", {"op": "grant", "alias": "home", "what": "cal"}, "operator&#x27;s Cal", "Your mail"),

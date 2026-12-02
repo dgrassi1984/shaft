@@ -836,13 +836,12 @@ def limit_value(limit: str, value: str):
     if value == "off":
         return None
     try:
-        new = int(value) if limit == "wake-floor" else round(float(value), 2)
+        new = round(float(value), 2)
         if math.isfinite(new) and new > 0:
             return new
     except (ValueError, OverflowError):
         pass
-    raise ValueError(f"{limit} must be a positive {'whole number of minutes' if limit == 'wake-floor' else 'amount'}"
-                     f" (or off), not {value!r}")
+    raise ValueError(f"{limit} must be a positive amount (or off), not {value!r}")
 
 
 def _update_tool_settings(name: str, *, expect: dict | None = None, **changes) -> None:

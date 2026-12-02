@@ -18,7 +18,7 @@ FIELDS = [{"key": "LLM_MODEL", "set": True, "value": "openrouter/xiaomi/mimo-v2.
           {"key": "WAKE_INTERVAL_MINUTES", "set": False, "value": "", "default": "120", "help": "How often I wake.",
            "secret": False, "numeric": True, "choices": None}]
 ACCESS = {"channel": "web", "channel_now": "telegram", "channel_why": "the operator's conversation with wisp there is open",
-          "tools_off": ["delegate_coding"], "wake_floor": 5, "wake_floor_default": 1, "wake_floor_own": True,
+          "tools_off": ["delegate_coding"],
           "cloud_cap": 15.0, "cloud_cap_default": 8.0, "cloud_cap_own": True, "spent_today": 3.03, "jobs_off": False,
           "jobs_text": "wisp: jobs on\n  watcher: every 15 min", "shared": "/Users/example/Shared",
           "mail": [{"account": "work", "label": "AssistantAccess"}],
@@ -63,7 +63,7 @@ class ConfigActionsTest(ActionsTest):
         self.assertEqual(self.ran[-1][1], ["drive", "wisp", "remove", "--expect-sha", "abc"])
 
     def test_access_actions_run_their_own_verbs(self):
-        for verb, form in (("limit", {"limit": "wake-floor", "value": "10"}), ("limit", {"limit": "cloud-cap", "value": "off"}),
+        for verb, form in (("limit", {"limit": "cloud-cap", "value": "off"}),
                            ("jobs", {"op": "off"}), ("share", {"folder": "/Users/example/Shared"}), ("share", {"folder": "off"}),
                            ("mail", {"op": "grant", "alias": "work", "what": "Assistant Access"}),
                            ("mail", {"op": "off"}),
@@ -71,7 +71,7 @@ class ConfigActionsTest(ActionsTest):
                            ("battery-switch", {"op": "on"}), ("channel", {"value": "telegram"})):
             self.post(verb, name="wisp", **form)
         self.assertEqual([r[1] for r in self.ran], [
-            ["limits", "wisp", "wake-floor", "10"], ["limits", "wisp", "cloud-cap", "off"], ["jobs", "wisp", "off"],
+            ["limits", "wisp", "cloud-cap", "off"], ["jobs", "wisp", "off"],
             ["share", "wisp", "/Users/example/Shared"], ["share", "wisp", "off"],
             ["mail", "wisp", "grant", "work", "Assistant Access"], ["mail", "wisp", "off"],
             ["calendar", "wisp", "revoke", "home", "abc@group.calendar.google.com"], ["battery", "on", "wisp"],
@@ -167,7 +167,7 @@ class ConfigPagesTest(ActionsTest):
     def test_the_access_page_shows_every_grant_and_key_names_only(self):
         with mock.patch.object(web_config, "access", return_value=ACCESS):
             body = self.page("/i/wisp/access")
-        for want in ("5 min (yours)", "$15.00 a day (yours)", "spent today $3.03", "watcher: every 15 min",
+        for want in ("$15.00 a day (yours)", "spent today $3.03", "watcher: every 15 min",
                      "/Users/example/Shared", "work/AssistantAccess", "home/the operator&#x27;s Cal", "battery is <b>off</b>",
                      "github: hosts api.github.com", 'data-post="/action/limit"', 'data-post="/action/mail"',
                      'value="abc@group.calendar.google.com"', "Switch the battery on", "delegate_coding",

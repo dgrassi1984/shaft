@@ -3,8 +3,8 @@
   Config  the instance's config.env, one field per key, saved through `shaft config` (opconfig.py): only that line
           changes, a value changed since the page was drawn is refused, a model switch sets its LLM_BASE_URL too.
   Drive   drive.md, shown and edited whole, saved through `shaft drive` after a diff.
-  Access  what the operator grants it, each through its own CLI verb: supervisor tools, the wake floor and cloud
-          cap (shaft limits), jobs, the shared folder, mail labels, calendars, the battery; its secret *names*.
+  Access  what the operator grants it, each through its own CLI verb: supervisor tools, the cloud cap
+          (shaft limits), jobs, the shared folder, mail labels, calendars, the battery; its secret *names*.
 
 As everywhere in the web UI, an action runs the CLI subcommand (actions.py), so it inherits that command's checks
 and refusals, and is logged as `web: operator …`. Secret values never pass through here.
@@ -70,7 +70,7 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
             tmp.unlink(missing_ok=True)
     if verb == "limit":
         which, value = form.get("limit", ""), form.get("value", "").strip()
-        if which not in ("wake-floor", "cloud-cap") or not value:
+        if which != "cloud-cap" or not value:
             raise Refused(f"no limit {which!r} {value!r}")
         return _ran(["limits", name, which, value])
     if verb == "jobs":
@@ -310,19 +310,6 @@ def google_accounts(name: str, accounts: dict) -> Html:
 def access_page(name: str, a: dict, row: str = "") -> Html:
     from .web_actions import tool_switches
     n = name
-    floor = h('<div data-row>'
-        '<div class="kv"><div class="row"><span class="label">wake floor</span><span>{wf} min {wfd}</span></div>'
-        '</div>'
-        '<div class="actions">'
-        '<form class="act" data-post="/action/limit" data-confirm="Set {n}\'s wake floor? It may not wake more often '
-        'than this, whatever its config.env says."{a}><input type="hidden" name="name" value="{n}"><input type="hidden" '
-        'name="limit" value="wake-floor"><input name="value" inputmode="numeric" pattern="[0-9]+" placeholder="minutes" '
-        'aria-label="wake floor in minutes" required><button type="submit" class="small">Set wake floor</button></form>'
-        '{wfoff}</div></div>', n=n, wf=a["wake_floor"], wfd="(yours)" if a["wake_floor_own"] else "(default)",
-        wfoff=button("limit", "No floor", f"remove {n}'s wake floor (back to none)?",
-                     {"name": n, "limit": "wake-floor", "value": "off"}, "" if a["wake_floor_own"] else "already no floor",
-                     cls="small"),
-        a=post_attrs("Access", actions.RUN_NOW_S))
     cap = h('<div data-row><div class="kv">'
         '<div class="row"><span class="label">cloud cap</span><span>${cap} a day {capd} · spent today ${spent}</span>'
         '</div></div><div class="actions">'
@@ -491,11 +478,11 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                       button("channel", labels[v].split(":")[0], f"notify you of {n}'s messages on: {labels[v]}?",
                              {"name": n, "value": v}, "already set" if a["channel"] == v else "", cls="small")
                       for v in ("auto", "web", "telegram")))])
-    if row in ("wake-floor", "cloud-cap"):
-        return floor if row == "wake-floor" else cap
+    if row == "cloud-cap":
+        return cap
     sections = [("channel", "Where it reaches you (shaft channel)", reach),
                 ("", "Supervisor tools (shaft tools)", tool_switches(n, set(a["tools_off"]))),
-                ("", "Limits (shaft limits)", join([floor, cap])), ("jobs", "Scheduled jobs (shaft jobs)", jobs),
+                ("", "Limits (shaft limits)", cap), ("jobs", "Scheduled jobs (shaft jobs)", jobs),
                 ("share", "Shared folder (shaft share)", share),
                 ("mail", "Your mail it may read (shaft mail)", grants("mail", a["mail"], "label", "label")),
                 ("calendar", "Your calendars (shaft calendar)", grants("calendar", a["calendar"], "calendar", "name")),
@@ -531,18 +518,16 @@ def _shortcuts(name: str) -> dict:
 
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
-    from . import autonomy, battery, cloudllm, google, jobs
+    from . import battery, cloudllm, google, jobs
     from .core import reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, read_secrets, meetings_grants, shared_folder)
     from . import channel
-    floor = autonomy.wake_floor(name)
     cap = cloudllm.daily_cap(name)
     now, why = channel.route(name)
     accounts = google.accounts()
     return {"channel": channel.preference(name), "channel_now": now, "channel_why": why,
-            "tools_off": sorted(disabled_tools(name)), "wake_floor": floor, "wake_floor_default": autonomy.WAKE_FLOOR_MIN,
-            "wake_floor_own": floor != autonomy.WAKE_FLOOR_MIN, "cloud_cap": cap, "cloud_cap_default": cloudllm.DAILY_USD,
+            "tools_off": sorted(disabled_tools(name)), "cloud_cap": cap, "cloud_cap_default": cloudllm.DAILY_USD,
             "cloud_cap_own": cap != cloudllm.DAILY_USD, "spent_today": cloudllm.spent_today(name),
             "jobs_off": jobs.jobs_off(name), "jobs_text": jobs.describe(name), "shared": str(shared_folder(name) or ""),
             "mail": mail_grants(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),

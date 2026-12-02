@@ -50,7 +50,6 @@ public struct InstanceSettings: Codable, Sendable, Equatable {
 
     public struct WakeInterval: Codable, Sendable, Equatable {
         public var value: Int
-        public var floor: Int?
         public var effective: Int
     }
 
