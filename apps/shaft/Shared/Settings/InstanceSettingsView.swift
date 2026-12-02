@@ -13,6 +13,7 @@ struct InstanceSettingsView: View {
     @State private var pausing = false
     @State private var access: AccessResponse?
     @State private var accessError: String?
+    @State private var accessChangeError: String?
     @State private var confirmingRestart: String?
 
     var body: some View {
@@ -52,6 +53,14 @@ struct InstanceSettingsView: View {
             Button("Pause") { setPaused(true) }
         } message: {
             Text("A running cycle is asked to stop at its next turn.")
+        }
+        .alert("Couldn't change access", isPresented: Binding(
+            get: { accessChangeError != nil },
+            set: { if !$0 { accessChangeError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(accessChangeError ?? "")
         }
     }
 
@@ -117,7 +126,8 @@ struct InstanceSettingsView: View {
                 .listRowBackground(Color.elevated)
             }
             InstanceAccessSection(client: instances.client, instance: store.instance,
-                                  access: $access, error: $accessError, load: loadAccess)
+                                  access: $access, error: $accessError,
+                                  changeError: $accessChangeError, load: loadAccess)
             Section {
                 HStack {
                     Toggle("Paused", isOn: Binding(
@@ -219,6 +229,7 @@ private struct InstanceAccessSection: View {
     let instance: String
     @Binding var access: AccessResponse?
     @Binding var error: String?
+    @Binding var changeError: String?
     let load: () async -> Void
     @State private var saving = false
     @State private var folderPath = ""
@@ -378,7 +389,7 @@ private struct InstanceAccessSection: View {
     private func setGrants(_ grants: [AccessGrant], onSuccess: (() -> Void)? = nil) {
         guard !saving, !grants.isEmpty else { return }
         saving = true
-        error = nil
+        changeError = nil
         Task {
             defer { saving = false }
             do {
@@ -387,7 +398,7 @@ private struct InstanceAccessSection: View {
                 }
                 onSuccess?()
             } catch {
-                self.error = APIError.from(error)?.message
+                changeError = APIError.from(error)?.message ?? error.localizedDescription
             }
         }
     }
