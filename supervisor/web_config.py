@@ -86,7 +86,11 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         folder = form.get("folder", "").strip()
         if not folder:
             raise Refused("which folder? (or Stop sharing)")
-        if folder == "off":   # one folder (which: its path), or every one
+        if form.get("op") == "add":   # the Share form: a path, never the CLI's word for removing every folder
+            if folder == "off":
+                raise Refused("off is not a folder's path")
+            return _ran(["share", name, folder])
+        if folder == "off":   # Stop sharing: one folder (which: its path), or every one
             return _ran(["share", name, "off", *([w] if (w := form.get("which", "").strip()) else [])])
         return _ran(["share", name, folder])
     if verb == "gdrive":
@@ -340,7 +344,7 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                   h('<ul>{li}</ul>', li=join(folders)) if folders else Html(""),
                   h('<form class="act" data-post="/action/share" data-confirm="Let {n} read this folder too (read-only, '
                     'as shared/<its name>/), from its next run?"{a}><input type="hidden" name="name" value="{n}">'
-                    '<input name="folder" placeholder="/Users/…/a folder" aria-label="folder" required size="40">'
+                    '<input type="hidden" name="op" value="add"><input name="folder" placeholder="/Users/…/a folder" aria-label="folder" required size="40">'
                     '<button type="submit" class="small">Share</button></form>', n=n,
                     a=post_attrs("Access", actions.RUN_NOW_S)),
                   button("share", "Stop sharing all", f"stop sharing every folder with {n}?",

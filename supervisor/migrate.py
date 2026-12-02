@@ -562,8 +562,9 @@ def _check_new_mac(mig: _Mig) -> None:
     local_as = core.HOME / "Library" / "Application Support" / "SHAFT"
     if local_as.is_dir():
         folders.append(local_as)
-    folders.extend(folder for name in core.instance_names()
-                   for folder in core.shared_folders(name).values() if folder.is_dir())
+    shared = {folder for name in core.instance_names() for folder in core.shared_folders(name).values() if folder.is_dir()}
+    # a folder inside another shared one is copied with it: counted once
+    folders.extend(sorted(f for f in shared if not any(o in f.parents for o in shared)))
     size = 0
     unreadable = False
     for folder in folders:
@@ -1095,7 +1096,8 @@ def _repair(mig: _Mig) -> None:
         if not mapped.is_dir():
             print(f"shared folder {mapped} does not exist here; restore it before sharing with {name}")
             continue
-        for args in (("share", name, "off", str(old)), ("share", name, str(mapped))):   # the old Mac's path, then here
+        # Here first, then the old Mac's path: stopped between the two, a rerun still finds the old one to repair.
+        for args in (("share", name, str(mapped)), ("share", name, "off", str(old))):
             r = mig.runner.shaft(*args)
             print(_out(r), end="")
             if r.returncode:
@@ -1377,8 +1379,8 @@ def _repair_commands(mig: _Mig) -> list[str]:
         commands.append("rm -rf " + " ".join(shlex.quote(f"instances/{name}/{rel}") for rel in (".venv", ".uv", ".tmp")))
     for name, old, mapped in _shared_repairs(mig):
         if mapped.is_dir():
-            commands += [f"bin/shaft share {shlex.quote(name)} off {shlex.quote(str(old))}",
-                         f"bin/shaft share {shlex.quote(name)} {shlex.quote(str(mapped))}"]
+            commands += [f"bin/shaft share {shlex.quote(name)} {shlex.quote(str(mapped))}",
+                         f"bin/shaft share {shlex.quote(name)} off {shlex.quote(str(old))}"]
     return commands
 
 

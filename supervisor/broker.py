@@ -1139,7 +1139,11 @@ class Broker:
         return out
 
     def shared_env(self) -> str:
-        """SHAFT_SHARED: the folders this run may read, as a JSON object label -> path; "" for none."""
+        """SHAFT_SHARED: the folders this run may read, as a JSON object label -> path; "" for none. One folder
+        labelled by its own name goes as its bare path, as before v0.108.0: an instance whose template is older still
+        reads it, and a newer template gives it the same label."""
+        if len(self.shared) == 1 and (only := next(iter(self.shared.items())))[0] == only[1].name:
+            return str(only[1])
         return json.dumps({label: str(p) for label, p in self.shared.items()}) if self.shared else ""
 
     def _channel_notify(self, title: str, text: str, provider="codex") -> None:
@@ -4169,7 +4173,8 @@ class Broker:
             if label not in self.shared:
                 raise ValueError(f"{rel}: shared/ holds {', '.join(l + '/' for l in self.shared)} — give "
                                  "shared/<folder>/<file>")
-            base = Path(self.shared[label]).resolve()
+            # As resolved when the run began: a folder swapped for a link since then leads nowhere new.
+            base = Path(self.shared[label])
         else:   # its own folder, which it writes: read through descriptors, a link anywhere on the way refused
             p = _in_folder(self._root(), rel)
             if not p or os.path.islink(self._root() / p):

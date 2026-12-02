@@ -205,6 +205,7 @@ private struct InstanceAccessSection: View {
     @State private var access: AccessResponse?
     @State private var error: String?
     @State private var saving = false
+    @State private var folderPath = ""
 
     var body: some View {
         Group {
@@ -323,8 +324,27 @@ private struct InstanceAccessSection: View {
             }
         }
         #if os(macOS)
-        Button("Add Folder…", action: chooseFolders).disabled(saving)
+        if PairingLoss.isLoopback(client.credential.baseURL) {
+            Button("Add Folder…", action: chooseFolders).disabled(saving)
+        } else {
+            serverFolderEntry
+        }
+        #else
+        serverFolderEntry
         #endif
+    }
+
+    private var serverFolderEntry: some View {
+        let trimmedPath = folderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack {
+            TextField("Folder path on the server Mac", text: $folderPath)
+            Button("Share") {
+                setGrant(.folder(trimmedPath)) { folderPath = "" }
+            }
+            .buttonStyle(.borderless)
+            .disabled(trimmedPath.isEmpty)
+        }
+        .disabled(saving)
     }
 
     #if os(macOS)
@@ -359,11 +379,11 @@ private struct InstanceAccessSection: View {
         }
     }
 
-    private func setGrant(_ grant: AccessGrant) {
-        setGrants([grant])
+    private func setGrant(_ grant: AccessGrant, onSuccess: (() -> Void)? = nil) {
+        setGrants([grant], onSuccess: onSuccess)
     }
 
-    private func setGrants(_ grants: [AccessGrant]) {
+    private func setGrants(_ grants: [AccessGrant], onSuccess: (() -> Void)? = nil) {
         guard !saving else { return }
         saving = true
         error = nil
@@ -373,6 +393,7 @@ private struct InstanceAccessSection: View {
                 for grant in grants {
                     access = try await client.grantAccess(instance, grant)
                 }
+                onSuccess?()
             } catch {
                 self.error = APIError.from(error)?.message
             }

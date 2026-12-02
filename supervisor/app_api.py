@@ -1721,7 +1721,9 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
     if grant == "folder":
         if action == "revoke":   # one folder (what: its path or shared/ label), or every one
             return [["share", n, "off", *([_text(data, "what", 4096)] if "what" in data else [])]]
-        return [["share", n, _text(data, "what", 4096)]]
+        if (what := _text(data, "what", 4096)) == "off":   # the CLI's word for removing every folder, never a grant
+            raise Refusal(400, "bad_request", "what is a folder's path (\"off\" is not one).")
+        return [["share", n, what]]
     if grant == "browser":
         return []
     if grant == "claude":

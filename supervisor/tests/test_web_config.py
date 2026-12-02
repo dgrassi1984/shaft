@@ -65,7 +65,7 @@ class ConfigActionsTest(ActionsTest):
 
     def test_access_actions_run_their_own_verbs(self):
         for verb, form in (("limit", {"limit": "cloud-cap", "value": "off"}),
-                           ("jobs", {"op": "off"}), ("share", {"folder": "/Users/example/Shared"}), ("share", {"folder": "off"}),
+                           ("jobs", {"op": "off"}), ("share", {"folder": "/Users/example/Shared", "op": "add"}), ("share", {"folder": "off"}),
                            ("share", {"folder": "off", "which": "/Users/example/Notes"}),
                            ("mail", {"op": "grant", "alias": "work", "what": "Assistant Access"}),
                            ("mail", {"op": "off"}),
@@ -84,7 +84,8 @@ class ConfigActionsTest(ActionsTest):
         for verb, form, why in (("config-set", {"key": ""}, "which key"), ("drive-set", {"text": "  ", "sha": "x"}, "empty"),
                                 ("limit", {"limit": "speed", "value": "9"}, "no limit"), ("jobs", {"op": "maybe"}, "on or off"),
                                 ("mail", {"op": "grant", "alias": "work"}, "needs an account and a label"),
-                                ("battery-switch", {"op": "x"}, "on or off"), ("channel", {"value": "sms"}, "no channel")):
+                                ("battery-switch", {"op": "x"}, "on or off"), ("channel", {"value": "sms"}, "no channel"),
+                                ("share", {"folder": "off", "op": "add"}, "not a folder")):
             status, body = self.post(verb, name="wisp", **form)
             self.assertEqual(status, 409, verb)
             self.assertIn(why, body)

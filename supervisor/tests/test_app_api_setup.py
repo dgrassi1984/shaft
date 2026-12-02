@@ -650,9 +650,13 @@ class AccessTest(SetupTest):
         self.assertEqual(got["folders"], [{"label": "Notes", "path": str(a)}, {"label": "Notes-2", "path": str(b)}])
         self.assertEqual(got["folder"], str(a))
         got = json.loads(self.grant(grant="folder", action="revoke", what=str(a)).body)
-        self.assertEqual(got["folders"], [{"label": "Notes", "path": str(b)}])
+        self.assertEqual(got["folders"], [{"label": "Notes-2", "path": str(b)}])   # keeps its label
         got = json.loads(self.grant(grant="folder", action="revoke").body)
         self.assertEqual((got["folders"], got["folder"]), ([], None))
+        self.grant(grant="folder", action="grant", what=str(a))
+        self.calls.clear()   # "off" is the CLI's word for removing every folder: as a grant it is refused, not run
+        self.error(self.grant(grant="folder", action="grant", what="off"), 400, "bad_request")
+        self.assertEqual(self.calls, [])
 
     def google_work(self):
         google._save_account("work", {"address": "me@example.com", "refresh_token": "r", "client": "work",

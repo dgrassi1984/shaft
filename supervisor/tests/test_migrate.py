@@ -1421,8 +1421,8 @@ exit 0
         for sub in (".venv", ".uv", ".tmp"):
             self.assertFalse((new_project / "instances" / "wisp" / sub).exists())
 
-        self.assertEqual(tgt[:2], [f"share wisp off {ctx['old_home'] / 'Shared Folder'}",   # the old Mac's path, then here
-                                   f"share wisp {new_home / 'Shared Folder'}"])
+        self.assertEqual(tgt[:2], [f"share wisp {new_home / 'Shared Folder'}",   # here first, then the old Mac's path
+                                   f"share wisp off {ctx['old_home'] / 'Shared Folder'}"])
         self.assertLess(tgt.index("setup"), tgt.index("embed on"))
         self.assertEqual(json.loads((new_sup / "tools" / "wisp.json").read_text())["shared"],
                          str(new_home / "Shared Folder"))
