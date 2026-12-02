@@ -58,6 +58,10 @@ public final class VoiceSession {
     /// decided. A stop decided while your turn's send is still on its way stops the reply that send starts (else
     /// "no reply is running", and the reply you talked over went on), and your next turn goes after the stop.
     private var serverStep: Task<Void, Never>?
+    /// Counts each send and stop as it is decided. A send whose answer comes after a later one was decided is
+    /// superseded: it starts no follow (the stop decided after it already left its reply, whose events would be taken
+    /// for the next turn's reply) and its failure is not the turn now awaited (Codex review).
+    private var decided = 0
 
     public init(client: APIClient, instance: String, cid: String? = nil, instanceName: String, language: VoiceLanguage,
                 tuning: VoiceTuning = VoiceTuning(), transcriber: any TranscriptSource, speech: any SpeechOutput,
@@ -200,6 +204,8 @@ public final class VoiceSession {
         if following { interjected = true }
         let post = post
         let before = serverStep
+        decided += 1
+        let mine = decided
         serverStep = Task { [client, instance] in      // on the main actor, as this method
             await before?.value
             do {
@@ -207,10 +213,12 @@ public final class VoiceSession {
                 if let chat = answer.chat { self.chat = chat }
                 post.yield(.sendAnswered(said: answer.said, at: VoiceClock.now()))
                 // The send starts the reply before it answers (§6.1): follow it now, unless the reply already
-                // followed takes this turn as an interjection.
-                if !self.ended, self.follow == nil { self.followReply(fresh: true) }
+                // followed takes this turn as an interjection, or a later stop or send superseded it.
+                if !self.ended, self.follow == nil, mine == self.decided { self.followReply(fresh: true) }
             } catch {
-                post.yield(.sendFailed(message: Self.describe(error), at: VoiceClock.now()))
+                if mine == self.decided {
+                    post.yield(.sendFailed(message: Self.describe(error), at: VoiceClock.now()))
+                }
             }
         }
     }
@@ -222,6 +230,7 @@ public final class VoiceSession {
         interjected = false
         let post = post
         let before = serverStep
+        decided += 1
         serverStep = Task { [client, instance, cid] in
             await before?.value                         // the send that started it has answered: its chat is known
             guard let chat = self.chat ?? cid else { return }

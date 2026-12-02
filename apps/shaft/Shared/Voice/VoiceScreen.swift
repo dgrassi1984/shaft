@@ -246,6 +246,7 @@ final class VoiceScreenModel {
         }
         started = true
         session = made
+        made.setAutoSend(autoSend)                   // switched (in the car) while it started: the session follows
         Self.current = self                          // it holds the audio: it is the conversation open now
         VoiceDebug.current = made
         phase = .running

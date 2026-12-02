@@ -1893,8 +1893,9 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
         turn["via"] = "voice"
     # A message sent while the reply is being stopped (Stop, or a voice turn that talked over it) is never an
     # interjection: the stopped reply would not answer it, and a stopped reply's unheard interjections get no reply of
-    # their own (_finish). It waits for the stop and is answered by the next reply, as a queued one is.
-    stopping = bool((relay := _relays.get(cid)) and relay.stopped)
+    # their own (_finish). It waits for the stop and is answered by the next reply, as a queued one is. A document
+    # comment's send is not: its caller finds its turn by mid at once, and a queued turn keeps no comment link.
+    stopping = bool((relay := _relays.get(cid)) and relay.stopped) and not comment_block and not comments
     if queued or stopping:                           # #70: kept raw; edits and notices go with it when it is sent
         with _lock(cid):
             chat = load(cid)

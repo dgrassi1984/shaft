@@ -240,6 +240,21 @@ struct VoiceTurnTests {
         #expect(turn.state == .thinking)
     }
 
+    /// Bug (Codex review): without autoSend a backchannel while it spoke was kept, so "okay" and a "right" seconds
+    /// later made two words and stopped the reply, or rode along in your next turn. It is still dropped at its pause.
+    @Test func withoutAutoSendABackchannelWhileItSpeaksIsStillDroppedAtItsPause() {
+        var turn = thinkingTurn()
+        _ = turn.run(.autoSend(false, at: 2.6), draft("It is sunny in Milan.", 3.0), started(1, 3.1))
+        #expect(turn.handle(fin("okay", 3.5)) == [])
+        #expect(turn.handle(tick(4.5)) == [])                       // dropped, not sent
+        #expect(turn.handle(fin("right", 6.0)) == [])               // one word again: no barge-in
+        #expect(turn.state == .speaking)
+        _ = turn.run(tick(7.0), answer("It is sunny in Milan.", 7.1), end(nil, 7.2), finished(1, 7.3))
+        #expect(turn.state == .listening)
+        _ = turn.handle(fin("Thanks.", 8.0))
+        #expect(turn.handle(.submit(at: 8.5)) == [.send(text: "Thanks."), .showTranscript(""), .state(.thinking)])
+    }
+
     @Test func sendWithNothingSaidDoesNothing() {
         var turn = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: false))
         _ = turn.handle(.start(at: 0))

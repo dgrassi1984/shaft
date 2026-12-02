@@ -320,7 +320,9 @@ public struct VoiceTurn: Sendable {
             if at - heard.lastSpeechAt >= tuning.endpointS * 3 { abandonTurn() }
             return
         }
-        guard autoSend else { return }                       // Send sends it
+        // Send sends a turn; a backchannel or echo heard while it replied is still dropped at its pause (Codex review:
+        // kept, "okay" and a later "right" made two words and stopped the reply).
+        guard autoSend || !heard.visible else { return }
         if !heard.volatile.isEmpty {
             guard at - heard.volatileChangedAt >= tuning.endpointS * 3 else { return }
             promoted = Self.normalized(heard.volatile)

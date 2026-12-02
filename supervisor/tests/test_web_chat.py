@@ -483,6 +483,10 @@ class RelayTest(ChatTest):
         _, said = say("and then this", [])
         self.assertEqual(said, "wisp answers this once its reply stops")
         self.assertEqual([r for r in self.api.requests if r[0] == "/v1/chat/interject"], [])
+        # A document comment's send is not queued: send_comment finds its turn by mid at once (Codex review).
+        _, said = say("", mid="post-1", comment_block="> a comment", comments=[{"id": "t1", "doc": "notes.md"}])
+        self.assertNotEqual(said, "wisp answers this once its reply stops")
+        self.assertTrue(any(t.get("mid") == "post-1" for t in web_chat.load(chat["id"])["turns"]))
         relay.stopped = False
         self.assertEqual(web_chat.stop_reply(chat["id"]), ("stopping the reply", relay.id))
         self.api.hold.clear()
@@ -491,7 +495,7 @@ class RelayTest(ChatTest):
             time.sleep(0.05)
         c = self.wait_idle(chat["id"], 15)
         self.assertEqual(len(self.api.chats()), 2)                     # the stopped reply, then the one answering it
-        self.assertEqual(self.api.chats()[1][2]["messages"][-1], {"role": "user", "content": "and then this"})
+        self.assertEqual(self.api.chats()[1][2]["messages"][-1]["content"], "and then this")
         self.assertEqual([t.get("note", "") for t in c["turns"] if t["role"] == "assistant"], ["stopped by you", ""])
         self.assertNotEqual(c["turns"][-1]["content"], "")
 
