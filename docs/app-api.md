@@ -1330,7 +1330,7 @@ plugin grants or global settings.
 | `paused` | bool, including a global operator pause |
 | `model` | `{"value": str, "choices": [{"model": str, "label": str}]}` |
 | `effort` | `{"value": str or null, "choices": [str] or null}` |
-| `wake_interval` | `{"value": int, "floor": int or null, "effective": int}`, in minutes |
+| `wake_interval` | `{"value": int, "effective": int}`, in minutes |
 | `cloud_cap` | `{"value": float or null, "spent_today": float}`, in dollars |
 | `channel` | `{"value": str, "choices": ["auto", "web", "telegram"]}` |
 | `operator_name` | `{"value": str}` |
@@ -1349,9 +1349,8 @@ xhigh, max, ultra. The supervisor reads Codex levels from app-server `model/list
 for `SHAFT_EFFORT_CATALOG_HOURS` (default 24 hours). A failed refresh retains cached data; without cached data the
 levels are unknown. Bonsai, Claude, Antigravity and Grok use provider tables probed on 2026-11-13. The supervisor
 never offers none or minimal. Unknown choices are null; a model that accepts no levels has an empty list.
-Wake `effective` comes from `autonomy.wake_interval`,
-including its floor and invalid-value fallback; zero means no scheduled wakes. `value` is the configured interval,
-or the scheduler default when missing or invalid.
+Wake `value` is the configured interval, or the scheduler default when missing or invalid.
+`effective` comes from `autonomy.wake_interval`. Zero means no scheduled wakes.
 
 `POST /settings/<n>` takes exactly `{"field": str, "value": <new value>, "expect": <displayed value>}`.
 One field per request. Both values have the setting's type; booleans are not numbers. A missing field, extra field,

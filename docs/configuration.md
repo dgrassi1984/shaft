@@ -355,9 +355,9 @@ The operator can set `noconfirm` in an instance's `config.env`. Invalid values f
 `LLM_PRESENCE_PENALTY` uses tenths (15 means 1.5). `MAX_STEPS_TALK=0` removes the
 conversation step limit. `MAX_STEPS_*` count model turns. Plan-channel tool replies marked `shaft_same_turn`
 do not spend a turn; after 10 consecutive such replies, the next one spends a turn to bound missing end signals.
-Other replies count even without usage. `WAKE_INTERVAL_MINUTES=0` disables periodic wakes (and event wakes); positive
-values use the instance's own interval unless the operator sets a wake floor, and a wake at that interval runs only with
-something to do or after `SHAFT_IDLE_WAKE_MINUTES` without a cycle ([architecture](architecture.md#wake-sources-and-background-work)). `CURIOSITY_EVERY_CYCLES=5` makes one live
+Other replies count even without usage. `WAKE_INTERVAL_MINUTES=0` disables periodic and event wakes.
+A positive value sets how often the scheduler checks for a periodic wake. The instance wakes at that check if it
+has something to do or has gone `SHAFT_IDLE_WAKE_MINUTES` without a cycle ([architecture](architecture.md#wake-sources-and-background-work)). `CURIOSITY_EVERY_CYCLES=5` makes one live
 cycle in five, on average, a curiosity cycle while the instance has outward open surprises and no operator message waits
 (0 = never).
 A drawn cycle follows one outward surprise, weighted by the content words it shares with the briefing, goals and

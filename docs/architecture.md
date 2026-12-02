@@ -187,9 +187,10 @@ commitments or daily overdue reminders, `can_wake` job results since the last cy
 Otherwise the wake is skipped and the reason (`nothing to do: …`) logged, kept in `.supervisor/schedule.json` until the next cycle, and shown by
 `shaft autonomy status`, `shaft top` and the web overview. What used to wait for that interval wakes the instance as
 soon as it is idle instead (event wakes, through the jobs' wake path, never while it is paused or has
-`WAKE_INTERVAL_MINUTES=0`): a message from the operator, a message from another instance (inside the recipient's
-wake floor since its last cycle it is queued for the floor's end, so two instances answering each other are paced,
-not looped), and a commitment falling due or reaching a daily anniversary after its due time. A cycle is stamped
+`WAKE_INTERVAL_MINUTES=0`): a message from the operator, a message from another instance, or a commitment falling
+due or reaching a daily anniversary after its due time. To pace replies between instances, an instance's message
+can wake the recipient at most once per wake interval. The supervisor queues an early request until one interval after the
+recipient's last cycle started. A cycle is stamped
 when it starts under the instance's run lock, a scheduled wake, `shaft live` or `shaft tick` alike; a wake that finds the instance busy stamps none, and an asked
 wake whose last request came before a cycle began is dropped, since that cycle saw it. Job results and job inbox
 messages count toward timed wakes only if the job is currently declared with `can_wake: true`; other messages remain

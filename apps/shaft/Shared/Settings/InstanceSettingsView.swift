@@ -121,7 +121,7 @@ struct InstanceSettingsView: View {
                 }
                 SettingTextRow(store: store, field: .wakeInterval, label: "Wake interval (minutes)")
             } header: { Text("Autonomy") } footer: {
-                Text(wakeFooter(settings)).foregroundStyle(Color.textSecondary)
+                Text("0 means no scheduled wakes.").foregroundStyle(Color.textSecondary)
             }
             .listRowBackground(Color.elevated)
             Section {
@@ -193,12 +193,6 @@ struct InstanceSettingsView: View {
         case "wake": "Inbox note and wake"
         default: value
         }
-    }
-
-    private func wakeFooter(_ settings: InstanceSettings) -> String {
-        let hint = "0 means no scheduled wakes."
-        return settings.wakeInterval.effective == settings.wakeInterval.value ? hint :
-            hint + " Runs every \(settings.wakeInterval.effective) minutes because of the floor."
     }
 }
 

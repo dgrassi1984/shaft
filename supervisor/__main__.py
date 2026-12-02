@@ -598,20 +598,17 @@ def cmd_alerts(action: str | None, ids: list[str]) -> int:
 
 
 def cmd_limits(name: str | None, limit: str | None, value: str | None) -> int:
-    """The operator's own limits for an instance, kept in supervisor/tools/<name>.json (never its config.env, which
-    it can change): how often it may wake (WAKE_INTERVAL_MINUTES in its config.env, at least the floor) and how much
-    it may spend on cloud models a day."""
+    """Show the wake interval and show or set the operator's daily cloud and consult caps for an instance."""
     from . import autonomy, cloudllm, consult
     from .core import _update_tool_settings
     if limit and not (name and value):
-        print("usage: shaft limits <name> wake-floor <minutes>|off · shaft limits <name> cloud-cap <dollars>|off "
+        print("usage: shaft limits <name> cloud-cap <dollars>|off "
               "· shaft limits <name> consult-cap <dollars>|off",
               file=sys.stderr)
         return 2
     if limit:
         instance_root(name)
-        key = {"wake-floor": "wake_floor_minutes", "cloud-cap": "cloud_daily_usd",
-               "consult-cap": "consult_daily_usd"}[limit]
+        key = {"cloud-cap": "cloud_daily_usd", "consult-cap": "consult_daily_usd"}[limit]
         from .core import limit_value
         try:
             new = limit_value(limit, value)
@@ -622,10 +619,9 @@ def cmd_limits(name: str | None, limit: str | None, value: str | None) -> int:
         log(f"{name}: {limit} set to {value} by the operator")
     for n in ([name] if name else instance_names()):
         interval = autonomy.wake_interval(n)
-        floor, default_floor = autonomy.wake_floor(n), autonomy.WAKE_FLOOR_MIN
         cap = cloudllm.daily_cap(n)
-        print(f"{n}: wakes every {int(interval.total_seconds() // 60) if interval else 'never'} min · wake floor {floor} min"
-              f"{' (yours)' if floor != default_floor else ' (default)'} · cloud cap ${cap:.2f}"
+        print(f"{n}: wakes every {int(interval.total_seconds() // 60) if interval else 'never'} min"
+              f" · cloud cap ${cap:.2f}"
               f"{' (yours)' if cap != cloudllm.DAILY_USD else ' (default)'} · spent today ${cloudllm.spent_today(n):.2f}"
               f" · consult cap ${consult.daily_cap(n):.2f}"
               f"{' (yours)' if consult.daily_cap(n) != consult.DAILY_USD else ' (default)'}"
@@ -2125,11 +2121,11 @@ def main(argv: list[str]) -> int:
     p.add_argument("name")
     p.add_argument("--yes", action="store_true", help="no question (otherwise you type its name to confirm)")
     p.add_argument("--no-archive", action="store_true", help="keep no archive: its mind is gone for good")
-    p = sub.add_parser("limits", help="the operator's own limits for an instance: its wake floor (shortest wake interval "
-                                      "it may set itself) and its daily cloud and consult caps; 'off' goes back to the default")
+    p = sub.add_parser("limits", help="show the wake interval and show or set the daily cloud and consult caps "
+                                      "for an instance ('off' restores the default cap)")
     p.add_argument("name", nargs="?")
-    p.add_argument("limit", nargs="?", choices=["wake-floor", "cloud-cap", "consult-cap"])
-    p.add_argument("value", nargs="?", help="minutes (wake-floor), dollars (cloud-cap or consult-cap), or off")
+    p.add_argument("limit", nargs="?", choices=["cloud-cap", "consult-cap"])
+    p.add_argument("value", nargs="?", help="dollars or off")
     p = sub.add_parser("jobs", help="instances' scheduled jobs (their own plugins on a timer): list, or switch an "
                                     "instance's jobs on/off")
     p.add_argument("name", nargs="?")

@@ -109,13 +109,12 @@ class SettingsTest(AppTest):
                 {"model": "new-model", "label": "New model"},
                 {"model": "openrouter/openai/gpt-6.1-sol", "label": "openrouter/openai/gpt-6.1-sol"}]},
             "effort": {"value": "medium", "choices": ["low", "medium", "xhigh"]},
-            "wake_interval": {"value": 5, "floor": 1, "effective": 5},
+            "wake_interval": {"value": 5, "effective": 5},
             "cloud_cap": {"value": None, "spent_today": 0.25},
             "channel": {"value": "auto", "choices": ["auto", "web", "telegram"]},
             "operator_name": {"value": "the operator"},
             "voice_mode": {"value": "off", "choices": ["on", "off"]},             # not in its config.env: the defaults
             "voice_effort": {"value": "", "choices": ["", "low", "medium", "xhigh"]}})
-        self.assertIs(type(got["wake_interval"]["floor"]), int)
         self.assertNotIn(self.fake.encode(), r.body)
         self.assertNotIn(b"base_url", r.body)
         self.assertNotIn(b"LLM_API_KEY", r.body)
@@ -143,15 +142,15 @@ class SettingsTest(AppTest):
         self.assertEqual(got["settings"]["wake_interval"]["effective"], 0)
         app_api.log.assert_any_call("app iphone-app: operator setting model for wisp")
 
-    def test_effective_wake_uses_scheduler_floor_and_fallback(self):
+    def test_wake_floor_removed_settings_keep_value_and_effective(self):
         core._update_tool_settings("wisp", wake_floor_minutes=20)
-        self.assertEqual(self.get("/app/v1/settings/wisp")["wake_interval"],
-                         {"value": 5, "floor": 20, "effective": 20})
+        self.assertEqual(self.get("/app/v1/settings/wisp")["wake_interval"], {"value": 5, "effective": 5})
+
+    def test_invalid_wake_interval_uses_scheduler_default(self):
         (self.root / "config.env").write_text('WAKE_INTERVAL_MINUTES="bad"\n')
         with mock.patch.object(autonomy, "log"):
             got = self.get("/app/v1/settings/wisp")["wake_interval"]
-        self.assertEqual(got, {"value": autonomy.WAKE_DEFAULT_MIN, "floor": 20,
-                               "effective": max(autonomy.WAKE_DEFAULT_MIN, 20)})
+        self.assertEqual(got, {"value": autonomy.WAKE_DEFAULT_MIN, "effective": autonomy.WAKE_DEFAULT_MIN})
 
     def test_effort_can_be_unset_and_missing_choices_are_null(self):
         self.assertEqual(json.loads(self.save("effort", None, "medium").body)["settings"]["effort"]["value"], None)

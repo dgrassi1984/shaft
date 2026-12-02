@@ -291,18 +291,7 @@ def set_values(name: str, changes: dict[str, str | None], expect: dict[str, str 
     changed.sort()
     log(f"{name}: config.env {', '.join(f'{k}={changes[k]!r}' if changes[k] is not None else f'{k} unset' for k in changed)}"
         " by the operator")
-    notes = reset_notes + _notes(name, changes)
-    return {"changed": changed, "committed": _commit(name, root, "config"), "notes": notes}
-
-
-def _notes(name: str, changes: dict) -> list[str]:
-    from . import autonomy
-    out = []
-    raw = changes.get("WAKE_INTERVAL_MINUTES")
-    if raw and raw.isdigit() and 0 < int(raw) < autonomy.wake_floor(name):
-        out.append(f"its wake floor is {autonomy.wake_floor(name)} min (shaft limits): it wakes every "
-                   f"{autonomy.wake_floor(name)} min, not {raw}")
-    return out
+    return {"changed": changed, "committed": _commit(name, root, "config"), "notes": reset_notes}
 
 
 def _commit(name: str, root: Path, what: str) -> bool | str:

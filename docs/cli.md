@@ -512,7 +512,7 @@ shaft drive <name> proposals
 shaft drive <name> accept <id> --expect-sha SHA
 shaft drive <name> reject <id> --reason "…"
 shaft settings [set KEY=VALUE…|unset KEY…] [--expect KEY=VALUE] [--expect-unset KEY] [--json]
-shaft limits [name] [wake-floor <min|off>|cloud-cap <usd|off>|consult-cap <usd|off>]
+shaft limits [name] [cloud-cap <usd|off>|consult-cap <usd|off>]
 shaft tools <name> [on|off <tool>]
 shaft orders <name> [list|add TEXT|drop ID]
 shaft actions <name>
@@ -555,8 +555,8 @@ Proposals are `notes/drive-proposals/<id>.md`; decisions are `<id>.decision.json
 behavioral predictions. Test prompt changes as `shaft/prompts.py` trial candidates; trials cannot target
 drive.md. See [drive proposals](architecture.md#projects-and-drive-proposals).
 
-`shaft limits` shows or sets the operator's wake floor and daily cloud and consult caps. There is no default
-wake floor. Cloud and consult caps default to 8 and 3 dollars. Use `off` as the selected limit's value to
+`shaft limits` shows the instance's wake interval and shows or sets the operator's daily spending caps.
+The cloud cap defaults to $8 and the consult cap defaults to $3. Use `off` as the selected limit's value to
 restore its default.
 
 `shaft tools` controls supervisor-tool availability in supervisor-owned state. Instances cannot restore a

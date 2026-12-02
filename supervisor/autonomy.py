@@ -39,7 +39,6 @@ from .runner import Busy, is_busy, run_agent
 
 AGENTS = Path.home() / "Library" / "LaunchAgents"
 WAKE_DEFAULT_MIN = 120                  # minutes between wakes when config.env does not say
-WAKE_FLOOR_MIN = 1                      # no default floor: the instance's own interval, unless the operator set one
 SLEEP_AT = (4, 0)                       # hour, minute — daily; caught up later that day if missed
 STATE = SUP_DIR / "schedule.json"       # last wake per instance / last nightly sleep, written by the runs
 LEGACY_JOBS = ("com.shaft.tick", "com.shaft.sleep")
@@ -204,22 +203,14 @@ def service(name: str, action: str) -> int:
 
 
 def wake_interval(name: str, config: dict[str, str] | None = None) -> timedelta | None:
-    """The instance's WAKE_INTERVAL_MINUTES, bounded only by an operator floor; 0 = no scheduled wakes."""
+    """The instance's WAKE_INTERVAL_MINUTES. Zero disables scheduled wakes."""
     raw = (instance_config(name) if config is None else config).get("WAKE_INTERVAL_MINUTES", "")
     try:
         minutes = int(raw) if raw else WAKE_DEFAULT_MIN
     except ValueError:
         log(f"{name}: WAKE_INTERVAL_MINUTES={raw!r} is not a number of minutes; using {WAKE_DEFAULT_MIN}")
         minutes = WAKE_DEFAULT_MIN
-    return None if minutes <= 0 else timedelta(minutes=max(minutes, wake_floor(name)))
-
-
-def wake_floor(name: str) -> int:
-    """The shortest interval the instance may wake at: the operator's own floor for it (`shaft limits <name> wake-floor
-    <minutes>`, kept in the supervisor's folder — the instance cannot lower it), else WAKE_FLOOR_MIN (1: no floor)."""
-    from .core import _tool_settings
-    own = _tool_settings(name).get("wake_floor_minutes")
-    return own if isinstance(own, int) and not isinstance(own, bool) and own >= 1 else WAKE_FLOOR_MIN
+    return None if minutes <= 0 else timedelta(minutes=minutes)
 
 
 def next_wake(name: str, now: datetime | None = None, interval: timedelta | None | bool = False) -> str:
@@ -261,13 +252,14 @@ def describe_schedule(name: str, config: dict[str, str] | None = None) -> str:
                 "by hand.")
     interval = wake_interval(name, config)
     wakes = (f"looks every {_every(interval)} whether to wake you for an autonomous cycle (WAKE_INTERVAL_MINUTES in "
-             f"your config.env — change it with set_config — at least {wake_floor(name)}): it wakes you when your "
+             f"your config.env, which you can change with set_config): it wakes you when your "
              f"inbox has an unread message, a commitment of yours comes due before it looks again, or a job of yours allowed "
              f"to wake you delivered or published something since your last cycle, and otherwise once you have had no "
              f"cycle for "
              f"{IDLE_WAKE_MIN} minutes; a wake that comes while you are already awake — a cycle, a conversation, your "
-             f"sleep — is skipped. A message from the operator, a message from another instance (at most once per "
-             f"{wake_floor(name)} minutes) and a commitment falling due wake you as soon as you are idle") if interval \
+             f"sleep — is skipped. A message from the operator or a commitment falling due wakes you as soon as you "
+             f"are idle. A message from another instance can wake you at most once per wake interval. "
+             f"If it arrives sooner, it waits until one interval after your last cycle began") if interval \
         else "does not wake you for cycles (WAKE_INTERVAL_MINUTES=0 in your config.env; change it with set_config)"
     from . import battery
     night = (f" Some nights between {battery.WINDOW_START[0]:02d}:{battery.WINDOW_START[1]:02d} and your sleep it "
@@ -468,12 +460,15 @@ def event_wake(name: str, why: str, from_instance: bool = False) -> None:
     """An event wake (review C15/G1): a message for the instance, or a commitment of its falling due, asks for a wake now
     through the jobs' wake path (jobs.request_wake: it starts once the instance is idle, never while paused) instead of
     waiting for the next timed one. Not for an instance with no scheduled wakes (WAKE_INTERVAL_MINUTES=0) or a paused one
-    (its unread inbox wakes it after the resume, wake_gate). Another instance's message wakes it at most once per its wake
-    floor since its last cycle — two instances answering each other are paced, not looped: one inside the floor is
-    queued for the floor's end (not_before), not dropped (Codex on the C15 lane). Never raises: what asked is delivered
-    already."""
+    (its unread inbox wakes it after the resume, wake_gate). Another instance's message can wake the recipient at
+    most once per wake interval. If it arrives sooner, queue it with not_before set to the last cycle start plus
+    the recipient's wake interval. This paces replies between instances. The message is already delivered if
+    asking for the wake fails."""
     try:
-        if paused(name) or wake_interval(name) is None:
+        if paused(name):
+            return
+        interval = wake_interval(name)
+        if interval is None:
             return
         from . import jobs
         if why in (jobs.pending_wakes().get(name) or {}).get("by", []):
@@ -481,12 +476,11 @@ def event_wake(name: str, why: str, from_instance: bool = False) -> None:
         not_before = None
         if from_instance:
             cycle = (_state().get("cycles") or {}).get(name)
-            floor = wake_floor(name)
-            if cycle and datetime.now() < (at := datetime.fromisoformat(cycle) + timedelta(minutes=floor)):
+            if cycle and datetime.now() < (at := datetime.fromisoformat(cycle) + interval):
                 not_before = at
         jobs.request_wake(name, why, not_before)
-        log(f"{name}: wake asked — {why}" + (f" (not before {not_before:%H:%M}: a cycle began less than "
-                                            f"{floor} min ago)" if not_before else ""))
+        log(f"{name}: wake asked — {why}" + (f" (not before {not_before:%H:%M}, one wake interval after "
+                                            f"the last cycle started)" if not_before else ""))
     except (Exception, SystemExit) as e:   # SystemExit: instance_root of an instance with no folder (deleted since)
         try:
             log(f"{name}: could not ask a wake for {why}: {type(e).__name__}: {e}")

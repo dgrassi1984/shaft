@@ -1,5 +1,4 @@
-"""The operator's own limits for an instance (`shaft limits`): an explicit wake floor and a daily cloud cap
-above the default, kept in supervisor/tools/<name>.json — never in its config.env, which the instance can change itself."""
+"""The operator's spending limits for an instance (`shaft limits`), kept in supervisor/tools/<name>.json."""
 from __future__ import annotations
 
 import io
@@ -28,7 +27,10 @@ class LimitsTest(unittest.TestCase):
                 mock.patch.object(cli, "instance_names", lambda: ["wisp"]), \
                 mock.patch.object(autonomy, "instance_config", lambda n: {"WAKE_INTERVAL_MINUTES": "5"}), \
                 mock.patch.object(cli, "log", lambda m: None), redirect_stdout(out), redirect_stderr(out):
-            code = cli.main(["limits", *argv])
+            try:
+                code = cli.main(["limits", *argv])
+            except SystemExit as exc:
+                code = exc.code
         return code, out.getvalue()
 
     def test_tool_setting_cas_and_atomic_replace_preserve_other_keys(self):
@@ -77,33 +79,25 @@ class LimitsTest(unittest.TestCase):
         self.assertCountEqual(answers, ["saved", "stale"])
 
     def test_shared_limit_validation_keeps_cli_refusal_wording_and_exit_code(self):
-        for limit, value, unit in (("wake-floor", "2.5", "whole number of minutes"),
-                                   ("cloud-cap", "-1", "amount")):
-            message = f"{limit} must be a positive {unit} (or off), not {value!r}"
+        for limit in ("cloud-cap", "consult-cap"):
+            value = "-1"
+            message = f"{limit} must be a positive amount (or off), not {value!r}"
             with self.assertRaisesRegex(ValueError, "must be a positive") as raised:
                 core.limit_value(limit, value)
             self.assertEqual(str(raised.exception), message)
             self.assertEqual(self.cli("wisp", limit, value), (2, message + "\n"))
 
-    def test_no_default_ten_minute_wake_floor(self):
-        self.assertNotEqual(autonomy.WAKE_FLOOR_MIN, 10)
-        for minutes in (3, 5):
-            with self.subTest(minutes=minutes):
-                self.assertEqual(autonomy.wake_interval("wisp", {"WAKE_INTERVAL_MINUTES": str(minutes)}),
-                                 timedelta(minutes=minutes))
-
-    def test_the_operator_s_floor_clamps_only_its_instance(self):
-        config = {"WAKE_INTERVAL_MINUTES": "1"}
+    def test_wake_floor_removed_legacy_setting_is_ignored(self):
         core._update_tool_settings("wisp", wake_floor_minutes=5)
-        self.assertEqual(autonomy.wake_interval("wisp", config), timedelta(minutes=5))
-        self.assertEqual(autonomy.wake_interval("kiln", config), timedelta(minutes=1))
+        with mock.patch.object(autonomy, "instance_config", return_value={"WAKE_INTERVAL_MINUTES": "3"}):
+            self.assertEqual(autonomy.wake_interval("wisp"), timedelta(minutes=3))
         self.assertIsNone(autonomy.wake_interval("wisp", {"WAKE_INTERVAL_MINUTES": "0"}))
 
-    def test_the_instance_cannot_lower_its_own_floor(self):
-        # The floor lives in the supervisor's folder; a key in config.env (the instance's own file) is ignored.
-        core._update_tool_settings("wisp", wake_floor_minutes=5)
-        config = {"WAKE_INTERVAL_MINUTES": "1", "WAKE_FLOOR_MINUTES": "1", "wake_floor_minutes": "1"}
-        self.assertEqual(autonomy.wake_interval("wisp", config), timedelta(minutes=5))
+    def test_wake_floor_removed_cli_rejects_it_without_writing(self):
+        code, out = self.cli("wisp", "wake-floor", "5")
+        self.assertFalse((self.sup / "tools").exists())
+        self.assertEqual(code, 2)
+        self.assertIn("invalid choice: 'wake-floor'", out)
 
     def test_the_operator_s_cap_is_the_one_enforced(self):
         body = {"model": "claude-haiku-5-5", "messages": [{"role": "user", "content": "hi"}]}
@@ -120,19 +114,20 @@ class LimitsTest(unittest.TestCase):
 
     def test_cli_sets_shows_and_resets_and_keeps_other_settings(self):
         core._update_tool_settings("wisp", off=["delegate_coding"], mail=[{"account": "a", "label": "L"}])
-        self.assertEqual(self.cli("wisp", "wake-floor", "5")[0], 0)
         self.assertEqual(self.cli("wisp", "cloud-cap", "15")[0], 0)
+        self.assertEqual(self.cli("wisp", "consult-cap", "6")[0], 0)
         code, out = self.cli("wisp")
-        self.assertIn("wakes every 5 min · wake floor 5 min (yours) · cloud cap $15.00 (yours)", out)
+        self.assertEqual(code, 0)
+        self.assertIn("wakes every 5 min · cloud cap $15.00 (yours)", out)
+        self.assertIn("consult cap $6.00 (yours)", out)
         saved = json.loads((self.sup / "tools" / "wisp.json").read_text())
-        self.assertEqual((saved["wake_floor_minutes"], saved["cloud_daily_usd"]), (5, 15.0))
+        self.assertEqual((saved["cloud_daily_usd"], saved["consult_daily_usd"]), (15.0, 6.0))
         self.assertEqual(saved["off"], ["delegate_coding"])                                # other settings kept
-        for bad in (("wake-floor", "0"), ("wake-floor", "2.5"), ("cloud-cap", "-1"), ("cloud-cap", "lots")):
-            self.assertEqual(self.cli("wisp", *bad)[0], 2, bad)
-        self.cli("wisp", "wake-floor", "off")
-        self.assertNotIn("wake_floor_minutes", json.loads((self.sup / "tools" / "wisp.json").read_text()))
-        self.assertEqual(autonomy.wake_floor("wisp"), 1)
-        self.assertEqual(autonomy.wake_interval("wisp", {"WAKE_INTERVAL_MINUTES": "3"}), timedelta(minutes=3))
+        self.assertEqual(self.cli("wisp", "cloud-cap", "lots")[0], 2)
+        self.assertEqual(self.cli("wisp", "cloud-cap", "off")[0], 0)
+        self.assertEqual(self.cli("wisp", "consult-cap", "off")[0], 0)
+        saved = json.loads((self.sup / "tools" / "wisp.json").read_text())
+        self.assertEqual(saved, {"off": ["delegate_coding"], "mail": [{"account": "a", "label": "L"}]})
 
 
 if __name__ == "__main__":

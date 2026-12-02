@@ -1150,7 +1150,7 @@ def _settings(n: str, cfg: dict | None = None) -> dict:
             **{f"watch_{kind}": {"value": cfg.get(key, "off"), "choices": list(MODES)}
                for kind, key in CONFIG_KEYS.items()},
             "effort": {"value": cfg.get("LLM_REASONING_EFFORT"), "choices": list(efforts) if efforts is not None else None},
-            "wake_interval": {"value": minutes, "floor": autonomy.wake_floor(n),
+            "wake_interval": {"value": minutes,
                               "effective": int(interval.total_seconds() // 60) if interval else 0},
             "cloud_cap": {"value": float(cap) if cap is not None else None, "spent_today": cloudllm.spent_today(n)},
             "channel": {"value": channel.preference(n), "choices": ["auto", "web", "telegram"]},

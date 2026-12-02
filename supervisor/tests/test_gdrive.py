@@ -616,7 +616,7 @@ class GrantsTest(unittest.TestCase):
     def test_grant_roundtrip_and_other_keys_kept(self):
         before = {'off': ['web'], 'shared': '/tmp/shared', 'mail': [{'account': 'work', 'label': 'Access'}],
                   'calendar': [{'account': 'work', 'calendar': 'primary', 'name': 'Work', 'write': True}],
-                  'wake_floor': 30, 'cloud_cap': 2}
+                  'cloud_cap': 2}
         self.core._update_tool_settings('wisp', **before)
         own = [{'account': 'work', 'reach': 'own'}]
         self.assertEqual(self.core.set_gdrive_grants('wisp', own), own)
