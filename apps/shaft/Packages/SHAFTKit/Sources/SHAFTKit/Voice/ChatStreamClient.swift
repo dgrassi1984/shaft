@@ -374,6 +374,12 @@ final class KnownVoices: @unchecked Sendable {
     private let lock = NSLock()
     private let server: URL?
     private let defaults: UserDefaults
+    /// Sorted keys: the same answer always encodes to the same bytes, so an unchanged answer is never rewritten.
+    private static let encoder: JSONEncoder = {
+        let made = JSONEncoder()
+        made.outputFormatting = .sortedKeys
+        return made
+    }()
     private var answers: [String: (asked: Int, answer: VoicesResponse)] = [:]
     private var sent = 0
 
@@ -392,7 +398,11 @@ final class KnownVoices: @unchecked Sendable {
         lock.withLock {
             guard (answers[instance]?.asked ?? 0) < asked else { return }
             answers[instance] = (asked, answer)
-            if let key = storageKey(for: instance), let data = try? JSONEncoder().encode(answer.voices) {
+            // Written only when it changed: every write posts UserDefaults.didChangeNotification, which re-renders
+            // every @AppStorage view, and a voices answer re-fetched by a view that re-render rebuilds looped
+            // (the voice picker asked ~7 times a second and never loaded, 2026-12-02).
+            if let key = storageKey(for: instance), let data = try? Self.encoder.encode(answer.voices),
+               defaults.data(forKey: key) != data {
                 defaults.set(data, forKey: key)
             }
         }

@@ -560,6 +560,25 @@ struct ChatStreamClientTests {
         #expect(known.answer(for: "tundra") == ava)
     }
 
+    /// The voice picker never loaded (2026-12-02): every voices answer was written to UserDefaults, each write posted
+    /// UserDefaults.didChangeNotification, the app's @AppStorage views re-rendered, the picker's sheet was rebuilt and
+    /// asked again, about 7 times a second, so "Loading voices…" never went away and Choose stayed off. The same answer
+    /// again must not write.
+    @Test func anUnchangedVoicesAnswerIsNotWrittenAgain_20261202() throws {
+        let answer = try SHAFTJSON.decoder().decode(VoicesResponse.self, from: Data(Self.voicesBody.utf8))
+        let suite = "shaft.tests.known-voices.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let known = KnownVoices(server: URL(string: "http://127.0.0.1:8899")!, defaults: defaults)
+        var writes = 0
+        let observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification,
+                                                              object: defaults, queue: nil) { _ in writes += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        for _ in 0..<5 { _ = known.remember(answer, for: "tundra", asked: known.ask()) }
+        #expect(writes == 1)
+        #expect(known.savedAssignments(for: "tundra")?["en"] != nil)
+    }
+
     @Test func setAndClearSendExactlyTheKeysTheServerTakes() async throws {
         let server = StubServer { _ in .json(200, Self.voicesBody) }
         _ = try await server.client.setVoice("tundra", language: "en", identifier: "com.example.voice.ava")

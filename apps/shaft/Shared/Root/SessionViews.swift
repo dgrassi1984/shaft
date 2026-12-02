@@ -165,6 +165,7 @@ struct SettingsView: View {
     @State private var pushProblem: String?
     @State private var unpairing = false
     @State private var forgetting = false
+    @State private var confirmingRestart: String?
     #if os(macOS)
     @Environment(\.appUpdates) private var updates
     @Environment(\.serverKeys) private var serverKeys
@@ -266,6 +267,7 @@ struct SettingsView: View {
                     Text(problem).foregroundStyle(Color.danger)
                 }
             }
+            .modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))
             .scrollContentBackground(.hidden)
             .background(Color.canvas.ignoresSafeArea())
             .navigationTitle("Settings")
@@ -307,6 +309,14 @@ struct SettingsView: View {
     /// The published app's privacy policy (apps/shaft/AppStore/site/privacy.html, served by publish-site.sh).
     static let privacyPolicy = URL(string: "https://dgrassi1984.github.io/shaft-app/privacy.html")!
 
+    private var services: ServicesStore? {
+        guard session.isPaired else { return nil }
+        #if os(iOS)
+        guard !session.isDemo else { return nil }
+        #endif
+        return session.store?.services
+    }
+
     @ViewBuilder
     private func serverDetails(_ credential: ServerCredential) -> some View {
         LabeledContent("Address", value: credential.baseURL.absoluteString)
@@ -318,8 +328,8 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var pairingControls: some View {
-        if let store = session.store {
-            ServerSection(store: store.services)
+        if let services {
+            ServerSection(store: services, confirming: $confirmingRestart)
         }
         Section {
             Button("Unpair this device", role: .destructive) { unpairing = true }

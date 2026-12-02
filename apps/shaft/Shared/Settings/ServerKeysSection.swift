@@ -13,7 +13,12 @@ struct ServerKeysSection: View {
             }
             ForEach(ServerKeys.rows.indices, id: \.self) { index in
                 let row = ServerKeys.rows[index]
-                ServerKeyRow(keys: keys, name: row.name, label: row.label, help: row.help, link: row.link)
+                let keyRow = ServerKeyRow(keys: keys, name: row.name, label: row.label, help: row.help, link: row.link)
+                if index == ServerKeys.rows.startIndex {
+                    keyRow.task { await keys.load() }
+                } else {
+                    keyRow
+                }
             }
         } header: {
             Text("Server keys")
@@ -22,7 +27,6 @@ struct ServerKeysSection: View {
                 .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
-        .task { await keys.load() }
     }
 }
 

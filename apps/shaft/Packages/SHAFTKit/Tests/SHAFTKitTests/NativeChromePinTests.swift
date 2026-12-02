@@ -340,9 +340,52 @@ struct NativeChromePinTests {
         #expect(try shared("Shared/Chat/ChatScreenModel.swift").contains("var showInstanceSettings = false"))
     }
 
+    @Test("The voice picker sheet closed the whole Settings sheet on iPhone (2026-12-02)")
+    func settingsSectionsDoNotOwnPresentationOrLoadModifiers() throws {
+        // A line scan (a backtracking regex over these files never finished): each `Section` opened on its own line,
+        // its closing brace at the same indentation (a `} header: {` / `} footer: {` line goes on), then the modifier
+        // chain at that indentation, platform guards skipped. None of them may present or load.
+        func offenders(_ source: String) -> [String] {
+            let lines = source.components(separatedBy: "\n")
+            var found: [String] = []
+            for (i, line) in lines.enumerated() {
+                let body = line.drop { $0 == " " }
+                guard body.hasPrefix("Section"), line.hasSuffix("{") else { continue }
+                let indent = String(line.prefix(line.count - body.count))
+                var j = i + 1
+                while j < lines.count {
+                    let other = lines[j]
+                    if other.hasPrefix(indent + "}"), !other.hasPrefix(indent + " "), !other.hasSuffix("{") { break }
+                    j += 1
+                }
+                var k = j + 1
+                while k < lines.count {
+                    let next = lines[k]
+                    let trimmed = next.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("#") { k += 1; continue }
+                    guard next.hasPrefix(indent + "."), !next.hasPrefix(indent + " ") else { break }
+                    if [".sheet", ".confirmationDialog", ".alert", ".task"].contains(where: { trimmed.hasPrefix($0) }) {
+                        found.append("line \(k + 1): \(trimmed)")
+                    }
+                    k += 1
+                }
+            }
+            return found
+        }
+        for path in ["Shared/Settings/InstanceSettingsView.swift", "Shared/Settings/ServerSection.swift",
+                     "Shared/Settings/ServerKeysSection.swift", "Shared/Root/SessionViews.swift"] {
+            let source = try shared(path)
+            #expect(offenders(source).isEmpty,
+                    "Attach presentation and load modifiers to a single row or the Form in \(path): \(offenders(source))")
+        }
+    }
+
     @Test func theServerSectionIsSharedByBothSettingsScreens() throws {
-        #expect(try shared("Shared/Root/SessionViews.swift").contains("ServerSection(store: store.services)"))
-        #expect(try shared("Shared/Settings/InstanceSettingsView.swift").contains("ServerSection(store: services)"))
+        for path in ["Shared/Root/SessionViews.swift", "Shared/Settings/InstanceSettingsView.swift"] {
+            let source = try shared(path)
+            #expect(source.contains("ServerSection(store: services, confirming: $confirmingRestart)"))
+            #expect(source.contains(".modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))"))
+        }
         let server = try shared("Shared/Settings/ServerSection.swift")
         #expect(server.contains("let store: ServicesStore"))
         #expect(server.contains("These restart a service for all instances."))
