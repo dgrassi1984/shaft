@@ -86,6 +86,11 @@ private final class RecordingSpeech: SpeechOutput, @unchecked Sendable {
         inner.useVoice(identifier: identifier, name: name, language: language)
     }
 
+    func prepareVoice(identifier: String?, name: String?, language: VoiceLanguage) async
+        -> (message: String?, standInName: String?) {
+        await inner.prepareVoice(identifier: identifier, name: name, language: language)
+    }
+
     func speak(id: Int, text: String, onStart: @escaping @Sendable (Int) -> Void,
                onFinish: @escaping @Sendable (Int) -> Void) {
         lock.withLock { texts[id] = text }

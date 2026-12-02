@@ -102,6 +102,8 @@ public enum VoiceState: String, Sendable, Equatable, CaseIterable {
 public enum VoiceInput: Sendable, Equatable {
     /// Voice mode opened: start listening.
     case start(at: TimeInterval)
+    /// Speak a voice substitution notice when the operator is between turns.
+    case announceVoiceSubstitution(String)
     /// A transcriber result (ignored while muted).
     case transcript(TranscriptEvent)
     /// The clock moved on. The conductor sends one at least every 100 ms.
@@ -183,15 +185,25 @@ public protocol TranscriptSource: AnyObject, Sendable {
 
 /// Speech out in the instance's voice. Utterances play in the order queued.
 public protocol SpeechOutput: AnyObject, Sendable {
-    /// Speak with this voice (`AVSpeechSynthesisVoice.identifier`). Returns nil when it is installed, else the
-    /// line to show while the system voice for `language` stands in ("Ava (Premium) is not on this Mac: …").
+    /// Select an installed voice or the language default. Return a screen message when the chosen voice is missing.
     func useVoice(identifier: String?, name: String?, language: VoiceLanguage) -> String?
+    /// Select the session's voice, looking for a stand-in when the chosen voice is missing.
+    /// Return its screen message and stand-in name. A message without a name means the system voice is used.
+    func prepareVoice(identifier: String?, name: String?, language: VoiceLanguage) async
+        -> (message: String?, standInName: String?)
     /// Queue one utterance. `onStart` and `onFinish` come once each, on any thread; `onFinish` also when it is
     /// dropped by `stopAll`.
     func speak(id: Int, text: String, onStart: @escaping @Sendable (Int) -> Void,
                onFinish: @escaping @Sendable (Int) -> Void)
     /// Drop the queue and stop the current utterance now.
     func stopAll()
+}
+
+public extension SpeechOutput {
+    func prepareVoice(identifier: String?, name: String?, language: VoiceLanguage) async
+        -> (message: String?, standInName: String?) {
+        (useVoice(identifier: identifier, name: name, language: language), nil)
+    }
 }
 
 /// The soft looping "working" sound, the "waiting" sound and the state earcons.

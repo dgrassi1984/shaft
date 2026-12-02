@@ -20,9 +20,12 @@ public final class VoiceSession {
     public private(set) var transcript = ""
     /// The latest line for the screen: a send's status, a failure, a voice substitution.
     public private(set) var statusLine = ""
-    /// The voice standing in for the chosen one, said for as long as it stands in (plan §4); nil when the chosen
-    /// voice speaks.
+    /// The notice shown while a stand-in speaks.
     public private(set) var voiceSubstitution: String?
+    /// CarPlay is showing this session. A missing voice is announced once when the car takes over.
+    public var shownInCar = false {
+        didSet { announceVoiceSubstitutionInCar() }
+    }
     /// The sentence being spoken, and whether it is a status line rather than the instance's own words.
     public private(set) var speaking: (text: String, isStatus: Bool)?
     /// From the end of your last turn to the reply's first spoken word.
@@ -54,6 +57,7 @@ public final class VoiceSession {
     /// The chat the last send went into (for Stop).
     private var chat: String?
     private var ended = false
+    private var voiceAnnouncement: String?
     /// The last send or stop posted, which the next one waits for: the server sees them in the order they were
     /// decided. A stop decided while your turn's send is still on its way stops the reply that send starts (else
     /// "no reply is running", and the reply you talked over went on), and your next turn goes after the stop.
@@ -85,13 +89,15 @@ public final class VoiceSession {
     public func start() async throws {
         guard state == .idle, !ended else { return }
         try graph?.start()
-        if let voices = try? await client.voices(instance), let voice = voices.voices[language.rawValue] ?? nil {
-            voiceSubstitution = speech.useVoice(identifier: voice.identifier, name: voice.name, language: language)
-        } else {
-            voiceSubstitution = speech.useVoice(identifier: nil, name: nil, language: language)
-        }
+        let voice = await client.voiceForSession(instance, language: language)
+        let selection = await speech.prepareVoice(identifier: voice?.identifier, name: voice?.name, language: language)
+        voiceSubstitution = selection.message
         let post = post
         try await transcriber.start(language: language) { post.yield(.transcript($0)) }
+        if selection.message != nil, let voice {
+            voiceAnnouncement = substitutionAnnouncement(voice: voice, standIn: selection.standInName)
+            announceVoiceSubstitutionInCar()
+        }
         tasks.append(Task { [weak self] in await self?.run() })
         tasks.append(Task {
             while !Task.isCancelled {
@@ -100,6 +106,24 @@ public final class VoiceSession {
             }
         })
         post.yield(.start(at: VoiceClock.now()))
+    }
+
+    private func announceVoiceSubstitutionInCar() {
+        guard shownInCar, !ended, let line = voiceAnnouncement else { return }
+        voiceAnnouncement = nil
+        post.yield(.announceVoiceSubstitution(line))
+    }
+
+    private func substitutionAnnouncement(voice: VoicesResponse.Voice, standIn: String?) -> String {
+        func plainName(_ name: String) -> String {
+            name.components(separatedBy: " (").first ?? name
+        }
+        let chosen = plainName(voice.name.isEmpty ? voice.identifier : voice.name)
+        let speaker = standIn.map(plainName)
+        switch language {
+        case .en: return "\(chosen) is not on this iPhone, so \(speaker ?? "the system voice") is speaking."
+        case .it: return "\(chosen) non è su questo iPhone, quindi parla \(speaker ?? "la voce di sistema")."
+        }
     }
 
     /// Send: what you said so far goes now, without waiting for a pause.

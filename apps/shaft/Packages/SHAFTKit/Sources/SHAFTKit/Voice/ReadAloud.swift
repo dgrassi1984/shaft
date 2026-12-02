@@ -209,9 +209,9 @@ public final class ReadAloudPlayer {
         self.stallTimeout = stallTimeout
     }
 
-    /// Read `markdown` in `language` with the voice `voiceIdentifier` (the system voice for `language` when it is nil
-    /// or not installed here). The caller passes voice mode's language and voice for the instance, so a message is read
-    /// in the voice the instance speaks with in voice mode, whatever language the message itself is in.
+    /// Read `markdown` in `language` with the voice `voiceIdentifier`, its closest installed stand-in,
+    /// or the system voice for `language`. The caller passes the instance's voice mode settings so messages
+    /// are read in the same voice.
     public func toggle(id: String, markdown: String, voiceIdentifier: String?, language: VoiceLanguage) {
         let wasPlaying = playing == id
         stop()
@@ -219,11 +219,23 @@ public final class ReadAloudPlayer {
         var chunker = SpeechChunker(language: language)
         let utterances = chunker.feed(markdown) + chunker.finish()
         guard !utterances.isEmpty else { return }
-        let voice = voiceIdentifier.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
-            ?? AVSpeechSynthesisVoice(language: language.bcp47)
+        let installed = voiceIdentifier.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
         let mine = generation
         playing = id
         armWatchdog(for: mine)
+        if let voiceIdentifier, installed == nil, VoiceStandIn.locale(of: voiceIdentifier) != nil {
+            Task { [weak self] in
+                let candidate = await VoiceStandIn.resolve(identifier: voiceIdentifier)
+                guard let self, self.generation == mine else { return }
+                let standIn = candidate.flatMap { AVSpeechSynthesisVoice(identifier: $0.identifier) }
+                self.speak(utterances, voice: standIn ?? AVSpeechSynthesisVoice(language: language.bcp47), mine: mine)
+            }
+        } else {
+            speak(utterances, voice: installed ?? AVSpeechSynthesisVoice(language: language.bcp47), mine: mine)
+        }
+    }
+
+    private func speak(_ utterances: [String], voice: AVSpeechSynthesisVoice?, mine: Int) {
         synth.speak(utterances, voice: voice, onProgress: { [weak self] in
             guard let self, self.generation == mine else { return }
             self.armWatchdog(for: mine)

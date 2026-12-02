@@ -27,14 +27,14 @@ final class ReadAloudRequests {
         voiceOwners.remove(ObjectIdentifier(owner))
     }
 
-    /// The voice voice mode speaks with for `instance` in `language` (nil: the system voice), as `client` last heard.
+    /// The last voice assignment for this instance and language.
     private func identifier(_ client: APIClient, _ instance: String, _ language: VoiceLanguage) -> String? {
-        (client.knownVoices(instance)?.voices[language.rawValue] ?? nil)?.identifier
+        client.cachedVoice(instance, language: language)?.identifier
     }
 
     /// Read the message in voice mode's voice for this instance: voice mode's language on this device and the voice
     /// chosen for it, whatever language the message is in. Like voice mode, it asks the server for the current choice;
-    /// a server slower than 2 s gets the voice this client last heard for the instance (the system voice when none).
+    /// a server slower than 2 s gets the last assignment saved on this device.
     func toggle(id: String, source: String, screen: ChatScreenModel, client: APIClient) {
         #if os(iOS)
         guard IOSAudioUse.shared.owner != .meeting else { return }

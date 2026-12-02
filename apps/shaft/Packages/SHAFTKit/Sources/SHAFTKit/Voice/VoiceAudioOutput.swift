@@ -43,20 +43,37 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     public var voiceIdentifier: String? { queue.sync { voice?.identifier } }
 
     public func useVoice(identifier: String?, name: String?, language: VoiceLanguage) -> String? {
-        if let identifier, let installed = AVSpeechSynthesisVoice(identifier: identifier) {
-            queue.sync { voice = installed }
-            return nil
+        let installed = identifier.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
+        return selectVoice(installed, standIn: nil, identifier: identifier, name: name, language: language)
+    }
+
+    public func prepareVoice(identifier: String?, name: String?, language: VoiceLanguage) async
+        -> (message: String?, standInName: String?) {
+        guard let identifier else {
+            return (useVoice(identifier: nil, name: nil, language: language), nil)
         }
-        let fallback = AVSpeechSynthesisVoice(language: language.bcp47)
-        queue.sync { voice = fallback }
-        guard let identifier else { return nil }
+        let installed = AVSpeechSynthesisVoice(identifier: identifier)
+        var standIn: AVSpeechSynthesisVoice?
+        if installed == nil, let candidate = await VoiceStandIn.resolve(identifier: identifier) {
+            standIn = AVSpeechSynthesisVoice(identifier: candidate.identifier)
+        }
+        let message = selectVoice(installed, standIn: standIn, identifier: identifier, name: name, language: language)
+        return (message, standIn?.name)
+    }
+
+    private func selectVoice(_ installed: AVSpeechSynthesisVoice?, standIn: AVSpeechSynthesisVoice?,
+                             identifier: String?, name: String?, language: VoiceLanguage) -> String? {
+        let selected = installed ?? standIn ?? AVSpeechSynthesisVoice(language: language.bcp47)
+        queue.sync { voice = selected }
+        guard let identifier, installed == nil else { return nil }
         let shown = (name?.isEmpty == false ? name : nil) ?? identifier
+        let speaker = standIn?.name ?? "The system voice"
         #if os(iOS)
         return "\(shown) is not on this iPhone: Settings → Accessibility → Spoken Content → Voices. "
-            + "The system voice speaks until it is installed."
+            + "\(speaker) speaks until it is installed."
         #else
         return "\(shown) is not on this Mac: System Settings → Accessibility → Spoken Content. "
-            + "The system voice speaks until it is installed."
+            + "\(speaker) speaks until it is installed."
         #endif
     }
 

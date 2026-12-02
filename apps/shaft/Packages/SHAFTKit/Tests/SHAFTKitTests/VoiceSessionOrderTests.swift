@@ -27,10 +27,24 @@ private final class PushedTranscriber: TranscriptSource, @unchecked Sendable {
 private final class LoggedSpeech: SpeechOutput, @unchecked Sendable {
     private let lock = NSLock()
     private var queued: [String] = []
+    private var identifier: String?
+    private let standInName: String?
+
+    init(standInName: String? = nil) { self.standInName = standInName }
 
     var said: [String] { lock.withLock { queued } }
 
-    func useVoice(identifier: String?, name: String?, language: VoiceLanguage) -> String? { nil }
+    var selectedIdentifier: String? { lock.withLock { identifier } }
+
+    func useVoice(identifier: String?, name: String?, language: VoiceLanguage) -> String? {
+        lock.withLock { self.identifier = identifier }
+        return standInName.map { "Missing voice. \($0) speaks." }
+    }
+
+    func prepareVoice(identifier: String?, name: String?, language: VoiceLanguage) async
+        -> (message: String?, standInName: String?) {
+        (useVoice(identifier: identifier, name: name, language: language), standInName)
+    }
 
     func speak(id: Int, text: String, onStart: @escaping @Sendable (Int) -> Void,
                onFinish: @escaping @Sendable (Int) -> Void) {
@@ -84,6 +98,59 @@ private func waitFor(_ what: String, seconds: Double = 10, _ done: () -> Bool) a
 
 @MainActor
 struct VoiceSessionOrderTests {
+    nonisolated private static let malcolm = "com.apple.voice.premium.en-GB.Malcolm"
+    nonisolated private static let assignedVoice = """
+        {"voices":{"en":{"identifier":"\(malcolm)","name":"Jamie (Premium)","by":"operator",
+          "ts":"2026-12-02T10:00:00Z"},"it":null},"proposals":[],"available":{}}
+        """
+
+    @Test("CarPlay spoke en-US instead of the instance's en-GB voice (2026-12-02). A failed lookup uses the last assignment.",
+          arguments: [false, true])
+    func failedLookupKeepsAssignment(reopen: Bool) async throws {
+        let server = StubServer { _ in .json(200, Self.assignedVoice) }
+        let client = server.client
+        let key = "voice.assigned.\(LocalFiles.serverOrigin(server.baseURL))/example"
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        _ = try await client.voices("example")
+        server.setAnswer { _ in .json(503, "{}") }
+
+        let active = reopen ? server.client : client
+        if reopen { #expect(active.knownVoices("example") == nil) }
+        let speech = LoggedSpeech()
+        let session = VoiceSession(client: active, instance: "example", instanceName: "Example", language: .en,
+                                   transcriber: PushedTranscriber(), speech: speech, sounds: NoSounds())
+        try await session.start()
+        #expect(speech.selectedIdentifier == Self.malcolm)
+        #expect(server.requests.map(\.path) == ["/app/v1/voices/example", "/app/v1/voices/example"])
+        await session.end()
+    }
+
+    @Test("CarPlay spoke en-US instead of the instance's en-GB voice (2026-12-02). The car announces a stand-in once, including after takeover.",
+          arguments: [false, true], [false, true])
+    func carAnnouncesOnlyAStandIn(startsInCar: Bool, hasStandIn: Bool) async throws {
+        let server = StubServer { _ in .json(200, Self.assignedVoice) }
+        let key = "voice.assigned.\(LocalFiles.serverOrigin(server.baseURL))/example"
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let transcriber = PushedTranscriber()
+        let speech = LoggedSpeech(standInName: hasStandIn ? "Daniel (Enhanced)" : nil)
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(autoSend: false), transcriber: transcriber,
+                                   speech: speech, sounds: NoSounds())
+        session.shownInCar = startsInCar
+        try await session.start()
+        defer { Task { await session.end() } }
+        try await waitFor("initial listening", seconds: 1) { session.state == .listening }
+        let expected = ["Jamie is not on this iPhone, so Daniel is speaking."]
+        #expect(speech.said == (startsInCar && hasStandIn ? expected : []))
+
+        session.shownInCar = true
+        session.shownInCar = false
+        session.shownInCar = true
+        transcriber.say("Here is a new question.")
+        try await waitFor("you talking", seconds: 1) { session.state == .userTalking }
+        #expect(speech.said == (hasStandIn ? expected : []))
+    }
+
     /// The stub: the first turn's send is held until `gate` opens (and fails when `firstFails`); the stream gives the
     /// first turn's reply until the second turn was sent, then the second's.
     private func run(firstFails: Bool) async throws -> (spoken: [String], paths: [String]) {
