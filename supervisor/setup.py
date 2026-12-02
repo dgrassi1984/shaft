@@ -29,7 +29,8 @@ def access(name: str) -> dict:
             "browser": {"installed": browser.version(), "run": "run" not in a["tools_off"]},
             "web_search": bool(env.get("SCRAPEBADGER_API_KEY")),
             "telegram": bool(env.get(telegram.token_key(name))),
-            "mail": [{"account": g["account"], "label": g["label"], "draft": bool(g.get("draft"))} for g in a["mail"]],
+            "mail": [{"account": g["account"], "label": g["label"], "all": g["label"] == "*",   # "*": the whole mailbox
+                      "draft": bool(g.get("draft"))} for g in a["mail"]],
             "calendar": [{"account": g["account"], "calendar": g["calendar"], "name": g["name"],
                           "write": bool(g.get("write"))} for g in a["calendar"]],
             "drive": [{"account": g["account"], "reach": g["reach"]} for g in a["gdrive"]],
@@ -78,8 +79,9 @@ def _granted(a: dict) -> list[str]:
         lines.append("a real browser (Chromium, with your own profile), from inside your `run` tool")
     if a["web_search"]:
         lines.append("web search (the web_search tool)")
-    lines += [f"their Gmail label {g['label']} ({g['account']})" + (", where you may leave drafts for them to send"
-                                                                      if g["draft"] else "") for g in a["mail"]]
+    lines += [(f"their whole Gmail mailbox ({g['account']})" if g["all"] else f"their Gmail label {g['label']} "
+               f"({g['account']})") + (", where you may leave drafts for them to send" if g["draft"] else "")
+              for g in a["mail"]]
     lines += [f"their calendar {g['name']} ({g['account']})" + (", which you may also write to" if g["write"] else "")
               for g in a["calendar"]]
     lines += [f"the Drive of {g['account']}: " + ("its own files and those shared with it" if g["reach"] == "all"

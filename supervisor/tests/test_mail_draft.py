@@ -472,3 +472,32 @@ class DraftTest(read.MailCase):
             text = path.read_text()
             for endpoint in ('drafts/send', 'messages/send'):
                 self.assertFalse(endpoint in text, f"{path}: forbidden endpoint {endpoint}")
+
+    # -- the whole mailbox ("*") ------------------------------------------------------------------------------
+    def test_a_draft_grant_on_the_whole_mailbox_replies_into_an_untagged_thread(self):
+        core.set_mail_grants('wisp', [{'account': 'work', 'label': '*', 'draft': True}])
+        self.draft(reply_to='work/bbb222', body='reply')
+        self.assertEqual(self.gmail.uploads[-1][1], {'message': {'threadId': 'bbb222'}})
+
+    def test_a_read_only_whole_mailbox_beside_a_drafted_label_does_not_draft_untagged_threads(self):
+        core.set_mail_grants('wisp', [{'account': 'work', 'label': '*'},
+                                      {'account': 'work', 'label': 'AssistantAccess', 'draft': True}])
+        self.assertIn('no label granted for drafts', self.refused(self.broker(), 'mail_draft',
+                                                                  {'reply_to': 'work/bbb222', 'body': 'x'}))
+        self.assertEqual(self.gmail.uploads, [])
+
+    def test_the_covering_draft_grant_taken_back_during_the_order_check_stops_the_reply(self):
+        # bug guard: only the account was checked again after the (slow) standing-order check, so a reply went into a
+        # thread whose covering draft grant had been revoked meanwhile, on the strength of another label's grant
+        core.set_mail_grants('wisp', [{'account': 'work', 'label': '*', 'draft': True},
+                                      {'account': 'work', 'label': 'AssistantAccess', 'draft': True}])
+        real = broker.Broker._check_orders
+
+        def revoke_then_check(b, *a, **kw):
+            core.set_mail_grants('wisp', [{'account': 'work', 'label': '*'},
+                                          {'account': 'work', 'label': 'AssistantAccess', 'draft': True}])
+            return real(b, *a, **kw)
+        with mock.patch.object(broker.Broker, '_check_orders', revoke_then_check):
+            self.assertIn('no label granted for drafts', self.refused(self.broker(), 'mail_draft',
+                                                                      {'reply_to': 'work/bbb222', 'body': 'x'}))
+        self.assertEqual(self.gmail.uploads, [])

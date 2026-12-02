@@ -412,10 +412,12 @@ def setup(base: Path, port: int):
         if op.startswith("revoke"):                     # never contacts Google: the stored grant only
             return google_revoke(verb, name, op, alias, what)
         if verb == "mail":
-            if what not in GOOGLE_LABELS or "Refused" in what:
+            if (what not in GOOGLE_LABELS and what != "*") or "Refused" in what:   # "*": the whole mailbox
                 return False, f"not granted: Gmail has no label {what!r} for {alias} (fixture)"
+            prior = next((g for g in core.mail_grants(name) if (g["account"], g["label"]) == (alias, what)), {})
             core.set_mail_grants(name, core.mail_grants(name) + [{"account": alias, "label": what,
-                                                                  **({"draft": True} if op == "grant-draft" else {})}])
+                                                                  **({"draft": True} if op == "grant-draft"
+                                                                     or prior.get("draft") else {})}])
             return True, f"{name}: mail {op} {alias}/{what}"
         if verb == "calendar":
             cal = next((c for c in GOOGLE_CALENDARS if what in (c["id"], c["title"]) or (what == "primary" and c["primary"])),

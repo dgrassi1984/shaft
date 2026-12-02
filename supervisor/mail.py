@@ -1,4 +1,4 @@
-"""The operator's Gmail, read for an instance they granted one label to.
+"""The operator's Gmail, read for an instance they granted one label to, or the whole mailbox.
 
 No Gmail credential can be limited to one label: gmail.readonly opens the whole mailbox. So the instance never
 holds one. The account and its token are google.py's (.supervisor/google/<alias>.json, shared with Calendar); this
@@ -6,7 +6,8 @@ module enforces the label itself, on every call: the search filters on the label
 editing the search text), and every thread it returns, reads or downloads from is checked again for the label before
 anything of it is shown. A thread is visible while any of its messages carries the label — then all its messages
 are, later replies included — leaving out drafts, trashed and spam messages. Draft writes require a separate grant.
-Drafts are never sent.
+Drafts are never sent. The reserved label name ALL ("*") grants the whole mailbox: every thread with a message that is
+not a draft, trashed or spam; it is never a Gmail label, so it is never searched by, watched by or put on a message.
 
 google.urlopen is the one door to Google; the tests put a fake Gmail behind it.
 """
@@ -32,6 +33,7 @@ THREAD_RE = re.compile(r"^[0-9a-f]{6,32}$")          # Gmail's thread ids: hex
 HIDDEN = {"DRAFT", "TRASH", "SPAM"}                   # unsent drafts and deleted mail are never shown
 THREAD_CHARS = 6_000                                 # the template's tools.MAX_RESULT_CHARS, headers and footer included
 FILE_MAX = 25 * 1024 ** 2                             # Gmail's own limit on an attachment
+ALL = "*"                                             # the grant's label name (and "ID") for the whole mailbox
 
 
 class NotVisible(PermissionError):
@@ -50,7 +52,9 @@ def labels(acct: google.Account) -> dict[str, str]:
 
 def label_id(acct: google.Account, name: str, known: dict[str, str] | None = None) -> str:
     """The ID of the label named `name` now (`known`: the account's labels() read this pass). A grant names a label;
-    a label renamed or deleted since is refused, never guessed."""
+    a label renamed or deleted since is refused, never guessed. ALL is the whole mailbox: itself, with no call."""
+    if name == ALL:
+        return ALL
     found = labels(acct) if known is None else known
     if name in found:
         return found[name]
@@ -66,11 +70,12 @@ def _millis(when: datetime | None) -> int | None:
 def visible(thread: dict, label_ids: set[str], before: datetime | None = None) -> list[dict] | None:
     """The messages of `thread` an instance may see, in order, or None if it may see none of them: drafts, trashed
     and spam messages are left out, and so (in a trial replay) is mail that arrived after `before`; of what is left,
-    at least one message must carry a granted label."""
+    at least one message must carry a granted label (any one will do when ALL, the whole mailbox, is granted)."""
     cut = _millis(before)
     shown = [m for m in thread.get("messages") or []
              if not HIDDEN & set(m.get("labelIds") or []) and (cut is None or int(m.get("internalDate") or 0) < cut)]
-    return shown if any(label_ids & set(m.get("labelIds") or []) for m in shown) else None
+    return shown if shown and (ALL in label_ids or any(label_ids & set(m.get("labelIds") or []) for m in shown)) \
+        else None
 
 
 def get_thread(acct: google.Account, label_ids: set[str], thread_id: str, before: datetime | None = None) -> list[dict]:
@@ -114,7 +119,8 @@ def search(acct: google.Account, label_id: str, query: str, limit: int, before: 
         if not pending:
             if not first and not token:
                 break
-            params = {"labelIds": label_id, "q": q, "maxResults": max(1, min(limit - len(rows), 50))}
+            params = {"q": q, "maxResults": max(1, min(limit - len(rows), 50)),
+                      **({} if label_id == ALL else {"labelIds": label_id})}
             if token:
                 params["pageToken"] = token
             found = _get(acct, "threads", **params)
@@ -155,13 +161,16 @@ def history(acct: google.Account, label_id: str, start: str) -> tuple[dict[str, 
     the IDs of its messages added, or given the label, since} and the history ID to go on from. Gmail's filter only
     narrows the list: nothing here decides visibility — the watch checks every thread with get_thread, as
     mail_search does, before anything of it is shown. More than HISTORY_PAGES pages: the rest is read next time, from
-    the last record read. A start Gmail no longer has raises HistoryExpired."""
+    the last record read. A start Gmail no longer has raises HistoryExpired. For ALL (the whole mailbox) every message
+    added counts, and no label filter applies."""
     out: dict[str, set[str]] = {}
     token, last = None, start
+    by_label = {} if label_id == ALL else {"labelId": label_id}
     for _ in range(HISTORY_PAGES):
         try:
-            data = _get(acct, "history", startHistoryId=start, labelId=label_id,
-                        historyTypes=["messageAdded", "labelAdded"], maxResults=500, pageToken=token)
+            data = _get(acct, "history", startHistoryId=start, **by_label,
+                        historyTypes=["messageAdded"] if label_id == ALL else ["messageAdded", "labelAdded"],
+                        maxResults=500, pageToken=token)
         except google.ApiError as e:
             if e.status == 404:
                 raise HistoryExpired(f"Gmail no longer has the history of {acct.alias!r} from {start}") from None
@@ -289,7 +298,8 @@ def render(handle: str, labels: list[str], msgs: list[dict], acct: google.Accoun
     reserve = max(len(footer(i, len(bodies[i - 1]), remaining)) for i in range(message, len(msgs) + 1))
     end = "\n\n[End of thread]"
     budget = THREAD_CHARS - max(reserve, len(end))
-    out = [f"Thread {handle} · label {', '.join(labels)} · {len(msgs)} message(s), oldest first"]
+    out = [f"Thread {handle} · " + ("whole mailbox" if ALL in labels else f"label {', '.join(labels)}")
+           + f" · {len(msgs)} message(s), oldest first"]
     used = len(out[0])
     for i in range(message, len(msgs) + 1):
         m, body = msgs[i - 1], bodies[i - 1]

@@ -190,7 +190,8 @@ def _mail(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> tu
             msgs = mail.get_thread(acct, {lid}, tid)        # the label check mail_search makes, on every thread
         except mail.NotVisible:
             continue
-        added = [m for m in msgs if m.get("id") in added_ids]   # a draft, trashed or spam message is not shown
+        added = [m for m in msgs if m.get("id") in added_ids     # a draft, trashed or spam message is not shown
+                 and not (lid == mail.ALL and "SENT" in (m.get("labelIds") or []))]   # whole mailbox: not their own
         if not added:
             continue
         rows.append({"handle": f"{alias}/{tid}", "at": int(added[-1].get("internalDate") or 0),

@@ -146,6 +146,9 @@ struct SetupAPITests {
         #expect(calendars.calendars.map(\.id) == ["me@example.com", "team@group.calendar.google.com"])
         #expect(calendars.calendars.first?.primary == true)
         for grant in [AccessGrant.mail(alias: "work", label: "Receipts"),
+                      .mail(alias: "work", label: "Receipts", writable: true),
+                      .mailAll(alias: "work", writable: true),
+                      .mailAll(alias: "work", action: "revoke"),
                       .calendar(alias: "work", id: "team@group.calendar.google.com", writable: false),
                       .calendar(alias: "work", id: "me@example.com", writable: true),
                       .drive(alias: "work", all: false), .drive(alias: "work", all: true), .chat(alias: "work"),
@@ -161,6 +164,9 @@ struct SetupAPITests {
         let bodies = requests.dropFirst(2).map { NSDictionary(dictionary: $0.json ?? [:]) }
         let expected: [[String: Any]] = [
             ["grant": "mail", "action": "grant", "alias": "work", "what": "Receipts"],
+            ["grant": "mail", "action": "grant", "alias": "work", "what": "Receipts", "writable": true],
+            ["grant": "mail", "action": "grant", "alias": "work", "all": true, "writable": true],
+            ["grant": "mail", "action": "revoke", "alias": "work", "all": true],
             ["grant": "calendar", "action": "grant", "alias": "work", "what": "team@group.calendar.google.com"],
             ["grant": "calendar", "action": "grant", "alias": "work", "what": "me@example.com", "writable": true],
             ["grant": "drive", "action": "grant", "alias": "work"],

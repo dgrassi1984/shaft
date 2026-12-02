@@ -708,7 +708,7 @@ class AccessTest(SetupTest):
         self.grant(grant="mail", action="grant", alias="work", what="Assistant", writable=True)
         self.grant(grant="drive", action="grant", alias="work", all=True)
         got = self.get("/app/v1/access/wisp")
-        self.assertEqual(got["mail"], [{"account": "work", "label": "Assistant", "draft": True}])
+        self.assertEqual(got["mail"], [{"account": "work", "label": "Assistant", "all": False, "draft": True}])
         self.assertEqual(got["drive"], [{"account": "work", "reach": "all"}])
         self.assertFalse(got["claude_notes"])
         self.grant(grant="claude", action="grant")

@@ -956,7 +956,7 @@ def _google_login_json(alias: str | None, address: str | None, client: str) -> i
 
 
 def cmd_mail(target: str | None, action: str | None, alias: str | None, label: str | None) -> int:
-    """Grant or revoke label reads and optional drafts, never sending. The
+    """Grant or revoke label reads and optional drafts, never sending; the label `*` is the whole mailbox. The
     accounts are `shaft google`'s. The grant is read on every mail call, so a revoke takes effect on the instance's
     next call."""
     from . import google, mail
@@ -964,8 +964,8 @@ def cmd_mail(target: str | None, action: str | None, alias: str | None, label: s
 
     def show(name: str) -> None:
         grants = mail_grants(name)
-        labels = ", ".join(f"{g['account']}/{g['label']}" + (" [drafts]" if g.get("draft") else "")
-                           for g in grants)
+        labels = ", ".join(f"{g['account']}/{g['label']}" + (" (whole mailbox)" if g["label"] == mail.ALL else "")
+                           + (" [drafts]" if g.get("draft") else "") for g in grants)
         print(f"{name} may read: " + (labels or "no mail"))
 
     if not target:
@@ -2191,14 +2191,14 @@ def main(argv: list[str]) -> int:
                                                 "default: the alias. One per Google organisation: personal Google needs its own")
     p.add_argument("--json", action="store_true", help="client, login: one JSON object per line on stdout (login: "
                                                        "the consent URL first, opened by the caller)")
-    p = sub.add_parser("mail", help="your Gmail an instance may read, one label at a time: "
-                                    "'<name> grant|revoke|grant-draft|revoke-draft <alias> <label>', "
+    p = sub.add_parser("mail", help="your Gmail an instance may read, one label at a time or the whole mailbox "
+                                    "(label '*'): '<name> grant|revoke|grant-draft|revoke-draft <alias> <label>', "
                                     "'<name> off', '<name>' shows; alone lists all "
                                     "(accounts: shaft google)")
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", help="grant, revoke, grant-draft, revoke-draft, off")
     p.add_argument("alias", nargs="?", help="the account alias")
-    p.add_argument("label", nargs="?", help="the Gmail label")
+    p.add_argument("label", nargs="?", help="the Gmail label, or '*' for the whole mailbox")
     p = sub.add_parser("gdrive", help="your Drive an instance may read: '<name> grant <alias> [--all]', "
                                       "'<name> revoke <alias>', '<name> off'; alone lists accounts and grants")
     p.add_argument("target", nargs="?", help="an instance")

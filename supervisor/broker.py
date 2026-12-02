@@ -1996,7 +1996,8 @@ class Broker:
                     + ', '.join(self._draft_label_names(a)) + ')' for a in aliases)
             if tool == "mail_search":
                 spec = json.loads(json.dumps(spec))
-                spec["function"]["description"] += " Granted to you: " + self.mail_env() + " (account/label)."
+                spec["function"]["description"] += " Granted to you: " + self.mail_env() + " (account/label" + (
+                    "; account/* is that account's whole mailbox" if any(g["label"] == "*" for g in grants) else "") + ")."
             if tool == "drive_search":
                 spec = json.loads(json.dumps(spec))
                 spec["function"]["description"] += " Granted to you: " + self.gdrive_env() + "."
@@ -3012,7 +3013,7 @@ class Broker:
         alias, _, tid = str(handle).strip().partition("/")
         labels = self._mail_labels(alias)
         msgs = mail.get_thread(self._mail_account(alias), set(labels.values()), tid, self.as_of)
-        on = [n for n, i in labels.items() if any(i in (m.get("labelIds") or []) for m in msgs)]
+        on = [n for n, i in labels.items() if i == mail.ALL or any(i in (m.get("labelIds") or []) for m in msgs)]
         return alias, tid, on, msgs
 
     def _operator(self) -> str:
@@ -3033,6 +3034,8 @@ class Broker:
         account = str(account or "").strip()   # an account alias, or one grant as account/label (as the grant is shown)
         grants = [g for g in self.mail_grants()
                   if not account or account in (g["account"], f"{g['account']}/{g['label']}")]
+        whole = {g["account"] for g in grants if g["label"] == mail.ALL}
+        grants = [g for g in grants if g["label"] == mail.ALL or g["account"] not in whole]   # within the whole mailbox
         if not grants:
             raise PermissionError(f"mail account {account!r} is not granted to you; yours: {self.mail_env()}")
         states = None
@@ -3110,8 +3113,18 @@ class Broker:
             raise PermissionError(f"mail account {alias!r} has no draft grant; allowed: {', '.join(allowed) or 'none'}")
         return self._google_account(alias, google.GMAIL_COMPOSE)
 
+    def _draft_thread_covered(self, account, thread_labels):
+        """A reply into a thread needs a draft grant on a label the thread carries, or on the whole mailbox ("*")."""
+        if not any(g.get('draft') and g['account'] == account and g['label'] in thread_labels
+                   for g in self.mail_grants()):
+            raise PermissionError('the thread has no label granted for drafts')
+
     def _draft_label_names(self, alias):
-        return sorted({g['label'] for g in self.mail_grants() if g.get('draft') and g['account'] == alias})
+        """The labels it may put on its drafts: those granted for drafts — never the whole mailbox's "*", which is no
+        Gmail label."""
+        from . import mail
+        return sorted({g['label'] for g in self.mail_grants()
+                       if g.get('draft') and g['account'] == alias and g['label'] != mail.ALL})
 
     def _draft_labels(self, account, names):
         """The asked labels' IDs now, by name: each must be granted for drafts on the draft's account, and the
@@ -3225,9 +3238,7 @@ class Broker:
                     account = account or source
                     acct = self._draft_account(account)
                     if source == account:
-                        if not any(g.get('draft') and g['account'] == account and g['label'] in thread_labels
-                                   for g in self.mail_grants()):
-                            raise PermissionError('the thread has no label granted for drafts')
+                        self._draft_thread_covered(account, thread_labels)
                         tid = source_tid
                 else:
                     acct = self._draft_account(account)
@@ -3258,6 +3269,8 @@ class Broker:
                 # The judge may take 90 seconds. Another run or the operator may now own this version.
                 acct = self._draft_account(account)
                 label_ids = self._draft_labels(account, labels)
+                if tid:   # the grant that covered the thread may have been taken back meanwhile: checked again
+                    self._draft_thread_covered(account, self._draft_reply(reply_to)[2])
                 if did:
                     if registry.get(did) != prior:
                         raise PermissionError('the draft changed while checking standing orders; read it again')

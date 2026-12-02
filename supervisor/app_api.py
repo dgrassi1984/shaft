@@ -1695,7 +1695,7 @@ def _setup_hello(req: Request, n: str) -> Response:
 
 
 # -- access (§18.6) ---------------------------------------------------------------------------------------------------
-GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "writable"},
+GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "reminders": set()}
@@ -1740,6 +1740,14 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
     if not google.ALIAS_RE.fullmatch(alias):
         raise Refusal(400, "bad_request", "alias is a Google account alias (lowercase letters, digits, -).")
     verb = GRANT_VERBS[grant]
+    if grant == "mail":   # a label, or (all: true) the whole mailbox — the reserved label "*" (mail.ALL)
+        if ("what" in data) == bool(data.get("all")):
+            raise Refusal(400, "bad_request", "mail takes either what (a label) or all: true (the whole mailbox).")
+        what = "*" if data.get("all") else _text(data, "what")
+        if what == "*" and not data.get("all"):
+            raise Refusal(400, "bad_request", "the whole mailbox is all: true, not the label \"*\".")
+        op = action + ("-draft" if data.get("writable") else "")
+        return [[verb, n, op, alias, what]]
     if grant == "meetings":
         return [[verb, action, n, alias]]
     if grant in ("drive", "chat"):

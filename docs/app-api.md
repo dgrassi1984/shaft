@@ -1759,7 +1759,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `browser` | `{installed: str or null, run: bool}` | the shared Chromium's Playwright version (null: not installed), and whether its `run` tool is on — it browses from inside `run` |
 | `web_search` | bool | `SCRAPEBADGER_API_KEY` is set |
 | `telegram` | bool | it has a Telegram bot |
-| `mail` | [{`account`, `label`, `draft`: bool}] | Gmail labels; `draft`: it may leave drafts there |
+| `mail` | [{`account`, `label`, `all`: bool, `draft`: bool}] | Gmail labels; `all`: the whole mailbox (its `label` is `*`); `draft`: it may leave drafts there |
 | `calendar` | [{`account`, `calendar`, `name`, `write`: bool}] | calendars by id, with their title when granted |
 | `drive` | [{`account`, `reach`}] | `reach` `own` or `all` |
 | `chat` | [{`account`}] | Google Chat accounts |
@@ -1779,7 +1779,7 @@ object:
 |---|---|---|
 | `folder` | `what` (grant: a path; revoke: a path or a label, optional) | `share <n> <what>` adds one; revoke: `share <n> off <what>` removes that one, without `what` every one |
 | `browser` | | `browser install` (only when none is installed, held up to 15 minutes), then `tools <n> on run` when `run` is off. Revoke is `409 refused`: the browser is shared, and switching `run` off would also stop the instance running its own code |
-| `mail` | `alias`, `what` (label), `writable` | `mail <n> grant|revoke <alias> <what>`; `writable`: `grant-draft`/`revoke-draft` (revoking the draft keeps the read) |
+| `mail` | `alias`, `what` (label) or `all` (`true`: the whole mailbox), `writable` | `mail <n> grant|revoke <alias> <what>` (`all`: the label `*`); `writable`: `grant-draft`/`revoke-draft` (revoking the draft keeps the read) |
 | `calendar` | `alias`, `what` (`primary`, a title or an id), `writable` | `calendar <n> grant|revoke <alias> <what>`; a writable grant first resolves `what` to the calendar's id once (`calendar.grant_id`; unresolvable: `409 refused`, nothing granted), then runs `grant` and `grant-write` with that id, so a concurrent grant on the same account never receives this request's write; `writable` revoke: `revoke-write` |
 | `drive` | `alias`, `all` | `gdrive <n> grant <alias> [--all]` / `revoke <alias>` |
 | `chat` | `alias` | `gchat <n> grant|revoke <alias>` |

@@ -143,6 +143,13 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if op == "off":
             return _ran([verb, name, "off"])
         alias, what = form.get("alias", "").strip(), form.get("what", "").strip()
+        if verb == "mail":   # the whole mailbox is the ticked box (all=1), the reserved label "*" (supervisor/mail.ALL)
+            if form.get("all", "") not in ("", "1") or what == "*":
+                raise Refused("mail: the whole mailbox is the ticked box, not a label")
+            if form.get("all") == "1":
+                if what:
+                    raise Refused("mail: either a label or the whole mailbox, not both")
+                what = "*"
         allowed = (("grant", "revoke", "grant-write", "revoke-write") if verb == "calendar"
                    else ("grant", "revoke", "grant-draft", "revoke-draft"))
         if op not in allowed or not alias or not what:
@@ -313,6 +320,11 @@ def google_accounts(name: str, accounts: dict) -> Html:
     return h('<ul class="lines">{r}</ul>', r=join(rows))
 
 
+def _mail_scope(label: str) -> dict:
+    """A mail grant's fields in a form: its label, or all=1 for the whole mailbox."""
+    return {"all": "1"} if label == "*" else {"what": label}
+
+
 def access_page(name: str, a: dict, row: str = "") -> Html:
     from .web_actions import tool_switches
     n = name
@@ -353,7 +365,8 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
     acct_opts = join(h('<option value="{x}">{x}</option>', x=x) for x in accounts)
 
     def grants(kind: str, items: list[dict], what_key: str, what_label: str) -> Html:
-        rows = [h('<li>{acct}/{label} {w} {b}</li>', acct=g["account"], label=g[what_label],
+        rows = [h('<li>{acct}/{label} {w} {b}</li>', acct=g["account"],
+                  label="(whole mailbox)" if kind == "mail" and g[what_label] == "*" else g[what_label],
                   w=(join([h('<span>{s}</span>', s="writable" if g.get("write") else "read only"),
                            button("calendar", "Read only" if g.get("write") else "Allow writing",
                                   (f"Make {n}'s calendar {g['account']}/{g['name']} read only? " if g.get("write")
@@ -367,19 +380,23 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                                  if g.get("draft") else
                                  f"Allow {n} to leave drafts for {g['account']}/{g['label']}? This never allows sending."),
                                 {"name": n, "op": "revoke-draft" if g.get("draft") else "grant-draft",
-                                 "alias": g["account"], "what": g["label"]}, cls="small")])),
+                                 "alias": g["account"], **_mail_scope(g["label"])}, cls="small")])),
                   b=button(kind, "Revoke", f"revoke {n}'s {kind} grant {g['account']}/{g[what_label]}? From its next "
-                           f"{kind} call.", {"name": n, "op": "revoke", "alias": g["account"], "what": g[what_key]},
+                           f"{kind} call.", {"name": n, "op": "revoke", "alias": g["account"],
+                                             **(_mail_scope(g[what_key]) if kind == "mail" else {"what": g[what_key]})},
                            cls="small")) for g in items]
         grant = (h('<form class="act" data-post="/action/{k}" data-confirm="Let {n} read this {thing}? The check is '
                    'made by the CLI. {confirm}"{a}><input type="hidden" name="name" value="{n}"><input type="hidden" name="op" '
                    'value="grant"><select name="alias" aria-label="account">{o}</select><input name="what" '
-                   'placeholder="{ph}" aria-label="{thing}" required>{writable}<button type="submit" class="small">Grant</button>'
+                   'placeholder="{ph}" aria-label="{thing}"{req}>{writable}<button type="submit" class="small">Grant</button>'
                    '</form>', k=kind, n=n, o=acct_opts, thing="label" if kind == "mail" else "calendar",
+                   req=Html("") if kind == "mail" else Html(" required"),
                    ph="label" if kind == "mail" else "primary, a title or an ID",
-                   confirm=WRITE_CONFIRM if kind == "calendar" else "",
+                   confirm=WRITE_CONFIRM if kind == "calendar" else "With whole mailbox ticked it reads every thread.",
                    writable=Html('<label><input type="checkbox" name="writable" value="1">writable</label>')
-                            if kind == "calendar" else Html(""),
+                            if kind == "calendar" else Html('<label><input type="checkbox" name="all" value="1">whole '
+                                                            'mailbox (no label: every thread but drafts, trash and '
+                                                            'spam)</label>'),
                    a=post_attrs("Access", actions.RUN_NOW_S))
                  if accounts else h('<p class="dim">No Google account logged in: <code>shaft google login …</code> in '
                                     'your terminal.</p>'))

@@ -729,6 +729,8 @@ class TemplatePromptTest(unittest.TestCase):
         self.assertIn("You can read the operator's mail under the label(s) work/AssistantAccess", with_it.stdout, with_it.stderr)
         self.assertIn("not by the operator", with_it.stdout)
         self.assertNotIn("You can read the operator's mail", run(env).stdout)
+        whole = run({**env, "SHAFT_MAIL": "work/* [drafts],home/Lists"})   # the whole-mailbox grant, said in words
+        self.assertIn("work/* (all of work's mail) [drafts], home/Lists", whole.stdout, whole.stderr)
 
     def test_template_ignores_mail(self):
         self.assertIn("mail/", (TEMPLATE / ".gitignore").read_text().split())

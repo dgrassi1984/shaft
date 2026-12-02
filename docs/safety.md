@@ -95,7 +95,7 @@ out of the run (and logged), and battery exams never get any.
 ### Mail grants
 
 `shaft mail <name> grant <alias> <label>` enables `mail_search`, `mail_read`, and
-`mail_attachment` for a label. The credential and the grant stay with
+`mail_attachment` for a label (`*`: the whole mailbox, drafts, trash and spam still left out). The credential and the grant stay with
 the supervisor, which enforces the label on every call (see [integrations](integrations.md)).
 `shaft mail <name> grant-draft <alias> <label>` adds `mail_draft` and `mail_draft_update`: the instance picks which
 drafted account a draft is written from, and replies in a thread only on a label with the draft flag. Nothing is sent.
