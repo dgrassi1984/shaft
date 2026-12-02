@@ -6,6 +6,8 @@ import os
 import shutil
 import struct
 import subprocess
+import zlib
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from pathlib import Path
 
@@ -160,6 +162,10 @@ CONTEXT_GAP_SECONDS = 30.0
 SWITCH_COST = 2.0
 PAUSE_SECONDS = 0.25
 SEGMENT_GAP_SECONDS = 1.5
+# Whisper's own test for a decoding stuck in a loop: text that zlib squeezes more than this is repetition, not speech.
+COMPRESSION_RATIO = 2.4
+# This many words in a row taken from the prompt are the prompt written out, not speech that happens to repeat it.
+COPIED_WORDS = 8
 LABEL_SECONDS = 0.4
 
 
@@ -183,8 +189,26 @@ def chunk_spans(turns, limit: float = CHUNK_SECONDS, pad: float = PAD_SECONDS):
     return [tuple(chunk) for chunk in chunks]
 
 
-def _coverage(start, end, spans) -> float:
-    covered = sum(max(0.0, min(end, span_end) - max(start, span_start)) for span_start, span_end in spans)
+def _span_index(spans) -> tuple[list[float], list[float]]:
+    """Merge a speaker's spans so overlapping turns count only once."""
+    starts, ends = [], []
+    for start, end in sorted((float(start), float(end)) for start, end in spans):
+        if ends and start <= ends[-1]:
+            ends[-1] = max(ends[-1], end)
+        else:
+            starts.append(start)
+            ends.append(end)
+    return starts, ends
+
+
+def _coverage(start, end, index) -> float:
+    start, end = float(start), float(end)
+    if end <= start:
+        return 0.0
+    starts, ends = index
+    first = bisect_right(ends, start)
+    stop = bisect_left(starts, end, lo=first)
+    covered = sum(min(end, ends[i]) - max(start, starts[i]) for i in range(first, stop))
     return min(covered / max(end - start, 0.05), 1.0)
 
 
@@ -217,12 +241,17 @@ def attribute(words, speakers, evidence):
 
 
 def transcribe_meeting(meeting: dict, audio: Path, work: Path, sidecar: dict, engines, hints: str = "",
-                       max_speakers: dict | None = None) -> dict:
+                       max_speakers: dict | None = None, progress=None) -> dict:
     """Diarise each channel, transcribe the meeting as one conversation, and give each word to its speaker.
 
     Engine word timestamps use seconds from the start of the recording. `hints` (names and terms) prompt the ASR.
-    `max_speakers` ({channel: n}) caps a channel's speakers when the calendar says how many there can be."""
+    `max_speakers` ({channel: n}) caps a channel's speakers when the calendar says how many there can be.
+    A reporter can also provide `decoded(wav)` to read the recording length before diarisation."""
+    if progress is not None:
+        progress.step("decode")
     wavs = decode(audio, work, meeting["mode"])
+    if (decoded := getattr(progress, "decoded", None)) is not None:
+        decoded(wavs[0])
     turns = []  # (start, end, speaker, channel)
     intervals = []
     embeddings = {}
@@ -231,7 +260,11 @@ def transcribe_meeting(meeting: dict, audio: Path, work: Path, sidecar: dict, en
         labels = {}
         prefix = "M" if channel == 1 else "S"
         cap = (max_speakers or {}).get(channel)
-        diarised, vectors = engines.diarise(wav, max_speakers=cap) if cap else engines.diarise(wav)
+        options = {"max_speakers": cap} if cap else {}
+        if progress is not None:
+            diarised, vectors = _diarise_with_progress(engines, wav, options, progress)
+        else:
+            diarised, vectors = engines.diarise(wav, **options)
         original = getattr(diarised, "original", diarised)
         diarised = sorted((start, end, label) for start, end, label in diarised if end > start)
         # Number labels by their first turn of LABEL_SECONDS or more, then the rest by first turn, so a label keeps
@@ -259,6 +292,8 @@ def transcribe_meeting(meeting: dict, audio: Path, work: Path, sidecar: dict, en
     for start, end, speaker, _ in turns:
         spans[speaker].append((start, end))
     if len(wavs) > 1:
+        if progress is not None:
+            progress.step("mix")
         # Bring each channel's speech to the same loudness before mixing, then use loudness again to tell channels
         # apart: a word is louder, against that channel's own speech, on the channel it was spoken into.
         levels = {channel: _median(engines.loudness(wav, [(s, e) for s, e, _, c in turns if c == channel]))
@@ -272,33 +307,64 @@ def transcribe_meeting(meeting: dict, audio: Path, work: Path, sidecar: dict, en
     words = []
     context = ""
     previous_end = None
-    for start, end in chunk_spans(turns):
+    if progress is not None:
+        progress.step("transcribe")
+    chunks = chunk_spans(turns)
+    total = sum(end - start for start, end in chunks) if progress is not None else 0.0
+    done = 0.0
+    for start, end in chunks:
         if previous_end is not None and start - previous_end > CONTEXT_GAP_SECONDS:
             context = ""
-        prompt = " ".join(part for part in (hints.strip(), context[-CONTEXT_CHARS:].strip()) if part)
-        # Decoding a second of audio on both sides of each chunk (review 2026-11-27) raised the word difference on
-        # the same call from 15.4% to 16.3%: chunks are decoded as they are.
-        result = engines.transcribe(source, start, end, prompt or None)
-        # Whisper can place a word past the audio it was given; a word belongs to the chunk it starts in.
-        heard = [word for word in result["words"] if word["w"] and start <= word["start"] < end]
+        prompt = " ".join(part for part in (hints.strip(), context[-CONTEXT_CHARS:].strip()) if part) or None
+        # A decoding stuck in a loop is asked again with less to copy: without the previous chunk's words, then
+        # with no prompt at all (bug 2026-12-02: one "Orbit... Orbit..." chunk became the next chunk's context,
+        # which repeated it, for 41 minutes of a meeting, until a pause of more than CONTEXT_GAP_SECONDS).
+        # The first decoding that neither loops nor copies its prompt is kept. A retry that hears nothing never
+        # replaces a looped one that heard words, which is kept without its repeats (Codex review 2026-12-02: an empty retry dropped the chunk, and a meeting of
+        # one chunk failed with "no words").
+        tries = []
+        for prompt in dict.fromkeys((prompt, hints.strip() or None, None)):
+            # Decoding a second of audio on both sides of each chunk (review 2026-11-27) raised the word difference
+            # on the same call from 15.4% to 16.3%: chunks are decoded as they are.
+            result = engines.transcribe(source, start, end, prompt)
+            # Whisper can place a word past the audio it was given; a word belongs to the chunk it starts in.
+            heard = [word for word in result["words"] if word["w"] and start <= word["start"] < end]
+            looped = repetitive(_spoken(heard)) or copied(_spoken(heard), prompt)
+            tries.append((result, heard, looped))
+            if not looped:
+                break
+        result, heard, looped = next((t for t in tries if t[1] and not t[2]), None) or next(
+            (t for t in tries if t[1]), tries[0])
+        if looped:
+            heard = collapse_loops(heard)   # every prompt looped: the repeats are dropped, the first said is kept
         if heard:
             heard[0] = {**heard[0], "raw": " " + heard[0].get("raw", heard[0]["w"]).lstrip()}
         words.extend({**word, "lang": result["lang"]} for word in heard)
         # The next chunk's context is what was kept here, never the decoder's whole text (review 2026-11-27: words
-        # it heard outside the chunk, or a chunk with none kept, still steered the next one).
-        context = (context + "".join(word.get("raw", " " + word["w"]) for word in heard)) if heard else ""
+        # it heard outside the chunk, or a chunk with none kept, still steered the next one). A chunk that looped
+        # passes nothing on, and neither does a context that became repetitive over several short chunks.
+        context = "" if looped or not heard else context + _spoken(heard)
+        if repetitive(context[-CONTEXT_CHARS:]):
+            context = ""
         previous_end = end
+        if progress is not None:
+            done += end - start
+            progress.within(done / total)
 
+    if progress is not None:
+        progress.step("finish")
     loud = {}
     if len(wavs) > 1:
         for channel, wav in enumerate(wavs, 1):
             values = engines.loudness(wav, [(max(0.0, w["start"] - 0.05), w["end"] + 0.05) for w in words])
             loud[channel] = [math.log(value / levels[channel] + 1e-3) if levels[channel] else -7.0 for value in values]
 
+    coverage = {speaker: _span_index(ranges) for speaker, ranges in spans.items()}
+
     def evidence(index, speaker):
         word = words[index]
         energy = loud[channel_of[speaker]][index] if loud else 0.0
-        return 2 * _coverage(word["start"], word["end"], spans[speaker]) + energy
+        return 2 * _coverage(word["start"], word["end"], coverage[speaker]) + energy
 
     segments = []
     for word, speaker in zip(words, attribute(words, sorted(spans), evidence)):
@@ -333,6 +399,80 @@ def transcribe_meeting(meeting: dict, audio: Path, work: Path, sidecar: dict, en
     return {"meeting": meeting["id"], "segments": segments,
             "gaps": sidecar.get("gaps", []), "speakers": speakers, "processed_with": engines.processed_with,
             "_embeddings": {label: embeddings[label] for label in speakers if label in embeddings}}
+
+
+def _spoken(words) -> str:
+    return "".join(word.get("raw", " " + word["w"]) for word in words)
+
+
+def repetitive(text: str) -> bool:
+    """Whether text is a decoding loop, by Whisper's own compression-ratio test."""
+    data = text.strip().encode()
+    return bool(data) and len(data) / len(zlib.compress(data)) > COMPRESSION_RATIO
+
+
+def _normal(text: str) -> list[str]:
+    return [key for word in text.split() if (key := "".join(char for char in word.casefold() if char.isalnum()))]
+
+
+def copied(text: str, prompt: str | None, least: int = COPIED_WORDS) -> bool:
+    """Whether the decoder wrote out its prompt instead of the audio: `least` or more words of the chunk, in a row,
+    are a run of the prompt (Codex review 2026-12-02: a whole copied sentence is no loop by compression, and passed
+    itself on from chunk to chunk)."""
+    said, given = _normal(text), _normal(prompt or "")
+    if len(said) < least or len(given) < least:
+        return False
+    runs = {tuple(given[i:i + least]) for i in range(len(given) - least + 1)}
+    return any(tuple(said[i:i + least]) in runs for i in range(len(said) - least + 1))
+
+
+def _loop_key(word: dict) -> str:
+    return "".join(char for char in word["w"].casefold() if char.isalnum())
+
+
+def collapse_loops(words, longest: int = 4, times: int = 3) -> list:
+    """Keep the first of a phrase of up to `longest` words said `times` or more times in a row, drop the repeats.
+    Used only on a chunk that looped with every prompt, where the repeats are the decoder's, not the speaker's."""
+    keys = [_loop_key(word) for word in words]
+    kept, index = [], 0
+    while index < len(words):
+        for size in range(1, longest + 1):
+            phrase = keys[index:index + size]
+            if len(phrase) < size or not all(phrase):
+                continue
+            count = 1
+            while keys[index + count * size:index + (count + 1) * size] == phrase:
+                count += 1
+            if count >= times:
+                kept.extend(words[index:index + size])
+                index += count * size
+                break
+        else:
+            kept.append(words[index])
+            index += 1
+    return kept
+
+
+def _diarise_with_progress(engines, wav, options, progress):
+    progress.step("segment")
+    embedding = False
+
+    def hook(step_name, artifact, file=None, total=None, completed=None):
+        nonlocal embedding
+        if step_name == "embeddings":
+            if not embedding:
+                embedding = True
+                progress.step("embed")
+        elif step_name != "segmentation" or embedding:
+            return
+        if total and completed is not None:
+            progress.within(completed / total)
+
+    result = engines.diarise(wav, hook=hook, **options)
+    if not embedding:
+        # A channel can finish without any embeddings.
+        progress.step("embed")
+    return result
 
 
 def _median(values) -> float:

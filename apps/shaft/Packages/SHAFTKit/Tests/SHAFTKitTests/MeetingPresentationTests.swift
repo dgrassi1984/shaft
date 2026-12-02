@@ -65,6 +65,22 @@ struct MeetingPresentationTests {
                 == [.turn(speaker: "M1", start: 0, text: "Hi"), .gap(gap)])
     }
 
+    @Test func transcriptionFormatsPercentAndTimeLeft() {
+        let progress = Meeting.Progress(stage: "transcribing", fraction: 0.429, etaSeconds: 200, updated: nil)
+        #expect(MeetingPresentation.transcriptionLabel(progress) == "Transcribing… 42%")
+        #expect(MeetingPresentation.transcriptionLabel(nil) == "Transcribing…")
+        #expect(MeetingPresentation.transcriptionPercent(0.57) == 57)
+        #expect(MeetingPresentation.transcriptionPercent(0.57.nextDown) == 56)
+        #expect(MeetingPresentation.transcriptionPercent(1) == 99)
+        #expect(MeetingPresentation.transcriptionETA(59) == "less than a minute left")
+        #expect(MeetingPresentation.transcriptionETA(60, abbreviated: false) == "about 1 minute left")
+        #expect(MeetingPresentation.transcriptionETA(200) == "about 3 min left")
+        #expect(MeetingPresentation.transcriptionETA(200, abbreviated: false) == "about 3 minutes left")
+        #expect(MeetingPresentation.transcriptionETA(nil) == nil)
+        #expect(MeetingPresentation.transcriptionStage("transcribing") == "Writing down the words")
+        #expect(MeetingPresentation.transcriptionStage("new_stage") == "Processing the recording")
+    }
+
     @Test func durationsAndClocksReadAtAGlance() {
         #expect(MeetingPresentation.duration(16.4) == "16 s")
         #expect(MeetingPresentation.duration(42 * 60 + 10) == "42 min")

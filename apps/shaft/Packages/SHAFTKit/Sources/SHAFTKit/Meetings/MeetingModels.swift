@@ -12,6 +12,7 @@ public struct Meeting: Decodable, Sendable, Equatable, Identifiable {
     public let account: String?
     public let accountSuggestion: AccountSuggestion?
     public let state: String
+    public let progress: Progress?
     public let error: String?
     public let size: Int?
     public let sha256: String?
@@ -27,7 +28,15 @@ public struct Meeting: Decodable, Sendable, Equatable, Identifiable {
     public let vocabulary: String?
     /// The people besides the operator the operator gave for this meeting (`others`): caps the speakers found.
     public let others: Int?
+    public let hasTranscript: Bool?
     public let transcript: MeetingTranscript?
+
+    public struct Progress: Decodable, Sendable, Equatable {
+        public let stage: String
+        public let fraction: Double
+        public let etaSeconds: Int?
+        public let updated: Date?
+    }
 
     public struct AccountSuggestion: Decodable, Sendable, Equatable {
         public let account: String

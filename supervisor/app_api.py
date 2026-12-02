@@ -1831,7 +1831,8 @@ def _meeting_call(operation, *args, **kwargs):
 def _meeting_metadata(row: dict) -> dict:
     private = {"notified", "notification_owed", "ready_revision", "account_suggestion_dismissed"}
     public = {key: value for key, value in row.items() if key not in private}
-    return {**public, **{key: stamp(row[key]) for key in ("created", "started", "ended", "audio_deleted") if key in row}}
+    return {**public, "has_transcript": meetings.has_transcript(row),
+            **{key: stamp(row[key]) for key in ("created", "started", "ended", "audio_deleted") if key in row}}
 
 
 def _create_meeting(req: Request) -> Response:
@@ -1928,6 +1929,15 @@ def _meeting_clip(req: Request, meeting_id: str) -> Response:
     return Response(200, audio, {"Content-Type": "audio/wav", "Cache-Control": "no-store"})
 
 
+def _meeting_transcript_markdown(req: Request, meeting_id: str) -> Response:
+    try:
+        markdown = _meeting_call(meetings.markdown_document, meeting_id)
+    except OSError:
+        raise Refusal(500, "internal", "Could not read the meeting transcript.") from None
+    return Response(200, markdown.encode("utf-8"),
+                    {"Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "no-store"})
+
+
 def _meeting_speaker(req: Request, meeting_id: str) -> Response:
     body = _body(req)
     if ("name" in body) == ("merge_into" in body):
@@ -1962,6 +1972,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/meetings/{MEETING_ID}/finish", {"POST": _finish_meeting}),
     (rf"/meetings/{MEETING_ID}/reprocess", {"POST": _reprocess_meeting}),
     (rf"/meetings/{MEETING_ID}/clip", {"GET": _meeting_clip}),
+    (rf"/meetings/{MEETING_ID}/transcript\.md", {"GET": _meeting_transcript_markdown}),
     (rf"/meetings/{MEETING_ID}/speakers", {"POST": _meeting_speaker}),
     (r"/speakers", {"GET": _list_speakers}),
     (rf"/speakers/(?P<pid>{speakers.ID})/rename", {"POST": _rename_speaker}),
