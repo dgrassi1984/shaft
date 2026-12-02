@@ -37,6 +37,9 @@ public enum CarVoiceState: String, CaseIterable, Sendable {
     /// Mute (or Unmute) once the session runs; End always.
     public var canMute: Bool { self != .starting }
 
+    /// Send while it listens (or hears you): what you said goes now, and with sending on a pause off, only then.
+    public var canSend: Bool { self == .listening }
+
     /// The instances the car offers: those whose voice mode is on, in the server's order.
     public static func voiceInstances(_ rows: [InstanceRow]) -> [String] {
         rows.filter { $0.voiceMode == "on" }.map(\.name)

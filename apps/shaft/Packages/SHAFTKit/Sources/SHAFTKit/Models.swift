@@ -753,6 +753,9 @@ public struct SendResponse: Codable, Sendable, Equatable {
 /// `{"said": str}`: most actions' answer.
 public struct SaidResponse: Codable, Sendable, Equatable {
     public var said: String
+    /// Stop (§7.2): the stopped reply's id, as its stream events name it. Nil from any other action, or a server before
+    /// it said so.
+    public var reply: String?
 }
 
 public struct SeenResponse: Codable, Sendable, Equatable {

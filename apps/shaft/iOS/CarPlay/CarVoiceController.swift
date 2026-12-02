@@ -3,7 +3,8 @@ import SHAFTKit
 import UIKit
 
 /// One voice conversation on the car's screen: a voice control template over the list, driven by a
-/// `VoiceScreenModel` (the one the iPhone's voice screen uses), with Mute and End as its buttons and EN/IT in the bar.
+/// `VoiceScreenModel` (the one the iPhone's voice screen uses), with Mute, Send and End as its buttons, and EN/IT and
+/// Auto/Manual (whether a pause sends your turn, or only Send) in the bar.
 ///
 /// The screen says only the state, in a few words: nothing to read while driving. A start that fails becomes an alert
 /// with what is missing; Download fetches a missing speech model, OK ends.
@@ -26,7 +27,7 @@ final class CarVoiceController {
     private lazy var template: CPVoiceControlTemplate = {
         let made = CPVoiceControlTemplate(voiceControlStates: CarVoiceState.allCases.map { state($0) })
         if #available(iOS 26.4, *) {
-            made.trailingNavigationBarButtons = [languageButton()]
+            made.trailingNavigationBarButtons = [languageButton(), sendModeButton()]
         }
         return made
     }()
@@ -91,9 +92,13 @@ final class CarVoiceController {
             choseSystemVoice = false
         }
         let state = CarVoiceState(phase: phase, session: model.session?.state, muted: model.session?.muted)
-        if #available(iOS 26.4, *), let language = template.trailingNavigationBarButtons.first {
-            language.title = model.language == .en ? "EN" : "IT"
-            language.isEnabled = model.canSwitchLanguage
+        if #available(iOS 26.4, *) {
+            let bar = template.trailingNavigationBarButtons
+            if let language = bar.first {
+                language.title = model.language == .en ? "EN" : "IT"
+                language.isEnabled = model.canSwitchLanguage
+            }
+            if bar.count > 1 { bar[1].title = Self.sendModeTitle(model.autoSend) }
         }
         if wanted != state { NSLog("SHAFT CarPlay: voice %@ (%@)", state.rawValue, model.instance) }
         wanted = state
@@ -214,9 +219,18 @@ final class CarVoiceController {
         return made
     }
 
+    /// Mute, Send (while listening) and End, in that order. When the car takes fewer, End stays first, then Send.
     @available(iOS 26.4, *)
     private func buttons(_ state: CarVoiceState) -> [CPButton] {
         var buttons: [CPButton] = []
+        var send: CPButton?
+        if state.canSend {
+            let button = CPButton(image: CarVoiceImages.button("arrow.up.circle.fill")) { @Sendable [weak self] _ in
+                CarMain.run { self?.model.submit() }
+            }
+            button.title = "Send"
+            send = button
+        }
         if state.canMute {
             let muted = state == .muted
             let mute = CPButton(image: CarVoiceImages.button(muted ? "mic.fill" : "mic.slash.fill")) { @Sendable [weak self] _ in
@@ -230,9 +244,27 @@ final class CarVoiceController {
         }
         let end = CPButton(image: CarVoiceImages.button("xmark")) { @Sendable [weak self] _ in CarMain.run { self?.end() } }
         end.title = "End"
+        let room = CPVoiceControlState.maximumActionButtonCount
+        if let send {
+            if buttons.count + 2 > room { buttons.removeAll() }          // Mute goes first
+            if room >= 2 { buttons.append(send) }
+        }
         buttons.append(end)
-        return Array(buttons.prefix(CPVoiceControlState.maximumActionButtonCount))
+        return Array(buttons.suffix(max(1, room)))
     }
+
+    /// Auto: a pause sends your turn. Manual: only Send does. Tapping switches, and the iPhone keeps the choice.
+    @available(iOS 26.4, *)
+    private func sendModeButton() -> CPBarButton {
+        CPBarButton(title: Self.sendModeTitle(model.autoSend)) { @Sendable [weak self] _ in
+            CarMain.run {
+                guard let self else { return }
+                self.model.setAutoSend(!self.model.autoSend)
+            }
+        }
+    }
+
+    static func sendModeTitle(_ autoSend: Bool) -> String { autoSend ? "Auto" : "Manual" }
 
     @available(iOS 26.4, *)
     private func languageButton() -> CPBarButton {
