@@ -185,9 +185,11 @@ final class MeetingCapture: @unchecked Sendable {
     let framesLost = Atomic<Int>(0)
     let lastWriteError = Atomic<Int32>(0)
     let tapSilentFrames = Atomic<Int>(0)        // consecutive frames of exact-zero tap audio
-    let micSilentFrames = Atomic<Int>(0)
+    let micSilentFrames = Atomic<Int>(0)        // consecutive frames where the mic stayed below −70 dBFS
     /// The microphone's RMS in the last callback, as Float bits, for the meter.
-    let micLevel = Atomic<UInt32>(0)        // consecutive frames where the mic stayed below −70 dBFS
+    let micLevel = Atomic<UInt32>(0)
+    /// The system audio's (tap) RMS in the last callback, as Float bits, for the meter; 0 in person.
+    let systemLevel = Atomic<UInt32>(0)
     let micLoudWhileSilent = Atomic<Int>(0)     // frames in that stretch where the mic was above −50 dBFS
     // IO-thread-only state.
     var pendingGapReason = ""                    // set by a rebuild: why the next gap happened
@@ -371,6 +373,7 @@ final class MeetingCapture: @unchecked Sendable {
 
         let ch = Int(channels)
         var micSq: Float = 0
+        var sysSq: Float = 0
         var tapMax: Float = 0
         for i in 0..<frames {
             var mic: Float = 0, micN = 0, sys: Float = 0, sysN = 0
@@ -385,6 +388,7 @@ final class MeetingCapture: @unchecked Sendable {
             mic = micN > 0 ? mic / Float(micN) : 0
             sys = sysN > 0 ? sys / Float(sysN) : 0
             micSq += mic * mic
+            sysSq += sys * sys
             tapMax = max(tapMax, abs(sys))
             scratch[i * ch] = mic
             if ch == 2 { scratch[i * ch + 1] = sys }
@@ -406,6 +410,7 @@ final class MeetingCapture: @unchecked Sendable {
             micSilentFrames.store(0, ordering: .relaxed)
         }
         if online {
+            systemLevel.store((sysSq / Float(frames)).squareRoot().bitPattern, ordering: .relaxed)
             if tapMax == 0 {
                 tapSilentFrames.add(frames, ordering: .relaxed)
                 if (micSq / Float(frames)).squareRoot() > 0.003 { micLoudWhileSilent.add(frames, ordering: .relaxed) }
