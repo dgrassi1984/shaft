@@ -133,8 +133,8 @@ enum MacDevDriver {
         case "open":
             state.open(rest)
         case "thread":
-            guard let store = state.store, let name = state.selection?.instance, let index = Int(rest),
-                  let ids = store.threads(name)?.threads.map(\.id), ids.indices.contains(index - 1) else {
+            guard state.place == .chat, let store = state.store, let name = state.selection?.instance,
+                  let index = Int(rest), index > 0, let ids = store.threads(name)?.threads.map(\.id), ids.indices.contains(index - 1) else {
                 return log("no thread \(rest) for the instance shown")
             }
             state.open(ChatSelection(name, .thread(ids[index - 1])))
