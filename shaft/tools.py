@@ -433,10 +433,9 @@ class Toolbox:
                              for label in self.shared)
         base = self._path(path)
         top, prefix = self.root, ""
-        for label, folder in self.shared.items():
-            if base == folder or folder in base.parents:
-                top, prefix = folder, f"{SHARED}/{label}/"
-                break
+        parts = Path(path).parts
+        if self.shared and parts[:1] == (SHARED,):   # the folder its label names (_path checked it), even one inside another
+            top, prefix = self.shared[parts[1]], f"{SHARED}/{parts[1]}/"
         skip = {".git", "__pycache__", ".tmp", "logs", "secrets"}
         # Tens of thousands of files (an environment, a browser profile's caches): listed, not walked.
         bulky = {".venv", ".uv", ".browser"} - set(base.relative_to(top).parts)
