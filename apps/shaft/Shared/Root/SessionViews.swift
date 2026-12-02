@@ -373,6 +373,7 @@ struct ConversationStateMark: View {
     let waiting: String?
     let failed: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    fileprivate static let boxSize: CGFloat = 16
 
     var body: some View {
         Group {
@@ -390,8 +391,12 @@ struct ConversationStateMark: View {
                 Color.clear
             }
         }
-        .frame(width: 16, height: 16)
+        .frame(width: Self.boxSize, height: Self.boxSize)
         .accessibilityHidden(true)
+    }
+
+    static func shows(state: String, waiting: String?, failed: Bool) -> Bool {
+        waiting != nil || state == "waiting" || state == "replying" || failed
     }
 
     static func label(state: String, waiting: String?, failed: Bool) -> String {
@@ -409,7 +414,7 @@ private struct InstanceStateMark: View {
     var body: some View {
         let state = ConversationRowState(row: row, main: main)
         Group {
-            if state.waiting != nil || state.state == "waiting" || state.state == "replying" || state.failed {
+            if ConversationStateMark.shows(state: state.state, waiting: state.waiting, failed: state.failed) {
                 ConversationStateMark(state: state.state, waiting: state.waiting, failed: state.failed)
                     .font(.system(size: 13))
                     .scaleEffect(0.85)
@@ -438,18 +443,24 @@ private enum SidebarMetrics {
     static let compose: CGFloat = 20
     static let controlHeight: CGFloat = 24
     static let rowInsets = EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8)
-    /// A thread row ends where its instance's buttons start, so the times form one column.
-    static let threadTrailing: CGFloat = compose + chevron + 8
+    /// A Mac sidebar's table keeps 4 pt between rows whatever the insets: a thread's rail reaches half of it each way,
+    /// so the rails of consecutive threads join into one line.
+    static let railBleed: CGFloat = 2
+    static let pinTrailing: CGFloat = compose + chevron + 8
     #else
     static let state: CGFloat = 14
     static let chevron: CGFloat = 44
     static let compose: CGFloat = 44
     static let controlHeight: CGFloat = 44
     static let rowInsets = EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
-    /// A thread row has no buttons: reserving the instance row's two 44 pt buttons left an iPad sidebar's thread title
-    /// four letters (2026-11-15), so its time sits at the row's end instead.
-    static let threadTrailing: CGFloat = 8
+    /// An iOS sidebar list keeps 8 pt between rows whatever the insets: a thread's rail reaches half of it each way.
+    static let railBleed: CGFloat = 4
+    static let pinTrailing: CGFloat = 8
     #endif
+    static let threadInsets = EdgeInsets(top: 0, leading: rowInsets.leading, bottom: 0, trailing: rowInsets.trailing)
+    /// A thread's time sits at the row's end on every platform. Reserving the instance buttons cost the title
+    /// 34 pt on Mac and once left four letters on iPad (2026-11-15).
+    static let threadTrailing: CGFloat = 8
 }
 
 struct InstanceRowView: View {
@@ -814,7 +825,7 @@ struct InstancesList: View {
 
     private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
         ForEach(threads.threads) { thread in
-            threadRow(name, thread)
+            threadRow(name, thread, last: thread.id == threads.threads.last?.id)
         }
         .onMove { source, destination in
             moveRows(threads.threads.map(\.id), source: source, destination: destination) { id, after in
@@ -823,12 +834,12 @@ struct InstancesList: View {
         }
     }
 
-    private func threadRow(_ name: String, _ thread: ThreadRow) -> some View {
+    private func threadRow(_ name: String, _ thread: ThreadRow, last: Bool) -> some View {
         let tag = ChatSelection(name, .thread(thread.id))
-        return ThreadRowView(thread: thread)
+        return ThreadRowView(thread: thread, selected: place == .chat && selection == tag, last: last)
             .tag(tag)
             .help(thread.title)
-            .listRowInsets(SidebarMetrics.rowInsets)
+            .listRowInsets(SidebarMetrics.threadInsets)
             .listRowSeparator(.hidden)
             .listRowBackground(rowFill(selected: place == .chat && selection == tag))
             .contextMenu {
@@ -961,7 +972,7 @@ struct PinnedRowView: View {
                 .lineLimit(1)
         }
         .foregroundStyle(Color.textPrimary)
-        .padding(.trailing, SidebarMetrics.threadTrailing)
+        .padding(.trailing, SidebarMetrics.pinTrailing)
         .contentShape(Rectangle())
         #if os(macOS)
         .frame(minHeight: 24)
@@ -977,6 +988,8 @@ struct PinnedRowView: View {
 
 struct ThreadRowView: View {
     let thread: ThreadRow
+    var selected = false
+    var last = false
 
     var body: some View {
         HStack(spacing: SidebarMetrics.stateGap) {
@@ -1000,15 +1013,52 @@ struct ThreadRowView: View {
             #endif
         }
         .foregroundStyle(Color.textPrimary)
-        .padding(.leading, SidebarMetrics.nameIndent)
         .padding(.trailing, SidebarMetrics.threadTrailing)
         #if os(macOS)
-        .frame(minHeight: 24)
+        .frame(minHeight: 28)
         #else
         .frame(minHeight: 44)
         #endif
+        .background(alignment: .leading) {
+            ThreadRail(selected: selected, last: last, showsMark: ConversationStateMark.shows(
+                state: thread.state, waiting: thread.waiting, failed: thread.failed == true
+            ))
+            .frame(width: SidebarMetrics.state)
+            .padding(.vertical, -SidebarMetrics.railBleed)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(SidebarRowLabels.thread(thread))
+    }
+}
+
+private struct ThreadRail: View {
+    let selected: Bool
+    let last: Bool
+    let showsMark: Bool
+
+    var body: some View {
+        GeometryReader { row in
+            let height = row.size.height
+            let half = height / 2
+            let markClearance = ConversationStateMark.boxSize / 2 + 3
+            let splitLength = max(0, half - markClearance)
+            VStack(spacing: 0) {
+                segment.frame(height: showsMark ? splitLength : (last ? half : height))
+                if showsMark && !last {
+                    Spacer(minLength: 0)
+                    segment.frame(height: splitLength)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var segment: some View {
+        Capsule()
+            .fill(selected ? Color.brand : Color.textTertiary.opacity(0.5))
+            .frame(width: selected ? 2 : 1.5)
     }
 }
 
