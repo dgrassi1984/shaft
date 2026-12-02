@@ -531,7 +531,7 @@ struct TappedThreads: Identifiable {
 }
 
 extension View {
-    /// The document's column (spec §5): at most `Design.measure` wide and centred, with the screen's gutter, or the
+    /// The document's column (spec §5): at most the reading width (Settings → Appearance) wide and centred, with the screen's gutter, or the
     /// phone's in the narrow inspector, where a wider one would take a sixth of the text.
     func readingColumn() -> some View {
         modifier(ReadingColumn())
@@ -545,10 +545,11 @@ extension View {
 
 private struct ReadingColumn: ViewModifier {
     @State private var width: CGFloat = 0
+    private var style = ReadingStyle()
 
     func body(content: Content) -> some View {
         content
-            .frame(maxWidth: Design.measure, alignment: .leading)
+            .frame(maxWidth: style.measure, alignment: .leading)
             .padding(.horizontal, width > 0 && width < 400 ? Design.Space.s16 : Design.Space.gutter)
             .frame(maxWidth: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }

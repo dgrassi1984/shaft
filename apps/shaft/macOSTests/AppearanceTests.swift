@@ -83,6 +83,64 @@ struct AppearanceTests {
         let own = "Body\n```\ncode\n```"
         #expect(MarkdownAttributed.operatorText(own, scale: 1).text.isEqual(to: MarkdownAttributed.operatorText(own).text))
     }
+
+    @Test func readingChoicesRoundTripAndUnknownValuesUseTheDefault() {
+        for font in ReadingFont.allCases { #expect(ReadingFont.stored(font.rawValue) == font) }
+        for width in ReadingWidth.allCases { #expect(ReadingWidth.stored(width.rawValue) == width) }
+        for spacing in MessageSpacing.allCases { #expect(MessageSpacing.stored(spacing.rawValue) == spacing) }
+        for unknown in ["", "future-value", "SERIF"] {
+            #expect(ReadingFont.stored(unknown) == .standard)
+            #expect(ReadingWidth.stored(unknown) == .standard)
+            #expect(MessageSpacing.stored(unknown) == .standard)
+        }
+        // Standard is what the app drew before these choices existed.
+        #expect(ReadingWidth.standard.measure == Design.measure)
+        #expect(MessageSpacing.standard.turn == Design.Space.turn)
+        #expect(ReadingWidth.narrow.measure < ReadingWidth.standard.measure)
+        #expect(ReadingWidth.standard.measure < ReadingWidth.wide.measure)
+        #expect(MessageSpacing.compact.turn < MessageSpacing.standard.turn)
+        #expect(MessageSpacing.standard.turn < MessageSpacing.roomy.turn)
+    }
+
+    /// The typeface reaches the Mac's AppKit text (body, headings and the operator's own text), never code or tables,
+    /// and a serif rendering is cached apart from the default one.
+    @Test @MainActor func theTypefaceSetsBodyAndHeadingsButNotCodeOrTables() throws {
+        for design in [Font.Design.serif, .rounded] {
+            let rendered = MarkdownAttributed.render(markdown, design: design.systemDesign)
+            let plain = MarkdownAttributed.render(markdown)
+            for word in ["Body", "Heading"] {
+                let font = try font(word, in: rendered)
+                #expect(font.fontName != (try self.font(word, in: plain)).fontName, "\(word) in \(design)")
+                #expect(abs(font.pointSize - (try self.font(word, in: plain)).pointSize) < 0.01)
+            }
+            for word in ["inline", "let value", "Cell"] {
+                #expect(try font(word, in: rendered) == (try self.font(word, in: plain)), "\(word) in \(design)")
+            }
+            let own = MarkdownAttributed.operatorText("Body\n```\ncode\n```", design: design.systemDesign)
+            #expect(try font("Body", in: own).fontName != font("Body", in: MarkdownAttributed.operatorText("Body")).fontName)
+            #expect(try font("code", in: own).fontName == font("code", in: MarkdownAttributed.operatorText("Body\n```\ncode\n```")).fontName)
+        }
+        let key = { (design: NSFontDescriptor.SystemDesign) in
+            RenderCache.Key(source: "Body", markdown: true, scale: 1, appearance: .aqua, design: design)
+        }
+        #expect(key(.serif) != key(.default))
+        #expect(key(.default) == RenderCache.Key(source: "Body", markdown: true, scale: 1, appearance: .aqua))
+    }
+
+    /// A message is never laid out wider than the reading width chosen (the feed's column and the composer's).
+    @Test @MainActor func aMessageIsNoWiderThanTheReadingWidth() {
+        let long = String(repeating: "A long line of text that wraps. ", count: 60)
+        let measure = MarkdownAttributed.Measure(MarkdownAttributed.render(long))
+        for width in ReadingWidth.allCases {
+            let size = measure.size(for: ProposedViewSize(width: 2000, height: nil), hugging: true, limit: width.measure)
+            #expect(size.width <= width.measure, "\(width)")
+        }
+        let narrow = measure.size(for: ProposedViewSize(width: 2000, height: nil), hugging: false,
+                                  limit: ReadingWidth.narrow.measure)
+        let wide = measure.size(for: ProposedViewSize(width: 2000, height: nil), hugging: false,
+                                limit: ReadingWidth.wide.measure)
+        #expect(narrow.height > wide.height)
+    }
 }
 
 struct SidebarRowPresentationTests {

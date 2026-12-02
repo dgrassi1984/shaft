@@ -38,7 +38,7 @@ struct MessageTextView: NSViewRepresentable {
     let source: String
     let markdown: Bool
     var document: MessageDocument?
-    @AppStorage(ChatTextSize.storageKey) private var rawSize = ChatTextSize.system.rawValue
+    private var style = ReadingStyle()
     @Environment(\.messageMenu) private var menu
     @Environment(ChatScreenModel.self) private var screen
 
@@ -53,11 +53,12 @@ struct MessageTextView: NSViewRepresentable {
         context.coordinator.screen = screen
         context.coordinator.menu = menu
         context.coordinator.document = document
-        context.coordinator.show(source, markdown: markdown, scale: ChatTextSize.stored(rawSize).scale)
+        context.coordinator.show(source, markdown: markdown, scale: style.size.scale,
+                                 design: style.font.design.systemDesign)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageNSView, context: Context) -> CGSize? {
-        nsView.size(for: proposal, hugging: !markdown)
+        nsView.size(for: proposal, hugging: !markdown, limit: style.measure)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(screen: screen) }
@@ -69,7 +70,7 @@ struct MessageTextView: NSViewRepresentable {
         var menu: MessageMenuContext?
         var document: MessageDocument?
         weak var view: MessageNSView?
-        private var shown: (source: String, markdown: Bool, scale: CGFloat)?
+        private var shown: (source: String, markdown: Bool, scale: CGFloat, design: NSFontDescriptor.SystemDesign)?
 
         init(screen: ChatScreenModel) { self.screen = screen }
 
@@ -78,21 +79,22 @@ struct MessageTextView: NSViewRepresentable {
         }
 
         /// Draw `source` unless it is what is shown: a refresh of the feed keeps a selection made meanwhile.
-        func show(_ source: String, markdown: Bool, scale: CGFloat) {
-            guard shown?.source != source || shown?.markdown != markdown || shown?.scale != scale, let view else {
+        func show(_ source: String, markdown: Bool, scale: CGFloat, design: NSFontDescriptor.SystemDesign = .default) {
+            guard shown?.source != source || shown?.markdown != markdown || shown?.scale != scale
+                    || shown?.design != design, let view else {
                 view?.updateReplyButton()
                 return
             }
-            shown = (source, markdown, scale)
+            shown = (source, markdown, scale, design)
             let appearance = view.effectiveAppearance
             let comments = document != nil
             view.isDocument = comments
             let key = RenderCache.Key(source: source, markdown: markdown, scale: scale, appearance: appearance.name,
-                                      comments: comments)
+                                      comments: comments, design: design)
             appearance.performAsCurrentDrawingAppearance {
                 view.show(RenderCache.rendered(key) {
-                    markdown ? MarkdownAttributed.render(source, scale: scale, comments: comments)
-                             : MarkdownAttributed.operatorText(source, scale: scale)
+                    markdown ? MarkdownAttributed.render(source, scale: scale, design: design, comments: comments)
+                             : MarkdownAttributed.operatorText(source, scale: scale, design: design)
                 })
             }
         }
@@ -101,7 +103,7 @@ struct MessageTextView: NSViewRepresentable {
         func appearanceChanged() {
             guard let previous = shown else { return }
             shown = nil
-            show(previous.source, markdown: previous.markdown, scale: previous.scale)
+            show(previous.source, markdown: previous.markdown, scale: previous.scale, design: previous.design)
         }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
@@ -254,8 +256,8 @@ final class MessageNSView: NSView {
         measure.layout(width: width).size
     }
 
-    func size(for proposal: ProposedViewSize, hugging: Bool) -> CGSize {
-        measure.size(for: proposal, hugging: hugging)
+    func size(for proposal: ProposedViewSize, hugging: Bool, limit: CGFloat = Design.measure) -> CGSize {
+        measure.size(for: proposal, hugging: hugging, limit: limit)
     }
 
     func show(_ rendered: MarkdownAttributed.Rendered) {

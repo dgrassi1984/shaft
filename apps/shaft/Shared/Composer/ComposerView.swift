@@ -23,6 +23,8 @@ struct ComposerView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    /// The composer is as wide as the feed's column above it (Settings → Appearance → Reading width).
+    private var readingStyle = ReadingStyle()
     @ScaledMetric(relativeTo: .body) private var scaledDisc: CGFloat = 32
     @State private var textHeight: CGFloat = 40
     @State private var picking = false
@@ -106,7 +108,7 @@ struct ComposerView: View {
                 Color.clear.glassSurface(in: RoundedRectangle(cornerRadius: Design.Radius.composer, style: .continuous))
             }
         }
-        .frame(maxWidth: Design.measure)
+        .frame(maxWidth: readingStyle.measure)
         .padding(.horizontal, Design.Space.gutter)
         .padding(.vertical, Design.Space.s8)
         .frame(maxWidth: .infinity)

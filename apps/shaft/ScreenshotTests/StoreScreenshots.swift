@@ -71,7 +71,8 @@ final class StoreScreenshots: XCTestCase {
     }
 
     /// What the review notes tell App Review: the demo's Settings say so, link the privacy policy, and Leave the demo
-    /// goes back to the pairing screen. No screenshot.
+    /// goes back to the pairing screen. Settings is a list of panes; each opens on its own. Writes settings-*.png (not
+    /// store screenshots) for the panes on the way.
     func testSettingsLeaveTheDemo() throws {
         let demo = app.buttons["Try the demo"]
         XCTAssertTrue(demo.waitForExistence(timeout: 10))
@@ -80,17 +81,40 @@ final class StoreScreenshots: XCTestCase {
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.tap()
+        for pane in ["General", "Appearance", "Notifications", "Server", "This device"] {
+            XCTAssertTrue(app.buttons[pane].waitForExistence(timeout: 5), "Settings lists \(pane)")
+        }
+        XCTAssertFalse(app.buttons["Instances"].exists, "The demo has no paused instances to manage")
+        shot("settings-list")
+
+        app.buttons["General"].tap()
+        XCTAssertTrue(app.buttons["Privacy policy"].waitForExistence(timeout: 5) || app.links["Privacy policy"].exists)
+        back()
+
+        app.buttons["Appearance"].tap()
+        XCTAssertTrue(app.staticTexts["Typeface"].waitForExistence(timeout: 5) || app.buttons["Serif"].exists)
+        shot("settings-appearance")
+        back()
+
+        app.buttons["Server"].tap()
         XCTAssertTrue(app.staticTexts["Demo (sample data)"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Privacy policy"].exists || app.links["Privacy policy"].exists)
-        // Leave the demo is the form's last row: below the fold on a smaller phone, where XCUITest still calls it
-        // hittable, so scroll the form to its end first.
-        let form = app.collectionViews.containing(.staticText, identifier: "Demo (sample data)").firstMatch
-        form.swipeUp()
-        form.swipeUp()
+        back()
+
+        app.buttons["This device"].tap()
         let leave = app.buttons["Leave the demo"]
+        XCTAssertTrue(leave.waitForExistence(timeout: 5))
+        shot("settings-device")
         leave.tap()
         if !app.buttons["Try the demo"].waitForExistence(timeout: 10) { dump("leave-after"); shot("leave-after") }
         XCTAssertTrue(app.buttons["Try the demo"].exists, "Leaving returns to pairing")
+    }
+
+    /// Back from a pane to the list of panes.
+    private func back() {
+        let back = app.navigationBars.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        sleep(1)
     }
 
     /// The phone's conversation switcher; on iPad the sidebar is already there.

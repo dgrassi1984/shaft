@@ -9,7 +9,7 @@ import SwiftUI
 struct MarkdownText: View {
     let source: String
     var theme: Theme = .shaft
-    @AppStorage(ChatTextSize.storageKey) private var rawSize = ChatTextSize.system.rawValue
+    private var style = ReadingStyle()
     /// A reply still arriving: nothing here may cost a frame per token, so its code stays plain and its tables as sent.
     @Environment(\.markdownStreaming) private var streaming
 
@@ -17,9 +17,14 @@ struct MarkdownText: View {
         Markdown(streaming ? AgentMarkdown.normalized(source) : TableColumns.aligned(AgentMarkdown.normalized(source)))
             .markdownTheme(theme)
             .markdownCodeSyntaxHighlighter(CodeColours(plain: streaming))
+            .markdownTextStyle {
+                FontFamily(.system(style.font.design))
+                #if os(macOS)
+                FontSize(.em(style.size.scale))
+                #endif
+            }
             #if os(macOS)
-            .markdownTextStyle { FontSize(.em(ChatTextSize.stored(rawSize).scale)) }
-            .environment(\.markdownTextScale, ChatTextSize.stored(rawSize).scale)
+            .environment(\.markdownTextScale, style.size.scale)
             #endif
     }
 }
@@ -324,6 +329,9 @@ struct CopyButton: View {
 /// plain text with its line breaks.
 struct OperatorTextView: View {
     let text: String
+    private var style = ReadingStyle()
+
+    init(text: String) { self.text = text }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
@@ -351,5 +359,6 @@ struct OperatorTextView: View {
                 }
             }
         }
+        .fontDesign(style.font.design)
     }
 }

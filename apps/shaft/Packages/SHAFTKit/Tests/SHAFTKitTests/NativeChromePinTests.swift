@@ -208,7 +208,7 @@ struct NativeChromePinTests {
         // At rest the last line stands clear of the fade: the foot (the feed's end, scrolled to by id) is the margin.
         let feed = try shared("Shared/Feed/FeedView.swift")
         #expect(feed.contains(".padding(.top, metrics.fade)"))
-        #expect(feed.contains("Color.clear.frame(height: metrics.fade - Design.Space.turn + 1).id(Self.bottomID)"))
+        #expect(feed.contains("Color.clear.frame(height: max(metrics.fade - style.spacing.turn + 1, 1)).id(Self.bottomID)"))
     }
 
     /// Bug: the 3 pt bar ran past the time and icons to the end of their 28 pt target.
@@ -373,7 +373,8 @@ struct NativeChromePinTests {
             return found
         }
         for path in ["Shared/Settings/InstanceSettingsView.swift", "Shared/Settings/ServerSection.swift",
-                     "Shared/Settings/ServerKeysSection.swift", "Shared/Root/SessionViews.swift"] {
+                     "Shared/Settings/ServerKeysSection.swift", "Shared/Settings/SettingsView.swift",
+                     "Shared/Settings/AppearancePane.swift"] {
             let source = try shared(path)
             #expect(offenders(source).isEmpty,
                     "Attach presentation and load modifiers to a single row or the Form in \(path): \(offenders(source))")
@@ -394,7 +395,7 @@ struct NativeChromePinTests {
     }
 
     @Test func theServerSectionIsSharedByBothSettingsScreens() throws {
-        for path in ["Shared/Root/SessionViews.swift", "Shared/Settings/InstanceSettingsView.swift"] {
+        for path in ["Shared/Settings/SettingsView.swift", "Shared/Settings/InstanceSettingsView.swift"] {
             let source = try shared(path)
             #expect(source.contains("ServerSection(store: services, confirming: $confirmingRestart)"))
             #expect(source.contains(".modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))"))

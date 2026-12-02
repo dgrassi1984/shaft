@@ -68,7 +68,8 @@ struct MacLayoutPinTests {
 
     /// Bug: Settings' Unpair and Forget were tinted pills inside a row. Paused instances' Resume is text too.
     @Test func settingsActionsAreText() throws {
-        let settings = try source("Shared/Root/SessionViews.swift")
+        let settings = try source("Shared/Settings/SettingsView.swift")
         #expect(settings.components(separatedBy: ".rowTextButton()").count == 4)
+        #expect(try source("Shared/Settings/AppearancePane.swift").contains(".rowTextButton()"))
     }
 }

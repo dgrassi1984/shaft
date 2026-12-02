@@ -28,6 +28,8 @@ struct FeedView: View {
     @State private var toTop = false
 
     private var metrics = FeedMetrics()
+    /// The reading width and the space between turns (Settings → Appearance).
+    private var style = ReadingStyle()
 
     /// The foot of the feed: its end is the feed's end.
     private static let bottomID = "feed-bottom"
@@ -37,14 +39,14 @@ struct FeedView: View {
         ScrollView {
             // Lazy: a chat opens with only the rows on screen built (each message's text is rendered and measured as
             // it is built: 80 turns of real answers held the main thread 650 ms per switch when all were built).
-            LazyVStack(alignment: .leading, spacing: Design.Space.turn) {
+            LazyVStack(alignment: .leading, spacing: style.spacing.turn) {
                 if !screen.archived && rows.allSatisfy({ if case .day = $0 { true } else { false } }) {
                     EmptyChat(instance: feed.instance, main: screen.chat.ref.isFrom).padding(.horizontal, Design.Space.gutter)
                 }
                 ForEach(rows) { row in
                     // Each row keeps its own margins, capped and centred on the column (spec §5).
                     FeedRowView(row: row, archived: screen.archived)
-                        .frame(maxWidth: Design.measure, alignment: .leading)
+                        .frame(maxWidth: style.measure, alignment: .leading)
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, Design.Space.gutter)
                         .id(row.id)
@@ -60,7 +62,7 @@ struct FeedView: View {
                 }
                 // The foot: the feed's end is this view's end, so scrolling to it by id lands on the very end. At rest at
                 // either end nothing lies in the fades (`feedEdges`): the turn's spacing above counts towards the foot.
-                Color.clear.frame(height: metrics.fade - Design.Space.turn + 1).id(Self.bottomID)
+                Color.clear.frame(height: max(metrics.fade - style.spacing.turn + 1, 1)).id(Self.bottomID)
             }
             .padding(.top, metrics.fade)
             .scrollTargetLayout()

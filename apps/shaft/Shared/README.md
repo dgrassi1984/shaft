@@ -6,9 +6,9 @@ Everything here compiles for iOS and macOS; what differs per platform sits behin
 
 | Folder | What |
 |---|---|
-| `Design/` | tokens and `Appearance.swift`: per-device theme and reading text size, the Appearance settings section |
-| `Root/` | `SessionRoot` (startup error, pairing, or the paired app with the instances store in the environment), `PairingView`, `SettingsView`, `InstancesList` and its rows (an instance, its open threads, From *instance*, New thread), `ChatSelection` |
-| `Settings/` | `InstanceSettingsView` (server settings for one instance), `ServerSection` (API restart and scheduler drain, shared with app settings through `session.store.services`; on the Mac also Update server and Use SHAFT from iPhone/iPad: `PhoneAccessRows.swift`, which adds Tailscale to a local-only install), and `UpdateServer.swift` (the Mac's Update server rows, and `NeedsNewerServer`, shown in place of the session when the server is older than the app needs: docs/app-api.md §19) |
+| `Design/` | tokens and `Appearance.swift`: the per-device appearance choices (theme, reading text size, typeface, reading width, message spacing) and `ReadingStyle`, which every view that draws reading content holds |
+| `Root/` | `SessionRoot` (startup error, pairing, or the paired app with the instances store in the environment), `PairingView`, `InstancesList` and its rows (an instance, its open threads, From *instance*, New thread), `ChatSelection` |
+| `Settings/` | `SettingsView` (the app's Settings: a sidebar of panes, General, Appearance, Notifications, Instances, Server, Server keys on the Mac and This device, with search; the same list pushes each pane on iPhone and in the iPad's sheet; General and Appearance only before pairing), `AppearancePane` (a live preview, theme thumbnails, text size, typeface, reading width, message spacing, Restore defaults), `InstanceSettingsView` (server settings for one instance), `ServerSection` (API restart and scheduler drain, shared with app settings through `session.store.services`; on the Mac also Update server and Use SHAFT from iPhone/iPad: `PhoneAccessRows.swift`, which adds Tailscale to a local-only install), and `UpdateServer.swift` (the Mac's Update server rows, and `NeedsNewerServer`, shown in place of the session when the server is older than the app needs: docs/app-api.md §19) |
 | `Chat/` | `ChatScreen` (header, feed, composer, sheets; the long-poll while visible and active; watching only while uncovered; seen marks while shown, `away`, seen, the new-reply announcement, drops), `ChatScreenModel` (sheets, focus requests, message actions, a send asked for by a menu), `ChatShell` (Documents and Cycles beside the chat), the sheets (Select text, a thumb's reason, earlier chats), `ArchivedChatView` (an earlier chat pushed over the current one) |
 | `Feed/` | `FeedView` (pinned to the bottom until scrolled up, Latest and New below in the bar above the composer, Show the N earlier messages), a view per item kind (§4.4) and per row after them (live reply, queued, pending feedback and edits, not sent) |
 | `Composer/` | quote cards with their answers, attachment chips, the field, Send or Stop, and a "More ways to send" chevron beside Send once there is text or other draft content (Queue after reply / Next cycle); these choices also stay in + and, on iOS, a long press on Send |
@@ -38,7 +38,7 @@ earlier chat. A notification opens the thread it names. A server before threads 
 `/app/v1/threads/<n>`: that instance keeps its one chat and New chat, as before, and is not asked again this session.
 
 If the initial chat list cannot load, the chat area shows the error, Retry and Settings on all three devices.
-The store keeps trying every few seconds while active; Retry restarts that loop immediately. Settings offers Appearance before pairing, plus Unpair
+The store keeps trying every few seconds while active; Retry restarts that loop immediately. Settings offers General and Appearance before pairing; This device has Unpair
 and "Forget the pairing here only" when the server cannot be reached.
 
 In a current chat, "Settings for <name>" is first in ⋯ and also in the title's model/spend popover. It opens a

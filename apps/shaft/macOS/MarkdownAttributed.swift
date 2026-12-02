@@ -92,8 +92,9 @@ enum MarkdownAttributed {
     /// each becomes a soft highlight, a link to its threads; its real links carry their own colour, since the text view
     /// draws no link style of its own there (a passage must not look like a link).
     static func render(_ markdown: String, font: NSFont = .preferredFont(forTextStyle: .body),
-                       scale: CGFloat = 1, comments: Bool = false) -> Rendered {
-        let font = scale == 1 ? font : (NSFont(descriptor: font.fontDescriptor, size: font.pointSize * scale) ?? font)
+                       scale: CGFloat = 1, design: NSFontDescriptor.SystemDesign = .default,
+                       comments: Bool = false) -> Rendered {
+        let font = reading(font, scale: scale, design: design)
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full,
                                                               failurePolicy: .returnPartiallyParsedIfPossible)
         guard let parsed = try? AttributedString(markdown: TableColumns.aligned(AgentMarkdown.normalized(markdown)), options: options) else {
@@ -101,7 +102,8 @@ enum MarkdownAttributed {
                                                                                 .foregroundColor: MacColor.textPrimary])
             return finish(text: text, codeBlocks: [], tables: [], scale: scale)
         }
-        var builder = Builder(font: font, scale: scale, streamingCode: endsInsideCodeFence(markdown), comments: comments)
+        var builder = Builder(font: font, scale: scale, design: design, streamingCode: endsInsideCodeFence(markdown),
+                              comments: comments)
         for run in parsed.runs {
             builder.add(String(parsed[run.range].characters), intent: run.presentationIntent,
                         inline: run.inlinePresentationIntent, link: run.link)
@@ -112,8 +114,8 @@ enum MarkdownAttributed {
     /// Plain text as the operator wrote it (`OperatorText`): quoted lines as a quote, fenced code as code, the rest
     /// with its line breaks. Not Markdown (§4.4 `user.text`).
     static func operatorText(_ text: String, font: NSFont = .preferredFont(forTextStyle: .body),
-                             scale: CGFloat = 1) -> Rendered {
-        let font = scale == 1 ? font : (NSFont(descriptor: font.fontDescriptor, size: font.pointSize * scale) ?? font)
+                             scale: CGFloat = 1, design: NSFontDescriptor.SystemDesign = .default) -> Rendered {
+        let font = reading(font, scale: scale, design: design)
         let out = NSMutableAttributedString()
         var codeBlocks: [CodeBlock] = []
         let blocks = OperatorText.blocks(text)
@@ -145,6 +147,21 @@ enum MarkdownAttributed {
             }
         }
         return finish(text: out, codeBlocks: codeBlocks, tables: [], scale: scale)
+    }
+
+    /// The reading font: `font` at the reading scale, in the typeface chosen in Settings → Appearance (ReadingFont).
+    static func reading(_ font: NSFont, scale: CGFloat, design: NSFontDescriptor.SystemDesign) -> NSFont {
+        guard scale != 1 || design != .default else { return font }
+        let descriptor = design == .default ? font.fontDescriptor
+            : (font.fontDescriptor.withDesign(design) ?? font.fontDescriptor)
+        return NSFont(descriptor: descriptor, size: font.pointSize * scale) ?? font
+    }
+
+    /// A system font of that size and weight in the reading typeface: a heading's.
+    static func reading(size: CGFloat, weight: NSFont.Weight, design: NSFontDescriptor.SystemDesign) -> NSFont {
+        let font = NSFont.systemFont(ofSize: size, weight: weight)
+        guard design != .default, let descriptor = font.fontDescriptor.withDesign(design) else { return font }
+        return NSFont(descriptor: descriptor, size: size) ?? font
     }
 
     static func codeFont(_ font: NSFont) -> NSFont {
@@ -248,6 +265,7 @@ enum MarkdownAttributed {
     private struct Builder {
         let font: NSFont
         let scale: CGFloat
+        let design: NSFontDescriptor.SystemDesign
         /// The source stops inside its last fenced block.
         let streamingCode: Bool
         /// A document's text, with its commented passages marked (`render`'s `comments`).
@@ -278,10 +296,12 @@ enum MarkdownAttributed {
             var end: Int?
         }
 
-        init(font: NSFont, scale: CGFloat, streamingCode: Bool, comments: Bool = false) {
+        init(font: NSFont, scale: CGFloat, design: NSFontDescriptor.SystemDesign = .default, streamingCode: Bool,
+             comments: Bool = false) {
             self.comments = comments
             self.font = font
             self.scale = scale
+            self.design = design
             self.streamingCode = streamingCode
         }
 
@@ -535,7 +555,7 @@ enum MarkdownAttributed {
                     default: (1.02, .semibold)
                     }
                     let heading = (size * scale).rounded()
-                    style.font = .systemFont(ofSize: heading, weight: weight)
+                    style.font = MarkdownAttributed.reading(size: heading, weight: weight, design: design)
                     paragraph.paragraphSpacingBefore = heading * Design.Text.headingSpaceAbove
                     paragraph.paragraphSpacing = heading * Design.Text.headingSpaceBelow
                 case .codeBlock(let language):
@@ -724,11 +744,12 @@ extension MarkdownAttributed {
 
         /// Minimum probes must not feed a content-dependent minimum into AppKit's split-view constraints.
         /// Operator chips hug at real widths; ChipColumn supplies their column's width.
-        func size(for proposal: ProposedViewSize, hugging: Bool) -> CGSize {
+        /// `limit`: the reading column's widest (Settings → Appearance → Reading width).
+        func size(for proposal: ProposedViewSize, hugging: Bool, limit: CGFloat = Design.measure) -> CGSize {
             guard let width = proposal.width, width.isFinite, width > 0 else {
                 return CGSize(width: 1, height: layout(width: 1).size.height)
             }
-            let measured = layout(width: min(width, Design.measure)).size
+            let measured = layout(width: min(width, limit)).size
             return CGSize(width: hugging ? measured.width : width, height: measured.height)
         }
 
@@ -820,12 +841,14 @@ enum RenderCache {
         let appearance: NSAppearance.Name
         /// A document's text (`render`'s `comments`).
         var comments = false
+        /// The reading typeface (`render`'s `design`).
+        var design: NSFontDescriptor.SystemDesign = .default
 
         /// The source's exact bytes: String equality is canonical, so "é" written two ways would share one rendering
         /// and Copy code would hand back the other message's characters.
         static func == (lhs: Key, rhs: Key) -> Bool {
             lhs.markdown == rhs.markdown && lhs.comments == rhs.comments && lhs.scale == rhs.scale && lhs.appearance == rhs.appearance
-                && lhs.source.utf8.elementsEqual(rhs.source.utf8)
+                && lhs.design == rhs.design && lhs.source.utf8.elementsEqual(rhs.source.utf8)
         }
 
         func hash(into hasher: inout Hasher) {
@@ -833,6 +856,7 @@ enum RenderCache {
             hasher.combine(comments)
             hasher.combine(scale)
             hasher.combine(appearance)
+            hasher.combine(design.rawValue)
             for byte in source.utf8 { hasher.combine(byte) }
         }
     }
