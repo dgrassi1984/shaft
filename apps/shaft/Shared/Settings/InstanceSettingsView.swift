@@ -208,43 +208,17 @@ private struct InstanceAccessSection: View {
     @State private var folderPath = ""
 
     var body: some View {
-        Group {
-            #if os(macOS)
-            accessSection
-            #else
-            if access == nil || access?.claudeNotes != nil || access?.folders != nil { accessSection }
-            #endif
-        }
-        .task { await load() }
-    }
-
-    private var accessSection: some View {
         Section {
             if let access {
-                if access.claudeNotes != nil {
-                    Toggle("Notes from Claude", isOn: Binding(
-                        get: { self.access?.claudeNotes == true },
-                        set: { setGrant(AccessGrant(grant: "claude", action: $0 ? "grant" : "revoke")) }
-                    ))
-                    .disabled(saving)
-                }
-                if access.reminders != nil {
-                    Toggle("Reminders", isOn: Binding(
-                        get: { self.access?.reminders == true },
-                        set: { setGrant(AccessGrant(grant: "reminders", action: $0 ? "grant" : "revoke")) }
-                    ))
-                    .disabled(saving)
-                }
-                #if os(macOS)
                 ForEach(access.googleAccounts, id: \.alias) { account in
-                    Toggle("Meetings (\(account.alias))", isOn: Binding(
-                        get: { self.access?.meetings?.contains { $0.account == account.alias } == true },
-                        set: { setGrant(.meetings(alias: account.alias, action: $0 ? "grant" : "revoke")) }
-                    ))
+                    GoogleAccountAccess(client: client, instance: instance, account: account, access: access) {
+                        setGrants($0)
+                    }
                     .disabled(saving)
                 }
                 if access.googleAccounts.isEmpty {
-                    Text("No Google accounts configured.").foregroundStyle(Color.textSecondary)
+                    Text("No Google account signed in: set it up from the Mac app's setup or `shaft google login`.")
+                        .foregroundStyle(Color.textSecondary)
                 }
                 Toggle("Meetings (unfiled)", isOn: Binding(
                     get: { self.access?.meetingsUnfiled == true },
@@ -264,7 +238,20 @@ private struct InstanceAccessSection: View {
                         Text("Shortcuts: \(problem)").foregroundStyle(Color.textSecondary)
                     }
                 }
-                #endif
+                if access.claudeNotes != nil {
+                    Toggle("Notes from Claude", isOn: Binding(
+                        get: { self.access?.claudeNotes == true },
+                        set: { setGrant(AccessGrant(grant: "claude", action: $0 ? "grant" : "revoke")) }
+                    ))
+                    .disabled(saving)
+                }
+                if access.reminders != nil {
+                    Toggle("Reminders", isOn: Binding(
+                        get: { self.access?.reminders == true },
+                        set: { setGrant(AccessGrant(grant: "reminders", action: $0 ? "grant" : "revoke")) }
+                    ))
+                    .disabled(saving)
+                }
                 if let folders = access.folders { sharedFolders(folders) }
                 if saving { ProgressView().controlSize(.small) }
             } else if error == nil {
@@ -283,13 +270,11 @@ private struct InstanceAccessSection: View {
                 if access?.claudeNotes != nil {
                     Text("Your Claude sessions (Claude Desktop, Claude Code) can leave notes in its inbox; it reads them at its next wake.")
                 }
-                #if os(macOS)
                 Text("A Meetings grant lets the instance read all ready transcripts filed under that account.")
                 Text("A Meetings (unfiled) grant lets the instance read ready transcripts from meetings without an account.")
                 if access?.shortcutsAvailable != nil {
                     Text("A Shortcut grant lets the instance run that shortcut on the server Mac, as you, whenever it chooses.")
                 }
-                #endif
                 if access?.folders != nil {
                     Text("Shared folders are read-only; the instance sees each one as shared/<name>/ from its next run.")
                 }
@@ -297,6 +282,7 @@ private struct InstanceAccessSection: View {
             .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
+        .task { await load() }
     }
 
     @ViewBuilder
@@ -384,7 +370,7 @@ private struct InstanceAccessSection: View {
     }
 
     private func setGrants(_ grants: [AccessGrant], onSuccess: (() -> Void)? = nil) {
-        guard !saving else { return }
+        guard !saving, !grants.isEmpty else { return }
         saving = true
         error = nil
         Task {
@@ -397,6 +383,204 @@ private struct InstanceAccessSection: View {
             } catch {
                 self.error = APIError.from(error)?.message
             }
+        }
+    }
+}
+
+private struct GoogleAccountAccess: View {
+    let client: APIClient
+    let instance: String
+    let account: AccessResponse.GoogleAccount
+    let access: AccessResponse
+    let setGrants: ([AccessGrant]) -> Void
+
+    @State private var choosingLabels = false
+    @State private var draftsWithoutMail = false
+    @State private var labels: [String]?
+    @State private var labelsError: String?
+    @State private var showsCalendars = false
+    @State private var calendars: [GoogleCalendars.Calendar]?
+    @State private var calendarsError: String?
+    @State private var confirmingMailbox = false
+    @State private var confirmingDrive = false
+
+    private var alias: String { account.alias }
+    private var heldMailMode: AccessChanges.MailMode { AccessChanges.mailMode(alias: alias, current: access) }
+    private var mailMode: AccessChanges.MailMode {
+        heldMailMode == .off && choosingLabels ? .labels : heldMailMode
+    }
+    private var draftsOn: Bool {
+        heldMailMode == .off ? draftsWithoutMail : AccessChanges.mailDraftsOn(alias: alias, current: access)
+    }
+    private var driveReach: AccessChanges.DriveReach { AccessChanges.driveReach(alias: alias, current: access) }
+
+    var body: some View {
+        Text("\(alias) · \(account.address)").font(.headline)
+        mailRows
+        DisclosureGroup("Calendar", isExpanded: $showsCalendars) {
+            calendarRows
+        }
+        .task(id: showsCalendars) {
+            if showsCalendars, calendars == nil { await loadCalendars() }
+        }
+        driveRow
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Toggle("Google Chat", isOn: Binding(
+                get: { access.chat.contains { $0.account == alias } },
+                set: { setGrants(AccessChanges.chat(alias: alias, on: $0)) }
+            ))
+            footer("Revoking Google Chat deletes its downloaded copies.")
+        }
+        Toggle("Meetings (\(alias))", isOn: Binding(
+            get: { access.meetings?.contains { $0.account == alias } == true },
+            set: { setGrants([.meetings(alias: alias, action: $0 ? "grant" : "revoke")]) }
+        ))
+    }
+
+    @ViewBuilder
+    private var mailRows: some View {
+        let showsLabels = mailMode == .labels
+        Picker("Mail", selection: Binding(get: { mailMode }, set: chooseMailMode)) {
+            Text("Off").tag(AccessChanges.MailMode.off)
+            Text("Chosen labels").tag(AccessChanges.MailMode.labels)
+            Text("Whole mailbox").tag(AccessChanges.MailMode.all)
+        }
+        .confirmationDialog("Allow whole mailbox?", isPresented: $confirmingMailbox, titleVisibility: .visible) {
+            Button("Allow whole mailbox") {
+                setGrants(AccessChanges.mailMode(alias: alias, to: .all, current: access,
+                                                 writableWhenEmpty: draftsWithoutMail))
+            }
+        } message: {
+            Text("\(instance) will read every email of \(account.address) except drafts, spam and trash.")
+        }
+        .task(id: showsLabels) {
+            if showsLabels, labels == nil { await loadLabels() }
+        }
+        if showsLabels {
+            let held = access.mail.filter { $0.account == alias && !$0.isWholeMailbox }.map(\.label)
+            let available = labels ?? []
+            ForEach(available + held.filter { !available.contains($0) }, id: \.self) { label in
+                Toggle(label, isOn: Binding(
+                    get: { held.contains(label) },
+                    set: { on in
+                        choosingLabels = true
+                        draftsWithoutMail = draftsOn
+                        setGrants(AccessChanges.mailLabel(alias: alias, label: label, on: on, current: access,
+                                                          writableWhenEmpty: draftsWithoutMail))
+                    }
+                ))
+            }
+            if let labelsError {
+                Text(labelsError).foregroundStyle(Color.warning)
+                Button("Try again") { Task { await loadLabels() } }
+            } else if labels == nil {
+                ProgressView("Loading labels…")
+            }
+        }
+        if mailMode != .off {
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Toggle("Drafts", isOn: Binding(
+                    get: { draftsOn },
+                    set: { on in
+                        draftsWithoutMail = on
+                        setGrants(AccessChanges.mailDrafts(alias: alias, on: on, current: access))
+                    }
+                ))
+                footer("It may leave drafts for you to send; it never sends.")
+            }
+        }
+    }
+
+    private func chooseMailMode(_ mode: AccessChanges.MailMode) {
+        guard mode != mailMode else { return }
+        if mode == .all {
+            confirmingMailbox = true
+        } else {
+            draftsWithoutMail = mode == .labels && draftsOn
+            choosingLabels = mode == .labels
+            setGrants(AccessChanges.mailMode(alias: alias, to: mode, current: access))
+        }
+    }
+
+    @ViewBuilder
+    private var calendarRows: some View {
+        let held = access.calendar.filter { $0.account == alias }
+        let available = calendars ?? []
+        let ids = Set(available.map(\.id))
+        ForEach(available) { calendar in
+            calendarRow(id: calendar.id, title: calendar.primary ? "\(calendar.title) (primary)" : calendar.title)
+        }
+        ForEach(held.filter { !ids.contains($0.calendar) }, id: \.calendar) { calendar in
+            calendarRow(id: calendar.calendar, title: calendar.name)
+        }
+        if let calendarsError {
+            Text(calendarsError).foregroundStyle(Color.warning)
+            Button("Try again") { Task { await loadCalendars() } }
+        } else if calendars == nil {
+            ProgressView("Loading calendars…")
+        }
+    }
+
+    @ViewBuilder
+    private func calendarRow(id: String, title: String) -> some View {
+        let held = access.calendar.first { $0.account == alias && $0.calendar == id }
+        Toggle(title, isOn: Binding(
+            get: { held != nil },
+            set: { setGrants(AccessChanges.calendar(alias: alias, id: id, on: $0, writable: false, current: access)) }
+        ))
+        if let held {
+            Toggle("Can change events", isOn: Binding(
+                get: { held.write },
+                set: { setGrants(AccessChanges.calendar(alias: alias, id: id, on: true, writable: $0, current: access)) }
+            ))
+        }
+    }
+
+    private var driveRow: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Picker("Drive", selection: Binding(get: { driveReach }, set: { reach in
+                if reach == .all, driveReach != .all {
+                    confirmingDrive = true
+                } else {
+                    setGrants(AccessChanges.drive(alias: alias, reach: reach, current: access))
+                }
+            })) {
+                Text("Off").tag(AccessChanges.DriveReach.off)
+                Text("Its own files").tag(AccessChanges.DriveReach.own)
+                Text("Also files shared with it").tag(AccessChanges.DriveReach.all)
+            }
+            .confirmationDialog("Allow shared Drive files?", isPresented: $confirmingDrive, titleVisibility: .visible) {
+                Button("Allow shared files") {
+                    setGrants(AccessChanges.drive(alias: alias, reach: .all, current: access))
+                }
+            } message: {
+                Text("Files that strangers share with \(account.address) will also reach \(instance).")
+            }
+            footer("Revoking Drive deletes its downloaded copies.")
+        }
+    }
+
+    private func footer(_ text: String) -> some View {
+        Text(text).font(.footnote).foregroundStyle(Color.textSecondary)
+    }
+
+    private func loadLabels() async {
+        labelsError = nil
+        do {
+            let answer = try await client.googleLabels(alias)
+            if !Task.isCancelled { labels = answer.labels }
+        } catch {
+            if !Task.isCancelled { labelsError = APIError.from(error)?.message }
+        }
+    }
+
+    private func loadCalendars() async {
+        calendarsError = nil
+        do {
+            let answer = try await client.googleCalendars(alias)
+            if !Task.isCancelled { calendars = answer.calendars }
+        } catch {
+            if !Task.isCancelled { calendarsError = APIError.from(error)?.message }
         }
     }
 }

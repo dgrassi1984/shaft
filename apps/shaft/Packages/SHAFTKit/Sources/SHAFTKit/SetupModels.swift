@@ -138,6 +138,9 @@ public struct AccessResponse: Codable, Sendable, Equatable {
         public var account: String
         public var label: String
         public var draft: Bool
+        public var all: Bool?
+
+        public var isWholeMailbox: Bool { all == true || label == "*" }
     }
 
     public struct CalendarGrant: Codable, Sendable, Equatable {
@@ -213,10 +216,13 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     }
     /// `browser install` when none is installed, then `tools <n> on run` when `run` is off.
     public static let browser = AccessGrant(grant: "browser")
-    /// `mail <n> grant|revoke <alias> <label>`: the instance reads that label (never drafts: those are their own
-    /// grant); a revoke takes the label back, its draft grant with it.
-    public static func mail(alias: String, label: String, action: String = "grant") -> AccessGrant {
-        AccessGrant(grant: "mail", action: action, alias: alias, what: label)
+    /// With `writable`, grant drafts or revoke drafts only.
+    public static func mail(alias: String, label: String, action: String = "grant", writable: Bool = false) -> AccessGrant {
+        AccessGrant(grant: "mail", action: action, alias: alias, what: label, writable: writable ? true : nil)
+    }
+
+    public static func mailAll(alias: String, action: String = "grant", writable: Bool = false) -> AccessGrant {
+        AccessGrant(grant: "mail", action: action, alias: alias, all: true, writable: writable ? true : nil)
     }
     /// `calendar <n> grant <alias> <id>`, and with `writable` `grant-write` on the same calendar; with `action`
     /// `revoke`, `calendar <n> revoke` (read and write both).
