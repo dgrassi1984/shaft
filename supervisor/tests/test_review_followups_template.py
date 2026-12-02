@@ -87,7 +87,7 @@ class ReviewFollowupsTest(InstanceFixture, unittest.TestCase):
         grants = {"SHAFT_SHARED": "/shared", "SHAFT_MAIL": "mail", "SHAFT_GDRIVE": "drive",
                   "SHAFT_CALENDAR": "calendar"}
         operator = self.cfg.OPERATOR_NAME
-        abilities = [("run", prompts.SHARED.format(operator=operator, path="/shared")),
+        abilities = [("run", prompts.SHARED.format(operator=operator, folders="shared/shared/ = /shared")),
                      ("mail_search", prompts.MAIL.format(operator=operator, grants="mail")),
                      ("drive_search", prompts.GDRIVE.format(operator=operator, grants="drive")),
                      ("calendar_events", prompts.CALENDAR.format(operator=operator, grants="calendar"))]
