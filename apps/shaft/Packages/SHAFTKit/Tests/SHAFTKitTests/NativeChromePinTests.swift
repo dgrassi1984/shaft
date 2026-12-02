@@ -380,6 +380,19 @@ struct NativeChromePinTests {
         }
     }
 
+    @Test("Allow whole mailbox did nothing: a refused access change showed below every label row (2026-12-02)")
+    func accessChangeFailuresAreAnAlertNotTheSectionsLastRow() throws {
+        let source = try shared("Shared/Settings/InstanceSettingsView.swift")
+        // The change path reports through changeError, never the load error printed after every account's rows.
+        let setGrants = try #require(source.range(of: "private func setGrants(_ grants: [AccessGrant]"))
+        let body = String(source[setGrants.lowerBound...].prefix(700))
+        #expect(body.contains("changeError = APIError.from(error)?.message ?? error.localizedDescription"))
+        #expect(!body.contains("self.error ="))
+        // ...and it is presented on the NavigationStack, where it is on screen wherever the list is scrolled.
+        #expect(source.contains(".alert(\"Couldn't change access\", isPresented: Binding("))
+        #expect(source.contains("changeError: $accessChangeError, load: loadAccess)"))
+    }
+
     @Test func theServerSectionIsSharedByBothSettingsScreens() throws {
         for path in ["Shared/Root/SessionViews.swift", "Shared/Settings/InstanceSettingsView.swift"] {
             let source = try shared(path)
