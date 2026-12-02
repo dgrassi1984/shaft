@@ -56,14 +56,25 @@ _run_locks: dict[str, str] = {}   # locks held by this process, including its br
 _replies_here: dict[str, int] = {}   # replies to the operator this process has registered (Reply), by instance
 
 
+_measuring_here: set[str] = set()   # instances this process's measurement has lent to a reply (_YieldToReplies)
+
+
 def _measuring_elsewhere(name: str) -> bool:
-    """A measurement gave this instance to a reply (_YieldToReplies) and is still owed it: its marker names a live
-    process other than this one."""
-    try:
-        pid = int((SUP_DIR / "locks" / f"{name}.measuring").read_text().split()[0])
-    except (OSError, ValueError, IndexError):
+    """A measurement in another process gave this instance to a reply and is still owed it: the marker file is locked
+    by its process for as long as it is lent — a crashed one stops counting at once, and a reused pid never counts."""
+    if name in _measuring_here:
         return False
-    return pid != os.getpid() and _pid_alive(pid)
+    try:
+        f = (SUP_DIR / "locks" / f"{name}.measuring").open("r")
+    except OSError:
+        return False
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return False
 
 
 @contextmanager
@@ -588,7 +599,7 @@ class _YieldToReplies:
     the instance as soon as it asks: those steps read the instance and write the supervisor's records, and they ran
     for minutes holding it — 23 on 2026-12-02 under load, while a question waited six of them unanswered. A watcher
     started once the judges have read the cycle, gives the run lock up the moment a reply registers (as a pause
-    does), leaving a marker only a reply gets past (run_lock); take_back() waits for the replies to end and
+    does), locking a marker only a reply gets past (run_lock); take_back() waits for the replies to end and
     takes it back before anything that changes the instance (check_probation, the scrub, the commit)."""
 
     POLL_S = 0.5
@@ -600,7 +611,7 @@ class _YieldToReplies:
         self.name, self.kind, self.held = name, kind, held
         self.mu, self.stop = threading.Lock(), threading.Event()
         self.given_at: float | None = None
-        self.thread = None
+        self.thread = self.marker = None
 
     def __enter__(self):
         return self
@@ -612,9 +623,26 @@ class _YieldToReplies:
             self.thread = threading.Thread(target=self._watch, name=f"yield-{self.name}", daemon=True)
             self.thread.start()
 
-    @property
-    def _marker(self) -> Path:
-        return SUP_DIR / "locks" / f"{self.name}.measuring"
+    def _lend(self) -> None:
+        """Lock the marker for as long as the instance is lent (run_lock: _measuring_elsewhere)."""
+        path = SUP_DIR / "locks" / f"{self.name}.measuring"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.marker = path.open("a+")
+        fcntl.flock(self.marker, fcntl.LOCK_EX)
+        self.marker.seek(0)
+        self.marker.truncate()
+        self.marker.write(f"{os.getpid()} {self.kind} {datetime.now():%H:%M}\n")
+        self.marker.flush()
+        with _run_lock_guard:
+            _measuring_here.add(self.name)
+
+    def _unlend(self) -> None:
+        with _run_lock_guard:
+            _measuring_here.discard(self.name)
+        if self.marker is not None:
+            fcntl.flock(self.marker, fcntl.LOCK_UN)
+            self.marker.close()
+            self.marker = None
 
     def _watch(self) -> None:
         while not self.stop.wait(self.POLL_S):
@@ -626,7 +654,7 @@ class _YieldToReplies:
                 with self.mu:
                     if self.stop.is_set() or self.given_at is not None:
                         return
-                    self._marker.write_text(f"{os.getpid()} {self.kind}\n")   # only a reply may take it now
+                    self._lend()                     # only a reply may take it now
                     self.held.release()
                     self.given_at = time.monotonic()
                 log(f"{self.name}: {self.kind} measurement gave the instance to a reply to the operator")
@@ -647,7 +675,7 @@ class _YieldToReplies:
         try:
             self.held.acquire(wait=True)
         finally:
-            self._marker.unlink(missing_ok=True)
+            self._unlend()
         log(f"{self.name}: {self.kind} measurement took the instance back after {time.monotonic() - given:.0f}s")
 
     def __exit__(self, *exc) -> None:

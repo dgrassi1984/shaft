@@ -4,6 +4,7 @@ lock for 23 minutes on a loaded Mac, and a reply cannot pause measurement the wa
 gives the instance to a reply as soon as one asks, and takes it back before the one step that changes the instance."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -55,12 +56,14 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
                     time.sleep(0.3)
                     reply["done"] = time.monotonic()
 
-        def other_run():   # a wake, sleep or backfill in another process, while the instance is lent to the reply
+        def other_run(reply=False):   # another process, while the instance is lent: a sleep, or a reply's turn
+            take = ("with runner.Reply('shaft', 'api'), runner.run_lock('shaft', wait=False, kind='api'): "
+                    if reply else "with runner.run_lock('shaft', wait=False, kind='sleep'): ")
             code = ("import sys; from pathlib import Path; from supervisor import runner; "
                     f"runner.SUP_DIR = Path({str(runner.SUP_DIR)!r})\n"
-                    "try:\n with runner.run_lock('shaft', wait=False, kind='sleep'): print('took it')\n"
+                    f"try:\n {take}print('took it')\n"
                     "except runner.Busy: print('busy')")
-            return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+            return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20,
                                   cwd=Path(__file__).resolve().parents[2]).stdout.strip()
 
         def slow_stats(name):   # the 22-minute write_stats of 2026-12-02, shortened
@@ -70,8 +73,9 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
                     if not runner.is_busy("shaft"):
                         break
                     time.sleep(0.05)
-                seen["lent"] = (runner.SUP_DIR / "locks" / "shaft.measuring").exists()
+                seen["lent"] = "shaft" in runner._measuring_here
                 seen["other_run"] = other_run()
+                seen["other_reply"] = other_run(reply=True)
             asker.start()
             asker.join(timeout=10)
             seen["reply_done_during_stats"] = "done" in reply
@@ -79,11 +83,12 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
         self._after_cycle(slow_stats, seen, held)
         self.assertTrue(seen["lent"])
         self.assertEqual(seen["other_run"], "busy")         # only a reply gets the lent instance
+        self.assertEqual(seen["other_reply"], "took it")    # from any process
         self.assertTrue(seen["reply_done_during_stats"])   # it did not wait for the step to end
         self.assertLess(reply["waited"], 2)
         self.assertTrue(seen["probation_held"])            # the code-changing step ran with the instance back
         self.assertTrue(seen["held_after"])                # and the scrub and commit after it keep it
-        self.assertFalse((runner.SUP_DIR / "locks" / "shaft.measuring").exists())
+        self.assertFalse(runner._measuring_elsewhere("shaft"))   # given back: the marker no longer counts
 
     def test_the_judges_read_the_cycle_before_a_reply_may_have_the_instance(self):
         """A reply waiting already must not change the files the judge builds its case from (Codex review)."""
@@ -164,6 +169,16 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
             self._after_cycle(lambda name: time.sleep(0.2), {}, held)
         logged = [c.args[0] for c in self.metrics.log.call_args_list]
         self.assertTrue(any("after_cycle write_stats took" in line for line in logged), logged)
+
+    def test_a_crashed_measurement_blocks_nobody(self):
+        """Codex review: a marker left by a measurement that died, or naming a pid reused since, must not count."""
+        runner = self.runner
+        marker = runner.SUP_DIR / "locks" / "shaft.measuring"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(f"{os.getppid()} live 15:38\n")   # a live pid, but nobody holds the file
+        self.assertFalse(runner._measuring_elsewhere("shaft"))
+        with runner.run_lock("shaft", wait=False, kind="sleep"):
+            pass
 
 
 if __name__ == "__main__":
