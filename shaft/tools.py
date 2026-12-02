@@ -53,10 +53,27 @@ PROTECTED_DIRS = {"notes/drive-proposals": "use propose_drive_amendment during s
                   "logs": "logs are written by my runtime", "inbox": "the supervisor delivers messages here"}
 # My records (the mind, beside self/'s own tools): write_file may not drop their lines unless I say replace.
 RECORD_DIRS = ("notes", "memory", "self")
-# The operator's folder I may read (shaft share <name> <folder>): seen as shared/, never written.
+# The operator's folders I may read (shaft share <name> <folder>): each seen as shared/<label>/, never written.
 SHARED = "shared"
-SHARED_READ_ONLY = "read-only: shared/ is the operator's folder — write what you make from it to notes/"
+SHARED_READ_ONLY = "read-only: shared/ holds the operator's folders — write what you make from them to notes/"
 SHARED_NONE = "I have no shared folder now: the operator has not given me one, or has taken it back"
+
+
+def shared_folders(value: str | None) -> dict[str, Path]:
+    """SHAFT_SHARED: a JSON object label -> folder (the supervisor's shared_env); a bare path from a supervisor
+    older than v0.108.0 is one folder, labelled by its name."""
+    value = (value or "").strip()
+    if not value:
+        return {}
+    if not value.startswith("{"):
+        path = Path(value).resolve()
+        return {path.name or "root": path}
+    try:
+        data = json.loads(value)
+    except ValueError:
+        return {}
+    return {str(k): Path(v).resolve() for k, v in data.items() if isinstance(v, str) and v and "/" not in str(k)} \
+        if isinstance(data, dict) else {}
 
 
 def _spec(name: str, description: str, properties: dict, required: list[str] | None = None) -> dict:
@@ -99,8 +116,8 @@ def coerce_args(args: dict, spec: dict | None) -> dict:
 
 S = {"type": "string"}
 BUILTINS = [
-    _spec("read_file", "Read a text file inside my own folder (paths are relative to it), or under shared/ when "
-          "the operator has given me a folder to read.",
+    _spec("read_file", "Read a text file inside my own folder (paths are relative to it), or under shared/<folder>/ "
+          "when the operator has given me folders to read.",
           {"path": S, "offset": {"type": "integer", "description": "start character, default 0"}}, ["path"]),
     _spec("write_file", "Create or overwrite a text file inside my own folder. Use it for notes/, "
           "skills/, plugins/, self/goals.md and my own code. Code changes are tested by the "
@@ -113,8 +130,8 @@ BUILTINS = [
     _spec("append_file", "Add text to the end of a text file inside my own folder (created if missing) — "
           "the safe way to add a dated entry to a running record such as a notes/ log; nothing already "
           "in the file can be lost.", {"path": S, "content": S}),
-    _spec("list_files", "List files under a directory of my folder (or of shared/, the operator's folder, when I "
-          "have one).", {"path": S}, []),
+    _spec("list_files", "List files under a directory of my folder (or of shared/, the operator's folders, when I "
+          "have any).", {"path": S}, []),
     _spec("rewrite_facts", "Consolidate memory/facts.md (in my sleep): give the whole new list — duplicates "
           "merged, trivial facts dropped, what still matters kept; retire contradictions with "
           "remember(supersedes=...) or sleep-only retire_fact — one per line as "
@@ -146,7 +163,7 @@ BUILTINS = [
 
 # Shown only when my model sees images (SHAFT_VISION, PLAN-vision.md): the image follows the tool results.
 VIEW_IMAGE = _spec("view_image", "Look at an image file (JPEG, PNG, GIF or WebP) in my folder — a photo the operator "
-                   "attached (attachments/…), a mail attachment (mail/…), a file in shared/. The image is shown to "
+                   "attached (attachments/…), a mail attachment (mail/…), a file in shared/<folder>/. The image is shown to "
                    "me right after the tool results.", {"path": S})
 
 
@@ -196,8 +213,7 @@ def completed(entries: list[dict], plugins: dict) -> list[str]:
 class Toolbox:
     def __init__(self, root: Path, extra: list[dict] | None = None):
         self.root = Path(root).resolve()
-        shared = os.environ.get("SHAFT_SHARED")
-        self.shared = Path(shared).resolve() if shared else None
+        self.shared = shared_folders(os.environ.get("SHAFT_SHARED"))   # label -> the operator's folder
         self.extra = extra or []          # control tools owned by the caller (e.g. finish_cycle)
         # What discovery could not load, with why: shown in the tool list (describe) instead of dropped silently —
         # a malformed manifest or a broker error once left a tool missing with no word of it (2026-10-31).
@@ -332,8 +348,11 @@ class Toolbox:
         if self.shared and parts and parts[0] == SHARED:
             if for_write:
                 raise PermissionError(SHARED_READ_ONLY)
-            path = self.shared.joinpath(*parts[1:]).resolve()
-            if path != self.shared and self.shared not in path.parents:
+            if len(parts) == 1 or parts[1] not in self.shared:
+                raise PermissionError(f"{rel!r}: shared/ holds {self._shared_list()} — give shared/<folder>/…")
+            base = self.shared[parts[1]]
+            path = base.joinpath(*parts[2:]).resolve()
+            if path != base and base not in path.parents:
                 raise PermissionError(f"{rel!r} is outside the shared folder")
             return path
         path = (self.root / rel).resolve()
@@ -405,10 +424,18 @@ class Toolbox:
             f.write(sep + content + ("" if content.endswith("\n") else "\n"))
         return f"appended {len(content)} chars to {path}"
 
+    def _shared_list(self) -> str:
+        return ", ".join(f"{SHARED}/{label}/" for label in self.shared)
+
     def _t_list_files(self, path: str = ".") -> str:
+        if self.shared and Path(path).parts == (SHARED,):   # the folders themselves: shared/ is no folder of its own
+            return "\n".join(f"{SHARED}/{label}/ (the operator's folder, read-only: list_files {SHARED}/{label})"
+                             for label in self.shared)
         base = self._path(path)
-        in_shared = bool(self.shared) and (base == self.shared or self.shared in base.parents)
-        top, prefix = (self.shared, SHARED + "/") if in_shared else (self.root, "")
+        top, prefix = self.root, ""
+        parts = Path(path).parts
+        if self.shared and parts[:1] == (SHARED,):   # the folder its label names (_path checked it), even one inside another
+            top, prefix = self.shared[parts[1]], f"{SHARED}/{parts[1]}/"
         skip = {".git", "__pycache__", ".tmp", "logs", "secrets"}
         # Tens of thousands of files (an environment, a browser profile's caches): listed, not walked.
         bulky = {".venv", ".uv", ".browser"} - set(base.relative_to(top).parts)
@@ -423,7 +450,7 @@ class Toolbox:
             rows += [prefix + (rel / f).as_posix() for f in sorted(files)]
         rows.sort()
         if self.shared and base == self.root:
-            rows.append(f"{SHARED}/ (the operator's folder, read-only: list_files {SHARED})")
+            rows.append(f"{SHARED}/ (the operator's folders, read-only: {self._shared_list()}; list_files {SHARED})")
         return "\n".join(rows[:400]) or "(empty)"
 
     def _t_search_corrections(self, query: str, k: int = 3) -> str:
