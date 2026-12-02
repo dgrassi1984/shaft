@@ -1039,9 +1039,23 @@ nav .railrow:hover { background: var(--hover); }
 nav .railrow > a:hover, nav .railrow > a.on { background: transparent; box-shadow: none; }
 nav .railrow a:focus-visible, .railrow button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 nav .railrow .last { grid-column: 2 / -1; line-height: 1.25; }
+.rail { --rail-grip-width: 14px; }
 .railthreads { display: flex; flex-direction: column; margin: 0 0 4px; padding: 0; border: 0; gap: 1px; }
-.threadrow { padding-left: 20px; }
-nav .railrow a.thread { display: flex; padding: 5px 2px; gap: 4px; font-size: .86rem; }
+/* The mark is centred 8px into the link: 2px padding and half of the 12px state slot. */
+.threadrow::before {
+  content: ""; position: absolute; top: 0; bottom: -1px; left: calc(var(--rail-grip-width) + 8px);
+  width: 1.5px; transform: translateX(-50%); border-radius: 1px; pointer-events: none;
+  background: color-mix(in srgb, var(--dim) 45%, transparent);
+}
+.threadrow:last-child::before { bottom: 50%; }
+.threadrow:has(> a.thread.on)::before { width: 2px; background: var(--accent); }
+/* Leave 3px around each side of the mark. The 1px bridge shifts the rail's midpoint by half a pixel. */
+.threadrow:not(:last-child):has(> a.thread > .tdot:not(.t-idle))::before {
+  mask-image: linear-gradient(to bottom, #000 0 calc(50% - 9.5px),
+    transparent calc(50% - 9.5px) calc(50% + 8.5px), #000 calc(50% + 8.5px));
+}
+.threadrow:last-child:has(> a.thread > .tdot:not(.t-idle))::before { bottom: calc(50% + 9px); }
+nav .railrow a.thread { display: flex; align-items: center; padding: 5px 2px; gap: 4px; font-size: .86rem; }
 nav .railrow a.thread .ttl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 nav .railrow a.thread.unread .ttl { font-weight: 700; }
 @media (prefers-reduced-motion: no-preference) {
@@ -1073,7 +1087,7 @@ nav .railrow a.thread.unread .ttl { font-weight: 700; }
 .railrow .railcompose, .railmore, .railgrip { opacity: 0; }
 .railrow:hover > .railmore, .railrow:hover > .railgrip, .railrow:focus-within > .railmore, .railrow:focus-within > .railgrip,
 .instrow:hover > .railcompose, .instrow:focus-within > .railcompose, .selected-instance > .instrow > .railcompose { opacity: 1; }
-.railrow .railgrip { order: -1; width: 14px; min-width: 14px; touch-action: none; cursor: grab; }
+.railrow .railgrip { order: -1; width: var(--rail-grip-width); min-width: var(--rail-grip-width); touch-action: none; cursor: grab; }
 .railchevron svg { transform: rotate(-90deg); }
 .collapsed .railchevron svg { transform: rotate(180deg); }
 .rail-dragging { opacity: .65; }
@@ -1102,8 +1116,10 @@ nav .railrow a.thread.unread .ttl { font-weight: 700; }
   .chathead .titleline .conversation-title { max-width: 100%; flex: 1; }
   .conversation-title button { min-height: 44px; }
   .railedit { display: block; }
+  .rail { --rail-grip-width: 0px; }
+  .rail.rail-editing { --rail-grip-width: 44px; }
   .railrow .railgrip { display: none; }
-  .rail-editing .railrow .railgrip { display: block; opacity: 1; width: 44px; min-width: 44px; min-height: 44px; }
+  .rail-editing .railrow .railgrip { display: block; opacity: 1; min-height: 44px; }
   nav .railrow > a.inst, nav .railrow > a.thread { min-height: 44px; }
   .railrow .railmore, .railrow .railchevron, .railrow .railcompose .iconbtn { width: 32px; min-width: 32px; min-height: 44px; }
   .railrow .railmore { opacity: 1; }
@@ -1113,7 +1129,7 @@ nav .railrow a.thread.unread .ttl { font-weight: 700; }
 .railpending { flex: 0 0 100%; min-width: 0; padding: 0 4px 4px 30px; margin: 0; font-size: .78rem; color: var(--dim); }
 .railpending .pendingnotes { margin: 0; }
 .railpending .menubody { position: static; width: 100%; min-width: 0; max-width: 100%; box-shadow: none; margin-top: 4px; padding: 4px; white-space: normal; }
-.rail-insert::before { content: ""; position: absolute; top: -2px; left: 0; right: 0; height: 2px; background: var(--accent); }
+.rail-insert::after { content: ""; position: absolute; top: -2px; left: 0; right: 0; height: 2px; background: var(--accent); }
 
 /* The thread's title beside the instance's name; Rename behind it */
 .chathead .titleline { display: flex; align-items: baseline; gap: .45rem; min-width: 0; }

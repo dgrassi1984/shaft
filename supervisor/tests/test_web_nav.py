@@ -298,6 +298,12 @@ class HeaderPolishTest(test_web_chat.ChatRoutesCase):
 
 
 class VisualStateTest(unittest.TestCase):
+    def test_thread_rows_use_a_rail_without_indentation(self):
+        from pathlib import Path
+        css = (Path(web_views.__file__).parent / 'web_static/web.css').read_text()
+        self.assertNotRegex(css, r'\.threadrow\s*\{[^}]*\bpadding-left\s*:')
+        self.assertRegex(css, r'\.threadrow::before\s*\{')
+
     def test_rail_state_outcomes_and_lifecycle_shapes(self):
         for chat, expected in [({'from_state': 'replying'}, 'tdot t-replying'),
                                ({'from_state': 'waiting'}, 'tdot t-waiting'),

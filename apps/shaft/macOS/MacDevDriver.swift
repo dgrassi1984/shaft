@@ -11,6 +11,7 @@ import SwiftUI
 ///     activate                      bring the app to the front, and again before each capture
 ///     float                         keep the window above other apps' windows (shown, not in front)
 ///     open <instance>               show that chat
+///     thread <n>                    show the n-th thread (from 1) of the instance shown, as a click on its row
 ///     key <combo>                   return, shift+return, option+return, cmd+return, option+down, cmd+., slash, …
 ///     type <text>                   type the text, a key at a time
 ///     select <text>                 select <text> in the first message that shows it (as a selection made there)
@@ -131,6 +132,12 @@ enum MacDevDriver {
             window?.orderFrontRegardless()
         case "open":
             state.open(rest)
+        case "thread":
+            guard let store = state.store, let name = state.selection?.instance, let index = Int(rest),
+                  let ids = store.threads(name)?.threads.map(\.id), ids.indices.contains(index - 1) else {
+                return log("no thread \(rest) for the instance shown")
+            }
+            state.open(ChatSelection(name, .thread(ids[index - 1])))
         case "wait":
             try? await Task.sleep(for: .seconds(Double(rest) ?? 1))
         case "key":

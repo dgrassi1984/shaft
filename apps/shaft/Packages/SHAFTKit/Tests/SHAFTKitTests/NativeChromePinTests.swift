@@ -81,11 +81,27 @@ struct NativeChromePinTests {
         for site in sites {
             #expect(site.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(".fixedSize()"))
         }
-        // The other half of that bug: an iOS thread row reserved its instance's two 44 pt buttons, leaving its title four
-        // letters in an iPad sidebar.
-        let ios = try #require(source.range(of: "static let threadTrailing: CGFloat = 8"))
-        #expect(source[..<ios.lowerBound].contains("#else"))
+        #expect(source.contains("static let threadTrailing: CGFloat = 8"))
+        for line in source.split(separator: "\n") where line.contains("static let threadTrailing") {
+            #expect(!line.contains("compose + chevron"))
+        }
         #expect(source.contains(".padding(.trailing, SidebarMetrics.threadTrailing)"))
+    }
+
+    /// Bug 2026-12-02: thread rows were indented one state column under the instance, wasting sidebar width.
+    @Test func threadRowsAreNotIndented() throws {
+        let source = try shared("Shared/Root/SessionViews.swift")
+        let viewStart = try #require(source.range(of: "struct ThreadRowView: View"))
+        let view = source[viewStart.upperBound...]
+        let viewEnd = try #require(view.range(of: "\n}\n"))
+        let body = view[..<viewEnd.lowerBound]
+        #expect(!body.contains(".padding(.leading, SidebarMetrics.nameIndent)"))
+        #expect(body.contains("ThreadRail"))
+
+        let rowStart = try #require(source.range(of: "private func threadRow("))
+        let row = source[rowStart.upperBound...]
+        let rowEnd = try #require(row.range(of: "\n    }\n"))
+        #expect(row[..<rowEnd.lowerBound].contains(".listRowInsets(SidebarMetrics.threadInsets)"))
     }
 
     @Test func theSidePanelUsesASystemSegmentedControl() throws {
