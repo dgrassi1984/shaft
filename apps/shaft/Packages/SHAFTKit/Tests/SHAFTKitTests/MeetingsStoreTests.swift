@@ -15,10 +15,12 @@ struct MeetingsStoreTests {
     nonisolated private static let person = #"{"id":"p-12345678","name":"Ada","created":"2026-11-25T14:02:31+01:00","count":2}"#
 
     nonisolated private static func metadata(
-        _ state: String, id: String = MeetingsStoreTests.id, transcript: String? = nil, audioDeleted: String? = nil
+        _ state: String, id: String = MeetingsStoreTests.id, transcript: String? = nil,
+        audioDeleted: String? = nil, progress: String? = nil
     ) -> String {
         let transcriptField = transcript.map { ", \"transcript\": \($0)" } ?? ""
         let audioDeletedField = audioDeleted.map { ", \"audio_deleted\": \"\($0)\"" } ?? ""
+        let progressField = progress.map { ", \"progress\": \($0)" } ?? ""
         return """
         {
           "id": "\(id)", "title": "Planning", "created": "2026-11-25T14:02:31+01:00",
@@ -26,7 +28,7 @@ struct MeetingsStoreTests {
           "mode": "online", "device": "example", "account": null, "state": "\(state)",
           "error": null, "size": 10, "sha256": null, "ext": "m4a", "channels": null,
           "chunk_size": 8388608, "chunks_received": [],
-          "processed_with": \(state == "ready" ? processing : "null")\(transcriptField)\(audioDeletedField)
+          "processed_with": \(state == "ready" ? processing : "null")\(transcriptField)\(audioDeletedField)\(progressField)
         }
         """
     }
@@ -182,6 +184,55 @@ struct MeetingsStoreTests {
     nonisolated private static let unexpected = StubServer.Response.json(
         400, #"{"error":{"code":"bad_request","message":"Unexpected request."}}"#
     )
+
+    @Test func decodesOptionalProgressFromMeetingResponses() async throws {
+        let known = #"{"stage":"transcribing","fraction":0.42,"eta_seconds":200,"updated":"1970-01-01T01:03:20.125+01:00"}"#
+        let unknown = #"{"stage":"new_stage","fraction":0.1,"eta_seconds":null}"#
+        let server = StubServer { request in
+            guard request.method == "GET" else { return Self.unexpected }
+            switch request.path {
+            case Self.base:
+                let starting = Self.metadata("processing", id: Self.secondID)
+                return .json(200, "{\"meetings\":[\(Self.metadata("processing", progress: known)),\(starting)]}")
+            case Self.detail:
+                return .json(200, Self.metadata("processing", progress: unknown))
+            default:
+                return Self.unexpected
+            }
+        }
+        let meetings = try await server.client.meetings()
+        #expect(meetings.count == 2)
+        let progress = try #require(meetings.first?.progress)
+        #expect(progress.stage == "transcribing")
+        #expect(progress.fraction == 0.42)
+        #expect(progress.etaSeconds == 200)
+        #expect(progress.updated == Date(timeIntervalSince1970: 200.125))
+        #expect(meetings.last?.progress == nil)
+
+        let detail = try await server.client.meeting(Self.id)
+        let unknownProgress = try #require(detail.progress)
+        #expect(unknownProgress.stage == "new_stage")
+        #expect(unknownProgress.etaSeconds == nil)
+        #expect(unknownProgress.updated == nil)
+    }
+
+    @Test func pollingIntervalFollowsTheCurrentList() async {
+        let states = Mutex([["uploading", "queued"], ["queued", "processing"], ["queued"]])
+        let server = StubServer { request in
+            guard request.method == "GET", request.path == Self.base else { return Self.unexpected }
+            let rows = states.withLock { $0.removeFirst() }.enumerated().map { index, state in
+                Self.metadata(state, id: index == 0 ? Self.id : Self.secondID)
+            }
+            return .json(200, "{\"meetings\":[\(rows.joined(separator: ","))]}")
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.refresh()
+        #expect(store.pollInterval == .seconds(10))
+        await store.refresh()
+        #expect(store.pollInterval == .seconds(3))
+        await store.refresh()
+        #expect(store.pollInterval == .seconds(10))
+    }
 
     @Test func pollsThroughPendingStatesAndStopsWhenReady() async {
         let states = Mutex(["uploading", "queued", "processing", "ready", "failed"])
@@ -388,6 +439,30 @@ struct MeetingsStoreTests {
         #expect(store.segments.last == MeetingTranscript.Segment(start: 11, end: 12, channel: 1, speaker: "M1", lang: "it",
                                              text: "Ciao", words: []))
         #expect(server.requests.map { $0.query("page") } == ["1", "2"])
+    }
+
+    @Test func copyTranscriptReturnsTheMarkdownAndSurfacesFailure() async {
+        let markdown = "# Planning\n\n**00:00:00 Ada:** Caffè\n"
+        let server = StubServer { request in
+            guard request.method == "GET", request.header("Accept") == "text/markdown" else {
+                return Self.unexpected
+            }
+            switch request.path {
+            case "\(Self.detail)/transcript.md":
+                return .init(status: 200, headers: ["Content-Type": "text/markdown; charset=utf-8"],
+                             body: Data(markdown.utf8))
+            case "\(Self.base)/\(Self.secondID)/transcript.md":
+                return .json(404, #"{"error":{"code":"not_found","message":"No published transcript for this meeting."}}"#)
+            default:
+                return Self.unexpected
+            }
+        }
+        let store = MeetingsStore(client: server.client)
+        #expect(await store.copyTranscript(Self.id) == markdown)
+        #expect(store.actionError == nil)
+        #expect(await store.copyTranscript(Self.secondID) == nil)
+        #expect(store.actionError == "No published transcript for this meeting.")
+        #expect(!store.copyingTranscript)
     }
 
     @Test func mergesLabelsAndDownloadsTheClipAsBytes() async throws {

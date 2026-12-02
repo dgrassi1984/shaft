@@ -5,10 +5,12 @@ import contextlib
 import io
 import json
 import os
+import random
 import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 import wave
 from pathlib import Path
@@ -33,7 +35,7 @@ class FakeEngines:
         self.prompts = []
         self.mixed = []
 
-    def diarise(self, wav, max_speakers=None):
+    def diarise(self, wav, max_speakers=None, hook=None):
         self.caps = getattr(self, "caps", []) + [max_speakers]
         return self.turns.get(wav.stem, []), self.embeddings.get(wav.stem, {})
 
@@ -180,8 +182,9 @@ class ListenTest(unittest.TestCase):
         self.assertEqual(meetings.get(meeting_id)["state"], "queued")
 
         class Engines(FakeEngines):
-            def diarise(inner, path, max_speakers=None):
-                self.assertEqual(meetings.get(meeting_id)["state"], "processing")
+            def diarise(inner, path, max_speakers=None, hook=None):
+                row = meetings.get(meeting_id)
+                self.assertEqual((row["state"], row["progress"]["stage"]), ("processing", "speakers"))
                 with wave.open(str(path), "rb") as wav:
                     self.assertEqual((wav.getnchannels(), wav.getframerate()), (1, 16_000))
                     wav.setpos(8000)
@@ -202,13 +205,25 @@ class ListenTest(unittest.TestCase):
              ("ch1", 4, 5): spoken("Sono d'accordo.", 4, "it")},
             loudness=loudness,
         )
-        self.assertTrue(listen_worker.process_next(engines))
+        complete_processing = speakers.complete_processing
+
+        def finish(*args):
+            self.assertEqual(meetings.get(meeting_id)["progress"]["stage"], "finishing")
+            self.assertFalse((folder.parent / ".listen-rates.json").exists())
+            complete_processing(*args)
+
+        with mock.patch.object(speakers, "complete_processing", side_effect=finish):
+            self.assertTrue(listen_worker.process_next(engines))
         # One chunk for the whole conversation, cut from the mix of both channels levelled by their own speech.
         self.assertEqual(engines.calls, [("mix", 0.0, 7.5)])
         self.assertEqual(engines.mixed, [(["ch1", "ch2"], [1 / 3, 1.0], "mix.wav")])
         self.assertEqual(engines.prompts, [None])
         self.assertEqual([row["state"] for row in meetings.list_meetings()], ["queued", "ready"])
         row = meetings.get(meeting_id)
+        self.assertNotIn("progress", row)
+        rates = json.loads((folder.parent / ".listen-rates.json").read_bytes())
+        self.assertEqual(set(rates), {"decode", "segment", "embed", "mix", "transcribe", "finish"})
+        self.assertEqual(len(rates["segment"]), 2)
         self.assertEqual(row["processed_with"], FakeEngines.processed_with)
         transcript = json.loads((folder / "transcript.json").read_bytes())
         self.assertEqual(transcript, {
@@ -297,6 +312,8 @@ class ListenTest(unittest.TestCase):
         meeting_id = self.enqueue()
         with self.assertLogs("supervisor.listen_worker", level="ERROR"):
             self.assertTrue(listen_worker.process_next(FakeEngines({}, {})))
+        self.assertNotIn("progress", meetings.get(meeting_id))
+        self.assertFalse((meetings._root() / ".listen-rates.json").exists())
         row = meetings.get(meeting_id)
         self.assertEqual((row["state"], row["error"]), ("failed", "Diarisation detected no speech."))
 
@@ -409,6 +426,98 @@ class LanguageRetryTest(unittest.TestCase):
         self.assertNotEqual(out["lang"], "pt")
 
 
+class ProgressTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(meetings, "_root", return_value=root))
+        self.path = root / ".listen-rates.json"
+        self.row = {"id": "m-1", "mode": "online", "started": "2026-01-01T00:00:00Z",
+                    "ended": "2026-01-01T00:16:40Z"}
+        self.now = 0.0
+        self.enterContext(mock.patch.object(listen_worker.time, "monotonic", lambda: self.now))
+        self.write = self.enterContext(mock.patch.object(meetings, "set_progress"))
+
+    def test_fraction_eta_and_throttle_across_two_channels(self):
+        progress = listen_worker.Progress(self.row)
+        progress.step("decode")
+        for at, step, within in (
+            (5, "segment", None), (6, None, 0.2), (7, None, 0.5), (8, "embed", None),
+            (9, "segment", None), (10, "embed", None), (11, "mix", None), (12, "transcribe", None),
+            (13, None, 0.5), (15, None, 0.25), (16, "finish", None), (18, None, 1),
+        ):
+            self.now = at
+            if step:
+                progress.step(step)
+            else:
+                progress.within(within)
+
+        updates = [call.args[1] for call in self.write.call_args_list]
+        self.assertEqual([update["stage"] for update in updates],
+                         ["decoding", "speakers", "speakers", "speakers",
+                          "transcribing", "transcribing", "transcribing", "finishing", "finishing"])
+        self.assertEqual([update["eta_seconds"] for update in updates], [None, 293, 283, 22, 8, 3, 4, 0, 0])
+        for update, expected in zip(updates, (0, 5, 15, 85, 165, 228, 228, 288, 298), strict=True):
+            self.assertAlmostEqual(update["fraction"], expected / 298)
+
+    def test_a_step_the_plan_does_not_know_stops_reporting_and_learns_nothing(self):
+        # Progress never fails a transcription: an unplanned step (a pipeline change the plan missed) silences it.
+        progress = listen_worker.Progress({**self.row, "mode": "inperson"})
+        for step in ("decode", "segment", "embed", "mix", "transcribe", "finish"):
+            progress.step(step)
+            progress.within(0.5)
+        progress.complete()
+        self.assertEqual({call.args[1]["stage"] for call in self.write.call_args_list}, {"decoding", "speakers"})
+        self.assertFalse(self.path.exists())
+
+    def test_rates_keep_five_samples_use_the_median_and_learn_from_decoded_duration(self):
+        self.path.write_text('{"decode":[0.05,0.07,0.03,0.06,0.04,0.08]}')
+        progress = listen_worker.Progress(self.row)
+        self.assertEqual(progress.audio_seconds, 1000)
+        self.assertEqual(progress.rates, [0.06, 0.02, 0.06, 0.02, 0.06, 0.003, 0.12, 0.01])
+
+        wav = self.path.with_name("ch1.wav")
+        with wave.open(str(wav), "wb") as out:
+            out.setparams((1, 2, 8000, 0, "NONE", ""))
+            out.writeframes(bytes(160_000))
+        for seconds, name in enumerate(("decode", "segment", "embed", "segment", "embed", "mix",
+                                        "transcribe", "finish"), 1):
+            progress.step(name)
+            if name == "decode":
+                progress.decoded(wav)
+            self.now += seconds
+        progress.complete()
+        self.assertEqual(json.loads(self.path.read_bytes()), {
+            "decode": [0.03, 0.06, 0.04, 0.08, 0.1],
+            "segment": [0.2, 0.4], "embed": [0.3, 0.5], "mix": [0.6], "transcribe": [0.7], "finish": [0.8],
+        })
+        for rate, expected in zip(listen_worker.Progress(self.row).rates,
+                                  (0.06, 0.3, 0.4, 0.3, 0.4, 0.6, 0.7, 0.8), strict=True):
+            self.assertAlmostEqual(rate, expected)
+
+    def test_missing_corrupt_and_unreadable_rates_use_seeds(self):
+        expected = [0.005, 0.02, 0.06, 0.12, 0.01]
+        row = {**self.row, "mode": "inperson"}
+        self.assertEqual(listen_worker.Progress(row).rates, expected)
+        for content in ("{", '{"decode":[0.5],"embed":["fast"]}', '{"decode":[NaN]}'):
+            self.path.write_text(content)
+            self.assertEqual(listen_worker.Progress(row).rates, expected)
+        self.path.unlink()
+        self.path.mkdir()
+        self.assertEqual(listen_worker.Progress(row).rates, expected)
+
+    def test_progress_write_failure_and_deleted_meeting_are_harmless(self):
+        reporter = listen_worker.Progress(self.row)
+        self.write.side_effect = [OSError("disk full"), meetings.Missing("deleted"), None]
+        with self.assertLogs(listen_worker.LOG, level="WARNING") as logs:
+            reporter.step("decode")
+            reporter.step("segment")
+            self.now = 2
+            reporter.within(0.5)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("disk full", logs.output[0])
+        self.assertEqual(self.write.call_count, 3)
+
+
 class ConversationTest(unittest.TestCase):
     """Bugs 2026-11-26 (a real meeting compared with another transcriber): every diarised turn was decoded alone, so
     sub-second turns came back as invented "Thank you", "Bye-bye", "See you soon"; turns lost the conversation
@@ -519,6 +628,71 @@ class AttributionTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.object(listen_pipeline, "decode",
                                             return_value=[Path("ch1.wav"), Path("ch2.wav")]))
+
+    def test_pipeline_reports_both_channels_and_transcribes_by_chunk_seconds(self):
+        class Engines(FakeEngines):
+            def diarise(self, wav, max_speakers=None, hook=None):
+                hook("segmentation", None, total=4, completed=1)
+                hook("speaker_counting", None, total=4, completed=2)
+                hook("embeddings", None)
+                hook("embeddings", None, total=4, completed=3)
+                hook("discrete_diarization", None, total=1, completed=1)
+                return super().diarise(wav, max_speakers)
+
+        engines = Engines({"ch1": [(0, 1, "A")], "ch2": [(40, 43, "B")]},
+                          {("ch1", 0, 1): spoken("Yes"), ("ch2", 40, 43): spoken("Ciao", 40)})
+        progress = mock.Mock(spec=["step", "within"])
+        listen_pipeline.transcribe_meeting(
+            {"id": "m-1", "mode": "online"}, Path("audio.m4a"), Path("work"), {}, engines, progress=progress)
+        call = mock.call
+        self.assertEqual(progress.mock_calls[:-3], [
+            call.step("decode"),
+            call.step("segment"), call.within(0.25), call.step("embed"), call.within(0.75),
+            call.step("segment"), call.within(0.25), call.step("embed"), call.within(0.75),
+            call.step("mix"), call.step("transcribe"),
+        ])
+        self.assertEqual(progress.mock_calls[-3][0], "within")
+        # The first chunk has only end padding. The second has padding on both sides.
+        self.assertAlmostEqual(progress.mock_calls[-3].args[0], 1.3 / 4.9)
+        self.assertEqual(progress.mock_calls[-2:], [call.within(1.0), call.step("finish")])
+
+    def test_indexed_coverage_matches_the_union_of_random_spans(self):
+        """Fix the quadratic coverage scan without counting same-speaker overlaps twice."""
+        rng = random.Random(782)
+        for _ in range(20):
+            spans = [(start := rng.randrange(200) / 10, start + rng.randrange(1, 21) / 10)
+                     for _ in range(rng.randrange(50))]
+            indexed = listen_pipeline._span_index(spans)
+            for _ in range(40):
+                start = rng.randrange(2000) / 100
+                end = start + rng.randrange(0, 100) / 100
+                intersections = [(max(start, a), min(end, b)) for a, b in spans if a < end and b > start]
+                edges = sorted({point for span in intersections for point in span})
+                covered = sum(b - a for a, b in zip(edges, edges[1:])
+                              if any(lo <= a and b <= hi for lo, hi in intersections))
+                expected = min(covered / max(end - start, 0.05), 1.0)
+                self.assertAlmostEqual(listen_pipeline._coverage(start, end, indexed), expected, delta=1e-9)
+
+    def test_two_hour_attribution_finishes_under_five_seconds(self):
+        """Catch the quadratic coverage scan that stalls long meetings during attribution."""
+        interval = 0.9
+        turns = {channel: [(index * interval, index * interval + 0.5, "A") for index in range(side, 8000, 2)]
+                 for side, channel in enumerate(("ch1", "ch2"))}
+
+        class Engines(FakeEngines):
+            def transcribe(self, wav, start, end, prompt=None):
+                # Distinct words: one word said 20,000 times is a decoding loop, which is collapsed.
+                words = [{"w": f"word{index}", "start": at, "end": at + 0.2}
+                         for index in range(int(start / 0.36), min(20_000, int(end / 0.36) + 1))
+                         if start <= (at := index * 0.36) < end]
+                return {"lang": "en", "words": words}
+
+        started = time.monotonic()
+        transcript = listen_pipeline.transcribe_meeting(
+            {"id": "m-1", "mode": "online"}, Path("audio.m4a"), Path("work"), {}, Engines(turns, {}))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(sum(len(row["words"]) for row in transcript["segments"]), 20_000)
+        self.assertEqual(set(transcript["speakers"]), {"M1", "S1"})
 
     def run_online(self, loudness):
         # Both channels' diarisation claims 2-3 s; only loudness says who spoke "Va bene".
@@ -860,3 +1034,108 @@ class ListenSetupTest(unittest.TestCase):
         service.assert_called_once_with("listen", "on")
         requeue.assert_called_once_with()
         self.assertIn("queued again: m-1", out.getvalue())
+
+
+class DecodingLoopTest(unittest.TestCase):
+    """Bug 2026-12-02: Whisper looped on "Orbit..." in one chunk of a 74-minute call; that chunk's words became the
+    next chunk's prompt, which repeated them, and so on for 41 minutes, until a pause longer than CONTEXT_GAP_SECONDS.
+    A loop is never passed on, a chunk that loops is decoded again with less prompt, and repeats nothing cures are
+    dropped."""
+
+    LOOP = " ".join(["Orbit..."] * 14)
+
+    def setUp(self):
+        self.enterContext(mock.patch.object(listen_pipeline, "decode", return_value=[Path("ch1.wav")]))
+
+    def run_meeting(self, readings, hints=""):
+        """`readings(chunk_number, prompt)` answers each transcription call; chunks start 0, 29 and 58 s."""
+        class Engines(FakeEngines):
+            def transcribe(inner, wav, start, end, prompt=None):
+                inner.prompts.append((round(start), prompt))
+                text = readings(round(start), prompt)
+                return spoken(text, start + 0.5, "it")
+
+        engines = Engines({"ch1": [(0, 5, "A"), (29, 34, "A"), (58, 63, "A")]}, {})
+        transcript = listen_pipeline.transcribe_meeting({"id": "m", "mode": "inperson"}, Path("a.caf"), Path("."), {},
+                                                        engines, hints)
+        said = [word["w"] for row in transcript["segments"] for word in row["words"]]
+        return said, engines.prompts
+
+    def test_a_chunk_that_loops_whatever_the_prompt_is_kept_once_and_never_becomes_context(self):
+        def readings(start, prompt):
+            if start < 20:
+                return "Alfa, Beta, " + self.LOOP           # the audio itself sets it off: every prompt loops
+            if prompt and "Orbit... Orbit..." in prompt:
+                return self.LOOP                                # what was broken: the loop copied from the prompt
+            return {29: "Quindi abbiamo sentito tutti", 58: "Va bene, andiamo avanti"}[start]
+
+        said, prompts = self.run_meeting(readings, hints="Ada Rossi")
+        self.assertEqual(said.count("Orbit..."), 1)
+        self.assertIn("sentito", said)
+        self.assertIn("avanti", said)
+        self.assertEqual([p for s, p in prompts if s == 0], ["Ada Rossi", None])   # asked again, no prompt
+        self.assertEqual([p for s, p in prompts if s == 29], ["Ada Rossi"])        # no loop as its context
+        self.assertNotIn("Orbit", " ".join(p or "" for s, p in prompts if s > 0))
+
+    def test_a_loop_the_prompt_set_off_is_decoded_again_without_the_previous_words(self):
+        def readings(start, prompt):
+            if start == 29 and prompt and "fine" in prompt:
+                return self.LOOP
+            return {0: "Siamo alla fine", 29: "Ricominciamo da capo", 58: "Ottimo"}[start]
+
+        said, prompts = self.run_meeting(readings)
+        self.assertNotIn("Orbit...", said)
+        self.assertIn("Ricominciamo", said)
+        self.assertEqual([p for s, p in prompts if s == 29], ["Siamo alla fine", None])
+        self.assertEqual([p for s, p in prompts if s == 58], ["Siamo alla fine Ricominciamo da capo"])
+
+    def test_short_chunks_that_together_repeat_are_not_passed_on(self):
+        # Several short chunks of "Orbit... Orbit..." are each too short to look like a loop; their joined
+        # context does.
+        def readings(start, prompt):
+            return "Ottimo" if start == 58 else " ".join(["Orbit..."] * 10) if start == 29 else "Orbit... ok"
+
+        _, prompts = self.run_meeting(readings)
+        self.assertEqual([p for s, p in prompts if s == 58], [None])
+
+    def test_loops_are_told_from_speech(self):
+        real = ("E... E... E... E... E... E... Però... Non importa. Cioè ormai il tempo non c'è più, quindi non è "
+                "che... Non sia una stare. E... E... Comunque c'è da dire che...")
+        self.assertFalse(listen_pipeline.repetitive(real))
+        self.assertFalse(listen_pipeline.repetitive("Orbit... Orbit..."))
+        self.assertFalse(listen_pipeline.repetitive(""))
+        self.assertTrue(listen_pipeline.repetitive(self.LOOP))
+        self.assertTrue(listen_pipeline.repetitive(" ".join(["Yeah."] * 12)))
+        words = [{"w": w} for w in "ok Orbit... Orbit... orbit Orbit. e poi no no check with check with "
+                                    "check with fine".split()]
+        self.assertEqual([w["w"] for w in listen_pipeline.collapse_loops(words)],
+                         ["ok", "Orbit...", "e", "poi", "no", "no", "check", "with", "fine"])
+
+    def test_an_empty_retry_never_replaces_words_heard(self):
+        # Codex review 2026-12-02: a retry that heard nothing replaced a looped reading, and a meeting of one chunk
+        # failed with "no words". The looped reading is kept without its repeats.
+        def readings(start, prompt):
+            if start == 0:
+                return ("Allora " + self.LOOP) if prompt else ""
+            return {29: "Bene", 58: "Fine"}[start]
+
+        said, _ = self.run_meeting(readings, hints="Ada Rossi")
+        self.assertEqual(said[:2], ["Allora", "Orbit..."])
+        self.assertEqual(said.count("Orbit..."), 1)
+
+    def test_a_sentence_copied_from_the_prompt_is_not_passed_on(self):
+        # Codex review 2026-12-02: a whole sentence written out from the prompt is no loop by compression, and
+        # passed itself on from chunk to chunk.
+        sentence = "Abbiamo parlato con tutti i soci principali e adesso dobbiamo chiudere i termini"
+
+        def readings(start, prompt):
+            if prompt and sentence.split()[3] in prompt:
+                return sentence                                  # the decoder writes its prompt out
+            return {0: sentence, 29: "Quindi procediamo con il contratto", 58: "Perfetto grazie"}[start]
+
+        said, prompts = self.run_meeting(readings)
+        self.assertEqual(" ".join(said).count("soci principali"), 1)
+        self.assertIn("procediamo", said)
+        self.assertEqual([p for s, p in prompts if s == 29], [sentence, None])
+        self.assertTrue(listen_pipeline.copied(sentence, "prima " + sentence))
+        self.assertFalse(listen_pipeline.copied("con tutti i soci", sentence))

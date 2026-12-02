@@ -445,12 +445,20 @@ def file_from_calendar(meeting_id: str, alias: str) -> bool:
         return False
 
 
+def set_progress(meeting_id: str, progress: dict) -> None:
+    with _locked(meeting_id) as (folder, metadata):
+        if metadata["state"] == "processing":
+            metadata["progress"] = {**progress, "updated": datetime.now().astimezone().isoformat()}
+            _save(folder, metadata)
+
+
 def set_state(meeting_id: str, state: str, error=None, processed_with=None) -> None:
     with _locked(meeting_id) as (folder, metadata):
         current = metadata["state"]
         if current not in WORKER_TRANSITIONS or state not in (*WORKER_TRANSITIONS[current], current):
             raise Conflict(f"Cannot move a meeting from {current} to {state}.")
         metadata.update(state=state, error=error, processed_with=processed_with)
+        metadata.pop("progress", None)
         _save(folder, metadata)
     if state == "failed" and current != "failed":
         tell_operator(metadata)
@@ -506,6 +514,7 @@ def _queue(metadata: dict) -> None:
     (requeue_waiting)."""
     from . import listen_setup
     reason = listen_setup.missing()
+    metadata.pop("progress", None)
     if reason is None:
         metadata.pop("waiting_for_listen", None)
         metadata.update(state="queued", error=None)
@@ -540,6 +549,7 @@ def recover_processing(meeting_id: str) -> None:
             retry = crashes < 2
             metadata.update(worker_crashes=crashes, state="queued" if retry else "failed",
                             error=None if retry else "worker stopped while processing")
+            metadata.pop("progress", None)
             _save(folder, metadata)
             if not retry:
                 tell_operator(metadata)
@@ -633,6 +643,7 @@ def _complete_processing(folder: Path, metadata: dict, transcript: dict, markdow
     metadata.update(state="ready", published=True, warnings=transcript.get("warnings", []),
                     error=None, processed_with=transcript["processed_with"],
                     ready_revision=secrets.token_hex(16))
+    metadata.pop("progress", None)
     _refresh_suggestion(folder, metadata, transcript)
     _save(folder, metadata)
     tell_operator(metadata, transcript.get("speakers"))
@@ -672,6 +683,10 @@ def is_published(metadata: dict) -> bool:
     return state == "ready" or (metadata.get("published") is True and state in (*WORKER_TRANSITIONS, "uploading"))
 
 
+def has_transcript(metadata: dict) -> bool:
+    return is_published(metadata) and (_root() / metadata["id"] / "transcript.json").is_file()
+
+
 def detail(meeting_id: str, page: int) -> dict:
     with _locked(meeting_id) as (folder, metadata):
         if not is_published(metadata):
@@ -685,6 +700,57 @@ def detail(meeting_id: str, page: int) -> dict:
         metadata["transcript"] = {**transcript, "segments": segments[first:first + TRANSCRIPT_PAGE_SIZE],
                                   "page": page, "total_segments": len(segments)}
         return metadata
+
+
+def _escape_markdown_inline(text: str) -> str:
+    return re.sub(r"([\\*_`\[\]<>])", r"\\\1", text)
+
+
+def markdown_document(meeting_id: str) -> str:
+    from .listen_pipeline import _clock
+
+    with _locked(meeting_id) as (folder, metadata):
+        if not is_published(metadata):
+            raise Missing("No published transcript for this meeting.")
+        try:
+            transcript = json.loads((folder / "transcript.json").read_bytes())
+        except FileNotFoundError:
+            raise Missing("No published transcript for this meeting.") from None
+
+    title = " ".join(metadata["title"].splitlines()).strip() or "Untitled meeting"
+    title = _escape_markdown_inline(title).replace("#", r"\#")
+    started = datetime.fromisoformat(metadata["started"]).astimezone()
+    date = started.strftime("%-d %b %Y, %H:%M")
+    segments = sorted(transcript["segments"], key=lambda row: row["start"])
+    gaps = transcript["gaps"]
+    if metadata.get("ended"):
+        ended = datetime.fromisoformat(metadata["ended"]).astimezone()
+        date += ended.strftime("–%H:%M")
+        seconds = (ended - started).total_seconds()
+    else:
+        seconds = max((row["end"] for row in (*segments, *gaps)), default=0)
+    hours, minutes = divmod(max(0, int(seconds)) // 60, 60)
+    duration = f"{hours} h {minutes:02} m" if hours else f"{minutes} m" if minutes else "under 1 m"
+    mode = "Online" if metadata["mode"] == "online" else "In person"
+    facts = [date, duration, mode]
+    if account := metadata.get("account"):
+        facts.append(account)
+
+    names = {}
+    lines = []
+    for row in segments:
+        label = row["speaker"]
+        name = names.setdefault(label, _escape_markdown_inline(
+            transcript["speakers"].get(label, {}).get("name") or f"Speaker {label}"))
+        spoken = _escape_markdown_inline(" ".join(row["text"].splitlines()).strip())
+        spoken = re.sub(r"^(?:[#-]|[0-9]+\.(?= ))", lambda m: (
+            m[0][:-1] + "\\" + m[0][-1]), spoken)
+        lines.append((row["start"], f'**{_clock(row["start"])} {name}:** {spoken}'))
+    lines.extend((gap["start"], f'_[gap {_clock(gap["start"])}–{_clock(gap["end"])}: {gap["reason"]}]_')
+                 for gap in gaps)
+    paragraphs = [f"# {title}", " · ".join(facts), f"**Speakers:** {', '.join(names.values())}".rstrip()]
+    paragraphs.extend(line for _, line in sorted(lines, key=lambda item: item[0]))
+    return "\n\n".join(paragraphs) + "\n"
 
 
 def import_audio(source: Path, *, title: str | None, mode: str) -> dict:

@@ -13,6 +13,7 @@ public final class MeetingsStore {
     public private(set) var loading = false
     public private(set) var loadingDetail = false
     public private(set) var mutating = false
+    public private(set) var copyingTranscript = false
     public private(set) var listError: String?
     public private(set) var detailError: String?
     public private(set) var peopleError: String?
@@ -33,6 +34,10 @@ public final class MeetingsStore {
         meetings.contains { ["uploading", "queued", "processing"].contains($0.state) }
     }
 
+    var pollInterval: Duration {
+        meetings.contains { $0.state == "processing" } ? .seconds(3) : .seconds(10)
+    }
+
     public func refresh() async {
         listGeneration += 1
         let generation = listGeneration
@@ -51,13 +56,13 @@ public final class MeetingsStore {
 
     /// Owned by the visible window. A refresh or a local mutation can restart polling when work appears.
     public func poll() async {
-        await poll(every: .seconds(10))
+        await poll(every: nil)
     }
 
-    func poll(every interval: Duration) async {
+    func poll(every interval: Duration?) async {
         while needsPolling && !Task.isCancelled {
             do {
-                try await Task.sleep(for: interval)
+                try await Task.sleep(for: interval ?? pollInterval)
             } catch is CancellationError {
                 return
             } catch {
@@ -306,6 +311,19 @@ public final class MeetingsStore {
 
     public func clip(_ id: String, label: String) async throws -> Data {
         try await client.meetingClip(id, speaker: label)
+    }
+
+    public func copyTranscript(_ id: String) async -> String? {
+        guard !copyingTranscript else { return nil }
+        copyingTranscript = true
+        actionError = nil
+        defer { copyingTranscript = false }
+        do {
+            return try await client.meetingMarkdown(id)
+        } catch {
+            actionError = APIError.from(error)?.message
+            return nil
+        }
     }
 
     private func invalidateListRefresh() {

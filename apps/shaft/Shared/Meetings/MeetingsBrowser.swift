@@ -137,7 +137,10 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 #endif
                 .toolbar { listToolbar }
                 .navigationDestination(item: $pushed) { id in
+                    // The list's tasks stop while a meeting covers it: the pushed page polls in its place, or a
+                    // meeting being transcribed would stand still on the phone (bug 2026-12-02).
                     detail(id)
+                        .task(id: store.needsPolling) { await store.poll() }
                         .toolbar { stopToolbar }
                 }
         }
@@ -185,6 +188,8 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         .contextMenu(forSelectionType: String.self) { ids in
             if ids.count == 1, let id = ids.first, let meeting = store.meetings.first(where: { $0.id == id }) {
                 CopyMeetingReference(meeting: meeting)
+                CopyMeetingTranscript(id: id, available: meeting.state == "ready" && meeting.hasTranscript == true,
+                                      store: store)
             }
             if !ids.isEmpty {
                 Button(ids.count == 1 ? "Delete…" : "Delete \(ids.count) Meetings…", role: .destructive) {
@@ -299,15 +304,9 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         }
     }
 
-    @ViewBuilder
     private func detail(_ id: String) -> some View {
-        if let meeting = store.meetings.first(where: { $0.id == id }) {
-            MeetingDetail(meeting: meeting, store: store, aliases: aliases, accountError: accountError,
-                          clipPlaybackAllowed: clipPlaybackAllowed, delete: { askDelete([id]) })
-                .id(meeting.id)
-        } else {
-            ContentUnavailableView("This meeting is no longer here", systemImage: "waveform")
-        }
+        MeetingDetailLookup(id: id, store: store, aliases: aliases, accountError: accountError,
+                            clipPlaybackAllowed: clipPlaybackAllowed, delete: { askDelete([id]) })
     }
 
     /// Show `id`: beside the list, or pushed over it on a phone.
@@ -360,7 +359,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                     Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.danger)
                 } else if !ready {
                     Image(systemName: "hourglass").foregroundStyle(Color.textSecondary)
-                        .accessibilityLabel(meetingStateLabel(meeting.state))
+                        .accessibilityLabel(meetingStateLabel(meeting))
                 }
                 Text(meeting.displayTitle)
                     .font(.body.weight(.medium))
@@ -375,7 +374,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             }
             HStack(spacing: Design.Space.s8) {
                 if !ready {
-                    Text(meetingStateLabel(meeting.state)).foregroundStyle(color)
+                    Text(meetingStateLabel(meeting)).foregroundStyle(color)
                 } else if let account = meeting.account {
                     Text(account).foregroundStyle(Color.textSecondary)
                 } else {
@@ -407,10 +406,30 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     }
 }
 
+/// The meeting `id` as the store has it now. Its own view, so its body reads `store.meetings`: a page pushed with
+/// navigationDestination is not rebuilt when only the list view's reads change, and a pushed meeting stayed at its
+/// first progress, and never showed its transcript once ready, until the operator went back (bug 2026-12-02).
+private struct MeetingDetailLookup: View {
+    let id: String
+    let store: MeetingsStore
+    let aliases: [String]?
+    let accountError: String?
+    let clipPlaybackAllowed: Bool
+    let delete: () -> Void
+
+    var body: some View {
+        if let meeting = store.meetings.first(where: { $0.id == id }) {
+            MeetingDetail(meeting: meeting, store: store, aliases: aliases, accountError: accountError,
+                          clipPlaybackAllowed: clipPlaybackAllowed, delete: delete)
+                .id(meeting.id)
+        } else {
+            ContentUnavailableView("This meeting is no longer here", systemImage: "waveform")
+        }
+    }
+}
+
 /// One meeting, read as a document: its title (edited in place), a line of facts with the account it is filed under,
-/// any notice, the speakers, then the transcript by turns of speech. The meeting's actions sit in the toolbar (Copy
-/// Reference, and a More menu with Delete last), not in the page (HIG: toolbars hold a view's actions; the content
-/// comes first).
+/// any notice, the speakers, then the transcript by turns of speech. The meeting's actions sit in the toolbar.
 private struct MeetingDetail: View {
     let meeting: Meeting
     let store: MeetingsStore
@@ -479,6 +498,9 @@ private struct MeetingDetail: View {
     private var actions: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             CopyMeetingReference(meeting: meeting)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            CopyMeetingTranscript(id: meeting.id, available: meeting.state == "ready" && transcript != nil, store: store)
         }
         ToolbarItem(placement: .primaryAction) {
             Menu {
@@ -648,8 +670,10 @@ private struct MeetingDetail: View {
                           actionTitle: canReprocess ? "Reprocess" : nil) {
                 Task { await store.reprocess(meeting.id) }
             }
+        } else if meeting.state == "processing" {
+            MeetingProgressCard(progress: meeting.progress)
         } else if meeting.state != "ready" {
-            let state = meetingStateLabel(meeting.state)
+            let state = meetingStateLabel(meeting)
             MeetingNotice(icon: "hourglass", tint: .textSecondary,
                           text: state + " The transcript shows here when it is ready.")
         }
@@ -829,6 +853,43 @@ private struct MeetingNotice: View {
         .font(.callout)
         .padding(Design.Space.s12)
         .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
+    }
+}
+
+private struct MeetingProgressCard: View {
+    let progress: Meeting.Progress?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var accessibilityProgress: String {
+        guard let progress else { return "Starting…" }
+        let percent = MeetingPresentation.transcriptionPercent(progress.fraction)
+        let eta = MeetingPresentation.transcriptionETA(progress.etaSeconds, abbreviated: false)
+        return ["\(percent) percent", eta].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            Text(MeetingPresentation.transcriptionLabel(progress))
+                .monospacedDigit()
+            ProgressView(value: progress?.fraction)
+                .progressViewStyle(.linear)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: progress?.fraction)
+                .accessibilityLabel("Transcription progress")
+                .accessibilityValue(accessibilityProgress)
+            if let progress {
+                let stage = MeetingPresentation.transcriptionStage(progress.stage)
+                let eta = MeetingPresentation.transcriptionETA(progress.etaSeconds)
+                Text([stage, eta].compactMap { $0 }.joined(separator: " · "))
+                    .foregroundStyle(Color.textSecondary)
+            } else {
+                Text("Starting…").foregroundStyle(Color.textSecondary)
+            }
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Design.Space.s12)
+        .background(Color.textSecondary.opacity(0.10),
+                    in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
     }
 }
 
@@ -1104,18 +1165,34 @@ private struct CopyMeetingReference: View {
     }
 }
 
+private struct CopyMeetingTranscript: View {
+    let id: String
+    let available: Bool
+    let store: MeetingsStore
+
+    var body: some View {
+        Button("Copy Transcript", systemImage: "doc.on.clipboard") {
+            Task {
+                if let markdown = await store.copyTranscript(id) { Clipboard.copy(markdown) }
+            }
+        }
+        .disabled(!available || store.copyingTranscript)
+        .help("Copy the full transcript as Markdown.")
+    }
+}
+
 extension Meeting {
     var displayTitle: String { title.isEmpty ? "Untitled meeting" : title }
 }
 
 /// What a meeting not ready yet is doing, said the same in its row and on its page.
-func meetingStateLabel(_ state: String) -> String {
-    switch state {
+func meetingStateLabel(_ meeting: Meeting) -> String {
+    switch meeting.state {
     case "uploading": "Sending…"
     case "queued": "Waiting to be transcribed…"
-    case "processing": "Transcribing…"
+    case "processing": MeetingPresentation.transcriptionLabel(meeting.progress)
     case "failed": "Failed"
-    default: state.capitalized
+    default: meeting.state.capitalized
     }
 }
 

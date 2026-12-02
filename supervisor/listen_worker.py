@@ -8,10 +8,12 @@ import os
 import shutil
 import tempfile
 import time
+import wave
 from datetime import datetime
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from importlib.metadata import version
 from pathlib import Path
+from statistics import median
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import calendar as gcal
 from . import core, google, listen_pipeline, meetings, speakers
@@ -33,6 +35,121 @@ VOCABULARY, _ = knob(
 # A chunk read below this mean log-probability is decoded again in the meeting's other language(s).
 UNSURE_LIKELIHOOD = -1.0
 LOG = logging.getLogger(__name__)
+
+# Seeds in work seconds per audio second, replaced after the first measured meeting for each step.
+SEED_RATES = {"decode": 0.005, "segment": 0.02, "embed": 0.06, "mix": 0.003, "transcribe": 0.12, "finish": 0.01}
+STAGES = {"decode": "decoding", "segment": "speakers", "embed": "speakers", "mix": "transcribing",
+          "transcribe": "transcribing", "finish": "finishing"}
+RATE_HISTORY = 5
+PROGRESS_INTERVAL = 2
+# Early measurements can cover just one short step and say nothing about the remaining work.
+PACE_AFTER_SECONDS = 60
+
+
+def _read_rates(path: Path) -> dict:
+    try:
+        history = json.loads(path.read_bytes())
+        if not isinstance(history, dict):
+            return {}
+        rates = {}
+        for name in SEED_RATES.keys() & history.keys():
+            samples = history[name]
+            if not isinstance(samples, list):
+                return {}
+            if not all(type(rate) in (float, int) and 0 < float(rate) < float("inf") for rate in samples):
+                return {}
+            rates[name] = samples[-RATE_HISTORY:]
+        return rates
+    except (OSError, ValueError, OverflowError, RecursionError):
+        return {}
+
+
+class Progress:
+    def __init__(self, row: dict):
+        self.meeting_id = row["id"]
+        self.path = meetings._root() / ".listen-rates.json"
+        self.history = _read_rates(self.path)
+        speakers = ("segment", "embed")
+        self.plan = (("decode", *speakers, *speakers, "mix", "transcribe", "finish") if row["mode"] == "online"
+                     else ("decode", *speakers, "transcribe", "finish"))
+        self.rates = [median(samples) if (samples := self.history.get(name)) else SEED_RATES[name]
+                      for name in self.plan]
+        self.audio_seconds = 0.0
+        if row.get("ended") and row.get("started"):
+            start, end = (datetime.fromisoformat(row[key]) for key in ("started", "ended"))
+            self.audio_seconds = max(0.0, (end - start).total_seconds())
+        self.durations = []
+        self.position = -1
+        self.fraction = 0.0
+        self.last_write = float("-inf")
+        self.last_stage = None
+        self.off = False
+
+    def decoded(self, wav: Path) -> None:
+        # Decode writes PCM, so the WAV header gives its length without loading the audio.
+        try:
+            with wave.open(str(wav), "rb") as source:
+                self.audio_seconds = source.getnframes() / source.getframerate()
+        except (OSError, EOFError, wave.Error) as error:
+            LOG.warning("%s: could not read audio duration for progress: %s", self.meeting_id, error)
+
+    def step(self, name: str) -> None:
+        now = time.monotonic()
+        if self.position < 0:
+            self.started = now
+        else:
+            self.durations.append(now - self.step_started)
+        self.position += 1
+        self.step_started = now
+        self.step_fraction = 0.0
+        if self.position >= len(self.plan) or self.plan[self.position] != name:
+            # The pipeline took steps this plan does not know: say nothing rather than a wrong figure, and learn
+            # no rates from it. Progress never fails a transcription.
+            if not self.off:
+                LOG.warning("%s: step %s is not in the progress plan %s", self.meeting_id, name, self.plan)
+            self.off = True
+            return
+        self._report(STAGES[name], now)
+
+    def within(self, fraction: float) -> None:
+        if self.off:
+            return
+        self.step_fraction = min(1.0, max(self.step_fraction, fraction))
+        self._report(STAGES[self.plan[self.position]], time.monotonic())
+
+    def _report(self, stage: str, now: float) -> None:
+        if stage == self.last_stage and now - self.last_write < PROGRESS_INTERVAL:
+            return
+        self.last_stage, self.last_write = stage, now
+        try:
+            # One second keeps the step weights available when the recording has no end timestamp yet.
+            expected = [rate * (self.audio_seconds or 1.0) for rate in self.rates]
+            total = sum(expected)
+            elapsed = sum(expected[:self.position]) + expected[self.position] * self.step_fraction
+            self.fraction = min(1.0, max(self.fraction, elapsed / total))
+            pace = (now - self.started) / elapsed if elapsed >= PACE_AFTER_SECONDS else 1.0
+            eta = int(max(0.0, total - elapsed) * pace) if elapsed > 0 else None
+            meetings.set_progress(self.meeting_id, {"stage": stage, "fraction": self.fraction, "eta_seconds": eta})
+        except meetings.Missing:
+            pass
+        except Exception as error:
+            LOG.warning("%s: could not save progress: %s", self.meeting_id, error)
+
+    def complete(self) -> None:
+        self.durations.append(time.monotonic() - self.step_started)
+        if self.off or not self.audio_seconds or len(self.durations) != len(self.plan):
+            return
+        # The worker holds the Listen lock, so it is the only writer of this history.
+        for name, duration in zip(self.plan, self.durations, strict=True):
+            if duration > 0:
+                samples = self.history.setdefault(name, [])
+                samples.append(duration / self.audio_seconds)
+                del samples[:-RATE_HISTORY]
+        try:
+            with meetings._atomic_output(self.path) as out:
+                out.write(meetings._json_bytes(self.history))
+        except (OSError, ValueError) as error:
+            LOG.warning("%s: could not save progress rates: %s", self.meeting_id, error)
 
 
 # Room for the hints in the prompt; what was just said follows them (listen_pipeline.CONTEXT_CHARS).
@@ -105,7 +222,7 @@ class Engines:
         return {"diarisation": DIARISATION, "asr": ASR,
                 "versions": {name: version(name) for name in ("pyannote.audio", "mlx-whisper", "soundfile", "numpy")}}
 
-    def diarise(self, wav: Path, max_speakers: int | None = None):
+    def diarise(self, wav: Path, max_speakers: int | None = None, hook=None):
         import soundfile
         import torch
         from pyannote.audio import Pipeline
@@ -127,7 +244,8 @@ class Engines:
         if not len(samples):
             raise ValueError("Audio decode yielded no samples.")
         options = {"max_speakers": max_speakers} if max_speakers else {}
-        result = self.pipeline({"waveform": torch.from_numpy(samples[None, :]), "sample_rate": rate}, **options)
+        result = self.pipeline({"waveform": torch.from_numpy(samples[None, :]), "sample_rate": rate}, hook=hook,
+                               **options)
         turns = listen_pipeline.DiarisationTurns(
             [(turn.start, turn.end, label) for turn, label in result.exclusive_speaker_diarization],
             [(turn.start, turn.end, label) for turn, label in result.speaker_diarization],
@@ -261,14 +379,19 @@ def process_next(engines) -> bool:
                 meetings.name_from_calendar(meeting_id, title, alias if filed else row.get("account"))
             invited = [person for person in (event or {}).get("attendees") or [] if not person.get("resource")]
             people = [person["displayName"] for person in invited if person.get("displayName")]
+            progress = Progress(row)
             with tempfile.TemporaryDirectory(dir=meetings._root(), prefix=".listen-work-") as work:
                 transcript = listen_pipeline.transcribe_meeting(
                     row, audio, Path(work), sidecar, engines,
-                    hints(people, row.get("vocabulary")), speaker_caps(row))
+                    hints(people, row.get("vocabulary")), speaker_caps(row), progress=progress)
             transcript["warnings"] = _recording_warnings(sidecar)
             # The invitees' names, for naming its unknown speakers in the apps.
             transcript["attendees"] = people
             speakers.complete_processing(meeting_id, transcript, transcript.pop("_embeddings"))
+            try:
+                progress.complete()
+            except Exception as error:   # the meeting is ready: learning the rates must not mark it failed
+                LOG.warning("%s: could not learn progress rates: %s", meeting_id, error)
             LOG.info("%s ready", meeting_id)
         except meetings.Missing:
             return True

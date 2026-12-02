@@ -1897,6 +1897,7 @@ See [meeting storage and CLI](meetings.md).
 | DELETE | `/meetings/<id>` | Optional `?forget_voices=1` | 200, `{id, deleted: true}` (§20.4) |
 | DELETE | `/meetings/<id>/audio` | | 200, updated meeting metadata (§20.4) |
 | GET | `/meetings/<id>/clip` | `?speaker=<label>&n=0` | 200, `audio/wav` (§20.5) |
+| GET | `/meetings/<id>/transcript.md` | | 200, `text/markdown`, the whole transcript (§20.4) |
 | POST | `/meetings/<id>/speakers` | `{label, name}` or `{label, merge_into}` | 200, speaker entry with `label` (§20.5) |
 | GET | `/speakers` | | 200, `{people: [{id, name, created, count}]}` (§20.5) |
 | POST | `/speakers/<pid>/rename` | `{name}` | 200, `{id, name, created}` (§20.5) |
@@ -1939,6 +1940,15 @@ Timestamps follow §1.6. `channels` comes from `sidecar.channels` when present. 
 `error` and `processed_with` start as `null` and can be set by the processing worker.
 The state is one of `uploading`, `queued`, `processing`, `ready`, or `failed`.
 Recovered meetings also have a `worker_crashes` count.
+While `processing`, the metadata can carry `progress`: `{stage, fraction, eta_seconds, updated}`. `stage` is
+`decoding`, `speakers` (diarisation), `transcribing` or `finishing`; `fraction` runs from 0 to 1 and never goes back
+within one attempt; `eta_seconds` is `null` until the worker can estimate it. The worker estimates both from the
+step durations it measured on recent meetings, per second of audio. `progress` is absent in every other state.
+`has_transcript` says whether a published transcript is saved.
+
+`GET /meetings/<id>/transcript.md` returns the whole saved transcript as one Markdown document (title, date,
+duration, mode, account, speakers, then one paragraph per turn with its time and speaker name, and any gaps). It
+returns `404 not_found` before the transcript is published.
 After a successful transcription, the metadata includes `published: true` and `warnings`, a list of recording
 problem strings. `warnings` can be empty. Older `ready` meetings count as published even if they lack the flag.
 

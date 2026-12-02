@@ -45,7 +45,8 @@ account `google` signed in, as the app's local `shaft google login` would), `mes
 single- and multiple-choice options), `state <instance> <state>` (its state in the
 rail), `doc <instance> <path> [text]` (it writes a document), `long <instance> [turns]` (a chat past the 80-turn
 window), `rich <instance> [turns]` (Main grows by turns with answers the size of real ones, for timing the chat
-screen), `meeting ready|failed [title]` (Listen finishes or fails a meeting, with its push) and `meeting proposal
+screen), `meeting ready|failed [title]` (Listen finishes or fails a meeting, with its push),
+`meeting processing [title]` (a meeting held at 42%), and `meeting proposal
 <instance> [name]` (that instance proposes a name for the newest ready meeting's unnamed speaker, with its push). `services busy <text>` sets the API refusal and the scheduler's waiting list (empty clears it);
 `services drain-end` finishes a pending scheduler drain and changes its fake pid. `version <api> [server]` makes
 GET /app/v1/version answer as a server of that API version, `version missing` as one older than the route (404), and
@@ -1181,19 +1182,28 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
 
 def _act_meeting(base: Path, args: list[str]) -> None:
     """`meeting ready [title]`: a two-speaker meeting through the real worker (fake engines, no audio decoded), which
-    pushes "Meeting ready"; `meeting failed [title]`: one the worker fails, pushing "Meeting failed"; `meeting proposal
+    pushes "Meeting ready"; `meeting failed [title]`: one the worker fails, pushing "Meeting failed";
+    `meeting processing [title]`: one held at 42%; `meeting proposal
     <instance> [name]`: that instance proposes a name for the newest ready meeting's first unnamed speaker."""
     from supervisor import listen_pipeline, listen_worker, meeting_proposals, meetings
     from supervisor.tests.test_listen import FakeEngines, spoken
     kind = args[0] if args else "ready"
     source = base / "meeting.wav"
     source.write_bytes(b"fixture placeholder")
-    if kind in ("ready", "failed"):
-        title = " ".join(args[1:]) or ("Quarterly planning" if kind == "ready" else "Supplier call")
+    if kind in ("ready", "failed", "processing"):
+        titles = {"ready": "Quarterly planning", "failed": "Supplier call", "processing": "Weekly sync"}
+        title = " ".join(args[1:]) or titles[kind]
         row = meetings.import_audio(source, title=title, mode="online")
         if kind == "failed":
             meetings.set_state(row["id"], "processing")
             meetings.set_state(row["id"], "failed", error="Audio decode failed (ffmpeg exit 183): moov atom not found")
+        elif kind == "processing":
+            with meetings._locked(row["id"]) as (folder, metadata):
+                metadata.update(state="processing", progress={
+                    "stage": "transcribing", "fraction": 0.42, "eta_seconds": 200,
+                    "updated": datetime.now().astimezone().isoformat(timespec="seconds"),
+                })
+                meetings._save(folder, metadata)
         else:
             turns = {"ch1": [(0, 6, "A")], "ch2": [(8, 14, "A"), (16, 20, "B")]}
             results = {("ch1", 0, 6): spoken("Shall we start with the budget?", 0),
@@ -1217,7 +1227,7 @@ def _act_meeting(base: Path, args: list[str]) -> None:
         print(meeting_proposals.create(instance, detail, label, name, "The calendar invite lists her and she "
                                        "presented the deck."))
     else:
-        raise SystemExit("meeting needs ready [title], failed [title] or proposal <instance> [name]")
+        raise SystemExit("meeting needs ready [title], failed [title], processing [title] or proposal <instance> [name]")
 
 
 def main() -> int:

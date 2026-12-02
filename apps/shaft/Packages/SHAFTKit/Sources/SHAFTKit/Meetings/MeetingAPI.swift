@@ -118,6 +118,17 @@ public extension APIClient {
         try await post("/app/v1/meetings/proposals", json: ProposalDecision(id: id, approve: approve))
     }
 
+    func meetingMarkdown(_ id: String) async throws -> String {
+        let path = "/app/v1/meetings/\(id)/transcript.md"
+        var request = makeRequest("GET", path)
+        request.setValue("text/markdown", forHTTPHeaderField: "Accept")
+        let (data, _) = try await send(request, path: path)
+        guard let markdown = String(data: data, encoding: .utf8) else {
+            throw APIError.decoding(path: path, message: "Expected UTF-8 Markdown.")
+        }
+        return markdown
+    }
+
     func meetingClip(_ id: String, speaker: String, n: Int = 0) async throws -> Data {
         let path = "/app/v1/meetings/\(id)/clip"
         let query = [URLQueryItem(name: "speaker", value: speaker), URLQueryItem(name: "n", value: String(n))]

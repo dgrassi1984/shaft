@@ -166,6 +166,103 @@ class MeetingTest(AppTest):
         self.assertEqual(self.api(second, "DELETE").status, 200)
         self.assertEqual(self.get(MEETINGS), {"meetings": []})
 
+    def test_progress_is_accepted_only_while_processing_and_served_by_the_app_api(self):
+        path, folder = self.create()
+        self.assertEqual(self.finish(path, b"", 0).status, 200)
+        progress = {"stage": "transcribing", "fraction": 0.5, "eta_seconds": 30}
+        meetings.set_progress(folder.name, progress)
+        self.assertNotIn("progress", self.get(path))
+
+        meetings.set_state(folder.name, "processing")
+        meetings.set_progress(folder.name, progress)
+        saved = self.get(path)["progress"]
+        self.assertIsNotNone(datetime.fromisoformat(saved["updated"]).utcoffset())
+        self.assertEqual(saved, {**progress, "updated": saved["updated"]})
+        self.assertEqual(self.get(MEETINGS)["meetings"][0]["progress"], saved)
+        self.assertEqual(json.loads((folder / "meeting.json").read_bytes())["progress"], saved)
+
+        meetings.set_state(folder.name, "processing")
+        self.assertNotIn("progress", self.get(path))
+        meetings.set_progress(folder.name, progress)
+        meetings.set_state(folder.name, "failed")
+        self.assertNotIn("progress", self.get(path))
+        self.assertNotIn("progress", meetings.reprocess(folder.name))
+
+    def test_recovery_clears_progress_when_requeued_or_failed(self):
+        path, folder = self.create()
+        self.assertEqual(self.finish(path, b"", 0).status, 200)
+        for expected_state in ("queued", "failed"):
+            meetings.set_state(folder.name, "processing")
+            meetings.set_progress(folder.name, {"stage": "speakers", "fraction": 0.1, "eta_seconds": None})
+            meetings.recover_processing(folder.name)
+            row = self.get(path)
+            self.assertEqual(row["state"], expected_state)
+            self.assertNotIn("progress", row)
+
+    def test_markdown_export_contains_the_full_saved_transcript(self):
+        path, folder = self.create(title="Planning", mode="inperson", account="example",
+                                   started="2026-12-02T10:29:00", ended="2026-12-02T11:34:00")
+        export = path + "/transcript.md"
+        self.assert_error(self.api(export), 404, "not_found")
+        self.assertFalse(self.get(MEETINGS)["meetings"][0]["has_transcript"])
+        self.assertEqual(self.finish(path, b"", 0).status, 200)
+        meetings.set_state(folder.name, "processing")
+        segments = [
+            {"start": 0, "end": 7, "speaker": "S2", "text": "# Buongiorno\nAda"},
+            {"start": 8, "end": 9, "speaker": "S1", "text": "1. Next"},
+            {"start": 9, "end": 10, "speaker": "S1", "text": "* Still here"},
+        ] + [{"start": 660, "end": 661, "speaker": "S2", "text": "Later"}] * 197 + [
+            {"start": 662, "end": 663, "speaker": "S1", "text": "Last segment"},
+        ]
+        transcript = {
+            "meeting": folder.name, "segments": segments, "speakers": {"S1": {}, "S2": {"name": "Ada"}},
+            "gaps": [{"start": 600, "end": 660, "reason": "audio stalled"}],
+            "processed_with": {"engine": "example"},
+        }
+        meetings.complete_processing(folder.name, transcript, "Stored transcript")
+        self.assertTrue(self.get(MEETINGS)["meetings"][0]["has_transcript"])
+        self.assertEqual(len(self.get(path)["transcript"]["segments"]), 200)
+
+        response = self.api(export)
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(response.headers["Content-Type"], "text/markdown; charset=utf-8")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        expected = [
+            "# Planning", "2 Dec 2026, 10:29–11:34 · 1 h 05 m · In person · example",
+            "**Speakers:** Ada, Speaker S1", r"**00:00:00 Ada:** \# Buongiorno Ada",
+            r"**00:00:08 Speaker S1:** 1\. Next", r"**00:00:09 Speaker S1:** \* Still here",
+            "_[gap 00:10:00–00:11:00: audio stalled]_",
+        ] + ["**00:11:00 Ada:** Later"] * 197 + ["**00:11:02 Speaker S1:** Last segment"]
+        self.assertEqual(response.body.decode("utf-8"), "\n\n".join(expected) + "\n")
+        self.assertEqual((folder / "transcript.md").read_text(), "Stored transcript")
+
+        meetings.set_state(folder.name, "queued")
+        self.assertEqual(self.api(export).body, response.body)
+        (folder / "transcript.json").unlink()
+        self.assert_error(self.api(export), 404, "not_found")
+
+    def test_markdown_export_escapes_literal_title_names_and_speech(self):
+        path, folder = self.create(title=r"Planning *Q4* _draft_ `docs` [notes] <review> \ #")
+        self.assertEqual(self.finish(path, b"", 0).status, 200)
+        meetings.set_state(folder.name, "processing")
+        transcript = {
+            "meeting": folder.name,
+            "segments": [{"start": 0, "end": 7, "speaker": "S1",
+                          "text": r"The value was *unset*. L'été, use _résumé_ `as is` [text] <tag> \ path."}],
+            "speakers": {"S1": {"name": r"O'Neil, Léa *QA* _team_ `dev` [A] <B> \ C"}},
+            "gaps": [], "processed_with": {"engine": "example"},
+        }
+        meetings.complete_processing(folder.name, transcript, "Stored transcript")
+
+        response = self.api(path + "/transcript.md")
+        self.assertEqual(response.status, 200, response.body)
+        title, _, speakers, turn = response.body.decode("utf-8").rstrip("\n").split("\n\n")
+        self.assertEqual(title, r"# Planning \*Q4\* \_draft\_ \`docs\` \[notes\] \<review\> \\ \#")
+        name = r"O'Neil, Léa \*QA\* \_team\_ \`dev\` \[A\] \<B\> \\ C"
+        self.assertEqual(speakers, f"**Speakers:** {name}")
+        self.assertEqual(turn, f"**00:00:00 {name}:** "
+                         r"The value was \*unset\*. L'été, use \_résumé\_ \`as is\` \[text\] \<tag\> \\ path.")
+
     def test_delete_audio_keeps_the_transcript_summary_and_metadata_and_is_idempotent(self):
         path, folder = self.create()
         self.assertEqual(self.finish(path, b"", 0).status, 200)

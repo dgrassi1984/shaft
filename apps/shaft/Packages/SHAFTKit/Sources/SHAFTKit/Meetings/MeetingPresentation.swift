@@ -3,6 +3,35 @@ import Foundation
 /// How the meetings screens arrange what the server sends: the list by day, a transcript by turns of speech, and the
 /// short durations both show. Pure, so the arrangement is tested here rather than read off a screenshot.
 public enum MeetingPresentation {
+    public static func transcriptionLabel(_ progress: Meeting.Progress?) -> String {
+        guard let progress else { return "Transcribing…" }
+        return "Transcribing… \(transcriptionPercent(progress.fraction))%"
+    }
+
+    public static func transcriptionPercent(_ fraction: Double) -> Int {
+        let nearest = Int(min(99, max(0, (fraction * 100).rounded())))
+        // Compare in fractions so rounding error in the multiplication cannot cross a whole-percent boundary.
+        return fraction < Double(nearest) / 100 ? max(0, nearest - 1) : nearest
+    }
+
+    public static func transcriptionETA(_ seconds: Int?, abbreviated: Bool = true) -> String? {
+        guard let seconds else { return nil }
+        if seconds < 60 { return "less than a minute left" }
+        let minutes = Int((Double(seconds) / 60).rounded())
+        let unit = abbreviated ? "min" : (minutes == 1 ? "minute" : "minutes")
+        return "about \(minutes) \(unit) left"
+    }
+
+    public static func transcriptionStage(_ stage: String) -> String {
+        switch stage {
+        case "decoding": "Decoding the audio"
+        case "speakers": "Finding who speaks"
+        case "transcribing": "Writing down the words"
+        case "finishing": "Matching words to speakers"
+        default: "Processing the recording"
+        }
+    }
+
     /// A list section: "Today", "Yesterday", "This Week", then one per month ("November 2026"). Meetings keep the order
     /// they came in (newest first); a section appears where its first meeting does.
     public struct DaySection: Equatable, Sendable {
