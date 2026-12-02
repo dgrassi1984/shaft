@@ -799,7 +799,7 @@ with open(sys.argv[1], 'a') as stream:
         for change in (lambda: self.core.set_mail_grants('wisp', [{'account': 'work', 'label': 'L'}]),
                        lambda: self.core.set_calendar_grants('wisp', [{'account': 'work', 'calendar': 'primary'}]),
                        lambda: self.core.set_tool('wisp', 'decide', False),
-                       lambda: self.core.set_shared_folder('wisp', shared)):
+                       lambda: self.core.add_shared_folder('wisp', shared)):
             change()
             self.assertEqual(self.core.gdrive_grants('wisp'), kept)
 

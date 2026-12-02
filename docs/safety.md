@@ -83,12 +83,14 @@ which interpreter it runs on.
 The shared Chromium (`.browsers/`) is read-only and available to `run` and jobs.
 The instance writes its profile under `.browser/`, hidden from coder and trial copies.
 
-### Shared folder
+### Shared folders
 
-`shaft share <name> <folder>` grants a read-only folder in the sandbox and in `run`.
-`shaft share <name> off` removes it. File tools show the folder as `shared/`. The grant is kept in
-`.supervisor/tools/<name>.json`, not in its `config.env`; a folder overlapping SHAFT's own state is
-refused, and battery exams never get it.
+`shaft share <name> <folder>…` grants read-only folders in the sandbox and in `run`, as many as you like.
+`shaft share <name> off <folder>` removes one (by its path or its label), `shaft share <name> off` all of them. File
+tools show each folder as `shared/<label>/`, the label being the folder's name (`-2`, `-3`… when two share a name);
+`run` reads them at their real paths. The grants are kept in `.supervisor/tools/<name>.json`, not in its
+`config.env`; a folder overlapping SHAFT's own state is refused, a folder deleted or moved since it was granted is left
+out of the run (and logged), and battery exams never get any.
 
 ### Mail grants
 
@@ -199,7 +201,7 @@ Commits and `self/stats.md` record what was delegated.
 
 `run`: shell commands (`zsh`) in a stricter sandbox; writes only to `notes/`,
 `plugins/`, `skills/`, `tests/`, `shaft/`, `.tmp/`, `.venv/`, `.uv/`, `.browser/`, `.python-version` and
-`requirements.txt`, the internet only through the egress proxy, reads its own folder, the shared Chromium, and any granted shared folder. System runtime reads
+`requirements.txt`, the internet only through the egress proxy, reads its own folder, the shared Chromium, and any granted shared folders. System runtime reads
 are also allowed by the sandbox profile.
 The default time limit is 60 s. The supervisor ends the process group after every command;
 processes that escape it are subject to the [cleanup discovery limits](#process-cleanup-and-settlement). There is a 1 GiB file-size limit (a file past it ends the

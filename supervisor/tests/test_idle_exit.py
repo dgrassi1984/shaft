@@ -37,7 +37,7 @@ class IsolatedCase(unittest.TestCase):
         for module in (core, metrics, autonomy):
             self.enterContext(mock.patch.object(module, "log"))
         self.enterContext(mock.patch.object(core, "disabled_tools", return_value=set()))
-        self.enterContext(mock.patch.object(broker.Broker, "_shared_folder", return_value=None))
+        self.enterContext(mock.patch.object(broker.Broker, "_shared_folders", return_value={}))
         self.enterContext(mock.patch.object(broker.Broker, "_make_egress", return_value=None))
 
     def write(self, path, rows):

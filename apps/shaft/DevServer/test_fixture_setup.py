@@ -128,6 +128,7 @@ class FixtureSetupTest(unittest.TestCase):
                 self.addCleanup(outside.rmdir)
                 granted = api("/app/v1/access/ledger", "POST", {"grant": "folder", "action": "grant", "what": str(outside)})
                 self.assertEqual(granted["folder"], str(outside.resolve()))
+                self.assertEqual(granted["folders"], [{"label": outside.resolve().name, "path": str(outside.resolve())}])
                 err = api("/app/v1/access/ledger", "POST", {"grant": "folder", "action": "grant",
                                                              "what": str(base / "nowhere")}, expected=409)
                 self.assertIn("is not a directory", err["error"]["message"])

@@ -113,7 +113,7 @@ class ServedTest(unittest.TestCase):
     # -- the broker --------------------------------------------------------------------------------------------------
     def box(self, cls=broker.Broker, **kw):
         self.enterContext(mock.patch.object(core, "disabled_tools", return_value=set()))
-        self.enterContext(mock.patch.object(broker.Broker, "_shared_folder", return_value=None))
+        self.enterContext(mock.patch.object(broker.Broker, "_shared_folders", return_value={}))
         root = self.sup / "agents/ember"
         root.mkdir(parents=True, exist_ok=True)
         return broker.Broker("ember", self.sup, {}, self.sup / "broker.log", root=root, network=False)

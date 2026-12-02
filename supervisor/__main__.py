@@ -513,10 +513,10 @@ def cmd_status(names: list[str]) -> int:
         print(f"  versions    {version.describe(name)}")
         if tools_off:
             print(f"  tools off   {', '.join(sorted(tools_off))} (shaft tools {name} on <tool>)")
-        from .core import shared_folder
-        if (folder := shared_folder(name)):
-            print(f"  may read    {folder}{'' if folder.is_dir() else ' (MISSING: left out of its runs)'} "
-                  f"(shaft share {name} off)")
+        from .core import shared_folders
+        for label, folder in shared_folders(name).items():
+            print(f"  may read    {folder} as shared/{label}/{'' if folder.is_dir() else ' (MISSING: left out of its runs)'} "
+                  f"(shaft share {name} off {label})")
         from .core import calendar_grants, gdrive_grants, gchat_grants, mail_grants
         if (grants := mail_grants(name)):
             labels = ", ".join(g["account"] + "/" + g["label"] + (" [drafts]" if g.get("draft") else "")
@@ -785,20 +785,29 @@ def _secret_google(args, root) -> int:
     return 0
 
 
-def cmd_share(name: str, folder: str | None) -> int:
-    """The operator's folder an instance may read (read-only), seen by it as shared/."""
-    from .core import set_shared_folder, shared_folder
+def cmd_share(name: str, folders: list[str]) -> int:
+    """The operator's folders an instance may read (read-only), each seen by it as shared/<label>/:
+    `shaft share <name> <folder>…` adds, `shaft share <name> off [<folder or label>]` removes one, or every one."""
+    from .core import add_shared_folder, remove_shared_folder, shared_folders
     instance_root(name)
-    if folder:
-        try:
-            path = set_shared_folder(name, None if folder == "off" else folder)
-        except ValueError as e:
-            print(e, file=sys.stderr)
-            return 2
-        log(f"{name}: shared folder {'set to ' + str(path) if path else 'removed'} by the operator")
-    current = shared_folder(name)
-    print(f"{name} may read {current} as shared/ (read-only)" if current else f"{name} has no shared folder")
-    if folder:
+    try:
+        if folders[:1] == ["off"]:
+            if len(folders) > 2:
+                raise ValueError("off takes one folder (its path or its shared/ label), or none for all")
+            for path in remove_shared_folder(name, folders[1] if len(folders) == 2 else None):
+                log(f"{name}: shared folder {path} removed by the operator")
+        else:
+            for folder in folders:
+                log(f"{name}: shared folder {add_shared_folder(name, folder)} added by the operator")
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    current = shared_folders(name)
+    for label, path in current.items():
+        print(f"{name} may read {path} as shared/{label}/ (read-only)")
+    if not current:
+        print(f"{name} has no shared folder")
+    if folders:
         print(f"(takes effect from {name}'s next run or conversation)")
     return 0
 
@@ -2162,9 +2171,10 @@ def main(argv: list[str]) -> int:
                         "Slides)")
     p.add_argument("--header", default="Authorization")
     p.add_argument("--scheme", default="Bearer", help="e.g. Bearer, token; '' for the raw value")
-    p = sub.add_parser("share", help="a folder of yours an instance may read (read-only, seen as shared/); 'off' removes it")
+    p = sub.add_parser("share", help="folders of yours an instance may read (read-only, each seen as shared/<name>/): "
+                                     "give folders to add them; 'off <folder>' removes one, 'off' alone all")
     p.add_argument("name")
-    p.add_argument("folder", nargs="?", help="a directory, or 'off'")
+    p.add_argument("folders", nargs="*", help="directories to add, or 'off' [a folder or its shared/ label]")
     p = sub.add_parser("browser", help="the Chromium every instance browses with: 'install "
                                        "[--playwright X.Y.Z]' (re)installs it; alone shows it and each profile")
     p.add_argument("action", nargs="?", choices=["install"])
@@ -2430,7 +2440,7 @@ def _dispatch(args, parser) -> int:
     if args.cmd == "secret":
         return cmd_secret(args)
     if args.cmd == "share":
-        return cmd_share(args.name, args.folder)
+        return cmd_share(args.name, args.folders)
     if args.cmd == "browser":
         from . import browser
         if args.action == "install":

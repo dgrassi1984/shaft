@@ -14,7 +14,7 @@ from . import core
 
 
 def access(name: str) -> dict:
-    """{instance, folder, browser: {installed, run}, web_search, telegram, mail, calendar, drive, chat, meetings, meetings_unfiled,
+    """{instance, folders: [{label, path}], folder, browser: {installed, run}, web_search, telegram, mail, calendar, drive, chat, meetings, meetings_unfiled,
     claude_notes, reminders, shortcuts, shortcuts_available, shortcuts_problem, google_accounts}: meetings lists granted filed accounts
     when present; claude_notes is whether its inbox takes notes from the operator's Claude sessions; shortcuts are the
     granted Shortcuts ({id, name, present}), shortcuts_available this Mac's ({id, name}) and shortcuts_problem why
@@ -23,7 +23,8 @@ def access(name: str) -> dict:
     a = web_config.access(name)
     filed = [g for g in a["meetings"] if g["account"] is not None]
     env = core.secrets_env()
-    return {"instance": name, "folder": a["shared"] or None,
+    return {"instance": name, "folders": a["shared"],
+            "folder": a["shared"][0]["path"] if a["shared"] else None,   # the first: for apps before v0.108.0
             # one Chromium for every instance; an instance browses from inside `run` (supervisor/browser.py)
             "browser": {"installed": browser.version(), "run": "run" not in a["tools_off"]},
             "web_search": bool(env.get("SCRAPEBADGER_API_KEY")),
@@ -71,8 +72,8 @@ def telegram_status(name: str) -> dict:
 def _granted(a: dict) -> list[str]:
     """Each grant of access() as a line for the instance."""
     lines = []
-    if a["folder"]:
-        lines.append(f"a folder of theirs, read-only, which you see as shared/ ({a['folder']})")
+    for f in a["folders"]:
+        lines.append(f"a folder of theirs, read-only, which you see as shared/{f['label']}/ ({f['path']})")
     if a["browser"]["installed"] and a["browser"]["run"]:
         lines.append("a real browser (Chromium, with your own profile), from inside your `run` tool")
     if a["web_search"]:

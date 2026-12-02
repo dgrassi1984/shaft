@@ -1,3 +1,6 @@
+#if os(macOS)
+import AppKit
+#endif
 import SHAFTKit
 import SwiftUI
 
@@ -202,13 +205,14 @@ private struct InstanceAccessSection: View {
     @State private var access: AccessResponse?
     @State private var error: String?
     @State private var saving = false
+    @State private var folderPath = ""
 
     var body: some View {
         Group {
             #if os(macOS)
             accessSection
             #else
-            if access == nil || access?.claudeNotes != nil { accessSection }
+            if access == nil || access?.claudeNotes != nil || access?.folders != nil { accessSection }
             #endif
         }
         .task { await load() }
@@ -261,6 +265,7 @@ private struct InstanceAccessSection: View {
                     }
                 }
                 #endif
+                if let folders = access.folders { sharedFolders(folders) }
                 if saving { ProgressView().controlSize(.small) }
             } else if error == nil {
                 ProgressView("Loading access…")
@@ -285,11 +290,77 @@ private struct InstanceAccessSection: View {
                     Text("A Shortcut grant lets the instance run that shortcut on the server Mac, as you, whenever it chooses.")
                 }
                 #endif
+                if access?.folders != nil {
+                    Text("Shared folders are read-only; the instance sees each one as shared/<name>/ from its next run.")
+                }
             }
             .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
     }
+
+    @ViewBuilder
+    private func sharedFolders(_ folders: [AccessResponse.SharedFolder]) -> some View {
+        Text("Shared folders").font(.headline)
+        if folders.isEmpty {
+            Text("No shared folders.").foregroundStyle(Color.textSecondary)
+        }
+        ForEach(folders, id: \.label) { folder in
+            let name = URL(fileURLWithPath: folder.path).lastPathComponent
+            LabeledContent {
+                Button("Stop sharing", role: .destructive) { setGrant(.folderRevoke(folder.path)) }
+                    .buttonStyle(.borderless)
+                    .disabled(saving)
+            } label: {
+                VStack(alignment: .leading, spacing: Design.Space.s4) {
+                    Text(name.isEmpty ? folder.label : name)
+                    Text(folder.path)
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
+                    Text("as shared/\(folder.label)/")
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
+                }
+            }
+        }
+        #if os(macOS)
+        if PairingLoss.isLoopback(client.credential.baseURL) {
+            Button("Add Folder…", action: chooseFolders).disabled(saving)
+        } else {
+            serverFolderEntry
+        }
+        #else
+        serverFolderEntry
+        #endif
+    }
+
+    private var serverFolderEntry: some View {
+        let trimmedPath = folderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack {
+            TextField("Folder path on the server Mac", text: $folderPath)
+            Button("Share") {
+                setGrant(.folder(trimmedPath)) { folderPath = "" }
+            }
+            .buttonStyle(.borderless)
+            .disabled(trimmedPath.isEmpty)
+        }
+        .disabled(saving)
+    }
+
+    #if os(macOS)
+    private func chooseFolders() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.canCreateDirectories = false
+        panel.prompt = "Share"
+        panel.message = "Choose folders \(instance) may read."
+        if panel.runModal() == .OK {
+            setGrants(panel.urls.map { .folder($0.path) })
+        }
+    }
+    #endif
 
     /// The server Mac's shortcuts, then any granted one not among them (so it can still be revoked): `gone` only when the
     /// server says it is no longer on the Mac, not when the list could not be read.
@@ -308,14 +379,21 @@ private struct InstanceAccessSection: View {
         }
     }
 
-    private func setGrant(_ grant: AccessGrant) {
+    private func setGrant(_ grant: AccessGrant, onSuccess: (() -> Void)? = nil) {
+        setGrants([grant], onSuccess: onSuccess)
+    }
+
+    private func setGrants(_ grants: [AccessGrant], onSuccess: (() -> Void)? = nil) {
         guard !saving else { return }
         saving = true
         error = nil
         Task {
             defer { saving = false }
             do {
-                access = try await client.grantAccess(instance, grant)
+                for grant in grants {
+                    access = try await client.grantAccess(instance, grant)
+                }
+                onSuccess?()
             } catch {
                 self.error = APIError.from(error)?.message
             }

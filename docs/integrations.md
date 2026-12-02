@@ -559,7 +559,7 @@ Source: [jobs execution and scheduling](../supervisor/jobs.py).
 
 Instances can see images. There are two ways:
 - **Native.** If the instance's model accepts images, a photo you attach on Telegram reaches its model with your
-  message, and its `view_image` tool shows it an image file in its folder (`attachments/`, `mail/`, `shared/`).
+  message, and its `view_image` tool shows it an image file in its folder (`attachments/`, `mail/`, `shared/<folder>/`).
 - **Described.** Every instance has the supervisor tool `describe_image(path, question)`. A vision model
   (`SHAFT_DESCRIBE_MODEL`, default `claude-haiku-5-5`; any model the supervisor can call: Claude, OpenRouter, a priced
   `custom/` model or a `codex/` plan model) answers in text, marked as described rather than seen. This

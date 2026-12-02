@@ -264,7 +264,7 @@ class A5Test(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.project = Path(self.tmp.name)
         for patch in (mock.patch.object(core, "disabled_tools", return_value=set()),
-                      mock.patch.object(broker.Broker, "_shared_folder", return_value=None),
+                      mock.patch.object(broker.Broker, "_shared_folders", return_value={}),
                       mock.patch.object(cloudllm, "spent_today", return_value=1.25),
                       mock.patch.object(cloudllm, "daily_cap", return_value=10.0),
                       mock.patch.object(coder, "spent_today", return_value=2.0),
@@ -548,7 +548,7 @@ class OldTemplateCompatibilityTest(unittest.TestCase):
     def test_old_http_client_never_requests_envelope(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(core, "disabled_tools", return_value=set()), \
-                mock.patch.object(broker.Broker, "_shared_folder", return_value=None), \
+                mock.patch.object(broker.Broker, "_shared_folders", return_value={}), \
                 mock.patch.object(broker.Broker, "envelope", side_effect=AssertionError("unused")) as envelope:
             root = Path(tmp)
             b = broker.Broker("x", root, {}, root / "tools.log", root=root, share=False)

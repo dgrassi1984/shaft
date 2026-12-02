@@ -747,7 +747,7 @@ def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Pa
                   extra: dict[str, str]) -> tuple[list[str], dict[str, str]]:
     """The sandboxed command and environment for the agent in `root`, talking to `broker` (already started):
     it may write only in `root` and reach only the model ports, the embedding service, its broker and its egress
-    proxy (the public internet); it may read the operator's shared folder if the broker carries one (shaft share),
+    proxy (the public internet); it may read the operator's shared folders if the broker carries any (shaft share),
     is told which of the operator's mail labels, calendars, Drive and Google Chat accounts its broker serves it (SHAFT_MAIL,
     shaft mail; SHAFT_CALENDAR, shaft calendar; SHAFT_GDRIVE, shaft gdrive; SHAFT_GCHAT, shaft gchat), whether its model sees images (SHAFT_VISION),
     and the instance's Python environment when `root` is a copy (trial replay). SHAFT_CODE_ROOT in `extra`
@@ -771,7 +771,7 @@ def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Pa
     env = sandbox.agent_env(os.environ, SHAFT_ROOT=str(root), TMPDIR=str(root / ".tmp"),
                             SHAFT_BROKER_URL=f"http://127.0.0.1:{broker.port}", SHAFT_BROKER_TOKEN=broker.token,
                             SHAFT_EMBED_URL=f"http://127.0.0.1:{EMBED_PORT}/v1/embeddings",
-                            **({"SHAFT_SHARED": str(broker.shared)} if broker.shared else {}),
+                            **({"SHAFT_SHARED": broker.shared_env()} if broker.shared else {}),
                             **({"SHAFT_GDRIVE": granted} if (granted := broker.gdrive_env()) else {}),
                             **({"SHAFT_GCHAT": granted} if (granted := broker.gchat_env()) else {}),
                             **({"SHAFT_MAIL": granted} if (granted := broker.mail_env()) else {}),

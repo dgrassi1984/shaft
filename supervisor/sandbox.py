@@ -53,7 +53,7 @@ OUTSIDE_HOME = ("/private/tmp", "/Users/Shared", "/Volumes")
 
 def _operator_places_closed() -> list[str]:
     """The per-user folder (every app's temp files and caches) and OUTSIDE_HOME, closed. First in each profile, so
-    the rules after it still open what an instance may use there: its own folder, shared folder and environment (a
+    the rules after it still open what an instance may use there: its own folder, shared folders and environment (a
     test's instance lives in a temp folder), and the image tools' temp names (_image_temp_names)."""
     folder = user_folder()
     places = [folder, *OUTSIDE_HOME]
@@ -92,15 +92,24 @@ def _no_docs_writes(root: Path) -> str:
     return f"(deny file-write* (subpath {_q(root / DOCS_COPY)}))"
 
 
-def _shared(shared: Path | None, home: Path) -> list[str]:
-    """Read-only access to the operator's folder (`shaft share`): reads, and the metadata of its parents so the
-    path resolves. No write rule: the instance still writes only in its own directory."""
+def _shared_paths(shared) -> list[Path]:
+    """The operator's folders (`shaft share`) as given: None, one folder, a list of them, or label -> folder."""
     if not shared:
         return []
-    shared = Path(shared).resolve()
-    rules = [f"(allow file-read* (subpath {_q(shared)}))"]
-    if (meta := _ancestors_metadata(shared, home)):
-        rules.append(meta)
+    if isinstance(shared, (str, Path)):
+        return [Path(shared)]
+    return [Path(p) for p in (shared.values() if isinstance(shared, dict) else shared)]
+
+
+def _shared(shared, home: Path) -> list[str]:
+    """Read-only access to the operator's folders (`shaft share`): reads, and the metadata of their parents so the
+    paths resolve. No write rule: the instance still writes only in its own directory."""
+    rules = []
+    for folder in _shared_paths(shared):
+        folder = folder.resolve()
+        rules.append(f"(allow file-read* (subpath {_q(folder)}))")
+        if (meta := _ancestors_metadata(folder, home)):
+            rules.append(meta)
     return rules
 
 
@@ -117,7 +126,7 @@ def _env_reads(root: Path, env_root: Path | None, home: Path) -> list[str]:
     return rules
 
 
-def profile(instance_root: Path, home: Path, llm_ports: list[int], shared: Path | None = None,
+def profile(instance_root: Path, home: Path, llm_ports: list[int], shared=None,
             env_root: Path | None = None) -> str:
     """The agent's own sandbox. `llm_ports` are the local ports it may connect to: its models, the embedding
     service, its broker and its egress proxy. The gate passes none: an instance's tests and plugin check get no
@@ -201,12 +210,12 @@ def _ancestors_metadata(root: Path, home: Path) -> str:
     return "(allow file-read-metadata " + " ".join(f"(literal {_q(p)})" for p in parents) + ")" if parents else ""
 
 
-def run_profile(instance_root: Path, home: Path, shared: Path | None = None, egress_port: int = 0,
+def run_profile(instance_root: Path, home: Path, shared=None, egress_port: int = 0,
                 env_root: Path | None = None, job_state: Path | None = None) -> str:
     """Stricter than the agent's own sandbox, for commands the agent runs via the broker's `run`:
     writes only to its working areas, its Python environment and its browser profile (.browser/;
     never self/, memory/, inbox/, config.env, .git), reads only its own folder in the home directory (and the
-    operator's shared folder, if any, and the shared Chromium), and no network but the run's egress proxy (the
+    operator's shared folders, if any, and the shared Chromium), and no network but the run's egress proxy (the
     public internet, nothing local). `job_state`: the `run` of a scheduled job confined to the job's own write set
     (SHAFT_JOB_RUN_CONFINED) — until then a job's plugin called `run` and wrote
     notes/ through it, and the job's write limit protected nothing."""
@@ -224,7 +233,7 @@ def _job_writes(root: Path, state_dir: Path) -> str:
             f"(subpath {_q(root / PROFILE)})")
 
 
-def job_profile(instance_root: Path, home: Path, state_dir: Path, shared: Path | None = None, egress_port: int = 0,
+def job_profile(instance_root: Path, home: Path, state_dir: Path, shared=None, egress_port: int = 0,
                 broker_port: int = 0, env_root: Path | None = None) -> str:
     """For a scheduled job: the `run` sandbox, but writes only to the job's own state folder
     (.jobs/<plugin>/), .tmp/ and its browser profile — a cycle running at the same time works on the code, notes and
@@ -236,7 +245,7 @@ def job_profile(instance_root: Path, home: Path, state_dir: Path, shared: Path |
                             [p for p in (egress_port, broker_port) if p], env_root)
 
 
-def _command_profile(root: Path, home: Path, writable: str, shared: Path | None, ports: list[int],
+def _command_profile(root: Path, home: Path, writable: str, shared, ports: list[int],
                      env_root: Path | None) -> str:
     home = Path(home).resolve()
     return "\n".join([

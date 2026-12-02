@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import browser, core, corrections, egress, planchannel, pyenv
 from .core import (jsonl_lines, SUP_DIR, calendar_grants, gdrive_grants, gchat_grants, disabled_tools, dollars, git, instance_config, instance_names,
-                   instance_root, journal_entries, knob, list_beneath, mail_grants, paused, safe_read, shared_folder)
+                   instance_root, journal_entries, knob, list_beneath, mail_grants, paused, safe_read, shared_folders)
 from . import selfhosted
 
 # The judge has no cap (the operator): only an alert. $10 sat under the Sonnet judge's $12-25 a day and fired daily;
@@ -252,7 +252,7 @@ def instance_detail(name: str) -> dict:
             if cfg.get("LLM_BASE_URL") == "broker" else cfg.get("LLM_BASE_URL", "?"),
             "wake": cfg.get("WAKE_INTERVAL_MINUTES", "120"), "effort": cfg.get("LLM_REASONING_EFFORT", "medium"),
             "tools_off": sorted(disabled_tools(name)),
-            "shared": str(shared_folder(name) or ""),
+            "shared": ", ".join(str(p) for p in shared_folders(name).values()),
             "mail": ", ".join(f"{g['account']}/{g['label']}" + (" [drafts]" if g.get("draft") else "") for g in mail_grants(name)),
             "gchat": ", ".join(g["account"] for g in gchat_grants(name)),
             "gdrive": ", ".join(f"{g['account']} ({g['reach']})" for g in gdrive_grants(name)),

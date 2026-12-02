@@ -1,5 +1,6 @@
-"""The operator's folder an instance may read (shaft share): read-only, never SHAFT's own state, and kept when
-other per-instance settings change (the operator, 2026-10-13: shaft asked for "a clearly scoped folder")."""
+"""The operator's folders an instance may read (shaft share): read-only, never SHAFT's own state, kept when other
+per-instance settings change (the operator, 2026-10-13: shaft asked for "a clearly scoped folder"), and as many as the
+operator likes, each seen as shared/<label>/ (the operator, 2026-12-02: "un numero a piacere di cartelle")."""
 from __future__ import annotations
 
 import json
@@ -32,12 +33,12 @@ class SettingsTest(unittest.TestCase):
     def test_other_settings_do_not_wipe_the_grant(self):
         # Regression: _save_tools rewrote tools/<name>.json with only its own keys, so switching a tool would
         # silently drop the shared folder.
-        core.set_shared_folder("shaft", self.folder)
+        core.add_shared_folder("shaft", self.folder)
         core.set_tool("shaft", "delegate_coding", on=False)
-        self.assertEqual(core.shared_folder("shaft"), self.folder)
+        self.assertEqual(list(core.shared_folders("shaft").values()), [self.folder])
         self.assertEqual(core.disabled_tools("shaft"), {"delegate_coding"})
-        core.set_shared_folder("shaft", None)
-        self.assertIsNone(core.shared_folder("shaft"))
+        core.remove_shared_folder("shaft")
+        self.assertEqual(core.shared_folders("shaft"), {})
         self.assertEqual(core.disabled_tools("shaft"), {"delegate_coding"})   # and removing it keeps the rest
         self.assertNotIn("shared", json.loads((self.sup / "tools" / "shaft.json").read_text()))
 
@@ -46,62 +47,130 @@ class SettingsTest(unittest.TestCase):
         grant = [{"account": "work", "label": "AssistantAccess"}]
         core.set_mail_grants("shaft", grant)
         core.set_tool("shaft", "delegate_coding", on=False)
-        core.set_shared_folder("shaft", self.folder)
-        core.set_shared_folder("shaft", None)
+        core.add_shared_folder("shaft", self.folder)
+        core.remove_shared_folder("shaft")
         core.set_tool("shaft", "delegate_coding", on=True)
         self.assertEqual(core.mail_grants("shaft"), grant)
         core.set_mail_grants("shaft", [])
         self.assertEqual(core.disabled_tools("shaft"), set())
         self.assertNotIn("mail", json.loads((self.sup / "tools" / "shaft.json").read_text()))
         core.set_mail_grants("shaft", grant)
-        core.set_shared_folder("shaft", self.folder)
+        core.add_shared_folder("shaft", self.folder)
         core.set_mail_grants("shaft", [])
-        self.assertEqual(core.shared_folder("shaft"), self.folder)   # and clearing mail keeps the folder
+        self.assertEqual(list(core.shared_folders("shaft").values()), [self.folder])   # and clearing mail keeps the folder
+
+    def test_many_folders_each_with_a_label(self):
+        """Regression for one folder only: a second grant replaced the first. Now each adds; a name taken already gets
+        -2; removing one (by path or label) keeps the others; an already shared folder is not added twice."""
+        a, b, c = (self.folder / "x" / "Notes", self.folder / "y" / "Notes", self.folder / "Docs")
+        for d in (a, b, c):
+            d.mkdir(parents=True)
+        for d in (a, b, c, a):
+            core.add_shared_folder("shaft", d)
+        self.assertEqual(core.shared_folders("shaft"), {"Notes": a, "Notes-2": b, "Docs": c})
+        self.assertEqual(core.remove_shared_folder("shaft", "Notes"), [a])   # a label: only that one, not b too
+        self.assertEqual(core.remove_shared_folder("shaft", str(c)), [c])
+        # Regression (review, 2026-12-02): labels were worked out from the list each time, so removing Notes renamed
+        # Notes-2 to Notes and a saved shared/Notes/… path read another folder's file. Each keeps its own label.
+        self.assertEqual(core.shared_folders("shaft"), {"Notes-2": b})
+        core.add_shared_folder("shaft", a)
+        self.assertEqual(core.shared_folders("shaft"), {"Notes-2": b, "Notes": a})
+        with self.assertRaises(ValueError) as e:
+            core.remove_shared_folder("shaft", str(c))
+        self.assertIn("Notes-2", str(e.exception))   # says which are shared
+
+    def test_a_grant_written_before_many_folders_still_reads(self):
+        (self.sup / "tools").mkdir()
+        (self.sup / "tools" / "shaft.json").write_text(json.dumps({"shared": str(self.folder)}))
+        self.assertEqual(core.shared_folders("shaft"), {self.folder.name: self.folder})
+        other = self.folder / "more"
+        other.mkdir()
+        core.add_shared_folder("shaft", other)
+        self.assertEqual(json.loads((self.sup / "tools" / "shaft.json").read_text())["shared"],
+                         [{"path": str(self.folder), "label": self.folder.name}, {"path": str(other), "label": "more"}])
+
+    def test_a_folder_gone_can_still_be_removed_by_its_old_path(self):
+        gone = self.folder / "gone"
+        gone.mkdir()
+        core.add_shared_folder("shaft", gone)
+        gone.rmdir()
+        self.assertEqual(core.remove_shared_folder("shaft", str(gone)), [gone])
+
+    def test_a_change_made_meanwhile_is_never_written_over(self):
+        """Regression (review, 2026-12-02): add/remove read the list, then wrote it under a check of a separate read,
+        so a folder revoked in between could come back. Now the read and the write are one step under the lock: with
+        one writer adding C while another adds and revokes B, the end is always A and C."""
+        import threading
+        a, b, c = self.folder / "a", self.folder / "b", self.folder / "c"
+        for d in (a, b, c):
+            d.mkdir()
+        for _ in range(20):
+            core.remove_shared_folder("shaft")
+            core.add_shared_folder("shaft", a)
+            one = threading.Thread(target=core.add_shared_folder, args=("shaft", c))
+            two = threading.Thread(target=lambda: (core.add_shared_folder("shaft", b),
+                                                   core.remove_shared_folder("shaft", str(b))))
+            one.start(), two.start()
+            one.join(), two.join()
+            self.assertEqual(sorted(core.shared_folders("shaft").values()), [a, c])
 
     def test_per_instance(self):
-        core.set_shared_folder("shaft", self.folder)
-        self.assertIsNone(core.shared_folder("wisp"))
+        core.add_shared_folder("shaft", self.folder)
+        self.assertEqual(core.shared_folders("wisp"), {})
 
     def test_shaft_state_is_never_shared(self):
         for bad in (core.PROJECT, core.PROJECT / "instances", core.PROJECT / "supervisor", core.SUP_DIR, HOME,
                     HOME / "Library" / "Application Support" / "SHAFT"):
             if bad.is_dir():
                 with self.assertRaises(ValueError, msg=str(bad)):
-                    core.set_shared_folder("shaft", bad)
+                    core.add_shared_folder("shaft", bad)
         with self.assertRaises(ValueError):
-            core.set_shared_folder("shaft", self.folder / "missing")
-        self.assertIsNone(core.shared_folder("shaft"))
+            core.add_shared_folder("shaft", self.folder / "missing")
+        self.assertEqual(core.shared_folders("shaft"), {})
 
     def test_broker_carries_it_for_the_instance_and_replays_never_for_the_battery(self):
         from supervisor.broker import Broker
-        core.set_shared_folder("shaft", self.folder)
-        self.assertEqual(Broker("shaft", self.sup, {}, self.sup / "b.log").shared, self.folder)
+        core.add_shared_folder("shaft", self.folder)
+        want = {self.folder.name: self.folder}
+        self.assertEqual(Broker("shaft", self.sup, {}, self.sup / "b.log").shared, want)
         battery = Broker("shaft-battery", self.sup, {}, self.sup / "b.log", root=self.sup / "ctrl")
-        self.assertIsNone(battery.shared)
+        self.assertEqual(battery.shared, {})
         replay = Broker("shaft", self.sup, {}, self.sup / "b.log", root=self.sup / "copy", share=True)
-        self.assertEqual(replay.shared, self.folder)
+        self.assertEqual(replay.shared, want)
 
     def test_a_folder_gone_since_the_grant_is_left_out_and_logged(self):
         from supervisor.broker import Broker
-        core.set_shared_folder("shaft", self.folder)
+        kept = Path(tempfile.mkdtemp(prefix="shaft-kept-")).resolve()
+        self.addCleanup(shutil.rmtree, kept, True)
+        core.add_shared_folder("shaft", self.folder)
+        core.add_shared_folder("shaft", kept)
         shutil.rmtree(self.folder)
         with mock.patch.object(core, "log") as log:
-            self.assertIsNone(Broker("shaft", self.sup, {}, self.sup / "b.log").shared)
+            self.assertEqual(Broker("shaft", self.sup, {}, self.sup / "b.log").shared, {kept.name: kept})
         self.assertIn("left out of this run", log.call_args[0][0])
 
     def test_agent_command_passes_it_to_sandbox_and_environment(self):
         from supervisor import runner
         from supervisor.broker import Broker
-        core.set_shared_folder("shaft", self.folder)
+        other = Path(tempfile.mkdtemp(prefix="shaft-other-")).resolve()
+        self.addCleanup(shutil.rmtree, other, True)
+        core.add_shared_folder("shaft", self.folder)
+        core.add_shared_folder("shaft", other)
         b = Broker("shaft", self.sup, {}, self.sup / "b.log")
         b.start()
         self.addCleanup(b.stop)
         root = self.sup / "inst"
         root.mkdir()
         _, env = runner.agent_command(root, b, ["live"], self.sup / "p.sb", [8780], {})
-        self.assertEqual(env["SHAFT_SHARED"], str(self.folder))
-        self.assertIn(f'(allow file-read* (subpath "{self.folder}"))', (self.sup / "p.sb").read_text())
-        core.set_shared_folder("shaft", None)
+        self.assertEqual(json.loads(env["SHAFT_SHARED"]), {self.folder.name: str(self.folder), other.name: str(other)})
+        for folder in (self.folder, other):
+            self.assertIn(f'(allow file-read* (subpath "{folder}"))', (self.sup / "p.sb").read_text())
+        core.remove_shared_folder("shaft", str(other))
+        one = Broker("shaft", self.sup, {}, self.sup / "b.log")
+        # One folder under its own name goes as a bare path: an instance whose template predates many folders still
+        # reads it (review, 2026-12-02), and a newer template labels it the same.
+        self.assertEqual(one.shared_env(), str(self.folder))
+        core.remove_shared_folder("shaft")
         b = Broker("shaft", self.sup, {}, self.sup / "b.log")
         b.start()
         self.addCleanup(b.stop)
@@ -152,6 +221,20 @@ class SandboxTest(unittest.TestCase):
         self.assertIn("WRITE DENIED", out)
         self.assertIn("SECRET DENIED", out)
 
+    def test_every_granted_folder_is_readable_and_none_writable(self):
+        second = self.tmp / "operator2"
+        second.mkdir()
+        (second / "plan.md").write_text("the second plan")
+        prof = sandbox.run_profile(self.root, HOME, shared={"operator": self.shared, "operator2": second})
+        out = self.sandboxed(prof, self.probe())
+        self.assertIn("READ OK the operator's plan", out)
+        self.assertIn("WRITE DENIED", out)
+        out = self.sandboxed(prof, f"import pathlib; p = pathlib.Path({str(second)!r}); print(p.joinpath('plan.md')"
+                                   ".read_text())\ntry: p.joinpath('x').write_text('x'); print('WROTE')\n"
+                                   "except PermissionError: print('DENIED')")
+        self.assertIn("the second plan", out)
+        self.assertIn("DENIED", out)
+
     def test_without_a_grant_nothing_changes(self):
         self.assertEqual(sandbox.profile(self.root, HOME, [8780]), sandbox.profile(self.root, HOME, [8780], shared=None))
         out = self.sandboxed(sandbox.profile(self.root, HOME, [8780]), self.probe())
@@ -177,32 +260,62 @@ class InstanceToolsTest(unittest.TestCase):
         (self.outside / "private.md").write_text("PRIVATE")
         (self.shared / "escape").symlink_to(self.outside)
 
-    def box(self, shared: Path | None):
+    def box(self, shared: Path | dict | None):
         from shaft.tools import Toolbox
-        env = {"SHAFT_SHARED": str(shared)} if shared else {}
+        env = {"SHAFT_SHARED": json.dumps({k: str(v) for k, v in shared.items()}) if isinstance(shared, dict)
+               else str(shared)} if shared else {}
         with mock.patch.dict(os.environ, env, clear=False):
             if not shared:
                 os.environ.pop("SHAFT_SHARED", None)
             return Toolbox(self.root)
 
     def test_read_and_list(self):
+        box = self.box({"work": self.shared})
+        self.assertEqual(box.run("read_file", json.dumps({"path": "shared/work/docs/plan.md"})), "the operator's plan")
+        self.assertIn("shared/work/ (the operator's folder", box.run("list_files", json.dumps({"path": "shared"})))
+        listing = box.run("list_files", json.dumps({"path": "shared/work"}))
+        self.assertIn("shared/work/docs/plan.md", listing)
+        self.assertIn("shared/ (the operator's folders, read-only: shared/work/", box.run("list_files", "{}"))
+
+    def test_many_folders_each_under_its_label(self):
+        other = Path(tempfile.mkdtemp(prefix="shaft-op2-")).resolve()
+        self.addCleanup(shutil.rmtree, other, True)
+        (other / "list.md").write_text("the second folder")
+        box = self.box({"work": self.shared, "home": other})
+        self.assertEqual(box.run("read_file", json.dumps({"path": "shared/home/list.md"})), "the second folder")
+        self.assertEqual(box.run("read_file", json.dumps({"path": "shared/work/docs/plan.md"})), "the operator's plan")
+        both = box.run("list_files", json.dumps({"path": "shared"}))
+        self.assertIn("shared/work/", both)
+        self.assertIn("shared/home/", both)
+        out = box.run("read_file", json.dumps({"path": "shared/docs/plan.md"}))   # no label: says which there are
+        self.assertIn("shared/work/, shared/home/", out)
+
+    def test_a_folder_inside_another_lists_under_its_own_label(self):
+        """Regression (review, 2026-12-02): listing shared/inner/ picked the first grant holding it, so it came out as
+        shared/work/docs/… — or empty, when the inner folder's name was one list_files skips (logs)."""
+        inner = self.shared / "docs"
+        box = self.box({"work": self.shared, "logs": inner})
+        listing = box.run("list_files", json.dumps({"path": "shared/logs"}))
+        self.assertIn("shared/logs/plan.md", listing)
+        self.assertNotIn("shared/work/", listing)
+
+    def test_a_bare_path_from_an_older_supervisor_is_one_folder(self):
         box = self.box(self.shared)
-        self.assertEqual(box.run("read_file", json.dumps({"path": "shared/docs/plan.md"})), "the operator's plan")
-        listing = box.run("list_files", json.dumps({"path": "shared"}))
-        self.assertIn("shared/docs/plan.md", listing)
-        self.assertIn("shared/ (the operator's folder, read-only", box.run("list_files", "{}"))
+        label = self.shared.name
+        self.assertEqual(box.run("read_file", json.dumps({"path": f"shared/{label}/docs/plan.md"})), "the operator's plan")
 
     def test_never_written(self):
-        box = self.box(self.shared)
+        box = self.box({"work": self.shared})
         for tool in ("write_file", "append_file"):
-            out = box.run(tool, json.dumps({"path": "shared/docs/plan.md", "content": "overwritten"}))
+            out = box.run(tool, json.dumps({"path": "shared/work/docs/plan.md", "content": "overwritten"}))
             self.assertIn("read-only", out)
         self.assertEqual((self.shared / "docs" / "plan.md").read_text(), "the operator's plan")
 
     def test_no_way_out(self):
-        box = self.box(self.shared)
-        self.assertIn("outside the shared folder", box.run("read_file", json.dumps({"path": "shared/../../etc/hosts"})))
-        self.assertIn("outside the shared folder", box.run("read_file", json.dumps({"path": "shared/escape/private.md"})))
+        box = self.box({"work": self.shared})
+        self.assertIn("outside the shared folder", box.run("read_file", json.dumps({"path": "shared/work/../../etc/hosts"})))
+        self.assertIn("outside the shared folder", box.run("read_file", json.dumps({"path": "shared/work/escape/private.md"})))
+        self.assertIn("shared/ holds", box.run("read_file", json.dumps({"path": "shared/../etc/hosts"})))
 
     def test_without_a_grant_it_says_there_is_none(self):
         # Regression: with the grant taken back, shared/ listed "(empty)" and read_file said "No such file" in my
@@ -223,13 +336,13 @@ class InstanceToolsTest(unittest.TestCase):
     def test_the_prompt_mentions_it_only_when_granted(self):
         code = ("from shaft import prompts, config; from shaft.state import State; from pathlib import Path; import os\n"
                 "root = Path(os.environ['SHAFT_ROOT']); cfg = config.load(root, environ={}); s = State(root)\n"
-                "print('SHARED' if 'shared/ is a folder' in prompts.system_prompt(s, cfg, 'm', 'built-in: read_file, run') "
-                "else 'NONE')")
+                "p = prompts.system_prompt(s, cfg, 'm', 'built-in: read_file, run')\n"
+                "print('SHARED' if 'shared/work/ = ' in p and 'shared/home/ = ' in p else 'NONE')")
         (self.root / "config.env").write_text('LLM_BASE_URL="http://127.0.0.1:1/v1"\nLLM_MODEL="m"\n')
         env = {"PATH": "/usr/bin:/bin", "SHAFT_ROOT": str(self.root)}
         run = lambda e: subprocess.run([sys.executable, "-E", "-s", "-c", code], cwd=TEMPLATE, capture_output=True,
                                        text=True, env=e)
-        with_it = run({**env, "SHAFT_SHARED": str(self.shared)})
+        with_it = run({**env, "SHAFT_SHARED": json.dumps({"work": str(self.shared), "home": str(self.outside)})})
         self.assertEqual(with_it.stdout.strip(), "SHARED", with_it.stderr)
         self.assertEqual(run(env).stdout.strip(), "NONE")
 

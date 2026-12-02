@@ -1079,10 +1079,10 @@ class Broker:
         self.model_allowed = True              # False: /llm refuses (a scheduled job is a script)
         self.run_confined_to: Path | None = None   # a scheduled job's state folder: its `run` writes only the job's set
         self.bot = ""                           # set by tool_specs: its Telegram bot, if the operator can be reached there
-        # The operator's folder this run may read (shaft share): the instance's own runs and its trial replays,
-        # never a battery exam (its control arm has no such folder). Checked again here: a folder deleted or
-        # moved since it was granted is logged and left out, not handed to the sandbox.
-        self.shared = self._shared_folder(name) if (root is None if share is None else share) else None
+        # The operator's folders this run may read (shaft share), label -> folder: the instance's own runs and its
+        # trial replays, never a battery exam (its control arm has no such folder). Checked again here: a folder
+        # deleted or moved since it was granted is logged and left out, not handed to the sandbox.
+        self.shared: dict[str, Path] = self._shared_folders(name) if (root is None if share is None else share) else {}
         # The operator's mail, calendars, Drive and Google Chat, by the same rule: its own runs and trial
         # replays, never a battery exam. A grant is read again on every call, so a revoke holds from the next call.
         self.grants_allowed = root is None if share is None else bool(share)
@@ -1127,15 +1127,24 @@ class Broker:
         return Egress(self.name, log_path(self.name))
 
     @staticmethod
-    def _shared_folder(name: str) -> Path | None:
-        from .core import check_shared_folder, log, shared_folder
-        if not (granted := shared_folder(name)):
-            return None
-        try:
-            return check_shared_folder(granted)
-        except ValueError as e:
-            log(f"{name}: shared folder {granted} left out of this run — {e} (shaft share {name} off, or share another)")
-            return None
+    def _shared_folders(name: str) -> dict[str, Path]:
+        """label -> folder, each checked again. A folder left out keeps its label: the others' do not shift."""
+        from .core import check_shared_folder, log, shared_folders
+        out = {}
+        for label, granted in shared_folders(name).items():
+            try:
+                out[label] = check_shared_folder(granted)
+            except ValueError as e:
+                log(f"{name}: shared folder {granted} left out of this run — {e} (shaft share {name} off {granted})")
+        return out
+
+    def shared_env(self) -> str:
+        """SHAFT_SHARED: the folders this run may read, as a JSON object label -> path; "" for none. One folder
+        labelled by its own name goes as its bare path, as before v0.108.0: an instance whose template is older still
+        reads it, and a newer template gives it the same label."""
+        if len(self.shared) == 1 and (only := next(iter(self.shared.items())))[0] == only[1].name:
+            return str(only[1])
+        return json.dumps({label: str(p) for label, p in self.shared.items()}) if self.shared else ""
 
     def _channel_notify(self, title: str, text: str, provider="codex") -> None:
         # Either device path may fail independently; model replies must still reach the instance.
@@ -2362,7 +2371,7 @@ class Broker:
                "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "TERM": "dumb",
                **self.sandbox_env(), **pyenv.uv_env(root)}
         if self.shared:
-            env["SHAFT_SHARED"] = str(self.shared)
+            env["SHAFT_SHARED"] = self.shared_env()
         if (granted := self.mail_env()):
             env["SHAFT_MAIL"] = granted
         if (granted := self.gdrive_env()):
@@ -4160,7 +4169,12 @@ class Broker:
         if rel == "shared" or rel.startswith("shared/"):
             if not self.shared:
                 raise ValueError("you have no shared folder")
-            base, rest = Path(self.shared).resolve(), rel.removeprefix("shared").lstrip("/")
+            label, _, rest = rel.removeprefix("shared").lstrip("/").partition("/")
+            if label not in self.shared:
+                raise ValueError(f"{rel}: shared/ holds {', '.join(l + '/' for l in self.shared)} — give "
+                                 "shared/<folder>/<file>")
+            # As resolved when the run began: a folder swapped for a link since then leads nowhere new.
+            base = Path(self.shared[label])
         else:   # its own folder, which it writes: read through descriptors, a link anywhere on the way refused
             p = _in_folder(self._root(), rel)
             if not p or os.path.islink(self._root() / p):

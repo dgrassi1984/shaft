@@ -846,13 +846,21 @@ def limit_value(limit: str, value: str):
 
 def _update_tool_settings(name: str, *, expect: dict | None = None, **changes) -> None:
     """Compare and update owned keys without losing another operator writer's changes."""
+    def change(data: dict) -> None:
+        if expect is not None and any(data.get(k) != v for k, v in expect.items()):
+            raise StaleSetting(f"{name}'s tool settings changed")
+        data.update(changes)
+    _modify_tool_settings(name, change)
+
+
+def _modify_tool_settings(name: str, change) -> None:
+    """Read, change in place (`change(data)`) and write this instance's tool settings under one lock: a change computed
+    from what another writer is replacing meanwhile can never land (the read and the write are one step)."""
     import tempfile
     path = SUP_DIR / "tools" / f"{name}.json"
     with config_lock(path):
         data = _tool_settings(name)
-        if expect is not None and any(data.get(k) != v for k, v in expect.items()):
-            raise StaleSetting(f"{name}'s tool settings changed")
-        data.update(changes)
+        change(data)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{name}-")
         try:
@@ -869,19 +877,51 @@ def disabled_tools(name: str) -> set[str]:
     return set(_tool_settings(name).get("off", []))
 
 
-# -- the operator's folder an instance may read ----------------------------------------------------------------
-# shaft asked for "a clearly scoped folder" of their work. Read-only: the instance still writes
-# only in its own folder. Its sandbox and `run` may read it; its file tools show it as shared/ (SHAFT_SHARED).
+# -- the operator's folders an instance may read ---------------------------------------------------------------
+# shaft asked for "a clearly scoped folder" of their work; the operator may give it any number of them. Read-only: the
+# instance still writes only in its own folder. Its sandbox and `run` may read them; its file tools show each one as
+# shared/<label>/ (SHAFT_SHARED, a JSON object label -> path).
 def _share_forbidden() -> tuple[Path, ...]:
     """SHAFT's own state: the project (instances, supervisor code), the supervisor's folder wherever it is now, and
     the battery's held-out items backup. Read at call time, not import time: SUP_DIR is moved by tests."""
     return PROJECT, SUP_DIR, HOME / "Library" / "Application Support" / "SHAFT"
 
 
-def shared_folder(name: str) -> Path | None:
-    """The folder the operator lets this instance read (`shaft share <name> <folder>`), or None."""
-    path = _tool_settings(name).get("shared")
-    return Path(path) if path else None
+def _shared_entries(value) -> list[dict]:
+    """The stored grants as [{path, label}], in the order granted. Each keeps the label it was given when granted, so
+    granting or removing another never renames it; a plain path (a grant written before v0.108.0, a single string or
+    a list of them) takes its folder's name, or the next free -2, -3…"""
+    if isinstance(value, str):
+        value = [value] if value else []
+    out: list[dict] = []
+    for item in value if isinstance(value, list) else []:
+        path = item.get("path") if isinstance(item, dict) else item
+        if not isinstance(path, str) or not path:
+            continue
+        label = item.get("label") if isinstance(item, dict) else None
+        taken = {e["label"] for e in out}
+        if not isinstance(label, str) or not _LABEL.fullmatch(label) or label in taken | {".", ".."}:
+            label = _free_label(Path(path).name, taken)
+        out.append({"path": path, "label": label})
+    return out
+
+
+_LABEL = re.compile(r"[^/\x00]+")   # a label is one path segment, never . or ..
+
+
+def _free_label(base: str, taken) -> str:
+    """The folder's name as its shared/ label, with -2, -3… when another grant holds it already."""
+    base = base if base and base not in (".", "..") else "root"
+    label, n = base, 1
+    while label in taken:
+        n += 1
+        label = f"{base}-{n}"
+    return label
+
+
+def shared_folders(name: str) -> dict[str, Path]:
+    """The folders the operator lets this instance read (`shaft share <name> <folder>`), label -> path; {} for none."""
+    return {e["label"]: Path(e["path"]) for e in _shared_entries(_tool_settings(name).get("shared"))}
 
 
 def check_shared_folder(folder: Path | str) -> Path:
@@ -896,10 +936,41 @@ def check_shared_folder(folder: Path | str) -> Path:
     return path
 
 
-def set_shared_folder(name: str, folder: Path | str | None) -> Path | None:
-    path = check_shared_folder(folder) if folder else None
-    _update_tool_settings(name, shared=str(path) if path else None)
+def add_shared_folder(name: str, folder: Path | str) -> Path:
+    """Let this instance read one more folder (already shared: nothing changes). Returns the resolved folder."""
+    path = check_shared_folder(folder)
+
+    def add(data: dict) -> None:
+        entries = _shared_entries(data.get("shared"))
+        if str(path) not in (e["path"] for e in entries):
+            entries.append({"path": str(path), "label": _free_label(path.name, {e["label"] for e in entries})})
+        data["shared"] = entries
+    _modify_tool_settings(name, add)
     return path
+
+
+def remove_shared_folder(name: str, which: str | None = None) -> list[Path]:
+    """Stop sharing one folder, or every folder (which=None). `which` with a / is a path (as granted, or as it resolves
+    now: a folder deleted or moved since can still be removed); without one, a label (shared/<label>). Returns what was
+    removed; a folder that is not shared is an error that lists the ones that are."""
+    gone: list[Path] = []
+
+    def remove(data: dict) -> None:
+        entries = _shared_entries(data.get("shared"))
+        if which is None:
+            drop = entries
+        elif "/" in (key := str(which).strip().removeprefix("shared/").rstrip("/")) or key.startswith("~"):
+            wanted = {str(Path(which).expanduser()), str(Path(which).expanduser().resolve())}
+            drop = [e for e in entries if e["path"] in wanted]
+        else:
+            drop = [e for e in entries if e["label"] == key]
+        if which is not None and not drop:
+            held = ", ".join(f"{e['label']} ({e['path']})" for e in entries) or "none"
+            raise ValueError(f"{which} is not shared with {name} (shared: {held})")
+        gone[:] = [Path(e["path"]) for e in drop]
+        data["shared"] = [e for e in entries if e not in drop] or None
+    _modify_tool_settings(name, remove)
+    return gone
 
 
 # -- the operator's mail an instance may read ------------------------------------------------------

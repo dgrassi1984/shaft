@@ -95,16 +95,43 @@ struct SetupAPITests {
         let server = StubServer { _ in .json(200, Self.fixture("access")) }
         let read = try await server.client.access("wisp")
         _ = try await server.client.grantAccess("wisp", .folder("/Users/ada/Notes"))
+        _ = try await server.client.grantAccess("wisp", .folderRevoke("/Users/ada/Notes"))
         _ = try await server.client.grantAccess("wisp", .browser)
         #expect(read.instance == "wisp")
         let requests = server.requests
         #expect(requests.map { "\($0.method) \($0.path)" } == ["GET /app/v1/access/wisp", "POST /app/v1/access/wisp",
-                                                              "POST /app/v1/access/wisp"])
+                                                              "POST /app/v1/access/wisp", "POST /app/v1/access/wisp"])
         #expect(requests[1].json as? [String: String] == ["grant": "folder", "action": "grant", "what": "/Users/ada/Notes"])
-        #expect(requests[2].json as? [String: String] == ["grant": "browser", "action": "grant"])
+        #expect(requests[2].json as? [String: String] == ["grant": "folder", "action": "revoke", "what": "/Users/ada/Notes"])
+        #expect(requests[3].json as? [String: String] == ["grant": "browser", "action": "grant"])
         // The browser's grant may install Chromium first (900 s on the server): the request waits longer than that.
-        #expect(requests[2].timeout > 900)
+        #expect(requests[3].timeout > 900)
         #expect(requests[1].timeout < 900)
+    }
+
+    @Test func accessDecodesSharedFoldersInGrantOrderAndAcceptsOlderServers() throws {
+        let current = """
+            {"instance": "example", "folder": "/Users/ada/Notes",
+             "folders": [{"label": "notes", "path": "/Users/ada/Notes"},
+                         {"label": "archive", "path": "/Users/ada/Archive"}],
+             "browser": {"run": false}, "web_search": false, "telegram": false,
+             "mail": [], "calendar": [], "drive": [], "chat": [], "google_accounts": []}
+            """
+        let legacy = """
+            {"instance": "example", "folder": "/Users/ada/Notes",
+             "browser": {"run": false}, "web_search": false, "telegram": false,
+             "mail": [], "calendar": [], "drive": [], "chat": [], "google_accounts": []}
+            """
+        let decoder = SHAFTJSON.decoder()
+        let access = try decoder.decode(AccessResponse.self, from: Data(current.utf8))
+        #expect(access.folders == [
+            .init(label: "notes", path: "/Users/ada/Notes"),
+            .init(label: "archive", path: "/Users/ada/Archive")
+        ])
+        #expect(access.folder == "/Users/ada/Notes")
+        let oldAccess = try decoder.decode(AccessResponse.self, from: Data(legacy.utf8))
+        #expect(oldAccess.folders == nil)
+        #expect(oldAccess.folder == "/Users/ada/Notes")
     }
 
     @Test func googlePickersReadLiveAndGrantsSendOnlyTheirFields() async throws {

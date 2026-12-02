@@ -210,7 +210,7 @@ rsync -a 'old-mac.local:Documents/Shared/' ~/Documents/Shared/
 ```
 
 The third command is an example. Copy each folder you shared with an instance
-to the same path. `bin/shaft status` lists each instance's "may read" folder.
+to the same path. `bin/shaft status` lists each instance's "may read" folders.
 On first read, macOS may ask permission for folders such as `~/Documents`.
 
 Replace `old-mac.local` with the old Mac's name; its tailnet name also works.
@@ -432,8 +432,8 @@ Run `bin/shaft talk <name>` first, then `bin/shaft check <name>` for each
 instance. `check` does not rebuild a deleted `.venv`. It falls back to the
 system Python, so tests that import the instance's packages fail.
 
-Set each shared folder again (`bin/shaft share <name> <folder>`) if your own
-folders moved too.
+Set each shared folder again if your own folders moved too: `bin/shaft share <name> off <old folder>`, then
+`bin/shaft share <name> <folder>`.
 
 Each instance's record of its approved code (`.supervisor/baselines/<name>.json`)
 names the instance folder by absolute path. After a move, the supervisor
