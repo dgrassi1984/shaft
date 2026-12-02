@@ -87,6 +87,8 @@ class ConfigActionsTest(ActionsTest):
                                 ("limit", {"limit": "speed", "value": "9"}, "no limit"), ("jobs", {"op": "maybe"}, "on or off"),
                                 ("mail", {"op": "grant", "alias": "work"}, "needs an account and a label"),
                                 ("mail", {"op": "grant", "alias": "work", "what": "X", "all": "1"}, "not both"),
+                                ("mail", {"op": "grant", "alias": "work", "what": "*"}, "the ticked box"),
+                                ("mail", {"op": "grant", "alias": "work", "all": "0"}, "the ticked box"),
                                 ("battery-switch", {"op": "x"}, "on or off"), ("channel", {"value": "sms"}, "no channel"),
                                 ("share", {"folder": "off", "op": "add"}, "not a folder")):
             status, body = self.post(verb, name="wisp", **form)

@@ -197,8 +197,8 @@ messages carries the label; then all its messages are, later replies included. D
 
 **The whole mailbox.** The label name `*` grants every thread of the account instead of one label's: `shaft mail
 example grant work '*'` (the apps' and web Access page's "Whole mailbox"). It is never a Gmail label: the search runs
-without a label filter, every thread is still checked (drafts, trash and spam stay out), drafts may go into any thread
-it can read, `*` is never put on a draft, and the mail watch lists new mail that is not the operator's own (sent)
+without a label filter, every thread is still checked (drafts, trash and spam stay out), with a draft grant on `*`
+(`grant-draft work '*'`) a draft reply may go into any thread it can read, `*` is never put on a draft, and the mail watch lists new mail that is not the operator's own (sent)
 mail. A label grant on an account that also has the whole mailbox is not searched separately.
 
 One instance may read several accounts: grant a label on each; `mail_search` covers every grant unless told one.

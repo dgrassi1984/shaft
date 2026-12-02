@@ -143,10 +143,13 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if op == "off":
             return _ran([verb, name, "off"])
         alias, what = form.get("alias", "").strip(), form.get("what", "").strip()
-        if verb == "mail" and form.get("all"):   # the whole mailbox: the reserved label "*" (supervisor/mail.ALL)
-            if what:
-                raise Refused("mail: either a label or the whole mailbox, not both")
-            what = "*"
+        if verb == "mail":   # the whole mailbox is the ticked box (all=1), the reserved label "*" (supervisor/mail.ALL)
+            if form.get("all", "") not in ("", "1") or what == "*":
+                raise Refused("mail: the whole mailbox is the ticked box, not a label")
+            if form.get("all") == "1":
+                if what:
+                    raise Refused("mail: either a label or the whole mailbox, not both")
+                what = "*"
         allowed = (("grant", "revoke", "grant-write", "revoke-write") if verb == "calendar"
                    else ("grant", "revoke", "grant-draft", "revoke-draft"))
         if op not in allowed or not alias or not what:
@@ -317,6 +320,11 @@ def google_accounts(name: str, accounts: dict) -> Html:
     return h('<ul class="lines">{r}</ul>', r=join(rows))
 
 
+def _mail_scope(label: str) -> dict:
+    """A mail grant's fields in a form: its label, or all=1 for the whole mailbox."""
+    return {"all": "1"} if label == "*" else {"what": label}
+
+
 def access_page(name: str, a: dict, row: str = "") -> Html:
     from .web_actions import tool_switches
     n = name
@@ -372,9 +380,10 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                                  if g.get("draft") else
                                  f"Allow {n} to leave drafts for {g['account']}/{g['label']}? This never allows sending."),
                                 {"name": n, "op": "revoke-draft" if g.get("draft") else "grant-draft",
-                                 "alias": g["account"], "what": g["label"]}, cls="small")])),
+                                 "alias": g["account"], **_mail_scope(g["label"])}, cls="small")])),
                   b=button(kind, "Revoke", f"revoke {n}'s {kind} grant {g['account']}/{g[what_label]}? From its next "
-                           f"{kind} call.", {"name": n, "op": "revoke", "alias": g["account"], "what": g[what_key]},
+                           f"{kind} call.", {"name": n, "op": "revoke", "alias": g["account"],
+                                             **(_mail_scope(g[what_key]) if kind == "mail" else {"what": g[what_key]})},
                            cls="small")) for g in items]
         grant = (h('<form class="act" data-post="/action/{k}" data-confirm="Let {n} read this {thing}? The check is '
                    'made by the CLI. {confirm}"{a}><input type="hidden" name="name" value="{n}"><input type="hidden" name="op" '

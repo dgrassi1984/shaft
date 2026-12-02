@@ -3113,6 +3113,12 @@ class Broker:
             raise PermissionError(f"mail account {alias!r} has no draft grant; allowed: {', '.join(allowed) or 'none'}")
         return self._google_account(alias, google.GMAIL_COMPOSE)
 
+    def _draft_thread_covered(self, account, thread_labels):
+        """A reply into a thread needs a draft grant on a label the thread carries, or on the whole mailbox ("*")."""
+        if not any(g.get('draft') and g['account'] == account and g['label'] in thread_labels
+                   for g in self.mail_grants()):
+            raise PermissionError('the thread has no label granted for drafts')
+
     def _draft_label_names(self, alias):
         """The labels it may put on its drafts: those granted for drafts — never the whole mailbox's "*", which is no
         Gmail label."""
@@ -3232,9 +3238,7 @@ class Broker:
                     account = account or source
                     acct = self._draft_account(account)
                     if source == account:
-                        if not any(g.get('draft') and g['account'] == account and g['label'] in thread_labels
-                                   for g in self.mail_grants()):
-                            raise PermissionError('the thread has no label granted for drafts')
+                        self._draft_thread_covered(account, thread_labels)
                         tid = source_tid
                 else:
                     acct = self._draft_account(account)
@@ -3265,6 +3269,8 @@ class Broker:
                 # The judge may take 90 seconds. Another run or the operator may now own this version.
                 acct = self._draft_account(account)
                 label_ids = self._draft_labels(account, labels)
+                if tid:   # the grant that covered the thread may have been taken back meanwhile: checked again
+                    self._draft_thread_covered(account, self._draft_reply(reply_to)[2])
                 if did:
                     if registry.get(did) != prior:
                         raise PermissionError('the draft changed while checking standing orders; read it again')
