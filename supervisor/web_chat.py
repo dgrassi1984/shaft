@@ -1891,7 +1891,12 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
         turn["mid"] = mid
     if voice:
         turn["via"] = "voice"
-    if queued:                                       # #70: kept raw; edits and notices go with it when it is sent
+    # A message sent while the reply is being stopped (Stop, or a voice turn that talked over it) is never an
+    # interjection: the stopped reply would not answer it, and a stopped reply's unheard interjections get no reply of
+    # their own (_finish). It waits for the stop and is answered by the next reply, as a queued one is. A document
+    # comment's send is not: its caller finds its turn by mid at once, and a queued turn keeps no comment link.
+    stopping = bool((relay := _relays.get(cid)) and relay.stopped) and not comment_block and not comments
+    if queued or stopping:                           # #70: kept raw; edits and notices go with it when it is sent
         with _lock(cid):
             chat = load(cid)
             if chat["state"] == "replying":
@@ -1899,7 +1904,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                     chat["mids"] = ((chat.get("mids") or []) + [mid])[-MIDS_KEPT:]
                 chat.setdefault("queued", []).append(turn)
                 save(chat)
-                return chat, "queued — sent when this reply ends"
+                return chat, (f"{name} answers this once its reply stops" if stopping and not queued
+                              else "queued — sent when this reply ends")
     notices = doc_comments.take_notices(name)
     try:
         waiting = doc_comments.waiting(name, exclude=mid)
@@ -2042,11 +2048,17 @@ def _reopen(chat: dict, k: int, text: str, mid: str = "") -> bool:
 
 
 def stop(cid: str) -> str:
+    return stop_reply(cid)[0]
+
+
+def stop_reply(cid: str) -> tuple[str, str]:
+    """Stop the running reply: (what to say, the reply's id as its stream events name it). A voice session that stops
+    a reply it has not heard a word of yet learns from the id which stream to leave unspoken."""
     relay = _relays.get(cid)
     if not relay:
         raise Refused("no reply is running")
     relay.stop()
-    return "stopping the reply"
+    return "stopping the reply", relay.id
 
 
 def end(cid: str, if_empty: bool = False) -> str:

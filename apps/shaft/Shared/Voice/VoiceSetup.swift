@@ -16,20 +16,23 @@ enum VoicePreferences {
     static let tuningKey = "voice.tuning"
     static func languageKey(_ instance: String) -> String { "voice.language.\(instance)" }
 
-    /// The tuning saved on this device, laid over the defaults: a setting saved by an older build that lacks a newer
-    /// field keeps the rest of what was chosen, and the new field takes its default.
+    /// The tuning saved on this device, laid over the defaults (`VoiceTuning.saved`).
     static func tuning(defaults: UserDefaults = .standard) -> VoiceTuning {
         guard let stored = defaults.data(forKey: tuningKey) else { return VoiceTuning() }
         do {
-            let base = try JSONSerialization.jsonObject(with: JSONEncoder().encode(VoiceTuning())) as? [String: Any] ?? [:]
-            let saved = try JSONSerialization.jsonObject(with: stored) as? [String: Any] ?? [:]
-            let merged = base.merging(saved) { _, chosen in chosen }
-            return try JSONDecoder().decode(VoiceTuning.self, from: JSONSerialization.data(withJSONObject: merged))
+            return try VoiceTuning.saved(stored)
         } catch {
             NSLog("SHAFT voice: the saved voice settings (%@) could not be read, the defaults apply: %@", tuningKey,
                   String(describing: error))
             return VoiceTuning()
         }
+    }
+
+    /// Send on a pause, or only on Send: saved with the rest of the tuning.
+    static func setAutoSend(_ on: Bool, defaults: UserDefaults = .standard) {
+        var tuning = tuning(defaults: defaults)
+        tuning.autoSend = on
+        save(tuning, defaults: defaults)
     }
 
     static func save(_ tuning: VoiceTuning, defaults: UserDefaults = .standard) {

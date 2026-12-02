@@ -71,13 +71,17 @@ private func end(_ failure: String?, _ at: TimeInterval, _ reply: String = r1) -
     .stream(event(.end, reply, failure: failure), at: at)
 }
 
-private func makeTurn(_ language: VoiceLanguage = .en, tuning: VoiceTuning = VoiceTuning()) -> VoiceTurn {
+/// The timings these tests were written with: a 0.8 s end-of-turn wait (the default before 2026-12-02), the rest
+/// default. Each test reads in round numbers on it; `theDefaultEndOfTurnWaitLetsYouPauseToThink` covers the default.
+let testTuning = VoiceTuning(endpointS: 0.8)
+
+private func makeTurn(_ language: VoiceLanguage = .en, tuning: VoiceTuning = testTuning) -> VoiceTurn {
     VoiceTurn(tuning: tuning, language: language, instanceName: "Tundra", chunker: { TestChunker() })
 }
 
 /// Listening, then "What is the weather?" heard and sent at 2.5 (default tuning: endpoint 0.8 s, barge-in 2 words,
 /// filler 3 s, working sound on with 0.6 s of grace).
-private func thinkingTurn(_ language: VoiceLanguage = .en, tuning: VoiceTuning = VoiceTuning()) -> VoiceTurn {
+private func thinkingTurn(_ language: VoiceLanguage = .en, tuning: VoiceTuning = testTuning) -> VoiceTurn {
     var turn = makeTurn(language, tuning: tuning)
     let actions = turn.run(.start(at: 0), vol("what is the", 1.0), fin("What is the weather?", 1.5), tick(2.5))
     precondition(actions == [.state(.listening), .state(.userTalking), .showTranscript("what is the"),
@@ -175,10 +179,11 @@ struct VoiceTurnTests {
         _ = turn.run(.start(at: 0), vol("wait what about the lantern by the", 1.0), tick(1.9))
         #expect(turn.handle(tick(3.5)) == [.send(text: "wait what about the lantern by the"), .showTranscript(""),
                                            .state(.thinking)])
-        // One word more: like any short word while it replies, not a turn.
-        #expect(turn.handle(fin("Wait, what about the lantern by the door?", 4.0)) == [])
-        #expect(turn.handle(tick(5.5)) == [])
-        #expect(turn.state == .thinking)
+        // One word more while it is still silently thinking: the turn was cut off, and its last word talks over the
+        // reply (which stops) and goes as a turn of its own, right after the first part.
+        #expect(turn.handle(fin("Wait, what about the lantern by the door?", 4.0)) == [
+            .stopSpeaking, .stopReply, .state(.userTalking), .showTranscript("door?")])
+        #expect(turn.handle(tick(5.5)) == [.send(text: "door?"), .showTranscript(""), .state(.thinking)])
 
         var again = makeTurn()
         _ = again.run(.start(at: 0), vol("wait what about the lantern", 1.0), tick(1.9), tick(3.5))
@@ -209,6 +214,117 @@ struct VoiceTurnTests {
         #expect(turn.handle(tick(3.5)) == [.state(.listening)])
     }
 
+    /// Bug (in the car, 2026-12-02): 0.8 s after the last final result cut a turn off while you paused to think.
+    @Test func theDefaultEndOfTurnWaitLetsYouPauseToThink() {
+        #expect(VoiceTuning().endpointS >= 1.5)
+        var turn = makeTurn(tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), fin("Tell me about", 1.0))
+        #expect(turn.handle(tick(2.2)) == [])                     // a 1.2 s pause: still your turn
+        #expect(turn.handle(fin("the weather in Rome.", 2.3)) == [.showTranscript("Tell me about the weather in Rome.")])
+        #expect(turn.handle(tick(3.7)) == [])
+        #expect(turn.handle(tick(3.8)) == [.send(text: "Tell me about the weather in Rome."), .showTranscript(""),
+                                           .state(.thinking)])
+    }
+
+    // MARK: Send (without sending on a pause)
+
+    @Test func withoutAutoSendAPauseNeverSendsAndSendSendsWhatWasSaidVolatileIncluded() {
+        var turn = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: false))
+        #expect(!turn.autoSend)
+        _ = turn.run(.start(at: 0), fin("Tell me about", 1.0), tick(10), vol("the weather", 10.5), tick(30))
+        #expect(turn.state == .userTalking)
+        #expect(turn.handle(.submit(at: 31)) == [.send(text: "Tell me about the weather"), .showTranscript(""),
+                                                 .state(.thinking)])
+        // The transcriber's own final for the volatile sent comes late: not heard twice.
+        #expect(turn.handle(fin("the weather.", 31.2)) == [])
+        #expect(turn.state == .thinking)
+    }
+
+    /// Bug (Codex review): without autoSend a backchannel while it spoke was kept, so "okay" and a "right" seconds
+    /// later made two words and stopped the reply, or rode along in your next turn. It is still dropped at its pause.
+    @Test func withoutAutoSendABackchannelWhileItSpeaksIsStillDroppedAtItsPause() {
+        var turn = thinkingTurn()
+        _ = turn.run(.autoSend(false, at: 2.6), draft("It is sunny in Milan.", 3.0), started(1, 3.1))
+        #expect(turn.handle(fin("okay", 3.5)) == [])
+        #expect(turn.handle(tick(4.5)) == [])                       // dropped, not sent
+        #expect(turn.handle(fin("right", 6.0)) == [])               // one word again: no barge-in
+        #expect(turn.state == .speaking)
+        _ = turn.run(tick(7.0), answer("It is sunny in Milan.", 7.1), end(nil, 7.2), finished(1, 7.3))
+        #expect(turn.state == .listening)
+        _ = turn.handle(fin("Thanks.", 8.0))
+        #expect(turn.handle(.submit(at: 8.5)) == [.send(text: "Thanks."), .showTranscript(""), .state(.thinking)])
+    }
+
+    @Test func sendWithNothingSaidDoesNothing() {
+        var turn = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: false))
+        _ = turn.handle(.start(at: 0))
+        #expect(turn.handle(.submit(at: 1)) == [])
+        #expect(turn.state == .listening)
+    }
+
+    @Test func sendWorksWithAutoSendTooWithoutWaitingForThePause() {
+        var turn = makeTurn()
+        _ = turn.run(.start(at: 0), fin("What time is it?", 1.0))
+        #expect(turn.handle(.submit(at: 1.1)) == [.send(text: "What time is it?"), .showTranscript(""),
+                                                  .state(.thinking)])
+        #expect(turn.handle(tick(3)) == [])                        // sent once
+    }
+
+    @Test func autoSendTurnedOnMidTurnSendsAtTheNextTickOnceThePauseIsLongEnough() {
+        var turn = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: false))
+        _ = turn.run(.start(at: 0), fin("What time is it?", 1.0), tick(5))
+        #expect(turn.state == .userTalking)
+        #expect(turn.handle(.autoSend(true, at: 5.1)) == [])
+        #expect(turn.handle(tick(5.2)) == [.send(text: "What time is it?"), .showTranscript(""), .state(.thinking)])
+        _ = turn.handle(.autoSend(false, at: 6))
+        #expect(!turn.autoSend)
+    }
+
+    @Test func sendWhileItSpeaksTalksOverItWhateverTheLength() {
+        var turn = thinkingTurn()
+        _ = turn.run(draft("It is sunny in Milan.", 3.0))
+        #expect(turn.handle(started(1, 3.5)) == [.state(.speaking), .latency(1.0)])
+        #expect(turn.handle(vol("no", 3.8)) == [])                  // one word while it speaks: not yet
+        #expect(turn.handle(.submit(at: 4.0)) == [.stopSpeaking, .stopReply, .state(.userTalking),
+                                                  .send(text: "no"), .state(.thinking)])     // "no" was never shown
+    }
+
+    // MARK: Talking over a reply
+
+    @Test func oneWordWhileItThinksInSilenceTalksOverItTwoWhileItSpeaks() {
+        var thinking = thinkingTurn()
+        #expect(thinking.handle(vol("tomorrow", 3.0)) == [.stopSpeaking, .stopReply, .state(.userTalking),
+                                                          .showTranscript("tomorrow")])
+        var speaking = thinkingTurn()
+        _ = speaking.run(draft("It is sunny.", 3.0), started(1, 3.1))
+        #expect(speaking.handle(vol("tomorrow", 3.3)) == [])
+        #expect(speaking.handle(vol("tomorrow please", 3.4)) == [.stopSpeaking, .stopReply, .state(.userTalking),
+                                                                 .showTranscript("tomorrow please")])
+    }
+
+    /// Bug: a reply stopped before any of it was heard was spoken anyway when the stream followed for your next turn
+    /// replayed it (the next send cleared what marked it unseen). The stop names it, and it stays unspoken.
+    @Test func aStoppedReplyNamedByTheServerIsNeverSpokenEvenAfterYourNextTurn() {
+        var turn = thinkingTurn()
+        #expect(turn.handle(vol("hold on", 3.0)) == [.stopSpeaking, .stopReply, .state(.userTalking),
+                                                     .showTranscript("hold on")])
+        #expect(turn.handle(.replyStopped(id: r1, at: 3.1)) == [])
+        _ = turn.run(fin("Hold on, use Rome.", 3.3), tick(4.2))
+        #expect(turn.state == .thinking)
+        #expect(turn.run(draft("It is sunny in Milan.", 4.5), answer("It is sunny in Milan.", 4.6),
+                         end("stopped by you", 4.7)) == [])
+        #expect(turn.handle(.streamClosed(message: nil, at: 4.8)) == [.followNext])
+        #expect(turn.handle(draft("Rome is cloudy.", 5.0, r2)) == [
+            .speak(id: 1, text: "Rome is cloudy.", isStatus: false)])
+    }
+
+    @Test func aStopNamedForTheReplyBeingFollowedDropsTheRestOfIt() {
+        var turn = thinkingTurn()
+        _ = turn.handle(toolStart("read_file", 3.0))
+        #expect(turn.handle(.replyStopped(id: r1, at: 3.2)) == [.workingSound(false)])
+        #expect(turn.handle(draft("It is sunny.", 3.3)) == [])
+    }
+
     // MARK: Stop words
 
     @Test func stopSaidAloneWhileThinkingStopsTheReplyWithoutSendingAndItsRestIsNotSpoken() {
@@ -231,10 +347,10 @@ struct VoiceTurnTests {
             _ = turn.handle(status("model", "thinking", 2.8))
             #expect(turn.handle(fin(said, 3.0)) == [.stopSpeaking, .stopReply, .state(.listening)], "\(said)")
         }
-        // Not said alone: an ordinary barge-in, sent as an interjection.
+        // Not said alone: an ordinary barge-in, which stops the reply too and is sent as a turn of its own.
         var turn = thinkingTurn()
         #expect(turn.handle(fin("Stop talking about Milan.", 3.0)) == [
-            .stopSpeaking, .state(.userTalking), .showTranscript("Stop talking about Milan.")])
+            .stopSpeaking, .stopReply, .state(.userTalking), .showTranscript("Stop talking about Milan.")])
         #expect(turn.handle(tick(4.0)) == [.send(text: "Stop talking about Milan."), .showTranscript(""),
                                            .state(.thinking)])
     }
@@ -282,7 +398,8 @@ struct VoiceTurnTests {
         #expect(turn.handle(tick(5.0)) == [.send(text: "What about Rome?"), .showTranscript(""),
                                            .state(.thinking)])
         #expect(turn.handle(end("stopped by you", 5.1)) == [])
-        #expect(turn.handle(.streamClosed(message: nil, at: 5.2)) == [])
+        // The stream showed the stopped reply: the next one answers this turn.
+        #expect(turn.handle(.streamClosed(message: nil, at: 5.2)) == [.followNext])
         #expect(turn.state == .thinking)
         #expect(turn.handle(draft("Rome is cloudy.", 6.0, r2)) == [
             .speak(id: 1, text: "Rome is cloudy.", isStatus: false)])
@@ -297,28 +414,27 @@ struct VoiceTurnTests {
             .speak(id: 1, text: "It is sunny in Milan.", isStatus: false)])
         #expect(turn.handle(started(1, 3.5)) == [.state(.speaking), .latency(1.0)])
         #expect(turn.handle(vol("wait", 4.0)) == [])                // one word: not yet a barge-in
-        #expect(turn.handle(vol("wait actually", 4.2)) == [.stopSpeaking, .state(.userTalking),
+        // Talking over it stops the speech and the reply itself (in the car it carried on, 2026-12-02).
+        #expect(turn.handle(vol("wait actually", 4.2)) == [.stopSpeaking, .stopReply, .state(.userTalking),
                                                            .showTranscript("wait actually")])
         #expect(turn.handle(finished(1, 4.2)) == [])
-        // Nothing is spoken while you talk, and the step you cut off stays dropped until its end.
+        // Nothing more of the stopped reply is spoken, before or after your turn.
         #expect(turn.handle(draft(" rain tomorrow. And the day after.", 4.4)) == [])
         #expect(turn.handle(fin("Wait, actually make it Rome.", 4.6)) == [
             .showTranscript("Wait, actually make it Rome.")])
         #expect(turn.handle(tick(5.5)) == [.send(text: "Wait, actually make it Rome."), .showTranscript(""),
                                            .state(.thinking)])
-        #expect(turn.handle(draft(" Also windy.", 5.6)) == [])
-        #expect(turn.handle(stepEnd(answer: false, 5.7)) == [])
-        #expect(turn.handle(toolStart("web_search", 5.8)) == [.workingSound(true)])
-        #expect(turn.handle(toolEnd("web_search", 6.0)) == [])
-        // The next step answers the interjection, from a fresh chunker (no fragment of the dropped step).
-        #expect(turn.handle(draft("In Rome it is cloudy.", 6.2)) == [
-            .workingSound(false), .speak(id: 2, text: "In Rome it is cloudy.", isStatus: false)])
+        #expect(turn.run(draft(" Also windy.", 5.6), stepEnd(answer: false, 5.7), toolStart("web_search", 5.8),
+                         end("stopped by you", 5.9)) == [])
+        // The new reply answers your turn, from a fresh chunker (no fragment of the stopped one).
+        #expect(turn.handle(draft("In Rome it is cloudy.", 6.2, r2)) == [
+            .speak(id: 2, text: "In Rome it is cloudy.", isStatus: false)])
         #expect(turn.handle(started(2, 6.5)) == [.state(.speaking), .latency(1.0)])
     }
 
     @Test func bargeInWhileThinkingStopsAndShowsYouTalking() {
         var turn = thinkingTurn()
-        #expect(turn.handle(vol("hold on", 3.0)) == [.stopSpeaking, .state(.userTalking),
+        #expect(turn.handle(vol("hold on", 3.0)) == [.stopSpeaking, .stopReply, .state(.userTalking),
                                                      .showTranscript("hold on")])
         #expect(turn.handle(fin("Hold on, use Rome.", 3.3)) == [.showTranscript("Hold on, use Rome.")])
         #expect(turn.handle(tick(4.2)) == [.send(text: "Hold on, use Rome."), .showTranscript(""),
@@ -511,16 +627,19 @@ struct VoiceTurnTests {
     }
 
     /// Bug: a word of yours below `bargeWords` did not keep the waiting sound off, so a cycle wait ticked over it.
+    /// While it thinks in silence one word talks over it; below that, a word while a status line is spoken.
     @Test func noWaitingSoundWhileAWordOfYoursIsBeingHeard() {
         var turn = thinkingTurn()
-        #expect(turn.handle(vol("actually", 2.7)) == [])
-        #expect(turn.handle(status(waitingPhase, nil, 2.8)) == [])
-        #expect(turn.handle(tick(5.0)) == [])                                  // still being heard
-        #expect(turn.handle(tick(5.2)) == [.waitingSound(true)])               // the lone word dropped (3 endpoints)
+        _ = turn.run(status("model", "searching the web", 2.8), tick(5.5))       // its status line is read
+        #expect(turn.handle(vol("actually", 5.6)) == [])                          // below bargeWords while it speaks
+        #expect(turn.handle(status(waitingPhase, nil, 5.7)) == [])
+        #expect(turn.handle(finished(1, 6.0)) == [])                               // still being heard
+        #expect(turn.handle(tick(8.0)) == [.waitingSound(true)])                 // the lone word dropped (3 endpoints)
 
         var ticking = thinkingTurn()
         #expect(ticking.handle(tick(5.6)) == [.waitingSound(true)])
-        #expect(ticking.handle(vol("actually", 5.8)) == [.waitingSound(false)])
+        #expect(ticking.handle(vol("actually", 5.8)) == [.stopSpeaking, .stopReply, .state(.userTalking),
+                                                         .showTranscript("actually"), .waitingSound(false)])
     }
 
     /// Bug: a tool that started cleared the wait, and its status ("pausing a cycle") was then read aloud.
@@ -561,27 +680,32 @@ struct VoiceTurnTests {
     }
 
     @Test func theWorkingSoundSwitchedOffNeverPlaysOrDucks() {
-        var turn = thinkingTurn(tuning: VoiceTuning(workingSound: false))
+        var turn = thinkingTurn(tuning: VoiceTuning(endpointS: 0.8, workingSound: false))
         #expect(turn.run(status(waitingPhase, nil, 2.8), toolStart("read_file", 3.0), toolEnd("read_file", 3.5),
                          toolStart("web_search", 3.6)) == [])
-        #expect(turn.handle(vol("hold on", 4.0)) == [.stopSpeaking, .state(.userTalking),
+        #expect(turn.handle(vol("hold on", 4.0)) == [.stopSpeaking, .stopReply, .state(.userTalking),
                                                      .showTranscript("hold on")])
     }
 
     @Test func theWorkingSoundDucksWhileYouTalk() {
         var turn = thinkingTurn()
         #expect(turn.handle(toolStart("web_search", 3.0)) == [.workingSound(true)])
-        #expect(turn.handle(vol("hold on", 3.5)) == [.stopSpeaking, .state(.userTalking), .duckWorkingSound(true),
-                                                     .showTranscript("hold on")])
+        // Talking over a tool stops the reply, and its working sound with it.
+        #expect(turn.handle(vol("hold on", 3.5)) == [.stopSpeaking, .stopReply, .workingSound(false),
+                                                     .state(.userTalking), .showTranscript("hold on")])
         #expect(turn.handle(fin("Hold on, use Rome.", 3.8)) == [.showTranscript("Hold on, use Rome.")])
         #expect(turn.handle(tick(4.7)) == [.send(text: "Hold on, use Rome."), .showTranscript(""),
-                                           .duckWorkingSound(false), .state(.thinking)])
+                                           .state(.thinking)])
 
-        // A tool that starts while you talk plays ducked.
+        // The stopped reply's tools play nothing; a reply that starts while you talk (one answering an earlier
+        // interjection late) plays its tool ducked.
         var later = thinkingTurn()
-        #expect(later.handle(vol("hold on", 3.0)) == [.stopSpeaking, .state(.userTalking),
+        #expect(later.handle(vol("hold on", 3.0)) == [.stopSpeaking, .stopReply, .state(.userTalking),
                                                       .showTranscript("hold on")])
-        #expect(later.handle(toolStart("web_search", 3.2)) == [.workingSound(true), .duckWorkingSound(true)])
+        #expect(later.handle(toolStart("web_search", 3.2)) == [])
+        var listening = makeTurn()
+        _ = listening.run(.start(at: 0), vol("so", 1.0))
+        #expect(listening.handle(toolStart("web_search", 1.2, r2)) == [.workingSound(true), .duckWorkingSound(true)])
     }
 
     // MARK: Fillers: the waiting sound, and status lines that say something
@@ -657,7 +781,7 @@ struct VoiceTurnTests {
 
         var talks = thinkingTurn()
         _ = talks.handle(tick(5.6))
-        #expect(talks.handle(vol("hold on", 6.0)) == [.stopSpeaking, .state(.userTalking),
+        #expect(talks.handle(vol("hold on", 6.0)) == [.stopSpeaking, .stopReply, .state(.userTalking),
                                                       .showTranscript("hold on"), .waitingSound(false)])
 
         var ends = thinkingTurn()
@@ -670,7 +794,7 @@ struct VoiceTurnTests {
     }
 
     @Test func noWaitingSoundWhenSoundsAreOff() {
-        var turn = thinkingTurn(tuning: VoiceTuning(workingSound: false))
+        var turn = thinkingTurn(tuning: VoiceTuning(endpointS: 0.8, workingSound: false))
         #expect(turn.handle(tick(5.6)) == [])
         #expect(turn.handle(tick(20.0)) == [])
     }
@@ -773,7 +897,7 @@ struct VoiceTurnTests {
         #expect(turn.state == .speaking)
         #expect(turn.handle(.mute(false, at: 5.1)) == [])
         #expect(!turn.muted)
-        #expect(turn.handle(vol("one more thing", 5.2)) == [.stopSpeaking, .state(.userTalking),
+        #expect(turn.handle(vol("one more thing", 5.2)) == [.stopSpeaking, .stopReply, .state(.userTalking),
                                                             .showTranscript("one more thing")])
     }
 
@@ -835,7 +959,11 @@ struct VoiceTurnTests {
 
     @Test func aStreamClosedWithoutAMessageEndsOnlyAReplyThatNeverCame() {
         var turn = thinkingTurn()
-        #expect(turn.handle(.streamClosed(message: nil, at: 3.0)) == [.state(.listening)])    // 409 not_replying
+        // 409 not_replying: the reply may still be starting (after a stop, it starts once the stopped one finished).
+        for at in [3.0, 3.5, 4.0] {
+            #expect(turn.handle(.streamClosed(message: nil, at: at)) == [.followNext])
+        }
+        #expect(turn.handle(.streamClosed(message: nil, at: 4.5)) == [.state(.listening)])    // it never came
 
         var done = thinkingTurn()
         _ = done.run(answer("Yes.", 3.0), end(nil, 3.1))

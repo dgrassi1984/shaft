@@ -14,12 +14,16 @@ What the car shows:
 | State | When | Buttons |
 |---|---|---|
 | Starting | permissions, the voice, the audio | End |
-| Listening | waiting for you, or you are talking | Mute, End |
+| Listening | waiting for you, or you are talking | Mute, Send, End |
 | Thinking | your turn was sent, nothing spoken yet | Mute, End |
 | Speaking | the reply is being spoken | Mute, End |
 | Muted | the microphone is off, whatever else is happening | Unmute, End |
 
-The bar has EN/IT. The screen has nothing to read beyond the state. A start that fails becomes an alert with what is
+The bar has EN/IT and Auto/Manual. Auto: a pause (1.5 s by default, the iPhone's voice settings) sends your turn, and
+Send sends it sooner. Manual: only Send does, however long you pause. The choice is the iPhone's "Send when I pause"
+setting, switched live from either. Talking while it thinks or speaks stops the reply (one word while it thinks in
+silence, two while it speaks, so its own voice leaking into the microphone does not), and what you say is answered by
+a new reply. When the car shows fewer than three buttons, Mute gives way to Send. The screen has nothing to read beyond the state. A start that fails becomes an alert with what is
 missing, and never asks the driver to pick up the iPhone. A missing speech model offers Download. The car never shows
 a permission prompt and never asks for a voice: it speaks with the system voice this time and says so.
 

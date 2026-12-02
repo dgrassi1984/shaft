@@ -344,10 +344,11 @@ class StreamTest(VoiceTest):
         cid = self.sent(self.send(text="weather?", mid="v-1", voice="1"))
         stream = self.stream()
         read_events(stream, until="draft")
-        self.assertEqual(json.loads(self.api("/app/v1/chat/wisp/stop", "POST", {"cid": cid}).body)["said"],
-                         "stopping the reply")
+        stopped = json.loads(self.api("/app/v1/chat/wisp/stop", "POST", {"cid": cid}).body)
+        self.assertEqual(stopped["said"], "stopping the reply")
         got = read_events(stream)
         self.assertEqual((got[-2]["type"], got[-1]["type"], got[-1]["failure"]), ("answer", "end", "stopped by you"))
+        self.assertEqual(stopped["reply"], got[-1]["reply"])          # the stop names the reply it stopped
         self.wait_idle(cid)
 
     def test_holding_the_stream_is_watching_and_no_push_goes_to_that_device(self):

@@ -234,9 +234,34 @@ final class VoiceSessionEndToEndTests: XCTestCase {
         print("e2e slow turn:", log.all.map { String(format: "%.2f %@", $0.at - log.all[0].at, $0.what) })
     }
 
-    /// Barge-in: while a long answer is spoken, you talk; its speech stops at once, your words go in as a spoken
-    /// interjection, and the instance's answer to it — a reply of its own after the long one — is followed and spoken.
-    func testABargeInStopsTheSpeechSendsAnInterjectionAndItsAnswerIsSpoken() async throws {
+    /// Bug (in the car, 2026-12-02): talking while it still thought left the reply running, and it answered the turn
+    /// you had been cut off in. Now your words stop it on the server, go as a turn of their own, and only the new
+    /// reply is spoken.
+    func testTalkingWhileItThinksStopsTheReplyAndOnlyTheAnswerToYourNewTurnIsSpoken() async throws {
+        let log = Log()
+        let (session, client) = try await session([
+            (try spoken("Tell me slowly about the garden."), at: 0.5),
+            (try spoken("Wait, what about the lantern by the door?"), at: 5.0),
+        ], log: log)
+        defer { Task { await session.end() } }
+        try await wait(60, "the answer to the second turn to be spoken") {
+            log.first("finish The lantern is beside the door.") != nil && session.state == .listening
+        }
+        guard case .value(let feed, _) = try await client.feed("tundra") else { return XCTFail("no feed") }
+        let answers = (feed.content?.items ?? []).compactMap { if case .assistant(let a) = $0 { a } else { nil } }
+        XCTAssertEqual(answers.map { $0.failure?.kind }, ["stopped", nil], "\(answers.map(\.content))")
+        let turns = try await spokenTurns(client)
+        XCTAssertEqual(turns.count, 2, "\(turns.map(\.text))")
+        XCTAssertTrue(turns.last?.text.lowercased().hasPrefix("wait") ?? false, "\(turns.last?.text ?? "")")
+        XCTAssertEqual(log.all.filter { $0.what == "queue The garden gate is open." }.count, 1, "spoken once")
+        print("e2e barge while thinking:", log.all.map { String(format: "%.2f %@", $0.at - log.all[0].at, $0.what) })
+    }
+
+    /// Barge-in: while a long answer is spoken, you talk; its speech and the reply itself stop at once (the server
+    /// is asked to stop, after the send that started the reply), your words go in as a spoken turn of their own, and
+    /// the new reply answering it is followed and spoken — whether the send landed while the stop was still under way
+    /// (the server answers it next) or after.
+    func testABargeInStopsTheReplySendsYourTurnAndItsAnswerIsSpoken() async throws {
         let log = Log()
         let (session, client) = try await session([
             (try spoken("Tell me the long story now."), at: 0.5),
@@ -254,13 +279,20 @@ final class VoiceSessionEndToEndTests: XCTestCase {
         // Whole, nothing lost or added at its start (M3: "to. Wait, …" when the transcriber was asked to finalize early).
         XCTAssertTrue(turns.last?.text.lowercased().hasPrefix("wait") ?? false, "\(turns.last?.text ?? "")")
 
+        // Two answers, the second to your turn. (The fixture's long reply has streamed all its text before you speak,
+        // so there is nothing left to stop on the server: VoiceTurnTests cover stopping a reply still running.)
+        guard case .value(let feed, _) = try await client.feed("tundra") else { return XCTFail("no feed") }
+        let answers = (feed.content?.items ?? []).compactMap { if case .assistant(let a) = $0 { a } else { nil } }
+        XCTAssertEqual(answers.count, 2, "\(answers.map(\.content))")
+        XCTAssertNil(answers.last?.failure)
+
         let stop = try XCTUnwrap(log.first("stopAll"), "the speech was never stopped")
         XCTAssertGreaterThan(stop - log.all[0].at, 10, "not before you spoke")
         let started = log.all.filter { $0.what.hasPrefix("start Lantern number") }
         XCTAssertGreaterThan(started.count, 0, "the long answer was being spoken")
         XCTAssertLessThan(started.count, 10, "barge-in cut the long answer short")
         XCTAssertTrue(started.allSatisfy { $0.at < stop }, "nothing of the long answer starts after the barge-in")
-        let answer = try XCTUnwrap(log.first("queue The garden gate is open."), "the interjection's answer was not spoken")
+        let answer = try XCTUnwrap(log.first("queue The garden gate is open."), "the new turn's answer was not spoken")
         XCTAssertGreaterThan(answer, stop)
         print("e2e barge-in:", log.all.map { String(format: "%.2f %@", $0.at - log.all[0].at, $0.what) })
     }

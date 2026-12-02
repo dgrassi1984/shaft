@@ -48,6 +48,9 @@ final class VoiceScreenModel {
 
     /// CarPlay shows it: the iPhone's voice screen going away (another chat opened) does not end it there.
     var shownInCar = false
+    /// Your turn is sent when you pause; off, only Send sends it. This device's setting, switched live from the car's
+    /// bar, the iPhone's voice settings or the Mac's.
+    private(set) var autoSend = VoicePreferences.tuning().autoSend
 
     /// The model that began and is not closed yet (weak: whoever shows it holds it).
 
@@ -167,6 +170,30 @@ final class VoiceScreenModel {
         await session?.setMuted(on)
     }
 
+    /// Send what you said now (Send, in the car or on the screen).
+    func submit() {
+        session?.submit()
+    }
+
+    /// Send on a pause, or only on Send: saved for this device, and the running session follows at once.
+    func setAutoSend(_ on: Bool) {
+        guard on != autoSend else { return }
+        autoSend = on
+        VoicePreferences.setAutoSend(on)
+        session?.setAutoSend(on)
+    }
+
+    /// The voice settings form changed it: the open conversation follows.
+    static func autoSendChanged(_ on: Bool) {
+        openModel?.adoptAutoSend(on)
+    }
+
+    private func adoptAutoSend(_ on: Bool) {
+        guard on != autoSend else { return }
+        autoSend = on
+        session?.setAutoSend(on)
+    }
+
     /// End, the screen closing, the chat changing: the session ends for good. The chat stays as it is.
     func close() async {
         guard !closed else { return }
@@ -219,6 +246,7 @@ final class VoiceScreenModel {
         }
         started = true
         session = made
+        made.setAutoSend(autoSend)                   // switched (in the car) while it started: the session follows
         Self.current = self                          // it holds the audio: it is the conversation open now
         VoiceDebug.current = made
         phase = .running
@@ -456,6 +484,7 @@ private struct VoicePanel: View {
             VoiceLanguageToggle(model: model)
             VoiceTuningButton()
             if model.phase == .running, let session = model.session {
+                VoiceSendButton(model: model, session: session, compact: true)
                 VoiceMuteButton(model: model, session: session, compact: true)
             }
             VoiceEndButton(compact: true, end: end)

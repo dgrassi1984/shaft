@@ -470,6 +470,35 @@ class RelayTest(ChatTest):
         with self.assertRaisesRegex(web_chat.Refused, "no reply is running"):
             web_chat.stop(chat["id"])
 
+    def test_a_message_sent_while_the_reply_stops_is_answered_next_not_lost_as_an_interjection(self):
+        """Bug (CarPlay barge-in): a voice turn that talks over a reply stops it, then sends what was said. Sent before
+        the stopped reply finished, it went in as an interjection, and a stopped reply's unheard interjections get no
+        reply of their own: the operator's words were never answered. It waits for the stop and starts the next
+        reply, and the stop names the reply it stopped."""
+        self.api.hold.set()
+        chat, _ = say("start", [])
+        time.sleep(0.3)
+        relay = web_chat._relays[chat["id"]]
+        relay.stopped = True                         # the stop asked, its relay not finished yet
+        _, said = say("and then this", [])
+        self.assertEqual(said, "wisp answers this once its reply stops")
+        self.assertEqual([r for r in self.api.requests if r[0] == "/v1/chat/interject"], [])
+        # A document comment's send is not queued: send_comment finds its turn by mid at once (Codex review).
+        _, said = say("", mid="post-1", comment_block="> a comment", comments=[{"id": "t1", "doc": "notes.md"}])
+        self.assertNotEqual(said, "wisp answers this once its reply stops")
+        self.assertTrue(any(t.get("mid") == "post-1" for t in web_chat.load(chat["id"])["turns"]))
+        relay.stopped = False
+        self.assertEqual(web_chat.stop_reply(chat["id"]), ("stopping the reply", relay.id))
+        self.api.hold.clear()
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and len(self.api.chats()) < 2:
+            time.sleep(0.05)
+        c = self.wait_idle(chat["id"], 15)
+        self.assertEqual(len(self.api.chats()), 2)                     # the stopped reply, then the one answering it
+        self.assertEqual(self.api.chats()[1][2]["messages"][-1]["content"], "and then this")
+        self.assertEqual([t.get("note", "") for t in c["turns"] if t["role"] == "assistant"], ["stopped by you", ""])
+        self.assertNotEqual(c["turns"][-1]["content"], "")
+
     def test_end_writes_it_up_through_the_api_and_the_next_message_starts_a_new_chat(self):
         chat, _ = say("hi", [])
         self.wait_idle(chat["id"])

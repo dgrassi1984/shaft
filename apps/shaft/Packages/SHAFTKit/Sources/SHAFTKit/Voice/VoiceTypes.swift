@@ -27,8 +27,11 @@ public enum VoiceClock {
 
 /// The voice settings. Defaults are the plan's; M3 tunes them from a real session.
 public struct VoiceTuning: Sendable, Equatable, Codable {
-    /// Silence after the transcriber's last final result that ends your turn.
+    /// Silence after the transcriber's last final result that ends your turn (with `autoSend`). 0.8 s cut people off
+    /// mid-thought in the car (2026-12-02): pauses to think run longer than that.
     public var endpointS: TimeInterval
+    /// Your turn is sent when you pause (`endpointS`). Off: only Send sends it, however long you pause.
+    public var autoSend: Bool
     /// Words of yours, heard while the instance thinks or speaks, that stop its speech (barge-in).
     public var bargeWords: Int
     /// No answer text and no tool for this long: the waiting sound starts, and a status that tells something is read.
@@ -42,9 +45,27 @@ public struct VoiceTuning: Sendable, Equatable, Codable {
     /// After a `tool_end`, the working sound keeps playing this long, so back-to-back tools leave no gap.
     public var workingGraceS: TimeInterval
 
-    public init(endpointS: TimeInterval = 0.8, bargeWords: Int = 2, fillerS: TimeInterval = 3,
+    /// The end-of-turn wait before 2026-12-02.
+    public static let oldDefaultEndpointS: TimeInterval = 0.8
+
+    /// A tuning saved as JSON on a device, laid over the defaults: one saved by an older build that lacks a newer field
+    /// keeps the rest of what was chosen, and the new field takes its default. One saved before `autoSend` existed
+    /// whose end-of-turn wait is still the old default never chose it (the settings form saves every field when any
+    /// one changes): it takes the new default too.
+    public static func saved(_ json: Data) throws -> VoiceTuning {
+        let base = try JSONSerialization.jsonObject(with: JSONEncoder().encode(VoiceTuning())) as? [String: Any] ?? [:]
+        var saved = try JSONSerialization.jsonObject(with: json) as? [String: Any] ?? [:]
+        if saved["autoSend"] == nil, (saved["endpointS"] as? Double) == oldDefaultEndpointS {
+            saved["endpointS"] = nil
+        }
+        let merged = base.merging(saved) { _, chosen in chosen }
+        return try JSONDecoder().decode(VoiceTuning.self, from: JSONSerialization.data(withJSONObject: merged))
+    }
+
+    public init(endpointS: TimeInterval = 1.5, autoSend: Bool = true, bargeWords: Int = 2, fillerS: TimeInterval = 3,
                 workingSound: Bool = true, workingVolume: Float = 0.25, workingGraceS: TimeInterval = 0.6) {
         self.endpointS = endpointS
+        self.autoSend = autoSend
         self.bargeWords = bargeWords
         self.fillerS = fillerS
         self.workingSound = workingSound
@@ -100,6 +121,13 @@ public enum VoiceInput: Sendable, Equatable {
     case speechFinished(id: Int, at: TimeInterval)
     /// Mute on: the microphone is off and the instance keeps speaking. Off: listening again.
     case mute(Bool, at: TimeInterval)
+    /// Send pressed: what you said so far is your turn, now, pause or not.
+    case submit(at: TimeInterval)
+    /// Sending on a pause turned on or off (`VoiceTuning.autoSend`) while the session runs.
+    case autoSend(Bool, at: TimeInterval)
+    /// The server named the reply a `.stopReply` stopped (§7.2): none of it is spoken, even if its events come later
+    /// on the stream followed for your next turn.
+    case replyStopped(id: String, at: TimeInterval)
     /// End pressed.
     case end(at: TimeInterval)
 }
@@ -111,8 +139,11 @@ public enum VoiceAction: Sendable, Equatable {
     /// Send your turn: `POST /app/v1/chat/<n>/send`, `voice=1`, `mode=now` (a new reply, or an interjection), then
     /// follow the reply stream.
     case send(text: String)
-    /// `POST /app/v1/chat/<n>/stop`: "stop" / "basta" said alone while it replied.
+    /// `POST /app/v1/chat/<n>/stop`: "stop" / "basta" said alone while it replied, or you talked over it (barge-in).
     case stopReply
+    /// The stream followed after your turn closed with nothing of that turn's reply on it (the reply it showed was one
+    /// you stopped): follow the next reply.
+    case followNext
     /// Queue `text` to be spoken, after what is already queued. `isStatus`: a status line (a filler), not the
     /// instance's own words — shown and spoken as status.
     case speak(id: Int, text: String, isStatus: Bool)

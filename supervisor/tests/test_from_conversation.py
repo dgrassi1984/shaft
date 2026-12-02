@@ -202,13 +202,14 @@ class FromConversationTest(unittest.TestCase):
         """Found by the apps lane: Stop with cid "from" looked for a relay under "from", but relays are kept under the
         chat's id — "no reply is running" while one ran in From."""
         fc = web_chat.from_chat("wisp", ME, create=True)
-        relay = mock.Mock()
+        relay = mock.Mock(id="0123456789abcdef")
         with mock.patch.dict(web_chat._relays, {fc["id"]: relay}):
             req = mock.Mock(body=json.dumps({"cid": "from"}).encode(), headers={})
             with mock.patch.object(app_api, "_body", return_value={"cid": "from"}), \
                     mock.patch.object(app_api, "_login", return_value=ME):
-                app_api._action(req, "wisp", "stop")
+                answer = app_api._action(req, "wisp", "stop")
         relay.stop.assert_called_once_with()
+        self.assertEqual(json.loads(answer.body)["reply"], "0123456789abcdef")      # the reply it stopped
 
     def test_a_document_card_in_main_opens_in_its_own_panel(self):
         """Review finding: From had no documents panel, so a card's "?doc=" link reloaded From and nothing opened. Main

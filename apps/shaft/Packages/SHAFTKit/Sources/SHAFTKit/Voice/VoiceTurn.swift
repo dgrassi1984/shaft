@@ -10,9 +10,17 @@ import Foundation
 ///   spoken. The step that was interrupted is not resumed either: its text is dropped until its `step_end`, since you
 ///   cut it off and the instance reads your interjection only at its next step. The next step, or a new reply, is
 ///   spoken again.
-/// - **Backchannels and echo are not interjections.** Words heard while it thinks or speaks that never reach
-///   `bargeWords` (an "okay", a word of its own voice leaking past echo cancellation) are dropped at the end of their
-///   turn and never sent. The one exception is a stop word.
+/// - **Talking over it stops it (barge-in).** Your words while it thinks or speaks stop its speech and the reply
+///   itself (`.stopReply`): what you say then is a turn of its own, answered by a new reply, rather than an
+///   interjection the reply it cut off would read at its next step and carry on (in the car, 2026-12-02, a turn cut
+///   off mid-thought could not be taken back). It takes `bargeWords` while anything is spoken, so a word of its own
+///   voice leaking past echo cancellation does not stop it; one word while it is silent, still thinking: nothing can
+///   leak then, and a turn cut off too early goes on with a word.
+/// - **Backchannels and echo are not interjections.** Words heard while it thinks or speaks that never reach that
+///   many words (an "okay" while it speaks) are dropped at the end of their turn and never sent. The one exception is
+///   a stop word.
+/// - **A pause sends your turn only with `autoSend`.** Without it, you take as long as you like, and Send
+///   (`.submit`) sends what you said. Send works with `autoSend` too, without waiting for the pause.
 /// - **"Stop" acts on the transcriber's final result**, not after the end-of-turn silence: a final result that makes
 ///   the whole interrupting turn a stop word is already "said alone". `.stopReply` is sent only while a reply is
 ///   still expected; when only its last sentences are still being spoken, speech stops and nothing is posted.
@@ -40,6 +48,8 @@ public struct VoiceTurn: Sendable {
     public private(set) var state: VoiceState = .idle
     /// The microphone is off: transcripts are ignored, the instance keeps speaking.
     public private(set) var muted = false
+    /// A pause ends your turn (`VoiceTuning.autoSend`); off, only Send does.
+    public private(set) var autoSend: Bool
 
     private let tuning: VoiceTuning
     private let language: VoiceLanguage
@@ -71,6 +81,8 @@ public struct VoiceTurn: Sendable {
     private var seenSinceSend = false
     /// The reply awaited was stopped or failed before its first event: when it shows up, it is not spoken.
     private var dropUnseen = false
+    /// Streams followed for this turn that closed with nothing of its reply (`.followNext`); after a few, it is over.
+    private var emptyCloses = 0
 
     private var sentAt: TimeInterval?
     /// The first utterance id that counts for this turn's latency; nil once measured (or nothing to measure).
@@ -88,6 +100,7 @@ public struct VoiceTurn: Sendable {
     public init(tuning: VoiceTuning, language: VoiceLanguage, instanceName: String,
                 chunker: @escaping @Sendable () -> any SpeechChunking) {
         self.tuning = tuning
+        autoSend = tuning.autoSend
         self.language = language
         self.instanceName = instanceName
         self.makeChunker = chunker
@@ -142,8 +155,14 @@ public struct VoiceTurn: Sendable {
             if let message {
                 fail(message, at: at)
             } else if replyOpen {
-                // The close of a reply you stopped, after your next turn was sent: that turn's reply is to come.
-                if reply.dropped && !seenSinceSend { return }
+                // Nothing of this turn's reply came on it: the stream showed a reply you stopped (its stop still
+                // under way when your next turn was sent, which the server then answers next), or the reply had not
+                // begun. That turn's reply is still to come: follow the next one, a few times at most.
+                if !seenSinceSend && emptyCloses < Self.maxEmptyCloses {
+                    emptyCloses += 1
+                    out.append(.followNext)
+                    return
+                }
                 finishReply(at: at, failure: nil, flush: true)
             }
         case .speechStarted(let id, let at):
@@ -161,6 +180,16 @@ public struct VoiceTurn: Sendable {
             guard on != muted else { return }
             muted = on
             if on { abandonTurn() }
+        case .submit(let at):
+            submit(at: at)
+        case .autoSend(let on, _):
+            autoSend = on              // the next tick ends a turn already paused long enough
+        case .replyStopped(let id, let at):
+            doneReplies.insert(id)
+            if reply.id == id, reply.running {
+                reply.dropped = true
+                syncWorking(at: at)
+            }
         }
     }
 
@@ -223,9 +252,8 @@ public struct VoiceTurn: Sendable {
         if !heard.visible && !heard.isEmpty {
             if state == .listening {
                 becomeVisible()
-            } else if (state == .thinking || state == .speaking)
-                        && Self.wordCount(heard.live) >= tuning.bargeWords {
-                bargeIn()
+            } else if (state == .thinking || state == .speaking) && Self.wordCount(heard.live) >= bargeWords {
+                bargeIn(at: event.at)
             }
         }
         if heard.visible { show(heard.live) }
@@ -240,19 +268,51 @@ public struct VoiceTurn: Sendable {
         }
     }
 
-    /// You talk over the instance: its speech stops at once, and the step it was saying is not resumed.
-    private mutating func bargeIn() {
+    /// Words that talk over it: `bargeWords` while anything is spoken (its own voice may leak into the microphone),
+    /// one while it is silent, still thinking.
+    private var bargeWords: Int {
+        state == .thinking && queued.isEmpty ? 1 : tuning.bargeWords
+    }
+
+    /// You talk over the instance: its speech stops at once, and so does the reply (nothing of it is spoken any
+    /// more). What you are saying becomes your next turn, answered by a new reply.
+    private mutating func bargeIn(at: TimeInterval) {
         out.append(.stopSpeaking)
         queued.removeAll()
         statusIds.removeAll()
+        if replyOpen {
+            out.append(.stopReply)
+            if reply.running { reply.dropped = true }
+            if !seenSinceSend { dropUnseen = true }
+        }
+        replyOpen = false
         latencyFrom = nil
-        if reply.stepHasText { reply.dropStep = true }
         chunker = makeChunker()
+        syncWorking(at: at)
         becomeVisible()
     }
 
-    /// The end-of-turn rule: `endpointS` of silence after the last final result; a volatile result unchanged for
-    /// `endpointS × 3` counts as final.
+    /// Send: what you said so far is your turn now. Said while it thinks or speaks, it talks over it, whatever its
+    /// length.
+    private mutating func submit(at: TimeInterval) {
+        guard !muted, !heard.isEmpty else { return }
+        if !heard.visible {
+            if state == .thinking || state == .speaking { bargeIn(at: at) } else { becomeVisible() }
+        }
+        if !heard.volatile.isEmpty {
+            promoted = Self.normalized(heard.volatile)
+            heard.finals.append(heard.volatile)
+            heard.volatile = ""
+        }
+        if heard.interrupting && Self.isStopWord(heard.finalText) {
+            stop(at: at)
+            return
+        }
+        sendTurn(at: at)
+    }
+
+    /// The end-of-turn rule (with `autoSend`): `endpointS` of silence after the last final result; a volatile result
+    /// unchanged for `endpointS × 3` counts as final.
     private mutating func endTurnIfDue(at: TimeInterval) {
         guard !heard.isEmpty || heard.visible else { return }
         if heard.isEmpty {
@@ -260,6 +320,9 @@ public struct VoiceTurn: Sendable {
             if at - heard.lastSpeechAt >= tuning.endpointS * 3 { abandonTurn() }
             return
         }
+        // Send sends a turn; a backchannel or echo heard while it replied is still dropped at its pause (Codex review:
+        // kept, "okay" and a later "right" made two words and stopped the reply).
+        guard autoSend || !heard.visible else { return }
         if !heard.volatile.isEmpty {
             guard at - heard.volatileChangedAt >= tuning.endpointS * 3 else { return }
             promoted = Self.normalized(heard.volatile)
@@ -272,6 +335,11 @@ public struct VoiceTurn: Sendable {
         } else {
             guard at - heard.lastSpeechAt >= tuning.endpointS else { return }
         }
+        sendTurn(at: at)
+    }
+
+    /// What was heard is your turn: sent, unless it was only a backchannel or echo while it replied.
+    private mutating func sendTurn(at: TimeInterval) {
         let text = heard.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
         let visible = heard.visible
         heard = Heard()
@@ -283,6 +351,7 @@ public struct VoiceTurn: Sendable {
         replyOpen = true
         seenSinceSend = false
         dropUnseen = false
+        emptyCloses = 0
         sentAt = at
         latencyFrom = nextId
         textSinceSend = false
@@ -614,6 +683,9 @@ public struct VoiceTurn: Sendable {
 
     /// "stop", "stop it", "basta", "fermati", said alone, in either language.
     static let stopWords: Set<String> = ["stop", "stop it", "basta", "fermati"]
+
+    /// Empty closes of the stream followed for one turn before its reply is given up (`.followNext`).
+    static let maxEmptyCloses = 3
 
     static func isStopWord(_ text: String) -> Bool {
         stopWords.contains(normalized(text))

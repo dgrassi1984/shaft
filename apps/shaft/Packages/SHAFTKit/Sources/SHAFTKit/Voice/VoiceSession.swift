@@ -54,6 +54,14 @@ public final class VoiceSession {
     /// The chat the last send went into (for Stop).
     private var chat: String?
     private var ended = false
+    /// The last send or stop posted, which the next one waits for: the server sees them in the order they were
+    /// decided. A stop decided while your turn's send is still on its way stops the reply that send starts (else
+    /// "no reply is running", and the reply you talked over went on), and your next turn goes after the stop.
+    private var serverStep: Task<Void, Never>?
+    /// Counts each send and stop as it is decided. A send whose answer comes after a later one was decided is
+    /// superseded: it starts no follow (the stop decided after it already left its reply, whose events would be taken
+    /// for the next turn's reply) and its failure is not the turn now awaited (Codex review).
+    private var decided = 0
 
     public init(client: APIClient, instance: String, cid: String? = nil, instanceName: String, language: VoiceLanguage,
                 tuning: VoiceTuning = VoiceTuning(), transcriber: any TranscriptSource, speech: any SpeechOutput,
@@ -92,6 +100,18 @@ public final class VoiceSession {
             }
         })
         post.yield(.start(at: VoiceClock.now()))
+    }
+
+    /// Send: what you said so far goes now, without waiting for a pause.
+    public func submit() {
+        guard !ended else { return }
+        post.yield(.submit(at: VoiceClock.now()))
+    }
+
+    /// Send on a pause, or only on Send, from now on.
+    public func setAutoSend(_ on: Bool) {
+        guard !ended else { return }
+        post.yield(.autoSend(on, at: VoiceClock.now()))
     }
 
     /// Mute: the microphone is off and the instance keeps speaking. Unmute: listening again.
@@ -150,6 +170,8 @@ public final class VoiceSession {
                 send(text)
             case .stopReply:
                 stopReply()
+            case .followNext:
+                if !ended, follow == nil { followReply(fresh: false) }
             case .speak(let id, let text, let isStatus):
                 texts[id] = (text, isStatus)
                 let post = post
@@ -181,16 +203,22 @@ public final class VoiceSession {
         let following = follow != nil
         if following { interjected = true }
         let post = post
-        Task { [client, instance] in                  // on the main actor, as this method
+        let before = serverStep
+        decided += 1
+        let mine = decided
+        serverStep = Task { [client, instance] in      // on the main actor, as this method
+            await before?.value
             do {
                 let answer = try await client.send(instance, message)
                 if let chat = answer.chat { self.chat = chat }
                 post.yield(.sendAnswered(said: answer.said, at: VoiceClock.now()))
                 // The send starts the reply before it answers (§6.1): follow it now, unless the reply already
-                // followed takes this turn as an interjection.
-                if !self.ended, self.follow == nil { self.followReply(fresh: true) }
+                // followed takes this turn as an interjection, or a later stop or send superseded it.
+                if !self.ended, self.follow == nil, mine == self.decided { self.followReply(fresh: true) }
             } catch {
-                post.yield(.sendFailed(message: Self.describe(error), at: VoiceClock.now()))
+                if mine == self.decided {
+                    post.yield(.sendFailed(message: Self.describe(error), at: VoiceClock.now()))
+                }
             }
         }
     }
@@ -200,8 +228,19 @@ public final class VoiceSession {
         follow?.cancel()
         follow = nil
         interjected = false
-        guard let chat = chat ?? cid else { return }
-        Task { [client, instance] in _ = try? await client.stop(instance, cid: chat) }
+        let post = post
+        let before = serverStep
+        decided += 1
+        serverStep = Task { [client, instance, cid] in
+            await before?.value                         // the send that started it has answered: its chat is known
+            guard let chat = self.chat ?? cid else { return }
+            do {
+                let stopped = try await client.stop(instance, cid: chat)
+                if let id = stopped.reply { post.yield(.replyStopped(id: id, at: VoiceClock.now())) }
+            } catch {
+                // 409 "no reply is running": it ended meanwhile, and nothing is left to stop.
+            }
+        }
     }
 
     /// Follow the reply stream to its end. `fresh`: the reply just started by a send (no `after`). Else the reply
@@ -213,7 +252,8 @@ public final class VoiceSession {
         follow = Task { [client, instance, cid, weak self] in     // on the main actor; awaits the network
             var sawEnd = false
             var events = 0
-            let tries = fresh ? 1 : 5
+            // The reply after one held may still be starting: after a stop it starts once the stopped one has finished.
+            let tries = fresh ? 1 : 10
             for attempt in 0..<tries {
                 if attempt > 0 { try? await Task.sleep(for: .milliseconds(300)) }
                 do {

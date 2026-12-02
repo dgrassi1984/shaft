@@ -685,7 +685,8 @@ def _action(req: Request, n: str, act: str) -> Response:
         if act == "rename":
             return _said(web_chat.rename(n, cid, _str(data, "title")))
         if act == "stop":                 # its relay is under the chat's id: "from" names the From conversation's
-            return _said(web_chat.stop(chat["id"]))
+            said, reply = web_chat.stop_reply(chat["id"])
+            return _said(said, reply=reply)
         if act == "end":
             return _said(web_chat.end(chat["id"], if_empty=data.get("if_empty") is True))
         return _said(web_chat.clear(n, cid))

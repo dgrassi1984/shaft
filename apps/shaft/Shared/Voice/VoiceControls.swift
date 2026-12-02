@@ -428,6 +428,25 @@ struct VoiceMuteButton: View {
     }
 }
 
+/// Send: what you said goes now, without waiting for a pause (with "Send when I pause" off, the only way it goes).
+/// Shown while your words are being heard.
+struct VoiceSendButton: View {
+    let model: VoiceScreenModel
+    let session: VoiceSession
+    let compact: Bool
+
+    var body: some View {
+        if session.state == .userTalking {
+            Button { model.submit() } label: {
+                Label("Send", systemImage: "arrow.up.circle.fill")
+            }
+            .buttonStyle(VoiceControlStyle(tone: .on, compact: compact))
+            .keyboardShortcut(.return, modifiers: .command)
+            .accessibilityHint("Sends what you said now")
+        }
+    }
+}
+
 /// End: voice mode closes; the chat stays open as it is.
 struct VoiceEndButton: View {
     let compact: Bool
@@ -461,6 +480,7 @@ struct VoiceBottomBar: View {
     @ViewBuilder
     private var buttons: some View {
         if model.phase == .running, let session = model.session {
+            VoiceSendButton(model: model, session: session, compact: false)
             VoiceMuteButton(model: model, session: session, compact: false)
         }
         VoiceEndButton(compact: false, end: end)
@@ -520,8 +540,9 @@ struct VoiceTuningButton: View {
     }
 }
 
-/// This device's voice settings (`VoicePreferences`): how long a pause ends your turn, and the working sound with its
-/// volume. Saved as they change; a session already running keeps the ones it started with.
+/// This device's voice settings (`VoicePreferences`): whether a pause sends your turn and how long it is, and the
+/// working sound with its volume. Saved as they change; a session already running keeps the ones it started with,
+/// except "Send when I pause", which it follows at once.
 struct VoiceTuningForm: View {
     @State private var tuning = VoicePreferences.tuning()
 
@@ -532,6 +553,16 @@ struct VoiceTuningForm: View {
                 .foregroundStyle(Color.textPrimary)
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Toggle("Send when I pause", isOn: $tuning.autoSend)
+                    .foregroundStyle(Color.textPrimary)
+                    .frame(minHeight: 44)
+                Text(tuning.autoSend ? "Your words go after the wait below. Send sends them sooner."
+                                     : "Your words go only when you tap Send, however long you pause.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
                 HStack {
                     Text("End-of-turn wait").foregroundStyle(Color.textPrimary)
                     Spacer()
@@ -541,7 +572,7 @@ struct VoiceTuningForm: View {
                 }
                 Slider(value: Binding(get: { tuning.endpointS },
                                       set: { tuning.endpointS = ($0 * 10).rounded() / 10 }),
-                       in: 0.5...2.0, step: 0.1)
+                       in: 0.5...3.0, step: 0.1)
                     .labelsHidden()
                     .accessibilityLabel("End-of-turn wait")
                     .accessibilityValue("\(VoiceLabels.seconds(tuning.endpointS)) seconds")
@@ -550,6 +581,7 @@ struct VoiceTuningForm: View {
                     .foregroundStyle(Color.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .disabled(!tuning.autoSend)
             Toggle("Working sound", isOn: $tuning.workingSound)
                 .foregroundStyle(Color.textPrimary)
                 .frame(minHeight: 44)
@@ -569,12 +601,17 @@ struct VoiceTuningForm: View {
                     .accessibilityValue("\(Int((tuning.workingVolume * 100).rounded())) percent")
             }
             .disabled(!tuning.workingSound)
-            Text("Applies from the next session.")
+            Text("The wait and the sound apply from the next session.")
                 .font(.footnote)
                 .foregroundStyle(Color.textSecondary)
         }
         .padding(Design.Space.s16)
         .frame(width: 300)
-        .onChange(of: tuning) { _, new in VoicePreferences.save(new) }
+        .onChange(of: tuning) { old, new in
+            VoicePreferences.save(new)
+            if old.autoSend != new.autoSend { VoiceScreenModel.autoSendChanged(new.autoSend) }
+        }
+        // Switched in the car meanwhile: the form shows it.
+        .onAppear { tuning = VoicePreferences.tuning() }
     }
 }

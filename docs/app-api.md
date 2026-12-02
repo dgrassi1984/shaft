@@ -746,7 +746,7 @@ These links have no grade, probation or reward consumers.
 
   | Field | Type | |
   |---|---|---|
-  | `said` | str | what happened, for a status line: "sent to example", "example reads it at its next step", "queued — sent when this reply ends", "for example's next cycle, which this starts now", "already sent to example", " · answers its question" appended when it answered a quoted question |
+  | `said` | str | what happened, for a status line: "sent to example", "example reads it at its next step", "queued — sent when this reply ends", "example answers this once its reply stops", "for example's next cycle, which this starts now", "already sent to example", " · answers its question" appended when it answered a quoted question |
   | `chat` | str or null | the chat it went into (null for `background`) |
   | `file` | str or null | `background`: the inbox file (a `later` item's `file`); else null |
 
@@ -871,7 +871,11 @@ The operator feeds keep the cancelled note; instance dialogue excludes it. Attac
 
 ### 7.2 `POST /app/v1/chat/<n>/stop`
 
-`{"cid": str}`: stop the running reply; the conversation stays open. `409 refused` "no reply is running".
+`{"cid": str}`: stop the running reply; the conversation stays open. `200 {said, reply}`: `reply` is the stopped
+reply's id as its stream events name it (§6.1), so a voice session that stops a reply before hearing any of it leaves
+that stream unspoken. A message sent while the reply is still stopping is not an interjection: it waits for the stop and
+starts the next reply, as `mode=queue` would (`said`: "<n> answers this once its reply stops"). `409 refused` "no reply
+is running".
 
 ### 7.3 `POST /app/v1/chat/<n>/end`
 
