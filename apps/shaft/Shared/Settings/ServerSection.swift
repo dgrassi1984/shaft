@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ServerSection: View {
     let store: ServicesStore
-    @State private var confirming: String?
+    @Binding var confirming: String?
     #if os(macOS)
     @Environment(\.serverUpdater) private var updater
     @Environment(\.phoneAccess) private var phoneAccess
@@ -31,25 +31,6 @@ struct ServerSection: View {
             Text("These restart a service for all instances.").foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
-        .task { await store.load() }
-        #if os(macOS)
-        .task { updater?.checkForUpdate() }     // a local `shaft deploy --check`: not while a deploy runs
-        #endif
-        .confirmationDialog(confirmation, isPresented: Binding(
-            get: { confirming != nil }, set: { if !$0 { confirming = nil } }
-        ), titleVisibility: .visible) {
-            if let name = confirming {
-                Button("Restart") {
-                    confirming = nil
-                    Task { await store.restart(name) }
-                }
-            }
-        }
-    }
-
-    private var confirmation: String {
-        confirming == "api" ? "Restart the API? Running replies would be cut, so it refuses while one runs." :
-            "Restart the scheduler once its runs end? It starts nothing new until then, and cuts nothing."
     }
 
     private func serviceRow(_ service: ServiceStatus) -> some View {
@@ -88,5 +69,38 @@ struct ServerSection: View {
                 }
             }
         }
+    }
+}
+
+struct ServiceSettingsControls: ViewModifier {
+    let store: ServicesStore?
+    @Binding var confirming: String?
+    #if os(macOS)
+    @Environment(\.serverUpdater) private var updater
+    #endif
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: store.map(ObjectIdentifier.init)) { await store?.load() }
+            #if os(macOS)
+            .task(id: store.map(ObjectIdentifier.init)) {
+                if store != nil { updater?.checkForUpdate() }     // a local `shaft deploy --check`: not while a deploy runs
+            }
+            #endif
+            .confirmationDialog(confirmation, isPresented: Binding(
+                get: { confirming != nil }, set: { if !$0 { confirming = nil } }
+            ), titleVisibility: .visible) {
+                if let name = confirming, let store {
+                    Button("Restart") {
+                        confirming = nil
+                        Task { await store.restart(name) }
+                    }
+                }
+            }
+    }
+
+    private var confirmation: String {
+        confirming == "api" ? "Restart the API? Running replies would be cut, so it refuses while one runs." :
+            "Restart the scheduler once its runs end? It starts nothing new until then, and cuts nothing."
     }
 }

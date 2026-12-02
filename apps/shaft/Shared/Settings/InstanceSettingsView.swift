@@ -11,6 +11,9 @@ struct InstanceSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingPause = false
     @State private var pausing = false
+    @State private var access: AccessResponse?
+    @State private var accessError: String?
+    @State private var confirmingRestart: String?
 
     var body: some View {
         NavigationStack {
@@ -113,7 +116,8 @@ struct InstanceSettingsView: View {
                 }
                 .listRowBackground(Color.elevated)
             }
-            InstanceAccessSection(client: instances.client, instance: store.instance)
+            InstanceAccessSection(client: instances.client, instance: store.instance,
+                                  access: $access, error: $accessError, load: loadAccess)
             Section {
                 HStack {
                     Toggle("Paused", isOn: Binding(
@@ -151,13 +155,24 @@ struct InstanceSettingsView: View {
                 SettingTextRow(store: store, field: .operatorName, label: "Your name")
             }
             .listRowBackground(Color.elevated)
-            ServerSection(store: services)
+            ServerSection(store: services, confirming: $confirmingRestart)
         }
+        .task { await loadAccess() }
+        .modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))
         .disabled(store.saving != nil || pausing)
         .scrollContentBackground(.hidden)
         #if os(macOS)
         .formStyle(.grouped)
         #endif
+    }
+
+    private func loadAccess() async {
+        accessError = nil
+        do {
+            access = try await instances.client.access(store.instance)
+        } catch {
+            accessError = APIError.from(error)?.message
+        }
     }
 
     private func stringBinding(_ field: SettingField, read: @escaping () -> String) -> Binding<String> {
@@ -202,8 +217,9 @@ struct InstanceSettingsView: View {
 private struct InstanceAccessSection: View {
     let client: APIClient
     let instance: String
-    @State private var access: AccessResponse?
-    @State private var error: String?
+    @Binding var access: AccessResponse?
+    @Binding var error: String?
+    let load: () async -> Void
     @State private var saving = false
     @State private var folderPath = ""
 
@@ -282,7 +298,6 @@ private struct InstanceAccessSection: View {
             .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
-        .task { await load() }
     }
 
     @ViewBuilder
@@ -354,15 +369,6 @@ private struct InstanceAccessSection: View {
                               granted: [AccessResponse.ShortcutGrant]) -> [(id: String, name: String, gone: Bool)] {
         let here = Set(available.map(\.id))
         return available.map { ($0.id, $0.name, false) } + granted.filter { !here.contains($0.id) }.map { ($0.id, $0.name, $0.present == false) }
-    }
-
-    private func load() async {
-        error = nil
-        do {
-            access = try await client.access(instance)
-        } catch {
-            self.error = APIError.from(error)?.message
-        }
     }
 
     private func setGrant(_ grant: AccessGrant, onSuccess: (() -> Void)? = nil) {
@@ -679,6 +685,16 @@ private struct VoiceSettingsSection: View {
                 ))
                 errorRow(SettingField.voiceMode.rawValue)
             }
+            .task {
+                await VoiceReporter.report(client: client)
+                await load()
+            }
+            .sheet(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } })) {
+                if let language = picking {
+                    VoicePicker(client: client, instance: store.instance, language: language) { voices = $0 }
+                        .sheetFrame()
+                }
+            }
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 if let choices = settings.voiceEffort.choices {
                     Picker("Voice-turn effort", selection: Binding(
@@ -712,16 +728,6 @@ private struct VoiceSettingsSection: View {
         }
         .listRowBackground(Color.elevated)
         .disabled(pending != nil)
-        .task {
-            await VoiceReporter.report(client: client)
-            await load()
-        }
-        .sheet(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } })) {
-            if let language = picking {
-                VoicePicker(client: client, instance: store.instance, language: language) { voices = $0 }
-                    .sheetFrame()
-            }
-        }
     }
 
     private func effortLabel(_ value: String) -> String {
