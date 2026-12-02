@@ -195,6 +195,12 @@ account logged in with `shaft google login`. The search filters on the label's I
 reads or downloads from is checked again before anything of it is shown. A thread is visible while any of its
 messages carries the label; then all its messages are, later replies included. Drafts, trash and spam are left out.
 
+**The whole mailbox.** The label name `*` grants every thread of the account instead of one label's: `shaft mail
+example grant work '*'` (the apps' and web Access page's "Whole mailbox"). It is never a Gmail label: the search runs
+without a label filter, every thread is still checked (drafts, trash and spam stay out), drafts may go into any thread
+it can read, `*` is never put on a draft, and the mail watch lists new mail that is not the operator's own (sent)
+mail. A label grant on an account that also has the whole mailbox is not searched separately.
+
 One instance may read several accounts: grant a label on each; `mail_search` covers every grant unless told one.
 `mail_search(query=…, max=…)` returns up to 50 threads per call, following Gmail pages to fill the limit.
 When more remain, its final `more: yes` line gives the next `mail_search` call with a `page` handle.
@@ -255,7 +261,7 @@ that account:
   permanently, change settings, forwarding or filters, or reach anything outside Gmail. The key is bound to
   `gmail.googleapis.com`. The `personal` client's Data Access list must include `gmail.modify`.
 - **Never one of your accounts.** An address logged in with `shaft google` is refused, at sign-in and on every use.
-  Your mail reaches instances only by label (`shaft mail`).
+  Your mail reaches instances only through `shaft mail` grants (a label, or the whole mailbox).
 - The instance can delete the key (`secret_delete`), but `secret_set` cannot replace it. A refused refresh names the
   command to sign it in again.
 - Trial replays never send (the POST is recorded, not carried out), and a pair shares its reads. Battery exams make

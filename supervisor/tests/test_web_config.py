@@ -69,6 +69,7 @@ class ConfigActionsTest(ActionsTest):
                            ("share", {"folder": "off", "which": "/Users/example/Notes"}),
                            ("mail", {"op": "grant", "alias": "work", "what": "Assistant Access"}),
                            ("mail", {"op": "off"}),
+                           ("mail", {"op": "grant-draft", "alias": "work", "all": "1"}),   # the whole mailbox: "*"
                            ("calendar", {"op": "revoke", "alias": "home", "what": "abc@group.calendar.google.com"}),
                            ("battery-switch", {"op": "on"}), ("channel", {"value": "telegram"})):
             self.post(verb, name="wisp", **form)
@@ -77,6 +78,7 @@ class ConfigActionsTest(ActionsTest):
             ["share", "wisp", "/Users/example/Shared"], ["share", "wisp", "off"],
             ["share", "wisp", "off", "/Users/example/Notes"],
             ["mail", "wisp", "grant", "work", "Assistant Access"], ["mail", "wisp", "off"],
+            ["mail", "wisp", "grant-draft", "work", "*"],
             ["calendar", "wisp", "revoke", "home", "abc@group.calendar.google.com"], ["battery", "on", "wisp"],
             ["channel", "wisp", "telegram"]])
 
@@ -84,6 +86,7 @@ class ConfigActionsTest(ActionsTest):
         for verb, form, why in (("config-set", {"key": ""}, "which key"), ("drive-set", {"text": "  ", "sha": "x"}, "empty"),
                                 ("limit", {"limit": "speed", "value": "9"}, "no limit"), ("jobs", {"op": "maybe"}, "on or off"),
                                 ("mail", {"op": "grant", "alias": "work"}, "needs an account and a label"),
+                                ("mail", {"op": "grant", "alias": "work", "what": "X", "all": "1"}, "not both"),
                                 ("battery-switch", {"op": "x"}, "on or off"), ("channel", {"value": "sms"}, "no channel"),
                                 ("share", {"folder": "off", "op": "add"}, "not a folder")):
             status, body = self.post(verb, name="wisp", **form)

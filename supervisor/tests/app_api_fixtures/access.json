@@ -12,6 +12,7 @@
     {
       "account": "work",
       "label": "Assistant",
+      "all": false,
       "draft": true
     }
   ],

@@ -40,8 +40,9 @@ is granting it to the instance and to anyone who can put text in front of it.
 
 All Google credentials stay with the supervisor; the broker checks the grant on every call.
 
-- **Operator Gmail:** reads are limited to threads carrying a label you granted. The OAuth scope itself is not
-  label-limited; the supervisor checks the label on every thread it returns, reads or downloads from. A draft grant
+- **Operator Gmail:** reads are limited to threads carrying a label you granted, or to the whole mailbox when you
+  grant it (`*`; drafts, trash and spam are still never shown). The OAuth scope itself is not
+  label-limited; the supervisor checks the grant on every thread it returns, reads or downloads from. A draft grant
   on a label also lets an instance leave drafts in that account (a reply in a thread it can read, or a new message),
   never send them: you open Gmail's Drafts and press Send. Gmail has no drafts-only scope, so the `gmail.compose`
   token the supervisor holds could send; no broker tool calls a send endpoint, and a test fails if one ever does. An

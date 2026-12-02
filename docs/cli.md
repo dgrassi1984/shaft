@@ -240,7 +240,7 @@ read; with `--json` it opens no browser and prints `{"url"}` (the consent page) 
 `shaft google` lists accounts, clients, and scopes. `migrate` moves older mail-account files. See
 [integrations](integrations.md).
 
-Mail grants select labels whose threads an instance may read. `grant-draft` also permits drafts, never sending.
+Mail grants select labels whose threads an instance may read; the label `*` is the whole mailbox. `grant-draft` also permits drafts, never sending.
 It checks that the label exists and the login includes `gmail.compose`. It adds read access if missing.
 `revoke-draft` keeps read access. A plain `grant` keeps existing draft access. `shaft mail <name> off` revokes all mail grants.
 Calendar grants select readable calendars. `grant-write` also grants read access, while `revoke-write` retains
