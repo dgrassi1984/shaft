@@ -47,7 +47,9 @@ final class VoiceScreenModel {
     let inCar: Bool
 
     /// CarPlay shows it: the iPhone's voice screen going away (another chat opened) does not end it there.
-    var shownInCar = false
+    var shownInCar = false {
+        didSet { session?.shownInCar = shownInCar }
+    }
     /// Your turn is sent when you pause; off, only Send sends it. This device's setting, switched live from the car's
     /// bar, the iPhone's voice settings or the Mac's.
     private(set) var autoSend = VoicePreferences.tuning().autoSend
@@ -95,15 +97,15 @@ final class VoiceScreenModel {
         Task { await open() }
     }
 
-    /// Ask for a voice when there is none for the language, else start. A failed lookup starts anyway: the session
-    /// speaks with the system voice and says so.
+    /// Ask for a voice when the server has no assignment for the language. A failed lookup starts the session with
+    /// the last saved assignment if available.
     func open() async {
         guard !closed else { return }
         generation += 1
         let mine = generation
         phase = .checking
         if !inCar, !VoiceChoiceMemory.systemVoiceAccepted(instance: instance, language: language),
-           let voices = try? await client.voices(instance) {
+           let voices = await client.voices(instance, within: .seconds(3)) {
             guard mine == generation, !closed else { return }
             if (voices.voices[language.rawValue] ?? nil) == nil {
                 phase = .choosingVoice
@@ -232,6 +234,7 @@ final class VoiceScreenModel {
             await made.end()                         // made, never started: whatever it holds lets go
             return
         }
+        made.shownInCar = inCar || shownInCar
         do {
             try await made.start()
         } catch {
@@ -246,6 +249,7 @@ final class VoiceScreenModel {
         }
         started = true
         session = made
+        made.shownInCar = inCar || shownInCar
         made.setAutoSend(autoSend)                   // switched (in the car) while it started: the session follows
         Self.current = self                          // it holds the audio: it is the conversation open now
         VoiceDebug.current = made

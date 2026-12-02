@@ -61,6 +61,7 @@ public struct VoiceTurn: Sendable {
     /// Utterances queued and not yet finished; the status lines among them.
     private var queued: Set<Int> = []
     private var statusIds: Set<Int> = []
+    private var voiceAnnouncement: String?
     private var working = false
     /// The waiting sound plays (the reply keeps you waiting in silence: before its first text, or for a cycle).
     private var waiting = false
@@ -114,6 +115,9 @@ public struct VoiceTurn: Sendable {
         switch input {
         case .start:
             if state == .idle { setState(.listening) }
+        case .announceVoiceSubstitution(let line):
+            voiceAnnouncement = line
+            if state == .idle || state == .listening { speakVoiceAnnouncement() }
         case .end:
             out.append(.stopSpeaking)
             queued.removeAll()
@@ -137,7 +141,7 @@ public struct VoiceTurn: Sendable {
 
     private mutating func step(_ input: VoiceInput) {
         switch input {
-        case .start, .end:
+        case .start, .end, .announceVoiceSubstitution:
             break
         case .transcript(let event):
             hear(event)
@@ -386,7 +390,10 @@ public struct VoiceTurn: Sendable {
         syncWorking(at: at)
         unduck()
         show("")
+        let pendingAnnouncement = voiceAnnouncement
+        voiceAnnouncement = nil
         setState(.listening)
+        voiceAnnouncement = pendingAnnouncement
     }
 
     // MARK: - The reply
@@ -648,7 +655,18 @@ public struct VoiceTurn: Sendable {
         }
     }
 
+    private mutating func speakVoiceAnnouncement() {
+        guard let line = voiceAnnouncement else { return }
+        voiceAnnouncement = nil
+        setState(.speaking)
+        speak([line], status: true)
+    }
+
     private mutating func setState(_ new: VoiceState) {
+        if new == .listening, voiceAnnouncement != nil {
+            speakVoiceAnnouncement()
+            return
+        }
         guard new != state else { return }
         state = new
         out.append(.state(new))

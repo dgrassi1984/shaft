@@ -504,6 +504,22 @@ struct ChatStreamClientTests {
         #expect(request.body.isEmpty)
     }
 
+    @Test("CarPlay spoke en-US instead of the instance's en-GB voice (2026-12-02). A slow voice list lookup times out")
+    func boundedVoiceLookupTimesOut() async {
+        let server = StubServer { _ in
+            var slow = StubServer.Response.json(200, Self.voicesBody)
+            slow.beforeReply = { try? await Task.sleep(for: .seconds(4)) }
+            return slow
+        }
+        let client = server.client
+        let start = ContinuousClock.now
+        let answer = await client.voices("tundra", within: .milliseconds(500))
+        let elapsed = start.duration(to: .now)
+        #expect(answer == nil)
+        #expect(elapsed < .seconds(2))
+        #expect(server.requests.map(\.path) == ["/app/v1/voices/tundra"])
+    }
+
     /// ▶ reads with what the client last heard (2026-11-27): every voice route's answer is kept per instance, so a
     /// reading never waits on the network to speak in voice mode's voice, and a choice made in the picker is the next
     /// reading's voice.

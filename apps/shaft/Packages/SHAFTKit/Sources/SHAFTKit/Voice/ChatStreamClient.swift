@@ -199,10 +199,42 @@ extension APIClient {
                                     for: instance, asked: asked)
     }
 
-    /// The instance's voices as this client last heard them from any voice route, without asking the server; nil
-    /// before the first answer. What a reading falls back to when the server is slow to answer.
+    /// The instance's last full voices answer from this client, or nil before its first answer.
     public func knownVoices(_ instance: String) -> VoicesResponse? {
         knownVoices.answer(for: instance)
+    }
+
+    /// The last assignment for this instance and language, including after the app reopens.
+    public func cachedVoice(_ instance: String, language: VoiceLanguage) -> VoicesResponse.Voice? {
+        if let known = knownVoices(instance) { return known.voices[language.rawValue] ?? nil }
+        return knownVoices.savedAssignments(for: instance)?[language.rawValue] ?? nil
+    }
+
+    /// Fetch the instance's voices, or return nil on failure or timeout.
+    public func voices(_ instance: String, within limit: Duration) async -> VoicesResponse? {
+        // Either task can end the wait, even if cancellation has not reached the network yet.
+        let (answers, signal) = AsyncStream<VoicesResponse>.makeStream()
+        let lookup = Task {
+            if let answer = try? await voices(instance) {
+                signal.yield(answer)
+            }
+            signal.finish()
+        }
+        let deadline = Task {
+            try? await Task.sleep(for: limit)
+            signal.finish()
+        }
+        var completion = answers.makeAsyncIterator()
+        let answer = await completion.next()
+        lookup.cancel()
+        deadline.cancel()
+        return answer
+    }
+
+    /// Refresh the assignment, with a deadline for starting a voice session.
+    func voiceForSession(_ instance: String, language: VoiceLanguage) async -> VoicesResponse.Voice? {
+        _ = await voices(instance, within: .seconds(3))
+        return cachedVoice(instance, language: language)
     }
 
     /// This device's installed voices, replacing what `platform` (`"ios"`, `"macos"`) reported before. Returns what
@@ -340,8 +372,15 @@ struct ServerSentEvents: Sendable {
 /// their requests were sent: a slow GET sent before a voice was chosen never replaces the choice's own answer.
 final class KnownVoices: @unchecked Sendable {
     private let lock = NSLock()
+    private let server: URL?
+    private let defaults: UserDefaults
     private var answers: [String: (asked: Int, answer: VoicesResponse)] = [:]
     private var sent = 0
+
+    init(server: URL? = nil, defaults: UserDefaults = .standard) {
+        self.server = server
+        self.defaults = defaults
+    }
 
     /// Number a request as it is sent.
     func ask() -> Int {
@@ -351,9 +390,22 @@ final class KnownVoices: @unchecked Sendable {
     /// Keep `answer` for `instance` unless a request sent after `asked` already answered; hand it back either way.
     func remember(_ answer: VoicesResponse, for instance: String, asked: Int) -> VoicesResponse {
         lock.withLock {
-            if (answers[instance]?.asked ?? 0) < asked { answers[instance] = (asked, answer) }
+            guard (answers[instance]?.asked ?? 0) < asked else { return }
+            answers[instance] = (asked, answer)
+            if let key = storageKey(for: instance), let data = try? JSONEncoder().encode(answer.voices) {
+                defaults.set(data, forKey: key)
+            }
         }
         return answer
+    }
+
+    func savedAssignments(for instance: String) -> [String: VoicesResponse.Voice?]? {
+        guard let key = storageKey(for: instance), let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode([String: VoicesResponse.Voice?].self, from: data)
+    }
+
+    private func storageKey(for instance: String) -> String? {
+        server.map { "voice.assigned.\(LocalFiles.serverOrigin($0))/\(instance)" }
     }
 
     func answer(for instance: String) -> VoicesResponse? {

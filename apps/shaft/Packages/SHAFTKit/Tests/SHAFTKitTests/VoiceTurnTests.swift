@@ -373,6 +373,23 @@ struct VoiceTurnTests {
         #expect(turn.state == .listening)
     }
 
+    @Test("CarPlay spoke en-US instead of the instance's en-GB voice (2026-12-02). Spoken Stop defers the voice notice")
+    func spokenStopDefersTheVoiceNotice() throws {
+        var turn = thinkingTurn()
+        let notice = "I'm using Daniel in the car."
+        _ = turn.run(draft("It is sunny.", 3.0), started(1, 3.1))
+        try #require(turn.state == .speaking)
+        #expect(turn.handle(.announceVoiceSubstitution(notice)) == [])
+
+        #expect(turn.handle(fin("Stop", 3.2)) == [.stopSpeaking, .stopReply, .state(.listening)])
+        #expect(turn.state == .listening)
+        #expect(turn.run(finished(1, 3.3), end("stopped by you", 3.4)) == [])
+
+        _ = turn.run(draft("It will rain tomorrow.", 4.0, r2), started(2, 4.1), end(nil, 4.2, r2))
+        #expect(turn.handle(finished(2, 4.3)) == [.speak(id: 3, text: notice, isStatus: true)])
+        #expect(turn.handle(finished(3, 4.4)) == [.state(.listening)])
+    }
+
     @Test func stopAfterTheReplyEndedOnlyStopsTheSpeechStillQueued() {
         var turn = thinkingTurn()
         _ = turn.run(draft("It is sunny in Milan. It will rain tomorrow.", 3.0), stepEnd(answer: true, 3.1),
