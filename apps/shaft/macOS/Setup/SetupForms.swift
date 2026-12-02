@@ -301,7 +301,7 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
     static func granted(in access: AccessResponse?, telegram: TelegramStatus? = nil) -> Set<AccessRow> {
         var on: Set<AccessRow> = telegram?.ready == true ? [.telegram] : []
         guard let access else { return on }
-        if access.folder != nil { on.insert(.folder) }
+        if access.folders?.isEmpty == false || access.folder != nil { on.insert(.folder) }
         if access.browser.installed != nil, access.browser.run { on.insert(.browser) }
         if access.webSearch { on.insert(.web) }
         if !access.mail.isEmpty { on.insert(.mail) }

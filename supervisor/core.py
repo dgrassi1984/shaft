@@ -869,19 +869,42 @@ def disabled_tools(name: str) -> set[str]:
     return set(_tool_settings(name).get("off", []))
 
 
-# -- the operator's folder an instance may read ----------------------------------------------------------------
-# shaft asked for "a clearly scoped folder" of their work. Read-only: the instance still writes
-# only in its own folder. Its sandbox and `run` may read it; its file tools show it as shared/ (SHAFT_SHARED).
+# -- the operator's folders an instance may read ---------------------------------------------------------------
+# shaft asked for "a clearly scoped folder" of their work; the operator may give it any number of them. Read-only: the
+# instance still writes only in its own folder. Its sandbox and `run` may read them; its file tools show each one as
+# shared/<label>/ (SHAFT_SHARED, a JSON object label -> path).
 def _share_forbidden() -> tuple[Path, ...]:
     """SHAFT's own state: the project (instances, supervisor code), the supervisor's folder wherever it is now, and
     the battery's held-out items backup. Read at call time, not import time: SUP_DIR is moved by tests."""
     return PROJECT, SUP_DIR, HOME / "Library" / "Application Support" / "SHAFT"
 
 
-def shared_folder(name: str) -> Path | None:
-    """The folder the operator lets this instance read (`shaft share <name> <folder>`), or None."""
-    path = _tool_settings(name).get("shared")
-    return Path(path) if path else None
+def _shared_paths(name: str) -> list[str]:
+    """The granted folders as stored, in the order granted: a list, or the single path written before v0.108.0."""
+    value = _tool_settings(name).get("shared")
+    if isinstance(value, str):
+        return [value] if value else []
+    return [v for v in value if isinstance(v, str) and v] if isinstance(value, list) else []
+
+
+def shared_labels(paths) -> dict[str, Path]:
+    """label -> folder, in order: each folder is shared/<its name>/, and a name already taken gets -2, -3, … (two
+    folders called Documents stay apart). A label depends only on the folders granted before it, so granting
+    another never renames one the instance already knows."""
+    out: dict[str, Path] = {}
+    for path in map(Path, paths):
+        base = path.name or "root"
+        label, n = base, 1
+        while label in out:
+            n += 1
+            label = f"{base}-{n}"
+        out[label] = path
+    return out
+
+
+def shared_folders(name: str) -> dict[str, Path]:
+    """The folders the operator lets this instance read (`shaft share <name> <folder>`), label -> path; {} for none."""
+    return shared_labels(_shared_paths(name))
 
 
 def check_shared_folder(folder: Path | str) -> Path:
@@ -896,10 +919,45 @@ def check_shared_folder(folder: Path | str) -> Path:
     return path
 
 
-def set_shared_folder(name: str, folder: Path | str | None) -> Path | None:
-    path = check_shared_folder(folder) if folder else None
-    _update_tool_settings(name, shared=str(path) if path else None)
-    return path
+def add_shared_folder(name: str, folder: Path | str) -> Path:
+    """Let this instance read one more folder (already shared: nothing changes). Returns the resolved folder."""
+    path = check_shared_folder(folder)
+    for _ in range(3):   # compare-and-set: another writer (web, app, CLI) may add or remove one meanwhile
+        before = _tool_settings(name).get("shared")
+        paths = _shared_paths(name)
+        if str(path) in paths:
+            return path
+        try:
+            _update_tool_settings(name, expect={"shared": before}, shared=[*paths, str(path)])
+            return path
+        except StaleSetting:
+            continue
+    raise StaleSetting(f"{name}'s shared folders kept changing: try again")
+
+
+def remove_shared_folder(name: str, which: str | None = None) -> list[Path]:
+    """Stop sharing one folder, named by its path or its label (shared/<label>), or every folder (which=None).
+    Returns what was removed; a folder that is not shared is an error that lists the ones that are. A folder deleted
+    or moved since it was granted can still be removed by the path it was granted with."""
+    for _ in range(3):
+        before = _tool_settings(name).get("shared")
+        labels = shared_folders(name)
+        if which is None:
+            gone = list(labels.values())
+        else:
+            key = str(which).strip().removeprefix("shared/").rstrip("/")
+            wanted = {str(Path(which).expanduser()), str(Path(which).expanduser().resolve())}
+            gone = [p for label, p in labels.items() if label == key or str(p) in wanted]
+            if not gone:
+                held = ", ".join(f"{label} ({p})" for label, p in labels.items()) or "none"
+                raise ValueError(f"{which} is not shared with {name} (shared: {held})")
+        keep = [str(p) for p in labels.values() if p not in gone]
+        try:
+            _update_tool_settings(name, expect={"shared": before}, shared=keep or None)
+            return gone
+        except StaleSetting:
+            continue
+    raise StaleSetting(f"{name}'s shared folders kept changing: try again")
 
 
 # -- the operator's mail an instance may read ------------------------------------------------------

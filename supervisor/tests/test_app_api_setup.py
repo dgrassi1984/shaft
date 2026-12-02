@@ -118,7 +118,10 @@ class SetupTest(LocalTest):
             lines = out.getvalue().strip().splitlines()
             return code == 0, lines[-1] if lines else ""
         if args[0] == "share":
-            core.set_shared_folder(args[1], None if args[2] == "off" else args[2])
+            if args[2] == "off":
+                core.remove_shared_folder(args[1], args[3] if len(args) == 4 else None)
+            else:
+                core.add_shared_folder(args[1], args[2])
         if args[0] == "mail" and args[2] in ("grant", "grant-draft"):
             core.set_mail_grants(args[1], core.mail_grants(args[1]) + [
                 {"account": args[3], "label": args[4], "draft": args[2] == "grant-draft"}])
@@ -598,7 +601,7 @@ class AccessTest(SetupTest):
 
     def test_get_shape(self):
         got = self.get("/app/v1/access/wisp")
-        self.assertEqual(got, {"instance": "wisp", "folder": None, "browser": {"installed": "1.64.0", "run": True},
+        self.assertEqual(got, {"instance": "wisp", "folders": [], "folder": None, "browser": {"installed": "1.64.0", "run": True},
                                "web_search": False, "telegram": False, "mail": [], "calendar": [], "drive": [],
                                "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False, "shortcuts": [], "shortcuts_available": [],
                                "shortcuts_problem": "Shortcuts is not on this computer (macOS only)",
@@ -608,6 +611,7 @@ class AccessTest(SetupTest):
         folder = tempfile.mkdtemp(prefix="shaft-share-")
         self.addCleanup(shutil.rmtree, folder, True)
         cases = [({"grant": "folder", "action": "grant", "what": folder}, [["share", "wisp", folder]]),
+                 ({"grant": "folder", "action": "revoke", "what": folder}, [["share", "wisp", "off", folder]]),
                  ({"grant": "folder", "action": "revoke"}, [["share", "wisp", "off"]]),
                  ({"grant": "mail", "action": "grant", "alias": "work", "what": "Assistant"},
                   [["mail", "wisp", "grant", "work", "Assistant"]]),
@@ -633,6 +637,22 @@ class AccessTest(SetupTest):
                 self.assertEqual(self.verbs(), want)
                 self.assertEqual({c["who"] for c in self.calls}, {"app iphone-app"})
                 self.assertEqual(set(json.loads(r.body)), set(self.get("/app/v1/access/wisp")))   # the fresh access
+
+    def test_folders_add_up_and_go_one_at_a_time(self):
+        """Many shared folders (v0.108.0): a grant adds one instead of replacing the last, the access lists each with
+        its shared/ label, and a revoke naming one keeps the others — before, a second grant dropped the first."""
+        base = Path(tempfile.mkdtemp(prefix="shaft-share-")).resolve()
+        self.addCleanup(shutil.rmtree, base, True)
+        a, b = base / "one" / "Notes", base / "two" / "Notes"
+        a.mkdir(parents=True), b.mkdir(parents=True)
+        self.grant(grant="folder", action="grant", what=str(a))
+        got = json.loads(self.grant(grant="folder", action="grant", what=str(b)).body)
+        self.assertEqual(got["folders"], [{"label": "Notes", "path": str(a)}, {"label": "Notes-2", "path": str(b)}])
+        self.assertEqual(got["folder"], str(a))
+        got = json.loads(self.grant(grant="folder", action="revoke", what=str(a)).body)
+        self.assertEqual(got["folders"], [{"label": "Notes", "path": str(b)}])
+        got = json.loads(self.grant(grant="folder", action="revoke").body)
+        self.assertEqual((got["folders"], got["folder"]), ([], None))
 
     def google_work(self):
         google._save_account("work", {"address": "me@example.com", "refresh_token": "r", "client": "work",

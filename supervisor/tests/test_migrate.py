@@ -256,7 +256,7 @@ class StopServiceTest(MigCase):
 class ManifestTest(MigCase):
     def test_manifest_fields(self):
         with mock.patch.object(core, "instance_names", return_value=["wisp"]), \
-                mock.patch.object(core, "shared_folder", return_value=Path("/Users/x/Documents")), \
+                mock.patch.object(core, "shared_folders", return_value={"f": Path(Path("/Users/x/Documents"))}), \
                 mock.patch.object(core, "git", return_value=cp(0, "template abc123\ninstance/wisp def456\n")), \
                 mock.patch("supervisor.mind.head", return_value="mh789"), \
                 mock.patch.object(migrate, "_tailscale_json",
@@ -266,7 +266,7 @@ class ManifestTest(MigCase):
         self.assertEqual(manifest["services"], ["autonomy", "web"])
         self.assertEqual(manifest["branches"], {"template": "abc123", "instance/wisp": "def456"})
         self.assertEqual(manifest["minds"], {"wisp": "mh789"})
-        self.assertEqual(manifest["shared"], {"wisp": "/Users/x/Documents"})
+        self.assertEqual(manifest["shared"], {"wisp": ["/Users/x/Documents"]})
         self.assertEqual(manifest["tailnet"]["suffix"], "ts.net")
         self.assertEqual(manifest["browsers"], False)
 
@@ -306,7 +306,7 @@ class CopyTest(MigCase):
                 mock.patch.object(migrate, "_remote_home", return_value="/new/home"), \
                 mock.patch.object(migrate, "_dest", return_value="/new/home/project"), \
                 mock.patch.object(core, "instance_names", return_value=["wisp"]), \
-                mock.patch.object(core, "shared_folder", return_value=str(shared)), \
+                mock.patch.object(core, "shared_folders", return_value={"f": Path(str(shared))}), \
                 mock.patch.object(migrate, "_map_to_remote", return_value="/new/home/Documents/Shared"):
             migrate._copy(m)
         rsyncs = [c for c in self.runner.calls if c[0] == "rsync"]
@@ -460,7 +460,7 @@ class CodexTest(MigCase):
                               "du -sk": cp(0, "1"), "/bin/df": cp(0, "header\n/dev/disk 10 1 9")}
         with mock.patch.object(migrate, "_uses_codex", return_value=True), \
                 mock.patch.object(core, "instance_names", return_value=["example"]), \
-                mock.patch.object(core, "shared_folder", return_value=None), \
+                mock.patch.object(core, "shared_folders", return_value={}), \
                 mock.patch.object(migrate, "_tailscale_json", return_value={"MagicDNSSuffix": "example.ts.net"}), \
                 mock.patch.object(migrate, "_require_remote_no_shaft"), \
                 mock.patch.object(migrate, "_check_target_folder"):
@@ -1161,7 +1161,7 @@ sub="$2"
 case "$cmd" in
   pause) mkdir -p "$PROJECT/.supervisor"; touch "$PROJECT/.supervisor/paused" ;;
   resume) rm -f "$PROJECT/.supervisor/paused" ;;
-  share) printf '{"shared":"%s"}\n' "$3" > "$PROJECT/.supervisor/tools/$2.json" ;;
+  share) [ "$3" = off ] || printf '{"shared":"%s"}\n' "$3" > "$PROJECT/.supervisor/tools/$2.json" ;;
   setup) echo 'ok      template'; echo 'ok      instance/wisp' ;;
 esac
 if [ "$sub" = "off" ]; then
@@ -1421,7 +1421,8 @@ exit 0
         for sub in (".venv", ".uv", ".tmp"):
             self.assertFalse((new_project / "instances" / "wisp" / sub).exists())
 
-        self.assertEqual(tgt[0], f"share wisp {new_home / 'Shared Folder'}")
+        self.assertEqual(tgt[:2], [f"share wisp off {ctx['old_home'] / 'Shared Folder'}",   # the old Mac's path, then here
+                                   f"share wisp {new_home / 'Shared Folder'}"])
         self.assertLess(tgt.index("setup"), tgt.index("embed on"))
         self.assertEqual(json.loads((new_sup / "tools" / "wisp.json").read_text())["shared"],
                          str(new_home / "Shared Folder"))
@@ -1706,10 +1707,12 @@ class FourthPassRegressionTest(MigCase):
         m = self.mig()
         m.manifest = {"project": str(core.PROJECT), "home": "/old/home"}
         with mock.patch.object(core, "instance_names", return_value=["wisp"]), \
-                mock.patch.object(core, "shared_folder", return_value=Path("/old/home/Shared Folder")):
+                mock.patch.object(core, "shared_folders", return_value={"f": Path(Path("/old/home/Shared Folder"))}):
             migrate._repair(m)
             self.assertIn("bin/shaft share wisp", " ".join(migrate._repair_commands(m)))
             self.assertIn([str(core.PROJECT / "bin/shaft"), "share", "wisp", str(mapped)], self.runner.calls)
+            self.assertIn([str(core.PROJECT / "bin/shaft"), "share", "wisp", "off", "/old/home/Shared Folder"],
+                          self.runner.calls)   # the old path goes, or it would stay granted beside the new one
             self.runner.script = {"shaft share": cp(1, "", "share refused")}
             with self.assertRaisesRegex(migrate.Stop, "share.*failed"):
                 migrate._repair(m)
@@ -1718,13 +1721,13 @@ class FourthPassRegressionTest(MigCase):
         m = self.mig()
         m.manifest = {"project": str(core.PROJECT), "home": "/old/home"}
         with mock.patch.object(core, "instance_names", return_value=["wisp"]), \
-                mock.patch.object(core, "shared_folder", return_value=Path("/old/home/missing")), \
+                mock.patch.object(core, "shared_folders", return_value={"f": Path(Path("/old/home/missing"))}), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             migrate._repair(m)
         self.assertIn("does not exist here", out.getvalue())
         self.assertEqual(self.runner.calls, [])
         with mock.patch.object(core, "instance_names", return_value=["wisp"]), \
-                mock.patch.object(core, "shared_folder", return_value=Path("/external/shared")):
+                mock.patch.object(core, "shared_folders", return_value={"f": Path(Path("/external/shared"))}):
             migrate._repair(m)
         self.assertEqual(self.runner.calls, [])
 
@@ -1732,7 +1735,7 @@ class FourthPassRegressionTest(MigCase):
         folder = self.tmp / "missing"
         m = self.mig(host="new")
         with mock.patch.object(core, "instance_names", return_value=["wisp"]), \
-                mock.patch.object(core, "shared_folder", return_value=folder), \
+                mock.patch.object(core, "shared_folders", return_value={"f": Path(folder)}), \
                 mock.patch.object(migrate, "_dest", return_value="/new/project"), \
                 mock.patch.object(migrate, "_remote_home", return_value="/new"), \
                 mock.patch.object(migrate, "_require_source_stopped"), \
@@ -1806,7 +1809,7 @@ class FourthPassRegressionTest(MigCase):
                     mock.patch.object(migrate, "_folder_kb", side_effect=sizes) as size, \
                     mock.patch.object(migrate, "_remote_free_kb", return_value=40), \
                     mock.patch.object(core, "instance_names", return_value=["wisp"]), \
-                    mock.patch.object(core, "shared_folder", return_value=shared), \
+                    mock.patch.object(core, "shared_folders", return_value={"f": Path(shared)}), \
                     mock.patch.object(migrate, "_uses_codex", return_value=False), \
                     mock.patch.object(migrate, "_require_remote_no_shaft"), \
                     mock.patch.object(migrate, "_check_target_folder"):

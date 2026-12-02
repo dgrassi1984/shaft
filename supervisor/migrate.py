@@ -562,8 +562,8 @@ def _check_new_mac(mig: _Mig) -> None:
     local_as = core.HOME / "Library" / "Application Support" / "SHAFT"
     if local_as.is_dir():
         folders.append(local_as)
-    folders.extend(Path(folder) for name in core.instance_names()
-                   if (folder := core.shared_folder(name)) and Path(folder).is_dir())
+    folders.extend(folder for name in core.instance_names()
+                   for folder in core.shared_folders(name).values() if folder.is_dir())
     size = 0
     unreadable = False
     for folder in folders:
@@ -803,7 +803,8 @@ def _manifest(mig: _Mig, services: list[str]) -> dict:
         if ref and sha:
             branches[ref] = sha
     minds = {n: mind_mod.head(n) for n in core.instance_names()}
-    shared = {n: str(core.shared_folder(n)) for n in core.instance_names() if core.shared_folder(n)}
+    shared = {n: [str(p) for p in folders.values()] for n in core.instance_names()
+              if (folders := core.shared_folders(n))}
     exposure = {"services": services, "service_modes": mig.state.get("service_modes", {})}
     tail = (_tailscale_json(mig.runner) or {}) if _needs_tailnet(exposure) else {}
     return {
@@ -885,10 +886,7 @@ def _copy(mig: _Mig) -> None:
         r = runner.rsync(["-a", "--stats"], str(local_as) + "/", _remote_spec(host, remote_as + "/"))
         if r.returncode:
             raise Stop(f"copy of Application Support failed: {_out(r)}")
-    for name in core.instance_names():
-        folder = core.shared_folder(name)
-        if not folder:
-            continue
+    for name, folder in ((n, f) for n in core.instance_names() for f in core.shared_folders(n).values()):
         if not Path(folder).is_dir():
             print(f"shared folder {folder} was not copied: it is not a directory")
             continue
@@ -946,9 +944,8 @@ def _copy_commands(mig: _Mig) -> list[str]:
     if (core.HOME / "Library" / "Application Support" / "SHAFT").is_dir():
         remote_as = str(Path(_remote_home(mig.runner, host)) / "Library" / "Application Support" / "SHAFT")
         lines.append(f"rsync -a --stats '~/Library/Application Support/SHAFT/' {host}:'{remote_as}/'")
-    for name in core.instance_names():
-        folder = core.shared_folder(name)
-        if folder and Path(folder).is_dir():
+    for folder in (f for n in core.instance_names() for f in core.shared_folders(n).values()):
+        if folder.is_dir():
             lines.append(f"rsync -a --stats '{folder}/' {host}:'{_map_to_remote(mig.runner, host, Path(folder))}/'")
     return lines
 
@@ -1094,32 +1091,31 @@ def _repair(mig: _Mig) -> None:
         for root in [core.TEMPLATE, *[core.INSTANCES / n for n in core.instance_names()]]:
             if (root / ".git").exists() and old in (root / ".git").read_text():
                 raise Stop(f"{root / '.git'} still holds the old path {old}")
-    for name, mapped in _shared_repairs(mig):
+    for name, old, mapped in _shared_repairs(mig):
         if not mapped.is_dir():
             print(f"shared folder {mapped} does not exist here; restore it before sharing with {name}")
             continue
-        r = mig.runner.shaft("share", name, str(mapped))
-        print(_out(r), end="")
-        if r.returncode:
-            raise Stop(f"bin/shaft share {name} {mapped} failed: {_out(r)}")
+        for args in (("share", name, "off", str(old)), ("share", name, str(mapped))):   # the old Mac's path, then here
+            r = mig.runner.shaft(*args)
+            print(_out(r), end="")
+            if r.returncode:
+                raise Stop(f"bin/shaft {' '.join(args)} failed: {_out(r)}")
 
 
-def _shared_repairs(mig: _Mig) -> list[tuple[str, Path]]:
+def _shared_repairs(mig: _Mig) -> list[tuple[str, Path, Path]]:
+    """(instance, the old Mac's path, the same folder under this Mac's home) for each shared folder that moved."""
     old_home = mig.manifest.get("home")
     if not old_home:
         return []
     repairs = []
     for name in core.instance_names():
-        folder = core.shared_folder(name)
-        if not folder:
-            continue
-        folder = Path(folder)
-        try:
-            mapped = core.HOME / folder.relative_to(old_home)
-        except ValueError:
-            continue
-        if folder != mapped:
-            repairs.append((name, mapped))
+        for folder in core.shared_folders(name).values():
+            try:
+                mapped = core.HOME / folder.relative_to(old_home)
+            except ValueError:
+                continue
+            if folder != mapped:
+                repairs.append((name, folder, mapped))
     return repairs
 
 
@@ -1379,8 +1375,10 @@ def _repair_commands(mig: _Mig) -> list[str]:
         commands.append("git worktree repair template " + " ".join(f"instances/{n}" for n in core.instance_names()))
     for name in core.instance_names():
         commands.append("rm -rf " + " ".join(shlex.quote(f"instances/{name}/{rel}") for rel in (".venv", ".uv", ".tmp")))
-    commands.extend("bin/shaft share " + shlex.quote(name) + " " + shlex.quote(str(mapped))
-                    for name, mapped in _shared_repairs(mig) if mapped.is_dir())
+    for name, old, mapped in _shared_repairs(mig):
+        if mapped.is_dir():
+            commands += [f"bin/shaft share {shlex.quote(name)} off {shlex.quote(str(old))}",
+                         f"bin/shaft share {shlex.quote(name)} {shlex.quote(str(mapped))}"]
     return commands
 
 

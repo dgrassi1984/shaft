@@ -308,15 +308,20 @@ def setup(base: Path, port: int):
                 code = opconfig.drive_command(args[1], "set", args[args.index("--file") + 1],
                                               args[args.index("--expect-sha") + 1])
             return code == 0, out[-1] if out else ""
-        if verb == "share" and len(args) == 3:             # the real check and setting, on this folder
+        if verb == "share" and len(args) in (3, 4):        # the real check and setting, on this folder
             name = args[1]
             if name not in names():
                 return False, f"no instance named {name!r}"
             try:
-                path = core.set_shared_folder(name, None if args[2] == "off" else args[2])
+                if args[2] == "off":
+                    core.remove_shared_folder(name, args[3] if len(args) == 4 else None)
+                else:
+                    core.add_shared_folder(name, args[2])
             except ValueError as e:
                 return False, str(e)
-            return True, f"{name} may read {path} as shared/ (read-only)" if path else f"{name} has no shared folder"
+            held = core.shared_folders(name)
+            return True, "; ".join(f"{name} may read {p} as shared/{label}/ (read-only)" for label, p in held.items()) \
+                or f"{name} has no shared folder"
         if args == ["browser", "install"]:                # never Playwright: a version recorded here
             state = _read_json(setup_state)
             state["browser"] = "1.58.0-fixture"

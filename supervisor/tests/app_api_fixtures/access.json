@@ -1,5 +1,6 @@
 {
   "instance": "wisp",
+  "folders": [],
   "folder": null,
   "browser": {
     "installed": "1.64.0",

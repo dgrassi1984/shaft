@@ -99,6 +99,8 @@ public struct SetupAutonomyResponse: Codable, Sendable, Equatable {
 public struct AccessResponse: Codable, Sendable, Equatable {
     public var instance: String
     public var folder: String?
+    /// The shared folders in grant order. Older servers omit this field.
+    public var folders: [SharedFolder]?
     public var browser: Browser
     public var webSearch: Bool
     public var telegram: Bool
@@ -119,6 +121,11 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     /// Why the server Mac's shortcuts could not be listed, nil when they were.
     public var shortcutsProblem: String?
     public var googleAccounts: [GoogleAccount]
+
+    public struct SharedFolder: Codable, Sendable, Equatable {
+        public var label: String
+        public var path: String
+    }
 
     public struct Browser: Codable, Sendable, Equatable {
         /// The shared Chromium's Playwright version, nil when it is not installed.
@@ -198,8 +205,12 @@ public struct AccessGrant: Codable, Sendable, Equatable {
         self.writable = writable
     }
 
-    /// `share <n> <folder>`: the folder it may read.
+    /// Adds a folder it may read (`share <n> <folder>`).
     public static func folder(_ path: String) -> AccessGrant { AccessGrant(grant: "folder", what: path) }
+    /// Stops sharing the folder identified by its path or label.
+    public static func folderRevoke(_ pathOrLabel: String) -> AccessGrant {
+        AccessGrant(grant: "folder", action: "revoke", what: pathOrLabel)
+    }
     /// `browser install` when none is installed, then `tools <n> on run` when `run` is off.
     public static let browser = AccessGrant(grant: "browser")
     /// `mail <n> grant|revoke <alias> <label>`: the instance reads that label (never drafts: those are their own

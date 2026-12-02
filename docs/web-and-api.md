@@ -548,7 +548,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   show the reason. `secrets/`, `config.env`, `.git/`, `mail/` and `.browser/` are hidden and refused at every
   depth. Links, absolute paths and `..` are refused. Both routes require the tailnet login and paired browser.
   Folder zip downloads are not available),
-  **Access** (tools, cloud cap, jobs, shared folder,
+  **Access** (tools, cloud cap, jobs, shared folders,
   mail and calendar read/write grants, Google accounts and re-login, battery, key names),
   **Judge**, **Changes**, **Benchmarks**, **Cycles**,
   **Journal**, **Activity** (connections, plugins, jobs), with its actions and earlier chats.
@@ -837,7 +837,7 @@ set by `SHAFT_APP_API_FIXTURES`.
 - **Setup.** The Mac app's setup wizard creates an instance (`POST /app/v1/setup/instance`: `shaft new`, `config`,
   `drive`, created paused until your first answered reply; `/setup/autonomy/<name>` then sets whether that reply lets it
   work on its own, `shaft first-reply`), offers four starting drives, stores the provider and
-  web-search keys (`/setup/secret`, on the verb's stdin), switches and checks the provider, grants a folder, the
+  web-search keys (`/setup/secret`, on the verb's stdin), switches and checks the provider, grants folders, the
   browser, Gmail labels, calendars, Drive and Chat (`/app/v1/access/<name>`), sets a Telegram bot, and last asks the
   instance for its welcome (`/setup/hello/<name>`). Each runs the CLI verb as the device. See
   [the contract](app-api.md#18-setup).

@@ -4,7 +4,7 @@
           changes, a value changed since the page was drawn is refused, a model switch sets its LLM_BASE_URL too.
   Drive   drive.md, shown and edited whole, saved through `shaft drive` after a diff.
   Access  what the operator grants it, each through its own CLI verb: supervisor tools, the cloud cap
-          (shaft limits), jobs, the shared folder, mail labels, calendars, the battery; its secret *names*.
+          (shaft limits), jobs, the shared folders, mail labels, calendars, the battery; its secret *names*.
 
 As everywhere in the web UI, an action runs the CLI subcommand (actions.py), so it inherits that command's checks
 and refusals, and is logged as `web: operator …`. Secret values never pass through here.
@@ -86,6 +86,8 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         folder = form.get("folder", "").strip()
         if not folder:
             raise Refused("which folder? (or Stop sharing)")
+        if folder == "off":   # one folder (which: its path), or every one
+            return _ran(["share", name, "off", *([w] if (w := form.get("which", "").strip()) else [])])
         return _ran(["share", name, folder])
     if verb == "gdrive":
         op, alias = form.get("op", ""), form.get("alias", "").strip()
@@ -329,14 +331,20 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                  button("jobs", f"Switch jobs {jobs_op}", f"switch {n}'s scheduled jobs {jobs_op}?",
                         {"name": n, "op": jobs_op}, cls="small"),
                  h('<pre>{t}</pre>', t=a["jobs_text"])])
-    share = join([h('<p>{s}</p>', s=f"{n} may read {a['shared']} as shared/ (read-only)" if a["shared"]
+    folders = [h('<li>{p} <span class="dim">as shared/{l}/</span> {stop}</li>', p=f["path"], l=f["label"],
+                 stop=button("share", "Stop sharing", f"stop sharing {f['path']} with {n}?",
+                             {"name": n, "folder": "off", "which": f["path"]}, cls="small"))
+               for f in a["shared"]]
+    share = join([h('<p>{s}</p>', s=f"{n} may read these folders (read-only), from its next run:" if folders
                     else f"{n} has no shared folder"),
-                  h('<form class="act" data-post="/action/share" data-confirm="Let {n} read this folder (read-only, as '
-                    'shared/), from its next run?"{a}><input type="hidden" name="name" value="{n}"><input name="folder" '
-                    'placeholder="/Users/…/a folder" aria-label="folder" required size="40"><button type="submit" '
-                    'class="small">Share</button></form>', n=n, a=post_attrs("Access", actions.RUN_NOW_S)),
-                  button("share", "Stop sharing", f"stop sharing {a['shared']} with {n}?", {"name": n, "folder": "off"},
-                         "" if a["shared"] else "nothing shared", cls="small")])
+                  h('<ul>{li}</ul>', li=join(folders)) if folders else Html(""),
+                  h('<form class="act" data-post="/action/share" data-confirm="Let {n} read this folder too (read-only, '
+                    'as shared/<its name>/), from its next run?"{a}><input type="hidden" name="name" value="{n}">'
+                    '<input name="folder" placeholder="/Users/…/a folder" aria-label="folder" required size="40">'
+                    '<button type="submit" class="small">Share</button></form>', n=n,
+                    a=post_attrs("Access", actions.RUN_NOW_S)),
+                  button("share", "Stop sharing all", f"stop sharing every folder with {n}?",
+                         {"name": n, "folder": "off"}, cls="small") if len(folders) > 1 else Html("")])
     accounts = a["accounts"]
     acct_opts = join(h('<option value="{x}">{x}</option>', x=x) for x in accounts)
 
@@ -483,7 +491,7 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
     sections = [("channel", "Where it reaches you (shaft channel)", reach),
                 ("", "Supervisor tools (shaft tools)", tool_switches(n, set(a["tools_off"]))),
                 ("", "Limits (shaft limits)", cap), ("jobs", "Scheduled jobs (shaft jobs)", jobs),
-                ("share", "Shared folder (shaft share)", share),
+                ("share", "Shared folders (shaft share)", share),
                 ("mail", "Your mail it may read (shaft mail)", grants("mail", a["mail"], "label", "label")),
                 ("calendar", "Your calendars (shaft calendar)", grants("calendar", a["calendar"], "calendar", "name")),
                 ("gdrive", "Your Drive it may read (shaft gdrive)", drive_access),
@@ -521,7 +529,7 @@ def access(name: str) -> dict:
     from . import battery, cloudllm, google, jobs
     from .core import reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
-                       mail_grants, read_secrets, meetings_grants, shared_folder)
+                       mail_grants, read_secrets, meetings_grants, shared_folders)
     from . import channel
     cap = cloudllm.daily_cap(name)
     now, why = channel.route(name)
@@ -529,7 +537,8 @@ def access(name: str) -> dict:
     return {"channel": channel.preference(name), "channel_now": now, "channel_why": why,
             "tools_off": sorted(disabled_tools(name)), "cloud_cap": cap, "cloud_cap_default": cloudllm.DAILY_USD,
             "cloud_cap_own": cap != cloudllm.DAILY_USD, "spent_today": cloudllm.spent_today(name),
-            "jobs_off": jobs.jobs_off(name), "jobs_text": jobs.describe(name), "shared": str(shared_folder(name) or ""),
+            "jobs_off": jobs.jobs_off(name), "jobs_text": jobs.describe(name),
+            "shared": [{"label": label, "path": str(p)} for label, p in shared_folders(name).items()],
             "mail": mail_grants(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), **_shortcuts(name),

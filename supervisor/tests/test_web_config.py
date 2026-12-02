@@ -20,7 +20,8 @@ FIELDS = [{"key": "LLM_MODEL", "set": True, "value": "openrouter/xiaomi/mimo-v2.
 ACCESS = {"channel": "web", "channel_now": "telegram", "channel_why": "the operator's conversation with wisp there is open",
           "tools_off": ["delegate_coding"],
           "cloud_cap": 15.0, "cloud_cap_default": 8.0, "cloud_cap_own": True, "spent_today": 3.03, "jobs_off": False,
-          "jobs_text": "wisp: jobs on\n  watcher: every 15 min", "shared": "/Users/example/Shared",
+          "jobs_text": "wisp: jobs on\n  watcher: every 15 min", "shared": [{"label": "Shared", "path": "/Users/example/Shared"},
+                                                                  {"label": "Notes", "path": "/Users/example/Notes"}],
           "mail": [{"account": "work", "label": "AssistantAccess"}],
           "calendar": [{"account": "home", "calendar": "abc@group.calendar.google.com", "name": "the operator's Cal"}],
           "accounts": ["work", "home"], "battery_off": True,
@@ -65,6 +66,7 @@ class ConfigActionsTest(ActionsTest):
     def test_access_actions_run_their_own_verbs(self):
         for verb, form in (("limit", {"limit": "cloud-cap", "value": "off"}),
                            ("jobs", {"op": "off"}), ("share", {"folder": "/Users/example/Shared"}), ("share", {"folder": "off"}),
+                           ("share", {"folder": "off", "which": "/Users/example/Notes"}),
                            ("mail", {"op": "grant", "alias": "work", "what": "Assistant Access"}),
                            ("mail", {"op": "off"}),
                            ("calendar", {"op": "revoke", "alias": "home", "what": "abc@group.calendar.google.com"}),
@@ -73,6 +75,7 @@ class ConfigActionsTest(ActionsTest):
         self.assertEqual([r[1] for r in self.ran], [
             ["limits", "wisp", "cloud-cap", "off"], ["jobs", "wisp", "off"],
             ["share", "wisp", "/Users/example/Shared"], ["share", "wisp", "off"],
+            ["share", "wisp", "off", "/Users/example/Notes"],
             ["mail", "wisp", "grant", "work", "Assistant Access"], ["mail", "wisp", "off"],
             ["calendar", "wisp", "revoke", "home", "abc@group.calendar.google.com"], ["battery", "on", "wisp"],
             ["channel", "wisp", "telegram"]])
@@ -168,7 +171,7 @@ class ConfigPagesTest(ActionsTest):
         with mock.patch.object(web_config, "access", return_value=ACCESS):
             body = self.page("/i/wisp/access")
         for want in ("$15.00 a day (yours)", "spent today $3.03", "watcher: every 15 min",
-                     "/Users/example/Shared", "work/AssistantAccess", "home/the operator&#x27;s Cal", "battery is <b>off</b>",
+                     "/Users/example/Shared", "as shared/Notes/", "/Users/example/Notes", "Stop sharing all", "work/AssistantAccess", "home/the operator&#x27;s Cal", "battery is <b>off</b>",
                      "github: hosts api.github.com", 'data-post="/action/limit"', 'data-post="/action/mail"',
                      'value="abc@group.calendar.google.com"', "Switch the battery on", "delegate_coding",
                      # where it reaches you: the setting, where a message would go now and why, a button per choice
