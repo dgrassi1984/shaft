@@ -5,6 +5,8 @@ gives the instance to a reply as soon as one asks, and takes it back before the 
 from __future__ import annotations
 
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -35,7 +37,7 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
              mock.patch.object(self.metrics, "check_probation",
                                lambda name: seen.update(probation_held=held.stack is not None)):
             with self.runner._YieldToReplies("shaft", "live", held) as yielding:
-                self.metrics.after_cycle("shaft", take_back=yielding.take_back)
+                self.metrics.after_cycle("shaft", yielding=yielding)
         seen["held_after"] = held.stack is not None
 
     def test_a_reply_gets_the_instance_during_measurement_and_probation_waits_for_it(self):
@@ -53,17 +55,90 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
                     time.sleep(0.3)
                     reply["done"] = time.monotonic()
 
+        def other_run():   # a wake, sleep or backfill in another process, while the instance is lent to the reply
+            code = ("import sys; from pathlib import Path; from supervisor import runner; "
+                    f"runner.SUP_DIR = Path({str(runner.SUP_DIR)!r})\n"
+                    "try:\n with runner.run_lock('shaft', wait=False, kind='sleep'): print('took it')\n"
+                    "except runner.Busy: print('busy')")
+            return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                                  cwd=Path(__file__).resolve().parents[2]).stdout.strip()
+
         def slow_stats(name):   # the 22-minute write_stats of 2026-12-02, shortened
             asker = threading.Thread(target=operator_asks)
+            with runner.Reply("shaft", "web"):     # the reply registers, the watcher lends it the instance
+                for _ in range(100):
+                    if not runner.is_busy("shaft"):
+                        break
+                    time.sleep(0.05)
+                seen["lent"] = (runner.SUP_DIR / "locks" / "shaft.measuring").exists()
+                seen["other_run"] = other_run()
             asker.start()
             asker.join(timeout=10)
             seen["reply_done_during_stats"] = "done" in reply
 
         self._after_cycle(slow_stats, seen, held)
+        self.assertTrue(seen["lent"])
+        self.assertEqual(seen["other_run"], "busy")         # only a reply gets the lent instance
         self.assertTrue(seen["reply_done_during_stats"])   # it did not wait for the step to end
         self.assertLess(reply["waited"], 2)
         self.assertTrue(seen["probation_held"])            # the code-changing step ran with the instance back
         self.assertTrue(seen["held_after"])                # and the scrub and commit after it keep it
+        self.assertFalse((runner.SUP_DIR / "locks" / "shaft.measuring").exists())
+
+    def test_the_judges_read_the_cycle_before_a_reply_may_have_the_instance(self):
+        """A reply waiting already must not change the files the judge builds its case from (Codex review)."""
+        from supervisor import judge_probe, predictions, unrecorded
+        runner = self.runner
+        held = runner._Held("shaft", "live")
+        held.acquire(wait=True)
+        self.addCleanup(held.release)
+        seen = {}
+
+        def judge(name):
+            time.sleep(0.3)
+            seen["judge_held"] = held.stack is not None and runner.is_busy("shaft")
+            return 0
+        stub = lambda name: 0
+        with runner.Reply("shaft", "web"), mock.patch.object(self.metrics, "judge_pending", judge), \
+             mock.patch.object(judge_probe, "run", stub), mock.patch.object(predictions, "score", stub), \
+             mock.patch.object(unrecorded, "run", stub), mock.patch.object(self.metrics, "use_regrade_run", stub), \
+             mock.patch.object(self.metrics, "write_stats", lambda name: time.sleep(0.3)), \
+             mock.patch.object(self.metrics, "check_probation", stub):
+            yielding = runner._YieldToReplies("shaft", "live", held)
+            done = threading.Event()
+
+            def measure():
+                with yielding:
+                    self.metrics.after_cycle("shaft", yielding=yielding)
+                done.set()
+            t = threading.Thread(target=measure)
+            t.start()
+            for _ in range(100):
+                if yielding.given_at is not None:
+                    break
+                time.sleep(0.05)
+            seen["lent_later"] = yielding.given_at is not None
+        t.join(timeout=10)
+        self.assertTrue(seen["judge_held"])
+        self.assertTrue(seen["lent_later"])
+        self.assertTrue(done.is_set())
+
+    def test_a_live_run_measures_with_the_yield_wired_in(self):
+        """The runner, not only the test, hands after_cycle a yielder."""
+        runner = self.runner
+        root = runner.SUP_DIR / "inst"
+        root.mkdir()
+        broker = mock.Mock(handoffs=[], config_writes=[], counts={})
+        got = {}
+        with mock.patch.object(runner, "_launch", return_value=(broker, [sys.executable, "-c", "pass"], {})), \
+             mock.patch.object(runner, "_snapshot", return_value={}), mock.patch.object(runner, "_reconcile"), \
+             mock.patch.object(runner, "_settle", return_value=True), mock.patch.object(runner, "_tell_broken"), \
+             mock.patch.object(runner, "_scrub_mind"), mock.patch.object(runner, "commit_state", return_value=True), \
+             mock.patch.object(runner, "instance_root", return_value=root), \
+             mock.patch.object(runner, "PROJECT", Path(__file__).resolve().parents[2]), \
+             mock.patch.object(self.metrics, "after_cycle", lambda name, yielding=None: got.update(y=yielding)):
+            self.assertEqual(runner.run_agent("shaft", "live", ["live"], False), 0)
+        self.assertIsInstance(got.get("y"), runner._YieldToReplies)
 
     def test_without_a_reply_measurement_keeps_the_instance(self):
         runner = self.runner

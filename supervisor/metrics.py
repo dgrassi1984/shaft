@@ -2583,12 +2583,13 @@ def use_regrade_run(name: str) -> int:
 MEASURE_SLOW_S = 60   # a step taking longer is logged with its time: 22 minutes went unexplained on 2026-12-02
 
 
-def after_cycle(name: str, take_back=None) -> None:
+def after_cycle(name: str, yielding=None) -> None:
     """Judge, write the stats, check probation — each in its own try: measurement must never break the schedule, and a
     failure in one step (a judge down, a file the instance planted) must never skip the next. check_probation reverts
     a self-change that made things worse; nothing the instance can do to its folder may switch it off.
-    `take_back`: called right before check_probation, the one step that changes the instance's code — the runner lets
-    a reply to the operator have the instance during the steps before it, and takes the instance back here."""
+    `yielding` (runner._YieldToReplies): started once the judges have built their cases from the cycle's files, so a
+    reply to the operator may have the instance during the slow steps after them (write_stats ran 22 minutes on
+    2026-12-02); taken back right before check_probation, the one step that changes the instance's code."""
     done = {}
     from . import judge_probe, predictions, unrecorded
     for label, step in (("judge_pending", judge_pending), ("judge_catch", judge_probe.run),
@@ -2600,8 +2601,11 @@ def after_cycle(name: str, take_back=None) -> None:
                         # #15: own_capability cycles re-graded on use seven days on, model-free, before the stats
                         ("use_regrade", use_regrade_run),
                         ("write_stats", write_stats), ("check_probation", check_probation)):
-        if label == "check_probation" and take_back is not None:
-            take_back()
+        if yielding is not None:
+            if label == "score_predictions":
+                yielding.start()
+            elif label == "check_probation":
+                yielding.take_back()
         t0 = time.monotonic()
         try:
             done[label] = step(name)
