@@ -671,7 +671,7 @@ class ModelsTest(Case):
         from supervisor import messages, metrics
         replacements = {"instance_root": self.root, "instance_config": {"LLM_BASE_URL": "broker", "LLM_MODEL": MODEL},
                         "safe_read": "", "journal_entries": [], "paused": False, "disabled_tools": [],
-                        "shared_folder": None, "mail_grants": [], "calendar_grants": [], "_jobs_summary": "",
+                        "shared_folders": {}, "mail_grants": [], "calendar_grants": [], "_jobs_summary": "",
                         "changes": [], "template_merges": [], "traits": {}}
         for name, value in replacements.items():
             self.enterContext(mock.patch.object(panel, name, return_value=value))

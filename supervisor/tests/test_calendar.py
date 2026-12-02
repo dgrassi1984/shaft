@@ -629,8 +629,8 @@ class CliTest(CalendarCase):
                        lambda: core.set_gdrive_grants("wisp", [{"account": "work", "reach": "all"}]),
                        lambda: core.set_gdrive_grants("wisp", []),
                        lambda: core.set_mail_grants("wisp", [{"account": "work", "label": "L"}]),
-                       lambda: core.set_mail_grants("wisp", []), lambda: core.set_shared_folder("wisp", shared),
-                       lambda: core.set_shared_folder("wisp", None), lambda: core.set_tool("wisp", "decide", False),
+                       lambda: core.set_mail_grants("wisp", []), lambda: core.add_shared_folder("wisp", shared),
+                       lambda: core.remove_shared_folder("wisp"), lambda: core.set_tool("wisp", "decide", False),
                        lambda: core.set_tool("wisp", "decide", True)):
             change()
             self.assertEqual(core.calendar_grants("wisp"), kept)
