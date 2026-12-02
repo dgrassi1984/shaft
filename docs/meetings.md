@@ -52,7 +52,8 @@ Record from the Meeting menu, the menu bar icon or **Meetings** in the sidebar (
 the meetings where a chat shows: the list by day (Today, Yesterday, This Week, then by month), with a filter field in
 the toolbar, and the meeting chosen beside it. The toolbar's **Record** menu says to tell the people in the meeting,
 then offers **Record Online Meeting**, **Record In-Person Meeting** and the microphone; it turns into **Stop Recording**
-while one runs, and a card above the list shows the recording, its upload, or what went wrong. A compact capsule
+while one runs, and a card above the list shows the recording, its upload, or what went wrong (online, a second
+level meter shows the computer's audio beside the microphone's). A compact capsule
 centered below the header in chats and Reminders shows **Recording**, a red mark, and the elapsed time, with a
 **Stop** button. Click the status to open Meetings. The menu bar icon turns into a red dot with the time recorded,
 and the sidebar's Meetings row shows a red mark and its time.

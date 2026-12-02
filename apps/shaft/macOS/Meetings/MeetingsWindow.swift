@@ -58,8 +58,8 @@ struct MeetingRecordButton: View {
 }
 
 /// Above the list, only while it says something: the recording under way (what, since when, from which microphone,
-/// its level, Stop), the upload, a failed send, what the last recording could not keep, unreadable recordings. Idle
-/// and well, it takes no room.
+/// microphone level, computer audio level when online, Stop), the upload, a failed send, what the last recording
+/// could not keep, unreadable recordings. Idle and well, it takes no room.
 struct MeetingRecordStatus: View {
     let recorder: MeetingRecorder
     @State private var confirmDeleteDamaged = false
@@ -80,9 +80,12 @@ struct MeetingRecordStatus: View {
                     }
                     HStack(spacing: Design.Space.s8) {
                         TimelineView(.periodic(from: .now, by: 0.2)) { _ in
-                            ProgressView(value: Double(recorder.level))
-                                .tint(Color.danger)
-                                .accessibilityLabel("Microphone level")
+                            VStack(spacing: Design.Space.s4) {
+                                meter(recorder.level, icon: "mic.fill", label: "Microphone")
+                                if online {
+                                    meter(recorder.systemLevel, icon: "speaker.wave.2.fill", label: "Computer audio")
+                                }
+                            }
                         }
                         Button("Stop", systemImage: "stop.fill") { Task { await recorder.stop() } }
                             .buttonStyle(.borderedProminent)
@@ -125,6 +128,19 @@ struct MeetingRecordStatus: View {
         .font(.callout)
         .padding(.horizontal, Design.Space.s8)
         .padding(.top, hasContent ? Design.Space.s8 : 0)
+    }
+
+    private func meter(_ level: Float, icon: String, label: String) -> some View {
+        HStack(spacing: Design.Space.s4) {
+            Image(systemName: icon)
+                .font(.caption)
+                .foregroundStyle(Color.textSecondary)
+                .frame(width: 14)
+                .help(label)
+            ProgressView(value: Double(level))
+                .tint(Color.danger)
+                .accessibilityLabel("\(label) level")
+        }
     }
 
     private var hasContent: Bool {

@@ -67,10 +67,27 @@ final class MeetingRecorder {
     var isRecording: Bool { if case .recording = phase { true } else { false } }
     /// The microphone's level while recording, 0 (−60 dBFS or less) to 1, polled by the meter.
     var level: Float {
-        guard let capture else { return 0 }
-        let rms = Float(bitPattern: capture.micLevel.load(ordering: .relaxed))
+        if let capture { return Self.meterLevel(capture.micLevel.load(ordering: .relaxed)) }
+        #if DEBUG
+        if let pretendLevels { return pretendLevels.mic }
+        #endif
+        return 0
+    }
+
+    /// The system audio's level on the same scale, polled by the online recording meter.
+    var systemLevel: Float {
+        if let capture { return Self.meterLevel(capture.systemLevel.load(ordering: .relaxed)) }
+        #if DEBUG
+        if let pretendLevels { return pretendLevels.system }
+        #endif
+        return 0
+    }
+
+    private static func meterLevel(_ bits: UInt32) -> Float {
+        let rms = Float(bitPattern: bits)
         return rms > 0 ? max(0, min(1, (20 * log10(rms) + 60) / 60)) : 0
     }
+
     /// Set before the permission prompt's await, so a second Record click cannot start a second capture over the first
     /// (review 2026-11-25).
     @ObservationIgnored private(set) var starting = false
@@ -183,6 +200,8 @@ final class MeetingRecorder {
     }
 
     #if DEBUG
+    @ObservationIgnored private var pretendLevels: (mic: Float, system: Float)?
+
     /// The recording state alone, with no capture and no file, for the dev driver's drawing checks
     /// (MacDevDriver `pretendrecording`); nil ends it.
     func pretendRecording(online: Bool?) {
@@ -190,6 +209,7 @@ final class MeetingRecorder {
         recordingTimer?.invalidate()
         recordingTimer = nil
         recordedSeconds = 0
+        pretendLevels = online == nil ? nil : (0.55, 0.35)
         guard let online else { return phase = .idle }
         let started = Date()
         phase = .recording(started: started, online: online)
