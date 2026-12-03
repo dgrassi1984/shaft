@@ -35,6 +35,8 @@ struct ComposerView: View {
     @State private var importing = false
     /// Folder… where the server Mac's folders cannot be browsed from here (ShareFolderSheet).
     @State private var choosingFolder = false
+    /// Folder… is asking whether the server is this Mac: a second click meanwhile opens no second panel.
+    @State private var probingFolder = false
     @State private var sending = false
     @State private var stopping = false
     @State private var dictation = ComposerDictation()
@@ -243,8 +245,12 @@ struct ComposerView: View {
     /// folder is on another machine, so ShareFolderSheet offers the folders already shared and a server path.
     private func addFolder() {
         #if os(macOS)
+        guard !probingFolder else { return }
+        probingFolder = true
         Task {
-            guard await store.serverIsThisMac() else {
+            let here = await store.serverIsThisMac()
+            probingFolder = false
+            guard here else {
                 choosingFolder = true
                 return
             }
