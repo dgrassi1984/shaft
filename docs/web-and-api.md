@@ -854,7 +854,11 @@ set by `SHAFT_APP_API_FIXTURES`.
   paragraphs, tables and code, with **↩ Reply** (**+ Quote** once a card waits) beside the selection and in its
   right-click menu, which also has Copy and Reply for the whole message, Copy code and the thumbs. Enter sends,
   Shift-Enter and Option-Enter insert a new line, Cmd-Enter queues (sends now when idle); `/` focuses the composer;
-  files pasted or dropped are attached. The menu bar has New Message (⌘N), New Chat (⇧⌘N), Stop (⌘.), End (⇧⌘E),
+  files pasted or dropped are attached. The composer's + also has **Folder…**: the folders picked are shared with the
+  instance, read-only, there and then (as Settings → Access → Shared folders does), and the message names each as
+  `shared/<label>/`, so the reply to it can read them. On the server Mac itself it opens the folder picker; on an
+  iPhone, an iPad or a Mac paired with another Mac it lists the folders already shared and takes a folder path on the
+  server Mac. The menu bar has New Message (⌘N), New Chat (⇧⌘N), Stop (⌘.), End (⇧⌘E),
   Queue after reply (⌘↩), Next cycle, Documents (⌥⌘D), Earlier chats (⇧⌘Y), Next/Previous chat (⌥↓/⌥↑) and Reload
   (⌘R); Settings (⌘,) shows the server and this device, with Unpair. The chat long-polls and is marked seen while the window
   shows it, in front or beside another app's window; the Dock icon carries the server's badge; a notification click

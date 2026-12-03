@@ -788,6 +788,44 @@ public final class ChatStore {
         draft.attachments.removeAll { $0.id == id }
     }
 
+    /// Folder… in the composer's + menu: let the instance read each of `paths` (folders on the server Mac) from its next
+    /// run — the reply to this message is one — as Settings → Access → Shared folders does, and name each in the draft
+    /// as `shared/<label>/`. Read-only, like every shared folder; already shared is no change. False with
+    /// `actionError` set when a grant fails or the server does not share folders.
+    @discardableResult
+    public func shareFolders(_ paths: [String]) async -> Bool {
+        guard let client, canWrite, !paths.isEmpty else { return false }
+        do {
+            guard var folders = try await client.access(instance).folders else {
+                actionError = .transport(code: 0, message: "This server cannot share folders: update it first.")
+                return false
+            }
+            for path in paths {
+                let before = folders
+                folders = try await client.grantAccess(instance, .folder(path)).folders ?? []
+                guard let label = SharedFolderReference.label(for: path, before: before, after: folders) else {
+                    actionError = .transport(code: 0, message: "Shared \(path), but could not tell its name under "
+                                             + "shared/: see Settings → Access.")
+                    return false
+                }
+                draft.text = SharedFolderReference.appending(label, to: draft.text)
+            }
+            actionError = nil
+            return true
+        } catch {
+            guard let error = APIError.from(error) else { return false }
+            actionError = error
+            owner?.report(error)
+            return false
+        }
+    }
+
+    /// The folders this instance reads now (Settings → Access → Shared folders); nil when the server has none to tell.
+    public func sharedFolders() async throws -> [AccessResponse.SharedFolder]? {
+        guard let client else { return nil }
+        return try await client.access(instance).folders
+    }
+
     /// Where a draft attachment's copy is, for a preview.
     public func fileURL(of attachment: DraftAttachment) -> URL? {
         owner?.drafts.fileURL(of: attachment, for: instance, cid: ref.draftKey)
