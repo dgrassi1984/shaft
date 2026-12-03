@@ -53,17 +53,52 @@ _run_lock_guard = threading.RLock()
 _run_locks: dict[str, str] = {}   # locks held by this process, including its broker threads
 
 
+_replies_here: dict[str, int] = {}   # replies to the operator this process has registered (Reply), by instance
+
+
+_measuring_here: set[str] = set()   # instances this process's measurement has lent to a reply (_YieldToReplies)
+
+
+def _measuring_elsewhere(name: str) -> bool:
+    """A measurement in another process gave this instance to a reply and is still owed it: the marker file is locked
+    by its process for as long as it is lent — a crashed one stops counting at once, and a reused pid never counts."""
+    if name in _measuring_here:
+        return False
+    try:
+        f = (SUP_DIR / "locks" / f"{name}.measuring").open("r")
+    except OSError:
+        return False
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+
+
 @contextmanager
 def run_lock(name: str, wait: bool, kind: str = ""):
-    """One run per instance at a time (a conversation and an autonomous cycle never overlap)."""
+    """One run per instance at a time (a conversation and an autonomous cycle never overlap). While a measurement has
+    lent the instance to a reply, only a process with a reply registered for it may take it: a wake, sleep, update or
+    backfill slipping into that gap would judge the same cycle twice or rewrite the judgments under it (Codex review,
+    2026-12-02); it waits as for a busy instance, or is told Busy."""
     locks = SUP_DIR / "locks"
     locks.mkdir(parents=True, exist_ok=True)
-    f = (locks / f"{name}.lock").open("a+")   # not "w": a failed attempt must not wipe the holder's info
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-    except BlockingIOError:
+    while True:
+        f = (locks / f"{name}.lock").open("a+")   # not "w": a failed attempt must not wipe the holder's info
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            f.close()
+            raise Busy(name) from None
+        if _replies_here.get(name) or not _measuring_elsewhere(name):
+            break
+        fcntl.flock(f, fcntl.LOCK_UN)
         f.close()
-        raise Busy(name) from None
+        if not wait:
+            raise Busy(name)
+        time.sleep(1)
     try:
         f.seek(0)
         f.truncate()
@@ -147,6 +182,7 @@ class Presence:
     def __init__(self, name: str, talk_id: str, kind: str = "talk", folder: str = "conversations"):
         self.path = SUP_DIR / folder / name / f"{talk_id}.{kind}"
         self.f = None
+        self.reply_of = name if folder == "replying" else None
 
     def __enter__(self):
         # A conversation never opens while `shaft deploy` restarts the services (core.admitting: core.Restarting).
@@ -164,10 +200,19 @@ class Presence:
                 mine = False
             if mine:
                 self.f = f
+                if self.reply_of:
+                    with _run_lock_guard:
+                        _replies_here[self.reply_of] = _replies_here.get(self.reply_of, 0) + 1
                 return self
             f.close()   # a cleaner removed it between our open and lock: register again
 
     def __exit__(self, *exc):
+        if self.reply_of:
+            with _run_lock_guard:
+                if (left := _replies_here.get(self.reply_of, 0) - 1) > 0:
+                    _replies_here[self.reply_of] = left
+                else:
+                    _replies_here.pop(self.reply_of, None)
         self.path.unlink(missing_ok=True)
         fcntl.flock(self.f, fcntl.LOCK_UN)
         self.f.close()
@@ -547,6 +592,94 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
     unlink_beneath(root, f".tmp/pause-{pid}")
     log(f"{name}: {kind} resumed after {paused:.0f}s")
     return paused
+
+
+class _YieldToReplies:
+    """While the supervisor measures a finished cycle (judges, stats, surprise ledger), a reply to the operator gets
+    the instance as soon as it asks: those steps read the instance and write the supervisor's records, and they ran
+    for minutes holding it — 23 on 2026-12-02 under load, while a question waited six of them unanswered. A watcher
+    started once the judges have read the cycle, gives the run lock up the moment a reply registers (as a pause
+    does), locking a marker only a reply gets past (run_lock); take_back() waits for the replies to end and
+    takes it back before anything that changes the instance (check_probation, the scrub, the commit)."""
+
+    POLL_S = 0.5
+    # Left to the reply: what the steps after start() write to the instance (self/stats.md, self/calibration.json,
+    # an unrecorded-order note in inbox/) may land in the reply's commit instead of the measurement's. Same files,
+    # same content, another label in the mind store.
+
+    def __init__(self, name: str, kind: str, held: _Held | None):
+        self.name, self.kind, self.held = name, kind, held
+        self.mu, self.stop = threading.Lock(), threading.Event()
+        self.given_at: float | None = None
+        self.thread = self.marker = None
+
+    def __enter__(self):
+        return self
+
+    def start(self) -> None:
+        """From here on a reply may have the instance: after the judges built their cases from the cycle's files, so
+        a reply never changes the evidence its cycle is graded on (Codex review, 2026-12-02)."""
+        if self.thread is None and not self.stop.is_set() and self.held is not None and self.held.stack is not None:
+            self.thread = threading.Thread(target=self._watch, name=f"yield-{self.name}", daemon=True)
+            self.thread.start()
+
+    def _lend(self) -> None:
+        """Lock the marker for as long as the instance is lent (run_lock: _measuring_elsewhere)."""
+        path = SUP_DIR / "locks" / f"{self.name}.measuring"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.marker = path.open("a+")
+        fcntl.flock(self.marker, fcntl.LOCK_EX)
+        self.marker.seek(0)
+        self.marker.truncate()
+        self.marker.write(f"{os.getpid()} {self.kind} {datetime.now():%H:%M}\n")
+        self.marker.flush()
+        with _run_lock_guard:
+            _measuring_here.add(self.name)
+
+    def _unlend(self) -> None:
+        with _run_lock_guard:
+            _measuring_here.discard(self.name)
+        if self.marker is not None:
+            fcntl.flock(self.marker, fcntl.LOCK_UN)
+            self.marker.close()
+            self.marker = None
+
+    def _watch(self) -> None:
+        while not self.stop.wait(self.POLL_S):
+            try:
+                wanted = bool(replying(self.name))
+            except OSError:
+                continue
+            if wanted:
+                with self.mu:
+                    if self.stop.is_set() or self.given_at is not None:
+                        return
+                    self._lend()                     # only a reply may take it now
+                    self.held.release()
+                    self.given_at = time.monotonic()
+                log(f"{self.name}: {self.kind} measurement gave the instance to a reply to the operator")
+                return
+
+    def take_back(self) -> None:
+        """Idempotent. Stops the watcher; if it gave the instance away, waits for the replies, then takes it back."""
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join()
+            self.thread = None
+        with self.mu:
+            given, self.given_at = self.given_at, None
+        if given is None:
+            return
+        while replying(self.name):
+            time.sleep(1)
+        try:
+            self.held.acquire(wait=True)
+        finally:
+            self._unlend()
+        log(f"{self.name}: {self.kind} measurement took the instance back after {time.monotonic() - given:.0f}s")
+
+    def __exit__(self, *exc) -> None:
+        self.take_back()
 
 
 _READ = object()
@@ -1152,7 +1285,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         _tell_broken(name, broker)
     if kind == "live":
         from . import metrics
-        metrics.after_cycle(name)
+        with _YieldToReplies(name, kind, held) as yielding:
+            metrics.after_cycle(name, yielding=yielding)
     _scrub_mind(name, root, run["before"])
     commit_state(name, "measurement", [])
     return code
