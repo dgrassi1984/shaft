@@ -318,19 +318,31 @@ enum MacDevDriver {
             UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
             NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
             log("pref \(key) = \(UserDefaults.standard.string(forKey: key) ?? "-")")
-        case "settingsshot":
-            // Settings drawn in a window of its own, off every screen: nothing comes in front of the operator's work.
+        case "settingsshot", "instancesettingsshot":
+            // Settings (or an instance's: `instancesettingsshot <instance> <pane> | <name>`) drawn in a window of its
+            // own, off every screen: nothing comes in front of the operator's work.
             let parts = rest.components(separatedBy: " | ")
-            guard parts.count == 2 else { return log("settingsshot <pane> | <name>") }
+            guard parts.count == 2 else { return log("\(verb) [<instance>] <pane> | <name>") }
             var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-            arguments[SettingsPane.storageKey] = parts[0]
+            let root: AnyView
+            if verb == "instancesettingsshot" {
+                let words = parts[0].split(separator: " ").map(String.init)
+                guard words.count == 2, let instances = model.session?.store else { return log("no instances store") }
+                arguments[InstanceSettingsPane.storageKey] = words[1]
+                root = AnyView(InstanceSettingsView(store: instances.settings(words[0]), services: instances.services)
+                    .environment(instances)
+                    .environment(model))
+            } else {
+                arguments[SettingsPane.storageKey] = parts[0]
+                root = AnyView(MacSettings(model: model, setup: delegate.setup, updates: delegate.updates))
+            }
             UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
-            let offscreen = OffscreenWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 760, height: 560),
+            let offscreen = OffscreenWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 780, height: 600),
                                             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                                             backing: .buffered, defer: false)
             offscreen.isReleasedWhenClosed = false
             offscreen.appearance = NSApp.effectiveAppearance
-            let hosting = NSHostingView(rootView: MacSettings(model: model, setup: delegate.setup, updates: delegate.updates))
+            let hosting = NSHostingView(rootView: root)
             hosting.sceneBridgingOptions = [.toolbars, .title]
             offscreen.contentView = hosting
             offscreen.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))

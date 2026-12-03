@@ -77,6 +77,19 @@ struct MacLayoutPinTests {
         #expect(markdown[cell.upperBound...].prefix(400).contains("FontFamily(.system())"))
     }
 
+    @Test("An instance's settings were one endless list in a 480 pt sheet (2026-12-03): panes in a sidebar, wide")
+    func instanceSettingsArePanesInAWideSheet() throws {
+        let view = try source("Shared/Settings/InstanceSettingsView.swift")
+        #expect(view.contains("NavigationSplitView {"))
+        for pane in ["general", "model", "voice", "access", "watches", "server"] {
+            #expect(view.contains("case .\(pane):"), "pane \(pane)")
+        }
+        #expect(view.contains(".frame(minWidth: 680, idealWidth: 780"))
+        // Every pane closes the sheet, and the narrow frame the chat gave it is gone.
+        #expect(view.components(separatedBy: "Button(\"Done\") { dismiss() }").count >= 3)
+        #expect(!(try source("Shared/Chat/ChatScreen.swift")).contains("minWidth: 480, minHeight: 560"))
+    }
+
     @Test func settingsActionsAreText() throws {
         let settings = try source("Shared/Settings/SettingsView.swift")
         #expect(settings.components(separatedBy: ".rowTextButton()").count == 4)

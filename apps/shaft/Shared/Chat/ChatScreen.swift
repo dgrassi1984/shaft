@@ -175,9 +175,6 @@ struct ChatScreen: View {
         }
         .sheet(isPresented: $screen.showInstanceSettings) {
             InstanceSettingsView(store: store.settings(chat.instance), services: store.services)
-                #if os(macOS)
-                .frame(minWidth: 480, minHeight: 560)
-                #endif
         }
         .sheet(item: $screen.selecting) { selecting in SelectTextSheet(selecting: selecting) }
         .sheet(item: $screen.rating) { target in RatingSheet(target: target) }

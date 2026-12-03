@@ -213,6 +213,15 @@ struct SettingsView: View {
 /// A pane in the sidebar: its symbol on a coloured tile, then its title.
 struct SettingsPaneLabel: View {
     let pane: SettingsPane
+
+    var body: some View { SettingsTileLabel(title: pane.title, symbol: pane.symbol, tint: pane.tint) }
+}
+
+/// A settings sidebar's row, the app's or an instance's: a symbol on a coloured tile, as the system's Settings.
+struct SettingsTileLabel: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let tint: Color
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = {
         #if os(macOS)
         20
@@ -223,13 +232,13 @@ struct SettingsPaneLabel: View {
 
     var body: some View {
         Label {
-            Text(pane.title)
+            Text(title)
         } icon: {
-            Image(systemName: pane.symbol)
+            Image(systemName: symbol)
                 .font(.system(size: tile * 0.55, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: tile, height: tile)
-                .background(pane.tint.gradient, in: RoundedRectangle(cornerRadius: tile * 0.24, style: .continuous))
+                .background(tint.gradient, in: RoundedRectangle(cornerRadius: tile * 0.24, style: .continuous))
                 .accessibilityHidden(true)
         }
     }
