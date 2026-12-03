@@ -1809,6 +1809,8 @@ def main(argv: list[str]) -> int:
             target = q.add_mutually_exclusive_group(required=True)
             target.add_argument("alias", nargs="?")
             target.add_argument("--suggested" if action == "file" else "--unfiled", action="store_true")
+        if action == "delete":
+            q.add_argument("--forget-voices", action="store_true", help="also forget the voices learned in it")
         if action == "name":
             q.add_argument("label")
             q.add_argument("name")
