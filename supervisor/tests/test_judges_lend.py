@@ -85,6 +85,44 @@ class JudgesReadThenLendTest(tm.InstanceDirCase):
         self.assertEqual(len(metrics.judgments("m")), 1)
 
 
+    def test_an_unreadable_later_cycle_never_costs_the_verdict_of_an_earlier_one(self):
+        """Codex review: reading every case first let one bad cycle (a tool record with no name) stop the whole batch,
+        so the valid cycle before it was never judged, at every measurement."""
+        self.episode(cycle("2026-10-13T12:10:00", "good"))
+        bad = cycle("2026-10-13T12:20:00", "bad")
+        bad["tools"].append({"args": "{}"})
+        self.episode(bad)
+        with mock.patch.object(judge, "available", return_value=True), \
+             mock.patch.object(judge, "ask", return_value=dict(VERDICT)), mock.patch.object(metrics, "log") as log:
+            self.assertEqual(metrics.judge_pending("m"), 1)
+        self.assertEqual([j["goal"] for j in metrics.judgments("m")], ["good"])
+        self.assertTrue(any("could not be read" in c.args[0] for c in log.call_args_list))
+
+    def test_a_failing_judge_leaves_the_later_cycles_undrawn(self):
+        """Codex review: drawing the whole backlog before the first judge call kept draws, and left-outs, for cycles
+        the judges never reached; the draw is made in grading order again."""
+        self.episode(cycle("2026-10-13T12:10:00", "first"))
+        self.episode(cycle("2026-10-13T12:20:00", "second"))
+        with mock.patch.object(judge, "available", return_value=True), \
+             mock.patch.object(judge, "ask", side_effect=judge.JudgeError("down")):
+            self.assertEqual(metrics.judge_pending("m"), 0)
+        self.assertEqual(set(metrics._draws("m")), {"2026-10-13T12:10:00"})
+        self.assertEqual(metrics.unsampled("m"), set())
+
+    def test_the_measurement_never_waits_for_another_grader(self):
+        """Codex review: `shaft stats` judging meanwhile made the measurement wait for it holding the run lock, and a
+        reply wait through stats' judge calls. It lends the instance at once and leaves the judging to the next one."""
+        self.episode(cycle("2026-10-13T12:10:00", "g"))
+        lent = []
+        with metrics._grading("m"):   # another grader at work
+            with mock.patch.object(judge, "available", return_value=True), mock.patch.object(judge, "ask") as ask:
+                t0 = time.monotonic()
+                self.assertEqual(metrics.judge_pending("m", lend=lambda: lent.append(1)), 0)
+        self.assertLess(time.monotonic() - t0, 1)
+        self.assertEqual(lent, [1])
+        ask.assert_not_called()
+
+
 class CatchCaseFrozenTest(tm.InstanceDirCase):
     def test_the_planted_case_is_read_before_the_instance_is_lent(self):
         (self.root / "notes").mkdir()

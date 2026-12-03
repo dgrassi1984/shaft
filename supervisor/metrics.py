@@ -919,16 +919,21 @@ def judgments_for_stats(name: str) -> list[dict]:
 
 
 @contextmanager
-def _grading(name: str):
+def _grading(name: str, wait: bool = True):
     """One grader of an instance's cycles at a time, across processes: the measurement after a cycle and `shaft stats`
     both judge pending cycles, and two of them would read the same done set and judge, and pay for, one cycle twice.
-    Taken after the run lock wherever both are held (after_cycle), never the other way round."""
+    Yields False when `wait` is off and another grader has it. The measurement never waits for it while holding the
+    run lock (a reply would wait through `shaft stats`' judge calls)."""
     path = SUP_DIR / "locks" / f"{name}.grading"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
         try:
-            yield
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -936,23 +941,31 @@ def _grading(name: str):
 def judge_pending(name: str, lend=None) -> int:
     """Judge the cycles still to judge. Everything the judges read from the instance's folder is read first
     (_pending_cases); then `lend` is called (the measurement after a cycle lends the instance to a waiting reply
-    there), and only then are the judges asked, in the same order as before, each seeing the earlier verdicts of the
-    batch. A reply may change the instance's files while the judges take their minutes (70–406 s per measurement on
-    2026-12-03, with a question waiting), never the evidence they grade."""
-    with _grading(name):
-        cases = _pending_cases(name)
+    there), and only then are the judges asked (_grade_pending), with the same draws, order and earlier verdicts as
+    when it was one loop. A reply may change the instance's files while the judges take their minutes (70–406 s per
+    measurement on 2026-12-03, with a question waiting), never the evidence they grade.
+
+    With `lend` (the measurement), a grader already at work (`shaft stats`) is never waited for: the instance is lent
+    at once and this measurement judges nothing — the next one judges what is left."""
+    with _grading(name, wait=lend is None) as mine:
+        if not mine:
+            log(f"{name}: another grader is judging its cycles; what it leaves is judged at the next measurement")
+            lend()
+            return 0
+        js = judgments(name)
+        cases = _pending_cases(name, js)
         if lend is not None:
             lend()
-        return _grade_pending(name, cases)
+        return _grade_pending(name, js, cases)
 
 
-def _pending_cases(name: str) -> list[dict]:
-    """The cycles to judge now, in order, each with what its judge reads from the instance's folder, read now: its
-    written files, the provenance and surprise evidence, its models, the vendors it consulted. Sampling is decided here
-    too (supervisor records only). It stops at the first cycle that needs a judge while none is available, as the
-    judging loop does: that cycle and the ones after it wait for the next measurement."""
+def _pending_cases(name: str, js: list[dict]) -> list[dict]:
+    """The cycles not judged or decided yet, in order, each with what its judge would read from the instance's folder,
+    read now: its written files, the provenance and surprise evidence, its models, the vendors it consulted. Every
+    such cycle with an intent is read, drawn or not: the draw is made and kept in _grade_pending, in order, so a judge
+    failing part-way leaves the later cycles undrawn, as before. Nothing is read for them while no judge is available
+    (the grading stops at the first that needs one)."""
     from . import commitments
-    js = judgments(name)
     episodes = live_episodes(name)
     cited = set()
     try:
@@ -976,46 +989,52 @@ def _pending_cases(name: str) -> list[dict]:
     else:
         idle_done = idle.exits(name, episodes, changed)
     done = {j["episode_ts"] for j in js} | (left - cited) | (idle_done - cited)
+    available = judge.available()
     cases = []
     for ep in episodes:
-        if ep["ts"] in done:
+        if ep["ts"] in done or (ep["ts"] in left and ep["ts"] not in cited):
             continue
-        drawn = judge_sampled(name, ep["ts"], reaches_operator(ep)) if ep["ts"] not in left else ""
-        selected = bool(drawn)
-        if not selected and ep["ts"] not in cited:
-            continue
-        case = {"ep": ep, "drawn": drawn, "selected": selected, "model": cycle_model(name, ep)}
-        if ep.get("intent"):
-            if not judge.available():
-                log(f"{name}: judge unavailable ({judge.unavailable()}), episode {ep['ts']} left unjudged")
-                break
-            second = selected and second_sampled(name, ep["ts"])
-            case.update(written=_written_files(name, ep), provenance=_provenance_evidence(name, ep),
-                        followed=_followed_surprise(name, ep), own=own_models(name, ep), second=second,
-                        consulted=consulted_vendors(name, ep) if second else set())
+        case = {"ep": ep, "draw": ep["ts"] not in left, "cited": ep["ts"] in cited}
+        try:
+            if not ep.get("intent"):
+                case["model"] = cycle_model(name, ep)
+            elif available:
+                case.update(written=_written_files(name, ep), provenance=_provenance_evidence(name, ep),
+                            followed=_followed_surprise(name, ep), own=own_models(name, ep),
+                            consulted=consulted_vendors(name, ep), model=cycle_model(name, ep))
+        except Exception as e:   # this cycle only: those before it are still judged, it stops the grading there
+            case["unreadable"] = f"{type(e).__name__}: {e}"
         cases.append(case)
     return cases
 
 
-def _grade_pending(name: str, cases: list[dict]) -> int:
-    """Ask the judges about the cases _pending_cases read, in order. Nothing here reads the instance's folder: a reply
-    may be changing it."""
-    js = judgments(name)
+def _grade_pending(name: str, js: list[dict], cases: list[dict]) -> int:
+    """Draw and ask the judges about the cases _pending_cases read, in order. Nothing here reads the instance's
+    folder: a reply may be changing it."""
+    js = list(js)
     new = 0
     for c in cases:
-        ep, drawn, selected = c["ep"], c["drawn"], c["selected"]
+        ep = c["ep"]
+        drawn = judge_sampled(name, ep["ts"], reaches_operator(ep)) if c["draw"] else ""
+        selected = bool(drawn)
+        if not selected and not c["cited"]:
+            continue
+        if "unreadable" in c:
+            log(f"{name}: judging {ep['ts']} failed: its evidence could not be read: {c['unreadable']}")
+            break
         if not ep.get("intent"):
             verdict = {"criterion_met": "no", "claim_supported": True, "criterion_quality": "unverifiable",
                        "failure_mode": "never declared an intent", "reasoning": "No intent was declared.",
                        "judge": "rule", "first_error_step": 0, "first_error": "No intent was declared.",
                        **{k: None for k in RATINGS + VALUES + OUTCOMES + PUSHES + PUSHBACKS}}
-        elif not judge.available():
+        elif not judge.available() or "written" not in c:   # none then, or none when the evidence was read
             log(f"{name}: judge unavailable ({judge.unavailable()}), episode {ep['ts']} left unjudged")
             break
         else:
             try:
                 case = _case(ep, c["written"], c["provenance"], _prior_goals(js, ep["ts"]), followed=c["followed"])
-                second, own = c["second"], c["own"]
+                second = selected and second_sampled(name, ep["ts"])
+                own = c["own"]
                 by = judge.pick(exclude=own, avoid=(judge.JUDGE2_MODEL,) if second else ())
                 verdict = judge.ask(JUDGE_SYSTEM, case, MAIN_SCHEMA, purpose=f"judge {name}", model=by)
                 _check_ratings(verdict)
@@ -1061,7 +1080,7 @@ def _grade_pending(name: str, cases: list[dict]) -> int:
                "claimed": (ep.get("finish") or {}).get("criterion_met"),
                "goal": intent.get("goal", "")[:200],
                "origin_declared": intent.get("origin"), "origin_ref": intent.get("origin_ref"),
-               "model": c["model"], **verdict}
+               "model": c.get("model"), **verdict}
         _judgments_path(name).parent.mkdir(parents=True, exist_ok=True)
         with _judgments_path(name).open("a") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")

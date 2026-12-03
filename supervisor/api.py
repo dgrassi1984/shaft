@@ -679,12 +679,14 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
     def _warm_turn(self, model: str, talk_id: str, request: dict, live: dict, events: queue.Queue, answered, errored,
-                   stops: list, cancelled) -> tuple[int | None, str | None]:
+                   stops: list, cancelled, started=None) -> tuple[int | None, str | None]:
         """One spoken turn in the conversation's warm process (VoiceSessions): the same request and events as a turn
         in a process of its own. Messages sent while it waited reach the agent before the request does (Live.started
         first: the process is already running and may take its first step at once). Returns (the process's exit code,
         or None when it is still up for the next turn — or REFUSED; its stderr's tail when it ended)."""
         def on_start(stop) -> None:
+            if started is not None:
+                started()
             events.put({"type": "status", "phase": "started"})
             stops.append(stop)
             try:
@@ -745,7 +747,10 @@ class Handler(BaseHTTPRequestHandler):
         def log_wait(outcome: str = "") -> None:
             if not logged_wait:
                 logged_wait.append(True)
-                log(waits.line(model, title, outcome))
+                try:      # a log that cannot be written must never cost the reply, nor leave its ticket in the queue
+                    log(waits.line(model, title, outcome))
+                except Exception:
+                    pass
 
         def driver(proc):
             log_wait()
@@ -805,9 +810,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 waits.mark("start-up")
                 if warm:
-                    log_wait()   # a warm process is up already: its reply starts now
                     code, err = self._warm_turn(model, talk_id, request, live, events, answered, errored, stops,
-                                                cancelled)
+                                                cancelled, started=log_wait)
                 else:
                     code = run_agent(model, "api", ["answer"], interactive=True, driver=driver, talk_id=talk_id)
                     err = None

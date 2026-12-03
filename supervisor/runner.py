@@ -501,9 +501,9 @@ class _Held:
         with _run_lock_guard:
             _run_locks[self.name] = kind
             with (SUP_DIR / "locks" / f"{self.name}.lock").open("r+") as f:
-                f.seek(0)
-                f.truncate()
+                f.seek(0)      # written over, then cut: a reader never sees it empty (busy_with: "a run")
                 f.write(f"{os.getpid()} {kind} {datetime.now():%H:%M}\n")
+                f.truncate()
 
     def release(self) -> None:
         if self.stack:
