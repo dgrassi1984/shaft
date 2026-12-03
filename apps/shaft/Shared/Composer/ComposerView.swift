@@ -35,6 +35,8 @@ struct ComposerView: View {
     @State private var importing = false
     /// Folder… where the server Mac's folders cannot be browsed from here (ShareFolderSheet).
     @State private var choosingFolder = false
+    /// Folder… is asking whether the server is this Mac: a second click meanwhile opens no second panel.
+    @State private var probingFolder = false
     @State private var sending = false
     @State private var stopping = false
     @State private var dictation = ComposerDictation()
@@ -239,11 +241,19 @@ struct ComposerView: View {
     }
 
     /// Folder… (+ menu): share a folder with the instance, read-only, and name it in the message as shared/<label>/.
-    /// The Mac on the server's own loopback picks it in the open panel; anywhere else the folder is on another machine,
-    /// so ShareFolderSheet offers the folders already shared and a server path.
+    /// The server's own Mac (whatever address it is paired at: LocalServer) picks it in the open panel; anywhere else the
+    /// folder is on another machine, so ShareFolderSheet offers the folders already shared and a server path.
     private func addFolder() {
         #if os(macOS)
-        if PairingLoss.isLoopback(store.client.credential.baseURL) {
+        guard !probingFolder else { return }
+        probingFolder = true
+        Task {
+            let here = await store.serverIsThisMac()
+            probingFolder = false
+            guard here else {
+                choosingFolder = true
+                return
+            }
             let panel = NSOpenPanel()
             panel.canChooseDirectories = true
             panel.canChooseFiles = false
@@ -256,10 +266,10 @@ struct ComposerView: View {
                 guard response == .OK, !panel.urls.isEmpty else { return }
                 Task { await chat.shareFolders(panel.urls.map(\.path)) }
             }
-            return
         }
-        #endif
+        #else
         choosingFolder = true
+        #endif
     }
 
     /// 🎙: tap starts dictating (stop while it listens); its menu picks the language.

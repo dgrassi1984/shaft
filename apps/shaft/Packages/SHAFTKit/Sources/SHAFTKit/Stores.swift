@@ -28,6 +28,9 @@ public final class InstancesStore {
     /// What `GET /app/v1/version` said of the server (§19), nil until asked. `.needsNewerServer` takes the session's place.
     public private(set) var compatibility: ServerCompatibility.Verdict?
     @ObservationIgnored private var compatibilityGeneration = 0
+    /// Whether the server runs on this Mac (LocalServer.isThisMac), asked once per store: the pairing and its server
+    /// stay the same for the store's life. A failed probe is not kept, so the next ask tries again.
+    @ObservationIgnored private var thisMacProbe: Task<Bool, Never>?
     @ObservationIgnored private var orderRevisions: [String: Int] = [:]
     @ObservationIgnored private var instancesRev: OrderRevision?
     @ObservationIgnored private var listGeneration = 0
@@ -157,6 +160,16 @@ public final class InstancesStore {
             guard let error = APIError.from(error) else { return }
             report(error)
         }
+    }
+
+    /// The server runs on this Mac (LocalServer.isThisMac): a folder picked here is the server's folder. A yes is kept for
+    /// the store's life; a no is asked again next time (the server may only have been restarting).
+    public func serverIsThisMac() async -> Bool {
+        let probe = thisMacProbe ?? Task { [client] in await LocalServer.isThisMac(client) }
+        thisMacProbe = probe
+        let yes = await probe.value
+        if !yes, thisMacProbe == probe { thisMacProbe = nil }
+        return yes
     }
 
     /// Ask the server whether it speaks the `/app/v1` this app needs (§19): once per session, and again after the server
