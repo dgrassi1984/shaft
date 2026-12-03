@@ -241,8 +241,11 @@ for line in sys.stdin:
         with log.open('a') as f:
             f.write(json.dumps(dict(environment=dict(os.environ), argv=sys.argv))+'\n')
     elif method == 'account/rateLimits/read':
-        send(dict(id=value['id'], result=dict(rateLimits=dict(primary=dict(usedPercent=scenario.get('weekly', 6),
-                                                     windowDurationMins=scenario.get('window', 10080), resetsAt=12345)))))
+        # As Codex reports them: primary the 5-hour window, secondary the weekly one.
+        send(dict(id=value['id'], result=dict(rateLimits=dict(
+            primary=dict(usedPercent=40, windowDurationMins=300, resetsAt=111),
+            secondary=dict(usedPercent=scenario.get('weekly', 6), windowDurationMins=scenario.get('window', 10080),
+                           resetsAt=12345)))))
     elif method == 'thread/start':
         threads += 1
         thread = 'thread-'+str(threads)
@@ -843,7 +846,10 @@ class ChannelTest(unittest.TestCase):
         self.use(weekly=85)
         with self.assertRaisesRegex(codex.CodexFailure, "weekly cap"):
             self.channel.complete(body())
-        self.assertEqual(codex.rate_limit(), {"used_percent": 85, "window_mins": 10080, "resets_at": 12345})
+        weekly = {"used_percent": 85, "window_mins": 10080, "resets_at": 12345}
+        # The cap reads the weekly window; the 5-hour one is kept beside it for the Usage section.
+        self.assertEqual(codex.rate_limit(), {**weekly, "windows": [
+            {"used_percent": 40, "window_mins": 300, "resets_at": 111}, weekly]})
         self.assertFalse(self.requests("thread/start"))
 
     def test_missing_weekly_window_fails_closed(self):

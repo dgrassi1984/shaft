@@ -69,7 +69,8 @@ def prompt(number):
  if mode == 'hang': return
  if mode in ('rate','rejected','warning'):
   send({'type':'rate_limit_event','rate_limit_info':{'status':{'rejected':'rejected','warning':'allowed_warning'}.get(mode,'allowed'),
-        'unifiedWindows':{'seven_day':{'utilization':.5 if mode=='warning' else .87,'resetsAt':int(time.time())+86400}}}})
+        'unifiedWindows':{'five_hour':{'utilization':.25,'resetsAt':int(time.time())+3600},
+                          'seven_day':{'utilization':.5 if mode=='warning' else .87,'resetsAt':int(time.time())+86400}}}})
  if mode == 'limit': finish(True,'Claude AI usage limit reached|1795032000 private prompt'); return
  if mode == 'native': assistant([{'type':'tool_use','name':'Bash','input':{'command':'private prompt'}}],'a'); return
  if mode == 'error': finish(True,'private prompt'); return
@@ -273,8 +274,13 @@ class ChannelTest(unittest.TestCase):
     def test_weekly_cap_and_generic_persistence(self):
         self.scenario(mode='rate')
         reply = self.channel.complete(body())
-        expected = {'used_percent': 87, 'window_mins': 10080, 'resets_at': claude.STATE.rate['resets_at']}
-        self.assertGreater(expected['resets_at'], time.time())
+        weekly = {'used_percent': 87, 'window_mins': 10080, 'resets_at': claude.STATE.rate['resets_at']}
+        five = claude.STATE.rate['windows'][0]
+        # The cap reads the weekly window; the 5-hour one is kept beside it for the Usage section.
+        expected = {**weekly, 'windows': [{'used_percent': 25, 'window_mins': 300, 'resets_at': five['resets_at']},
+                                          weekly]}
+        self.assertGreater(weekly['resets_at'], five['resets_at'])
+        self.assertGreater(five['resets_at'], time.time())
         self.assertEqual(claude.STATE.rate, expected)
         with mock.patch.object(planchannel, 'SUP_DIR', self.root):
             planchannel.save_rate(None, 'claudecode')

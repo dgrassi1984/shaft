@@ -1,0 +1,282 @@
+"""What an instance's model consumed, and how much of its provider's allowance is left: the Model pane's Usage section
+(GET /app/v1/usage/<n>) and the web settings page.
+
+Consumption comes from the instance's own rows in cloud_usage.jsonl (every call its model made through the broker,
+billed under the instance's name; trials, battery and bake-off runs are billed under other names and stay out). The
+ledger is large (~120k rows) and only grows, so it is folded once into per (instance, day, model) totals and then only
+the bytes appended since are read, the way ledger.spend reads it.
+
+Tokens: `input` is the whole prompt a call sent and `cached` the part of it read from the provider's cache. Claude API
+rows keep the uncached remainder in input_tokens and the cache apart (cloudllm.billed), so their prompt is the sum
+(cloudllm.prompt_size); every other row's input_tokens is already the whole prompt.
+
+Money: `usd` sums what was billed (OpenRouter's own cost, Claude API prices). Plan models (Codex, Claude, Grok,
+Antigravity plans) bill nothing per call: their rows carry no usd, and Claude and Antigravity plan rows carry
+`api_equivalent_usd`, what the same tokens would cost on the API — shown as such, never as money spent.
+
+Allowance: the Codex and Claude plans report how much of each window (5 hours, a week) is used; the runner saves the
+last report (planchannel.save_rate). An OpenRouter key reports its credit limit and what it has used (cached a few
+minutes). The other providers report none.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import date, datetime, timedelta
+
+from . import core
+from .jsonl import jsonl_lines
+
+LEDGER = "cloud_usage.jsonl"       # in core.SUP_DIR, read when asked (tests point SUP_DIR elsewhere)
+PERIODS = (("today", 1), ("7 days", 7), ("30 days", 30))
+COUNTS = ("calls", "errors", "input_tokens", "cached_tokens", "output_tokens", "usd", "priced_calls",
+          "unpriced_calls", "api_equivalent_usd", "api_equivalent_calls")
+WINDOW_NAMES = {300: "5 hours", 1440: "day", 10080: "week"}
+KEY_API = "https://openrouter.ai/api/v1/key"
+KEY_TTL_S = 300
+
+_lock = threading.Lock()
+_fold: dict = {}
+
+
+def _prompt(r: dict) -> tuple[int, int]:
+    """(whole prompt, cached part) of a ledger row."""
+    n = lambda k: r.get(k) if isinstance(r.get(k), int) and r.get(k) > 0 else 0
+    if "cache_write_5m_tokens" in r or "cache_write_1h_tokens" in r:     # Claude API: input is the uncached rest
+        return (n("input_tokens") + n("cache_read_tokens") + n("cache_write_5m_tokens") + n("cache_write_1h_tokens"),
+                n("cache_read_tokens"))
+    return n("input_tokens"), n("cached_input_tokens") or n("cache_read_tokens")
+
+
+def _add(totals: dict, r: dict) -> None:
+    prompt, cached = _prompt(r)
+    out = r.get("output_tokens") if isinstance(r.get("output_tokens"), int) else 0
+    # A late usage report books tokens of a call already counted; a row with no tokens and no error is one of a
+    # turn's parallel tool calls, not a model call of its own.
+    if r.get("stop_reason") != "late_usage" and (prompt or out):
+        totals["calls"] += 1
+    if r.get("error"):
+        totals["errors"] += 1
+    totals["input_tokens"] += prompt
+    totals["cached_tokens"] += cached
+    totals["output_tokens"] += out
+    usd = r.get("usd")
+    if isinstance(usd, (int, float)) and not isinstance(usd, bool):
+        totals["usd"] += usd
+        totals["priced_calls"] += 1
+    elif prompt or out:
+        totals["unpriced_calls"] += 1
+    eq = r.get("api_equivalent_usd")
+    if isinstance(eq, (int, float)) and not isinstance(eq, bool):
+        totals["api_equivalent_usd"] += eq
+        totals["api_equivalent_calls"] += 1
+
+
+def _blank() -> dict:
+    return {k: 0 for k in COUNTS} | {"usd": 0.0, "api_equivalent_usd": 0.0}
+
+
+def _book(buckets: dict, r: dict) -> bool:
+    ts, who, model = r.get("ts"), r.get("instance"), r.get("model")
+    if not (isinstance(ts, str) and isinstance(who, str) and isinstance(model, str)):
+        return False
+    _add(buckets.setdefault((who, ts[:10], model), _blank()), r)
+    return True
+
+
+def buckets(path=None) -> tuple[dict, int]:
+    """{(instance, day, model): totals} over the whole ledger, and how many lines could not be read. Only what was
+    appended since the last call is read; a replaced or shrunk file (`shaft delete` rewrites it) is read again."""
+    path = path or core.SUP_DIR / LEDGER
+    key = str(path)
+    with _lock:
+        try:
+            f = open(path, "rb")
+        except FileNotFoundError:
+            _fold.pop(key, None)
+            return {}, 0
+        with f:
+            st = os.fstat(f.fileno())
+            c = _fold.get(key)
+            if (not c or c["id"] != (st.st_dev, st.st_ino) or st.st_size < c["size"]
+                    or (st.st_size == c["size"] and st.st_mtime_ns != c["mtime"])):
+                c = {"id": (st.st_dev, st.st_ino), "offset": 0, "buckets": {}, "bad": 0}
+            f.seek(c["offset"])
+            data = f.read(max(st.st_size - c["offset"], 0))
+            done = data.rfind(b"\n") + 1               # whole lines: the rest is a line still being written
+            for line in jsonl_lines(data[:done].decode("utf-8", "replace")):
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    c["bad"] += 1
+                    continue
+                if not isinstance(row, dict) or not _book(c["buckets"], row):
+                    c["bad"] += 1
+            c.update(offset=c["offset"] + done, size=st.st_size, mtime=st.st_mtime_ns)
+            _fold[key] = c
+            out = {k: dict(v) for k, v in c["buckets"].items()}
+            for line in jsonl_lines(data[done:].decode("utf-8", "replace")):   # counted now, kept nowhere
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    _book(out, row)
+            return out, c["bad"]
+
+
+def periods(instance: str, today: date | None = None, path=None) -> tuple[list[dict], int]:
+    """Today, the last 7 and the last 30 days (today included) of the instance's own calls: totals, and the same per
+    model (busiest first) when the period saw more than one."""
+    today = today or date.today()
+    folded, bad = buckets(path)
+    out = []
+    for label, days in PERIODS:
+        first = (today - timedelta(days=days - 1)).isoformat()
+        total, models = _blank(), {}
+        for (who, day, model), t in folded.items():
+            if who != instance or not first <= day <= today.isoformat():
+                continue
+            m = models.setdefault(model, _blank())
+            for k in COUNTS:
+                total[k] += t[k]
+                m[k] += t[k]
+        by_model = sorted(({"model": k, **v} for k, v in models.items()),
+                          key=lambda m: (-(m["input_tokens"] + m["output_tokens"]), m["model"]))
+        out.append({"label": label, "days": days, "since": first, **_rounded(total),
+                    "models": [_rounded(m) for m in by_model] if len(by_model) > 1 else []})
+    return out, bad
+
+
+def _rounded(t: dict) -> dict:
+    return {**t, "usd": round(t["usd"], 6), "api_equivalent_usd": round(t["api_equivalent_usd"], 6)}
+
+
+# -- the provider's allowance ------------------------------------------------------------------------------------------
+def _windows(rate: dict) -> list[dict]:
+    """A saved plan rate as windows, shortest first. Rates saved before windows were kept have the weekly one only."""
+    raw = rate.get("windows")
+    if not isinstance(raw, list):
+        raw = [{"used_percent": rate.get("used_percent"), "window_mins": rate.get("window_mins"),
+                "resets_at": rate.get("resets_at")}]
+    out = []
+    for w in raw:
+        if not isinstance(w, dict) or not isinstance(w.get("used_percent"), (int, float)):
+            continue
+        mins = w.get("window_mins")
+        reset = w.get("resets_at")
+        out.append({"name": WINDOW_NAMES.get(mins) or w.get("name") or (f"{mins} minutes" if mins else "window"),
+                    "window_mins": mins if isinstance(mins, int) else None,
+                    "used_percent": w["used_percent"],
+                    "resets_at": reset if isinstance(reset, (int, float)) and not isinstance(reset, bool) else None})
+        # A window past its reset says nothing about now: the next report comes with the plan's next reply.
+        out[-1]["expired"] = out[-1]["resets_at"] is not None and out[-1]["resets_at"] <= time.time()
+    return sorted(out, key=lambda w: (w["window_mins"] is None, w["window_mins"] or 0))
+
+
+def plan_allowance(prefix: str) -> dict:
+    from . import planchannel
+    label = planchannel.label(prefix + "/")
+    if prefix not in ("codex", "claudecode"):
+        return {"kind": "plan", "provider": label, "windows": [],
+                "note": f"The {label} plan reports no allowance to SHAFT."}
+    live = planchannel.rate_limit(prefix)
+    path = core.SUP_DIR / f"{prefix}_rate.json"
+    rate, as_of = live, time.time() if live is not None else None
+    if rate is None:
+        try:
+            rate, as_of = json.loads(path.read_text()), path.stat().st_mtime
+        except FileNotFoundError:
+            rate = None
+        except (OSError, ValueError) as e:
+            return {"kind": "plan", "provider": label, "windows": [],
+                    "error": f"{path.name} could not be read: {type(e).__name__}: {e}"}
+    if not isinstance(rate, dict):
+        return {"kind": "plan", "provider": label, "windows": [],
+                "note": f"No {label} plan report yet: it comes with the plan's first reply."}
+    return {"kind": "plan", "provider": label, "windows": _windows(rate), "as_of": as_of}
+
+
+_key_cache: dict = {}
+
+
+def openrouter_allowance(now: float | None = None) -> dict:
+    """The OpenRouter key's credit limit and use (GET /api/v1/key), asked at most every KEY_TTL_S."""
+    now = time.monotonic() if now is None else now
+    hit = _key_cache.get("answer")
+    if hit and now - hit[0] < KEY_TTL_S:
+        return hit[1]
+    key = core.secrets_env().get("OPENROUTER_API_KEY", "")
+    if not key:
+        answer = {"kind": "credit", "provider": "OpenRouter", "error": "no OPENROUTER_API_KEY in the supervisor's .env"}
+    else:
+        try:
+            req = urllib.request.Request(KEY_API, headers={"Authorization": f"Bearer {key}"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                data = (json.loads(r.read()) or {}).get("data") or {}
+            num = lambda k: data.get(k) if isinstance(data.get(k), (int, float)) and not isinstance(data.get(k), bool) \
+                else None
+            answer = {"kind": "credit", "provider": "OpenRouter", "limit_usd": num("limit"),
+                      "remaining_usd": num("limit_remaining"), "used_usd": num("usage"),
+                      "used_today_usd": num("usage_daily"), "used_week_usd": num("usage_weekly"),
+                      "used_month_usd": num("usage_monthly"),
+                      "limit_reset": data.get("limit_reset") if isinstance(data.get("limit_reset"), str) else None,
+                      "as_of": time.time()}
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            answer = {"kind": "credit", "provider": "OpenRouter",
+                      "error": f"OpenRouter did not say: {type(e).__name__}: {e}"}
+    _key_cache["answer"] = (now, answer)
+    return answer
+
+
+def allowance(model: str) -> dict | None:
+    """What the provider of `model` reports about what is left; None for a provider that reports nothing (the Claude
+    API, self-hosted and local models)."""
+    from . import planchannel
+    if prefix := planchannel.prefix(model):
+        return plan_allowance(prefix)
+    if model.startswith("openrouter/"):
+        return openrouter_allowance()
+    return None
+
+
+def summary(instance: str, cfg: dict | None = None, today: date | None = None) -> dict:
+    from . import cloudllm
+    cfg = core.instance_config(instance) if cfg is None else cfg
+    model = cfg.get("LLM_MODEL", "")
+    rows, bad = periods(instance, today)
+    return {"instance": instance, "model": model, "periods": rows, "allowance": allowance(model),
+            "cap": {"daily_usd": cloudllm.daily_cap(instance), "spent_today_usd": round(cloudllm.spent_today(instance), 6)},
+            "unreadable_rows": bad, "generated_at": datetime.now().isoformat(timespec="seconds")}
+
+
+# -- words for the web page (the apps format the same JSON themselves) --------------------------------------------------
+def tokens(n: int) -> str:
+    for size, unit in ((1e9, "B"), (1e6, "M"), (1e3, "k")):
+        if n >= size:
+            return f"{n / size:.1f}{unit}".replace(".0", "")
+    return str(n)
+
+
+def cost(p: dict) -> str:
+    """What a period cost: money billed, what plan calls would have cost on the API, and calls priced by neither."""
+    parts = []
+    if p["priced_calls"]:
+        parts.append(f"${p['usd']:.2f}")
+    if p["api_equivalent_calls"]:
+        parts.append(f"${p['api_equivalent_usd']:.2f} API equivalent (not billed)")
+    unpriced = p["unpriced_calls"] - p["api_equivalent_calls"]
+    if unpriced > 0:
+        parts.append(f"{unpriced:,} call{'s' * (unpriced != 1)} with no price")
+    return " · ".join(parts) or "$0.00"
+
+
+def window_text(w: dict, now: float | None = None) -> str:
+    when = datetime.fromtimestamp(w["resets_at"]).strftime("%a %d %b %H:%M") if w["resets_at"] else None
+    if w["expired"]:
+        return f"{w['name']}: {w['used_percent']}% when last reported; reset {when}, no report since"
+    return f"{w['name']}: {w['used_percent']}% used" + (f", resets {when}" if when else "")

@@ -325,6 +325,46 @@ def _mail_scope(label: str) -> dict:
     return {"all": "1"} if label == "*" else {"what": label}
 
 
+def usage_panel(u: dict) -> Html:
+    """The Model usage section: today, 7 and 30 days of the instance's own model calls, and what its provider says is
+    left (usage.summary)."""
+    from . import usage
+    from .web_views import table
+    rows = []
+    for p in u["periods"]:
+        cached = f" ({p['cached_tokens'] * 100 // p['input_tokens']}% cached)" if p["input_tokens"] else ""
+        rows.append([p["label"], f"{p['calls']:,}", usage.tokens(p["input_tokens"]) + cached,
+                     usage.tokens(p["output_tokens"]), usage.cost(p), f"{p['errors']:,}"])
+        for m in p["models"]:
+            rows.append(([h('<span class="dim">↳ {m}</span>', m=m["model"]), f"{m['calls']:,}",
+                          usage.tokens(m["input_tokens"]), usage.tokens(m["output_tokens"]), usage.cost(m),
+                          f"{m['errors']:,}"], "dim"))
+    parts = [h('<p>Model now: <b>{m}</b></p>', m=u["model"] or "not set"),
+             table(["period", "calls", "tokens in", "tokens out", "cost", "errors"], rows, "num")]
+    a = u.get("allowance")
+    if a is None:
+        parts.append(h('<p class="dim">This provider reports no allowance to SHAFT.</p>'))
+    elif a.get("error"):
+        parts.append(h('<p class="warn">{p}: {e}</p>', p=a["provider"], e=a["error"]))
+    elif a["kind"] == "plan":
+        lines = [usage.window_text(w) for w in a["windows"]] or [a.get("note", "")]
+        parts.append(h('<p>{p} plan allowance: {l}</p>', p=a["provider"], l="; ".join(lines)))
+    else:
+        if a.get("limit_usd") is not None:
+            text = f"${a['remaining_usd'] or 0:.2f} left of ${a['limit_usd']:.2f}" + (
+                f" (resets {a['limit_reset']})" if a.get("limit_reset") else "")
+        else:
+            text = "no credit limit on this key"
+        if a.get("used_today_usd") is not None:
+            text += f"; the key spent ${a['used_today_usd']:.2f} today, ${a['used_month_usd'] or 0:.2f} this month " \
+                    "(every instance using it)"
+        parts.append(h('<p>OpenRouter key: {t}</p>', t=text))
+    if u.get("unreadable_rows"):
+        parts.append(h('<p class="warn">{n} ledger line(s) could not be read and are not counted</p>',
+                       n=u["unreadable_rows"]))
+    return join(parts)
+
+
 def access_page(name: str, a: dict, row: str = "") -> Html:
     from .web_actions import tool_switches
     n = name
@@ -511,7 +551,9 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
         return cap
     sections = [("channel", "Where it reaches you (shaft channel)", reach),
                 ("", "Supervisor tools (shaft tools)", tool_switches(n, set(a["tools_off"]))),
-                ("", "Limits (shaft limits)", cap), ("jobs", "Scheduled jobs (shaft jobs)", jobs),
+                ("", "Limits (shaft limits)", cap),
+                *([("", "Model usage", usage_panel(a["usage"]))] if a.get("usage") and not row else []),
+                ("jobs", "Scheduled jobs (shaft jobs)", jobs),
                 ("share", "Shared folders (shaft share)", share),
                 ("mail", "Your mail it may read (shaft mail)", grants("mail", a["mail"], "label", "label")),
                 ("calendar", "Your calendars (shaft calendar)", grants("calendar", a["calendar"], "calendar", "name")),
@@ -547,7 +589,7 @@ def _shortcuts(name: str) -> dict:
 
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
-    from . import battery, cloudllm, google, jobs
+    from . import battery, cloudllm, google, jobs, usage
     from .core import reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, read_secrets, meetings_grants, shared_folders)
@@ -566,4 +608,5 @@ def access(name: str) -> dict:
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},
             "battery_off": battery.off_path(name).exists(),
+            "usage": usage.summary(name),
             "keys": [describe_key(k, e) for k, e in sorted(read_secrets(instance_root(name)).items())]}
