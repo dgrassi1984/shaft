@@ -1183,6 +1183,12 @@ def _get_settings(req: Request, n: str) -> Response:
     return _json(200, _settings(n))
 
 
+def _usage(req: Request, n: str) -> Response:
+    """What the instance's model consumed (today, 7 and 30 days) and what its provider says is left (usage.py)."""
+    from . import usage
+    return _json(200, usage.summary(n))
+
+
 def _setting_shape(field: str, value) -> bool:
     if field == "wake_interval":
         return type(value) is int
@@ -2031,6 +2037,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/cycles/{N}/(?P<ts>\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}})", {"GET": _cycle}),
     (rf"/settings/{N}", {"GET": _get_settings, "POST": _set_settings}),
     (rf"/settings/{N}/(?P<act>pause|resume)", {"POST": _pause_resume}),
+    (rf"/usage/{N}", {"GET": _usage}),
     (r"/voices/report", {"POST": _report_voices}),            # before /voices/<n>: "report" is not an instance
     (rf"/voices/{N}", {"GET": _voices, "POST": _set_voice}),
     (rf"/voices/{N}/proposals/(?P<pid>[A-Za-z0-9_-]{{1,64}})", {"POST": _decide_voice}),

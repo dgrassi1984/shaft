@@ -269,15 +269,26 @@ def _prune_logs(home):
 
 
 def _limits(value: dict) -> bool:
+    """Book a rate-limit report. The weekly window is the one the cap checks; every window reported (the 5-hour one
+    too) is kept in rate["windows"] for the Usage section. A report without the weekly window updates the windows it
+    has, if a weekly one was seen before."""
     limits = (value.get("rateLimitsByLimitId") or {}).get("codex") or value.get("rateLimits") or {}
+    windows = {}
     for key in ("primary", "secondary"):
         window = limits.get(key) or {}
-        if (window.get("windowDurationMins") == 10080
-                and isinstance(window.get("usedPercent"), (int, float))):
-            STATE.rate = {"used_percent": window["usedPercent"], "window_mins": 10080,
-                          "resets_at": window.get("resetsAt")}
-            return True
-    return False
+        mins = window.get("windowDurationMins")
+        if (type(mins) is int or (isinstance(mins, float) and mins.is_integer())) \
+                and isinstance(window.get("usedPercent"), (int, float)):
+            mins = int(mins)
+            windows.setdefault(mins, {"used_percent": window["usedPercent"], "window_mins": mins,
+                                      "resets_at": window.get("resetsAt")})
+    weekly = windows.get(10080)
+    previous = STATE.rate
+    if windows and (weekly is not None or previous is not None):
+        kept = {w["window_mins"]: w for w in (previous or {}).get("windows") or [] if isinstance(w, dict)}
+        STATE.rate = {**(weekly or previous),
+                      "windows": sorted({**kept, **windows}.values(), key=lambda w: w["window_mins"])}
+    return weekly is not None
 
 
 # The folder a Codex install reads as a whole: npm's package.json, or ChatGPT.app's codex-cli/ (codex-package.json),

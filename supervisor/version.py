@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from datetime import datetime
 from functools import lru_cache
@@ -98,6 +99,9 @@ def service_version(rec: dict | None) -> str:
     return rec.get("describe") or commit_describe(rec["commit"])
 
 
+_record_lock = threading.Lock()
+
+
 def record_service(name: str, settings: dict) -> None:
     """Called by a service at start-up. The record keeps the knobs this process has read (core.HELD), and is written
     again whenever it reads another one later — a module imported on first use reads its knobs then."""
@@ -107,12 +111,16 @@ def record_service(name: str, settings: dict) -> None:
     rec["describe"] = commit_describe(rec["commit"])
 
     def write() -> None:
-        rec["knobs"] = dict(core.HELD)
-        SERVICES.mkdir(parents=True, exist_ok=True)
-        path = SERVICES / f"{name}.json"
-        tmp = path.with_name(f".{name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(rec, indent=1))
-        os.replace(tmp, path)                      # a reader never sees half a record
+        # Requests served on several threads read their first knobs at once (the app's settings and usage, opened
+        # together): one temp file per process let one thread's replace take the other's, and that request failed
+        # with FileNotFoundError. One writer at a time, and a temp file per thread.
+        with _record_lock:
+            rec["knobs"] = dict(core.HELD)
+            SERVICES.mkdir(parents=True, exist_ok=True)
+            path = SERVICES / f"{name}.json"
+            tmp = path.with_name(f".{name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(rec, indent=1))
+            os.replace(tmp, path)                  # a reader never sees half a record
 
     write()
     core._on_knob = write

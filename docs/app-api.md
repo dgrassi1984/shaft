@@ -1328,6 +1328,7 @@ plugin grants or global settings.
 | POST | `/settings/<n>` | 200, `{"settings": <fresh settings>, "applies": "next run" or "now", "notes": []}` |
 | POST | `/settings/<n>/pause` | 200, `{"settings": <fresh settings>}` |
 | POST | `/settings/<n>/resume` | 200, `{"settings": <fresh settings>}` |
+| GET | `/usage/<n>` | 200, the usage object (§15.3) |
 | GET | `/version` | 200, `{"server": str, "api": int}`, plus `project` on loopback and `local_port`, `local_id` with `SHAFT_WEB_LOCAL` on (§19) |
 | GET | `/local` | 200, `{"local_id": str}`, loopback only, no bearer; 404 over the tailnet (§19) |
 | GET | `/changelog` | 200, `{"releases": [{"tag": str, "date": "YYYY-MM-DD", "title": str, "body": str, "running": bool}]}`, newest first (§19) |
@@ -1418,6 +1419,35 @@ the app confirms an actual restart by polling for a changed PID. A tracked `drai
 
 Only `api` and `scheduler` can be restarted here. Other service names, including `web`, `telegram`, `model` and
 `embed`, give `404 not_found`. Only the scheduler has a cancel route. Restart and cancel bodies may be empty.
+
+### 15.3 Usage
+
+`GET /usage/<n>` reports what the instance's model consumed and what its provider says is left (`supervisor/usage.py`).
+It is read-only and is not a setting: the Model pane reads it when it opens.
+
+| Field | Value |
+|---|---|
+| `instance`, `model` | str: the instance and its `LLM_MODEL` now |
+| `periods` | list, in this order: `today`, `7 days`, `30 days` (each counting today). Each has `label`, `days`, `since` (a date, `YYYY-MM-DD`), `calls`, `errors`, `input_tokens`, `cached_tokens`, `output_tokens`, `usd`, `priced_calls`, `plan_calls` (on a subscription plan: no charge per call), `unpriced_calls` (no price at all, e.g. self-hosted), `api_equivalent_usd`, `api_equivalent_calls`, and `models`: the same counts per model, busiest first, only when the period saw more than one model (else `[]`) |
+| `allowance` | null when the provider reports nothing (the Claude API, self-hosted and local models); else an object, below |
+| `cap` | `{"daily_usd": float, "spent_today_usd": float}`, the instance's daily cloud cap; when the ledger cannot be read, `spent_today_usd` is null and `error` says why |
+| `unreadable_rows` | int: ledger lines that could not be read and are not counted |
+| `generated_at` | RFC 3339 time with offset |
+
+The counts come from the instance's own rows in `cloud_usage.jsonl`; trial, battery and bake-off runs are billed under
+other names and stay out. `input_tokens` is the whole prompt and `cached_tokens` the part read from the provider's
+cache (a Claude API row's uncached input and cache counts are added up). A row with no tokens (one of a turn's parallel
+tool calls) or a late usage report is not a call. `usd` sums what was billed; plan calls bill nothing, and the Claude
+and Antigravity plans' `api_equivalent_usd` is what the same tokens would cost on the API, never money spent.
+
+`allowance.kind` is `plan` or `credit`, with `provider` (a label). A plan has `windows`, shortest first, each
+`{"name": "5 hours" | "week" | …, "window_mins": int or null, "used_percent": number, "resets_at": epoch seconds or
+null, "expired": bool}`, and `as_of` (epoch seconds of the report). The Codex and Claude plans report windows (the
+runner saves the last report in `codex_rate.json` / `claudecode_rate.json`); `expired` means the window passed its
+reset with no report since. Other plans have no windows and a `note`. A credit (an OpenRouter key, `GET
+/api/v1/key`, asked at most every 5 minutes) has `limit_usd` (null: no limit), `remaining_usd`, `used_usd`,
+`used_today_usd`, `used_week_usd`, `used_month_usd`, `limit_reset` and `as_of`; the key is shared by every instance
+using it. Either kind may carry `error` instead, saying what could not be read.
 
 ## 16. Cycles
 

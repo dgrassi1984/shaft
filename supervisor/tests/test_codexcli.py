@@ -241,8 +241,11 @@ for line in sys.stdin:
         with log.open('a') as f:
             f.write(json.dumps(dict(environment=dict(os.environ), argv=sys.argv))+'\n')
     elif method == 'account/rateLimits/read':
-        send(dict(id=value['id'], result=dict(rateLimits=dict(primary=dict(usedPercent=scenario.get('weekly', 6),
-                                                     windowDurationMins=scenario.get('window', 10080), resetsAt=12345)))))
+        # As Codex reports them: primary the 5-hour window, secondary the weekly one.
+        send(dict(id=value['id'], result=dict(rateLimits=dict(
+            primary=dict(usedPercent=40, windowDurationMins=300, resetsAt=111),
+            secondary=dict(usedPercent=scenario.get('weekly', 6), windowDurationMins=scenario.get('window', 10080),
+                           resetsAt=12345)))))
     elif method == 'thread/start':
         threads += 1
         thread = 'thread-'+str(threads)
@@ -392,6 +395,26 @@ class CodexLogRetentionTest(unittest.TestCase):
         codex._prune_logs(self.home)
         self.assertLess(self.path.stat().st_size, before // 4)
         self.assertEqual(db.execute("SELECT feedback_log_body FROM logs").fetchall(), [("recent",)])
+
+
+class RateLimitsTest(unittest.TestCase):
+    def test_weekly_duration_accepts_integral_float(self):
+        # Integral float durations were ignored, leaving the weekly cap unavailable.
+        with mock.patch.object(codex.STATE, "rate", None):
+            self.assertTrue(codex._limits({"rateLimits": {
+                "primary": {"usedPercent": 20, "windowDurationMins": 10080.0, "resetsAt": 123}}}))
+            self.assertIs(type(codex.rate_limit()["window_mins"]), int)
+
+    def test_weekly_update_prefers_primary_and_keeps_other_windows(self):
+        five = {"used_percent": 40, "window_mins": 300, "resets_at": 111}
+        old_weekly = {"used_percent": 10, "window_mins": 10080, "resets_at": 222}
+        weekly = {"used_percent": 20, "window_mins": 10080, "resets_at": 333}
+        with mock.patch.object(codex.STATE, "rate", {**old_weekly, "windows": [five, old_weekly]}):
+            # A duplicate secondary replaced the primary and a weekly-only update discarded the 5-hour window.
+            self.assertTrue(codex._limits({"rateLimits": {
+                "primary": {"usedPercent": 20, "windowDurationMins": 10080, "resetsAt": 333},
+                "secondary": {"usedPercent": 90, "windowDurationMins": 10080, "resetsAt": 444}}}))
+            self.assertEqual(codex.rate_limit(), {**weekly, "windows": [five, weekly]})
 
 
 class ChannelTest(unittest.TestCase):
@@ -843,7 +866,10 @@ class ChannelTest(unittest.TestCase):
         self.use(weekly=85)
         with self.assertRaisesRegex(codex.CodexFailure, "weekly cap"):
             self.channel.complete(body())
-        self.assertEqual(codex.rate_limit(), {"used_percent": 85, "window_mins": 10080, "resets_at": 12345})
+        weekly = {"used_percent": 85, "window_mins": 10080, "resets_at": 12345}
+        # The cap reads the weekly window; the 5-hour one is kept beside it for the Usage section.
+        self.assertEqual(codex.rate_limit(), {**weekly, "windows": [
+            {"used_percent": 40, "window_mins": 300, "resets_at": 111}, weekly]})
         self.assertFalse(self.requests("thread/start"))
 
     def test_missing_weekly_window_fails_closed(self):

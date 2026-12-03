@@ -55,6 +55,8 @@ MODELS, _ = knob("SHAFT_CLAUDE_MODELS", 'claudecode/claude-opus-5-5,claudecode/c
     'Claude models offered to instances through the Claude plan, comma separated', group='Claude', services=('runs', 'api'))
 WEEKLY_PCT, _ = knob("SHAFT_CLAUDE_WEEKLY_PCT", '85', _percent,
     'stop Claude plan calls at this percentage of the weekly allowance', group='Claude', services=('runs', 'api'))
+# The plan's rate windows (rate_limit_info.unifiedWindows, as Claude Code names them) and their length in minutes.
+CLAUDE_WINDOWS = {'five_hour': 300, 'seven_day': 10080}
 FALLBACK_MODEL, _ = knob("SHAFT_CLAUDE_FALLBACK_MODEL", 'openrouter/deepseek/deepseek-v4.1-flash', cloud_model,
     'cloud model used for the run after a Claude plan failure', group='Claude', services=('runs', 'api'))
 TIMEOUT_S, _ = knob("SHAFT_CLAUDE_TIMEOUT_S", '300', positive_int,
@@ -429,13 +431,26 @@ class Channel(planchannel.Channel):
             # 'allowed_warning' is a normal state near the limit; only a refusal stops the run.
             if info.get('status') == 'rejected':
                 raise self.failure('Claude rate limit rejected')
-            weekly = (info.get('unifiedWindows') or {}).get('seven_day')
+            unified = info.get('unifiedWindows') or {}
+            weekly = unified.get('seven_day')
+            previous_windows = (STATE.rate or {}).get('windows') or []
             if weekly is not None:
                 utilization = weekly['utilization']
                 if not isinstance(utilization, (int, float)) or not 0 <= utilization <= 1:
                     raise self.failure('malformed Claude weekly rate')
                 STATE.rate = {'used_percent': round(utilization * 100), 'window_mins': 10080,
                               'resets_at': weekly.get('resetsAt', info.get('resetsAt'))}
+            if STATE.rate is not None:
+                # Every window the plan reports (five_hour beside seven_day), for the Usage section; the cap reads
+                # the weekly one only.
+                kept = {w['window_mins']: w for w in previous_windows if isinstance(w, dict)}
+                for name, window in unified.items():
+                    mins = CLAUDE_WINDOWS.get(name)
+                    use = window.get('utilization') if isinstance(window, dict) else None
+                    if mins and isinstance(use, (int, float)) and 0 <= use <= 1:
+                        reset = STATE.rate['resets_at'] if name == 'seven_day' else window.get('resetsAt')
+                        kept[mins] = {'used_percent': round(use * 100), 'window_mins': mins, 'resets_at': reset}
+                STATE.rate = {**STATE.rate, 'windows': sorted(kept.values(), key=lambda w: w['window_mins'])}
             return
         turn = self._turn
         if kind == 'system' and message.get('subtype') == 'init':
