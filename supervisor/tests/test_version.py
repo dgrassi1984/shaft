@@ -111,3 +111,34 @@ class VersionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecordRaceTest(unittest.TestCase):
+    def test_threads_reading_first_knobs_at_once_never_lose_a_write(self):
+        # The app opened an instance's settings and usage together; both requests read their first knobs at once
+        # and each rewrote the api record through one temp file per process: one replace found the file already
+        # moved, and /app/v1/settings failed with FileNotFoundError.
+        import threading
+        from supervisor import core
+        d = Path(tempfile.mkdtemp(prefix="shaft-svc-race-"))
+        with mock.patch.object(version, "SERVICES", d), mock.patch.object(core, "_on_knob", None), \
+                mock.patch.object(version, "supervisor_commit", return_value="abc"), \
+                mock.patch.object(version, "commit_describe", return_value="v0"):
+            version.record_service("api", {})
+            write, errors, go = core._on_knob, [], threading.Barrier(16)
+
+            def hit():
+                go.wait()
+                try:
+                    for _ in range(50):
+                        write()
+                except OSError as e:
+                    errors.append(e)
+            threads = [threading.Thread(target=hit) for _ in range(16)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(json.loads((d / "api.json").read_text())["pid"], os.getpid())
+        self.assertEqual([p.name for p in d.iterdir()], ["api.json"])

@@ -28,12 +28,12 @@ import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
 
-from . import core
+from . import core, planchannel
 from .jsonl import jsonl_lines
 
 LEDGER = "cloud_usage.jsonl"       # in core.SUP_DIR, read when asked (tests point SUP_DIR elsewhere)
 PERIODS = (("today", 1), ("7 days", 7), ("30 days", 30))
-COUNTS = ("calls", "errors", "input_tokens", "cached_tokens", "output_tokens", "usd", "priced_calls",
+COUNTS = ("calls", "errors", "input_tokens", "cached_tokens", "output_tokens", "usd", "priced_calls", "plan_calls",
           "unpriced_calls", "api_equivalent_usd", "api_equivalent_calls")
 WINDOW_NAMES = {300: "5 hours", 1440: "day", 10080: "week"}
 KEY_API = "https://openrouter.ai/api/v1/key"
@@ -69,7 +69,9 @@ def _add(totals: dict, r: dict) -> None:
         totals["usd"] += usd
         totals["priced_calls"] += 1
     elif prompt or out:
-        totals["unpriced_calls"] += 1
+        # A plan call bills nothing per call (a plan model's fallback to the cloud is priced, above); anything else
+        # without a price (a self-hosted model) is said as such.
+        totals["plan_calls" if planchannel.prefix(r["model"]) else "unpriced_calls"] += 1
     eq = r.get("api_equivalent_usd")
     if isinstance(eq, (int, float)) and not isinstance(eq, bool):
         totals["api_equivalent_usd"] += eq
@@ -268,15 +270,18 @@ def dollars(usd: float) -> str:
 
 
 def cost(p: dict) -> str:
-    """What a period cost: money billed, what plan calls would have cost on the API, and calls priced by neither."""
+    """What a period cost: money billed, plan calls (and what they would have cost on the API, where the plan says),
+    and calls with no price at all."""
     parts = []
     if p["priced_calls"]:
         parts.append(dollars(p["usd"]))
-    if p["api_equivalent_calls"]:
-        parts.append(f"{dollars(p['api_equivalent_usd'])} API equivalent (not billed)")
-    unpriced = p["unpriced_calls"] - p["api_equivalent_calls"]
-    if unpriced > 0:
-        parts.append(f"{unpriced:,} call{'s' * (unpriced != 1)} with no price")
+    if p["plan_calls"]:
+        n = p["plan_calls"]
+        parts.append(f"{n:,} plan call{'s' * (n != 1)}, not billed"
+                     + (f" ({dollars(p['api_equivalent_usd'])} at API prices)" if p["api_equivalent_calls"] else ""))
+    if p["unpriced_calls"]:
+        n = p["unpriced_calls"]
+        parts.append(f"{n:,} call{'s' * (n != 1)} with no price")
     return " · ".join(parts) or "$0.00"
 
 

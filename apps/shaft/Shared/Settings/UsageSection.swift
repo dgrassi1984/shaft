@@ -129,7 +129,7 @@ private struct PeriodRow: View {
                 Text("\(period.errors.formatted()) failed").font(.footnote).foregroundStyle(Color.warning)
             }
             ForEach(period.models ?? []) { m in
-                Text("\(m.model): \(m.calls.formatted()) calls, \(m.traffic), \(m.cost)")
+                Text("\(m.model): \(m.calls.formatted()) call\(m.calls == 1 ? "" : "s"), \(m.traffic), \(m.cost)")
                     .font(.caption).foregroundStyle(Color.textSecondary)
             }
         }

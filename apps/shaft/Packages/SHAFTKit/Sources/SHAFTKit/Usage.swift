@@ -26,6 +26,9 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
         /// Money billed, over `pricedCalls`.
         public var usd: Double
         public var pricedCalls: Int
+        /// Calls on a subscription plan: no charge per call.
+        public var planCalls: Int
+        /// Calls with no price at all (a self-hosted model).
         public var unpricedCalls: Int
         /// What plan calls would have cost on the API (Claude and Antigravity plans): never money spent.
         public var apiEquivalentUsd: Double
@@ -45,6 +48,7 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
         public var outputTokens: Int
         public var usd: Double
         public var pricedCalls: Int
+        public var planCalls: Int
         public var unpricedCalls: Int
         public var apiEquivalentUsd: Double
         public var apiEquivalentCalls: Int
@@ -109,13 +113,17 @@ public enum UsageWords {
         usd > 0 && usd < 0.005 ? "<$0.01" : String(format: "$%.2f", usd)
     }
 
-    /// Money billed, the plan's API equivalent, and calls priced by neither: "$0.75 · 3 calls with no price".
-    public static func cost(usd: Double, priced: Int, unpriced: Int, equivalent: Double, equivalentCalls: Int) -> String {
+    /// Money billed, plan calls (and what they would cost at API prices, where the plan says), and calls with no
+    /// price at all: "$0.75 · 3 plan calls, not billed ($0.50 at API prices)".
+    public static func cost(usd: Double, priced: Int, plan: Int, unpriced: Int, equivalent: Double,
+                            equivalentCalls: Int) -> String {
         var parts: [String] = []
         if priced > 0 { parts.append(dollars(usd)) }
-        if equivalentCalls > 0 { parts.append("\(dollars(equivalent)) API equivalent (not billed)") }
-        let none = unpriced - equivalentCalls
-        if none > 0 { parts.append("\(none.formatted()) call\(none == 1 ? "" : "s") with no price") }
+        if plan > 0 {
+            parts.append("\(plan.formatted()) plan call\(plan == 1 ? "" : "s"), not billed"
+                         + (equivalentCalls > 0 ? " (\(dollars(equivalent)) at API prices)" : ""))
+        }
+        if unpriced > 0 { parts.append("\(unpriced.formatted()) call\(unpriced == 1 ? "" : "s") with no price") }
         return parts.isEmpty ? "$0.00" : parts.joined(separator: " · ")
     }
 }
@@ -123,15 +131,15 @@ public enum UsageWords {
 extension InstanceUsage.Period {
     public var traffic: String { UsageWords.traffic(input: inputTokens, cached: cachedTokens, output: outputTokens) }
     public var cost: String {
-        UsageWords.cost(usd: usd, priced: pricedCalls, unpriced: unpricedCalls, equivalent: apiEquivalentUsd,
-                        equivalentCalls: apiEquivalentCalls)
+        UsageWords.cost(usd: usd, priced: pricedCalls, plan: planCalls, unpriced: unpricedCalls,
+                        equivalent: apiEquivalentUsd, equivalentCalls: apiEquivalentCalls)
     }
 }
 
 extension InstanceUsage.ModelTotals {
     public var traffic: String { UsageWords.traffic(input: inputTokens, cached: cachedTokens, output: outputTokens) }
     public var cost: String {
-        UsageWords.cost(usd: usd, priced: pricedCalls, unpriced: unpricedCalls, equivalent: apiEquivalentUsd,
-                        equivalentCalls: apiEquivalentCalls)
+        UsageWords.cost(usd: usd, priced: pricedCalls, plan: planCalls, unpriced: unpricedCalls,
+                        equivalent: apiEquivalentUsd, equivalentCalls: apiEquivalentCalls)
     }
 }

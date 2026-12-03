@@ -73,15 +73,16 @@ class UsageTest(unittest.TestCase):
                    row("2026-12-03T08:00:00", instance="wisp@trial:replay"),      # billed under another name
                    row("2026-12-03T08:00:00", instance="other"),
                    row("2026-12-02T08:00:00", model="claudecode/claude-opus-5-5", api_equivalent_usd=0.5),
-                   row("2026-12-02T08:01:00", error="Codex error: x", input_tokens=0, output_tokens=0))
+                   row("2026-12-02T08:01:00", error="Codex error: x", input_tokens=0, output_tokens=0),
+                   row("2026-12-02T09:00:00", model="racer/bonsai2"))                 # self-hosted: no price at all
         rows, bad = usage.periods("wisp", TODAY, self.path)
         self.assertEqual(bad, 0)
-        self.assertEqual([(p["label"], p["calls"]) for p in rows], [("today", 1), ("7 days", 3), ("30 days", 4)])
+        self.assertEqual([(p["label"], p["calls"]) for p in rows], [("today", 1), ("7 days", 4), ("30 days", 5)])
         week = rows[1]
         self.assertEqual(week["errors"], 1)
-        self.assertEqual(week["unpriced_calls"], 3)
+        self.assertEqual((week["plan_calls"], week["unpriced_calls"]), (3, 1))
         self.assertEqual((week["api_equivalent_calls"], week["api_equivalent_usd"]), (1, 0.5))
-        self.assertEqual(usage.cost(week), "$0.50 API equivalent (not billed) · 2 calls with no price")
+        self.assertEqual(usage.cost(week), "3 plan calls, not billed ($0.50 at API prices) · 1 call with no price")
         self.assertEqual(rows[0]["models"], [])                  # one model: no breakdown
 
     def test_reads_only_what_was_appended_and_rereads_a_rewritten_file(self):
@@ -178,7 +179,7 @@ class UsageTest(unittest.TestCase):
              "allowance": {"kind": "plan", "provider": "Codex", "windows": [
                  {"name": "5 hours", "window_mins": 300, "used_percent": 40, "resets_at": None, "expired": False}]}}
         body = str(web_config.usage_panel(u))
-        for want in ("Model now: <b>codex/gpt-6.2-sol</b>", "2M (75% cached)", "$0.75 · 1 call with no price",
+        for want in ("Model now: <b>codex/gpt-6.2-sol</b>", "2M (75% cached)", "$0.75 · 1 plan call, not billed",
                      "↳ openrouter/deepseek/deepseek-v4.1-flash", "Codex plan allowance: 5 hours: 40% used"):
             self.assertIn(want, body)
         credit = {**u, "allowance": {"kind": "credit", "provider": "OpenRouter", "limit_usd": 50.0,
