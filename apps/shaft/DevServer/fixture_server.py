@@ -46,7 +46,8 @@ single- and multiple-choice options), `state <instance> <state>` (its state in t
 rail), `doc <instance> <path> [text]` (it writes a document), `long <instance> [turns]` (a chat past the 80-turn
 window), `rich <instance> [turns]` (Main grows by turns with answers the size of real ones, for timing the chat
 screen), `meeting ready|failed [title]` (Listen finishes or fails a meeting, with its push),
-`meeting processing [title]` (a meeting held at 42%), and `meeting proposal
+`meeting processing [title]` (a meeting held at 42%), `meeting old <months> [title]` (a ready one that many months
+back), and `meeting proposal
 <instance> [name]` (that instance proposes a name for the newest ready meeting's unnamed speaker, with its push). `services busy <text>` sets the API refusal and the scheduler's waiting list (empty clears it);
 `services drain-end` finishes a pending scheduler drain and changes its fake pid. `version <api> [server]` makes
 GET /app/v1/version answer as a server of that API version, `version missing` as one older than the route (404), and
@@ -1190,11 +1191,17 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
 def _act_meeting(base: Path, args: list[str]) -> None:
     """`meeting ready [title]`: a two-speaker meeting through the real worker (fake engines, no audio decoded), which
     pushes "Meeting ready"; `meeting failed [title]`: one the worker fails, pushing "Meeting failed";
-    `meeting processing [title]`: one held at 42%; `meeting proposal
+    `meeting processing [title]`: one held at 42%; `meeting old <months> [title]`: a ready one recorded that many
+    months ago (Delete Old Meetings); `meeting proposal
     <instance> [name]`: that instance proposes a name for the newest ready meeting's first unnamed speaker."""
     from supervisor import listen_pipeline, listen_worker, meeting_proposals, meetings
     from supervisor.tests.test_listen import FakeEngines, spoken
     kind = args[0] if args else "ready"
+    months = 0
+    if kind == "old":
+        if len(args) < 2 or not args[1].isdigit():
+            raise SystemExit("meeting old needs <months> [title]")
+        kind, months, args = "ready", int(args[1]), ["ready", *(args[2:] or ["Old planning"])]
     source = base / "meeting.wav"
     source.write_bytes(b"fixture placeholder")
     if kind in ("ready", "failed", "processing"):
@@ -1219,6 +1226,13 @@ def _act_meeting(base: Path, args: list[str]) -> None:
             vectors = {"ch1": {"A": (1, 0)}, "ch2": {"A": (0, 1), "B": (1, 1)}}
             with mock.patch.object(listen_pipeline, "decode", return_value=[Path("ch1.wav"), Path("ch2.wav")]):
                 listen_worker.process_next(FakeEngines(turns, results, vectors))
+            if months:                             # recorded that long ago: only its dates move
+                with meetings._locked(row["id"]) as (folder, metadata):
+                    for key in ("created", "started", "ended"):
+                        if metadata.get(key):
+                            metadata[key] = (datetime.fromisoformat(metadata[key])
+                                             - timedelta(days=31 * months)).isoformat(timespec="microseconds")
+                    meetings._save(folder, metadata)
         print(f"meeting {row['id']}: {meetings.detail(row['id'], 1)['state']}")
     elif kind == "proposal":
         instance = args[1] if len(args) > 1 else "tundra"
@@ -1234,7 +1248,8 @@ def _act_meeting(base: Path, args: list[str]) -> None:
         print(meeting_proposals.create(instance, detail, label, name, "The calendar invite lists her and she "
                                        "presented the deck."))
     else:
-        raise SystemExit("meeting needs ready [title], failed [title], processing [title] or proposal <instance> [name]")
+        raise SystemExit("meeting needs ready [title], failed [title], processing [title], old <months> [title] or "
+                         "proposal <instance> [name]")
 
 
 def main() -> int:

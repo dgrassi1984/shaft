@@ -3,10 +3,10 @@ import Testing
 @testable import SHAFTKit
 
 struct MeetingPresentationTests {
-    private static func meeting(_ id: String, _ started: String) throws -> Meeting {
+    private static func meeting(_ id: String, _ started: String, state: String = "ready") throws -> Meeting {
         let json = """
         {"id": "\(id)", "title": "\(id)", "created": "\(started)", "started": "\(started)", "ended": null,
-         "mode": "online", "device": "example", "account": null, "state": "ready", "error": null, "size": 10,
+         "mode": "online", "device": "example", "account": null, "state": "\(state)", "error": null, "size": 10,
          "sha256": null, "ext": "m4a", "channels": null, "chunk_size": 8388608, "chunks_received": [],
          "processed_with": null}
         """
@@ -33,6 +33,24 @@ struct MeetingPresentationTests {
         let sections = MeetingPresentation.daySections(meetings, now: now, calendar: Self.calendar)
         #expect(sections.map(\.title) == ["Today", "Yesterday", "This Week", "November 2026", "October 2026"])
         #expect(sections.map { $0.meetings.map(\.id) } == [["a", "b"], ["c"], ["d"], ["e"], ["f"]])
+    }
+
+    @Test func olderThanSweepsOnlyFinishedMeetingsPastTheCutoff() throws {
+        let now = try #require(SHAFTJSON.parseStamp("2026-12-03T12:00:00+01:00"))
+        let meetings = try [
+            Self.meeting("recent", "2026-11-20T10:00:00+01:00"),
+            Self.meeting("old", "2026-08-01T10:00:00+02:00"),
+            Self.meeting("oldFailed", "2026-07-01T10:00:00+02:00", state: "failed"),
+            Self.meeting("oldQueued", "2026-07-01T10:00:00+02:00", state: "queued"),
+            Self.meeting("ancient", "2025-10-01T10:00:00+02:00"),
+        ]
+        func ids(_ months: Int) -> [String] {
+            MeetingPresentation.olderThan(months, meetings, now: now, calendar: Self.calendar).map(\.id)
+        }
+        #expect(ids(1) == ["old", "oldFailed", "ancient"])
+        #expect(ids(6) == ["ancient"])
+        #expect(ids(12) == ["ancient"])
+        #expect(MeetingPresentation.deleteAges.map(\.months) == [1, 3, 6, 12])
     }
 
     private static func segment(_ speaker: String, _ start: Double, _ end: Double, _ text: String) -> MeetingTranscript.Segment {
