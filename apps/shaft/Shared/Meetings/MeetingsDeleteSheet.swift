@@ -1,15 +1,25 @@
 import SHAFTKit
 import SwiftUI
 
-/// Confirm deleting one meeting or several chosen together. The audio only (the default: it is most of the room a
-/// meeting takes, and the transcript stays readable by the operator and the instances), or the whole meeting. Either
-/// cannot be undone, so it is always asked (HIG, Alerts: an uncommon delete that cannot be undone).
+/// Confirm deleting one meeting or several chosen together. The audio only (the default for meetings chosen in the
+/// list: it is most of the room a meeting takes, and the transcript stays readable by the operator and the instances),
+/// or the whole meeting: the server then also takes back the notes instances were sent about it (meetings_delete.py).
+/// Old meetings swept up by age (`whole`) start at the whole meeting with its voices. Either cannot be undone, so it
+/// is always asked (HIG, Alerts: an uncommon delete that cannot be undone).
 struct MeetingsDeleteSheet: View {
     let meetings: [Meeting]
     let store: MeetingsStore
     var done: () -> Void
-    @State private var audioOnly = true
-    @State private var forgetVoices = false
+    @State private var audioOnly: Bool
+    @State private var forgetVoices: Bool
+
+    init(meetings: [Meeting], store: MeetingsStore, whole: Bool = false, done: @escaping () -> Void) {
+        self.meetings = meetings
+        self.store = store
+        self.done = done
+        _audioOnly = State(initialValue: !whole)
+        _forgetVoices = State(initialValue: whole)
+    }
 
     /// The meetings whose audio can go now: finished, and still holding it.
     private var withAudio: [Meeting] {
@@ -72,9 +82,12 @@ struct MeetingsDeleteSheet: View {
 
     private var explanation: String {
         guard deletingAudio else {
-            return meetings.count == 1
-                ? "Deletes the recording and the transcript. Text already sent to instances cannot be recalled."
-                : "Deletes their recordings and transcripts. Text already sent to instances cannot be recalled."
+            return (meetings.count == 1
+                ? "Deletes the recording, the transcript and everything made from them, and takes back the notes "
+                  + "instances were sent about it."
+                : "Deletes their recordings, transcripts and everything made from them, and takes back the notes "
+                  + "instances were sent about them.")
+                + " What an instance wrote down itself stays."
         }
         var text = withAudio.count == 1
             ? "Deletes the recording and keeps the transcript. The meeting can no longer be processed again, and its "

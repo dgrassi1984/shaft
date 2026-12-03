@@ -178,12 +178,19 @@ anonymisation for those meeting labels on reprocessing.
 
 To delete the audio of a ready or failed meeting, run `shaft meetings delete-audio <id>`. The transcript,
 summary, metadata and voiceprints stay available, so speakers can still be named. Reprocessing and clip playback then return an error.
-To delete the recording and its outputs, run `shaft meetings delete <id>`. The paired app can also remove gallery
-samples learned from that meeting when it deletes it.
+To delete the recording and its outputs, run `shaft meetings delete <id>` (`--forget-voices` also removes the gallery
+samples learned from it; the people stay named). Deleting a meeting also takes back what reached instances: the watch
+note with its first transcript page, from an instance's inbox if unread and from `memory/messages/` once read; the
+same page in the message log, replaced by a line saying the meeting was deleted (the line keeps its byte length); and
+every speaker-name proposal made for it. What an instance wrote down itself, past commits of its mind store, and pushes
+already sent stay.
 
 The apps delete one meeting or several at once. Choose them in the list (Command- or Shift-click on the Mac,
 **Select** on iPhone and iPad), then press Delete, choose **Delete…** in the list's menu, or swipe a row. One
 confirmation names how many and offers **Audio only** (the default: the transcript stays) or **Whole meeting**.
+**Delete Old Meetings** (the trash menu beside Refresh on the Mac, the toolbar's ⋯ menu on iPhone and iPad) picks every
+ready or failed meeting older than a month, 3 months, 6 months or a year, each with its count, and opens the same
+confirmation set to **Whole meeting** with the voices learned in them forgotten.
 
 ## Instance access
 
@@ -253,7 +260,7 @@ The recorder files new meetings automatically when there is exactly one configur
 | `shaft meetings list` | Lists meetings newest first. |
 | `shaft meetings show <id>` | Prints the meeting metadata. |
 | `shaft meetings reprocess <id>` | Queues a ready or failed meeting again using its stored audio. |
-| `shaft meetings delete <id>` | Deletes the meeting folder and its contents. |
+| `shaft meetings delete <id> [--forget-voices]` | Deletes the meeting folder and its contents, and takes back the notes instances were sent about it. |
 | `shaft meetings delete-audio <id>` | Deletes the audio and leftover upload chunks from a ready or failed meeting. |
 | `shaft meetings import FILE [--title T] [--mode online\|inperson]` | Copies local audio into a new queued meeting. The file stem supplies the default title. The default mode is `inperson`. |
 | `shaft meetings file <id> (<alias>\|--suggested)` | Files a meeting under a configured Google account or accepts the suggested account. |

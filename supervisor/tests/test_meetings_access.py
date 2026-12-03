@@ -277,6 +277,39 @@ class MeetingsAccessTest(test_app_api.AppTest):
         for name in ("outside", "quiet"):
             self.assertEqual(list((self.inst / name / "inbox").glob("*.md")), [])
 
+    def test_deleting_a_meeting_takes_back_what_reached_instances(self):
+        """Deleting a meeting left its first transcript page in instances' inboxes, their read copies and the message
+        log, and its speaker proposals behind (2026-12-03): the delete now takes all of them, and no other meeting's."""
+        self.grant()
+        (self.inst / INSTANCE / "config.env").write_text("WATCH_MEETINGS=inbox\n")
+        kept = self.ready(day=23, title="Kept", text="Keep this line.")
+        gone = self.ready(text="Secret plan words.")
+        self.propose(gone, "Alex")
+        self.propose(kept, "Sam")
+        root = self.inst / INSTANCE
+        read = root / "memory" / "messages"
+        read.mkdir(parents=True)
+        note, = root.glob(f"inbox/*-{gone}-watch.md")
+        note.rename(read / note.name)               # the instance read it: its copy now lives in memory/messages/
+        log = self.sup / "messages.jsonl"
+        size = log.stat().st_size
+        self.assertIn("Secret plan words.", log.read_text())
+        deleted = self.get(f"{APP}/{gone}", method="DELETE")
+        self.assertEqual(deleted, {"id": gone, "deleted": True, "notes_recalled": 1, "log_rows_blanked": 1,
+                                   "proposals_dropped": 1})
+        self.assertEqual(list(root.glob(f"*/**/*{gone}*")), [])
+        self.assertEqual(len(list(root.glob(f"inbox/*-{kept}-watch.md"))), 1)
+        text = log.read_text()
+        self.assertNotIn("Secret plan words.", text)
+        self.assertIn("Keep this line.", text)
+        self.assertEqual(log.stat().st_size, size)   # forwarders keep byte offsets into the log
+        rows = [json.loads(line) for line in text.splitlines()]
+        self.assertEqual([row["text"] for row in rows if gone in row["file"]],
+                         [f"[Meeting {gone} was deleted by the operator: its transcript is gone.]"])
+        self.assertEqual([p["meeting"] for p in self.cli("proposals")["proposals"]], [kept])
+        self.assertEqual(self.tool("meeting_read", id=gone), NOT_VISIBLE)
+        self.error(self.api(f"{APP}/{gone}", "DELETE"), 404, "not_found")
+
     def test_unfiled_grant_controls_search_read_and_watch_across_filing(self):
         self.assertEqual(self.grant("--unfiled"), {"meetings": [{"account": None}]})
         self.grant("--unfiled")

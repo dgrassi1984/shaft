@@ -786,8 +786,8 @@ def command(args) -> int:
             result = {"proposals": meeting_proposals.pending()}
             line = json.dumps(result, indent=2)
         elif args.action == "delete":
-            delete(args.id)
-            result = {"id": args.id, "deleted": True}
+            from . import meetings_delete
+            result = meetings_delete.delete(args.id, forget_voices=args.forget_voices)
             line = f"Deleted {args.id}."
         elif args.action == "delete-audio":
             result = delete_audio(args.id)
