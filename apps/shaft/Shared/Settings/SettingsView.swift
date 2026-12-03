@@ -332,23 +332,25 @@ private struct NotificationsPane: View {
     @State private var pushProblem: String?
 
     var body: some View {
-        Section {
-            if let push {
-                LabeledContent("Push", value: push.on ? "on (\(push.env ?? "?"))" : "off")
+        Group {
+            Section {
+                if let push {
+                    LabeledContent("Push", value: push.on ? "on (\(push.env ?? "?"))" : "off")
+                }
+                let notes = PushStatus.notes(push, loadProblem: pushProblem, registered: session.pushStatus)
+                ForEach(notes, id: \.self) { note in
+                    Text(note).font(.footnote).foregroundStyle(Color.textSecondary)
+                }
+                if push == nil && notes.isEmpty && !session.isDemo { ProgressView() }
+                if let problem = push?.problem { Text(problem).font(.footnote).foregroundStyle(Color.warning) }
+                if let error = model.pushError { Text(error).font(.footnote).foregroundStyle(Color.warning) }
+                NotificationPermissionRow(model: model)
+            } footer: {
+                Text("Each instance chooses which of its messages notify you; this device only has to allow them.")
+                    .foregroundStyle(Color.textSecondary)
             }
-            let notes = PushStatus.notes(push, loadProblem: pushProblem, registered: session.pushStatus)
-            ForEach(notes, id: \.self) { note in
-                Text(note).font(.footnote).foregroundStyle(Color.textSecondary)
-            }
-            if push == nil && notes.isEmpty && !session.isDemo { ProgressView() }
-            if let problem = push?.problem { Text(problem).font(.footnote).foregroundStyle(Color.warning) }
-            if let error = model.pushError { Text(error).font(.footnote).foregroundStyle(Color.warning) }
-            NotificationPermissionRow(model: model)
-        } footer: {
-            Text("Each instance chooses which of its messages notify you; this device only has to allow them.")
-                .foregroundStyle(Color.textSecondary)
+            .listRowBackground(Color.elevated)
         }
-        .listRowBackground(Color.elevated)
         .settingsForm()
         .task {
             guard session.isPaired, !session.isDemo else { return }
