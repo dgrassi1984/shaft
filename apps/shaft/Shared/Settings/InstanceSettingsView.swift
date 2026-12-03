@@ -468,9 +468,6 @@ private struct InstanceAccessSection: View {
             .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
-        #if os(macOS)
-        .task { serverIsThisMac = await instances.serverIsThisMac() }
-        #endif
     }
 
     @ViewBuilder
@@ -498,11 +495,14 @@ private struct InstanceAccessSection: View {
             }
         }
         #if os(macOS)
-        switch serverIsThisMac {
-        case true?: Button("Add Folder…", action: chooseFolders).disabled(saving)
-        case false?: serverFolderEntry
-        case nil: ProgressView().controlSize(.small)
+        Group {
+            switch serverIsThisMac {
+            case true?: Button("Add Folder…", action: chooseFolders).disabled(saving)
+            case false?: serverFolderEntry
+            case nil: ProgressView().controlSize(.small)
+            }
         }
+        .task { serverIsThisMac = await instances.serverIsThisMac() }   // on this row, never the Section (bug 2026-12-02)
         #else
         serverFolderEntry
         #endif
