@@ -49,7 +49,7 @@ private struct SidePanelContent: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()     // the Mac draws a segmented picker's label beside it ("Panel")
-                Button { screen.showDocuments = false } label: {
+                Button { screen.closePanel() } label: {
                     Image(systemName: "xmark")
                         .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
@@ -67,6 +67,7 @@ private struct SidePanelContent: View {
                     .id("\(instance)-\(cid ?? "")")
             case .artifacts:
                 ArtifactsPanel(artifacts: artifacts)
+                    .id(screen.chat.ref)
             case .cycles:
                 CyclesPanel(cycles: cycles)
             }

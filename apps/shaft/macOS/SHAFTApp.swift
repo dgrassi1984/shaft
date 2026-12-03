@@ -37,7 +37,7 @@ struct SHAFTApp: App {
         }
         .defaultSize(width: 960, height: 700)
 
-        // An artifact on the whole screen (ArtifactWindow), from the inspector's artifacts page.
+        // A separate window for an artifact opened from the inspector.
         WindowGroup("Artifact", id: ArtifactWindowRef.windowID, for: ArtifactWindowRef.self) { $ref in
             if let ref, let client = delegate.model.session?.store?.client {
                 ArtifactWindow(client: client, ref: ref)
@@ -48,7 +48,7 @@ struct SHAFTApp: App {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .defaultSize(width: 1200, height: 800)
+        .defaultSize(width: 1000, height: 760)
         .restorationBehavior(.disabled)
 
         // Meeting recording from the menu bar, also with the window closed (docs/meetings.md).

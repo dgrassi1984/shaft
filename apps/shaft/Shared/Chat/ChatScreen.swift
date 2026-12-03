@@ -236,19 +236,30 @@ struct ChatScreen: View {
                 screen.focusComposerOnOpen = true
             }
             screen.documentsCover = covers
-            // The shell's documents follow the chat on display (an earlier chat's are read-only); open stays open.
+            // Documents and Cycles stay open across chats. Artifacts reopen from this chat's saved selection.
             if let shell, shell.screen !== screen {
                 let open = shell.screen?.showDocuments ?? false
                 let panel = shell.screen?.sidePanel ?? .documents
                 shell.screen = screen
                 screen.sidePanel = panel
-                if open { screen.showDocuments = true }
+                if open { screen.showDocuments = panel != .artifacts }
+            }
+            if !screen.archived, let slug = ThreadArtifacts.shared.slug(chat.instance, chat.ref) {
+                if covers {
+                    screen.shownArtifact = slug
+                } else {
+                    screen.openArtifact(slug)
+                }
             }
             follow()
             takeArtifactRequest()
         }
         // A pinned artifact of this instance, tapped in the sidebar: shown in this chat's Artifacts panel
         .onChange(of: store.artifactRequest) { takeArtifactRequest() }
+        .onChange(of: screen.shownArtifact) { _, slug in
+            guard visible, !screen.archived else { return }
+            ThreadArtifacts.shared.remember(chat.instance, chat.ref, slug: slug)
+        }
         .onDisappear {
             screen.stopReadAloud()
             visible = false

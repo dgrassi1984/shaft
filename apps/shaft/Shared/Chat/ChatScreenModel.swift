@@ -147,11 +147,21 @@ final class ChatScreenModel {
 
     func togglePanel(_ kind: SidePanelKind) {
         if showDocuments && sidePanel == kind {
-            showDocuments = false
+            closePanel()
         } else {
             sidePanel = kind
             showDocuments = true
         }
+    }
+
+    /// Close the panel at the operator's request. A covering panel keeps its selection when returning to the chat.
+    func closePanel() {
+        if sidePanel == .artifacts && !documentsCover {
+            openArtifactRequest = nil
+            shownArtifact = nil
+            if !archived { ThreadArtifacts.shared.remember(instance, chat.ref, slug: nil) }
+        }
+        showDocuments = false
     }
 
     func openArtifact(_ slug: String, thread: String? = nil) {

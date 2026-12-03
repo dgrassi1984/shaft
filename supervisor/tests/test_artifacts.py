@@ -318,12 +318,19 @@ class RoutesTest(test_app_api.AppTest):
             self.assertEqual(re.findall(r'sandbox="([^"]+)"', frame), ["allow-scripts"])
             self.assertIn('referrerpolicy="no-referrer"', frame)
             self.assertIn('src="/i/wisp/artifact?a=board&amp;v=', frame)
-            self.assertIn('data-fullscreen="artstage"', html)
+            if path.startswith("/fragment/"):
+                self.assertIn('data-popout="/i/wisp/artifacts?a=board">Pop out</button>', html)
+                self.assertNotIn("data-fullscreen", html)
+            else:
+                self.assertIn('data-fullscreen="artstage"', html)
+                self.assertNotIn("data-popout", html)
 
         r = self.req("/i/wisp/chat?art=board", cookie=self.cookie)
         self.assertEqual(r.status, 200, r.body)
         self.assertIn(b'data-poll="/fragment/docs/wisp?art=board"', r.body)
         self.assertIn(b'data-drawer-artifacts data-focus="drawer-artifacts" aria-pressed="true"', r.body)
+        self.assertIn(b'data-popout="/i/wisp/artifacts?a=board"', r.body)
+        self.assertNotIn(b'data-fullscreen="artstage"', r.body)
 
     def test_the_deleted_frame_part_marks_the_slug_whose_live_iframe_should_stay(self):
         url = "/fragment/artifacts/wisp?a=board&part=frame"

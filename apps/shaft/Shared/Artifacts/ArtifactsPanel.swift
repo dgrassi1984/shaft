@@ -2,9 +2,8 @@ import SHAFTKit
 import SwiftUI
 import WebKit
 
-/// The instance's artifacts in the side panel: the list, then one artifact with its comments. The store is the side
-/// panel's (SidePanel), so the open artifact stays open across segments; which one is open is the screen's
-/// (`shownArtifact`), so it opens again when the panel comes back.
+/// The instance's artifacts in the side panel: the list, then one artifact with its comments. The panel owns the store.
+/// The chat screen records which artifact is open so it can reopen when the Artifacts segment comes back.
 struct ArtifactsPanel: View {
     let artifacts: ArtifactsStore
     @Environment(ChatScreenModel.self) private var screen
@@ -182,7 +181,7 @@ private struct ArtifactDetail: View {
     @Environment(\.openWindow) private var openWindow
     @State private var pageWidth: CGFloat = 0
     #else
-    @State private var fullScreen = false
+    @State private var poppedOut = false
     #endif
 
     @Environment(ChatScreenModel.self) private var screen
@@ -223,9 +222,9 @@ private struct ArtifactDetail: View {
                     Button {
                         openWindow(id: ArtifactWindowRef.windowID,
                                    value: ArtifactWindowRef(instance: artifacts.instance, slug: slug))
-                    } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                        .accessibilityLabel("Open full screen")
-                        .help("Open full screen")
+                    } label: { Image(systemName: "macwindow.badge.plus") }
+                        .accessibilityLabel("Open in New Window")
+                        .help("Open in New Window")
                 }
             }
             .inspectorPage()
@@ -236,24 +235,15 @@ private struct ArtifactDetail: View {
                     pinControl(title)
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { fullScreen = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                        .accessibilityLabel("Open full screen")
+                    Button { poppedOut = true } label: {
+                        Label("Pop Out", systemImage: "arrow.up.forward.app")
+                    }
                 }
             }
-            .fullScreenCover(isPresented: $fullScreen) {
-                // The same store, so the page follows the instance's changes here too (the panel's loop keeps
-                // running under the cover); its own web view, made the same way as the panel's (ArtifactWebView).
-                NavigationStack {
-                    ArtifactPageView(slug: slug, artifacts: artifacts)
-                        .navigationTitle(ArtifactPageView.title(of: slug, in: artifacts))
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button { fullScreen = false } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
-                                    .accessibilityLabel("Close full screen")
-                            }
-                        }
-                }
+            .sheet(isPresented: $poppedOut) {
+                ArtifactPopout(slug: slug, artifacts: artifacts)
+                    .presentationSizing(.page)
+                    .presentationDetents([.large])
             }
             #endif
             .task { await artifacts.load(slug) }
@@ -267,6 +257,48 @@ private struct ArtifactDetail: View {
             }
     }
 }
+
+#if os(iOS)
+/// The popout and its full-screen cover share the side panel's live artifact store.
+private struct ArtifactPopout: View {
+    let slug: String
+    let artifacts: ArtifactsStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var fullScreen = false
+
+    var body: some View {
+        NavigationStack {
+            page.toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { fullScreen = true } label: {
+                        Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                }
+            }
+        }
+        .fullScreenCover(isPresented: $fullScreen) {
+            NavigationStack {
+                page.toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { fullScreen = false } label: {
+                            Label("Close full screen", systemImage: "arrow.down.right.and.arrow.up.left")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var page: some View {
+        ArtifactPageView(slug: slug, artifacts: artifacts)
+            .navigationTitle(ArtifactPageView.title(of: slug, in: artifacts))
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+#endif
 
 /// An artifact's comments, under its page: a bar with how many are open and Comment, which opens into its threads.
 /// A comment is on the whole artifact (its page runs sandboxed: no selection to anchor to); it reaches the instance as
