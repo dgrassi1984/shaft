@@ -34,11 +34,11 @@ class ThreadsAppTest(AppTest):
         got = self.get("/app/v1/threads/wisp")
         self.assertRegex(got.pop("threads_rev"), r"^[0-9a-f]{16}$")
         self.assertEqual(got, {"threads": [
-            {"id": "web-b", "title": "Topic B", "created": app_api.stamp(self.b["created"]),
-             "last": app_api.stamp("2026-11-03T14:01:00"), "line": "Answer B", "state": "replying",
+            {"id": "web-b", "title": "Topic B", "created": app_api.stamp(self.b["created"]), "pinned": False,
+             "updated": app_api.stamp("2026-11-03T14:01:00"), "last": app_api.stamp("2026-11-03T14:01:00"), "line": "Answer B", "state": "replying",
              "waiting": "waiting for Topic A", "unread": True, "failed": False, "empty": False},
-            {"id": "web-a", "title": "Topic A", "created": app_api.stamp(self.a["created"]),
-             "last": app_api.stamp("2026-11-03T14:00:00"), "line": "Answer A", "state": "idle",
+            {"id": "web-a", "title": "Topic A", "created": app_api.stamp(self.a["created"]), "pinned": False,
+             "updated": app_api.stamp("2026-11-03T14:00:00"), "last": app_api.stamp("2026-11-03T14:00:00"), "line": "Answer A", "state": "idle",
              "waiting": None, "unread": True, "failed": False, "empty": False}],
             # From's state is its conversation's: idle before its first message (2026-11-11)
             "from": {"line": "From a cycle", "last": app_api.stamp("2026-11-03T14:02:00"), "unread": True,

@@ -170,31 +170,40 @@ def _rail_state(state: str, waiting: str | None = None, failed: bool = False) ->
 
 
 def _rail_controls(n: str, cid: str = "", title: str = "") -> Html:
+    """A row's actions menu; an instance row also has its grip (instances are ordered by hand, threads are not)."""
     key = f"{n}/{cid}" if cid else n
-    return h('<button type="button" class="railgrip" data-grip aria-pressed="false" data-focus="grip-{key}" '
-             'aria-label="Reorder {title}" title="Reorder {title}">{grip}</button>'
-             '<button type="button" class="railmore" data-row-menu data-focus="menu-{key}" '
+    grip = Html("") if cid else h('<button type="button" class="railgrip" data-grip aria-pressed="false" '
+                                  'data-focus="grip-{key}" aria-label="Reorder {title}" title="Reorder {title}">{grip}'
+                                  '</button>', key=key, title=title or n, grip=icon("grip", 12))
+    return h('{grip}<button type="button" class="railmore" data-row-menu data-focus="menu-{key}" '
              'aria-label="Actions for {title}" aria-haspopup="menu">{more}</button>',
-             key=key, title=title or n, more=icon("more", 14), grip=icon("grip", 12))
+             key=key, title=title or n, more=icon("more", 14), grip=grip)
 
 
 def thread_rows(n: str, threads: list[dict], from_last: str, on: str = "", from_state: str = "idle",
                 from_waiting: str | None = None) -> Html:
-    """Open topic threads in server hand order. Main is the instance row."""
+    """Open topic threads as the server orders them (pinned first, then by last update). Main is the instance row."""
     from . import web_seen
     unread = web_seen.unread_conversations("", n)
     rows = []
     for t in threads:
         dot, state = _rail_state(t["state"], t.get("waiting"), t.get("failed", False))
         news = bool(unread.get(t["id"]))
-        rows.append(h('<div class="railrow threadrow" data-order-id="{id}" data-name="{n}" data-title="{title}">'
+        pinned = bool(t.get("pinned"))
+        # when it last moved (what orders the unpinned rows); an untouched thread shows no time, as before
+        moved = t.get("updated") if t.get("updated") and (t.get("last") or t["updated"] != t.get("created")) else t.get("last")
+        rows.append(h('<div class="railrow threadrow{pin_cls}" data-order-id="{id}" data-name="{n}" data-title="{title}" '
+                      'data-pinned="{pinned}">'
                       '<a href="/i/{n}/chat?id={id}" class="thread{on}" data-thread-of="{n}" data-seen-key="{id}" '
                       'data-last="{last}" data-unread="{unread}" title="{title}"{cur}>{dot}'
-                      '<span class="ttl" aria-hidden="true">{title}</span><span class="sr">{accessible}</span>'
+                      '<span class="ttl" aria-hidden="true">{title}</span><span class="sr">{accessible}</span>{pin}'
                       '<time class="railtime" aria-hidden="true">{time}</time><span class="unread-dot" aria-hidden="true"></span></a>{controls}</div>',
-                      time=(t.get("last") or "")[11:16], n=n, id=t["id"], title=t["title"], last=t.get("last") or "", unread=int(news),
+                      time=(moved or "")[11:16],
+                      n=n, id=t["id"], title=t["title"], last=t.get("last") or "", unread=int(news),
+                      pin_cls=" pinned" if pinned else "", pinned=int(pinned),
+                      pin=h('<span class="threadpin" title="Pinned" aria-hidden="true">{i}</span>', i=icon("pin", 11)) if pinned else Html(""),
                       on=" on" if on == t["id"] else "", cur=Html(' aria-current="page"') if on == t["id"] else "",
-                      dot=dot, accessible=", ".join(x for x in [t["title"], state, "unread" if news else ""] if x),
+                      dot=dot, accessible=", ".join(x for x in [t["title"], "pinned" if pinned else "", state, "unread" if news else ""] if x),
                       controls=_rail_controls(n, t["id"], t["title"])))
     return h('<div class="railthreads" id="threads-{n}" role="group" aria-label="Threads with {n}">{rows}</div>',
              n=n, rows=join(rows))

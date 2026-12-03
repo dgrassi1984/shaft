@@ -635,13 +635,9 @@ struct InstancesList: View {
     }
 
     private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
+        // The server's order: pinned first (the last pinned on top), then by last update, newest first; no hand order
         ForEach(threads.threads) { thread in
             threadRow(name, thread, last: thread.id == threads.threads.last?.id)
-        }
-        .onMove { source, destination in
-            moveRows(threads.threads.map(\.id), source: source, destination: destination) { id, after in
-                Task { await store.moveThread(name, id: id, after: after) }
-            }
         }
     }
 
@@ -655,20 +651,38 @@ struct InstancesList: View {
             .listRowBackground(rowFill(selected: place == .chat && selection == tag))
             .contextMenu {
                 Text(thread.title)
-                moveThreadMenu(name, thread.id)
+                pinButton(name, thread)
                 Button("Rename…") { newTitle = thread.title; renaming = tag }
                 Button("Close Thread", role: .destructive) { closeThread(name, thread.id) }
             } preview: {
                 Text(thread.title).padding().fixedSize(horizontal: false, vertical: true)
             }
-            .accessibilityActions { moveThreadMenu(name, thread.id) }
+            .accessibilityAction(named: thread.isPinned ? "Unpin" : "Pin to Top") { setPin(name, thread) }
             .accessibilityAction(named: "Rename") { newTitle = thread.title; renaming = tag }
             .accessibilityAction(named: "Close Thread") { closeThread(name, thread.id) }
             #if os(iOS)
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                Button { setPin(name, thread) } label: {
+                    Label(thread.isPinned ? "Unpin" : "Pin", systemImage: thread.isPinned ? "pin.slash" : "pin")
+                }
+                .tint(Color.brand)
+            }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 Button("Close", role: .destructive) { closeThread(name, thread.id) }
             }
             #endif
+    }
+
+    private func pinButton(_ name: String, _ thread: ThreadRow) -> some View {
+        Button { setPin(name, thread) } label: {
+            Label(thread.isPinned ? "Unpin" : "Pin to Top", systemImage: thread.isPinned ? "pin.slash" : "pin")
+        }
+        .disabled(store.moving.contains(name))
+    }
+
+    private func setPin(_ name: String, _ thread: ThreadRow) {
+        Task { await store.setThreadPin(name, id: thread.id, pinned: !thread.isPinned) }
+        selectionHaptic()
     }
 
     @ViewBuilder private func moveInstanceMenu(_ name: String) -> some View {
@@ -678,15 +692,6 @@ struct InstancesList: View {
             Button("Move Up") { moveInstance(name, offset: -1) }
         }
         if moves.down { Button("Move Down") { moveInstance(name, offset: 1) } }
-    }
-
-    @ViewBuilder private func moveThreadMenu(_ name: String, _ id: String) -> some View {
-        let moves = SidebarMoveAvailability(id: id, ids: store.threads(name)?.threads.map(\.id) ?? [])
-        if moves.up {
-            Button("Move to Top") { moveThread(name, id, offset: nil) }
-            Button("Move Up") { moveThread(name, id, offset: -1) }
-        }
-        if moves.down { Button("Move Down") { moveThread(name, id, offset: 1) } }
     }
 
     private func newThread(_ name: String) {
@@ -709,13 +714,6 @@ struct InstancesList: View {
         }
     }
 
-    private func moveThread(_ name: String, _ id: String, offset: Int?) {
-        let ids = store.threads(name)?.threads.map(\.id) ?? []
-        moveItem(id, ids: ids, offset: offset) { id, after in
-            Task { await store.moveThread(name, id: id, after: after) }
-        }
-    }
-
     private func moveInstance(_ name: String, offset: Int?) {
         moveItem(name, ids: store.instances.map(\.name), offset: offset) { id, after in
             Task { await store.moveInstance(id, after: after) }
@@ -728,17 +726,6 @@ struct InstancesList: View {
         guard ids.indices.contains(target), target != index else { return }
         let remaining = ids.filter { $0 != id }
         apply(id, target == 0 ? nil : remaining[target - 1])
-        selectionHaptic()
-    }
-
-    private func moveRows(_ ids: [String], source: IndexSet, destination: Int, apply: (String, String?) -> Void) {
-        guard source.count == 1, let index = source.first, ids.indices.contains(index) else { return }
-        var reordered = ids
-        let id = reordered.remove(at: index)
-        let target = destination > index ? destination - 1 : destination
-        guard target >= 0, target <= reordered.count, target != index else { return }
-        reordered.insert(id, at: target)
-        apply(id, target == 0 ? nil : reordered[target - 1])
         selectionHaptic()
     }
 
@@ -810,11 +797,15 @@ struct ThreadRowView: View {
                 .frame(width: SidebarMetrics.state)
             Text(thread.title).font(.subheadline).fontWeight(thread.unread ? .bold : .medium).lineLimit(1)
                 .layoutPriority(1)
+            if thread.isPinned {
+                Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Color.textSecondary)
+                    .rotationEffect(.degrees(45)).accessibilityHidden(true)
+            }
             Spacer(minLength: 4)
             #if os(macOS)
             if thread.unread { Circle().fill(Color.brand).frame(width: 6, height: 6) }
             #endif
-            if let last = thread.last {
+            if let last = thread.shownTime {
                 // Never squeezed, on iOS too: the title's layout priority wrapped it one character per line on iPad.
                 Text(SidebarStamp.text(last)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                     .fixedSize()

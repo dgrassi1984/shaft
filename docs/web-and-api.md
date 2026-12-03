@@ -73,16 +73,18 @@ curl -s https://<mac>.<tailnet>.ts.net:8443/v1/inbox/example -H "Authorization: 
 ```
 ### Topic threads
 
-`supervisor.order` stores the operator's thread order in `SUP_DIR/web/thread-order/<name>.json` and instance
-order in `SUP_DIR/web/instance-order.json`, each with `{rev, ids}`. Replies never reorder threads. New threads go
-to the top. Open threads missing from storage go first, newest creation first. New instances go last.
-Ended threads and removed instances are ignored and pruned on the next write.
+`supervisor.order` keeps the threads pinned per instance in `SUP_DIR/web/thread-pins/<name>.json` and the
+instance order in `SUP_DIR/web/instance-order.json`, each with `{rev, ids}`. Every device lists an instance's open
+threads the same way: the pinned ones first, the last pinned on top, then the others by when they last moved
+(`web_chat.updated`: the newest turn either side, message routed to the thread, clear or creation), newest first.
+Threads are not ordered by hand. New instances go last. Closed threads and removed instances are ignored and pruned
+on the next write.
 
-`POST /chat/<n>/move` accepts form fields `id` and `after`; `POST /instances/move` accepts `name` and `after`.
-Both use the same paired-browser authentication and CSRF checks as `/chat/<n>/unqueue`. Empty `after` moves to
-the top, as does an unknown or ended anchor. A self-anchor does nothing. Moving `from`, an unknown or ended
-thread, or an unknown instance returns 409. Success returns a small HTML paragraph with `data-rev` and
-`data-ids`, containing the authoritative revision and JSON order. Moves apply to the latest order under a lock.
+`POST /chat/<n>/pin` accepts form fields `cid` and `pinned` (`0` unpins); `POST /instances/move` accepts `name` and
+`after`. Both use the same paired-browser authentication and CSRF checks as `/chat/<n>/unqueue`. Pinning Main
+(`from`) returns 400, an unknown or closed thread 404. For instances, empty `after` moves to the top, as does an
+unknown anchor; a self-anchor does nothing; an unknown instance returns 409. A move returns a small HTML paragraph
+with `data-rev` and `data-ids`.
 
 `supervisor.api.ReplyQueue` gives API replies for each instance first-come tickets. A reply in another thread
 waits instead of interjecting. Cycles still pause for replies; terminal conversations use the run lock outside this
@@ -351,12 +353,13 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `Cmd-Shift-O`, or `Ctrl-Shift-O`, starts a thread with the current instance and focuses its composer.
   The rail has no nested New thread row. Manage is collapsed by default on instance pages.
   The compact header title opens the conversation drawer; model and spend appear only in its actions menu.
-  Grips reorder both instances and topics. Pointer movement of at least four pixels starts a drag with an insertion
+  Grips reorder instances. Pointer movement of at least four pixels starts a drag with an insertion
   marker and edge autoscroll. Escape cancels. A keyboard grip uses Space to lift, arrows to move, Space to drop,
-  and Escape to cancel, with a polite position announcement. Option-Command arrows move the selected topic;
-  Ctrl-Alt arrows do the same off macOS. A row's actions menu, right-click, or long press offers Move to top, up,
-  and down. Topics also offer Rename and Close thread. Edit in the phone drawer exposes 44-pixel grips.
-  A move applies optimistically and posts to `/chat/<name>/move` or `/instances/move`.
+  and Escape to cancel, with a polite position announcement. An instance row's actions menu, right-click, or long
+  press offers Move to top, up, and down. Topics have no grip: a topic's menu offers Pin to top (Unpin when
+  pinned, with a pin beside its title), Rename and Close thread; the server orders them (pinned first, then by last
+  update), and the time on a topic's row is when it last moved. Edit in the phone drawer exposes 44-pixel grips.
+  An instance move applies optimistically and posts to `/instances/move`.
   A refusal restores the previous order and shows a notice. An ambiguous network failure refetches the order.
   The rail does not refresh during a lift, drag, menu, or move request. An interaction generation discards responses
   started before the last move. Controls use `data-focus` keys to keep focus through rail swaps.
@@ -925,7 +928,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | POST | `/chat/<n>/rename` | Rename a topic (`cid`, `title`). Returns HTML status or `409` on refusal. |
 | POST | `/chat/<n>/answer` | Answer a choice question (`cid`, `file`, `mid`, `picked` or `picked[]`, optional `other`). |
 | POST | `/bakeoffs/<n>/<id>/judge` | Save an operator judgment (`x`, `y`, `state`, `choice`, `runs`, optional `note`). |
-| POST | `/chat/<n>/move`, `/instances/move` | Save thread or instance order |
+| POST | `/chat/<n>/pin`, `/instances/move` | Pin a thread to the top, or save the instance order |
 | POST | `/artifacts/<n>/pin` | Pin an artifact to the sidebar (`slug`; `pinned=0` unpins) |
 | POST | `/action/chat-stop`, `/action/chat-end`, `/feedback/<n>` | Chat controls and feedback |
 | POST | `/docs/<n>/save`, `/docs/<n>/delete`, `/docs/<n>/comment[/edit\|/delete\|/send\|/state]` | Document and comment changes |

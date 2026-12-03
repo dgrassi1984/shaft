@@ -1392,11 +1392,7 @@
       if (ev.defaultPrevented || railInteraction) return;
       if (!ev.metaKey && !ev.ctrlKey && !ev.shiftKey && typing && ev.target.matches("form.composer textarea") && ev.target.value) return;
       const step = ev.key === "ArrowUp" ? -1 : 1;
-      if (ev.metaKey || ev.ctrlKey) {
-        const row = document.querySelector(".thread.on")?.closest(".threadrow");
-        if (row && !railInteraction && !railMoving) { ev.preventDefault(); railStep(row, step); }
-        return;
-      }
+      if (ev.metaKey || ev.ctrlKey) return;      // threads are not moved by hand (pinned first, then by last update)
       const chats = [...document.querySelectorAll(ev.shiftKey ? "nav .rail a[data-inst]" :
         "nav .rail a[data-inst], nav .rail a[data-seen-key]")].filter(a => !a.closest("[hidden]"));
       const selected = document.querySelector("nav .rail [aria-current=page]");
@@ -2170,11 +2166,11 @@
   async function railSave(row, original) {
     railMoving = true;
     railGeneration++;
-    const items = railItems(row), at = items.indexOf(row), thread = row.classList.contains("threadrow");
-    const body = new URLSearchParams({ [thread ? "id" : "name"]: row.dataset.orderId,
-      after: at > 0 ? items[at - 1].dataset.orderId : "" });
+    // Instances only: threads are ordered by the server (pinned first, then by last update)
+    const items = railItems(row), at = items.indexOf(row);
+    const body = new URLSearchParams({ name: row.dataset.orderId, after: at > 0 ? items[at - 1].dataset.orderId : "" });
     try {
-      const response = await fetch(thread ? `/chat/${encodeURIComponent(row.dataset.name)}/move` : "/instances/move", {
+      const response = await fetch("/instances/move", {
         method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrf(),
           "Content-Type": "application/x-www-form-urlencoded" }, body });
       if (!response.ok) { railPlace(row, original); toast(textOf(await response.text()) || "Could not move this row.", true); }
@@ -2318,16 +2314,19 @@
       const form = live?.closest(".pinrow").querySelector("form.railunpin");
       if (form) form.requestSubmit ? form.requestSubmit() : form.querySelector("button").click();
     });
-    else {
-      const at = railItems(row).indexOf(row), last = railItems(row).length - 1;
-      if (row.classList.contains("threadrow")) add("Rename…", () => {
+    else if (row.classList.contains("threadrow")) {
+      const pinned = row.dataset.pinned === "1";
+      add(pinned ? "Unpin" : "Pin to top", () => railAction(row, "pin", { pinned: pinned ? "0" : "1" }));
+      add("Rename…", () => {
         const title = window.prompt("Thread title", row.dataset.title);
         if (title?.trim()) railAction(row, "rename", { title: title.trim() });
       });
+      add("Close thread", () => railAction(row, "end"));
+    } else {
+      const at = railItems(row).indexOf(row), last = railItems(row).length - 1;
       add("Move to top", () => railStep(row, -at), at === 0 || railMoving);
       add("Move up", () => railStep(row, -1), at === 0 || railMoving);
       add("Move down", () => railStep(row, 1), at === last || railMoving);
-      if (row.classList.contains("threadrow")) add("Close thread", () => railAction(row, "end"));
     }
     (row.closest("nav") || document.body).appendChild(menu); railMenu = menu;
     const bounds = opener.getBoundingClientRect();

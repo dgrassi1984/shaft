@@ -1064,6 +1064,9 @@ nav .railrow .last { grid-column: 2 / -1; line-height: 1.25; }
 nav .railrow a.thread { display: flex; align-items: center; padding: 5px 2px; gap: 4px; font-size: .86rem; }
 nav .railrow a.thread .ttl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 nav .railrow a.thread.unread .ttl { font-weight: 700; }
+/* Threads have no grip (the server orders them: pinned first, then by last update); the gap keeps them under the name */
+.threadrow { padding-left: var(--rail-grip-width); }
+nav .railrow a.thread .threadpin { flex: none; display: inline-flex; color: var(--dim); }
 @media (prefers-reduced-motion: no-preference) {
   .railrow .t-replying, .railrow .st-cycle, .railrow .st-talk, .statepulse { animation: tpulse 1.4s ease-in-out infinite; }
 }

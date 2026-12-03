@@ -388,7 +388,10 @@ private struct InstanceAccessSection: View {
     @Binding var saving: Bool
     @Binding var changeError: String?
     let load: () async -> Void
+    @Environment(InstancesStore.self) private var instances
     @State private var folderPath = ""
+    /// The server runs on this Mac (LocalServer): Add Folder… opens the picker; nil while that is being asked.
+    @State private var serverIsThisMac: Bool?
 
     var body: some View {
         Section {
@@ -492,11 +495,14 @@ private struct InstanceAccessSection: View {
             }
         }
         #if os(macOS)
-        if PairingLoss.isLoopback(client.credential.baseURL) {
-            Button("Add Folder…", action: chooseFolders).disabled(saving)
-        } else {
-            serverFolderEntry
+        Group {
+            switch serverIsThisMac {
+            case true?: Button("Add Folder…", action: chooseFolders).disabled(saving)
+            case false?: serverFolderEntry
+            case nil: ProgressView().controlSize(.small)
+            }
         }
+        .task { serverIsThisMac = await instances.serverIsThisMac() }   // on this row, never the Section (bug 2026-12-02)
         #else
         serverFolderEntry
         #endif

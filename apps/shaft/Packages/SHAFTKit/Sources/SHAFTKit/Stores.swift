@@ -28,6 +28,9 @@ public final class InstancesStore {
     /// What `GET /app/v1/version` said of the server (§19), nil until asked. `.needsNewerServer` takes the session's place.
     public private(set) var compatibility: ServerCompatibility.Verdict?
     @ObservationIgnored private var compatibilityGeneration = 0
+    /// Whether the server runs on this Mac (LocalServer.isThisMac), asked once per store: the pairing and its server
+    /// stay the same for the store's life. A failed probe is not kept, so the next ask tries again.
+    @ObservationIgnored private var thisMacProbe: Task<Bool, Never>?
     @ObservationIgnored private var orderRevisions: [String: Int] = [:]
     @ObservationIgnored private var instancesRev: OrderRevision?
     @ObservationIgnored private var listGeneration = 0
@@ -157,6 +160,16 @@ public final class InstancesStore {
             guard let error = APIError.from(error) else { return }
             report(error)
         }
+    }
+
+    /// The server runs on this Mac (LocalServer.isThisMac): a folder picked here is the server's folder. A yes is kept for
+    /// the store's life; a no is asked again next time (the server may only have been restarting).
+    public func serverIsThisMac() async -> Bool {
+        let probe = thisMacProbe ?? Task { [client] in await LocalServer.isThisMac(client) }
+        thisMacProbe = probe
+        let yes = await probe.value
+        if !yes, thisMacProbe == probe { thisMacProbe = nil }
+        return yes
     }
 
     /// Ask the server whether it speaks the `/app/v1` this app needs (§19): once per session, and again after the server
@@ -375,28 +388,27 @@ public final class InstancesStore {
         }
     }
 
-    /// One move per list at a time. In-flight polls cannot overwrite an optimistic order.
-    public func moveThread(_ name: String, id: String, after: String?) async {
+    /// Pin a thread to the top of its instance's threads, or unpin it, for every device (§3.1). The row moves at once;
+    /// the server's answer (the threads as it lists them: pinned first, the last pinned on top, the rest by last
+    /// update) replaces the list. One change per list at a time: a poll in flight cannot undo the optimistic order.
+    public func setThreadPin(_ name: String, id: String, pinned: Bool) async {
         guard case .loaded(var answer) = threadsState(name), id != ChatRef.fromID,
-              let index = answer.threads.firstIndex(where: { $0.id == id }), !moving.contains(name) else { return }
+              let index = answer.threads.firstIndex(where: { $0.id == id }), !moving.contains(name),
+              answer.threads[index].isPinned != pinned else { return }
         let previous = answer
-        let item = answer.threads.remove(at: index)
-        let target = after.flatMap { anchor in answer.threads.firstIndex { $0.id == anchor }.map { $0 + 1 } } ?? 0
-        if id == after { return }
-        answer.threads.insert(item, at: target)
+        var item = answer.threads.remove(at: index)
+        item.pinned = pinned
+        answer.threads.insert(item, at: pinned ? 0 : ThreadsResponse.unpinnedPlace(of: item, in: answer.threads))
         moving.insert(name)
         threadsGeneration[name, default: 0] += 1
         threadStates[name] = .loaded(answer)
         do {
-            let response = try await client.moveThread(name, id: id, after: after)
-            if let rev = response.rev?.counter, rev >= (orderRevisions[name] ?? 0), let ids = response.ids {
-                orderRevisions[name] = rev
-                let ordered = ids.compactMap { id in answer.threads.first { $0.id == id } }
-                let listed = Set(ids)
-                answer.threads = ordered + answer.threads.filter { !listed.contains($0.id) }
-                threadStates[name] = .loaded(answer)
-            }
+            let response = try await client.pinThread(name, id: id, pinned: pinned)
             moving.remove(name)
+            threadsGeneration[name, default: 0] += 1
+            threadStates[name] = .loaded(response)
+            // Read once more: a poll held off meanwhile (another device's pin) may hold a newer list than this answer,
+            // and recording the instance row as read would keep it from ever being fetched.
             await refreshThreads(name)
         } catch {
             moving.remove(name)

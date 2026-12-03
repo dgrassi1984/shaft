@@ -96,7 +96,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/nightreplay.py` | `Meter` | `path`, `rows`, `night_of`, `eligible`, `due`, `picks`, `original_cost`, `hint_text`, `judge_model`, `run`, `record_failure`, `record_text`, `stats_lines` |
 | `supervisor/opconfig.py` | `Refused` | `model_choices`, `base_url_for`, `model_efforts`, `effort_choices`, `fields`, `voice_mode`, `coupled`, `set_values`, `drive`, `set_drive`, `config_command`, `drive_command` |
 | `supervisor/opsecrets.py` | — | `command` |
-| `supervisor/order.py` | `Refused`, `Missing` | `threads`, `add_thread`, `move_thread`, `instances`, `move_instance`, `thread_rev`, `instance_rev`, `pins`, `pinned`, `set_pin` |
+| `supervisor/order.py` | `Refused`, `Missing` | `threads`, `set_thread_pin`, `instances`, `move_instance`, `thread_pins_rev`, `instance_rev`, `pins`, `pinned`, `set_pin` |
 | `supervisor/orders.py` | — | `path`, `checks_path`, `listing`, `clean`, `in_force`, `add`, `added`, `drop`, `line`, `corrections`, `case`, `check`, `log_check`, `refusal`, `shown`, `violations` |
 | `supervisor/outcomes.py` | — | `records`, `draft_records`, `delivery_lines`, `record_text`, `lines`, `offer_lines` |
 | `supervisor/panel.py` | — | `cached`, `jsonl`, `judge_usd`, `codex_rate`, `claude_rate`, `costs`, `judgments`, `traits`, `template_merges`, `journal_heading`, `instance_detail`, `probation_events`, `changes`, `trials`, `trial_progress`, `battery_status`, `evals`, `surprise_summary`, `log_tail`, `services_detail`, `scheduled_runs`, `extras`, `pause_alert`, `provider_alerts`, `alerts`, `model_down_problem`, `log_alert_id`, `transcripts`, `transcript_summary`, `transcript_lines`, `dismissed`, `dismiss` |

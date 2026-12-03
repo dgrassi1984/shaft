@@ -81,14 +81,8 @@ struct MacCommands: Commands {
             Button("Previous Instance") { state.stepInstance(-1) }
                 .keyboardShortcut(.upArrow, modifiers: [.option, .shift])
                 .disabled(!now.instances)
-            Button("Move Thread Up") { state.moveThread(-1) }
-                .keyboardShortcut(.upArrow, modifiers: [.option, .command])
-                .disabled(!now.canMoveUp)
-            Button("Move Thread Down") { state.moveThread(1) }
-                .keyboardShortcut(.downArrow, modifiers: [.option, .command])
-                .disabled(!now.canMoveDown)
-            Button("Move Thread to Top") { state.moveThread(nil) }
-                .disabled(!now.canMoveUp)
+            Button(now.threadPinned ? "Unpin Thread" : "Pin Thread") { state.togglePinThread() }
+                .disabled(!now.canPin)
             Divider()
             Button("Reload") { state.reload() }
                 .keyboardShortcut("r")
@@ -121,8 +115,9 @@ final class MacMenu: ObservableObject {
         var instances = false
         var paired = false
         var selectedThread: String? = nil
-        var canMoveUp = false
-        var canMoveDown = false
+        /// The thread on screen can be pinned or unpinned now (a pin change of its list is not under way).
+        var canPin = false
+        var threadPinned = false
     }
 
     @Published private(set) var snapshot = Snapshot()
@@ -133,8 +128,9 @@ final class MacMenu: ObservableObject {
         let content = screen?.chat.content
         let selectedThread: String?
         if case .thread(let id) = state.selection?.ref { selectedThread = id } else { selectedThread = nil }
-        let ids = state.selection.flatMap { state.store?.threads($0.instance)?.threads.map(\.id) } ?? []
-        let index = selectedThread.flatMap { ids.firstIndex(of: $0) }
+        let row = selectedThread.flatMap { id in
+            state.selection.flatMap { state.store?.threads($0.instance)?.threads.first { $0.id == id } }
+        }
         let moving = state.selection.map { state.store?.moving.contains($0.instance) == true } ?? false
         return Snapshot(chat: state.screen != nil, current: screen != nil, canStop: content?.canStop == true,
                         canEnd: content?.canEnd == true, canClear: content?.canClear == true,
@@ -145,8 +141,7 @@ final class MacMenu: ObservableObject {
                         replying: screen?.chat.feed?.reply != nil,
                         instances: !(state.store?.instances.isEmpty ?? true), paired: state.store != nil,
                         selectedThread: selectedThread,
-                        canMoveUp: !moving && index.map { $0 > 0 } == true,
-                        canMoveDown: !moving && index.map { $0 + 1 < ids.count } == true)
+                        canPin: !moving && row != nil, threadPinned: row?.isPinned == true)
     }
 
     func publish(_ snapshot: Snapshot) {

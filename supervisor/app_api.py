@@ -450,22 +450,37 @@ def _feed(req: Request, n: str, cid: str | None = None) -> Response:
 
 
 def _threads_rev(n: str, chats: list[dict]) -> str:
-    """Refetch rows when titles, lifecycle, waiting state or manual order changes."""
+    """Refetch rows when titles, lifecycle, waiting state, pins or a thread's last update (its time and place) change."""
     from . import web_chat
-    rows = [(c["id"], web_chat.title(c),
+    rows = [(c["id"], web_chat.title(c), c.get("pinned", False), c.get("updated"),
              "waiting" if c["state"] == "replying" and (c.get("reply") or {}).get("waiting") else c["state"], web_chat.failed(c)) for c in chats]
-    return hashlib.sha256(json.dumps([order.thread_rev(n), rows, web_chat.failed(web_chat.from_chat(n))]).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([order.thread_pins_rev(n), rows, web_chat.failed(web_chat.from_chat(n))]).encode()).hexdigest()[:16]
 
 
-def _move(req: Request, n: str | None = None) -> Response:
+def _move(req: Request) -> Response:
     data = _body(req)
     after = None if data.get("after") is None else _str(data, "after")
     try:
-        moved = (order.move_thread(n, _str(data, "id"), after) if n is not None
-                 else order.move_instance(_str(data, "name"), after))
+        moved = order.move_instance(_str(data, "name"), after)
     except order.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
     return _json(200, moved)
+
+
+def _thread_pin(req: Request, n: str) -> Response:
+    """§3.1: pin one open thread to the top of its instance's threads (`pinned` true) or unpin it, for every device; the
+    answer is the instance's threads as `GET /app/v1/threads/<n>` lists them."""
+    data = _body(req)
+    on = data.get("pinned", True)
+    if type(on) is not bool:
+        raise Refusal(400, "bad_request", "pinned is true or false.")
+    try:
+        order.set_thread_pin(n, _str(data, "id"), on)
+    except order.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except order.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _threads(req, n)
 
 
 def _threads(req: Request, n: str) -> Response:
@@ -483,7 +498,8 @@ def _threads(req: Request, n: str) -> Response:
                 "unread": unread[cid]}
 
     return _json(200, {"threads_rev": _threads_rev(n, chats), "threads": [
-        {"id": c["id"], "title": web_chat.title(c), "created": stamp(c.get("created")),
+        {"id": c["id"], "title": web_chat.title(c), "created": stamp(c.get("created")), "pinned": c["pinned"],
+         "updated": stamp(c["updated"]),
          "state": c["state"], "waiting": (c.get("reply") or {}).get("waiting") or None,
          **preview(c["id"]), "failed": web_chat.failed(c),
          "empty": web_chat.empty(n, c, feeds[c["id"]])} for c in chats],
@@ -1927,9 +1943,9 @@ def _reprocess_meeting(req: Request, meeting_id: str) -> Response:
 
 
 def _delete_meeting(req: Request, meeting_id: str) -> Response:
-    delete = speakers.delete_meeting if _meeting_flag(req, "forget_voices") else meetings.delete
-    _meeting_call(delete, meeting_id)
-    return _json(200, {"id": meeting_id, "deleted": True})
+    from . import meetings_delete
+    forget = _meeting_flag(req, "forget_voices")
+    return _json(200, _meeting_call(meetings_delete.delete, meeting_id, forget_voices=forget))
 
 
 def _delete_meeting_audio(req: Request, meeting_id: str) -> Response:
@@ -2032,7 +2048,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chats/{N}", {"GET": _chats}),
     (rf"/threads/{N}", {"GET": _threads}),
     (rf"/notes/{N}", {"GET": _notes}),
-    (rf"/threads/{N}/move", {"POST": _move}),
+    (rf"/threads/{N}/pin", {"POST": _thread_pin}),
     (rf"/from/{N}", {"GET": _from}),
     (rf"/file/chat/{CID}/(?P<k>\d+)/(?P<j>\d+)", {"GET": _chat_file}),
     (r"/file/message/(?P<file>[^/]+)/(?P<j>\d+)", {"GET": _message_file}),

@@ -36,6 +36,8 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     @State private var accountError: String?
     /// The meetings waiting for the operator to confirm their deletion.
     @State private var deleting: [String]?
+    /// The confirmation starts at Whole meeting, voices learned in them included: old meetings swept up by age.
+    @State private var deletingWhole = false
     /// The list's filter (the Mac's toolbar search field): on title, account and a meeting not ready's state.
     @State private var filter = ""
     #if os(iOS)
@@ -73,7 +75,8 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             .tint(Color.brand)
             .sheet(isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
                 if let deleting {
-                    MeetingsDeleteSheet(meetings: store.meetings.filter { deleting.contains($0.id) }, store: store) {
+                    MeetingsDeleteSheet(meetings: store.meetings.filter { deleting.contains($0.id) }, store: store,
+                                        whole: deletingWhole) {
                         self.deleting = nil
                         #if os(iOS)
                         editMode = .inactive
@@ -257,6 +260,26 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             }
             .disabled(store.loading || store.mutating)
         }
+        // Old meetings by age, done ones only: the same confirmation, starting at the whole meeting. Beside Refresh on
+        // the Mac; in the toolbar's ⋯ menu on iPhone and iPad.
+        #if os(macOS)
+        let oldPlacement = ToolbarItemPlacement.primaryAction
+        #else
+        let oldPlacement = ToolbarItemPlacement.secondaryAction
+        #endif
+        ToolbarItem(placement: oldPlacement) {
+            Menu {
+                ForEach(MeetingPresentation.deleteAges, id: \.months) { age in
+                    let old = MeetingPresentation.olderThan(age.months, store.meetings)
+                    Button("\(age.label)… (\(old.count))", role: .destructive) { askDelete(old.map(\.id), whole: true) }
+                        .disabled(old.isEmpty)
+                }
+            } label: {
+                Label("Delete Old Meetings", systemImage: "trash")
+            }
+            .help("Delete Old Meetings")
+            .disabled(store.meetings.isEmpty || store.mutating)
+        }
         #if os(iOS)
         ToolbarItem(placement: .primaryAction) {
             Button(editing ? "Done" : "Select") {
@@ -321,8 +344,16 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
 
     /// Ask before deleting: in the list's order, so the confirmation names them as the list shows them.
     private func askDelete(_ ids: Set<String>) {
-        let ordered = store.meetings.map(\.id).filter(ids.contains)
-        if !ordered.isEmpty { deleting = ordered }
+        askDelete(Array(ids), whole: false)
+    }
+
+    private func askDelete(_ ids: [String], whole: Bool) {
+        let chosen = Set(ids)
+        let ordered = store.meetings.map(\.id).filter(chosen.contains)
+        if !ordered.isEmpty {
+            deletingWhole = whole
+            deleting = ordered
+        }
     }
 
     private func loadAccounts() async {

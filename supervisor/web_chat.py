@@ -194,10 +194,50 @@ def _activity(chat: dict) -> tuple[str, str]:
     return (turns[-1]["ts"] if turns else chat.get("created", ""), chat.get("created", ""))
 
 
+_moved: dict[str, tuple] = {}     # instance -> ((log path, stamp), (by thread, by talk)): read again when the log changes
+
+
+def _moved_by(name: str) -> tuple[dict[str, str], dict[str, str]]:
+    """When each thread and each talk of `name` last had a message in it — the rows sent_during puts in a thread's feed
+    that carry a thread or a talk (a legacy row, in every thread whose time span holds it, moves none) — by thread id
+    and by talk id. Read once per change of the message log: every poll of the sidebar asks for it."""
+    from . import messages
+    from .core import file_stamp
+    path = SUP_DIR / messages.LOG_NAME
+    stamp = file_stamp(path)
+    hit = _moved.get(name)
+    if stamp is not None and hit and hit[0] == (str(path), stamp):
+        return hit[1]
+    by_thread: dict[str, str] = {}
+    by_talk: dict[str, str] = {}
+    for m in messages.history():
+        if not ((m["from"] == name and m["to"] == "operator") or
+                (m["from"] == "operator" and m["to"] == name and m.get("via") == messages.BACKGROUND)):
+            continue
+        if m.get("thread"):
+            by_thread[m["thread"]] = max(by_thread.get(m["thread"], ""), m["ts"])
+        elif not m.get("re") and m.get("talk") is not None and m.get("via") != messages.BACKGROUND:
+            by_talk[m["talk"]] = max(by_talk.get(m["talk"], ""), m["ts"])
+    if stamp is not None:
+        _moved[name] = ((str(path), stamp), (by_thread, by_talk))
+    return by_thread, by_talk
+
+
+def updated(name: str, chat: dict) -> str:
+    """When `chat` last moved: its newest turn (the operator's or the instance's), message routed to it or sent in one
+    of its talks, clear or its creation — what orders the unpinned threads."""
+    by_thread, by_talk = _moved_by(name)
+    return max([chat.get("created", ""), by_thread.get(chat["id"], "")]
+               + [c.get("at") or "" for c in chat.get("clears") or []]
+               + [t.get("ts", "") for t in chat.get("turns") or []]
+               + [by_talk.get(t, "") for t in chat.get("talks") or [] if t is not None])
+
+
 def threads(name: str) -> list[dict]:
-    """Keep the operator's order while replies arrive."""
+    """An instance's open threads, as every device lists them (order.threads): pinned first, the rest by last update."""
     from . import order
-    return order.threads(name, [c for c in chats(name) if c.get("state") != "ended"])
+    open_ = [c for c in chats(name) if c.get("state") != "ended"]
+    return order.threads(name, open_, {c["id"]: updated(name, c) for c in open_})
 
 
 def target(name: str, cid: str | None, login: str = "", *, writing: bool = True) -> dict | None:
@@ -802,7 +842,6 @@ def _window_cleared(model: dict, chat: dict, whole: bool) -> dict:
 
 
 def new_thread(name: str, login: str, title: str = "") -> dict:
-    from . import order
     chat = {"id": f"web-{secrets.token_hex(8)}", "instance": name, "login": login, "created": _now(), "state": "idle",
             "turns": [], "reply": None}
     if value := _title(title):
@@ -810,7 +849,6 @@ def new_thread(name: str, login: str, title: str = "") -> dict:
     with _inst_lock(name):
         _adopt_edits(name, chat)
         save(chat)
-        order.add_thread(name, chat["id"])
     return chat
 
 

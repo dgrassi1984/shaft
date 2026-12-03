@@ -1,0 +1,41 @@
+{
+  "threads_rev": "b5d3a3bcdce6986f",
+  "threads": [
+    {
+      "id": "web-3f9a1c0d7e2b4a65",
+      "title": "> Ship the ledger fix today?",
+      "created": "2026-11-03T13:58:40+01:00",
+      "pinned": true,
+      "updated": "2026-11-03T14:13:00+01:00",
+      "state": "idle",
+      "waiting": null,
+      "line": "March reconciles: 3 lines moved.",
+      "last": "2026-11-03T14:13:00+01:00",
+      "unread": true,
+      "failed": false,
+      "empty": false
+    },
+    {
+      "id": "web-0000000000000084",
+      "title": "Message 0.",
+      "created": "2026-11-02T09:00:00+01:00",
+      "pinned": false,
+      "updated": "2026-11-02T10:23:00+01:00",
+      "state": "idle",
+      "waiting": null,
+      "line": "Answered question?",
+      "last": "2026-11-03T14:12:00+01:00",
+      "unread": true,
+      "failed": false,
+      "empty": false
+    }
+  ],
+  "from": {
+    "line": "The fees match the contract.",
+    "last": "2026-11-03T14:14:00+01:00",
+    "unread": true,
+    "failed": false,
+    "state": "idle",
+    "waiting": null
+  }
+}
