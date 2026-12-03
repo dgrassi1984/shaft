@@ -50,6 +50,19 @@ class OrderTest(unittest.TestCase):
         with mock.patch.object(messages, "history", return_value=[{**row, "read": True}]):
             self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-a", "web-b"])
 
+    def test_a_legacy_message_moves_no_thread(self):
+        """Review 2026-12-03: a message with neither talk nor thread falls in every thread whose time span holds it;
+        counting it gave every such thread its time, and the creation tiebreak reordered them."""
+        from supervisor import messages
+        a = self.thread("web-a", "2026-01-01", turns=[{"role": "user", "content": "x", "ts": "2026-01-05"}])
+        self.thread("web-b", "2026-01-02")
+        row = {"file": "f", "from": "wisp", "to": "operator", "ts": "2026-01-09", "kind": "note", "text": "x",
+               "read": True}
+        with mock.patch.object(messages, "history", return_value=[row]):
+            rows = web_chat.threads("wisp")
+        self.assertEqual([(c["id"], c["updated"]) for c in rows], [("web-a", "2026-01-05"), ("web-b", "2026-01-02")])
+        self.assertEqual(a["id"], "web-a")
+
     def test_pinned_threads_come_first_last_pinned_on_top_whatever_moves_below(self):
         from supervisor import order
         a = self.thread("web-a", "2026-01-01")
@@ -215,7 +228,7 @@ class OrderRoutesTest(app_tests.AppTest):
             moved = changed
         a["turns"] = [app_tests.turn("assistant", "2026-11-05", "Answer")]
         web_chat.save(a)
-        self.assertEqual(revision(), moved)  # a pinned thread's activity moves no row
+        self.assertNotEqual(revision(), moved)  # a pinned thread's activity moves no row, but its time
         order.set_thread_pin("wisp", "web-a", False)
         moved = revision()
         b = web_chat.load("web-b")
@@ -225,7 +238,8 @@ class OrderRoutesTest(app_tests.AppTest):
         moved = revision()
         b["turns"].append(app_tests.turn("assistant", "2026-11-07", "Again"))
         web_chat.save(b)
-        self.assertEqual(revision(), moved)  # activity that leaves the order as it was does not
+        # activity that leaves the order as it was still moves the row's time (review 2026-12-03: it went stale)
+        self.assertNotEqual(revision(), moved)
         a["state"] = "ended"
         web_chat.save(a)
         closed = revision()

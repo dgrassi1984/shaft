@@ -450,9 +450,9 @@ def _feed(req: Request, n: str, cid: str | None = None) -> Response:
 
 
 def _threads_rev(n: str, chats: list[dict]) -> str:
-    """Refetch rows when titles, lifecycle, waiting state, pins or the order by last update changes."""
+    """Refetch rows when titles, lifecycle, waiting state, pins or a thread's last update (its time and place) change."""
     from . import web_chat
-    rows = [(c["id"], web_chat.title(c), c.get("pinned", False),
+    rows = [(c["id"], web_chat.title(c), c.get("pinned", False), c.get("updated"),
              "waiting" if c["state"] == "replying" and (c.get("reply") or {}).get("waiting") else c["state"], web_chat.failed(c)) for c in chats]
     return hashlib.sha256(json.dumps([order.thread_pins_rev(n), rows, web_chat.failed(web_chat.from_chat(n))]).encode()).hexdigest()[:16]
 

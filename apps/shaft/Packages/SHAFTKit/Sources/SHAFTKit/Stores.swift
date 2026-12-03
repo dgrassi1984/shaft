@@ -394,7 +394,9 @@ public final class InstancesStore {
             moving.remove(name)
             threadsGeneration[name, default: 0] += 1
             threadStates[name] = .loaded(response)
-            threadsReadAt[name] = row(name)
+            // Read once more: a poll held off meanwhile (another device's pin) may hold a newer list than this answer,
+            // and recording the instance row as read would keep it from ever being fetched.
+            await refreshThreads(name)
         } catch {
             moving.remove(name)
             threadStates[name] = .loaded(previous)

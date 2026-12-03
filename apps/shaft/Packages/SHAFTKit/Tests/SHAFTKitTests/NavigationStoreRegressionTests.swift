@@ -220,6 +220,38 @@ struct NavigationStoreRegressionTests {
         #expect(store.resolve("example", .thread("web-a")) == .thread("web-a"))
     }
 
+    /// Review 2026-12-03: a pin answered late (another device unpinned meanwhile) installed the older list and marked
+    /// the newer instance row read, so the newer list was never fetched. The pin now reads the list once more.
+    @Test func aLatePinAnswerDoesNotHideANewerList() async throws {
+        let folder = try temporaryFolder("pin-late")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { Self.answer($0) }
+        let store = try makeStore(server, folder: folder)
+        await store.refreshThreads("example")
+        server.setAnswer { request in
+            if request.path.hasSuffix("/pin") {
+                return .json(200, """
+                {"threads":[
+                {"id":"web-b","title":"B","created":"2026-11-10T10:00:00Z","line":"","state":"idle","unread":false,"pinned":true},
+                {"id":"web-a","title":"A","created":"2026-11-10T09:00:00Z","line":"","state":"idle","unread":false}],
+                "from":{"line":"","last":null,"unread":false},"threads_rev":"content-2"}
+                """)
+            }
+            if request.path == "/app/v1/threads/example" {
+                return .json(200, """
+                {"threads":[
+                {"id":"web-a","title":"A","created":"2026-11-10T09:00:00Z","line":"","state":"idle","unread":false},
+                {"id":"web-b","title":"B","created":"2026-11-10T10:00:00Z","line":"","state":"idle","unread":false}],
+                "from":{"line":"","last":null,"unread":false},"threads_rev":"content-3"}
+                """)
+            }
+            return Self.answer(request)
+        }
+        await store.setThreadPin("example", id: "web-b", pinned: true)
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-a", "web-b"])
+        #expect(store.threads("example")?.threads.contains { $0.isPinned } == false)
+    }
+
     @Test func anUnpinnedRowGoesBackAmongTheOthersByItsLastUpdate() {
         func row(_ id: String, _ hour: Int, pinned: Bool = false) -> ThreadRow {
             var r = ThreadRow(id: id, title: id, created: Date(timeIntervalSince1970: 0), last: nil, line: "",

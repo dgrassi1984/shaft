@@ -412,7 +412,8 @@ private final class DemoState: @unchecked Sendable {
                     var info = chat(cid)
                     info["title"] = title
                     feeds[cid]?["chat"] = info
-                    touch(cid)
+                    revision += 1                   // a new title, not activity: the thread keeps its place
+                    feeds[cid]?["version"] = String(revision)
                     return .json(["said": "renamed"])
                 case "clear":
                     guard feeds[cid]?["can_clear"] as? Bool == true,
