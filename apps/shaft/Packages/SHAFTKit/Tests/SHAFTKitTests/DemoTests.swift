@@ -65,6 +65,8 @@ struct DemoTests {
             return try SHAFTJSON.decoder().decode(type, from: data)
         }
         _ = try await decode(ServerVersion.self, "version")
+        let changelog = try await decode(ChangelogResponse.self, "changelog")
+        #expect(changelog.releases.count == 1 && changelog.releases[0].running)
         let instances = try await decode(InstancesResponse.self, "instances")
         #expect(instances.instances.map(\.name) == ["tundra", "wisp", "ada"])
         #expect(instances.badge > 0)

@@ -59,6 +59,11 @@ nav .nav-version { font-size: .8rem; padding: .5rem; overflow-wrap: anywhere; or
 nav .nav-version a { display: block; padding: .2rem 0; color: inherit; }
 nav .nav-version button { display: block; margin-top: .4rem; width: 100%; }
 nav .nav-version button[data-changelog] { display: inline; width: auto; margin: 0; padding: .2rem; color: inherit; }
+/* What's new at the foot of the rail: a quiet row, as the apps' sidebar has it */
+.rail button.whatsnew { display: block; width: 100%; text-align: left; margin-top: .3rem; padding: .45rem .5rem;
+                        border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent;
+                        color: var(--dim); font-size: .85rem; }
+.rail button.whatsnew:hover { color: var(--text); background: var(--hover); }
 .changelog { width: calc(100% - 2rem); max-width: 42rem; max-height: 85vh; max-height: 85dvh;
              padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); }
 .changelog::backdrop { background: #0008; }
@@ -137,6 +142,7 @@ nav .unpair button { font-size: .8rem; color: var(--dim); width: 100%; }
   .rail details.manage > a { display: inline-block; padding: .15rem .4rem; }
   nav .unpair { margin: 0 0 0 auto; }
   nav .unpair button { width: auto; }
+  body:not(.navopen) nav .rail button.whatsnew { flex: 1 1 100%; }   /* the row of chips: a line of its own */
   main { padding: .8rem 1rem 3rem; }
   .cards { grid-template-columns: 1fr; }
   .lines li { white-space: normal; }
@@ -513,7 +519,7 @@ form.clearbtn { display: inline; margin: 0; }
   /* The rail keeps its own layout: on an iPad it is a sidebar list (a chat is its name over its last line, Manage one
      link per row); inline-flex here turned each chat into one jammed row and ran the links sideways (#69). The
      phone's chip bar sets its own display in the max-width block. */
-  nav a.inst, .rail details.manage > a { min-height: 44px; }
+  nav a.inst, .rail details.manage > a, .rail button.whatsnew { min-height: 44px; }
   nav a.inst { align-content: center; }
   .chip .unpick { min-width: 44px; min-height: 44px; font-size: 1.3rem; }
   label.pick { display: inline-flex; align-items: center; }

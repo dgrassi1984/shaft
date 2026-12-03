@@ -1330,6 +1330,7 @@ plugin grants or global settings.
 | POST | `/settings/<n>/resume` | 200, `{"settings": <fresh settings>}` |
 | GET | `/version` | 200, `{"server": str, "api": int}`, plus `project` on loopback and `local_port`, `local_id` with `SHAFT_WEB_LOCAL` on (§19) |
 | GET | `/local` | 200, `{"local_id": str}`, loopback only, no bearer; 404 over the tailnet (§19) |
+| GET | `/changelog` | 200, `{"releases": [{"tag": str, "date": "YYYY-MM-DD", "title": str, "body": str, "running": bool}]}`, newest first (§19) |
 | GET | `/services` | 200, `{"services": [<api>, <scheduler>], "version": str}` |
 | POST | `/services/api/restart` | 200, `{"services": [<api>, <scheduler>], "version": str}` |
 | POST | `/services/scheduler/restart` | 200, `{"services": [<api>, <scheduler>], "version": str}` |
@@ -1868,6 +1869,16 @@ wizard. A server whose `api` is lower than what is needed gets "This app needs a
 session (or the wizard's step), with the Mac app's Update server action, instead of calls failing one by one;
 Check again asks once more, as coming back to the front does. Any other failure (the server unreachable, a 500) does
 not block: the calls report it themselves.
+
+### `GET /app/v1/changelog`
+
+What's new, at the foot of the apps' sidebar: `{"releases": [{"tag", "date", "title", "body", "running"}]}`, the last
+20 release tags newest first, as the web's What's new reads them (`version.changelog`). `title` is the summary after
+the tag's name in its subject (`v0.112.0: pop out artifacts` → `pop out artifacts`; `""` when the subject is the name
+alone), `body` the tag's notes in Markdown, `date` the tag's day (`YYYY-MM-DD`), `running` true on the release the web
+process serving `/app/v1` runs.
+The web's "Since the last release" list (branch names of unreleased merges) is not sent. A server older than the
+route answers `404 not_found`: the app says to update the server. Bearer required.
 
 ### Update server (Mac)
 

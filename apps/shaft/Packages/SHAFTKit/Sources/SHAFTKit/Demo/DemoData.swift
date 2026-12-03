@@ -47,6 +47,8 @@ enum DemoData {
     static let documentSHA = SHA256.hash(data: Data(document.utf8)).map { String(format: "%02x", $0) }.joined()
 
     static func stamp(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
+    /// A `YYYY-MM-DD` day, as a release tag's date reads (`GET /app/v1/changelog`).
+    static func day(_ date: Date) -> String { String(stamp(date).prefix(10)) }
 
     static func user(_ text: String, k: Int, mid: String, at: Date, voice: Bool = false) -> [String: Any] {
         ["key": "u\(k)", "type": "user", "k": k, "ts": stamp(at), "text": text, "mid": mid,

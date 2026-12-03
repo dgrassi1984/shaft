@@ -46,7 +46,8 @@ _changelog: dict = {"at": -1e9, "head": "", "by": None, "data": None}
 
 
 def changelog() -> dict:
-    """Recent tag notes and first-parent subjects, cached by checkout for at most SHOWN_FOR seconds."""
+    """Recent tag notes (tag, day, title, Markdown body, running) and first-parent subjects, cached by checkout for at
+    most SHOWN_FOR seconds."""
     head = shown_commit().split("+")[0]
     if (_changelog["head"] != head or _changelog["by"] is not git
             or time.monotonic() - _changelog["at"] >= SHOWN_FOR):
@@ -56,8 +57,15 @@ def changelog() -> dict:
         releases = []
         for i in range(0, len(fields) - 2, 3):
             tag, date, message = fields[i].strip(), fields[i + 1], fields[i + 2].strip()
-            subject, _, body = message.partition("\n")
-            releases.append({"tag": tag, "date": date, "body": body.strip() if subject == tag else message})
+            # A tag's subject is its first paragraph, as git reads it (a wrapped one is one subject): its name, or its
+            # name and a summary ("v0.112.0: pop out artifacts"). The summary is the release's title, never repeated in
+            # its notes. Any other subject stays the start of the notes. Only blank lines are cut from the notes'
+            # start: an indented first line is a Markdown code block.
+            first, _, body = message.partition("\n\n")
+            subject = " ".join(first.split())
+            title = subject[len(tag) + 1:].strip() if subject.startswith(tag + ":") else ""
+            releases.append({"tag": tag, "date": date, "title": title,
+                             "body": body.lstrip("\n").rstrip() if subject == tag or title else message})
         since = []
         if releases:
             tag = releases[0]["tag"]

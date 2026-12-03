@@ -490,6 +490,11 @@ public final class APIClient: Sendable {
         try await get("/app/v1/services")
     }
 
+    /// What's new: the server's release notes, newest first (§19). A server older than the route answers `404 not_found`.
+    public func changelog() async throws -> ChangelogResponse {
+        try await get("/app/v1/changelog")
+    }
+
     /// The server's release and the `/app/v1` version it speaks (§19): what `ServerCompatibility` decides on. A server
     /// older than the route answers `404 not_found`.
     public func version() async throws -> ServerVersion {

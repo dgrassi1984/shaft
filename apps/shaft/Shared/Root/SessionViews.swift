@@ -406,6 +406,8 @@ struct InstancesList: View {
     @State private var renaming: ChatSelection?
     @State private var newTitle = ""
     @State private var hovering: String?
+    /// What's new (the server's release notes) is open in its sheet.
+    @State private var whatsNew = false
     @FocusState private var composeFocus: String?
 
     var body: some View {
@@ -464,6 +466,8 @@ struct InstancesList: View {
         .background(QuietListSelection())
         #endif
         .overlay { if !store.loaded && store.error == nil { ProgressView() } }
+        .safeAreaInset(edge: .bottom, spacing: 0) { WhatsNewFooter { whatsNew = true } }
+        .sheet(isPresented: $whatsNew) { WhatsNewSheet(client: store.client) }
         .refreshable {
             await store.refresh()
             await store.refreshMovedThreads(all: true)
