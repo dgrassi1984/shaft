@@ -239,11 +239,15 @@ struct ComposerView: View {
     }
 
     /// Folder… (+ menu): share a folder with the instance, read-only, and name it in the message as shared/<label>/.
-    /// The Mac on the server's own loopback picks it in the open panel; anywhere else the folder is on another machine,
-    /// so ShareFolderSheet offers the folders already shared and a server path.
+    /// The server's own Mac (whatever address it is paired at: LocalServer) picks it in the open panel; anywhere else the
+    /// folder is on another machine, so ShareFolderSheet offers the folders already shared and a server path.
     private func addFolder() {
         #if os(macOS)
-        if PairingLoss.isLoopback(store.client.credential.baseURL) {
+        Task {
+            guard await store.serverIsThisMac() else {
+                choosingFolder = true
+                return
+            }
             let panel = NSOpenPanel()
             panel.canChooseDirectories = true
             panel.canChooseFiles = false
@@ -256,10 +260,10 @@ struct ComposerView: View {
                 guard response == .OK, !panel.urls.isEmpty else { return }
                 Task { await chat.shareFolders(panel.urls.map(\.path)) }
             }
-            return
         }
-        #endif
+        #else
         choosingFolder = true
+        #endif
     }
 
     /// 🎙: tap starts dictating (stop while it listens); its menu picks the language.

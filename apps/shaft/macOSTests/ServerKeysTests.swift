@@ -91,7 +91,7 @@ struct ServerKeysOverTheTailnetTests {
     private let bearer = "Bearer d-1.s"
 
     private func probe(_ tailnet: SetupStub, _ loopback: SetupStub) async -> APIClient? {
-        await MacSetup.loopback(credential: tailnet.credential,
+        await LocalServer.loopback(credential: tailnet.credential,
                                 client: APIClient(credential: tailnet.credential, session: tailnet.session),
                                 host: loopback.host, transport: loopback.session)
     }
@@ -181,5 +181,42 @@ struct ServerKeysOverTheTailnetTests {
         await keys.resolve()
         await first
         #expect(keys.reach == .elsewhere)
+    }
+}
+
+/// Bug 2026-12-03: on the server's own Mac, Folder… (composer + menu, Settings → Access → Shared folders) showed the
+/// "Folder path on the server Mac" field instead of the folder picker, because it asked only whether the pairing's
+/// address was loopback and the Mac app pairs at its tailnet address. LocalServer.isThisMac now runs the same identity
+/// probe as Server keys.
+@MainActor
+struct FolderPickerOnTheServerMacTests {
+    @Test func aTailnetPairingWithThisMacsServerIsThisMac() async {
+        let tailnet = SetupStub(), loopback = SetupStub()
+        tailnet.version = .init(200, #"{"server":"v0.112.0","api":1,"local_port":8785,"local_id":"abc"}"#)
+        loopback.answer { _ in .init(200, #"{"local_id":"abc"}"#) }
+        let client = APIClient(credential: tailnet.credential, session: tailnet.session)
+        #expect(!PairingLoss.isLoopback(client.credential.baseURL))         // the address alone said "elsewhere"
+        #expect(await LocalServer.isThisMac(client, host: loopback.host, transport: loopback.session))
+        #expect(loopback.requests.map(\.path) == ["/app/v1/local"])
+        #expect(loopback.requests.allSatisfy { $0.authorization == nil })
+    }
+
+    @Test func anotherMacsServerIsNot() async {
+        let tailnet = SetupStub(), loopback = SetupStub()
+        tailnet.version = .init(200, #"{"server":"v0.112.0","api":1,"local_port":8785,"local_id":"abc"}"#)
+        loopback.answer { _ in .init(200, #"{"local_id":"another-server"}"#) }
+        let client = APIClient(credential: tailnet.credential, session: tailnet.session)
+        #expect(await !LocalServer.isThisMac(client, host: loopback.host, transport: loopback.session))
+        tailnet.version = .init(200, #"{"server":"v0.112.0","api":1}"#)    // no loopback path named
+        #expect(await !LocalServer.isThisMac(client, host: loopback.host, transport: loopback.session))
+    }
+
+    @Test func aLoopbackPairingIsThisMacWithoutAsking() async {
+        let stub = SetupStub()
+        let client = APIClient(credential: ServerCredential(baseURL: URL(string: "http://127.0.0.1:8785")!, device: "d-1",
+                                                            secret: "s", name: "mac-app", login: "local@mac"),
+                               session: stub.session)
+        #expect(await LocalServer.isThisMac(client, host: stub.host, transport: stub.session))
+        #expect(stub.requests.isEmpty)
     }
 }

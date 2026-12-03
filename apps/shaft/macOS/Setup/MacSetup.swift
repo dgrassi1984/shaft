@@ -218,27 +218,9 @@ final class MacSetup {
     static func loopback(of session: SHAFTSession) -> @MainActor () async -> APIClient? {
         { [weak session] in
             guard let credential = session?.credential, let client = session?.store?.client else { return nil }
-            return await loopback(credential: credential, client: client)
+            return await LocalServer.loopback(credential: credential, client: client)
         }
     }
-
-    /// `loopback(of:)`'s probe; `host` and `transport` are the tests' stand-ins for 127.0.0.1 and the network.
-    static func loopback(credential: ServerCredential, client: APIClient, host: String = "127.0.0.1",
-                         transport: URLSession = .shared) async -> APIClient? {
-        guard let said = try? await client.version(), let port = said.localPort, (1...65535).contains(port),
-              let id = said.localId, !id.isEmpty,
-              let url = URL(string: "http://\(host):\(port)") else { return nil }
-        var request = URLRequest(url: url.appending(path: "app/v1/local"))     // no Authorization header
-        request.timeoutInterval = 5
-        guard let (data, response) = try? await transport.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              (try? SHAFTJSON.decoder().decode(LocalIdentity.self, from: data))?.localId == id else { return nil }
-        var local = credential
-        local.baseURL = url
-        return APIClient(credential: local, session: transport)
-    }
-
-    private struct LocalIdentity: Decodable { let localId: String }
 
     // MARK: - Local pairing
 
