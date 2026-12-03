@@ -362,10 +362,12 @@ class JudgingTest(Fixture):
         self.ask.assert_not_called()
 
     def test_m7d_scheduler_measurement_hook_runs_probe(self):
+        case = object()   # read by prepare() while the instance is held, asked by run() once it may be lent
         with mock.patch.object(metrics, 'judge_pending', return_value=0), mock.patch.object(judge_probe, 'run') as run, \
+                mock.patch.object(judge_probe, 'prepare', return_value=case), \
                 mock.patch.object(metrics, 'write_stats'), mock.patch.object(metrics, 'check_probation'):
             metrics.after_cycle('m')
-        run.assert_called_once_with('m')
+        run.assert_called_once_with('m', case)
 
     def test_unreadable_commitment_ledger_does_not_stop_judging(self):
         self.ledger.side_effect = IsADirectoryError('ledger is a directory')

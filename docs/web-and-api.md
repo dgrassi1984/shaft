@@ -86,7 +86,10 @@ thread, or an unknown instance returns 409. Success returns a small HTML paragra
 
 `supervisor.api.ReplyQueue` gives API replies for each instance first-come tickets. A reply in another thread
 waits instead of interjecting. Cycles still pause for replies; terminal conversations use the run lock outside this
-queue. A waiting stream names the API thread ahead of it as `waiting: answering in «<title>»`.
+queue. A waiting stream names the API thread ahead of it as `waiting: answering in «<title>»`. Each reply logs, once,
+what it waited for and how long (`supervisor.api.Waits`, in `supervisor.log`): the reply ahead of it, the run holding
+the instance (a cycle pausing, a `measure`, another run) and the start-up, for example
+`ember: reply «Budget» started after waiting 95s: another thread «Mail» 40s, measure since 14:02 50s, start-up 5s`.
 The web relay stores this phase in `reply.waiting`. The `started` status clears it and resets the document snapshot,
 so documents written while waiting do not become this reply's cards.
 

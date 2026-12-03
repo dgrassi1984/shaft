@@ -64,7 +64,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import core
 from .core import (jsonl_lines, API_TALKS as TALKS, IDLE_MINUTES, SUP_DIR, UnsafePath, instance_names, instance_root, knob, log,
                    paused, port, safe_write, secrets_env, set_secret_env, unlink_beneath, whole)
-from .runner import REFUSED, Reply, Warm, busy_with, request_yield, run_agent, spawn_recover, stop_runs_on_signal
+from .runner import (MEASURING, PAUSABLE, REFUSED, Reply, Warm, busy_with, request_yield, run_agent, spawn_recover,
+                     stop_runs_on_signal)
 
 PORT, _ = knob(
     "SHAFT_API_PORT", "8781", port, "the API's local port (OpenAI-compatible; the web UI and Telegram chat through it)",
@@ -137,6 +138,35 @@ class ReplyQueue:
             if not self.queues[model]:
                 del self.queues[model]
             self.changed.notify_all()
+
+
+class Waits:
+    """What one reply waited for before its agent started, and for how long, in order: logged once per reply
+    ('ember: reply «Budget» waited 95s: another thread «Mail» 40s, measure since 14:02 50s, start-up 5s'), so a
+    slow answer says whether another thread, a cycle pausing, a measurement or the start-up held it."""
+
+    def __init__(self):
+        self.t0 = time.monotonic()
+        self.parts: list[list] = []   # [label, seconds], consecutive equal labels merged
+        self.cur: str | None = None
+        self.since = self.t0
+
+    def mark(self, label: str | None) -> None:
+        """From now on the reply waits for `label` (None: for nothing in particular, the start-up)."""
+        now = time.monotonic()
+        if self.cur is not None and now > self.since:
+            if self.parts and self.parts[-1][0] == self.cur:
+                self.parts[-1][1] += now - self.since
+            else:
+                self.parts.append([self.cur, now - self.since])
+        self.cur, self.since = label, now
+
+    def line(self, model: str, title: str, outcome: str = "") -> str:
+        self.mark(None)
+        total = time.monotonic() - self.t0
+        shown = ", ".join(f"{label} {s:.0f}s" for label, s in self.parts if s >= 0.5) or "nothing"
+        where = f" «{title}»" if title else ""
+        return f"{model}: reply{where} {outcome or 'started'} after waiting {total:.0f}s: {shown}"
 
 
 class Conversations:
@@ -649,12 +679,14 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
     def _warm_turn(self, model: str, talk_id: str, request: dict, live: dict, events: queue.Queue, answered, errored,
-                   stops: list, cancelled) -> tuple[int | None, str | None]:
+                   stops: list, cancelled, started=None) -> tuple[int | None, str | None]:
         """One spoken turn in the conversation's warm process (VoiceSessions): the same request and events as a turn
         in a process of its own. Messages sent while it waited reach the agent before the request does (Live.started
         first: the process is already running and may take its first step at once). Returns (the process's exit code,
         or None when it is still up for the next turn — or REFUSED; its stderr's tail when it ended)."""
         def on_start(stop) -> None:
+            if started is not None:
+                started()
             events.put({"type": "status", "phase": "started"})
             stops.append(stop)
             try:
@@ -709,7 +741,19 @@ class Handler(BaseHTTPRequestHandler):
                                 *(m for m in messages if m.get("role") != "system")],
                    "talk_id": talk_id, "client": app.split()[0][:40], **({"voice": True} if voice else {})}
 
+        waits = Waits()
+        logged_wait = []
+
+        def log_wait(outcome: str = "") -> None:
+            if not logged_wait:
+                logged_wait.append(True)
+                try:      # a log that cannot be written must never cost the reply, nor leave its ticket in the queue
+                    log(waits.line(model, title, outcome))
+                except Exception:
+                    pass
+
         def driver(proc):
+            log_wait()
             events.put({"type": "status", "phase": "started"})
             procs.append(proc)
             proc.stdin.write(json.dumps(request))
@@ -739,24 +783,35 @@ class Handler(BaseHTTPRequestHandler):
             reply = Reply(model, "api")      # a running cycle of this instance pauses for this reply, then resumes
             try:
                 reply.__enter__()
-                if not self.reply_queue.wait(model, ticket, cancelled, events.put):
+
+                def queued(ev: dict) -> None:   # the reply ahead of this one, in this thread or another
+                    waits.mark(ev["phase"].removeprefix("waiting: ").replace("answering in", "another thread"))
+                    events.put(ev)
+                if not self.reply_queue.wait(model, ticket, cancelled, queued):
+                    log_wait("left")
                     return
+                waits.mark(None)
                 if b := busy_with(model):
-                    if not b.startswith(("talk", "api", "live", "sleep", "reflect")):
+                    if not b.startswith(("talk", "api", MEASURING, *PAUSABLE)):
                         request_yield([model])          # anything else: ask it to wrap up
                     what = ("in another conversation" if b.startswith(("talk", "api")) else
-                            "pausing its cycle for you" if b.startswith(("live", "sleep", "reflect")) else
+                            "pausing its cycle for you" if b.startswith(PAUSABLE) else
+                            "measuring its last cycle; it lends itself to you" if b.startswith(MEASURING) else
                             "finishing a run")
                     events.put({"type": "status", "phase": f"waiting: {model} is {what} ({b})"})
-                    while busy_with(model):
+                    while b := busy_with(model):
+                        waits.mark(b)
                         if cancelled.is_set():          # the client left while waiting: never run it later
+                            log_wait("left")
                             return
                         time.sleep(1)
                 if cancelled.is_set():
+                    log_wait("left")
                     return
+                waits.mark("start-up")
                 if warm:
                     code, err = self._warm_turn(model, talk_id, request, live, events, answered, errored, stops,
-                                                cancelled)
+                                                cancelled, started=log_wait)
                 else:
                     code = run_agent(model, "api", ["answer"], interactive=True, driver=driver, talk_id=talk_id)
                     err = None
@@ -772,6 +827,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:   # surface, never hang the client
                 events.put({"type": "error", "message": f"{type(e).__name__}: {e}"})
             finally:
+                log_wait("never started")   # refused, or failed before its agent ran: what it waited for still counts
                 try:
                     self.conversations.replied(talk_id)   # while still registered: running or just ended, never between
                 except OSError as e:

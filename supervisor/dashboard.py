@@ -150,7 +150,7 @@ def live_state(name: str, now: float | None = None) -> dict:
     elif busy:
         state = {"live": "in a cycle", "sleep": "sleeping", "reflect": "reflecting", "talk": "talking",
                  "api": "answering (API)", "recover": "writing up a conversation",
-                 "update": "being updated"}.get(busy.split()[0], busy.split()[0])
+                 "update": "being updated", "measure": "measuring its last cycle"}.get(busy.split()[0], busy.split()[0])
     elif convs:
         state = "in a conversation (waiting for you)"
     else:

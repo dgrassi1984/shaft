@@ -30,8 +30,9 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
     def _after_cycle(self, slow_step, seen: dict, held):
         """after_cycle with every step stubbed: write_stats runs `slow_step`, check_probation records the lock."""
         from supervisor import judge_probe, predictions, unrecorded
-        stub = lambda name: 0
+        stub = lambda name, *a, **kw: 0
         with mock.patch.object(self.metrics, "judge_pending", stub), mock.patch.object(judge_probe, "run", stub), \
+             mock.patch.object(judge_probe, "prepare", stub), \
              mock.patch.object(predictions, "score", stub), mock.patch.object(unrecorded, "run", stub), \
              mock.patch.object(self.metrics, "use_regrade_run", stub), \
              mock.patch.object(self.metrics, "write_stats", slow_step), \
@@ -91,7 +92,8 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
         self.assertFalse(runner._measuring_elsewhere("shaft"))   # given back: the marker no longer counts
 
     def test_the_judges_read_the_cycle_before_a_reply_may_have_the_instance(self):
-        """A reply waiting already must not change the files the judge builds its case from (Codex review)."""
+        """A reply waiting already must not change the files the judge builds its case from (Codex review), and gets
+        the instance while the judges are asked (2026-12-03: 70–406 s of judge calls held it)."""
         from supervisor import judge_probe, predictions, unrecorded
         runner = self.runner
         held = runner._Held("shaft", "live")
@@ -99,15 +101,22 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
         self.addCleanup(held.release)
         seen = {}
 
-        def judge(name):
-            time.sleep(0.3)
-            seen["judge_held"] = held.stack is not None and runner.is_busy("shaft")
+        def judge(name, lend=None):
+            time.sleep(0.3)                     # reading the cases: the waiting reply must not have it yet
+            seen["read_held"] = held.stack is not None and runner.is_busy("shaft")
+            lend()
+            for _ in range(100):                # the judge calls: the reply gets the instance meanwhile
+                if yielding.given_at is not None:
+                    break
+                time.sleep(0.05)
+            seen["lent_during_judges"] = yielding.given_at is not None
             return 0
-        stub = lambda name: 0
+        stub = lambda name, *a, **kw: 0
         with runner.Reply("shaft", "web"), mock.patch.object(self.metrics, "judge_pending", judge), \
-             mock.patch.object(judge_probe, "run", stub), mock.patch.object(predictions, "score", stub), \
+             mock.patch.object(judge_probe, "run", stub), mock.patch.object(judge_probe, "prepare", stub), \
+             mock.patch.object(predictions, "score", stub), \
              mock.patch.object(unrecorded, "run", stub), mock.patch.object(self.metrics, "use_regrade_run", stub), \
-             mock.patch.object(self.metrics, "write_stats", lambda name: time.sleep(0.3)), \
+             mock.patch.object(self.metrics, "write_stats", stub), \
              mock.patch.object(self.metrics, "check_probation", stub):
             yielding = runner._YieldToReplies("shaft", "live", held)
             done = threading.Event()
@@ -119,13 +128,12 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
             t = threading.Thread(target=measure)
             t.start()
             for _ in range(100):
-                if yielding.given_at is not None:
+                if seen.get("lent_during_judges") is not None:
                     break
                 time.sleep(0.05)
-            seen["lent_later"] = yielding.given_at is not None
         t.join(timeout=10)
-        self.assertTrue(seen["judge_held"])
-        self.assertTrue(seen["lent_later"])
+        self.assertTrue(seen["read_held"])
+        self.assertTrue(seen["lent_during_judges"])
         self.assertTrue(done.is_set())
 
     def test_a_live_run_measures_with_the_yield_wired_in(self):

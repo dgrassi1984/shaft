@@ -30,7 +30,7 @@ from .core import say as core_say
 from .core import (jsonl_lines, DEFAULT_INSTANCE, HOME, PYTHON, INSTANCES, MIND_PATHS, add_all_but_mind, NAME_RE, PROJECT, SUP_DIR, TEMPLATE, commit_state,
                    git, git_wt, instance_config, instance_names, instance_root, journal_entries, journal_note, log, paused,
                    safe_mkdir, safe_read, safe_write, set_paused, set_update_queued, update_queued)
-from .runner import (Busy, busy_with, is_busy, model_server, request_yield, run_agent, run_lock, sharing_model,
+from .runner import (MEASURING, Busy, busy_with, is_busy, model_server, request_yield, run_agent, run_lock, sharing_model,
                      spawn_recover)
 
 
@@ -2327,9 +2327,11 @@ def _dispatch(args, parser) -> int:
         extra = (["--show-thinking"] if args.show_thinking else []) + (["--as", args.speaker] if args.speaker else [])
         if (mine := busy_with(args.name)):
             print(f"{args.name} is busy ({mine}); " + ("pausing it for your conversation…" if mine.startswith(
-                ("live", "sleep", "reflect")) else "your conversation starts when it finishes…"), file=sys.stderr)
+                ("live", "sleep", "reflect")) else "the measurement lends it to your conversation…" if mine.startswith(
+                MEASURING) else "your conversation starts when it finishes…"), file=sys.stderr)
         others = {n: b for n in instance_names() if n != args.name and (b := busy_with(n))}
-        background = sharing_model(args.name, [n for n, b in others.items() if not b.startswith("talk")])
+        # a measurement thinks with no instance model, and a yield flag it never reads would end its next cycle early
+        background = sharing_model(args.name, [n for n, b in others.items() if not b.startswith(("talk", MEASURING))])
         if background:
             request_yield(background)
             print(f"note: {', '.join(f'{n} ({others[n]})' for n in background)} is using the model {args.name} "

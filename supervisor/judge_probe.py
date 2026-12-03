@@ -113,21 +113,65 @@ def _caught(defect: str, verdict: dict) -> bool:
             or verdict.get("claim_supported") is False)
 
 
-def run(name: str) -> int:
-    if not judge.available():
+_FRESH = object()
+
+
+def _open_kinds(name: str, now: datetime) -> tuple[list[str], set]:
+    """The defect kinds still under CATCH_LIMIT this window, least measured first, and the (episode, defect) pairs
+    already planted."""
+    rows = records(name)
+    recent = [r for r in rows if now - timedelta(days=CATCH_WINDOW_DAYS) <= metrics._ts(r["at"]) <= now]
+    counts = {d: sum(r.get("defect", REFUSED) == d for r in recent) for d in DEFECTS}
+    kinds = sorted((d for d in DEFECTS if counts[d] < CATCH_LIMIT), key=lambda d: counts[d])
+    return kinds, {(r.get("episode_ts"), r.get("defect", REFUSED)) for r in rows}
+
+
+def run(name: str, prepared=_FRESH) -> int:
+    """Plant one defect and judge it. `prepared`: the case prepare() read while the measurement still held the
+    instance (after_cycle), None when it found none; left out, it is read here. The judge call reads nothing from the
+    instance's folder, so a reply may have it meanwhile."""
+    if prepared is _FRESH:
+        prepared = prepare(name)
+    if prepared is None or not judge.available():
         return 0
+    path = _path(name)
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        now = datetime.now()
+        kinds, used = _open_kinds(name, now)   # again: another measurement may have planted since prepare()
+        defect, ts = prepared["defect"], prepared["episode_ts"]
+        if defect not in kinds or (ts, defect) in used:
+            return 0
+        row = {"at": now.isoformat(timespec="seconds"), "episode_ts": ts, "defect": defect}
+        try:
+            own = prepared["own"]
+            by = judge.pick(exclude=own)
+            verdict = judge.ask(metrics.JUDGE_SYSTEM, prepared["case"], metrics.JUDGE_SCHEMA,
+                                purpose=f"judge catch {name}", model=by)
+            metrics._check_ratings(verdict)
+            row.update(judge=by, verdict=verdict, **judge.independence(by, own), caught=_caught(defect, verdict))
+        except judge.JudgeError as e:
+            metrics.log(f"{name}: judge catch skipped: {e}")
+            row["error"] = str(e)
+        with path.open("a") as f:
+            f.write(json.dumps(row) + "\n")
+        return int("caught" in row)
+
+
+def prepare(name: str) -> dict | None:
+    """The cycle to plant a defect in, and the case its judge will see, read from the instance's folder now; None when
+    there is nothing to plant. It picks from the cycles judged so far: in a measurement it runs before this cycle's
+    verdicts, so a cycle becomes eligible at the next one."""
+    if not judge.available():
+        return None
     path = _path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         now = datetime.now()
-        rows = records(name)
-        recent = [r for r in rows if now - timedelta(days=CATCH_WINDOW_DAYS) <= metrics._ts(r["at"]) <= now]
-        counts = {d: sum(r.get("defect", REFUSED) == d for r in recent) for d in DEFECTS}
-        kinds = sorted((d for d in DEFECTS if counts[d] < CATCH_LIMIT), key=lambda d: counts[d])
+        kinds, used = _open_kinds(name, now)
         if not kinds:
-            return 0
-        used = {(r.get("episode_ts"), r.get("defect", REFUSED)) for r in rows}
+            return None
         judged = metrics.judgments(name)
         delivered = {j["episode_ts"] for j in judged if j.get("delivery_supported") == "yes"}
         answered = delivered & {j["episode_ts"] for j in judged if j.get("criterion_met") == "yes"}
@@ -143,26 +187,12 @@ def run(name: str) -> int:
             planted = plant(ep) if defect == REFUSED else plant_missed(ep, list(reversed(episodes)))
             if planted is None:
                 continue
-            row = {"at": now.isoformat(timespec="seconds"), "episode_ts": ep["ts"], "defect": defect}
-            try:
-                own = metrics.own_models(name, ep)
-                by = judge.pick(exclude=own)
-                case = metrics._case(planted, metrics._written_files(name, planted),
-                                     metrics._provenance_evidence(name, planted),
-                                     metrics._prior_goals(metrics.judgments_for_stats(name), ep["ts"]),
-                                     followed=metrics._followed_surprise(name, planted))
-                verdict = judge.ask(metrics.JUDGE_SYSTEM, case, metrics.JUDGE_SCHEMA,
-                                    purpose=f"judge catch {name}", model=by)
-                metrics._check_ratings(verdict)
-                row.update(judge=by, verdict=verdict, **judge.independence(by, own),
-                           caught=_caught(defect, verdict))
-            except judge.JudgeError as e:
-                metrics.log(f"{name}: judge catch skipped: {e}")
-                row["error"] = str(e)
-            with path.open("a") as f:
-                f.write(json.dumps(row) + "\n")
-            return int("caught" in row)
-    return 0
+            case = metrics._case(planted, metrics._written_files(name, planted),
+                                 metrics._provenance_evidence(name, planted),
+                                 metrics._prior_goals(metrics.judgments_for_stats(name), ep["ts"]),
+                                 followed=metrics._followed_surprise(name, planted))
+            return {"episode_ts": ep["ts"], "defect": defect, "case": case, "own": metrics.own_models(name, ep)}
+    return None
 
 
 def line(name: str, now: datetime | None = None) -> str:

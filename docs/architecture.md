@@ -255,7 +255,12 @@ becomes ready or is filed. [Meeting access](meetings.md#instance-access).
 The operator can use the terminal, API, web UI, Telegram, or native apps.
 Conversation replies take priority over autonomous work on the same local model service.
 An instance pauses its cycle while replying and resumes it when the reply ends;
-a quiet open conversation does not prevent cycles.
+a quiet open conversation does not prevent cycles. The measurement after a cycle (`metrics.after_cycle`) holds the
+instance only while it reads: the judges' cases are read first (`judge_pending`, `judge_probe.prepare`), then the
+instance is lent to a waiting reply (`runner._YieldToReplies`) for the judge calls and the steps after them, and taken
+back before `check_probation`. Meanwhile its run lock says `measure` (`busy_with`), which a reply never asks to yield.
+One grader judges an instance's cycles at a time (`metrics._grading`, shared with `shaft stats`); the measurement does
+not wait for another, the next measurement judges what it left.
 
 A run is one sandboxed agent process with its own broker (`supervisor/runner.py`): the run lock, a snapshot of the
 approved code, and after it the checks (append-only journal, core pace, the gate on code) and the commit. A
