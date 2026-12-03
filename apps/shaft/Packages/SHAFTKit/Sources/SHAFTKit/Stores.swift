@@ -566,6 +566,8 @@ public final class ChatStore {
     public private(set) var said: String?
     /// The last action's failure (a refusal's message, or the network's).
     public private(set) var actionError: APIError?
+    /// A folder from the composer's Folder… is being shared or looked up: its mention is not in the draft yet.
+    public private(set) var sharingFolders = false
 
     @ObservationIgnored private weak var owner: InstancesStore?
     @ObservationIgnored private let watchFlag = WatchFlag()
@@ -786,6 +788,70 @@ public final class ChatStore {
 
     public func removeAttachment(_ id: String) {
         draft.attachments.removeAll { $0.id == id }
+    }
+
+    /// Folder… in the composer's + menu: let the instance read each of `paths` (folders on the server Mac) from its next
+    /// run — the reply to this message is one — as Settings → Access → Shared folders does, and name each in the draft
+    /// as `shared/<label>/`. Read-only, like every shared folder; already shared is no change. The composer does not
+    /// send while `sharingFolders`, so the message never leaves without the folders it names. False with `actionError`
+    /// set when a grant fails or the server does not share folders.
+    @discardableResult
+    public func shareFolders(_ paths: [String]) async -> Bool {
+        guard let client, canWrite, !paths.isEmpty, !sharingFolders else { return false }
+        sharingFolders = true
+        defer { sharingFolders = false }
+        do {
+            for path in paths {
+                let answer = try await client.grantAccess(instance, .folder(path))
+                guard let folders = answer.folders else {
+                    actionError = .transport(code: 0, message: "This server cannot share folders: update it first.")
+                    return false
+                }
+                guard let label = answer.granted?.label ?? SharedFolderReference.label(for: path, in: folders) else {
+                    actionError = .transport(code: 0, message: "Shared \(path), but could not tell its name under "
+                                             + "shared/: see Settings → Access.")
+                    return false
+                }
+                draft.text = SharedFolderReference.appending(label, to: draft.text)
+            }
+            actionError = nil
+            return true
+        } catch {
+            guard let error = APIError.from(error) else { return false }
+            actionError = error
+            owner?.report(error)
+            return false
+        }
+    }
+
+    /// A folder already shared, picked in Folder…'s list: named in the draft only while it is still shared (read again
+    /// now: another device may have stopped sharing it since the list was read). Never grants anything.
+    @discardableResult
+    public func mentionSharedFolder(_ folder: AccessResponse.SharedFolder) async -> Bool {
+        guard let client, canWrite, !sharingFolders else { return false }
+        sharingFolders = true
+        defer { sharingFolders = false }
+        do {
+            guard try await client.access(instance).folders?.contains(folder) == true else {
+                actionError = .transport(code: 0, message: "shared/\(folder.label)/ is no longer shared with "
+                                         + "\(instance).")
+                return false
+            }
+            draft.text = SharedFolderReference.appending(folder.label, to: draft.text)
+            actionError = nil
+            return true
+        } catch {
+            guard let error = APIError.from(error) else { return false }
+            actionError = error
+            owner?.report(error)
+            return false
+        }
+    }
+
+    /// The folders this instance reads now (Settings → Access → Shared folders); nil when the server has none to tell.
+    public func sharedFolders() async throws -> [AccessResponse.SharedFolder]? {
+        guard let client else { return nil }
+        return try await client.access(instance).folders
     }
 
     /// Where a draft attachment's copy is, for a preview.

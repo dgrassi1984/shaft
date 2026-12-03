@@ -122,6 +122,9 @@ class SetupTest(LocalTest):
                 core.remove_shared_folder(args[1], args[3] if len(args) == 4 else None)
             else:
                 core.add_shared_folder(args[1], args[2])
+                if self.during_grant:
+                    hook, self.during_grant = self.during_grant, None
+                    hook()
         if args[0] == "mail" and args[2] in ("grant", "grant-draft"):
             core.set_mail_grants(args[1], core.mail_grants(args[1]) + [
                 {"account": args[3], "label": args[4], "draft": args[2] == "grant-draft"}])
@@ -636,7 +639,11 @@ class AccessTest(SetupTest):
                 self.assertEqual(r.status, 200, r.body)
                 self.assertEqual(self.verbs(), want)
                 self.assertEqual({c["who"] for c in self.calls}, {"app iphone-app"})
-                self.assertEqual(set(json.loads(r.body)), set(self.get("/app/v1/access/wisp")))   # the fresh access
+                got = json.loads(r.body)
+                # the fresh access; a folder grant also names the folder it granted (the composer's Folder…)
+                granted = body["grant"] == "folder" and body["action"] == "grant"
+                self.assertEqual(set(got) - {"granted"}, set(self.get("/app/v1/access/wisp")))
+                self.assertEqual("granted" in got, granted)
 
     def test_folders_add_up_and_go_one_at_a_time(self):
         """Many shared folders (v0.108.0): a grant adds one instead of replacing the last, the access lists each with
@@ -649,14 +656,31 @@ class AccessTest(SetupTest):
         got = json.loads(self.grant(grant="folder", action="grant", what=str(b)).body)
         self.assertEqual(got["folders"], [{"label": "Notes", "path": str(a)}, {"label": "Notes-2", "path": str(b)}])
         self.assertEqual(got["folder"], str(a))
+        self.assertEqual(got["granted"], {"label": "Notes-2", "path": str(b)})
         got = json.loads(self.grant(grant="folder", action="revoke", what=str(a)).body)
         self.assertEqual(got["folders"], [{"label": "Notes-2", "path": str(b)}])   # keeps its label
+        self.assertNotIn("granted", got)
         got = json.loads(self.grant(grant="folder", action="revoke").body)
         self.assertEqual((got["folders"], got["folder"]), ([], None))
         self.grant(grant="folder", action="grant", what=str(a))
         self.calls.clear()   # "off" is the CLI's word for removing every folder: as a grant it is refused, not run
         self.error(self.grant(grant="folder", action="grant", what="off"), 400, "bad_request")
         self.assertEqual(self.calls, [])
+
+    def test_a_folder_grant_names_the_folder_it_granted_as_resolved_here(self):
+        """The composer's Folder… names the folder in the message by this answer's label. Bug class: the app matched the
+        path it sent against the list itself, so a path given another way (a symlink, a trailing /, ~ on the server)
+        or another device's grant landing meanwhile named the wrong folder."""
+        base = Path(tempfile.mkdtemp(prefix="shaft-share-")).resolve()
+        self.addCleanup(shutil.rmtree, base, True)
+        real, other = base / "real" / "Notes", base / "other"
+        real.mkdir(parents=True), other.mkdir()
+        (base / "link").symlink_to(real)
+        self.grant(grant="folder", action="grant", what=str(real))
+        self.during_grant = lambda: self.run_now(["share", "wisp", str(other)], who="app other")
+        got = json.loads(self.grant(grant="folder", action="grant", what=str(base / "link") + "/").body)
+        self.assertEqual(got["granted"], {"label": "Notes", "path": str(real)})   # already shared: the same entry
+        self.assertEqual([f["label"] for f in got["folders"]], ["Notes", "other"])
 
     def google_work(self):
         google._save_account("work", {"address": "me@example.com", "refresh_token": "r", "client": "work",

@@ -86,6 +86,7 @@ The instance writes its profile under `.browser/`, hidden from coder and trial c
 ### Shared folders
 
 `shaft share <name> <folder>…` grants read-only folders in the sandbox and in `run`, as many as you like.
+The apps grant them too, in Settings → Access and from the composer's + (Folder…), through the same Access API.
 `shaft share <name> off <folder>` removes one (by its path or its label), `shaft share <name> off` all of them. File
 tools show each folder as `shared/<label>/`, the label being the folder's name (`-2`, `-3`… when two share a name);
 `run` reads them at their real paths. The grants are kept in `.supervisor/tools/<name>.json`, not in its

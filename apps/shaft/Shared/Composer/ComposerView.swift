@@ -1,3 +1,6 @@
+#if os(macOS)
+import AppKit
+#endif
 import PhotosUI
 import SHAFTKit
 import SwiftUI
@@ -7,7 +10,7 @@ import UIKit
 #endif
 
 /// The composer (web-and-api.md, "The web UI"): one glass surface holding the ↩ Reply cards, each with its own answer,
-/// the files attached as chips, and the capsule of + (files, and the ways to send), the main field ("Anything else…"
+/// the files attached as chips, and the capsule of + (photos, files, a folder to share, paste, and the ways to send), the main field ("Anything else…"
 /// once a card waits) and Send, or Stop while a reply runs and nothing waits to be sent (`ComposerAction`). With
 /// something to send, a chevron beside Send opens "More ways to send", as on the web: Queue after reply (only while
 /// replying) and Next cycle with when that is. On iOS, a long press on Send also opens these choices.
@@ -30,6 +33,8 @@ struct ComposerView: View {
     @State private var picking = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var importing = false
+    /// Folder… where the server Mac's folders cannot be browsed from here (ShareFolderSheet).
+    @State private var choosingFolder = false
     @State private var sending = false
     @State private var stopping = false
     @State private var dictation = ComposerDictation()
@@ -126,11 +131,13 @@ struct ComposerView: View {
                 for url in urls { chat.attach(fileAt: url) }
             }
         }
-        .onChange(of: picking || importing) { _, covered in screen.composerCovered = covered }
+        .sheet(isPresented: $choosingFolder) { ShareFolderSheet(chat: chat, instance: screen.instance) }
+        .onChange(of: picking || importing || choosingFolder) { _, covered in screen.composerCovered = covered }
         .onDisappear { screen.composerCovered = false }
         .onChange(of: screen.dismissRequest) {
             picking = false
             importing = false
+            choosingFolder = false
         }
         .onChange(of: screen.sendRequest) { _, mode in
             guard let mode else { return }
@@ -211,7 +218,8 @@ struct ComposerView: View {
     private var attachMenu: some View {
         Menu {
             Button { picking = true } label: { Label("Photos", systemImage: "photo.on.rectangle") }
-            Button { importing = true } label: { Label("Files", systemImage: "folder") }
+            Button { importing = true } label: { Label("Files", systemImage: "doc") }
+            Button(action: addFolder) { Label("Folder…", systemImage: "folder.badge.plus") }
             PasteButton(supportedContentTypes: [.image, .data]) { providers in
                 Task { _ = await ItemImport.attach(providers, to: chat) }
             }
@@ -228,6 +236,30 @@ struct ComposerView: View {
         .iconMenu()
         .accessibilityLabel("Attach files")
         .accessibilityHint("Also Queue after reply and Next cycle")
+    }
+
+    /// Folder… (+ menu): share a folder with the instance, read-only, and name it in the message as shared/<label>/.
+    /// The Mac on the server's own loopback picks it in the open panel; anywhere else the folder is on another machine,
+    /// so ShareFolderSheet offers the folders already shared and a server path.
+    private func addFolder() {
+        #if os(macOS)
+        if PairingLoss.isLoopback(store.client.credential.baseURL) {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = true
+            panel.canCreateDirectories = false
+            panel.prompt = String(localized: "Share")
+            panel.message = String(localized: "Choose folders \(screen.instance) may read. It can never change them.")
+            let chat = chat
+            panel.begin { response in
+                guard response == .OK, !panel.urls.isEmpty else { return }
+                Task { await chat.shareFolders(panel.urls.map(\.path)) }
+            }
+            return
+        }
+        #endif
+        choosingFolder = true
     }
 
     /// 🎙: tap starts dictating (stop while it listens); its menu picks the language.
@@ -409,7 +441,8 @@ struct ComposerView: View {
     }
 
     private func send(_ mode: SendMode) {
-        guard !chat.draft.isEmpty, !sending else { return }
+        // A folder from Folder… still on its way into the draft goes with this message, never with the next.
+        guard !chat.draft.isEmpty, !sending, !chat.sharingFolders else { return }
         sending = true
         #if os(macOS)
         // Sent from a card's answer, whose card goes with the send: the keyboard stays in the composer.

@@ -1788,7 +1788,14 @@ def _set_access(req: Request, n: str) -> Response:
         ok, said = actions.run_now(args, who=who)
         if not ok:
             raise Refusal(409, "refused", said)
-    return _json(200, setup.access(n))
+    answer = setup.access(n)
+    if data["grant"] == "folder" and data["action"] == "grant":
+        # the folder this request named, as the grant resolved it here: what the composer's Folder… names in its
+        # message (shared/<label>/), never a guess from the list, which another device's grant may have grown meanwhile
+        path = str(core.check_shared_folder(data["what"]))
+        label = next((lbl for lbl, held in core.shared_folders(n).items() if str(held) == path), None)
+        answer["granted"] = {"label": label, "path": path} if label else None
+    return _json(200, answer)
 
 
 def _google_account(alias: str, scope: str):
