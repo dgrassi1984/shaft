@@ -222,8 +222,9 @@ class ConsultStatsTest(unittest.TestCase):
         self.write_episodes([ep])
         self.assertEqual(metrics.consulted_vendors("x", ep), {"deepseek"})
         self.assertEqual(consultstats.vendor(judge.JUDGE2_MODEL), "deepseek")   # today's second judge
-        self.assertIn("vendor(judge.JUDGE2_MODEL) in consulted_vendors(name, ep)",
-                      Path(metrics.__file__).read_text())   # the gate sits where the second judge is queued
+        source = Path(metrics.__file__).read_text()
+        self.assertIn('vendor(judge.JUDGE2_MODEL) in c["consulted"]', source)   # the gate sits where the second
+        self.assertIn("consulted=consulted_vendors(name, ep)", source)          # judge is queued, on what was read
 
     def test_review_line(self):
         self.assertEqual(consultstats.review_line("x"), "")

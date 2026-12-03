@@ -210,8 +210,8 @@ class WaitReasonsTest(unittest.TestCase):
             w.mark("another thread «Mail»")
             w.mark("measure since 14:02")
             w.mark("start-up")
-            line = w.line("thelos", "Budget")
-        self.assertEqual(line, "thelos: reply «Budget» started after waiting 135s: another thread «Mail» 40s, "
+            line = w.line("ember", "Budget")
+        self.assertEqual(line, "ember: reply «Budget» started after waiting 135s: another thread «Mail» 40s, "
                                "measure since 14:02 90s, start-up 5s")
 
 

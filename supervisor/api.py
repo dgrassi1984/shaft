@@ -142,7 +142,7 @@ class ReplyQueue:
 
 class Waits:
     """What one reply waited for before its agent started, and for how long, in order: logged once per reply
-    ('thelos: reply «Budget» waited 95s: another thread «Mail» 40s, measure since 14:02 50s, start-up 5s'), so a
+    ('ember: reply «Budget» waited 95s: another thread «Mail» 40s, measure since 14:02 50s, start-up 5s'), so a
     slow answer says whether another thread, a cycle pausing, a measurement or the start-up held it."""
 
     def __init__(self):

@@ -50,7 +50,9 @@ class PushbackTest(unittest.TestCase):
         return path
 
     def snapshot(self):
-        return {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        # sup/locks/ holds the graders' lock (metrics._grading): a lock file, never a record
+        return {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()
+                and "locks" not in p.relative_to(self.root).parts}
 
     def test_prompt_rule_in_talk_api_live(self):
         """#141: every acting mode requires evidence-based disagreement without a quota."""
