@@ -90,6 +90,22 @@ struct MacLayoutPinTests {
         #expect(!(try source("Shared/Chat/ChatScreen.swift")).contains("minWidth: 480, minHeight: 560"))
     }
 
+    @Test("A pane change dropped what a pane's rows held: a refused edit, a running access change, a voice error")
+    func instanceSettingsStateOutlivesItsPane() throws {
+        let view = try source("Shared/Settings/InstanceSettingsView.swift")
+        // A refused Wake interval stays with its message: the draft is the store's, not the row's.
+        #expect(!view.contains("@State private var draft: String?"))
+        #expect(view.contains("store.inputErrors[field] = \"Enter a whole number of minutes, 0 or more.\""))
+        // A grant still saving keeps Access locked when it is opened again.
+        #expect(view.contains("@State private var accessSaving = false"))
+        #expect(view.contains("@Binding var saving: Bool"))
+        // Clear or Accept failing after Voice was left shows its error on return.
+        #expect(view.contains("@State private var voice = VoiceSettingsModel()"))
+        #expect(!view.contains("@State private var rowErrors"))
+        // iOS: a pane that went away is no longer the chosen one.
+        #expect(view.contains("pane.flatMap { shown.contains($0) ? $0 : nil }"))
+    }
+
     @Test func settingsActionsAreText() throws {
         let settings = try source("Shared/Settings/SettingsView.swift")
         #expect(settings.components(separatedBy: ".rowTextButton()").count == 4)

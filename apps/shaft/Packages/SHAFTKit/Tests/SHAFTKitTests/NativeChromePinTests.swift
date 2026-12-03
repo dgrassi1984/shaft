@@ -423,9 +423,9 @@ struct NativeChromePinTests {
         #expect(source.contains("@FocusState private var focused: Bool"))
         #expect(source.contains(".onChange(of: focused) { if !focused { submit() } }"))
         #expect(source.contains(".onDisappear(perform: submit)"))
-        #expect(source.contains("guard let text = draft, text != serverText else { return }"))
-        #expect(source.contains("if await store.save(field, value: value), draft == text { draft = nil }"))
-        #expect(!source.contains(".onChange(of: serverText) { draft = nil }"))
+        #expect(source.contains("guard let text = store.drafts[field], text != serverText else { return }"))
+        #expect(source.contains("if await store.save(field, value: value), store.drafts[field] == text { store.drafts[field] = nil }"))
+        #expect(!source.contains(".onChange(of: serverText) { store.drafts[field] = nil }"))
         #expect(source.contains(".keyboardType(field == .wakeInterval ? .numberPad : field == .cloudCap ? .decimalPad : .default)"))
     }
 

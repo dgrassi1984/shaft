@@ -70,6 +70,10 @@ struct InstanceSettingsView: View {
     @State private var accessError: String?
     @State private var accessChangeError: String?
     @State private var confirmingRestart: String?
+    /// The sheet's, not a pane's: a change still running when its pane is left keeps the others locked out, and the
+    /// Voice pane's last results are there when it comes back.
+    @State private var accessSaving = false
+    @State private var voice = VoiceSettingsModel()
     #if os(macOS)
     @AppStorage(InstanceSettingsPane.storageKey) private var rawPane = InstanceSettingsPane.general.rawValue
     #else
@@ -152,7 +156,8 @@ struct InstanceSettingsView: View {
             return shown.contains(stored) ? stored : .general
         }, set: { if let pane = $0 { rawPane = pane.rawValue } })
         #else
-        $pane
+        // A pane that went away (Watches, when the server stops offering any) is no longer chosen.
+        Binding(get: { pane.flatMap { shown.contains($0) ? $0 : nil } }, set: { pane = $0 })
         #endif
     }
 
@@ -214,10 +219,10 @@ struct InstanceSettingsView: View {
             switch pane {
             case .general: general(settings)
             case .model: model(settings)
-            case .voice: VoiceSettingsSection(store: store, client: instances.client, settings: settings)
+            case .voice: VoiceSettingsSection(store: store, client: instances.client, settings: settings, model: voice)
             case .access:
                 InstanceAccessSection(client: instances.client, instance: store.instance,
-                                      access: $access, error: $accessError,
+                                      access: $access, error: $accessError, saving: $accessSaving,
                                       changeError: $accessChangeError, load: loadAccess)
             case .watches: watches(settings)
             case .server: ServerSection(store: services, confirming: $confirmingRestart)
@@ -380,9 +385,9 @@ private struct InstanceAccessSection: View {
     let instance: String
     @Binding var access: AccessResponse?
     @Binding var error: String?
+    @Binding var saving: Bool
     @Binding var changeError: String?
     let load: () async -> Void
-    @State private var saving = false
     @State private var folderPath = ""
 
     var body: some View {
@@ -758,8 +763,6 @@ private struct SettingTextRow: View {
     let store: InstanceSettingsStore
     let field: SettingField
     let label: String
-    @State private var draft: String?
-    @State private var inputError: String?
     @FocusState private var focused: Bool
 
     private var serverText: String {
@@ -776,7 +779,7 @@ private struct SettingTextRow: View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
             HStack {
                 LabeledContent(label) {
-                    TextField(label, text: Binding(get: { draft ?? serverText }, set: { draft = $0; inputError = nil }), prompt: Text(field == .cloudCap ? "Default" : field == .operatorName ? "Not set" : label))
+                    TextField(label, text: Binding(get: { store.drafts[field] ?? serverText }, set: { store.drafts[field] = $0; store.inputErrors[field] = nil }), prompt: Text(field == .cloudCap ? "Default" : field == .operatorName ? "Not set" : label))
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
                         .focused($focused)
@@ -791,19 +794,19 @@ private struct SettingTextRow: View {
                 }
                 if store.saving == field { ProgressView().controlSize(.small) }
             }
-            if let inputError { Text(inputError).font(.footnote).foregroundStyle(Color.warning) }
+            if let inputError = store.inputErrors[field] { Text(inputError).font(.footnote).foregroundStyle(Color.warning) }
         }
         .onChange(of: focused) { if !focused { submit() } }
         .onDisappear(perform: submit)
     }
 
     private func submit() {
-        guard let text = draft, text != serverText else { return }
+        guard let text = store.drafts[field], text != serverText else { return }
         let value: SettingValue
         switch field {
         case .wakeInterval:
             guard let minutes = Int(text.trimmingCharacters(in: .whitespaces)), minutes >= 0 else {
-                inputError = "Enter a whole number of minutes, 0 or more."
+                store.inputErrors[field] = "Enter a whole number of minutes, 0 or more."
                 return
             }
             value = .int(minutes)
@@ -812,7 +815,7 @@ private struct SettingTextRow: View {
             if amount.isEmpty { value = .null }
             else {
                 guard let dollars = Double(amount), dollars.isFinite else {
-                    inputError = "Enter a dollar amount."
+                    store.inputErrors[field] = "Enter a dollar amount."
                     return
                 }
                 value = .double(dollars)
@@ -820,9 +823,19 @@ private struct SettingTextRow: View {
         default: value = .string(text)
         }
         Task {
-            if await store.save(field, value: value), draft == text { draft = nil }
+            if await store.save(field, value: value), store.drafts[field] == text { store.drafts[field] = nil }
         }
     }
+}
+
+/// What the Voice pane loaded and what its last actions reported, kept across pane changes.
+@Observable
+@MainActor
+final class VoiceSettingsModel {
+    var voices: VoicesResponse?
+    var loadError: String?
+    var rowErrors: [String: String] = [:]
+    var pending: String?
 }
 
 /// The shared voice preferences and proposals, with failures kept beside the action that failed.
@@ -830,10 +843,8 @@ private struct VoiceSettingsSection: View {
     let store: InstanceSettingsStore
     let client: APIClient
     let settings: InstanceSettings
-    @State private var voices: VoicesResponse?
-    @State private var loadError: String?
-    @State private var rowErrors: [String: String] = [:]
-    @State private var pending: String?
+    /// Owned by the settings sheet: an action still running when its pane is left reports here, seen on return.
+    let model: VoiceSettingsModel
     @State private var picking: VoiceLanguage?
     @State private var rejecting: String?
     @State private var reason = ""
@@ -853,7 +864,7 @@ private struct VoiceSettingsSection: View {
             }
             .sheet(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } })) {
                 if let language = picking {
-                    VoicePicker(client: client, instance: store.instance, language: language) { voices = $0 }
+                    VoicePicker(client: client, instance: store.instance, language: language) { model.voices = $0 }
                         .sheetFrame()
                 }
             }
@@ -874,14 +885,14 @@ private struct VoiceSettingsSection: View {
                 }
                 errorRow(SettingField.voiceEffort.rawValue)
             }
-            if let voices {
+            if let voices = model.voices {
                 ForEach(VoiceLanguage.allCases, id: \.self) { language in
                     languageRow(language, voices: voices)
                 }
                 ForEach(voices.proposals.filter { $0.state == "open" }, id: \.id) { proposal in
                     proposalRow(proposal)
                 }
-            } else if let loadError {
+            } else if let loadError = model.loadError {
                 Text(loadError).foregroundStyle(Color.warning)
                 Button("Retry voices") { Task { await load() } }
             } else {
@@ -889,7 +900,7 @@ private struct VoiceSettingsSection: View {
             }
         }
         .listRowBackground(Color.elevated)
-        .disabled(pending != nil)
+        .disabled(model.pending != nil)
     }
 
     private func effortLabel(_ value: String) -> String {
@@ -940,50 +951,50 @@ private struct VoiceSettingsSection: View {
 
     @ViewBuilder
     private func errorRow(_ key: String) -> some View {
-        if let error = rowErrors[key] { Text(error).font(.footnote).foregroundStyle(Color.warning) }
-        if pending == key { ProgressView().controlSize(.small) }
+        if let error = model.rowErrors[key] { Text(error).font(.footnote).foregroundStyle(Color.warning) }
+        if model.pending == key { ProgressView().controlSize(.small) }
     }
 
     private func save(_ field: SettingField, value: String) {
-        pending = field.rawValue
-        rowErrors[field.rawValue] = nil
+        model.pending = field.rawValue
+        model.rowErrors[field.rawValue] = nil
         Task {
-            defer { pending = nil }
+            defer { model.pending = nil }
             if !(await store.save(field, value: .string(value))) {
-                rowErrors[field.rawValue] = store.saveError
+                model.rowErrors[field.rawValue] = store.saveError
             }
         }
     }
 
     private func load() async {
         do {
-            voices = try await client.voices(store.instance)
-            loadError = nil
-        } catch { loadError = APIError.from(error)?.message }
+            model.voices = try await client.voices(store.instance)
+            model.loadError = nil
+        } catch { model.loadError = APIError.from(error)?.message }
     }
 
     private func clear(_ language: VoiceLanguage) {
-        pending = language.rawValue
-        rowErrors[language.rawValue] = nil
+        model.pending = language.rawValue
+        model.rowErrors[language.rawValue] = nil
         Task {
-            defer { pending = nil }
-            do { voices = try await client.clearVoice(store.instance, language: language.rawValue) }
-            catch { rowErrors[language.rawValue] = APIError.from(error)?.message }
+            defer { model.pending = nil }
+            do { model.voices = try await client.clearVoice(store.instance, language: language.rawValue) }
+            catch { model.rowErrors[language.rawValue] = APIError.from(error)?.message }
         }
     }
 
     private func decide(_ proposal: VoicesResponse.Proposal, accept: Bool) {
-        pending = proposal.id
-        rowErrors[proposal.id] = nil
+        model.pending = proposal.id
+        model.rowErrors[proposal.id] = nil
         let rejectionReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
-            defer { pending = nil }
+            defer { model.pending = nil }
             do {
-                voices = try await client.decideVoiceProposal(store.instance, id: proposal.id, accept: accept,
+                model.voices = try await client.decideVoiceProposal(store.instance, id: proposal.id, accept: accept,
                     reason: accept || rejectionReason.isEmpty ? nil : rejectionReason)
                 rejecting = nil
                 reason = ""
-            } catch { rowErrors[proposal.id] = APIError.from(error)?.message }
+            } catch { model.rowErrors[proposal.id] = APIError.from(error)?.message }
         }
     }
 }
