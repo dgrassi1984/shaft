@@ -433,6 +433,7 @@ class Channel(planchannel.Channel):
                 raise self.failure('Claude rate limit rejected')
             unified = info.get('unifiedWindows') or {}
             weekly = unified.get('seven_day')
+            previous_windows = (STATE.rate or {}).get('windows') or []
             if weekly is not None:
                 utilization = weekly['utilization']
                 if not isinstance(utilization, (int, float)) or not 0 <= utilization <= 1:
@@ -442,13 +443,13 @@ class Channel(planchannel.Channel):
             if STATE.rate is not None:
                 # Every window the plan reports (five_hour beside seven_day), for the Usage section; the cap reads
                 # the weekly one only.
-                kept = {w['window_mins']: w for w in STATE.rate.get('windows') or [] if isinstance(w, dict)}
+                kept = {w['window_mins']: w for w in previous_windows if isinstance(w, dict)}
                 for name, window in unified.items():
                     mins = CLAUDE_WINDOWS.get(name)
                     use = window.get('utilization') if isinstance(window, dict) else None
                     if mins and isinstance(use, (int, float)) and 0 <= use <= 1:
-                        kept[mins] = {'used_percent': round(use * 100), 'window_mins': mins,
-                                      'resets_at': window.get('resetsAt')}
+                        reset = STATE.rate['resets_at'] if name == 'seven_day' else window.get('resetsAt')
+                        kept[mins] = {'used_percent': round(use * 100), 'window_mins': mins, 'resets_at': reset}
                 STATE.rate = {**STATE.rate, 'windows': sorted(kept.values(), key=lambda w: w['window_mins'])}
             return
         turn = self._turn

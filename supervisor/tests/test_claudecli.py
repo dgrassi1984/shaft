@@ -476,6 +476,21 @@ class MappingTest(unittest.TestCase):
         with self.c._cv:
             self.c._dispatch(message)
 
+    def test_weekly_rate_update_keeps_short_window_and_reset(self):
+        # A weekly-only event dropped the earlier 5-hour window and lost the fallback reset in the weekly entry.
+        five = {'used_percent': 25, 'window_mins': 300, 'resets_at': 111}
+        weekly = {'used_percent': 87, 'window_mins': 10080, 'resets_at': 333}
+        with mock.patch.object(claude.STATE, 'rate', None):
+            self.dispatch({'type': 'rate_limit_event', 'rate_limit_info': {
+                'unifiedWindows': {'five_hour': {'utilization': 0.25, 'resetsAt': 111}}}})
+            self.assertIsNone(claude.STATE.rate)
+            self.dispatch({'type': 'rate_limit_event', 'rate_limit_info': {'unifiedWindows': {
+                'five_hour': {'utilization': 0.25, 'resetsAt': 111},
+                'seven_day': {'utilization': 0.5, 'resetsAt': 222}}}})
+            self.dispatch({'type': 'rate_limit_event', 'rate_limit_info': {
+                'resetsAt': 333, 'unifiedWindows': {'seven_day': {'utilization': 0.87}}}})
+            self.assertEqual(claude.STATE.rate, {**weekly, 'windows': [five, weekly]})
+
     def response(self, ident='a', blocks=None):
         self.dispatch({'type': 'assistant', 'message': {'id': ident, 'content': blocks or [
             {'type': 'tool_use', 'name': 'mcp__shaft__echo'}], 'usage': {

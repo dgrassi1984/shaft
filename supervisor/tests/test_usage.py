@@ -1,13 +1,17 @@
 """What an instance's model consumed and what its provider says is left (usage.py, GET /app/v1/usage/<n>)."""
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import os
 import shutil
 import tempfile
 import time
 import unittest
+import urllib.response
 from datetime import date
+from email.message import Message
 from pathlib import Path
 from unittest import mock
 
@@ -66,6 +70,21 @@ class UsageTest(unittest.TestCase):
         self.assertAlmostEqual(today["usd"], 0.004702)
         self.assertEqual([m["model"] for m in today["models"]],
                          ["openrouter/deepseek/deepseek-v4.1-flash", "claude-haiku-5-5"])
+
+    def test_only_model_calls_are_counted_by_price(self):
+        # Late usage and zero-token parallel rows inflated price-category counts.
+        ts = "2026-12-03T10:00:00"
+        model = "claudecode/claude-opus-5-5"
+        self.write(row(ts, model=model, api_equivalent_usd=0.25),
+                   row(ts, model=model, input_tokens=0, output_tokens=0, cached_input_tokens=0, api_equivalent_usd=0),
+                   row(ts, model=model, stop_reason="late_usage", api_equivalent_usd=0.125))
+        today = self.period("today")
+        self.assertEqual((today["calls"], today["plan_calls"], today["api_equivalent_calls"]), (1, 1, 1))
+        self.assertEqual(today["api_equivalent_usd"], 0.375)
+        self.write(row(ts, model="self-hosted", stop_reason="late_usage"),
+                   row(ts, usd=0.5, stop_reason="late_usage"))
+        today = self.period("today")
+        self.assertEqual((today["unpriced_calls"], today["priced_calls"], today["usd"]), (0, 0, 0.5))
 
     def test_periods_other_instances_and_plan_equivalents(self):
         self.write(row("2026-12-03T08:00:00"), row("2026-11-28T08:00:00"), row("2026-11-04T08:00:00"),
@@ -152,19 +171,57 @@ class UsageTest(unittest.TestCase):
         body = {"data": {"limit": 50, "limit_remaining": 12.5, "usage": 37.5, "usage_daily": 1.25,
                          "usage_weekly": 6, "usage_monthly": 20, "limit_reset": "monthly"}}
         with mock.patch("supervisor.core.secrets_env", return_value={"OPENROUTER_API_KEY": "k"}), \
-                mock.patch("urllib.request.urlopen", return_value=Reply(body)) as opened:
+                mock.patch("urllib.request.build_opener") as build_opener:
+            opened = build_opener.return_value.open
+            opened.return_value = Reply(body)
             a = usage.openrouter_allowance(now=1000)
             usage.openrouter_allowance(now=1000 + usage.KEY_TTL_S - 1)
         self.assertEqual(opened.call_count, 1)
         self.assertEqual((a["limit_usd"], a["remaining_usd"], a["used_today_usd"]), (50, 12.5, 1.25))
         self.assertEqual(opened.call_args[0][0].get_header("Authorization"), "Bearer k")
         with mock.patch("supervisor.core.secrets_env", return_value={"OPENROUTER_API_KEY": "k"}), \
-                mock.patch("urllib.request.urlopen", side_effect=OSError("down")):
+                mock.patch("urllib.request.HTTPSHandler.https_open", side_effect=OSError("down")):
             failed = usage.openrouter_allowance(now=1000 + usage.KEY_TTL_S + 1)
         self.assertIn("OpenRouter did not say", failed["error"])
         usage._key_cache.clear()
         with mock.patch("supervisor.core.secrets_env", return_value={}):
             self.assertIn("no OPENROUTER_API_KEY", usage.openrouter_allowance(now=0)["error"])
+
+    def test_openrouter_invalid_data_returns_an_error(self):
+        # Non-object data raised AttributeError instead of returning an allowance error.
+        reply = urllib.response.addinfourl(io.BytesIO(b'{"data":[1]}'), Message(), usage.KEY_API, 200)
+        reply.msg = "OK"
+        with mock.patch("supervisor.core.secrets_env", return_value={"OPENROUTER_API_KEY": "test-key"}), \
+                mock.patch("urllib.request.HTTPSHandler.https_open", return_value=reply):
+            self.assertIn("ValueError", usage.openrouter_allowance(now=0)["error"])
+
+    def test_openrouter_incomplete_read_returns_an_error(self):
+        # IncompleteRead escaped the allowance error handler.
+        with mock.patch("supervisor.core.secrets_env", return_value={"OPENROUTER_API_KEY": "test-key"}), \
+                mock.patch("urllib.request.HTTPSHandler.https_open", side_effect=http.client.IncompleteRead(b"")):
+            self.assertIn("IncompleteRead", usage.openrouter_allowance(now=0)["error"])
+
+    def test_openrouter_errors_redact_the_key(self):
+        # Transport error text could expose the key in the allowance response.
+        key = "test-key"
+        with mock.patch("supervisor.core.secrets_env", return_value={"OPENROUTER_API_KEY": key}), \
+                mock.patch("urllib.request.HTTPSHandler.https_open", side_effect=OSError(f"failed for {key}")):
+            error = usage.openrouter_allowance(now=0)["error"]
+        self.assertIn("failed for …", error)
+        self.assertNotIn(key, error)
+
+    def test_openrouter_refuses_redirects(self):
+        # Following a redirect could forward the Authorization header.
+        headers = Message()
+        headers["Location"] = "https://example.invalid/redirect"
+        redirect = urllib.response.addinfourl(io.BytesIO(), headers, usage.KEY_API, 302)
+        redirect.msg = "Found"
+        with mock.patch("supervisor.core.secrets_env", return_value={"OPENROUTER_API_KEY": "test-key"}), \
+                mock.patch("urllib.request.HTTPSHandler.https_open",
+                           side_effect=[redirect, OSError("followed redirect")]) as opened:
+            error = usage.openrouter_allowance(now=0)["error"]
+        self.assertEqual(opened.call_count, 1)
+        self.assertIn("HTTPError: HTTP Error 302", error)
 
     def test_token_words(self):
         self.assertEqual([usage.tokens(n) for n in (999, 1000, 253944, 104760522, 1_500_000_000)],

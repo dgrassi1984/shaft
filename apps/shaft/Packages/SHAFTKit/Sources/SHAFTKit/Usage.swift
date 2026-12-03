@@ -88,7 +88,8 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
 
     public struct Cap: Codable, Sendable, Equatable {
         public var dailyUsd: Double
-        public var spentTodayUsd: Double
+        public var spentTodayUsd: Double?
+        public var error: String?
     }
 }
 

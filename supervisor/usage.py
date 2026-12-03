@@ -20,11 +20,11 @@ minutes). The other providers report none.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import threading
 import time
-import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
 
@@ -57,7 +57,8 @@ def _add(totals: dict, r: dict) -> None:
     out = r.get("output_tokens") if isinstance(r.get("output_tokens"), int) else 0
     # A late usage report books tokens of a call already counted; a row with no tokens and no error is one of a
     # turn's parallel tool calls, not a model call of its own.
-    if r.get("stop_reason") != "late_usage" and (prompt or out):
+    call = r.get("stop_reason") != "late_usage" and bool(prompt or out)
+    if call:
         totals["calls"] += 1
     if r.get("error"):
         totals["errors"] += 1
@@ -67,15 +68,15 @@ def _add(totals: dict, r: dict) -> None:
     usd = r.get("usd")
     if isinstance(usd, (int, float)) and not isinstance(usd, bool):
         totals["usd"] += usd
-        totals["priced_calls"] += 1
-    elif prompt or out:
+        totals["priced_calls"] += call
+    elif call:
         # A plan call bills nothing per call (a plan model's fallback to the cloud is priced, above); anything else
         # without a price (a self-hosted model) is said as such.
         totals["plan_calls" if planchannel.prefix(r["model"]) else "unpriced_calls"] += 1
     eq = r.get("api_equivalent_usd")
     if isinstance(eq, (int, float)) and not isinstance(eq, bool):
         totals["api_equivalent_usd"] += eq
-        totals["api_equivalent_calls"] += 1
+        totals["api_equivalent_calls"] += call
 
 
 def _blank() -> dict:
@@ -206,6 +207,11 @@ def plan_allowance(prefix: str) -> dict:
 _key_cache: dict = {}
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def openrouter_allowance(now: float | None = None) -> dict:
     """The OpenRouter key's credit limit and use (GET /api/v1/key), asked at most every KEY_TTL_S."""
     now = time.monotonic() if now is None else now
@@ -218,8 +224,12 @@ def openrouter_allowance(now: float | None = None) -> dict:
     else:
         try:
             req = urllib.request.Request(KEY_API, headers={"Authorization": f"Bearer {key}"})
-            with urllib.request.urlopen(req, timeout=8) as r:
-                data = (json.loads(r.read()) or {}).get("data") or {}
+            opener = urllib.request.build_opener(_NoRedirect())
+            with opener.open(req, timeout=8) as r:
+                body = json.loads(r.read())
+            data = body.get("data") if isinstance(body, dict) else None
+            if not isinstance(data, dict):
+                raise ValueError("expected an object in OpenRouter response data")
             num = lambda k: data.get(k) if isinstance(data.get(k), (int, float)) and not isinstance(data.get(k), bool) \
                 else None
             answer = {"kind": "credit", "provider": "OpenRouter", "limit_usd": num("limit"),
@@ -228,9 +238,10 @@ def openrouter_allowance(now: float | None = None) -> dict:
                       "used_month_usd": num("usage_monthly"),
                       "limit_reset": data.get("limit_reset") if isinstance(data.get("limit_reset"), str) else None,
                       "as_of": time.time()}
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (http.client.HTTPException, OSError, ValueError) as e:
+            error = f"OpenRouter did not say: {type(e).__name__}: {e}".replace(key, "…")
             answer = {"kind": "credit", "provider": "OpenRouter",
-                      "error": f"OpenRouter did not say: {type(e).__name__}: {e}"}
+                      "error": error}
     _key_cache["answer"] = (now, answer)
     return answer
 
@@ -251,8 +262,13 @@ def summary(instance: str, cfg: dict | None = None, today: date | None = None) -
     cfg = core.instance_config(instance) if cfg is None else cfg
     model = cfg.get("LLM_MODEL", "")
     rows, bad = periods(instance, today)
+    cap = {"daily_usd": cloudllm.daily_cap(instance), "spent_today_usd": None}
+    try:
+        cap["spent_today_usd"] = round(cloudllm.spent_today(instance), 6)
+    except (ValueError, KeyError) as e:
+        cap["error"] = f"{type(e).__name__}: {e}"
     return {"instance": instance, "model": model, "periods": rows, "allowance": allowance(model),
-            "cap": {"daily_usd": cloudllm.daily_cap(instance), "spent_today_usd": round(cloudllm.spent_today(instance), 6)},
+            "cap": cap,
             "unreadable_rows": bad, "generated_at": datetime.now().astimezone().isoformat(timespec="seconds")}
 
 

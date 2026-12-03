@@ -1419,7 +1419,7 @@ It is read-only and is not a setting: the Model pane reads it when it opens.
 | `instance`, `model` | str: the instance and its `LLM_MODEL` now |
 | `periods` | list, in this order: `today`, `7 days`, `30 days` (each counting today). Each has `label`, `days`, `since` (a date, `YYYY-MM-DD`), `calls`, `errors`, `input_tokens`, `cached_tokens`, `output_tokens`, `usd`, `priced_calls`, `plan_calls` (on a subscription plan: no charge per call), `unpriced_calls` (no price at all, e.g. self-hosted), `api_equivalent_usd`, `api_equivalent_calls`, and `models`: the same counts per model, busiest first, only when the period saw more than one model (else `[]`) |
 | `allowance` | null when the provider reports nothing (the Claude API, self-hosted and local models); else an object, below |
-| `cap` | `{"daily_usd": float, "spent_today_usd": float}`, the instance's daily cloud cap |
+| `cap` | `{"daily_usd": float, "spent_today_usd": float}`, the instance's daily cloud cap; when the ledger cannot be read, `spent_today_usd` is null and `error` says why |
 | `unreadable_rows` | int: ledger lines that could not be read and are not counted |
 | `generated_at` | RFC 3339 time with offset |
 

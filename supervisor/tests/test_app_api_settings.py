@@ -28,6 +28,7 @@ class SettingsTest(AppTest):
         (self.tmpl / "config.env").write_text(TEMPLATE)
         self.command = mock.Mock(side_effect=self.run_command)
         self.guard = mock.Mock(return_value="")
+        self.spent_today = mock.patch.object(cloudllm, "spent_today", return_value=0.25)
         for p in (mock.patch.object(opconfig, "TEMPLATE", self.tmpl),
                   mock.patch.object(opconfig, "_commit", return_value=False),
                   mock.patch.object(opconfig, "log"),
@@ -39,7 +40,7 @@ class SettingsTest(AppTest):
                   mock.patch.object(core, "instance_names", return_value=["wisp"]),
                   mock.patch.object(actions, "service_guard", self.guard),
                   mock.patch.object(actions, "run_now", self.command),
-                  mock.patch.object(cloudllm, "spent_today", return_value=0.25),
+                  self.spent_today,
                   mock.patch.object(opconfig, "model_choices", return_value=[
                       {"model": "new-model", "label": "New model", "base_url": self.fake}]),
                   mock.patch.object(opconfig, "base_url_for", side_effect=lambda m: "broker" if m == "new-model" else None)):
@@ -113,6 +114,20 @@ class SettingsTest(AppTest):
         self.assertEqual([(w["name"], w["used_percent"]) for w in u["allowance"]["windows"]], [("week", 3)])
         self.assertEqual(u["cap"]["spent_today_usd"], 0.25)
         self.assertEqual(self.api("/app/v1/usage/nobody").status, 404)
+
+    def test_usage_route_reports_cap_error_for_unreadable_ledger(self):
+        # Spend parsing raised before the usage route could return its unreadable row count.
+        path = self.sup / "cloud_usage.jsonl"
+        (self.root / "config.env").write_text('LLM_MODEL="local/model"\n')
+        self.spent_today.stop()
+        for line, error in (("{torn\n", "JSONDecodeError:"), ("{}\n", "KeyError: 'instance'")):
+            with self.subTest(error=error):
+                path.write_text(line)
+                with mock.patch.object(cloudllm, "USAGE", path):
+                    u = self.get("/app/v1/usage/wisp")
+                self.assertEqual(u["unreadable_rows"], 1)
+                self.assertIsNone(u["cap"]["spent_today_usd"])
+                self.assertTrue(u["cap"]["error"].startswith(error), u["cap"])
 
     def test_get_exact_contract_and_no_secret_or_base_url(self):
         r = self.api("/app/v1/settings/wisp")

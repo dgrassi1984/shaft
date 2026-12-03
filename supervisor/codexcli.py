@@ -276,18 +276,19 @@ def _limits(value: dict) -> bool:
     windows = {}
     for key in ("primary", "secondary"):
         window = limits.get(key) or {}
-        if isinstance(window.get("windowDurationMins"), int) and isinstance(window.get("usedPercent"), (int, float)):
-            windows[window["windowDurationMins"]] = {"used_percent": window["usedPercent"],
-                                                     "window_mins": window["windowDurationMins"],
-                                                     "resets_at": window.get("resetsAt")}
+        mins = window.get("windowDurationMins")
+        if (type(mins) is int or (isinstance(mins, float) and mins.is_integer())) \
+                and isinstance(window.get("usedPercent"), (int, float)):
+            mins = int(mins)
+            windows.setdefault(mins, {"used_percent": window["usedPercent"], "window_mins": mins,
+                                      "resets_at": window.get("resetsAt")})
     weekly = windows.get(10080)
-    if weekly is None:
-        if windows and STATE.rate is not None:
-            kept = {w["window_mins"]: w for w in STATE.rate.get("windows") or [] if isinstance(w, dict)}
-            STATE.rate = {**STATE.rate, "windows": sorted({**kept, **windows}.values(), key=lambda w: w["window_mins"])}
-        return False
-    STATE.rate = {**weekly, "windows": sorted(windows.values(), key=lambda w: w["window_mins"])}
-    return True
+    previous = STATE.rate
+    if windows and (weekly is not None or previous is not None):
+        kept = {w["window_mins"]: w for w in (previous or {}).get("windows") or [] if isinstance(w, dict)}
+        STATE.rate = {**(weekly or previous),
+                      "windows": sorted({**kept, **windows}.values(), key=lambda w: w["window_mins"])}
+    return weekly is not None
 
 
 # The folder a Codex install reads as a whole: npm's package.json, or ChatGPT.app's codex-cli/ (codex-package.json),

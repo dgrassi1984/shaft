@@ -397,6 +397,26 @@ class CodexLogRetentionTest(unittest.TestCase):
         self.assertEqual(db.execute("SELECT feedback_log_body FROM logs").fetchall(), [("recent",)])
 
 
+class RateLimitsTest(unittest.TestCase):
+    def test_weekly_duration_accepts_integral_float(self):
+        # Integral float durations were ignored, leaving the weekly cap unavailable.
+        with mock.patch.object(codex.STATE, "rate", None):
+            self.assertTrue(codex._limits({"rateLimits": {
+                "primary": {"usedPercent": 20, "windowDurationMins": 10080.0, "resetsAt": 123}}}))
+            self.assertIs(type(codex.rate_limit()["window_mins"]), int)
+
+    def test_weekly_update_prefers_primary_and_keeps_other_windows(self):
+        five = {"used_percent": 40, "window_mins": 300, "resets_at": 111}
+        old_weekly = {"used_percent": 10, "window_mins": 10080, "resets_at": 222}
+        weekly = {"used_percent": 20, "window_mins": 10080, "resets_at": 333}
+        with mock.patch.object(codex.STATE, "rate", {**old_weekly, "windows": [five, old_weekly]}):
+            # A duplicate secondary replaced the primary and a weekly-only update discarded the 5-hour window.
+            self.assertTrue(codex._limits({"rateLimits": {
+                "primary": {"usedPercent": 20, "windowDurationMins": 10080, "resetsAt": 333},
+                "secondary": {"usedPercent": 90, "windowDurationMins": 10080, "resetsAt": 444}}}))
+            self.assertEqual(codex.rate_limit(), {**weekly, "windows": [five, weekly]})
+
+
 class ChannelTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="test-codex-")
