@@ -64,17 +64,18 @@ enum ChatTextSize: String, CaseIterable {
 }
 
 extension View {
-    /// Applied only to reading content. System leaves inherited accessibility sizes intact.
+    /// Applied only to reading content. System leaves inherited accessibility sizes intact. The typeface is the text's
+    /// own (MarkdownText, OperatorTextView, the Mac's MessageTextView), so times and cards around it keep the system's.
     func readingTextSize() -> some View { modifier(ReadingTextSize()) }
 }
 
 private struct ReadingTextSize: ViewModifier {
     @Environment(\.dynamicTypeSize) private var inheritedSize
-    @AppStorage(ChatTextSize.storageKey) private var rawSize = ChatTextSize.system.rawValue
+    private var style = ReadingStyle()
 
     @ViewBuilder func body(content: Content) -> some View {
         #if os(iOS)
-        if !inheritedSize.isAccessibilitySize, let size = ChatTextSize.stored(rawSize).dynamicTypeSize {
+        if !inheritedSize.isAccessibilitySize, let size = style.size.dynamicTypeSize {
             content.dynamicTypeSize(size)
         } else {
             content
@@ -85,24 +86,103 @@ private struct ReadingTextSize: ViewModifier {
     }
 }
 
-/// Kept separate from server settings so it also works before pairing.
-struct AppearanceSection: View {
-    @AppStorage(AppTheme.storageKey) private var rawTheme = AppTheme.system.rawValue
-    @AppStorage(ChatTextSize.storageKey) private var rawSize = ChatTextSize.system.rawValue
+/// The typeface of what is read: messages and documents (never the composer, code or tables).
+enum ReadingFont: String, CaseIterable {
+    case standard, serif, rounded
 
-    var body: some View {
-        Section("Appearance") {
-            Picker("Theme", selection: Binding(get: { AppTheme.stored(rawTheme) }, set: { rawTheme = $0.rawValue })) {
-                ForEach(AppTheme.allCases, id: \.self) { theme in
-                    Text(theme.title).tag(theme)
-                }
-            }
-            Picker("Chat and document text", selection: Binding(get: { ChatTextSize.stored(rawSize) }, set: { rawSize = $0.rawValue })) {
-                ForEach(ChatTextSize.allCases, id: \.self) { size in
-                    Text(size.title).tag(size)
-                }
-            }
+    static let storageKey = "appearance.font"
+    static func stored(_ raw: String) -> Self { Self(rawValue: raw) ?? .standard }
+
+    var design: Font.Design {
+        switch self {
+        case .standard: .default
+        case .serif: .serif
+        case .rounded: .rounded
         }
-        .listRowBackground(Color.elevated)
     }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .standard: "Default"
+        case .serif: "Serif"
+        case .rounded: "Rounded"
+        }
+    }
+}
+
+#if os(macOS)
+extension Font.Design {
+    /// The AppKit text's typeface (MarkdownAttributed): the same choice as SwiftUI's.
+    var systemDesign: NSFontDescriptor.SystemDesign {
+        switch self {
+        case .serif: .serif
+        case .rounded: .rounded
+        case .monospaced: .monospaced
+        default: .default
+        }
+    }
+}
+#endif
+
+/// How wide the reading column may grow: the feed, the composer under it, and documents (spec §5's measure is Standard).
+enum ReadingWidth: String, CaseIterable {
+    case narrow, standard, wide
+
+    static let storageKey = "appearance.width"
+    static func stored(_ raw: String) -> Self { Self(rawValue: raw) ?? .standard }
+
+    var measure: CGFloat {
+        switch self {
+        case .narrow: 540
+        case .standard: Design.measure
+        case .wide: 780
+        }
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .narrow: "Narrow"
+        case .standard: "Standard"
+        case .wide: "Wide"
+        }
+    }
+}
+
+/// The space between one turn of the conversation and the next (`Design.Space.turn` is Standard).
+enum MessageSpacing: String, CaseIterable {
+    case compact, standard, roomy
+
+    static let storageKey = "appearance.spacing"
+    static func stored(_ raw: String) -> Self { Self(rawValue: raw) ?? .standard }
+
+    var turn: CGFloat {
+        switch self {
+        case .compact: 12
+        case .standard: Design.Space.turn
+        case .roomy: 28
+        }
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .compact: "Compact"
+        case .standard: "Standard"
+        case .roomy: "Roomy"
+        }
+    }
+}
+
+/// The reading choices as a view reads them: each view that draws reading content holds one, so a change in Settings
+/// redraws it in every window.
+struct ReadingStyle: DynamicProperty {
+    @AppStorage(ChatTextSize.storageKey) private var rawSize = ChatTextSize.system.rawValue
+    @AppStorage(ReadingFont.storageKey) private var rawFont = ReadingFont.standard.rawValue
+    @AppStorage(ReadingWidth.storageKey) private var rawWidth = ReadingWidth.standard.rawValue
+    @AppStorage(MessageSpacing.storageKey) private var rawSpacing = MessageSpacing.standard.rawValue
+
+    var size: ChatTextSize { ChatTextSize.stored(rawSize) }
+    var font: ReadingFont { ReadingFont.stored(rawFont) }
+    var width: ReadingWidth { ReadingWidth.stored(rawWidth) }
+    var spacing: MessageSpacing { MessageSpacing.stored(rawSpacing) }
+    var measure: CGFloat { width.measure }
 }

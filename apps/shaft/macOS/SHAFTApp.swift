@@ -62,6 +62,8 @@ struct SHAFTApp: App {
             MacSettings(model: delegate.model, setup: delegate.setup, updates: delegate.updates)
                 .modifier(MacAppearance())
         }
+        .defaultSize(width: 760, height: 560)
+        .windowResizability(.contentMinSize)
     }
 }
 
@@ -236,8 +238,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 }
 
-/// The Settings window (⌘,): the server, this device, notifications, Update server and Unpair (Shared's SettingsView),
-/// the app's own updates among them. Before pairing it still offers the app's updates.
+/// The Settings window (⌘,): Shared's SettingsView, a sidebar of panes (General, Appearance, then the server's once
+/// paired) beside the pane open. Resizable from 680×460; before pairing it holds General (the app's own updates among
+/// them) and Appearance.
 struct MacSettings: View {
     let model: AppModel
     let setup: MacSetup
@@ -251,21 +254,11 @@ struct MacSettings: View {
                     .environment(\.phoneAccess, setup.phoneAccess(for: session))
                     .environment(\.serverKeys, setup.serverKeys(for: session))
             } else {
-                VStack(spacing: 0) {
-                    Form {
-                        Section("Updates") { AppUpdatesRows(updates: updates) }
-                            .listRowBackground(Color.elevated)
-                    }
-                    .formStyle(.grouped)
-                    .frame(height: 150)
-                    MarkMessage("Not paired", message: Text("Pair this Mac in the SHAFT window first."))
-                }
+                SettingsView(session: nil)
             }
         }
         .environment(model)
         .environment(\.appUpdates, updates)
-        .frame(width: 480, height: 556)
-        .scrollContentBackground(.hidden)
         .containerBackground(Color.canvas, for: .window)
     }
 }

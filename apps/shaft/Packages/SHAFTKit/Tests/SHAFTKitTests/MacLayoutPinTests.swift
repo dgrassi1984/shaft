@@ -67,8 +67,48 @@ struct MacLayoutPinTests {
     }
 
     /// Bug: Settings' Unpair and Forget were tinted pills inside a row. Paused instances' Resume is text too.
+    /// Review findings on the Settings panes: Done closed Settings only from the list of panes, and iOS tables took the
+    /// reading typeface that the Appearance pane says they keep out of.
+    @Test func settingsClosesFromAnyPaneAndTablesKeepTheSystemType() throws {
+        let settings = try source("Shared/Settings/SettingsView.swift")
+        #expect(settings.components(separatedBy: "Button(\"Done\") { dismiss() }").count == 3)
+        let markdown = try source("Shared/Markdown/MarkdownView.swift")
+        let cell = try #require(markdown.range(of: ".tableCell { configuration in"))
+        #expect(markdown[cell.upperBound...].prefix(400).contains("FontFamily(.system())"))
+    }
+
+    @Test("An instance's settings were one endless list in a 480 pt sheet (2026-12-03): panes in a sidebar, wide")
+    func instanceSettingsArePanesInAWideSheet() throws {
+        let view = try source("Shared/Settings/InstanceSettingsView.swift")
+        #expect(view.contains("NavigationSplitView {"))
+        for pane in ["general", "model", "voice", "access", "watches", "server"] {
+            #expect(view.contains("case .\(pane):"), "pane \(pane)")
+        }
+        #expect(view.contains(".frame(minWidth: 680, idealWidth: 780"))
+        // Every pane closes the sheet, and the narrow frame the chat gave it is gone.
+        #expect(view.components(separatedBy: "Button(\"Done\") { dismiss() }").count >= 3)
+        #expect(!(try source("Shared/Chat/ChatScreen.swift")).contains("minWidth: 480, minHeight: 560"))
+    }
+
+    @Test("A pane change dropped what a pane's rows held: a refused edit, a running access change, a voice error")
+    func instanceSettingsStateOutlivesItsPane() throws {
+        let view = try source("Shared/Settings/InstanceSettingsView.swift")
+        // A refused Wake interval stays with its message: the draft is the store's, not the row's.
+        #expect(!view.contains("@State private var draft: String?"))
+        #expect(view.contains("store.inputErrors[field] = \"Enter a whole number of minutes, 0 or more.\""))
+        // A grant still saving keeps Access locked when it is opened again.
+        #expect(view.contains("@State private var accessSaving = false"))
+        #expect(view.contains("@Binding var saving: Bool"))
+        // Clear or Accept failing after Voice was left shows its error on return.
+        #expect(view.contains("@State private var voice = VoiceSettingsModel()"))
+        #expect(!view.contains("@State private var rowErrors"))
+        // iOS: a pane that went away is no longer the chosen one.
+        #expect(view.contains("pane.flatMap { shown.contains($0) ? $0 : nil }"))
+    }
+
     @Test func settingsActionsAreText() throws {
-        let settings = try source("Shared/Root/SessionViews.swift")
+        let settings = try source("Shared/Settings/SettingsView.swift")
         #expect(settings.components(separatedBy: ".rowTextButton()").count == 4)
+        #expect(try source("Shared/Settings/AppearancePane.swift").contains(".rowTextButton()"))
     }
 }

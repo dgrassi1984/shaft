@@ -11,6 +11,10 @@ public final class InstanceSettingsStore {
     public private(set) var notice: String?
     public private(set) var saveError: String?
     public private(set) var unsupported = false
+    /// A text setting's edit not yet saved, and why it was refused: kept by the store, not the row, so moving to
+    /// another pane of the settings (which drops the row) keeps both on screen when the pane comes back.
+    public var drafts: [SettingField: String] = [:]
+    public var inputErrors: [SettingField: String] = [:]
 
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private weak var owner: InstancesStore?

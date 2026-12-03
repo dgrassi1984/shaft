@@ -20,8 +20,8 @@ struct ChatPerformancePinTests {
     /// 650–690 ms per switch, and a streaming reply stalled it 100–290 ms at a time.
     @Test func theFeedBuildsOnlyTheRowsOnScreen() throws {
         let feed = try source("Shared/Feed/FeedView.swift")
-        #expect(feed.contains("LazyVStack(alignment: .leading, spacing: Design.Space.turn)"))
-        #expect(!feed.contains("            VStack(alignment: .leading, spacing: Design.Space.turn)"))
+        #expect(feed.contains("LazyVStack(alignment: .leading, spacing: style.spacing.turn)"))
+        #expect(!feed.contains("            VStack(alignment: .leading, spacing: style.spacing.turn)"))
     }
 
     /// Regression (v0.80.0, chat blank until scrolled): with the lazy feed, a scroll to the bottom edge goes to the end
@@ -33,7 +33,7 @@ struct ChatPerformancePinTests {
         #expect(!feed.contains("scrollTo(edge: .bottom)"))
         #expect(feed.contains("@State private var position = ScrollPosition(id: Self.bottomID, anchor: .bottom)"))
         #expect(feed.contains("withTransaction(transaction) { position.scrollTo(id: Self.bottomID, anchor: .bottom) }"))
-        #expect(feed.contains("Color.clear.frame(height: metrics.fade - Design.Space.turn + 1).id(Self.bottomID)"))
+        #expect(feed.contains("Color.clear.frame(height: max(metrics.fade - style.spacing.turn + 1, 1)).id(Self.bottomID)"))
         #expect(!feed.contains(".padding(.bottom, metrics.fade - Design.Space.turn)"))
     }
 

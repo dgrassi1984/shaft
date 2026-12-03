@@ -55,6 +55,10 @@ import SwiftUI
 ///     capture <name>                the window as the screen shows it (with a terminal that answers, see the step)
 ///     capturewindow <title> | <name>  the same for another window (Settings)
 ///     appearance light|dark         draw the app in that appearance (the system's stays as it is)
+///     pref <key> <value>            a preference (an @AppStorage key, such as appearance.font serif) for this run only:
+///                                   in memory, never written to the app's saved preferences
+///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, instances,
+///                                   server, serverKeys, device), drawn off screen at 760×560 to <name>.png
 ///     blocks                        log each code block and table: its frame and how wide its text is
 ///     scrollblock <n> <x>           scroll the n-th block sideways to x
 ///     wheelblock <n> <dx> <dy>      a wheel gesture over the n-th block's text; logs where the block and the feed went
@@ -305,6 +309,89 @@ enum MacDevDriver {
                 log("  \(type(of: other)) visible \(other.isVisible) level \(other.level.rawValue) frame \(other.frame) parent \(other.parent.map { "\(type(of: $0))" } ?? "-") alpha \(other.alphaValue): \(other.contentView.map { describe($0) } ?? "-")")
             }
             log("  children: \(window?.childWindows?.map { "\(type(of: $0))" } ?? [])")
+        case "pref":
+            // The argument domain, in memory: what `-key value` at launch sets, so the operator's saved preferences
+            // (the same bundle identifier as his installed app) are never touched.
+            let (key, value) = split(rest)
+            var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            arguments[key] = value
+            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+            NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+            log("pref \(key) = \(UserDefaults.standard.string(forKey: key) ?? "-")")
+        case "settingsshot", "instancesettingsshot":
+            // Settings (or an instance's: `instancesettingsshot <instance> <pane> | <name>`) drawn in a window of its
+            // own, off every screen: nothing comes in front of the operator's work.
+            let parts = rest.components(separatedBy: " | ")
+            guard parts.count == 2 else { return log("\(verb) [<instance>] <pane> | <name>") }
+            var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            let root: AnyView
+            if verb == "instancesettingsshot" {
+                let words = parts[0].split(separator: " ").map(String.init)
+                guard words.count == 2, let instances = model.session?.store else { return log("no instances store") }
+                arguments[InstanceSettingsPane.storageKey] = words[1]
+                root = AnyView(InstanceSettingsView(store: instances.settings(words[0]), services: instances.services)
+                    .environment(instances)
+                    .environment(model))
+            } else {
+                arguments[SettingsPane.storageKey] = parts[0]
+                root = AnyView(MacSettings(model: model, setup: delegate.setup, updates: delegate.updates))
+            }
+            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+            let offscreen = OffscreenWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 780, height: 600),
+                                            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+                                            backing: .buffered, defer: false)
+            offscreen.isReleasedWhenClosed = false
+            offscreen.appearance = NSApp.effectiveAppearance
+            let hosting = NSHostingView(rootView: root)
+            hosting.sceneBridgingOptions = [.toolbars, .title]
+            offscreen.contentView = hosting
+            offscreen.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+            offscreen.orderBack(nil)
+            if ProcessInfo.processInfo.environment["SHAFT_DEV_UNDER_DESKTOP"] == "1",
+               let screen = NSScreen.main {
+                // On a screen but under the desktop picture, where nothing shows yet `screencapture -l` draws it with
+                // its vibrancy (the sidebar): still nothing in front of the operator.
+                offscreen.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+                offscreen.setFrameOrigin(NSPoint(x: screen.frame.minX + 40, y: screen.frame.minY + 40))
+                offscreen.orderBack(nil)
+            }
+            try? await Task.sleep(for: .seconds(2.5))
+            log("settings window at \(offscreen.frame) on a screen \(offscreen.screen != nil) title \(String(reflecting: offscreen.title))")
+            // What the window holds, as VoiceOver reads it (the sidebar's panes, the pane's rows).
+            func walk(_ element: Any, depth: Int) {
+                guard depth < 40, let element = element as? NSAccessibilityProtocol else { return }
+                let role = element.accessibilityRole()?.rawValue ?? "-"
+                let text = [element.accessibilityLabel(), element.accessibilityTitle(),
+                            element.accessibilityValue().map { "\($0)" }].compactMap { $0 }.filter { !$0.isEmpty }
+                if !text.isEmpty, ["AXStaticText", "AXButton", "AXRow", "AXCell", "AXPopUpButton", "AXRadioButton",
+                                   "AXCheckBox", "AXLink", "AXTextField", "AXSearchField"].contains(role) {
+                    log("  ax \(role) \(text.joined(separator: " | "))")
+                }
+                for child in element.accessibilityChildren() ?? [] { walk(child, depth: depth + 1) }
+            }
+            walk(offscreen, depth: 0)
+            // Vibrancy draws in the window server, which a window off every screen never reaches: draw it in the window.
+            for case let effect as NSVisualEffectView in descendants(of: offscreen.contentView?.superview) {
+                effect.blendingMode = .withinWindow
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            // As `capture`: the terminal running this answers with `screencapture -l`, vibrancy included.
+            let ack = dir.appending(path: "\(parts[1])-screen.ack")
+            try? FileManager.default.removeItem(at: ack)
+            log("CAPTURE \(parts[1])-screen \(offscreen.windowNumber)")
+            let start = Date()
+            while !FileManager.default.fileExists(atPath: ack.path), Date().timeIntervalSince(start) < 5 {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if let view = offscreen.contentView?.superview ?? offscreen.contentView,
+               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                let url = dir.appending(path: "\(parts[1]).png")
+                try? rep.representation(using: .png, properties: [:])?.write(to: url)
+                log("shot \(url.path)")
+            }
+            offscreen.orderOut(nil)
+            offscreen.close()
         case "shotwindow":
             // The visible window with that title (Settings), drawn as `shot` draws the main one.
             guard let other = NSApp.windows.first(where: { $0.isVisible && $0.title == rest }),
@@ -833,5 +920,10 @@ enum MacDevDriver {
         window.sendEvent(event)
         return "first responder"
     }
+}
+/// A window that stays where it is put, off every screen (AppKit moves a titled window back onto one when it is ordered
+/// in): `settingsshot` draws Settings there without showing anything to the operator.
+private final class OffscreenWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 #endif

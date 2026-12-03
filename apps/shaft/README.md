@@ -179,7 +179,9 @@ an ad-hoc build still receives no APNs token.
 such as `return`, `shift+return`, `cmd+return`, `option+down`, `cmd+.`, `cmd+shift+n` and `slash`, typing, selecting
 text in a message and picking from its right-click menu, Select text, menu bar items, pasting a file, the file preview sheet, the
 documents, an earlier chat, Retry on a message not sent, closing the window, a notification click, the time a chat
-takes to load, snapshots of the window and its sheet), logging each step and what it changed to stdout. Typing goes through the app's own event
+takes to load, snapshots of the window and its sheet, a preference set for the run only with `pref`, and each Settings pane drawn
+with `settingsshot` in a window off every screen, or under the desktop picture with `SHAFT_DEV_UNDER_DESKTOP=1` so a
+`screencapture -l` also draws its vibrant sidebar), logging each step and what it changed to stdout. Typing goes through the app's own event
 queue, and key combinations through the window, then the menu bar, then the first responder, as AppKit routes them.
 Snapshots are the window's own drawing: vibrant areas (the sidebar, the inspector's text) come out blank or dark.
 SwiftUI's own buttons cannot be pressed from a script (the steps call what they call instead), and on a locked screen

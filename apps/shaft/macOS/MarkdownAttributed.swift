@@ -71,6 +71,8 @@ enum MarkdownAttributed {
     struct Rendered {
         let text: NSAttributedString
         var textScale: CGFloat = 1
+        /// The reading typeface it was drawn in: a measure of one typeface says nothing of another's line breaks.
+        var textDesign: NSFontDescriptor.SystemDesign = .default
         let codeBlocks: [CodeBlock]
         let tables: [Table]
         /// The text in order, end to end. Each but the last ends with its paragraph's break.
@@ -92,16 +94,18 @@ enum MarkdownAttributed {
     /// each becomes a soft highlight, a link to its threads; its real links carry their own colour, since the text view
     /// draws no link style of its own there (a passage must not look like a link).
     static func render(_ markdown: String, font: NSFont = .preferredFont(forTextStyle: .body),
-                       scale: CGFloat = 1, comments: Bool = false) -> Rendered {
-        let font = scale == 1 ? font : (NSFont(descriptor: font.fontDescriptor, size: font.pointSize * scale) ?? font)
+                       scale: CGFloat = 1, design: NSFontDescriptor.SystemDesign = .default,
+                       comments: Bool = false) -> Rendered {
+        let font = reading(font, scale: scale, design: design)
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full,
                                                               failurePolicy: .returnPartiallyParsedIfPossible)
         guard let parsed = try? AttributedString(markdown: TableColumns.aligned(AgentMarkdown.normalized(markdown)), options: options) else {
             let text = NSMutableAttributedString(string: markdown, attributes: [.font: font,
                                                                                 .foregroundColor: MacColor.textPrimary])
-            return finish(text: text, codeBlocks: [], tables: [], scale: scale)
+            return finish(text: text, codeBlocks: [], tables: [], scale: scale, design: design)
         }
-        var builder = Builder(font: font, scale: scale, streamingCode: endsInsideCodeFence(markdown), comments: comments)
+        var builder = Builder(font: font, scale: scale, design: design, streamingCode: endsInsideCodeFence(markdown),
+                              comments: comments)
         for run in parsed.runs {
             builder.add(String(parsed[run.range].characters), intent: run.presentationIntent,
                         inline: run.inlinePresentationIntent, link: run.link)
@@ -112,8 +116,8 @@ enum MarkdownAttributed {
     /// Plain text as the operator wrote it (`OperatorText`): quoted lines as a quote, fenced code as code, the rest
     /// with its line breaks. Not Markdown (§4.4 `user.text`).
     static func operatorText(_ text: String, font: NSFont = .preferredFont(forTextStyle: .body),
-                             scale: CGFloat = 1) -> Rendered {
-        let font = scale == 1 ? font : (NSFont(descriptor: font.fontDescriptor, size: font.pointSize * scale) ?? font)
+                             scale: CGFloat = 1, design: NSFontDescriptor.SystemDesign = .default) -> Rendered {
+        let font = reading(font, scale: scale, design: design)
         let out = NSMutableAttributedString()
         var codeBlocks: [CodeBlock] = []
         let blocks = OperatorText.blocks(text)
@@ -144,7 +148,22 @@ enum MarkdownAttributed {
                                             language: nil))
             }
         }
-        return finish(text: out, codeBlocks: codeBlocks, tables: [], scale: scale)
+        return finish(text: out, codeBlocks: codeBlocks, tables: [], scale: scale, design: design)
+    }
+
+    /// The reading font: `font` at the reading scale, in the typeface chosen in Settings → Appearance (ReadingFont).
+    static func reading(_ font: NSFont, scale: CGFloat, design: NSFontDescriptor.SystemDesign) -> NSFont {
+        guard scale != 1 || design != .default else { return font }
+        let descriptor = design == .default ? font.fontDescriptor
+            : (font.fontDescriptor.withDesign(design) ?? font.fontDescriptor)
+        return NSFont(descriptor: descriptor, size: font.pointSize * scale) ?? font
+    }
+
+    /// A system font of that size and weight in the reading typeface: a heading's.
+    static func reading(size: CGFloat, weight: NSFont.Weight, design: NSFontDescriptor.SystemDesign) -> NSFont {
+        let font = NSFont.systemFont(ofSize: size, weight: weight)
+        guard design != .default, let descriptor = font.fontDescriptor.withDesign(design) else { return font }
+        return NSFont(descriptor: descriptor, size: size) ?? font
     }
 
     static func codeFont(_ font: NSFont) -> NSFont {
@@ -200,7 +219,8 @@ enum MarkdownAttributed {
 
     /// The text ends without a break, its blocks are cut to it, and it is split into segments.
     fileprivate static func finish(text: NSMutableAttributedString, codeBlocks: [CodeBlock],
-                                   tables: [Table], scale: CGFloat = 1) -> Rendered {
+                                   tables: [Table], scale: CGFloat = 1,
+                                   design: NSFontDescriptor.SystemDesign = .default) -> Rendered {
         trimTrailingNewline(text)
         let all = NSRange(location: 0, length: text.length)
         let code = codeBlocks.map { CodeBlock(range: NSIntersectionRange($0.range, all), code: $0.code,
@@ -215,7 +235,8 @@ enum MarkdownAttributed {
             copy.paragraphSpacingBefore = 0
             text.addAttribute(.paragraphStyle, value: copy, range: first)
         }
-        return Rendered(text: text, textScale: scale, codeBlocks: code, tables: tables, segments: segments)
+        return Rendered(text: text, textScale: scale, textDesign: design, codeBlocks: code, tables: tables,
+                        segments: segments)
     }
 
     private static func split(length: Int, code: [CodeBlock], tables: [Table]) -> [Segment] {
@@ -248,6 +269,7 @@ enum MarkdownAttributed {
     private struct Builder {
         let font: NSFont
         let scale: CGFloat
+        let design: NSFontDescriptor.SystemDesign
         /// The source stops inside its last fenced block.
         let streamingCode: Bool
         /// A document's text, with its commented passages marked (`render`'s `comments`).
@@ -278,10 +300,12 @@ enum MarkdownAttributed {
             var end: Int?
         }
 
-        init(font: NSFont, scale: CGFloat, streamingCode: Bool, comments: Bool = false) {
+        init(font: NSFont, scale: CGFloat, design: NSFontDescriptor.SystemDesign = .default, streamingCode: Bool,
+             comments: Bool = false) {
             self.comments = comments
             self.font = font
             self.scale = scale
+            self.design = design
             self.streamingCode = streamingCode
         }
 
@@ -365,7 +389,8 @@ enum MarkdownAttributed {
             closeCode(unless: nil, finished: !streamingCode)
             closeCell()
             closeTable(unless: nil)
-            return MarkdownAttributed.finish(text: out, codeBlocks: codeBlocks, tables: finishTables(), scale: scale)
+            return MarkdownAttributed.finish(text: out, codeBlocks: codeBlocks, tables: finishTables(), scale: scale,
+                                             design: design)
         }
 
         private mutating func closeCode(unless leaf: Int?, finished: Bool = true) {
@@ -535,7 +560,7 @@ enum MarkdownAttributed {
                     default: (1.02, .semibold)
                     }
                     let heading = (size * scale).rounded()
-                    style.font = .systemFont(ofSize: heading, weight: weight)
+                    style.font = MarkdownAttributed.reading(size: heading, weight: weight, design: design)
                     paragraph.paragraphSpacingBefore = heading * Design.Text.headingSpaceAbove
                     paragraph.paragraphSpacing = heading * Design.Text.headingSpaceBelow
                 case .codeBlock(let language):
@@ -709,7 +734,8 @@ extension MarkdownAttributed {
         /// reply's tail does.
         init(_ rendered: Rendered, after previous: Measure?) {
             self.rendered = rendered
-            guard let previous, rendered.textScale == previous.rendered.textScale else { return }
+            guard let previous, rendered.textScale == previous.rendered.textScale,
+                  rendered.textDesign == previous.rendered.textDesign else { return }
             let count = min(rendered.segments.count, previous.rendered.segments.count) - 1
             guard count > 0 else { return }
             let new = rendered.text.string as NSString
@@ -724,11 +750,12 @@ extension MarkdownAttributed {
 
         /// Minimum probes must not feed a content-dependent minimum into AppKit's split-view constraints.
         /// Operator chips hug at real widths; ChipColumn supplies their column's width.
-        func size(for proposal: ProposedViewSize, hugging: Bool) -> CGSize {
+        /// `limit`: the reading column's widest (Settings → Appearance → Reading width).
+        func size(for proposal: ProposedViewSize, hugging: Bool, limit: CGFloat = Design.measure) -> CGSize {
             guard let width = proposal.width, width.isFinite, width > 0 else {
                 return CGSize(width: 1, height: layout(width: 1).size.height)
             }
-            let measured = layout(width: min(width, Design.measure)).size
+            let measured = layout(width: min(width, limit)).size
             return CGSize(width: hugging ? measured.width : width, height: measured.height)
         }
 
@@ -820,12 +847,14 @@ enum RenderCache {
         let appearance: NSAppearance.Name
         /// A document's text (`render`'s `comments`).
         var comments = false
+        /// The reading typeface (`render`'s `design`).
+        var design: NSFontDescriptor.SystemDesign = .default
 
         /// The source's exact bytes: String equality is canonical, so "é" written two ways would share one rendering
         /// and Copy code would hand back the other message's characters.
         static func == (lhs: Key, rhs: Key) -> Bool {
             lhs.markdown == rhs.markdown && lhs.comments == rhs.comments && lhs.scale == rhs.scale && lhs.appearance == rhs.appearance
-                && lhs.source.utf8.elementsEqual(rhs.source.utf8)
+                && lhs.design == rhs.design && lhs.source.utf8.elementsEqual(rhs.source.utf8)
         }
 
         func hash(into hasher: inout Hasher) {
@@ -833,6 +862,7 @@ enum RenderCache {
             hasher.combine(comments)
             hasher.combine(scale)
             hasher.combine(appearance)
+            hasher.combine(design.rawValue)
             for byte in source.utf8 { hasher.combine(byte) }
         }
     }

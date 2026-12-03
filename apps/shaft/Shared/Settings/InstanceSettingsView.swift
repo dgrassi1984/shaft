@@ -4,6 +4,61 @@ import AppKit
 import SHAFTKit
 import SwiftUI
 
+/// An instance's settings, one pane per job, as the app's Settings: a sidebar of panes beside the pane open in a wide
+/// sheet on the Mac and an iPad; on an iPhone the same list pushes each pane.
+enum InstanceSettingsPane: String, CaseIterable, Identifiable {
+    case general, model, voice, access, watches, server
+
+    var id: String { rawValue }
+
+    /// The pane open the next time an instance's settings open on the Mac.
+    static let storageKey = "instanceSettings.pane"
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .general: "General"
+        case .model: "Model"
+        case .voice: "Voice"
+        case .access: "Access"
+        case .watches: "Watches"
+        case .server: "Server"
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .general: String(localized: "General")
+        case .model: String(localized: "Model")
+        case .voice: String(localized: "Voice")
+        case .access: String(localized: "Access")
+        case .watches: String(localized: "Watches")
+        case .server: String(localized: "Server")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape.fill"
+        case .model: "cpu.fill"
+        case .voice: "waveform"
+        case .access: "lock.shield.fill"
+        case .watches: "eye.fill"
+        case .server: "server.rack"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .general: .gray
+        case .model: .purple
+        case .voice: .pink
+        case .access: .blue
+        case .watches: .orange
+        case .server: .green
+        }
+    }
+}
+
 struct InstanceSettingsView: View {
     let store: InstanceSettingsStore
     let services: ServicesStore
@@ -15,36 +70,45 @@ struct InstanceSettingsView: View {
     @State private var accessError: String?
     @State private var accessChangeError: String?
     @State private var confirmingRestart: String?
+    /// The sheet's, not a pane's: a change still running when its pane is left keeps the others locked out, and the
+    /// Voice pane's last results are there when it comes back.
+    @State private var accessSaving = false
+    @State private var voice = VoiceSettingsModel()
+    #if os(macOS)
+    @AppStorage(InstanceSettingsPane.storageKey) private var rawPane = InstanceSettingsPane.general.rawValue
+    #else
+    @State private var pane: InstanceSettingsPane?
+    #endif
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if store.unsupported {
+        Group {
+            if store.unsupported {
+                stack {
                     VStack(spacing: Design.Space.s8) {
                         Text("This needs a newer SHAFT server.")
                         Text("Update the server to change settings here.").foregroundStyle(Color.textSecondary)
                     }
-                } else if let error = store.loadError {
+                }
+            } else if let error = store.loadError {
+                stack {
                     VStack(spacing: Design.Space.s8) {
                         Text(error.message).foregroundStyle(Color.warning)
                         Button("Try again") { Task { await store.load() } }.foregroundStyle(Color.brand)
                     }
-                } else if let settings = store.settings {
-                    settingsForm(settings)
-                } else {
-                    ProgressView("Loading settings…")
                 }
+            } else if let settings = store.settings {
+                panes(settings)
+            } else {
+                stack { ProgressView("Loading settings…") }
             }
-            .navigationTitle(store.instance)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
-            .background(Color.canvas.ignoresSafeArea())
         }
+        #if os(macOS)
+        .frame(minWidth: 680, idealWidth: 780, maxWidth: .infinity, minHeight: 480, idealHeight: 600,
+               maxHeight: .infinity)
+        #endif
         .task { await store.load() }
+        .task { await loadAccess() }
+        .modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))
         .onDisappear {
             // stop() cancels every watcher, including the API's bounded confirmation watch.
             if services.restarting.contains("scheduler"), !services.restarting.contains("api") { services.stop() }
@@ -64,116 +128,208 @@ struct InstanceSettingsView: View {
         }
     }
 
-    private func settingsForm(_ settings: InstanceSettings) -> some View {
+    /// Before the settings load: the message alone, titled, with Done.
+    private func stack<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        NavigationStack {
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .navigationTitle(store.instance)
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                .background(Color.canvas.ignoresSafeArea())
+        }
+    }
+
+    /// The panes this instance has: Watches only where the server offers one.
+    private func shownPanes(_ settings: InstanceSettings) -> [InstanceSettingsPane] {
+        InstanceSettingsPane.allCases.filter { pane in
+            pane != .watches || SettingField.watches.contains { settings.watch($0) != nil }
+        }
+    }
+
+    private func selection(_ shown: [InstanceSettingsPane]) -> Binding<InstanceSettingsPane?> {
+        #if os(macOS)
+        Binding(get: {
+            let stored = InstanceSettingsPane(rawValue: rawPane) ?? .general
+            return shown.contains(stored) ? stored : .general
+        }, set: { if let pane = $0 { rawPane = pane.rawValue } })
+        #else
+        // A pane that went away (Watches, when the server stops offering any) is no longer chosen.
+        Binding(get: { pane.flatMap { shown.contains($0) ? $0 : nil } }, set: { pane = $0 })
+        #endif
+    }
+
+    private func panes(_ settings: InstanceSettings) -> some View {
+        let shown = shownPanes(settings)
+        let selection = selection(shown)
+        return NavigationSplitView {
+            List(selection: selection) {
+                // A sheet on the Mac has no title bar: the instance's name heads its panes.
+                Section {
+                    ForEach(shown) { pane in
+                        NavigationLink(value: pane) {
+                            SettingsTileLabel(title: pane.title, symbol: pane.symbol, tint: pane.tint)
+                        }
+                    }
+                } header: {
+                    #if os(macOS)
+                    Text(store.instance)
+                    #endif
+                }
+            }
+            .navigationTitle(store.instance)
+            #if os(macOS)
+            .toolbar(removing: .sidebarToggle)
+            .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 240)
+            #else
+            .scrollContentBackground(.hidden)
+            .background(Color.canvas.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            #endif
+        } detail: {
+            NavigationStack {
+                if let pane = selection.wrappedValue {
+                    detail(pane, settings)
+                        .navigationTitle(pane.name)
+                        #if os(iOS)
+                        .navigationBarTitleDisplayMode(.inline)
+                        #endif
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                } else {
+                    MarkMessage("\(store.instance)", message: Text("Choose a section."))
+                }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+
+    @ViewBuilder
+    private func detail(_ pane: InstanceSettingsPane, _ settings: InstanceSettings) -> some View {
         Form {
             // Only when there is a message: an always-present empty Section here made macOS draw the next
-            // section's header ("Model") as a row inside its box instead of above it like the others.
+            // section's header as a row inside its box instead of above it like the others.
             if let message = store.saveError ?? store.notice {
                 Section {} footer: {
                     Text(message).foregroundStyle(store.saveError == nil ? Color.textSecondary : Color.warning)
                 }
             }
-            Section("Model") {
-                savingRow(.model) {
-                    Picker("Model", selection: stringBinding(.model, read: { store.settings?.model.value ?? "" })) {
-                        ForEach(settings.model.choices, id: \.model) { choice in
-                            Text(choice.label).tag(choice.model)
-                        }
-                    }
-                }
-                if let choices = settings.effort.choices {
-                    savingRow(.effort) {
-                        Picker("Effort", selection: Binding<String?>(
-                            get: { store.settings?.effort.value },
-                            set: { value in Task { await store.save(.effort, value: value.map(SettingValue.string) ?? .null) } }
-                        )) {
-                            if let value = settings.effort.value, !choices.contains(value) {
-                                Text(value).tag(Optional(value))
-                            }
-                            if settings.effort.value == nil { Text("Not set").tag(String?.none) }
-                            ForEach(choices, id: \.self) { Text($0).tag(Optional($0)) }
-                        }
-                    }
-                } else {
-                    // Unknown levels (the model's listing could not be read): show the value, never hide the row
-                    VStack(alignment: .leading, spacing: Design.Space.s4) {
-                        LabeledContent("Effort", value: settings.effort.value ?? "Not set")
-                        Text("Effort choices are unavailable.").font(.footnote).foregroundStyle(Color.textSecondary)
-                    }
-                }
+            switch pane {
+            case .general: general(settings)
+            case .model: model(settings)
+            case .voice: VoiceSettingsSection(store: store, client: instances.client, settings: settings, model: voice)
+            case .access:
+                InstanceAccessSection(client: instances.client, instance: store.instance,
+                                      access: $access, error: $accessError, saving: $accessSaving,
+                                      changeError: $accessChangeError, load: loadAccess)
+            case .watches: watches(settings)
+            case .server: ServerSection(store: services, confirming: $confirmingRestart)
             }
-            .listRowBackground(Color.elevated)
-            VoiceSettingsSection(store: store, client: instances.client, settings: settings)
-            if SettingField.watches.contains(where: { settings.watch($0) != nil }) {
-                Section {
-                    ForEach(SettingField.watches, id: \.self) { field in
-                        if let watch = settings.watch(field) {
-                            savingRow(field) {
-                                Picker(Self.watchLabel(field), selection: stringBinding(field, read: {
-                                    store.settings?.watch(field)?.value ?? "off"
-                                })) {
-                                    if !watch.choices.contains(watch.value) { Text(watch.value).tag(watch.value) }
-                                    ForEach(watch.choices, id: \.self) { Text(Self.watchChoice($0)).tag($0) }
-                                }
-                            }
-                        }
-                    }
-                } header: { Text("Watches") } footer: {
-                    Text("What \(store.instance) hears about by itself on what you granted it: nothing, a note in its "
-                         + "inbox, or a note that also wakes it. A meeting is sent once, when its transcript is first ready.")
-                        .foregroundStyle(Color.textSecondary)
-                }
-                .listRowBackground(Color.elevated)
-            }
-            InstanceAccessSection(client: instances.client, instance: store.instance,
-                                  access: $access, error: $accessError,
-                                  changeError: $accessChangeError, load: loadAccess)
-            Section {
-                HStack {
-                    Toggle("Paused", isOn: Binding(
-                        get: { store.settings?.paused ?? false },
-                        set: { if $0 { confirmingPause = true } else { setPaused(false) } }
-                    ))
-                    if pausing { ProgressView().controlSize(.small) }
-                }
-                SettingTextRow(store: store, field: .wakeInterval, label: "Wake interval (minutes)")
-            } header: { Text("Autonomy") } footer: {
-                Text("0 means no scheduled wakes.").foregroundStyle(Color.textSecondary)
-            }
-            .listRowBackground(Color.elevated)
-            Section {
-                SettingTextRow(store: store, field: .cloudCap, label: "Daily cloud cap ($)")
-                LabeledContent("Spent today", value: String(format: "$%.2f", settings.cloudCap.spentToday))
-            } header: { Text("Limits") } footer: {
-                Text("Empty removes this instance's override. The default cap still applies.")
-                    .foregroundStyle(Color.textSecondary)
-            }
-            .listRowBackground(Color.elevated)
-            Section {
-                savingRow(.channel) {
-                    Picker("Channel", selection: stringBinding(.channel, read: { store.settings?.channel.value ?? "auto" })) {
-                        Text("Automatic").tag("auto")
-                        Text("App").tag("web")
-                        Text("Telegram").tag("telegram")
-                    }
-                }
-            } header: { Text("Notifications") } footer: {
-                Text("While a conversation is open, messages arrive there anyway.").foregroundStyle(Color.textSecondary)
-            }
-            .listRowBackground(Color.elevated)
-            Section("You") {
-                SettingTextRow(store: store, field: .operatorName, label: "Your name")
-            }
-            .listRowBackground(Color.elevated)
-            ServerSection(store: services, confirming: $confirmingRestart)
         }
-        .task { await loadAccess() }
-        .modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))
+        .formStyle(.grouped)
         .disabled(store.saving != nil || pausing)
         .scrollContentBackground(.hidden)
-        #if os(macOS)
-        .formStyle(.grouped)
-        #endif
+        .background(Color.canvas.ignoresSafeArea())
+    }
+
+    @ViewBuilder
+    private func general(_ settings: InstanceSettings) -> some View {
+        Section {
+            HStack {
+                Toggle("Paused", isOn: Binding(
+                    get: { store.settings?.paused ?? false },
+                    set: { if $0 { confirmingPause = true } else { setPaused(false) } }
+                ))
+                if pausing { ProgressView().controlSize(.small) }
+            }
+            SettingTextRow(store: store, field: .wakeInterval, label: "Wake interval (minutes)")
+        } header: { Text("Autonomy") } footer: {
+            Text("0 means no scheduled wakes.").foregroundStyle(Color.textSecondary)
+        }
+        .listRowBackground(Color.elevated)
+        Section {
+            savingRow(.channel) {
+                Picker("Channel", selection: stringBinding(.channel, read: { store.settings?.channel.value ?? "auto" })) {
+                    Text("Automatic").tag("auto")
+                    Text("App").tag("web")
+                    Text("Telegram").tag("telegram")
+                }
+            }
+        } header: { Text("Notifications") } footer: {
+            Text("While a conversation is open, messages arrive there anyway.").foregroundStyle(Color.textSecondary)
+        }
+        .listRowBackground(Color.elevated)
+        Section("You") {
+            SettingTextRow(store: store, field: .operatorName, label: "Your name")
+        }
+        .listRowBackground(Color.elevated)
+    }
+
+    @ViewBuilder
+    private func model(_ settings: InstanceSettings) -> some View {
+        Section("Model") {
+            savingRow(.model) {
+                Picker("Model", selection: stringBinding(.model, read: { store.settings?.model.value ?? "" })) {
+                    ForEach(settings.model.choices, id: \.model) { choice in
+                        Text(choice.label).tag(choice.model)
+                    }
+                }
+            }
+            if let choices = settings.effort.choices {
+                savingRow(.effort) {
+                    Picker("Effort", selection: Binding<String?>(
+                        get: { store.settings?.effort.value },
+                        set: { value in Task { await store.save(.effort, value: value.map(SettingValue.string) ?? .null) } }
+                    )) {
+                        if let value = settings.effort.value, !choices.contains(value) {
+                            Text(value).tag(Optional(value))
+                        }
+                        if settings.effort.value == nil { Text("Not set").tag(String?.none) }
+                        ForEach(choices, id: \.self) { Text($0).tag(Optional($0)) }
+                    }
+                }
+            } else {
+                // Unknown levels (the model's listing could not be read): show the value, never hide the row
+                VStack(alignment: .leading, spacing: Design.Space.s4) {
+                    LabeledContent("Effort", value: settings.effort.value ?? "Not set")
+                    Text("Effort choices are unavailable.").font(.footnote).foregroundStyle(Color.textSecondary)
+                }
+            }
+        }
+        .listRowBackground(Color.elevated)
+        Section {
+            SettingTextRow(store: store, field: .cloudCap, label: "Daily cloud cap ($)")
+            LabeledContent("Spent today", value: String(format: "$%.2f", settings.cloudCap.spentToday))
+        } header: { Text("Limits") } footer: {
+            Text("Empty removes this instance's override. The default cap still applies.")
+                .foregroundStyle(Color.textSecondary)
+        }
+        .listRowBackground(Color.elevated)
+    }
+
+    @ViewBuilder
+    private func watches(_ settings: InstanceSettings) -> some View {
+        Section {
+            ForEach(SettingField.watches, id: \.self) { field in
+                if let watch = settings.watch(field) {
+                    savingRow(field) {
+                        Picker(Self.watchLabel(field), selection: stringBinding(field, read: {
+                            store.settings?.watch(field)?.value ?? "off"
+                        })) {
+                            if !watch.choices.contains(watch.value) { Text(watch.value).tag(watch.value) }
+                            ForEach(watch.choices, id: \.self) { Text(Self.watchChoice($0)).tag($0) }
+                        }
+                    }
+                }
+            }
+        } footer: {
+            Text("What \(store.instance) hears about by itself on what you granted it: nothing, a note in its "
+                 + "inbox, or a note that also wakes it. A meeting is sent once, when its transcript is first ready.")
+                .foregroundStyle(Color.textSecondary)
+        }
+        .listRowBackground(Color.elevated)
     }
 
     private func loadAccess() async {
@@ -229,9 +385,9 @@ private struct InstanceAccessSection: View {
     let instance: String
     @Binding var access: AccessResponse?
     @Binding var error: String?
+    @Binding var saving: Bool
     @Binding var changeError: String?
     let load: () async -> Void
-    @State private var saving = false
     @State private var folderPath = ""
 
     var body: some View {
@@ -607,8 +763,6 @@ private struct SettingTextRow: View {
     let store: InstanceSettingsStore
     let field: SettingField
     let label: String
-    @State private var draft: String?
-    @State private var inputError: String?
     @FocusState private var focused: Bool
 
     private var serverText: String {
@@ -625,7 +779,7 @@ private struct SettingTextRow: View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
             HStack {
                 LabeledContent(label) {
-                    TextField(label, text: Binding(get: { draft ?? serverText }, set: { draft = $0; inputError = nil }), prompt: Text(field == .cloudCap ? "Default" : field == .operatorName ? "Not set" : label))
+                    TextField(label, text: Binding(get: { store.drafts[field] ?? serverText }, set: { store.drafts[field] = $0; store.inputErrors[field] = nil }), prompt: Text(field == .cloudCap ? "Default" : field == .operatorName ? "Not set" : label))
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
                         .focused($focused)
@@ -640,19 +794,19 @@ private struct SettingTextRow: View {
                 }
                 if store.saving == field { ProgressView().controlSize(.small) }
             }
-            if let inputError { Text(inputError).font(.footnote).foregroundStyle(Color.warning) }
+            if let inputError = store.inputErrors[field] { Text(inputError).font(.footnote).foregroundStyle(Color.warning) }
         }
         .onChange(of: focused) { if !focused { submit() } }
         .onDisappear(perform: submit)
     }
 
     private func submit() {
-        guard let text = draft, text != serverText else { return }
+        guard let text = store.drafts[field], text != serverText else { return }
         let value: SettingValue
         switch field {
         case .wakeInterval:
             guard let minutes = Int(text.trimmingCharacters(in: .whitespaces)), minutes >= 0 else {
-                inputError = "Enter a whole number of minutes, 0 or more."
+                store.inputErrors[field] = "Enter a whole number of minutes, 0 or more."
                 return
             }
             value = .int(minutes)
@@ -661,7 +815,7 @@ private struct SettingTextRow: View {
             if amount.isEmpty { value = .null }
             else {
                 guard let dollars = Double(amount), dollars.isFinite else {
-                    inputError = "Enter a dollar amount."
+                    store.inputErrors[field] = "Enter a dollar amount."
                     return
                 }
                 value = .double(dollars)
@@ -669,9 +823,19 @@ private struct SettingTextRow: View {
         default: value = .string(text)
         }
         Task {
-            if await store.save(field, value: value), draft == text { draft = nil }
+            if await store.save(field, value: value), store.drafts[field] == text { store.drafts[field] = nil }
         }
     }
+}
+
+/// What the Voice pane loaded and what its last actions reported, kept across pane changes.
+@Observable
+@MainActor
+final class VoiceSettingsModel {
+    var voices: VoicesResponse?
+    var loadError: String?
+    var rowErrors: [String: String] = [:]
+    var pending: String?
 }
 
 /// The shared voice preferences and proposals, with failures kept beside the action that failed.
@@ -679,10 +843,8 @@ private struct VoiceSettingsSection: View {
     let store: InstanceSettingsStore
     let client: APIClient
     let settings: InstanceSettings
-    @State private var voices: VoicesResponse?
-    @State private var loadError: String?
-    @State private var rowErrors: [String: String] = [:]
-    @State private var pending: String?
+    /// Owned by the settings sheet: an action still running when its pane is left reports here, seen on return.
+    let model: VoiceSettingsModel
     @State private var picking: VoiceLanguage?
     @State private var rejecting: String?
     @State private var reason = ""
@@ -702,7 +864,7 @@ private struct VoiceSettingsSection: View {
             }
             .sheet(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } })) {
                 if let language = picking {
-                    VoicePicker(client: client, instance: store.instance, language: language) { voices = $0 }
+                    VoicePicker(client: client, instance: store.instance, language: language) { model.voices = $0 }
                         .sheetFrame()
                 }
             }
@@ -723,14 +885,14 @@ private struct VoiceSettingsSection: View {
                 }
                 errorRow(SettingField.voiceEffort.rawValue)
             }
-            if let voices {
+            if let voices = model.voices {
                 ForEach(VoiceLanguage.allCases, id: \.self) { language in
                     languageRow(language, voices: voices)
                 }
                 ForEach(voices.proposals.filter { $0.state == "open" }, id: \.id) { proposal in
                     proposalRow(proposal)
                 }
-            } else if let loadError {
+            } else if let loadError = model.loadError {
                 Text(loadError).foregroundStyle(Color.warning)
                 Button("Retry voices") { Task { await load() } }
             } else {
@@ -738,7 +900,7 @@ private struct VoiceSettingsSection: View {
             }
         }
         .listRowBackground(Color.elevated)
-        .disabled(pending != nil)
+        .disabled(model.pending != nil)
     }
 
     private func effortLabel(_ value: String) -> String {
@@ -789,50 +951,50 @@ private struct VoiceSettingsSection: View {
 
     @ViewBuilder
     private func errorRow(_ key: String) -> some View {
-        if let error = rowErrors[key] { Text(error).font(.footnote).foregroundStyle(Color.warning) }
-        if pending == key { ProgressView().controlSize(.small) }
+        if let error = model.rowErrors[key] { Text(error).font(.footnote).foregroundStyle(Color.warning) }
+        if model.pending == key { ProgressView().controlSize(.small) }
     }
 
     private func save(_ field: SettingField, value: String) {
-        pending = field.rawValue
-        rowErrors[field.rawValue] = nil
+        model.pending = field.rawValue
+        model.rowErrors[field.rawValue] = nil
         Task {
-            defer { pending = nil }
+            defer { model.pending = nil }
             if !(await store.save(field, value: .string(value))) {
-                rowErrors[field.rawValue] = store.saveError
+                model.rowErrors[field.rawValue] = store.saveError
             }
         }
     }
 
     private func load() async {
         do {
-            voices = try await client.voices(store.instance)
-            loadError = nil
-        } catch { loadError = APIError.from(error)?.message }
+            model.voices = try await client.voices(store.instance)
+            model.loadError = nil
+        } catch { model.loadError = APIError.from(error)?.message }
     }
 
     private func clear(_ language: VoiceLanguage) {
-        pending = language.rawValue
-        rowErrors[language.rawValue] = nil
+        model.pending = language.rawValue
+        model.rowErrors[language.rawValue] = nil
         Task {
-            defer { pending = nil }
-            do { voices = try await client.clearVoice(store.instance, language: language.rawValue) }
-            catch { rowErrors[language.rawValue] = APIError.from(error)?.message }
+            defer { model.pending = nil }
+            do { model.voices = try await client.clearVoice(store.instance, language: language.rawValue) }
+            catch { model.rowErrors[language.rawValue] = APIError.from(error)?.message }
         }
     }
 
     private func decide(_ proposal: VoicesResponse.Proposal, accept: Bool) {
-        pending = proposal.id
-        rowErrors[proposal.id] = nil
+        model.pending = proposal.id
+        model.rowErrors[proposal.id] = nil
         let rejectionReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
-            defer { pending = nil }
+            defer { model.pending = nil }
             do {
-                voices = try await client.decideVoiceProposal(store.instance, id: proposal.id, accept: accept,
+                model.voices = try await client.decideVoiceProposal(store.instance, id: proposal.id, accept: accept,
                     reason: accept || rejectionReason.isEmpty ? nil : rejectionReason)
                 rejecting = nil
                 reason = ""
-            } catch { rowErrors[proposal.id] = APIError.from(error)?.message }
+            } catch { model.rowErrors[proposal.id] = APIError.from(error)?.message }
         }
     }
 }
