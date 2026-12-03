@@ -65,7 +65,12 @@ def drop(meeting_id):
 
 
 def pending():
-    rows = (json.loads(path.read_bytes()) for path in _root().glob("*.json"))
+    rows = []
+    for path in _root().glob("*.json"):
+        try:
+            rows.append(json.loads(path.read_bytes()))
+        except FileNotFoundError:            # dropped with its meeting while listing
+            continue
     return sorted((row for row in rows if row["state"] == "pending"), key=lambda row: row["created"], reverse=True)
 
 
@@ -78,7 +83,10 @@ def decide(pid, approve):
     if not path.is_file():
         raise meetings.Missing("No such speaker proposal.")
     with core.config_lock(path):
-        row = json.loads(path.read_bytes())
+        try:
+            row = json.loads(path.read_bytes())
+        except FileNotFoundError:            # its meeting was deleted meanwhile (drop)
+            raise meetings.Missing("No such speaker proposal.") from None
         state = "confirmed" if approve else "rejected"
         if row["state"] == state:
             return row

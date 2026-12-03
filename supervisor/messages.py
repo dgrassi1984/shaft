@@ -208,7 +208,10 @@ def blank(match, text: str) -> int:
             if len(new) > len(line):
                 log(f"messages: could not blank {row.get('file')}: its row is shorter than the new text")
                 continue
-            os.pwrite(f.fileno(), new + b" " * (len(line) - len(new)), start)
+            data_out, at_out = new + b" " * (len(line) - len(new)), start
+            while data_out:                       # a short write would leave the old text's tail behind
+                written = os.pwrite(f.fileno(), data_out, at_out)
+                data_out, at_out = data_out[written:], at_out + written
             count += 1
         if count:
             os.fsync(f.fileno())

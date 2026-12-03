@@ -310,6 +310,18 @@ class MeetingsAccessTest(test_app_api.AppTest):
         self.assertEqual(self.tool("meeting_read", id=gone), NOT_VISIBLE)
         self.error(self.api(f"{APP}/{gone}", "DELETE"), 404, "not_found")
 
+    def test_a_delete_repeated_after_one_stopped_half_way_takes_back_the_rest(self):
+        """The folder went but the process stopped before the notes were taken back: the next delete, though the
+        meeting is gone (404), still takes them back."""
+        self.grant()
+        (self.inst / INSTANCE / "config.env").write_text("WATCH_MEETINGS=inbox\n")
+        gone = self.ready(text="Half deleted words.")
+        meetings.delete(gone)                        # only the folder, as a delete cut short would leave it
+        self.assertEqual(len(list((self.inst / INSTANCE).glob(f"inbox/*-{gone}-watch.md"))), 1)
+        self.error(self.api(f"{APP}/{gone}", "DELETE"), 404, "not_found")
+        self.assertEqual(list((self.inst / INSTANCE).glob(f"inbox/*-{gone}-watch.md")), [])
+        self.assertNotIn("Half deleted words.", (self.sup / "messages.jsonl").read_text())
+
     def test_unfiled_grant_controls_search_read_and_watch_across_filing(self):
         self.assertEqual(self.grant("--unfiled"), {"meetings": [{"account": None}]})
         self.grant("--unfiled")

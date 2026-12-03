@@ -11,6 +11,8 @@ sent. The broker reads meetings live (meetings_access), so no instance reaches t
 """
 from __future__ import annotations
 
+import re
+
 from . import core, meeting_proposals, meetings, messages, speakers
 
 DELETED_TEXT = "[Meeting {id} was deleted by the operator: its transcript is gone.]"
@@ -21,12 +23,27 @@ def _watch_note(meeting_id: str) -> str:
 
 
 def delete(meeting_id: str, *, forget_voices: bool = False) -> dict:
-    """Delete the meeting (meetings.Missing when there is none), then what reached instances. Each later step is best
-    effort: the meeting is gone once the first returns, and a step that fails is logged, never undoes it."""
-    (speakers.delete_meeting if forget_voices else meetings.delete)(meeting_id)
-    out = {"id": meeting_id, "deleted": True, "notes_recalled": 0, "log_rows_blanked": 0, "proposals_dropped": 0}
+    """Delete the meeting, then what reached instances. Each later step is best effort: the meeting is gone once the
+    first returns, and a step that fails is logged, never undoes it. A meeting already gone still has those steps run,
+    then meetings.Missing: a delete repeated after one that stopped half way finishes it."""
+    try:
+        (speakers.delete_meeting if forget_voices else meetings.delete)(meeting_id)
+    except meetings.Missing:
+        if re.fullmatch(meetings.ID, meeting_id or ""):
+            _take_back(meeting_id)
+        raise
+    return {"id": meeting_id, "deleted": True, **_take_back(meeting_id)}
+
+
+def _take_back(meeting_id: str) -> dict:
+    out = {"notes_recalled": 0, "log_rows_blanked": 0, "proposals_dropped": 0}
     suffix = _watch_note(meeting_id)
-    for name in core.instance_names():
+    try:
+        names = core.instance_names()
+    except OSError as e:
+        core.log(f"meetings: {meeting_id}: could not list the instances ({type(e).__name__}: {e})")
+        names = []
+    for name in names:
         try:
             root = core.instance_root(name)
             for folder in ("inbox", "memory/messages"):
@@ -45,7 +62,6 @@ def delete(meeting_id: str, *, forget_voices: bool = False) -> dict:
         out["proposals_dropped"] = meeting_proposals.drop(meeting_id)
     except OSError as e:
         core.log(f"meetings: {meeting_id}: could not drop its speaker proposals ({type(e).__name__}: {e})")
-    core.log(f"meetings: deleted {meeting_id}{' and the voices learned in it' if forget_voices else ''}; "
-             f"{out['notes_recalled']} instance notes recalled, {out['log_rows_blanked']} log rows blanked, "
-             f"{out['proposals_dropped']} speaker proposals dropped")
+    core.log(f"meetings: took back what {meeting_id} left: {out['notes_recalled']} instance notes recalled, "
+             f"{out['log_rows_blanked']} log rows blanked, {out['proposals_dropped']} speaker proposals dropped")
     return out
