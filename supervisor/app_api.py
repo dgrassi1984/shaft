@@ -1377,6 +1377,17 @@ def _version(req: Request) -> Response:
     return _json(200, answer)
 
 
+def _changelog(req: Request) -> Response:
+    """The apps' What's new: the release notes of the last tags, newest first, as the web's What's new shows them
+    (version.changelog). `title` is the tag's summary ("" when it has none), `body` its notes in Markdown; `running`
+    marks the release this web process runs. The
+    unreleased merges since the last tag (the web's "Since the last release") stay off: branch names, not notes."""
+    from . import version
+    return _json(200, {"releases": [{"tag": r["tag"], "date": r["date"], "title": r["title"], "body": r["body"],
+                                     "running": r["running"]}
+                                    for r in version.changelog()["releases"]]})
+
+
 def _get_services(req: Request) -> Response:
     return _services_response()
 
@@ -2008,6 +2019,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/voices/{N}", {"GET": _voices, "POST": _set_voice}),
     (rf"/voices/{N}/proposals/(?P<pid>[A-Za-z0-9_-]{{1,64}})", {"POST": _decide_voice}),
     (r"/version", {"GET": _version}),
+    (r"/changelog", {"GET": _changelog}),
     (r"/services", {"GET": _get_services}),
     (r"/services/(?P<service>api|scheduler)/(?P<act>restart)", {"POST": _service_action}),
     (r"/services/(?P<service>scheduler)/(?P<act>cancel)", {"POST": _service_action}),

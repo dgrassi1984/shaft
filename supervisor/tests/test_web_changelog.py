@@ -52,6 +52,18 @@ class ReleasesTest(unittest.TestCase):
                 mock.patch.object(version, "commit_describe", wraps=version.commit_describe):
             self.assertEqual([r["tag"] for r in version.changelog()["releases"] if r["running"]], ["v2.0.0"])
 
+    def test_summary_subject_is_the_title_never_repeated_in_the_notes(self):
+        """A tag "v4.0.0: pop out artifacts" showed its subject again as the notes' first line (2026-12-03)."""
+        self.git("tag", "-a", "v4.0.0", "-m", "v4.0.0: pop out artifacts\n\n- Artifacts pop out",
+                 env={"GIT_COMMITTER_DATE": "2026-01-04T12:00:00+0000"})
+        self.git("tag", "-a", "v5.0.0", "-m", "Five, as a sentence\n\n- A change",
+                 env={"GIT_COMMITTER_DATE": "2026-01-05T12:00:00+0000"})
+        five, four, three = version.changelog()["releases"][:3]
+        self.assertEqual((four["title"], four["body"]), ("pop out artifacts", "- Artifacts pop out"))
+        self.assertNotIn("v4.0.0", four["body"])
+        self.assertEqual((three["title"], three["body"]), ("", "Release 3.\n\n- A change"))
+        self.assertEqual((five["title"], five["body"]), ("", "Five, as a sentence\n\n- A change"))
+
     def test_release_cap(self):
         for n in range(4, 24):
             self.tag(n)
@@ -94,7 +106,7 @@ class ChangelogWebTest(WebTest):
                       mock.patch.object(core, "SUP_DIR", self.sup)):
             patch.start()
             self.addCleanup(patch.stop)
-        self.data = {"releases": [{"tag": "v1.0.0", "date": "2026-01-01", "running": True,
+        self.data = {"releases": [{"tag": "v1.0.0", "date": "2026-01-01", "running": True, "title": "a <b>title</b>",
                                   "body": "<script>alert(1)</script>\n\n- Safe bullet"}], "since": []}
 
     def test_fragment_escapes_notes_and_is_not_cached(self):
@@ -105,6 +117,7 @@ class ChangelogWebTest(WebTest):
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", body)
         self.assertNotIn("<script>", body)
         self.assertIn("<li>Safe bullet</li>", body)
+        self.assertIn("<p><strong>A &lt;b&gt;title&lt;/b&gt;</strong></p>", body)
         self.assertIn("(running web)", body)
         self.assertEqual(r.headers["Cache-Control"], "no-store")
 
@@ -117,6 +130,13 @@ class ChangelogWebTest(WebTest):
                 self.assertEqual(r.headers["X-Shaft-Pair"], "required")
             read.assert_not_called()
             self.assertEqual(self.req("/fragment/changelog", cookie=self.paired()).status, 200)
+
+    def test_rail_foot_opens_whats_new(self):
+        """What's new at the foot of the rail, after Manage, as the apps' sidebar has it: the same dialog."""
+        body = str(web_pages.rail([], "/overview"))
+        button = '<button type="button" class="whatsnew" data-changelog aria-haspopup="dialog">What&#39;s new</button>'
+        self.assertIn(button, body)
+        self.assertGreater(body.index(button), body.index("</details>"))
 
     def test_nav_version_button_preserves_reload(self):
         with mock.patch.object(version, "service", return_value={"commit": "abc1234", "describe": "v1.0.0"}):

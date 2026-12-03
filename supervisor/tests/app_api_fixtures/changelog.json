@@ -1,0 +1,18 @@
+{
+  "releases": [
+    {
+      "tag": "v0.2.0",
+      "date": "2026-12-02",
+      "title": "pop out artifacts",
+      "body": "- Artifacts pop out\n- Each chat **reopens** its artifact",
+      "running": true
+    },
+    {
+      "tag": "v0.1.0",
+      "date": "2026-12-01",
+      "title": "",
+      "body": "- First release",
+      "running": false
+    }
+  ]
+}

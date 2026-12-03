@@ -19,7 +19,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/actions.py` | — | `restart_lock`, `classify`, `status`, `overreach`, `restore`, `refuse`, `begin`, `say`, `log_name`, `run_now`, `run_json`, `run_detached`, `busy_instances`, `service_guard`, `guard_reason`, `force_question`, `log_forced`, `cli_guard`, `trial_cost_estimate`, `aa_trial_question`, `battery_refusal`, `update_question` |
 | `supervisor/agycli.py` | `Channel` | `serves`, `models`, `home`, `child_env`, `logged_in`, `efforts` |
 | `supervisor/anchoring.py` | — | `strip_claim`, `case`, `candidates`, `path`, `rows`, `run`, `report` |
-| `supervisor/api.py` | `ReplyQueue`, `Conversations`, `Answered`, `Live`, `VoiceSessions`, `Handler` | `allowed_logins`, `serve`, `tailnet_problem`, `service_on`, `restart`, `json_verb`, `url`, `command` |
+| `supervisor/api.py` | `ReplyQueue`, `Waits`, `Conversations`, `Answered`, `Live`, `VoiceSessions`, `Handler` | `allowed_logins`, `serve`, `tailnet_problem`, `service_on`, `restart`, `json_verb`, `url`, `command` |
 | `supervisor/apns.py` | — | `configured`, `devices`, `register`, `unregister`, `status`, `provider_token` |
 | `supervisor/app_api.py` | `Refusal` | `error`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `answer_question`, `held`, `sse` |
 | `supervisor/artifacts.py` | `Refused` | `slug`, `summary`, `listing`, `snapshot`, `changed`, `page` |
@@ -74,7 +74,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/jobs.py` | — | `entry`, `jobs_off`, `set_jobs_off`, `uncommitted`, `declared`, `report_problems`, `interval`, `due`, `run`, `request_wake`, `take_wake`, `pending_wakes`, `quiet_jobs`, `inbox_can_wake`, `results_since`, `tick`, `describe` |
 | `supervisor/jsonl.py` | — | `jsonl_lines`, `append`, `append_locked`, `rows` |
 | `supervisor/judge.py` | `JudgeError`, `NoJudgeLeft` | `spoken`, `same_model`, `pick`, `independence`, `rotation`, `unavailable`, `available`, `ask`, `second_available`, `normalize_anticipated`, `ask_second` |
-| `supervisor/judge_probe.py` | — | `records`, `plant`, `plant_missed`, `run`, `line` |
+| `supervisor/judge_probe.py` | — | `records`, `plant`, `plant_missed`, `run`, `prepare`, `line` |
 | `supervisor/kill.py` | `Proc` | `processes`, `talk_clients`, `targets`, `end_left_in`, `running`, `replaying`, `runner_busy`, `kill` |
 | `supervisor/ledger.py` | — | `record_charge`, `spend` |
 | `supervisor/ledger_mirror.py` | — | `path`, `parse`, `records`, `rows`, `holding`, `sync`, `observe`, `merged` |
@@ -243,6 +243,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_judge_evidence.py` | `FullEvidenceReachesTheJudge`, `JudgeCase` | — |
 | `supervisor/tests/test_judge_links.py` | `JudgeLinksTest` | `verdict` |
 | `supervisor/tests/test_judge_rotation.py` | `FakeClaude`, `PickTest`, `ProviderPoolTest`, `RoutingTest`, `CycleVerdictTest`, `IndependenceWritersTest` | — |
+| `supervisor/tests/test_judges_lend.py` | `JudgesReadThenLendTest`, `CatchCaseFrozenTest`, `AfterCycleLendsDuringJudgesTest`, `WaitReasonsTest` | `cycle` |
 | `supervisor/tests/test_keys_and_http.py` | `FakeAPI`, `KeysAndHttpTest`, `TailnetGrantTest`, `KeyStoreDurabilityTest`, `ThroughTheInstancesClientTest`, `KeysOutOfReachTest`, `InstanceSideTest`, `OperatorCommandTest` | — |
 | `supervisor/tests/test_kill_delete.py` | `TargetsTest`, `ProcessesTest`, `KillTest`, `TrialsOfAPausedOrDeletedInstance`, `NothingWritesIntoADeletedInstance`, `DeleteTest` | `git` |
 | `supervisor/tests/test_kill_stuck_process.py` | `StuckProcessTest` | — |
@@ -268,6 +269,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_mail_draft.py` | `DraftGmail`, `DraftTest` | — |
 | `supervisor/tests/test_mail_draft_grant.py` | `Forms`, `MailDraftGrantTest` | — |
 | `supervisor/tests/test_mail_paging.py` | `PagingTest`, `SearchPagingTest` | — |
+| `supervisor/tests/test_mail_whole_mailbox.py` | `WholeMailboxReadTest`, `WholeMailboxHistoryTest`, `WholeMailboxWatchTest`, `WholeMailboxCliTest`, `WholeMailboxAccessTest` | — |
+| `supervisor/tests/test_measure_yields.py` | `MeasurementYieldsToRepliesTest` | — |
 | `supervisor/tests/test_measurement.py` | `InstanceDirCase`, `CycleValueTest`, `JudgingTest`, `ValueTest`, `JudgeMixTest`, `JudgeMixWithinRotationTest`, `ModelTest`, `ProbationMeasureTest`, `ChanceOfDropTest`, `BatteryExamCopyTest`, `HiddenTestsTest`, `BatteryScheduleTest`, `BatteryResultsTest`, `BrokerRootTest`, `BatteryEndToEndTest` | `judgment`, `valued_j`, `tree` |
 | `supervisor/tests/test_mechanisms_248.py` | `UnrecordedOrdersReachInstanceTest`, `IdenticalJobMessagesDroppedTest` | — |
 | `supervisor/tests/test_meeting_menu_label.py` | `MeetingMenuLabelTest` | — |

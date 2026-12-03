@@ -276,6 +276,10 @@ private final class DemoState: @unchecked Sendable {
             if parts == ["version"], method == "GET" {
                 return .json(["server": "demo", "api": max(1, ServerCompatibility.minimumServerAPI)])
             }
+            if parts == ["changelog"], method == "GET" {
+                return .json(["releases": [["tag": "demo", "date": DemoData.day(now), "running": true, "title": "a sample server",
+                                            "body": "- This is the demo server: a real one lists its release notes here, newest first.\n- Pair with your own SHAFT server to see what changed in each release."]]])
+            }
             if parts == ["instances"], method == "GET" {
                 return .json(["instances": names.map { name -> [String: Any] in
                     ["name": name, "state": "idle", "since": "", "model": "Demo", "usd_today": 0,

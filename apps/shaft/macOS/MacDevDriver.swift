@@ -21,6 +21,8 @@ import SwiftUI
 ///     rightclick <text>             right-click on <text> (the window in front): logs the menu, then closes it
 ///     menu <title>                  pick the menu bar item with that title
 ///     button <title>                click the button with that title (accessibility title, or a toolbar item's tooltip)
+///     clickat <x> <y>               a click at that point of the window (points from its bottom-left), as a person makes
+///                                   it: for a SwiftUI button with no title AppKit sees (What's new at the sidebar's foot)
 ///     pastefile <path>              paste that file into the composer, as a file copied in Finder
 ///     archived <cid>                open that earlier chat of the chat shown
 ///     windows / shotwindow <title>  log the visible windows / draw the one with that title
@@ -185,6 +187,11 @@ enum MacDevDriver {
             let centre = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
             mouse(.leftMouseDown, at: centre)
             mouse(.leftMouseUp, at: centre)
+        case "clickat":
+            let xy = rest.split(separator: " ").compactMap { Double($0) }
+            guard xy.count == 2 else { return log("clickat needs <x> <y>") }
+            mouse(.leftMouseDown, at: NSPoint(x: xy[0], y: xy[1]))
+            mouse(.leftMouseUp, at: NSPoint(x: xy[0], y: xy[1]))
         case "state":
             let chat = state.screen?.chat
             log("place=\(state.place) chat=\(state.selection.map { [$0.instance, state.store?.resolve($0).seenID].compactMap { $0 }.joined(separator: "/") } ?? "-") archived=\(state.screen?.archived ?? false) draft=\(String(reflecting: chat?.draft.text ?? "")) quotes=\(chat?.draft.quotes.map(\.quote) ?? []) answers=\(chat?.draft.quotes.map(\.answer) ?? []) files=\(chat?.draft.attachments.map(\.name) ?? []) first=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") said=\(chat?.said ?? "-") error=\(chat?.actionError?.message ?? "-") visibleChat=\(model.visibleChat.map { [$0.instance, $0.cid].compactMap { $0 }.joined(separator: "/") } ?? "-") docs=\(state.screen?.showDocuments ?? false) dock=\(NSApp.dockTile.badgeLabel ?? "-") window=[key \(window?.isKeyWindow ?? false) occluded \(!(window?.occlusionState.contains(.visible) ?? false)) active \(NSApp.isActive)] replying=\(chat?.feed?.reply != nil) feed=\(chat?.feed != nil) polling=\(chat?.isPolling ?? false) connection=\(String(describing: chat?.connection)) queued=\(chat?.content?.queued.count ?? -1) unsent=\(chat?.unsent.count ?? -1)")

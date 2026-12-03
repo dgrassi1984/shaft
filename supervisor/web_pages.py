@@ -288,7 +288,8 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
               for href, label in MANAGE]
     return h('{pins}<div class="railheading"><span class="group">Chats</span><button type="button" class="railedit" '
              'data-rail-edit aria-pressed="false">Edit</button></div>{items}{reminders}'
-             '<details class="manage" data-key="manage"{opened}><summary>Manage{chevron}</summary>{manage}{version}</details>',
+             '<details class="manage" data-key="manage"{opened}><summary>Manage{chevron}</summary>{manage}{version}</details>'
+             '<button type="button" class="whatsnew" data-changelog aria-haspopup="dialog">What&#39;s new</button>',
              pins=pinned_rows([n for n in names if not core.paused_alone(n)], current, thread), items=join(items),
              reminders=reminder_link, manage=join(manage), version=_nav_version(current), chevron=icon("back", 12),
              opened="" if current.startswith("i:") else Html(" open"))
@@ -333,8 +334,10 @@ def changelog_body(data: dict) -> Html:
         sections.append(h('<section><h2>Since the last release</h2><ul>{items}</ul></section>',
                           items=join(h('<li>{s}</li>', s=s) for s in data["since"])))
     for release in data["releases"]:
-        sections.append(h('<section><h2>{tag} {running}</h2><p class="dim">{date}</p>{body}</section>',
+        sections.append(h('<section><h2>{tag} {running}</h2><p class="dim">{date}</p>{title}{body}</section>',
                           tag=release["tag"], date=release["date"], body=render(release["body"]),
+                          title=h('<p><strong>{t}</strong></p>', t=release["title"][:1].upper() + release["title"][1:])
+                          if release.get("title") else "",
                           running="(running web)" if release["running"] else ""))
     return join(sections) if sections else h('<p class="dim">No release notes available.</p>')
 

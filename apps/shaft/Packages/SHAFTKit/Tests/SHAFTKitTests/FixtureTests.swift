@@ -164,7 +164,7 @@ struct FixtureTests {
                      "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from",
                      "setup-instance", "setup-drives", "setup-provider", "setup-check", "setup-autonomy", "setup-hello",
                      "setup-errors", "setup-telegram-pair", "setup-secrets",
-                     "access", "google-labels", "google-calendars", "version"] {
+                     "access", "google-labels", "google-calendars", "version", "changelog"] {
             #expect(names.contains("\(name).json"), "missing fixture \(name)")
         }
     }
@@ -331,6 +331,7 @@ enum FixtureShape {
         if has("seq", "type", "reply") { return roundTrip(ChatStreamEvent.self) }
         if has("instances", "badge") { return roundTrip(InstancesResponse.self) }
         if keys == ["pins"] { return roundTrip(PinsResponse.self) }
+        if keys == ["releases"] { return roundTrip(ChangelogResponse.self) }
         if has("threads", "from") { return roundTrip(ThreadsResponse.self) }
         if has("now", "check", "queue") { return roundTrip(CyclePlan.self) }
         if has("days", "next", "judge_error") { return roundTrip(CycleDaysResponse.self) }
@@ -496,5 +497,17 @@ struct DecodingTests {
         let json = #"{"key": "x1", "type": "poll", "ts": "2026-11-03T14:02:11+01:00"}"#
         let item = try SHAFTJSON.decoder().decode(FeedItem.self, from: Data(json.utf8))
         #expect(item == .unknown(key: "x1", type: "poll"))
+    }
+}
+
+@Suite struct ChangelogDecodingTests {
+    @Test func theServersReleaseNotesDecodeNewestFirst() throws {
+        let answer = try SHAFTJSON.decoder().decode(ChangelogResponse.self, from: DecodingTests.fixture("changelog"))
+        #expect(answer.releases.map(\.tag) == ["v0.2.0", "v0.1.0"])
+        #expect(answer.releases.map(\.running) == [true, false])
+        #expect(answer.releases.map(\.title) == ["pop out artifacts", ""])
+        #expect(answer.releases[0].body.contains("**reopens**"))
+        #expect(answer.releases[0].shownDate != "2026-12-02")   // a day the device writes, not the raw text
+        #expect(ChangelogRelease(tag: "x", date: "soon", body: "", running: false).shownDate == "soon")
     }
 }

@@ -369,6 +369,21 @@ class SettingsTest(AppTest):
         self.error(self.api("/app/v1/version", "POST"), 405, "method")
         self.error(self.api("/app/v1/version", bearer=False), 401, "unpaired")
 
+    def test_changelog_lists_release_notes_newest_first_without_unreleased_merges(self):
+        """The apps' What's new: the web's release notes, without its "Since the last release" branch names."""
+        notes = {"releases": [{"tag": "v0.2.0", "date": "2026-12-02", "running": True, "title": "pop out artifacts",
+                               "body": "- Artifacts pop out\n- Each chat **reopens** its artifact"},
+                              {"tag": "v0.1.0", "date": "2026-12-01", "running": False, "title": "",
+                               "body": "- First release"}],
+                 "since": ["#42 someone/branch"]}
+        with mock.patch.object(version, "changelog", return_value=notes):
+            answer = self.get("/app/v1/changelog")
+        self.assertEqual(answer, {"releases": notes["releases"]})
+        self.assertNotIn("since", answer)
+        write_or_check_fixtures(self, {"changelog": answer})   # SHAFTKit's ChangelogResponse decodes it
+        self.error(self.api("/app/v1/changelog", "POST"), 405, "method")
+        self.error(self.api("/app/v1/changelog", bearer=False), 401, "unpaired")
+
     def test_service_restart_and_cancel_use_existing_commands_and_timeouts(self):
         # `api restart`, never `api on` (bug 2026-11-12: a local-only Mac's restart needed Tailscale, or exposed the API)
         for path, args, timeout in (("api/restart", ["api", "restart"], actions.SLOW_S),
