@@ -180,6 +180,44 @@ def cancel(name: str, file: str) -> None:
             os.fsync(f.fileno())
 
 
+def blank(match, text: str) -> int:
+    """Put `text` in place of what the logged rows `match` accepts said (their text, and what the operator wrote), so
+    the log no longer holds it: a deleted meeting's transcript page. Each line keeps its byte length (the JSON padded
+    with spaces), so the forwarders' byte offsets (appended) stay true. Under the log's lock; returns how many rows
+    changed."""
+    path = SUP_DIR / LOG_NAME
+    try:
+        f = path.open("r+b")
+    except FileNotFoundError:
+        return 0
+    count = 0
+    with f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        data, at = f.read(), 0
+        for line in data.split(b"\n")[:-1]:      # whole lines only: a last one without its LF is still being written
+            start, at = at, at + len(line) + 1
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or not match(row) or (row.get("text") == text and "shown" not in row):
+                continue
+            row["text"] = text
+            row.pop("shown", None)
+            new = json.dumps(row, ensure_ascii=False).encode()
+            if len(new) > len(line):
+                log(f"messages: could not blank {row.get('file')}: its row is shorter than the new text")
+                continue
+            data_out, at_out = new + b" " * (len(line) - len(new)), start
+            while data_out:                       # a short write would leave the old text's tail behind
+                written = os.pwrite(f.fileno(), data_out, at_out)
+                data_out, at_out = data_out[written:], at_out + written
+            count += 1
+        if count:
+            os.fsync(f.fileno())
+    return count
+
+
 def _unread(to: str) -> set[str]:
     """File names still waiting in the recipient's inbox (it moves them out once it has read them)."""
     if to == "operator":

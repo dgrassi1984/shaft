@@ -1932,9 +1932,9 @@ def _reprocess_meeting(req: Request, meeting_id: str) -> Response:
 
 
 def _delete_meeting(req: Request, meeting_id: str) -> Response:
-    delete = speakers.delete_meeting if _meeting_flag(req, "forget_voices") else meetings.delete
-    _meeting_call(delete, meeting_id)
-    return _json(200, {"id": meeting_id, "deleted": True})
+    from . import meetings_delete
+    forget = _meeting_flag(req, "forget_voices")
+    return _json(200, _meeting_call(meetings_delete.delete, meeting_id, forget_voices=forget))
 
 
 def _delete_meeting_audio(req: Request, meeting_id: str) -> Response:

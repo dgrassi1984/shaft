@@ -1911,7 +1911,7 @@ See [meeting storage and CLI](meetings.md).
 | GET | `/meetings/proposals` | | 200, `{proposals: [...]}` (§20.6) |
 | POST | `/meetings/proposals` | `{id, approve}` | 200, decided proposal (§20.6) |
 | POST | `/meetings/<id>/reprocess` | | 200, queued meeting metadata (§20.4) |
-| DELETE | `/meetings/<id>` | Optional `?forget_voices=1` | 200, `{id, deleted: true}` (§20.4) |
+| DELETE | `/meetings/<id>` | Optional `?forget_voices=1` | 200, `{id, deleted: true, notes_recalled, log_rows_blanked, proposals_dropped}` (§20.4) |
 | DELETE | `/meetings/<id>/audio` | | 200, updated meeting metadata (§20.4) |
 | GET | `/meetings/<id>/clip` | `?speaker=<label>&n=0` | 200, `audio/wav` (§20.5) |
 | GET | `/meetings/<id>/transcript.md` | | 200, `text/markdown`, the whole transcript (§20.4) |
@@ -1997,7 +1997,9 @@ Other states return `409 refused`. The last published transcript stays available
 processing, and after a failed attempt. A successful attempt replaces it.
 
 Delete removes the meeting, including its audio or any saved chunks. Use `forget_voices=1` to also remove
-gallery samples learned from it. The flag defaults to `0`. Routes for an unknown meeting return `404 not_found`.
+gallery samples learned from it. The flag defaults to `0`. It also takes back what reached instances (docs/meetings.md): the watch notes it
+removed (`notes_recalled`), the message-log rows it blanked (`log_rows_blanked`) and the speaker proposals it dropped
+(`proposals_dropped`). Routes for an unknown meeting return `404 not_found`.
 
 `DELETE /meetings/<id>/audio` removes the audio and any saved chunks from a ready or failed meeting.
 It keeps the transcript, summary, and metadata. The metadata includes `audio_deleted`, the time of deletion
