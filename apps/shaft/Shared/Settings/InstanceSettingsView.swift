@@ -307,6 +307,7 @@ struct InstanceSettingsView: View {
                 .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
+        UsageSection(store: store)
     }
 
     @ViewBuilder

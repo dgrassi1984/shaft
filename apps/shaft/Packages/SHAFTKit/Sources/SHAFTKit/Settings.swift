@@ -11,6 +11,10 @@ public final class InstanceSettingsStore {
     public private(set) var notice: String?
     public private(set) var saveError: String?
     public private(set) var unsupported = false
+    /// The Model pane's Usage section; nil until loaded. `usageMissing`: a server older than the usage route.
+    public private(set) var usage: InstanceUsage?
+    public private(set) var usageError: String?
+    public private(set) var usageMissing = false
     /// A text setting's edit not yet saved, and why it was refused: kept by the store, not the row, so moving to
     /// another pane of the settings (which drops the row) keeps both on screen when the pane comes back.
     public var drafts: [SettingField: String] = [:]
@@ -35,6 +39,20 @@ public final class InstanceSettingsStore {
             guard let error = APIError.from(error) else { return }
             loadError = error
             unsupported = error.status == 404
+            if error.isUnpaired { owner?.report(error) }
+        }
+    }
+
+    public func loadUsage() async {
+        do {
+            usage = try await client.usage(instance)
+            usageError = nil
+            usageMissing = false
+        } catch {
+            guard let error = APIError.from(error) else { return }
+            // A server before the usage route answers "Nothing at /app/v1/usage/…": the section is left out, not failed.
+            usageMissing = error.status == 404 && error.message.contains("Nothing at")
+            usageError = usageMissing ? nil : error.message
             if error.isUnpaired { owner?.report(error) }
         }
     }

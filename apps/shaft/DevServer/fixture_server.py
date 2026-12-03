@@ -1067,6 +1067,28 @@ def seed(base: Path, web, web_chat, messages) -> None:
                    "next_cycle": "a cycle is running and read its inbox when it began: this starts the next one once it ends"},
         "wisp": {"state": "idle", "model": "qwen3.6-35b", "next_cycle": "for wisp's next cycle, which this starts now"},
         "ada": {"state": "sleeping", "since": "until 18:30", "model": "qwen3.6-35b"}}, indent=1))
+    # The Model pane's Usage section (usage.py): tundra on the cloud model, earlier on a Codex plan; ada's calls on the
+    # Codex plan, and the plan's 5-hour and weekly windows as the runner saves them. Every instance here stays on the
+    # cloud model: a Codex model's effort choices would start the Mac's own Codex.
+    from supervisor import cloudllm
+    cloud = cloudllm.CLOUD_MODELS[0]
+    with (base / "sup" / "cloud_usage.jsonl").open("a") as f:
+        for name, model, minutes, tokens_in, cached, out, usd in (
+                ("tundra", cloud, 30, 48_000, 40_000, 900, 0.0123), ("tundra", cloud, 90, 52_000, 44_000, 1_200, 0.0141),
+                ("tundra", cloud, 3 * 1440, 61_000, 50_000, 2_000, 0.0188),
+                ("tundra", "codex/gpt-6.2-sol", 9 * 1440, 70_000, 60_000, 400, None),
+                ("ada", "codex/gpt-6.2-sol", 20, 97_235, 48_384, 225, None),
+                ("ada", "codex/gpt-6.2-sol", 21, 0, 0, 0, None),               # a turn's parallel tool call
+                ("ada", "codex/gpt-6.2-sol", 2 * 1440, 54_057, 51_456, 257, None)):
+            f.write(json.dumps({"ts": ts(minutes), "instance": name, "model": model, "input_tokens": tokens_in,
+                                "output_tokens": out, "cached_input_tokens": cached, "usd": usd,
+                                "unpriced": usd is None, "seconds": 5.0, "stop_reason": "tool_calls",
+                                "error": None}) + "\n")
+    later = (now + timedelta(hours=3)).timestamp()
+    (base / "sup" / "codex_rate.json").write_text(json.dumps({
+        "used_percent": 23, "window_mins": 10080, "resets_at": (now + timedelta(days=4)).timestamp(),
+        "windows": [{"used_percent": 41, "window_mins": 300, "resets_at": later},
+                    {"used_percent": 23, "window_mins": 10080, "resets_at": (now + timedelta(days=4)).timestamp()}]}))
     (base / "seeded").write_text(now.isoformat())
 
 

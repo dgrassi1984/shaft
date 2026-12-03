@@ -251,7 +251,7 @@ def summary(instance: str, cfg: dict | None = None, today: date | None = None) -
     rows, bad = periods(instance, today)
     return {"instance": instance, "model": model, "periods": rows, "allowance": allowance(model),
             "cap": {"daily_usd": cloudllm.daily_cap(instance), "spent_today_usd": round(cloudllm.spent_today(instance), 6)},
-            "unreadable_rows": bad, "generated_at": datetime.now().isoformat(timespec="seconds")}
+            "unreadable_rows": bad, "generated_at": datetime.now().astimezone().isoformat(timespec="seconds")}
 
 
 # -- words for the web page (the apps format the same JSON themselves) --------------------------------------------------
@@ -262,13 +262,18 @@ def tokens(n: int) -> str:
     return str(n)
 
 
+def dollars(usd: float) -> str:
+    """$0.75; a few calls of a cheap model are "<$0.01", never "$0.00"."""
+    return "<$0.01" if 0 < usd < 0.005 else f"${usd:.2f}"
+
+
 def cost(p: dict) -> str:
     """What a period cost: money billed, what plan calls would have cost on the API, and calls priced by neither."""
     parts = []
     if p["priced_calls"]:
-        parts.append(f"${p['usd']:.2f}")
+        parts.append(dollars(p["usd"]))
     if p["api_equivalent_calls"]:
-        parts.append(f"${p['api_equivalent_usd']:.2f} API equivalent (not billed)")
+        parts.append(f"{dollars(p['api_equivalent_usd'])} API equivalent (not billed)")
     unpriced = p["unpriced_calls"] - p["api_equivalent_calls"]
     if unpriced > 0:
         parts.append(f"{unpriced:,} call{'s' * (unpriced != 1)} with no price")

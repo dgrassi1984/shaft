@@ -473,6 +473,10 @@ public final class APIClient: Sendable {
         try await get("/app/v1/settings/\(instance)")
     }
 
+    public func usage(_ instance: String) async throws -> InstanceUsage {
+        try await get("/app/v1/usage/\(instance)")
+    }
+
     public func saveSetting(_ instance: String, field: SettingField, value: SettingValue,
                             expect: SettingValue) async throws -> SettingSave {
         try await post("/app/v1/settings/\(instance)",
