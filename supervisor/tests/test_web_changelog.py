@@ -58,7 +58,12 @@ class ReleasesTest(unittest.TestCase):
                  env={"GIT_COMMITTER_DATE": "2026-01-04T12:00:00+0000"})
         self.git("tag", "-a", "v5.0.0", "-m", "Five, as a sentence\n\n- A change",
                  env={"GIT_COMMITTER_DATE": "2026-01-05T12:00:00+0000"})
-        five, four, three = version.changelog()["releases"][:3]
+        # git's subject is the first paragraph: a wrapped summary stays whole; an indented first line stays code
+        self.git("tag", "-a", "v6.0.0", "-m", "v6.0.0: Fix syncing\non iPad\n\n    code one\n    code two",
+                 env={"GIT_COMMITTER_DATE": "2026-01-06T12:00:00+0000"})
+        six = version.changelog()["releases"][0]
+        self.assertEqual((six["title"], six["body"]), ("Fix syncing on iPad", "    code one\n    code two"))
+        five, four, three = version.changelog()["releases"][1:4]
         self.assertEqual((four["title"], four["body"]), ("pop out artifacts", "- Artifacts pop out"))
         self.assertNotIn("v4.0.0", four["body"])
         self.assertEqual((three["title"], three["body"]), ("", "Release 3.\n\n- A change"))
@@ -134,7 +139,7 @@ class ChangelogWebTest(WebTest):
     def test_rail_foot_opens_whats_new(self):
         """What's new at the foot of the rail, after Manage, as the apps' sidebar has it: the same dialog."""
         body = str(web_pages.rail([], "/overview"))
-        button = '<button type="button" class="whatsnew" data-changelog aria-haspopup="dialog">What&#39;s new</button>'
+        button = '<button type="button" class="whatsnew" data-changelog data-focus="whatsnew" aria-haspopup="dialog">What&#39;s new</button>'
         self.assertIn(button, body)
         self.assertGreater(body.index(button), body.index("</details>"))
 

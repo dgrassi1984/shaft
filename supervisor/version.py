@@ -57,12 +57,15 @@ def changelog() -> dict:
         releases = []
         for i in range(0, len(fields) - 2, 3):
             tag, date, message = fields[i].strip(), fields[i + 1], fields[i + 2].strip()
-            subject, _, body = message.partition("\n")
-            # A tag's subject is its name, or its name and a summary ("v0.112.0: pop out artifacts"): the summary is the
-            # release's title, never repeated in its notes. Any other subject stays the first line of the notes.
+            # A tag's subject is its first paragraph, as git reads it (a wrapped one is one subject): its name, or its
+            # name and a summary ("v0.112.0: pop out artifacts"). The summary is the release's title, never repeated in
+            # its notes. Any other subject stays the start of the notes. Only blank lines are cut from the notes'
+            # start: an indented first line is a Markdown code block.
+            first, _, body = message.partition("\n\n")
+            subject = " ".join(first.split())
             title = subject[len(tag) + 1:].strip() if subject.startswith(tag + ":") else ""
             releases.append({"tag": tag, "date": date, "title": title,
-                             "body": body.strip() if subject == tag or title else message})
+                             "body": body.lstrip("\n").rstrip() if subject == tag or title else message})
         since = []
         if releases:
             tag = releases[0]["tag"]

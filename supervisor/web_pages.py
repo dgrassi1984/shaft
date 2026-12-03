@@ -289,7 +289,7 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
     return h('{pins}<div class="railheading"><span class="group">Chats</span><button type="button" class="railedit" '
              'data-rail-edit aria-pressed="false">Edit</button></div>{items}{reminders}'
              '<details class="manage" data-key="manage"{opened}><summary>Manage{chevron}</summary>{manage}{version}</details>'
-             '<button type="button" class="whatsnew" data-changelog aria-haspopup="dialog">What&#39;s new</button>',
+             '<button type="button" class="whatsnew" data-changelog data-focus="whatsnew" aria-haspopup="dialog">What&#39;s new</button>',
              pins=pinned_rows([n for n in names if not core.paused_alone(n)], current, thread), items=join(items),
              reminders=reminder_link, manage=join(manage), version=_nav_version(current), chevron=icon("back", 12),
              opened="" if current.startswith("i:") else Html(" open"))
