@@ -42,7 +42,7 @@ The broker call log includes the class, action id and disposition for classified
 ## Sandbox
 
 The macOS `sandbox-exec` profile ensures that an instance writes inside its own folder,
-except `config.env`, `drive.md` and `shaft-docs/`. It cannot read other files in your home or
+except `secrets/`, `config.env`, `drive.md`, and `shaft-docs/`. The profile blocks reads of `secrets/` too. It cannot read other files in your home or
 protected operator locations such as per-user temp/cache directories,
 `/private/tmp`, `/Users/Shared`, and `/Volumes`. Narrow temporary-file exceptions
 let `sips` convert images. If `getconf DARWIN_USER_TEMP_DIR` returns no usable path,
@@ -159,8 +159,9 @@ names a granted calendar; the credential and the grant stay with the supervisor.
 `calendar_create` and `calendar_move` run at once with `sendUpdates=none` when no attendees are supplied and,
 for a move, the event has no attendees other than the operator and no other organiser is identified.
 An incomplete attendee list also requires approval. Changes that would tell someone else, supplied attendees, invitations,
-and every `calendar_respond` RSVP become proposals. Only the operator approves or declines in the web UI at
-`/calendar/proposals`, through the tailnet and paired-browser checks with CSRF protection.
+and every `calendar_respond` RSVP become proposals. Only the operator approves or declines. The web UI at
+`/calendar/proposals` uses the tailnet and paired-browser checks with CSRF protection. In the terminal, use
+`shaft actions <name> approve <proposal-id>` or `shaft actions <name> reject <proposal-id>`.
 Approval re-checks the write grant and sends the frozen request with `sendUpdates=all`; moves and RSVPs use the
 saved ETag, so a changed event fails without a fresh read and retry. A durable claim prevents double approval
 or a crash from submitting the proposal again. Decline and expiry send no write; `SHAFT_CALENDAR_PROPOSAL_HOURS`
@@ -169,6 +170,16 @@ defaults to 24. Outcomes go to the instance's inbox; delivery failures are logge
 Attempts and proposal outcomes are audited in `.supervisor/calendar/<instance>.jsonl`, available through
 `record(kind="calendar")`. Writes are refused in trial replays. No delete, cancel, or whole-series changes;
 only one occurrence at a time.
+
+### Meeting grants
+
+`shaft meetings grant` allows transcript text for a configured account or unfiled meetings. An ungranted or
+unpublished transcript returns `NotVisible`. Meeting tools expose only text. See [meeting access](meetings.md#instance-access).
+
+### Reminders
+
+`shaft reminders` enables an instance to manage reminders for the operator. The grant starts off. Only the operator
+can complete or cancel reminders they created. See [Reminders](integrations.md#reminders).
 
 ## Broker
 
@@ -264,6 +275,9 @@ call allowance.
 | Drive | 30 calls and 100 MiB of downloads per run. |
 | Google Chat | 30 calls and 100 MiB of downloads per run; 25,000,000 bytes per uploaded file. |
 | Calendar | 30 calls per run; `SHAFT_CALENDAR_WRITES_PER_DAY`, default 20, counts write attempts and proposals per day. |
+| Meetings | 30 calls per run, including continuation pages. |
+| Shortcuts | 10 `shortcut_run` calls per run. Each times out after 90 seconds. |
+| Reminders | 5 `reminder_create` calls per run and at most 50 active reminders per instance. |
 | Image descriptions | 10 calls per run; each image file at most 30 MiB. |
 | Coding delegation | 2 tasks per cycle; the daily allowance checks admission, not a running task's final cost. |
 | Shell commands | 40 per run. |

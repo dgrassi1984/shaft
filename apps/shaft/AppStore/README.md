@@ -27,7 +27,8 @@ this repository; use it only if you already have it). Upload the screenshots by 
 2. **The repository must be public before the listing goes live.** The description says SHAFT is open source and
    that the Mac app installs it; the Mac app's installer clones the public repository. Until then, keep the version
    unreleased (Manual release) or distribute through TestFlight only.
-3. **Upload a build** with `Scripts/release-ios.sh --upload` from a release tag, and wait for App Store Connect to
+3. Enable [CarPlay voice-based conversation](../iOS/CarPlay/README.md#the-entitlement) for the iOS App ID and use
+   provisioning profiles that include it. **Upload a build** with `Scripts/release-ios.sh --upload` from a release tag, and wait for App Store Connect to
    finish processing it.
 
 ## App Store Connect, field by field
@@ -54,7 +55,8 @@ listing. Apple leaves that judgement to the developer; revisit it if the app is 
 
 Answer **Data Not Collected**. Apple defines "collect" as sending data off the device in a way the developer or its
 partners can access. The app sends everything only to the server on the user's own Mac, which the developer cannot
-reach; it contains no analytics, advertising or third-party data SDKs; voice is transcribed on the device. The privacy
+reach. It contains no analytics, advertising or third-party data SDKs. Voice mode transcribes speech on the device.
+Meeting recordings go to the server on the user's Mac for transcription. The privacy
 manifests in each bundle say the same (`iOS/`, `ShareExtension/`, `NotificationService/`, `watchOS/`
 `PrivacyInfo.xcprivacy`). If the developer ever runs anything the app talks to (a push relay, a hosted demo, crash
 reporting), this answer must change first.

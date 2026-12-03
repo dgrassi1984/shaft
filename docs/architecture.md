@@ -83,9 +83,9 @@ allowed model menu and provider policy in `supervisor/cloudllm.py`. Self-hosted 
 use `supervisor/selfhosted.py` and the servers named in `SHAFT_SELF_HOSTED`.
 Self-hosted calls record no dollar price and remain separate from priced cloud spending.
 
-Codex and Grok plan sessions retain provider sessions behind the broker's chat interface.
-`supervisor/planchannel.py`, `Channel`, owns the shared session lifecycle;
-`supervisor/codexcli.py` and `supervisor/grokcli.py` implement the provider protocols.
+Codex, Grok, Claude, and Antigravity retain provider sessions behind the broker's chat interface.
+`supervisor/planchannel.py` owns the shared lifecycle in `Channel`. The provider protocols live in
+`supervisor/codexcli.py`, `supervisor/grokcli.py`, `supervisor/claudecli.py`, and `supervisor/agycli.py`.
 Native provider tools are denied. SHAFT tools are relayed through
 `supervisor/planbridge.py`, which forwards calls without executing tools itself.
 
@@ -241,14 +241,14 @@ changed files from their state folder to declared targets under `notes/`. A `can
 job can request a cycle when the instance is idle. Repeated failures produce an inbox
 report and exponential backoff.
 
-### Mail and calendar watches
+### Mail, calendar, Google Chat, and meeting watches
 
-Mail and calendar watches are supervisor polling tasks, not instance plugins.
-`supervisor/watch.py` polls granted labels and calendars in a background thread without
-a model. `WATCH_MAIL` and `WATCH_CALENDAR` select `off`, `inbox`, or `wake`.
+`supervisor/watch.py` polls granted mail labels, calendars, and Google Chat accounts in a background thread
+without a model. `WATCH_MAIL`, `WATCH_CALENDAR`, and `WATCH_GCHAT` select `off`, `inbox`, or `wake`.
 Each pass rechecks the operator's grants. Cursor updates follow inbox delivery, so a crash
 can repeat a notice rather than lose it. Wake requests use the scheduler's existing idle
-and pause checks.
+and pause checks. `WATCH_MEETINGS` uses the same modes and delivers the first page when a granted meeting
+becomes ready or is filed. [Meeting access](meetings.md#instance-access).
 
 ## Conversations and delivery
 

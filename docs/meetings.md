@@ -117,7 +117,9 @@ when the meeting ends.
 
 Listen runs at background priority and processes the oldest queued meeting first, one at a time.
 It marks the meeting `processing` before decoding the audio. After an interruption it queues the meeting
-once on restart. A second interruption marks the meeting `failed`.
+once on restart. A second interruption marks the meeting `failed`. While processing, the apps show the current
+stage and progress, with an estimate of remaining time when available. Once the transcript is ready,
+**Copy Transcript** copies the full Markdown transcript to the clipboard.
 
 Online recordings use channel 1 for the microphone and channel 2 for system audio. In-person recordings use one
 channel. Listen diarises each channel separately; speaker labels begin with `M` for the microphone and `S` for
@@ -186,8 +188,8 @@ confirmation names how many and offers **Audio only** (the default: the transcri
 ## Instance access
 
 File a meeting with `shaft meetings file <id> <alias>`. Grant an instance access with
-`shaft meetings grant <instance> <alias>` or from the web Access page. Use a configured Google account alias
-for both commands. To allow access to unfiled meetings, use `shaft meetings grant <instance> --unfiled`.
+`shaft meetings grant <instance> <alias>`, from the web Access page, or in **Settings → Access** in the Mac,
+iPhone and iPad apps. Both commands take a configured Google account alias. To allow access to unfiled meetings, use `shaft meetings grant <instance> --unfiled`.
 Use `shaft meetings revoke <instance> --unfiled` to withdraw it. Filing or revoking changes visibility on the next
 broker call. A transcript page already delivered to an inbox stays there.
 
@@ -254,9 +256,9 @@ The recorder files new meetings automatically when there is exactly one configur
 | `shaft meetings delete <id>` | Deletes the meeting folder and its contents. |
 | `shaft meetings delete-audio <id>` | Deletes the audio and leftover upload chunks from a ready or failed meeting. |
 | `shaft meetings import FILE [--title T] [--mode online\|inperson]` | Copies local audio into a new queued meeting. The file stem supplies the default title. The default mode is `inperson`. |
-| `shaft meetings file <id> <alias>` | Files a meeting under a configured Google account. |
-| `shaft meetings grant <instance> <alias>` | Grants access to published transcripts filed under the account. |
-| `shaft meetings revoke <instance> <alias>` | Revokes access to the account's transcripts. |
+| `shaft meetings file <id> (<alias>\|--suggested)` | Files a meeting under a configured Google account or accepts the suggested account. |
+| `shaft meetings grant <instance> (<alias>\|--unfiled)` | Grants access to published transcripts filed under the account or to unfiled meetings. |
+| `shaft meetings revoke <instance> (<alias>\|--unfiled)` | Revokes access to the account's transcripts or to unfiled meetings. |
 | `shaft meetings proposals` | Lists pending speaker name proposals. |
 | `shaft meetings name <id> <label> <name>` | Enrols the label's voiceprint under the name. |
 | `shaft speakers list` | Lists people and their gallery sample counts. |

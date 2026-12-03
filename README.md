@@ -20,9 +20,9 @@ By Daniele Grassi. [MIT licensed](LICENSE).
   (`template`). Agents you create exist only on your Mac.
 
 > [!WARNING]
-> Agents run code they wrote themselves and can reach the public internet. Anything you let an agent read (a shared
-> folder, mail labels, calendars, Drive files, Google Chat messages) can leave your Mac, including through instructions hidden in that
-> material. Cloud calls cost money, and the spending caps are checks made before work starts, not billing limits. Read
+> Agents run code they wrote themselves and can reach the public internet. Anything you let an agent read (shared folders, Gmail labels or whole
+> mailboxes, calendars, Drive files, Google Chat messages, meeting transcripts, or Shortcuts output) can leave
+> your Mac, including through instructions hidden in that material. Cloud calls cost money, and the spending caps are checks made before work starts, not billing limits. Read
 > [SECURITY.md](SECURITY.md) before you grant any access.
 
 ## How it works
@@ -128,14 +128,16 @@ Settings lets you turn the check off.
 5. **Your instance**: its name, your name, and its drive (what it is for), started from one of four presets you can
    edit. It is created paused.
 6. **Access**: what it may read, each optional: a folder, the browser, web search (a ScrapeBadger key), a Telegram bot,
-   and your Gmail labels, calendars, Drive and Google Chat (a guided Google Cloud setup).
+   and your Gmail labels, calendars, Drive and Google Chat (a guided Google Cloud setup). Add more read-only folders
+   later in **Instance Settings → Access** or from the composer's **+ → Folder…**. Access also manages whole-mailbox
+   Gmail, meeting transcripts, Shortcuts, Reminders, and notes from Claude.
 7. **How it works alone**: whether your first reply lets it work on its own on the scheduler or keeps it paused,
    talking only when you talk to it, and its daily budgets.
 8. **Say hello** opens its chat: it introduces itself and asks a few questions. Your first answer applies the choice of
    step 7.
 
-The server stays in `~/SHAFT`; Settings → Services → **Update server** moves it to a newer release
-([deploying a release](docs/deploy.md)). Tailscale is optional: Settings → Services → **Use SHAFT from iPhone/iPad**
+The server stays in `~/SHAFT`; Settings → Server → **Update server** moves it to a newer release
+([deploying a release](docs/deploy.md)). Tailscale is optional: Settings → Server → **Use SHAFT from iPhone/iPad**
 sets it up later, for the iPhone and iPad apps and the web UI. The app keeps working without it.
 
 ## Quickstart: cloud-only
@@ -218,14 +220,30 @@ The developer path, from a terminal. It needs no local model, only cloud API key
 - **Web UI and PWA** for iPhone and iPad, an OpenAI-compatible chat API and an inbox endpoint, all on your tailnet
   only: [web UI and API](docs/web-and-api.md).
 - **Native iOS, iPadOS and macOS apps**: the Mac app on the same Mac without Tailscale, the iPhone and iPad apps over
-  your tailnet: [apps](apps/shaft/README.md), with the [app API contract](docs/app-api.md).
+  your tailnet. [Native app guide](apps/shaft/README.md) and [app API contract](docs/app-api.md).
+- **Voice mode** on iPhone, iPad and Mac, and in [CarPlay](apps/shaft/iOS/CarPlay/README.md). The apps also offer
+  [composer dictation](apps/shaft/README.md#dictation) and [message read-aloud](docs/app-api.md#17-voices).
+- **Apple Watch** connects through the iPhone. [Watch app](apps/shaft/README.md#the-apple-watch-app).
+- **Share sheet** sends text and files from other apps on iPhone and iPad.
+  [Share from another app](apps/shaft/iOS/README.md#share-from-another-app).
+- **Siri and Shortcuts** send messages, open chats, and start or stop meeting recordings on iPhone, iPad and Mac.
+  [Shortcut actions](docs/integrations.md#the-other-way-a-shortcut-that-talks-to-an-instance).
 - **Telegram:** [integrations](docs/integrations.md).
 
 ## Optional features
 
 - **Local and self-hosted models**, and routing through a Codex, Grok, Claude or Antigravity plan: [local models](docs/local-model.md).
-- **Access grants**: Gmail labels (read, and optionally drafts you review and send yourself), calendars (changes that involve other people wait for your approval),
-  Drive and Google Chat; instance-owned Google accounts; scheduled jobs; images; a shared Chromium: [integrations](docs/integrations.md).
+- **Access grants** cover any number of read-only folders (`shared/<label>/`), Gmail labels or the whole mailbox
+  with optional drafts, calendars, Drive, Google Chat, meeting transcripts, Shortcuts, Reminders, and notes from
+  Claude. Calendar changes that involve other people wait for your approval. Manage grants in the instance's **Settings → Access**, the web **Access** page, or the CLI.
+  [Integrations](docs/integrations.md) also covers instance-owned Google accounts, scheduled jobs, images,
+  speaking voices, and shared Chromium.
+- **Meetings** can be recorded on Mac, iPhone, or iPad. Listen transcribes audio and identifies speakers on an
+  Apple Silicon Mac. [Meetings](docs/meetings.md).
+- **Artifacts** are interactive pages that instances can publish and the operator can open in the web UI or
+  native apps. [Artifacts](docs/web-and-api.md#the-web-ui-shaft-web-on).
+- **Reminders** can be set by an instance when its grant is on and managed in the web UI and native apps.
+  [Reminders](docs/integrations.md#reminders).
 - **Evaluation**: trials, the capability battery, model bake-offs and measurement reports:
   [command reference](docs/cli.md).
 
@@ -254,6 +272,7 @@ services, as [moving SHAFT to a new Mac](docs/migration.md) describes, including
 | [App API](docs/app-api.md) | The `/app/v1` contract the native apps use |
 | [Native apps](apps/shaft/README.md) | Building, signing and installing the iOS and macOS apps |
 | [Integrations](docs/integrations.md) | Telegram, Google mail/calendar/Drive/Chat, jobs, images, browser |
+| [Meetings](docs/meetings.md) | Recording, local transcription, speaker voiceprints, and transcript grants |
 | [Local models](docs/local-model.md) | Local MLX model, self-hosted servers, Codex, Grok, Claude and Antigravity plans |
 | [Moving to a new Mac](docs/migration.md) | Backup and migration |
 | [Deploying a release](docs/deploy.md) | Moving a running setup onto a new release |

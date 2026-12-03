@@ -16,7 +16,7 @@ is granting it to the instance and to anyone who can put text in front of it.
 
 | Boundary | How | Limits |
 |---|---|---|
-| Filesystem | Each run executes under macOS `sandbox-exec` (`supervisor/sandbox.py`). Writes are limited to the instance's own folder (minus `secrets/`, `config.env`, `drive.md` and `shaft-docs/`), permitted devices and the image tools' temporary files; the broker's `run` tool may write less. A shared folder you grant is read-only. On a Mac-app install, `~/SHAFT/.runtime/bin` and `~/SHAFT/.runtime/python` are read-only too: the uv and Python 3.12 the app installed, which the instance's agent, plugins and tests run on (`sandbox._runtime_reads`; never uv's cache, never a write; only real folders inside an unlinked `.runtime` — a link there gets no rule and its runtime is not used, `core.runtime_dir`). Your home folder, `/private/tmp`, `/Users/Shared`, `/Volumes` and the per-user temp and cache folder are closed; if macOS does not say where that per-user folder is, the run refuses to start. | `sandbox-exec` is a containment layer, not a virtual machine, and Apple marks it deprecated. |
+| Filesystem | Each run executes under macOS `sandbox-exec` (`supervisor/sandbox.py`). Writes are limited to the instance's own folder (minus `secrets/`, `config.env`, `drive.md` and `shaft-docs/`), permitted devices and the image tools' temporary files; the broker's `run` tool may write less. Each shared folder appears as `shared/<label>/` and is read-only. An instance can have multiple shares. On a Mac-app install, `~/SHAFT/.runtime/bin` and `~/SHAFT/.runtime/python` are read-only too: the uv and Python 3.12 the app installed, which the instance's agent, plugins and tests run on (`sandbox._runtime_reads`; never uv's cache, never a write; only real folders inside an unlinked `.runtime` — a link there gets no rule and its runtime is not used, `core.runtime_dir`). Your home folder, `/private/tmp`, `/Users/Shared`, `/Volumes` and the per-user temp and cache folder are closed; if macOS does not say where that per-user folder is, the run refuses to start. | `sandbox-exec` is a containment layer, not a virtual machine, and Apple marks it deprecated. |
 | Supervisor code and state | Instances cannot write `supervisor/`, `.supervisor/`, their `config.env` or `drive.md`. Each live run imports its `shaft` package from a read-only copy of its last approved code. | Plugins and the broker's `run` tool execute the writable working tree; what they changed is gated when the run settles. |
 | Self-changes | Changes to the instance's code paths (`shaft/`, `tests/`, `plugins/`, `.python-version`, `requirements.txt`) and the config lines it set through the broker must pass the test gate. A failed check reverts them. | If the gate cannot run at all (its sandbox cannot be built), nothing is reverted: the change stays unsettled and the run is refused until a later gate settles it. Memory, notes and other non-code files are not gated. |
 | Journal and core | The journal must stay append-only: a rewrite is replaced by the previous text. Once a core personality exists, another core change within 72 hours is put back. | If `memory/` is a link or a write fails, the supervisor records a note instead of restoring. A first core, or a change from an empty core, is kept. |
@@ -28,8 +28,9 @@ is granting it to the instance and to anyone who can put text in front of it.
 
 - **The public internet is open.** An instance can send anything it has read to any public address, and can act on
   public services with keys you gave it.
-- **Prompt injection.** Mail, calendar events, Drive files, Google Chat messages and web pages can carry instructions. An instance acting on
-  them uses the authority you granted.
+- **Prompt injection.** Mail, calendar events, Drive files, Google Chat messages, meeting transcripts, shared folders,
+  Shortcuts output, Claude notes, and web pages can carry instructions. An instance acting on them uses the
+  authority you granted.
 - **Spending.** Per-instance daily checks exist for the cloud model (`SHAFT_CLOUD_DAILY_USD`), coding hand-offs
   (`SHAFT_CODER_DAILY_USD`), consultations and the instance's own trials. Each is compared with recorded spending
   before work starts, so one admitted task can exceed it. Judging has an alert threshold, not a cap.
@@ -70,6 +71,16 @@ All Google credentials stay with the supervisor; the broker checks the grant on 
   app can request an audio clip for speaker review. Instances receive only text under a meeting grant, and each
   transcript page identifies the participants as its speakers. Transcript text can reach the instance's model.
   Only the operator can confirm a speaker name and enrol a voiceprint. [Meeting access](docs/meetings.md#instance-access)
+- **Operator Shortcuts.** Grant shortcuts one at a time with `shaft shortcuts`. Each runs on the server Mac as the
+  operator, outside the instance sandbox, with the Shortcuts app's permissions. SHAFT cannot inspect what it does.
+  Trial replays and instances in `SHAFT_ACTION_INSTANCES` cannot run granted shortcuts.
+  [Shortcuts risks](docs/integrations.md#the-shortcuts-risks-you-accept).
+- **Notes from Claude.** Enable per instance with `shaft claude-notes`. `shaft mcp serve` runs over standard input
+  and output as the operator. It accepts notes only for granted instances and exposes no conversation or memory
+  content. The supervisor marks each note as coming from Claude and scrubs known secrets before delivery.
+- **Reminders.** Enable per instance with `shaft reminders`. An instance can create, update, complete, and cancel
+  its reminders, up to 5 creations per run and 50 active per instance. Only the operator can complete or cancel
+  reminders the operator created.
 - **Instance-owned Google accounts:** an account you create for the instance. Its Gmail access can read, send, label
   and trash mail; its Drive access covers the account's files and files shared with it, including sharing, trashing
   and permanent deletion. This is far broader than the operator grants. The broker refuses a key for an account
@@ -101,20 +112,22 @@ or Tailscale Funnel.
   link inside its own frame, so it can show you another site there; what it holds is its instance's, which the
   instance could send anywhere itself.
 
-### The loopback path for the Mac app
-
-Off by default. `shaft web on --local`, which the Mac app's installer runs, sets `SHAFT_WEB_LOCAL=on`; the Mac app on
-the same Mac then reaches `/app/v1` at `http://127.0.0.1:8785` without Tailscale. Only `/app/v1` takes this path: the
-web UI pages keep every tailnet check, and answer no one until `shaft web on` records a tailnet name.
-
   The supervisor adds one script of its own to every artifact page (`artifacts.SELECTION_JS`): it reports the text you
   select there, and up to 32 characters around it, to the page around the frame (`postMessage`) or to the apps' handler,
   so you can comment on that text. It sends nothing else and receives nothing; the web UI takes such a report only from
   one of its artifact frames, and both check only its shape (three strings within a comment anchor's limits). The
   page's own code can send the same report, so at most it can propose a quote, which you see in the comment before
   sending it.
+
+### The loopback path for the Mac app
+
+Off by default. `shaft web on --local`, which the Mac app's installer runs, sets `SHAFT_WEB_LOCAL=on`; the Mac app on
+the same Mac then reaches `/app/v1` at `http://127.0.0.1:8785` without Tailscale. Only `/app/v1` takes this path: the
+web UI pages keep every tailnet check, and answer no one until `shaft web on` records a tailnet name.
+
 - **Who can use it.** A request whose `Host` is `127.0.0.1` or `localhost` at the web port. The tailnet login and host
-  checks are skipped, so a paired device's bearer is the only credential, and every route needs it. Such a device is
+  checks are skipped. The paired device's bearer authenticates API calls. `GET /app/v1/local` reports the server's
+  local identity without a bearer. A paired device is
   made by `shaft web pair --local`, which prints its secret once and needs the login `operator@local` that `shaft api
   on --local` adds. A pairing link is refused on loopback (`403 local_pair`).
 - **Who it acts as.** The identity comes from the paired device's record in `.supervisor/web/devices.json`, never from
@@ -131,11 +144,13 @@ web UI pages keep every tailnet check, and answer no one until `shaft web on` re
   and logins, Google clients and Telegram tokens cannot be written there. A key or token travels on the verb's stdin,
   never in its arguments, a log line or an answer. The Google client's JSON goes on the stdin of `shaft google client`,
   which the app runs as a local process.
-- **One restart barrier.** A restart of the api or web service (`shaft api on`, `shaft api restart`, `shaft web on`, the
-  app's API restart, `shaft deploy`) first looks at the open conversations and restarts nothing while one is open. From
-  that look until the restart it holds `.supervisor/restarting.lock`, and a conversation that tries to open meanwhile is
-  refused with "the server is restarting, try again in a moment". The app's restart routes and the web panel's share one
-  lock per service, so two restarts of the same service never overlap.
+- **One restart barrier.** A restart of a running api, web or telegram service (`shaft api on`, `shaft api restart`,
+  `shaft web on`, the app's API restart) holds `.supervisor/restarting.lock` and restarts nothing while an instance is
+  replying in a conversation; `--force` skips that check, never the lock. A conversation that is open but quiet is not
+  held: its next message reaches the restarted service. An api restart is also refused while a run is using the API (`--force` skips both checks; the app's route has no force).
+  `shaft deploy` holds the same lock and restarts nothing while any conversation is open. A conversation that tries to
+  open meanwhile is refused with "the server is restarting, try again in a moment". The app's restart routes and the
+  web panel's share one lock per service, so two restarts of the same service never overlap.
 - **The Mac app runs outside the App Sandbox.** Its setup runs `git`, `uv` and the server's CLI and writes `~/SHAFT`,
   which the App Sandbox forbids. It keeps the hardened runtime, and its notification extension stays sandboxed. It
   allows plain `http` to local addresses only (`NSAllowsLocalNetworking`), which it uses for 127.0.0.1. The iPhone and

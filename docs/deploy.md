@@ -15,14 +15,15 @@ SHAFT runs from the primary checkout (the clone you installed from, on `main`) a
   To add it to an existing install with a current scheduler, rerun `shaft install`.
 - template fixes reach an instance only through `shaft update`, under its run lock.
 
-After 15 minutes without a healthy scheduler, the watchdog tries to restart it once. If it is still unhealthy,
-the watchdog sends one APNs alert to each paired device with native push configured and a follow-up when the
-scheduler ticks again. A deploy or scheduler drain gets up to 30 minutes from its start. On scheduler startup
+After 15 minutes of observed scheduler trouble, the watchdog tries once to start a stopped scheduler. It sends an
+APNs alert to paired devices with native push if the scheduler stays unhealthy, and a follow-up when it ticks again.
+A deploy or completed drain has a 30-minute grace period from its start. An active drain gets at least 30 minutes
+from its start and can extend to 5 minutes past its own deadline. On scheduler startup
 after a gap longer than 15 minutes, each affected instance gets one catch-up note listing its due operator
 commitments and pending reminders.
 
 `shaft deploy TAG --json` runs the steps and the checks below as one command, one JSON line per step (the Mac app's
-Settings → Services → Update server runs it, after `shaft deploy --check --json` found a newer release). Each release
+Settings → Server → Update server runs it, after `shaft deploy --check --json` found a newer release). Each release
 tag `vX.Y.Z` has a lightweight tag `template-vX.Y.Z` on the template commit shipped with it (see [Cutting a
 release](#cutting-a-release)). A release without its `template-vX.Y.Z` cannot be installed or deployed by the app, nor
 by `shaft deploy`, which refuses it. `shaft deploy vX.Y.Z --json` does steps 1 to 3 below (the verb has no form without
@@ -33,7 +34,8 @@ TAG --json --services-only` does that part later. `model`, `embed`, and `listen`
 conversations until the old processes are gone it holds `.supervisor/restarting.lock`: a conversation that tries to open
 meanwhile (API, web, Telegram or a terminal talk) is refused with "the server is restarting, try again in a moment", so
 the restart never cuts one. `shaft api on`, `shaft api restart` and `shaft web on` (also run by the Mac app) restart a
-running service under the same lock, and restart nothing while a conversation is open. Each step's outcome is kept in
+running service under the same lock, but wait only for a reply in progress, not for a quiet open conversation.
+An api restart is also refused while a run is using the API. `--force` skips both checks, never the lock. Each step's outcome is kept in
 `.supervisor/deploy-state.json`; `shaft deploy --check --json` names a deploy left unfinished, and running the same
 command again finishes it from the step it stopped at: what it recorded done and the checkout still shows (main and the
 template at the tags' commits) is not repeated, and origin is not asked (`shaft deploy --check --local --json` names it

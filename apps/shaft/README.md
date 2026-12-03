@@ -91,7 +91,9 @@ Say "Record a meeting with SHAFT" or "Stop recording my meeting with SHAFT" to S
 **Online** and also offers **In Person**. On iPhone and iPad, add either recording control to Control Center
 or choose one for the Action button on supported iPhones. Starting on iOS opens SHAFT to use the microphone.
 The Live Activity shows elapsed time and **Stop** on the Lock Screen and in the expanded Dynamic Island.
-See [Meetings](../../docs/meetings.md) for recording and upload behavior.
+The Mac Meetings window shows the microphone level while recording, plus a computer audio meter in Online mode.
+Open a meeting while it is transcribing to see progress, including the stage and a time estimate when available.
+When ready, **Copy Transcript** copies the full Markdown transcript. See [Meetings](../../docs/meetings.md).
 
 ## The demo
 
@@ -128,8 +130,8 @@ past the 80-turn window (`long`). Settings writes stay in the fixture's own inst
 fake records only; no CLI or launchd runs. `act ... services busy "<name> replying"` makes the API refuse a restart
 and gives a scheduler drain that waiting line; `act ... services busy` clears it. `act ... services drain-end`
 finishes a pending drain with a new fake pid. Cancel is available in the app. `act ... version 0` (or `version
-missing`) answers `GET /app/v1/version` as an older server would, so the app shows "This app needs a newer SHAFT
-server" at its next session; `act ... version` restores the real answer. Update server itself runs `shaft deploy`
+missing`) simulates an older server. The everyday app accepts both responses. The Mac setup wizard requires API 1.
+Use `act ... version` to restore the normal response. Update server itself runs `shaft deploy`
 locally, which a fixture run has not: it shows only for a loopback pairing with `~/SHAFT` installed. Run
 `python3 apps/shaft/DevServer/test_fixture_settings.py` to check the settings and service routes without opening an app.
 The setup wizard's routes (`/app/v1/setup/*`, docs/app-api.md §18) answer as the real verbs would, over the fixture's
@@ -541,7 +543,8 @@ One-time setup, with a paid Apple Developer team:
 1. Set the team and bundle prefix in `Signing.local.yml`. Register explicit App IDs for `<prefix>.shaft`,
    `<prefix>.shaft.ShareExtension`, `<prefix>.shaft.NotificationService`, `<prefix>.shaft.MeetingWidgets`,
    and `<prefix>.shaft.watchkitapp`.
-   Enable Push Notifications for the iOS app and Keychain Sharing for the app and its iOS extensions.
+   Enable Push Notifications and [CarPlay voice-based conversation](iOS/CarPlay/README.md#the-entitlement) for the iOS
+   App ID. Use provisioning profiles that include CarPlay. Enable Keychain Sharing for the app and its iOS extensions.
 2. Create the iOS app record in App Store Connect with the app's bundle ID.
 3. Sign in to Xcode → Settings → Accounts. Automatic signing creates the Apple Distribution certificate and
    provisioning profiles with `-allowProvisioningUpdates`; the account needs permission to manage them.

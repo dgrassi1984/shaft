@@ -516,7 +516,7 @@ writes it, the gate tests it, and the commit records it. No launchd job is insta
 due jobs as children.
 
 Each run happens in the `run` sandbox, with its own broker and egress proxy:
-- supervisor tools, mail and calendar grants, the instance's keys, its Python environment and the internet;
+- supervisor tools with granted mail, calendar, Drive, Google Chat, meeting, Shortcut, and Reminder access, plus shared folders, the instance's keys, its Python environment, and the internet;
 - no model, and no `delegate_coding`, `trial` or `send_message`;
 - writes only to `.jobs/<plugin>/` (gitignored state), `.tmp/` and its browser profile `.browser/`. The broker's
   `run` inside a job may still write notes/ and code as a cycle's does, until the operator sets
@@ -573,10 +573,11 @@ Instances can see images. There are two ways:
   toward its daily cloud cap. At most 10 calls per run.
 
 Which models see images is learned, not listed:
-- Claude models do. Codex and Grok plan models accept images through `planchannel.sees_images`.
+- Claude models do. Codex, Grok, Claude, and Antigravity plan channels accept images through `planchannel.sees_images`.
 - An OpenRouter model does if OpenRouter's model list includes `image` among its input modalities. The list is
   cached for a day in `.supervisor/models.json`.
-- Self-hosted models do not.
+- Self-hosted instance models use image descriptions. A `custom/` model can serve `describe_image` when listed
+  in `SHAFT_CUSTOM_VISION`.
 
 The run's environment tells the instance (`SHAFT_VISION=1`).
 
@@ -688,7 +689,10 @@ shaft mcp install                 # Claude Code (user scope) and Claude Desktop;
 ## Reminders
 
 Reminders are for the operator to do, decide or be told something at a given time. Turn on **Reminders**
-in an instance's **Access** page to let it make and manage reminders for the operator. The switch starts off.
+in the instance's web **Access** page, in **Settings → Access** in the Mac, iPhone and iPad apps, or with
+`shaft reminders <name> on`. The switch starts off. It enables `reminder_create`, `reminder_list`,
+`reminder_update`, `reminder_complete`, and `reminder_cancel`. An instance can create up to 5 reminders per run
+and keep up to 50 active.
 When a new reminder falls due, SHAFT notifies the operator. An associated instance receives an inbox note and a
 wake request.
 Turning the switch off leaves existing reminders due at their scheduled times.
@@ -696,7 +700,7 @@ Turning the switch off leaves existing reminders due at their scheduled times.
 Instances keep their own follow-ups in goals or notes, or record promised work with `commit_to`.
 Their cycles pick up that work.
 
-Use [Reminders in the web UI](web-and-api.md#reminders) to create, complete, snooze, cancel, or reopen reminders.
+Use **Reminders** in the native apps or [Reminders in the web UI](web-and-api.md#reminders) to create, complete, snooze, cancel, or reopen reminders.
 The [command reference](cli.md#reminders) covers the Access switch in a terminal.
 
 ## The operator's Shortcuts (`shaft shortcuts`)
@@ -711,7 +715,7 @@ shaft shortcuts <name> revoke "Make reminder"
 shaft shortcuts <name> off                # every grant
 ```
 
-The Access page and the instance's Access settings in the Mac app grant and revoke them too.
+The web Access page and the instance's **Settings → Access** in the Mac, iPhone and iPad apps can also grant and revoke them.
 
 - **Tools**: `shortcut_list` and `shortcut_run(shortcut, input?, input_file?)`, offered only with a grant and never in
   a trial replay. The grant is read again on every call and names the shortcut's identifier: a rename keeps it, and a
@@ -734,8 +738,9 @@ sends and deletes. What it returns reaches the instance as data, which may carry
 
 ### The other way: a Shortcut that talks to an instance
 
-The SHAFT app (iPhone, iPad and Mac) gives the Shortcuts app two actions: **Send to SHAFT instance** (text and files,
-sent as your message; its output is the confirmation) and **Open SHAFT chat**. Siri knows both. An iPhone cannot list
+The SHAFT app on iPhone, iPad and Mac offers **Send to SHAFT instance**, **Open SHAFT instance chat**,
+**Record Meeting**, and **Stop Meeting Recording** in Shortcuts and Siri. The send action takes text and files
+and returns a confirmation. An iPhone cannot list
 or run your Shortcuts from an app; instances run them only on the server Mac.
 
 ## Meeting transcripts
