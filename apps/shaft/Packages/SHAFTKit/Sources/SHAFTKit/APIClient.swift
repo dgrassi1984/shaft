@@ -199,8 +199,9 @@ public final class APIClient: Sendable {
         try await get("/app/v1/threads/\(instance)")
     }
 
-    public func moveThread(_ instance: String, id: String, after: String?) async throws -> OrderMoveResponse {
-        try await post("/app/v1/threads/\(instance)/move", json: ThreadMove(id: id, after: after))
+    /// Pin a thread to the top of the instance's threads or unpin it (§3.1); the answer is the threads, as `threads` reads.
+    public func pinThread(_ instance: String, id: String, pinned: Bool) async throws -> ThreadsResponse {
+        try await post("/app/v1/threads/\(instance)/pin", json: ThreadPin(id: id, pinned: pinned))
     }
 
     public func moveInstance(_ name: String, after: String?) async throws -> OrderMoveResponse {
@@ -766,16 +767,9 @@ final class OriginRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     }
 }
 
-// A nil anchor must be JSON null, not an omitted key.
-private struct ThreadMove: Encodable {
+private struct ThreadPin: Encodable {
     let id: String
-    let after: String?
-    enum CodingKeys: String, CodingKey { case id, after }
-    func encode(to encoder: any Encoder) throws {
-        var box = encoder.container(keyedBy: CodingKeys.self)
-        try box.encode(id, forKey: .id)
-        try box.encode(after, forKey: .after)
-    }
+    let pinned: Bool
 }
 
 private struct InstanceMove: Encodable {

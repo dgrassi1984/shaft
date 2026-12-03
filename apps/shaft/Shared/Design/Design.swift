@@ -347,7 +347,7 @@ enum SidebarRowLabels {
         else if thread.state == "waiting" { status = "waiting" }
         else if thread.state == "replying" { status = "replying" }
         else { status = thread.failed == true ? "reply failed" : "idle" }
-        return [thread.title, status, thread.unread ? "unread" : ""]
+        return [thread.title, thread.isPinned ? "pinned" : "", status, thread.unread ? "unread" : ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }

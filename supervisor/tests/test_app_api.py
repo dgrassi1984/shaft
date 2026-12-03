@@ -1586,6 +1586,8 @@ class FixturesTest(AppTest):
                   saved_docs={"ledger.md": {"sha": "old", "text": "# Ledger\n\nRounded per account.\n",
                                             "ts": "2026-11-03T13:40:00", "added": ["Rounded per account."]}})
         self.keep("instances", self.get("/app/v1/instances"))
+        # a thread pinned to the top (§3.1): the answer is the instance's threads, pinned first, the rest by last update
+        self.keep("threads", self.get("/app/v1/threads/wisp/pin", method="POST", data={"id": CID, "pinned": True}))
         ledger = "# Ledger\n\nNet daily totals are rounded once, at the end.\n"
         for path, text in (("ledger.md", ledger), ("reports/october.md", "# October\n")):
             p = self.inst / "wisp" / "notes" / "docs" / path
@@ -1707,7 +1709,7 @@ class FixturesTest(AppTest):
 
     def check(self) -> None:
         names = {"idle", "live", "live-partial", "queued", "quotes", "attachments", "sent", "feedback", "failed",
-                 "earlier", "ended", "cleared", "instances", "docs", "doc-comments", "artifacts", "artifact-page", "pin", "push-latest", "errors", "pair", "chats",
+                 "earlier", "ended", "cleared", "instances", "threads", "docs", "doc-comments", "artifacts", "artifact-page", "pin", "push-latest", "errors", "pair", "chats",
                  "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from"}
         self.assertEqual(set(self.out), names)
         write_or_check_fixtures(self, self.out)

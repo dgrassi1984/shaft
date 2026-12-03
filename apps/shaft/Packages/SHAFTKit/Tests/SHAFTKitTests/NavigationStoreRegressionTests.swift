@@ -177,24 +177,65 @@ struct NavigationStoreRegressionTests {
         #expect(destination.draft.text == "New\n\nOld")
     }
 
-    @Test func moveResponseOrdersKnownRowsWithoutDroppingUnlistedRows() async throws {
-        let folder = try temporaryFolder("move-partial")
+    /// 2026-12-03: threads were hand-ordered; pins put one on top at once, and the server's answer (pinned first,
+    /// then by last update) is the list.
+    @Test func aPinMovesTheRowAtOnceThenTakesTheServersList() async throws {
+        let folder = try temporaryFolder("pin-answer")
         defer { try? FileManager.default.removeItem(at: folder) }
         let server = StubServer { Self.answer($0) }
         let store = try makeStore(server, folder: folder)
         await store.refreshThreads("example")
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-a", "web-b"])
+        let began = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        defer { began.continuation.finish(); release.continuation.finish() }
+        var held = StubServer.Response.json(200, """
+        {"threads":[
+        {"id":"web-b","title":"B","created":"2026-11-10T10:00:00Z","line":"","state":"idle","unread":false,"pinned":true,
+         "updated":"2026-11-10T10:00:00Z"},
+        {"id":"web-unseen","title":"New elsewhere","created":"2026-11-10T11:00:00Z","line":"","state":"idle",
+         "unread":false,"pinned":false,"updated":"2026-11-10T11:00:00Z"},
+        {"id":"web-a","title":"A","created":"2026-11-10T09:00:00Z","line":"","state":"idle","unread":false,"pinned":false,
+         "updated":"2026-11-10T09:00:00Z"}],
+        "from":{"line":"","last":null,"unread":false},"threads_rev":"content-2"}
+        """)
+        held.beforeReply = {
+            began.continuation.yield(())
+            for await _ in release.stream { break }
+        }
+        let response = held
         server.setAnswer { request in
-            if request.path.hasSuffix("/move") {
-                return .json(200, #"{"rev":2,"ids":["web-b","web-unseen"]}"#)
-            }
+            if request.path.hasSuffix("/pin") { return response }
             throw StubServer.NetworkDown()
         }
-        await store.moveThread("example", id: "web-b", after: nil)
+        let pinning = Task { await store.setThreadPin("example", id: "web-b", pinned: true) }
+        for await _ in began.stream { break }
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-b", "web-a"])     // at once, before the answer
+        #expect(store.threads("example")?.threads.first?.isPinned == true)
+        await store.refreshThreads("example")                                         // a poll meanwhile changes nothing
         #expect(store.threads("example")?.threads.map(\.id) == ["web-b", "web-a"])
+        release.continuation.finish()
+        await pinning.value
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-b", "web-unseen", "web-a"])
         #expect(store.resolve("example", .thread("web-a")) == .thread("web-a"))
     }
-    @Test func aThreadCreatedDuringAMoveDoesNotSettleAgainstTheOldList() async throws {
-        let folder = try temporaryFolder("create-during-move")
+
+    @Test func anUnpinnedRowGoesBackAmongTheOthersByItsLastUpdate() {
+        func row(_ id: String, _ hour: Int, pinned: Bool = false) -> ThreadRow {
+            var r = ThreadRow(id: id, title: id, created: Date(timeIntervalSince1970: 0), last: nil, line: "",
+                              state: "idle", waiting: nil, unread: false)
+            r.pinned = pinned
+            r.updated = Date(timeIntervalSince1970: TimeInterval(hour * 3600))
+            return r
+        }
+        let rows = [row("p", 1, pinned: true), row("c", 5), row("b", 3), row("a", 1)]
+        #expect(ThreadsResponse.unpinnedPlace(of: row("x", 4), in: rows) == 2)
+        #expect(ThreadsResponse.unpinnedPlace(of: row("x", 9), in: rows) == 1)
+        #expect(ThreadsResponse.unpinnedPlace(of: row("x", 0), in: rows) == 4)
+    }
+
+    @Test func aThreadCreatedDuringAPinDoesNotSettleAgainstTheOldList() async throws {
+        let folder = try temporaryFolder("create-during-pin")
         defer { try? FileManager.default.removeItem(at: folder) }
         let server = StubServer { Self.answer($0) }
         let store = try makeStore(server, folder: folder)
@@ -202,25 +243,30 @@ struct NavigationStoreRegressionTests {
         let began = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
         defer { began.continuation.finish(); release.continuation.finish() }
-        var held = StubServer.Response.json(200, #"{"rev":2,"ids":["web-b","web-a"]}"#)
+        var held = StubServer.Response.json(200, """
+        {"threads":[
+        {"id":"web-b","title":"B","created":"2026-11-10T10:00:00Z","line":"","state":"idle","unread":false,"pinned":true},
+        {"id":"web-a","title":"A","created":"2026-11-10T09:00:00Z","line":"","state":"idle","unread":false}],
+        "from":{"line":"","last":null,"unread":false},"threads_rev":"content-2"}
+        """)
         held.beforeReply = {
             began.continuation.yield(())
             for await _ in release.stream { break }
         }
         let response = held
         server.setAnswer { request in
-            if request.path.hasSuffix("/move") { return response }
+            if request.path.hasSuffix("/pin") { return response }
             if request.path.hasSuffix("/new") {
                 return .json(200, #"{"chat":{"id":"web-new","title":"New"},"said":"created"}"#)
             }
             throw StubServer.NetworkDown()
         }
-        let moving = Task { await store.moveThread("example", id: "web-b", after: nil) }
+        let pinning = Task { await store.setThreadPin("example", id: "web-b", pinned: true) }
         for await _ in began.stream { break }
         let created = try #require(await store.newThread("example"))
         #expect(store.resolve("example", created) == .thread("web-new"))
         release.continuation.finish()
-        await moving.value
+        await pinning.value
         #expect(store.resolve("example", created) == .thread("web-new"))
     }
 

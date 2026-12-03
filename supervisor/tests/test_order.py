@@ -1,4 +1,4 @@
-"""Manual order guards the jumping-thread bug and concurrent device moves."""
+"""Sidebar order: instances by hand (concurrent device moves), threads pinned first then by last update."""
 import html
 import json
 import re
@@ -22,65 +22,82 @@ class OrderTest(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def thread(self, cid, created, **extra):
-        chat = dict(id=cid, instance="wisp", created=created, state="idle", turns=[], reply=None, **extra)
+        chat = {"id": cid, "instance": "wisp", "created": created, "state": "idle", "turns": [], "reply": None, **extra}
         web_chat.save(chat)
         return chat
 
-    def test_reply_does_not_jump_a_thread_to_the_top(self):
+    def test_unpinned_threads_follow_their_last_update_newest_first(self):
+        """2026-12-03: threads were hand-ordered (a reply never moved one); the operator asked for the rest by last
+        update, the thread just written in on top."""
         a = self.thread("web-a", "2026-01-01")
         self.thread("web-b", "2026-01-02")
-        a["turns"] = [dict(role="assistant", content="reply", ts="2026-01-03")]
+        self.thread("web-c", "2026-01-03")
+        self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-c", "web-b", "web-a"])
+        a["turns"] = [dict(role="user", content="hello", ts="2026-01-04")]   # the operator's own message moves it too
         web_chat.save(a)
-        self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-b", "web-a"])
+        rows = web_chat.threads("wisp")
+        self.assertEqual([c["id"] for c in rows], ["web-a", "web-c", "web-b"])
+        self.assertEqual([c["updated"] for c in rows], ["2026-01-04", "2026-01-03", "2026-01-02"])
+        self.assertEqual({c["pinned"] for c in rows}, {False})
 
-    def test_new_thread_is_first_even_when_creation_timestamps_tie(self):
-        from supervisor import order
-        with mock.patch.object(web_chat, "_now", return_value="2026-01-01"):
-            a = web_chat.new_thread("wisp", "operator")
-            b = web_chat.new_thread("wisp", "operator")
-        self.assertEqual([c["id"] for c in web_chat.threads("wisp")], [b["id"], a["id"]])
-        self.assertEqual(order.thread_rev("wisp"), 2)
-        self.assertEqual((self.sup / "web/thread-order/wisp.json").stat().st_mode & 0o777, 0o600)
+    def test_a_message_routed_to_a_thread_moves_it(self):
+        """A cycle's answer written into a thread is no turn of it: it still counts as the thread's last update."""
+        from supervisor import messages
+        self.thread("web-a", "2026-01-01")
+        self.thread("web-b", "2026-01-02")
+        row = {"file": "f", "from": "wisp", "to": "operator", "ts": "2026-01-05", "kind": "note", "text": "x",
+               "thread": "web-a"}
+        with mock.patch.object(messages, "history", return_value=[{**row, "read": True}]):
+            self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-a", "web-b"])
 
-    def test_moves_apply_to_latest_order_from_two_devices_and_prune_ended_threads(self):
+    def test_pinned_threads_come_first_last_pinned_on_top_whatever_moves_below(self):
         from supervisor import order
         a = self.thread("web-a", "2026-01-01")
         self.thread("web-b", "2026-01-02")
         self.thread("web-c", "2026-01-03")
-        self.assertEqual(order.move_thread("wisp", "web-a", None),
-                         {"rev": 1, "ids": ["web-a", "web-c", "web-b"]})
-        self.assertEqual(order.move_thread("wisp", "web-b", "web-a"),
-                         {"rev": 2, "ids": ["web-a", "web-b", "web-c"]})
-        self.assertEqual(order.move_thread("wisp", "web-b", "web-b"),
-                         {"rev": 2, "ids": ["web-a", "web-b", "web-c"]})
-        self.assertEqual(order.move_thread("wisp", "web-c", "web-missing"),
-                         {"rev": 3, "ids": ["web-c", "web-a", "web-b"]})
+        self.thread("web-d", "2026-01-04")
+        self.assertEqual(order.set_thread_pin("wisp", "web-a", True), {"rev": 1, "ids": ["web-a"]})
+        self.assertEqual(order.set_thread_pin("wisp", "web-b", True), {"rev": 2, "ids": ["web-b", "web-a"]})
+        self.assertEqual(order.set_thread_pin("wisp", "web-a", True), {"rev": 2, "ids": ["web-b", "web-a"]})
+        rows = web_chat.threads("wisp")
+        self.assertEqual([(c["id"], c["pinned"]) for c in rows],
+                         [("web-b", True), ("web-a", True), ("web-d", False), ("web-c", False)])
+        a["turns"] = [dict(role="assistant", content="reply", ts="2026-01-09")]    # activity never reorders the pins
+        web_chat.save(a)
+        self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-b", "web-a", "web-d", "web-c"])
+        self.assertEqual(order.set_thread_pin("wisp", "web-b", False), {"rev": 3, "ids": ["web-a"]})
+        self.assertEqual(order.set_thread_pin("wisp", "web-b", False), {"rev": 3, "ids": ["web-a"]})
+        self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-a", "web-d", "web-c", "web-b"])
+        self.assertEqual(json.loads((self.sup / "web/thread-pins/wisp.json").read_text()), {"rev": 3, "ids": ["web-a"]})
+        self.assertEqual((self.sup / "web/thread-pins/wisp.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(order.thread_pins_rev("wisp"), 3)
+
+    def test_only_open_threads_pin_and_closed_ones_leave_the_pins(self):
+        from supervisor import order
+        a = self.thread("web-a", "2026-01-01")
+        self.thread("web-b", "2026-01-02")
+        self.thread("web-x", "2026-01-02", state="ended")
+        order.set_thread_pin("wisp", "web-a", True)
+        for cid in ("web-x", "web-missing"):
+            with self.assertRaises(order.Missing):
+                order.set_thread_pin("wisp", cid, True)
+        for cid in ("from", "current", ""):
+            with self.assertRaises(order.Refused):
+                order.set_thread_pin("wisp", cid, True)
         a["state"] = "ended"
         web_chat.save(a)
-        self.assertEqual(order.move_thread("wisp", "web-b", "web-a"),
-                         {"rev": 4, "ids": ["web-b", "web-c"]})
-        self.assertEqual(json.loads((self.sup / "web/thread-order/wisp.json").read_text()),
-                         {"rev": 4, "ids": ["web-b", "web-c"]})
-        for cid in ("from", "web-a", "web-missing"):
-            with self.assertRaises(order.Refused):
-                order.move_thread("wisp", cid, None)
-        self.assertEqual(order.thread_rev("wisp"), 4)
-        self.thread("web-d", "2026-01-04")
-        self.thread("web-e", "2026-01-05")
-        self.assertEqual([c["id"] for c in web_chat.threads("wisp")],
-                         ["web-e", "web-d", "web-b", "web-c"])
+        self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-b"])
+        self.assertEqual(order.set_thread_pin("wisp", "web-b", True), {"rev": 2, "ids": ["web-b"]})
 
-    def test_invalid_instance_names_cannot_escape_the_order_directory(self):
+    def test_invalid_instance_names_cannot_escape_the_pins_directory(self):
         from supervisor import order
         for name in ("../example", "/example", "Example", ""):
             with self.assertRaises(order.Refused):
-                order.threads(name, [])
+                order.threads(name, [], {})
             with self.assertRaises(order.Refused):
-                order.add_thread(name, "web-a")
+                order.set_thread_pin(name, "web-a", True)
             with self.assertRaises(order.Refused):
-                order.move_thread(name, "web-a", None)
-            with self.assertRaises(order.Refused):
-                order.thread_rev(name)
+                order.thread_pins_rev(name)
 
     def test_instance_first_sight_persists_baseline_and_appends_without_rewriting_reads(self):
         from supervisor import order
@@ -112,13 +129,12 @@ class OrderTest(unittest.TestCase):
 
 
 class OrderRoutesTest(app_tests.AppTest):
-    def test_web_moves_have_unqueue_auth_and_csrf_and_return_authoritative_order(self):
+    def test_web_pin_and_instance_move_have_auth_and_csrf(self):
         from supervisor import order
         self.chat([], cid="web-a")
         self.chat([], cid="web-b", created="2026-11-04")
         cookie = self.paired()
-        routes = [("/chat/wisp/move", b"id=web-a&after=web-b"),
-                  ("/instances/move", b"name=wisp&after=")]
+        routes = [("/chat/wisp/pin", b"cid=web-a&pinned=1"), ("/instances/move", b"name=wisp&after=")]
         headers = {"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(cookie),
                    "content-type": "application/x-www-form-urlencoded"}
         for path, body in [("/chat/wisp/unqueue", b"mid=x"), *routes]:
@@ -126,30 +142,46 @@ class OrderRoutesTest(app_tests.AppTest):
                                 {**headers, "sec-fetch-site": "cross-site", "origin": "https://example.com"}):
                 self.assertEqual(self.req(path, "POST", cookie=cookie, body=body, headers=bad_headers).status, 403)
             self.assertEqual(self.req(path, "POST", body=body, headers=headers).status, 403)
-        for (path, body), ids in zip(routes, (["web-b", "web-a"], ["wisp"])):
-            r = self.req(path, "POST", cookie=cookie, body=body, headers=headers)
-            self.assertEqual(r.status, 200, r.body)
-            self.assertIn(b'data-rev="1"', r.body)
-            stored = re.search(r'data-ids="([^"]*)"', r.body.decode())[1]
-            self.assertEqual(json.loads(html.unescape(stored)), ids)
-        self.assertEqual(order.thread_rev("wisp"), 1)
-        for path, body in [("/chat/wisp/move", b"id=from"), ("/instances/move", b"name=missing")]:
-            self.assertEqual(self.req(path, "POST", cookie=cookie, body=body, headers=headers).status, 409)
+        r = self.req("/chat/wisp/pin", "POST", cookie=cookie, body=b"cid=web-a&pinned=1", headers=headers)
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-a", "web-b"])
+        rail = self.req("/fragment/rail?c=i:wisp", cookie=cookie).body.decode()
+        self.assertRegex(rail, r'class="railrow threadrow pinned" data-order-id="web-a"[^>]*data-pinned="1"')
+        self.assertNotIn('data-focus="grip-wisp/web-a"', rail)       # threads have no grip any more
+        self.assertIn('data-focus="grip-wisp"', rail)                # instances keep theirs
+        r = self.req("/chat/wisp/pin", "POST", cookie=cookie, body=b"cid=web-a&pinned=0", headers=headers)
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(order.thread_pins_rev("wisp"), 2)
+        r = self.req("/instances/move", "POST", cookie=cookie, body=b"name=wisp&after=", headers=headers)
+        self.assertEqual(r.status, 200, r.body)
+        self.assertIn(b'data-rev="1"', r.body)
+        stored = re.search(r'data-ids="([^"]*)"', r.body.decode())[1]
+        self.assertEqual(json.loads(html.unescape(stored)), ["wisp"])
+        self.assertEqual(self.req("/chat/wisp/pin", "POST", cookie=cookie, body=b"cid=from", headers=headers).status, 400)
+        self.assertEqual(self.req("/chat/wisp/pin", "POST", cookie=cookie, body=b"cid=web-z", headers=headers).status, 404)
+        self.assertEqual(self.req("/chat/wisp/move", "POST", cookie=cookie, body=b"id=web-a", headers=headers).status, 404)
+        self.assertEqual(self.req("/instances/move", "POST", cookie=cookie, body=b"name=missing", headers=headers).status, 409)
 
-    def test_app_moves_return_order_refuse_unknown_items_and_require_bearer(self):
+    def test_app_pins_answer_the_threads_refuse_unknown_and_require_bearer(self):
         self.chat([], cid="web-a")
         self.chat([], cid="web-b", created="2026-11-04")
-        self.assertEqual(self.get("/app/v1/threads/wisp/move", method="POST", data={"id": "web-a", "after": None}),
-                         {"rev": 1, "ids": ["web-a", "web-b"]})
+        listed = self.get("/app/v1/threads/wisp/pin", method="POST", data={"id": "web-a", "pinned": True})
+        self.assertEqual([(t["id"], t["pinned"]) for t in listed["threads"]], [("web-a", True), ("web-b", False)])
+        self.assertEqual(listed, self.get("/app/v1/threads/wisp"))
+        self.assertIn("updated", listed["threads"][0])
+        listed = self.get("/app/v1/threads/wisp/pin", method="POST", data={"id": "web-a", "pinned": False})
+        self.assertEqual([(t["id"], t["pinned"]) for t in listed["threads"]], [("web-b", False), ("web-a", False)])
         self.assertEqual(self.get("/app/v1/instances/move", method="POST", data={"name": "wisp", "after": None}),
                          {"rev": 1, "ids": ["wisp"]})
         self.chat([], cid="web-ended", state="ended")
         web_chat.save({**web_chat.load("web-a"), "id": "web-foreign", "instance": "kiln"})
-        for cid in ("from", "web-unknown", "web-ended", "web-foreign"):
-            self.error(self.api("/app/v1/threads/wisp/move", "POST", {"id": cid}), 409, "refused")
+        for cid in ("web-unknown", "web-ended", "web-foreign"):
+            self.error(self.api("/app/v1/threads/wisp/pin", "POST", {"id": cid}), 404, "not_found")
+        self.error(self.api("/app/v1/threads/wisp/pin", "POST", {"id": "from"}), 400, "bad_request")
+        self.error(self.api("/app/v1/threads/wisp/pin", "POST", {"id": "web-a", "pinned": "yes"}), 400, "bad_request")
         self.error(self.api("/app/v1/instances/move", "POST", {"name": "missing"}), 409, "refused")
-        self.error(self.api("/app/v1/threads/wisp/move", "POST", {"id": "web-a", "after": 5}), 400, "bad_request")
-        for path in ("/app/v1/threads/wisp/move", "/app/v1/instances/move"):
+        self.error(self.api("/app/v1/threads/wisp/move", "POST", {"id": "web-a"}), 404, "not_found")
+        for path in ("/app/v1/threads/wisp/pin", "/app/v1/instances/move"):
             self.error(self.req(path, "POST"), 401, "unpaired")
 
     def test_threads_revision_changes_on_rename_order_create_close_and_state_only(self):
@@ -170,7 +202,7 @@ class OrderRoutesTest(app_tests.AppTest):
         web_chat.rename("wisp", "web-a", "Renamed")
         renamed = revision()
         self.assertNotEqual(renamed, rev)
-        order.move_thread("wisp", "web-a", None)
+        order.set_thread_pin("wisp", "web-a", True)
         moved = revision()
         self.assertNotEqual(moved, renamed)
         a = web_chat.load("web-a")
@@ -181,9 +213,19 @@ class OrderRoutesTest(app_tests.AppTest):
             changed = revision()
             self.assertNotEqual(changed, moved)
             moved = changed
-        a["turns"] = [app_tests.turn("assistant", "2026-11-04", "Answer")]
+        a["turns"] = [app_tests.turn("assistant", "2026-11-05", "Answer")]
         web_chat.save(a)
-        self.assertEqual(revision(), moved)  # Activity alone does not invalidate the row order/title/state.
+        self.assertEqual(revision(), moved)  # a pinned thread's activity moves no row
+        order.set_thread_pin("wisp", "web-a", False)
+        moved = revision()
+        b = web_chat.load("web-b")
+        b["turns"] = [app_tests.turn("assistant", "2026-11-06", "Answer")]
+        web_chat.save(b)
+        self.assertNotEqual(revision(), moved)  # an unpinned thread's activity that reorders the rows refetches them
+        moved = revision()
+        b["turns"].append(app_tests.turn("assistant", "2026-11-07", "Again"))
+        web_chat.save(b)
+        self.assertEqual(revision(), moved)  # activity that leaves the order as it was does not
         a["state"] = "ended"
         web_chat.save(a)
         closed = revision()

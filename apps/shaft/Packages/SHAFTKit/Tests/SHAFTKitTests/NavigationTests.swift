@@ -129,12 +129,12 @@ struct NavigationTests {
         #expect(store.resolve("example", ChatTarget(instance: "example", cid: "web-ended").ref) == .earlier("web-ended"))
     }
 
-    @Test func movesSendNullAnchorsAndRefusalRestoresOrder() async throws {
-        let folder = try temporaryFolder("navigation-move")
+    @Test func pinsPostTheThreadAndARefusalRestoresTheList() async throws {
+        let folder = try temporaryFolder("navigation-pin")
         defer { try? FileManager.default.removeItem(at: folder) }
         let server = StubServer { request in
-            if request.path.hasSuffix("/move") {
-                return .json(409, #"{"error":{"code":"refused","message":"Thread closed"}}"#)
+            if request.path.hasSuffix("/pin") {
+                return .json(404, #"{"error":{"code":"not_found","message":"Thread closed"}}"#)
             }
             if request.path == "/app/v1/instances" { return .json(200, Self.instances) }
             return .json(200, Self.threads)
@@ -142,15 +142,15 @@ struct NavigationTests {
         let store = try makeStore(server, folder: folder)
         await store.refresh()
         await store.refreshThreads("example")
-        await store.moveThread("example", id: "web-b", after: nil)
+        await store.setThreadPin("example", id: "web-a", pinned: true)
         #expect(store.threads("example")?.threads.map(\.id) == ["web-a", "web-b"])
-        #expect(store.error?.status == 409)
-        let move = try #require(server.requests.first { $0.path == "/app/v1/threads/example/move" })
-        #expect(move.json?["id"] as? String == "web-b")
-        #expect(move.json?["after"] is NSNull)
-        #expect(move.method == "POST")
-        _ = try? await server.client.moveThread("example", id: "web-b", after: "web-a")
-        #expect(server.requests.last?.json?["after"] as? String == "web-a")
+        #expect(store.threads("example")?.threads.contains { $0.isPinned } == false)
+        #expect(store.error?.status == 404)
+        let pin = try #require(server.requests.first { $0.path == "/app/v1/threads/example/pin" })
+        #expect(pin.json?["id"] as? String == "web-a")
+        #expect(pin.json?["pinned"] as? Bool == true)
+        #expect(pin.method == "POST")
+        #expect(!server.requests.contains { $0.path.hasSuffix("/move") })
         _ = try? await server.client.moveInstance("example", after: nil)
         #expect(server.requests.last?.path == "/app/v1/instances/move")
         #expect(server.requests.last?.json?["name"] as? String == "example")

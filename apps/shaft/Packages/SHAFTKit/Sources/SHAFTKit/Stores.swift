@@ -375,29 +375,26 @@ public final class InstancesStore {
         }
     }
 
-    /// One move per list at a time. In-flight polls cannot overwrite an optimistic order.
-    public func moveThread(_ name: String, id: String, after: String?) async {
+    /// Pin a thread to the top of its instance's threads, or unpin it, for every device (§3.1). The row moves at once;
+    /// the server's answer (the threads as it lists them: pinned first, the last pinned on top, the rest by last
+    /// update) replaces the list. One change per list at a time: a poll in flight cannot undo the optimistic order.
+    public func setThreadPin(_ name: String, id: String, pinned: Bool) async {
         guard case .loaded(var answer) = threadsState(name), id != ChatRef.fromID,
-              let index = answer.threads.firstIndex(where: { $0.id == id }), !moving.contains(name) else { return }
+              let index = answer.threads.firstIndex(where: { $0.id == id }), !moving.contains(name),
+              answer.threads[index].isPinned != pinned else { return }
         let previous = answer
-        let item = answer.threads.remove(at: index)
-        let target = after.flatMap { anchor in answer.threads.firstIndex { $0.id == anchor }.map { $0 + 1 } } ?? 0
-        if id == after { return }
-        answer.threads.insert(item, at: target)
+        var item = answer.threads.remove(at: index)
+        item.pinned = pinned
+        answer.threads.insert(item, at: pinned ? 0 : ThreadsResponse.unpinnedPlace(of: item, in: answer.threads))
         moving.insert(name)
         threadsGeneration[name, default: 0] += 1
         threadStates[name] = .loaded(answer)
         do {
-            let response = try await client.moveThread(name, id: id, after: after)
-            if let rev = response.rev?.counter, rev >= (orderRevisions[name] ?? 0), let ids = response.ids {
-                orderRevisions[name] = rev
-                let ordered = ids.compactMap { id in answer.threads.first { $0.id == id } }
-                let listed = Set(ids)
-                answer.threads = ordered + answer.threads.filter { !listed.contains($0.id) }
-                threadStates[name] = .loaded(answer)
-            }
+            let response = try await client.pinThread(name, id: id, pinned: pinned)
             moving.remove(name)
-            await refreshThreads(name)
+            threadsGeneration[name, default: 0] += 1
+            threadStates[name] = .loaded(response)
+            threadsReadAt[name] = row(name)
         } catch {
             moving.remove(name)
             threadStates[name] = .loaded(previous)

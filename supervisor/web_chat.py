@@ -194,10 +194,20 @@ def _activity(chat: dict) -> tuple[str, str]:
     return (turns[-1]["ts"] if turns else chat.get("created", ""), chat.get("created", ""))
 
 
+def updated(name: str, chat: dict, history: list[dict] | None = None) -> str:
+    """When `chat` last moved: its newest turn (the operator's or the instance's), message of its talks, clear or its
+    creation — what orders the unpinned threads. `history`: messages.history(), read once for many chats."""
+    return max([chat.get("created", "")] + [c.get("at") or "" for c in chat.get("clears") or []]
+               + [t.get("ts", "") for t in chat.get("turns") or []]
+               + [m["ts"] for m in sent_during(name, chat, history=history)])
+
+
 def threads(name: str) -> list[dict]:
-    """Keep the operator's order while replies arrive."""
-    from . import order
-    return order.threads(name, [c for c in chats(name) if c.get("state") != "ended"])
+    """An instance's open threads, as every device lists them (order.threads): pinned first, the rest by last update."""
+    from . import messages, order
+    open_ = [c for c in chats(name) if c.get("state") != "ended"]
+    history = messages.history() if open_ else []
+    return order.threads(name, open_, {c["id"]: updated(name, c, history) for c in open_})
 
 
 def target(name: str, cid: str | None, login: str = "", *, writing: bool = True) -> dict | None:
@@ -389,7 +399,7 @@ def shown(name: str) -> dict | None:
     return from_chat(name)
 
 
-def sent_during(name: str, chat: dict | None, archived: bool = False) -> list[dict]:
+def sent_during(name: str, chat: dict | None, archived: bool = False, history: list[dict] | None = None) -> list[dict]:
     """Messages from this thread's talks. Legacy rows retain their time-span display. The From conversation's: From's
     messages (from_rows)."""
     from . import messages
@@ -410,7 +420,7 @@ def sent_during(name: str, chat: dict | None, archived: bool = False) -> list[di
         if "talk" in m:
             return m.get("talk") in talks and m.get("talk") is not None and m.get("via") != messages.BACKGROUND
         return start <= m["ts"] <= end         # legacy rows: by time span
-    rows = [m for m in messages.history() if here(m) and (
+    rows = [m for m in (messages.history() if history is None else history) if here(m) and (
         (m["from"] == name and m["to"] == "operator") or
         (m["from"] == "operator" and m["to"] == name and m.get("via") == messages.BACKGROUND))]
     return rows if chat or start else [m for m in rows if not m["read"]]
@@ -802,7 +812,6 @@ def _window_cleared(model: dict, chat: dict, whole: bool) -> dict:
 
 
 def new_thread(name: str, login: str, title: str = "") -> dict:
-    from . import order
     chat = {"id": f"web-{secrets.token_hex(8)}", "instance": name, "login": login, "created": _now(), "state": "idle",
             "turns": [], "reply": None}
     if value := _title(title):
@@ -810,7 +819,6 @@ def new_thread(name: str, login: str, title: str = "") -> dict:
     with _inst_lock(name):
         _adopt_edits(name, chat)
         save(chat)
-        order.add_thread(name, chat["id"])
     return chat
 
 
