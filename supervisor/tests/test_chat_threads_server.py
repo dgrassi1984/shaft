@@ -111,7 +111,7 @@ class ServerThreadsTest(unittest.TestCase):
         self.assertEqual([web_alerts._cid_of_message(r) for r in rows], [c["id"], "from", "from"])
         self.assertEqual(web_alerts.event(rows[0])["url"], f"/i/example/chat?id={c['id']}")
 
-    def test_digest_lists_only_other_open_threads_in_saved_order(self):
+    def test_digest_lists_only_other_open_threads_in_sidebar_order(self):
         a = self.chat(turns=[dict(role="user", content="current", ts="2026-02-01")])
         self.assertEqual(web_chat._api_messages(a), [{"role": "user", "content": "current"}])
         self.chat("web-b", turns=[dict(role="user", content="question\nextra", ts="2026-02-02"),
@@ -120,7 +120,7 @@ class ServerThreadsTest(unittest.TestCase):
         self.chat("web-d", state="ended")
         self.chat("web-e", name="other")
         from supervisor import order
-        order.move_thread("example", "web-b", None)
+        order.set_thread_pin("example", "web-b", True)        # pinned: above web-c, updated later
         digest = web_chat._api_messages(a)[0]
         self.assertEqual(digest["role"], "system")
         self.assertEqual(digest["content"], "Other open threads:\n"

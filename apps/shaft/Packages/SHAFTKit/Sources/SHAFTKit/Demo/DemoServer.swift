@@ -180,6 +180,8 @@ private final class DemoState: @unchecked Sendable {
     private var artifactThreads: [[String: Any]] = []
     /// The demo artifact pinned to the sidebar (§10.9): only on this device, gone with the demo.
     private var artifactPinned = false
+    /// Threads pinned to the top, per instance, the last pinned first: only on this device, gone with the demo.
+    private var threadPins: [String: [String]] = [:]
 
     init() {
         for name in names {
@@ -211,6 +213,21 @@ private final class DemoState: @unchecked Sendable {
     }
 
     private func chat(_ cid: String) -> [String: Any] { feeds[cid]?["chat"] as? [String: Any] ?? [:] }
+
+    /// The threads as the server lists them (§3.1): pinned first, the last pinned on top, then by last update.
+    private func threadsJSON(_ name: String, now: Date) -> [String: Any] {
+        let pins = threadPins[name, default: []].filter { self.order[name]?.contains($0) == true }
+        let last = { (id: String) in self.feeds[id]?["last"] as? String ?? "" }
+        let rest = (order[name] ?? []).filter { !pins.contains($0) }.sorted { last($0) > last($1) }
+        return ["threads": (pins + rest).map { id -> [String: Any] in
+            let info = chat(id)
+            return ["id": id, "title": info["title"] ?? "New thread", "created": info["created"]!,
+                    "last": feeds[id]!["last"]!, "updated": feeds[id]!["last"]!, "pinned": pins.contains(id),
+                    "line": "Explore a sample conversation", "state": info["state"]!,
+                    "unread": unread.contains(name), "waiting": NSNull()]
+        }, "from": ["line": name == "wisp" ? "A question for you" : "", "last": DemoData.stamp(now),
+                     "unread": name == "wisp" && unread.contains(name)], "threads_rev": String(revision)]
+    }
 
     private func touch(_ cid: String) {
         revision += 1
@@ -300,13 +317,16 @@ private final class DemoState: @unchecked Sendable {
             let cid = key(name, (json["cid"] as? String) ?? value("cid"))
             switch (method, parts[0]) {
             case ("GET", "threads") where parts.count == 2:
-                return .json(["threads": order[name]!.map { id -> [String: Any] in
-                    let info = chat(id)
-                    return ["id": id, "title": info["title"] ?? "New thread", "created": info["created"]!,
-                            "last": feeds[id]!["last"]!, "line": "Explore a sample conversation", "state": info["state"]!,
-                            "unread": unread.contains(name), "waiting": NSNull()]
-                }, "from": ["line": name == "wisp" ? "A question for you" : "", "last": DemoData.stamp(now),
-                             "unread": name == "wisp" && unread.contains(name)], "threads_rev": String(revision)])
+                return .json(threadsJSON(name, now: now))
+            case ("POST", "threads") where parts.count == 3 && action == "pin":
+                guard let id = json["id"] as? String, order[name]?.contains(id) == true else {
+                    return .error(404, code: "not_found", message: "\(name) has no open thread.")
+                }
+                var pins = threadPins[name, default: []].filter { $0 != id }
+                if json["pinned"] as? Bool ?? true { pins.insert(id, at: 0) }
+                threadPins[name] = pins
+                revision += 1
+                return .json(threadsJSON(name, now: now))
             case ("GET", "chats") where parts.count == 2:
                 return .json(["chats": order[name]!.map { id in
                     ["id": id, "title": chat(id)["title"]!, "created": chat(id)["created"]!,
@@ -392,7 +412,8 @@ private final class DemoState: @unchecked Sendable {
                     var info = chat(cid)
                     info["title"] = title
                     feeds[cid]?["chat"] = info
-                    touch(cid)
+                    revision += 1                   // a new title, not activity: the thread keeps its place
+                    feeds[cid]?["version"] = String(revision)
                     return .json(["said": "renamed"])
                 case "clear":
                     guard feeds[cid]?["can_clear"] as? Bool == true,

@@ -241,9 +241,9 @@ app offers Resume from Settings. Pause-all hides nothing.
 Returns `{"threads": [...], "from": {"line": str, "last": timestamp or null, "unread": bool, "state": str,
 "waiting": str or null, "failed": bool}}`. Main's `state` and `waiting` describe its own conversation, like a topic's (`idle` before its first message).
 The response also has `threads_rev`, the same string returned in the instance row. It changes on creation,
-rename, close, state changes including waiting, failed outcomes, and manual order changes. It stays stable otherwise.
-Threads are open conversations in the operator's saved order. New threads go first. Activity never changes their
-order. Open threads missing from storage go first, newest creation first. Each row has:
+rename, close, state changes including waiting, failed outcomes, pins, and a thread's `updated` (so its row's time and
+place). It stays stable otherwise. Threads are the open conversations, pinned first (the last pinned on top), then by
+`updated`, newest first (§3.2). Each row has:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -257,6 +257,8 @@ order. Open threads missing from storage go first, newest creation first. Each r
 | `failed` | bool | The last assistant turn has a failure note, excluding stopped and retried replies |
 | `unread` | bool | The operator has unseen instance items in this feed |
 | `empty` | bool | Nothing is in it yet: closing it ends no conversation, so the apps close it without asking |
+| `pinned` | bool | Pinned to the top of the instance's threads, for every device (§3.2) |
+| `updated` | timestamp | When it last moved: its newest turn either side, message routed to it, clear or creation |
 
 The `from` object represents Main and uses the same preview, unread, and failed rules. Lifecycle `state` remains unchanged. Unknown instances return `404 not_found`.
 
@@ -283,16 +285,24 @@ The web uses `POST /chat/<n>/uncycle` with the same identifiers and CSRF protect
 A run that begins after the read can refuse cancellation. Clients retain the note and show the refusal.
 Unknown instances return `404 not_found`.
 
-### 3.2 Order moves
+### 3.2 Pins and order
 
-- `POST /app/v1/threads/<n>/move`: JSON `{"id": str, "after": str or null}`.
+- `POST /app/v1/threads/<n>/pin`: JSON `{"id": str, "pinned": bool}` (`pinned` defaults to true).
 - `POST /app/v1/instances/move`: JSON `{"name": str, "after": str or null}`.
 
-Both require the paired bearer from §1.2. Response 200 is `{"rev": int, "ids": [str, ...]}`, the authoritative
-order of all current rows. `after: null` moves to the top. A missing or ended anchor also moves to the top.
-A self-anchor leaves the revision unchanged. Moves apply to the latest saved order, so sequential moves from two
-devices both apply. Unknown or ended threads, `"from"`, and unknown instances return `409 refused`.
-Ended threads and removed instances are ignored on reads and pruned on the next write.
+Both require the paired bearer from §1.2. `GET /app/v1/threads/<n>` lists the pinned threads first, the last pinned
+on top, then the others by `updated` (when the thread last moved: its newest turn either side, message routed to it,
+clear or creation), newest first; each row carries `pinned` and `updated`. Threads are not ordered by hand. The pins
+are one list per instance for every device, in `.supervisor/web/thread-pins/<n>.json` (`supervisor.order`). A pin
+answers the threads as `GET /app/v1/threads/<n>` does; pinning or unpinning twice changes nothing. Pinning an unknown
+or ended thread returns `404 not_found` (unpinning one is a no-op); `"from"` and a `pinned` that is not a boolean
+return `400 bad_request`. Pins of
+closed threads are dropped on the next write.
+
+The instance move answers `{"rev": int, "ids": [str, ...]}`, the authoritative order of all current instances.
+`after: null` moves to the top, as does a missing anchor. A self-anchor leaves the revision unchanged. Moves apply
+to the latest saved order, so sequential moves from two devices both apply. Unknown instances return `409 refused`.
+Removed instances are ignored on reads and pruned on the next write.
 Clients discard order responses older than a revision they already hold. After an ambiguous network failure,
 refetch the order. `rev` is the saved order counter; `threads_rev` is a content hash, not a counter.
 
@@ -1151,7 +1161,7 @@ that fails, or an open artifact gone from the list, is said above the page, whic
 ### 10.9 `POST /app/v1/artifacts/<n>/pin`
 
 Pin one artifact to the sidebar, or unpin it: body `{"slug": str, "pinned": bool}` (`pinned` defaults to true). One
-list for every device, kept in `.supervisor/web/artifact-pins.json` (`supervisor.order`), as the hand order is; the
+list for every device, kept in `.supervisor/web/artifact-pins.json` (`supervisor.order`), as the thread pins are; the
 web rail shows the same pins. A new pin goes to the top. Both are idempotent. The answer is `{"pins": [...]}`, as
 `GET /app/v1/instances` lists them (§3). Every client shows a pinned artifact under **Pinned**, above the chats, and
 opens it in its instance's chat (the chat already open when it is that instance's), in the Artifacts panel.

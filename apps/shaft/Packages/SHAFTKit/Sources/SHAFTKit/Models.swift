@@ -142,6 +142,13 @@ public struct ThreadsResponse: Codable, Sendable, Equatable {
         self.from = from
     }
 
+    /// Where an unpinned `row` goes among `rows` (the server's order: pinned first, then by last update, newest
+    /// first), for the row to move at once while the server is asked.
+    static func unpinnedPlace(of row: ThreadRow, in rows: [ThreadRow]) -> Int {
+        let moved = row.updated ?? row.last ?? row.created
+        return rows.firstIndex { !$0.isPinned && ($0.updated ?? $0.last ?? $0.created) < moved } ?? rows.count
+    }
+
     /// The most recently active thread, used only to adopt historical untargeted data.
     public var newest: ThreadRow? {
         threads.max { ($0.last ?? $0.created) < ($1.last ?? $1.created) }
@@ -165,6 +172,10 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     public var failed: Bool? = nil
     /// Nothing said in it yet: closing it ends no conversation and writes nothing up. nil from a server before it.
     public var empty: Bool? = nil
+    /// Pinned to the top of its instance's threads, on every device; nil from a server before pins.
+    public var pinned: Bool? = nil
+    /// When it last moved, either side writing (what orders the unpinned threads); nil from a server before pins.
+    public var updated: Date? = nil
 
     public init(id: String, title: String, created: Date, last: Date?, line: String, state: String, waiting: String?,
                 unread: Bool) {
@@ -180,12 +191,21 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
 
     public var replying: Bool { state == "replying" }
 
+    public var isPinned: Bool { pinned == true }
+
+    /// The time its row shows: when it last moved (its last answer from a server before pins); none while nothing was
+    /// said in it.
+    public var shownTime: Date? {
+        guard let updated, empty != true || last != nil else { return last }
+        return updated
+    }
+
     /// Closing it asks first only when it holds a conversation (its journal is written up); an empty thread just closes.
     /// A server that does not say asks, as before.
     public var closeNeedsConfirmation: Bool { empty != true }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, created, last, line, state, waiting, unread, failed, empty
+        case id, title, created, last, line, state, waiting, unread, failed, empty, pinned, updated
     }
 
     /// `last` and `waiting` are null-able; a server that leaves them out means null too.
@@ -201,6 +221,8 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
         unread = try container.decode(Bool.self, forKey: .unread)
         failed = try container.decodeIfPresent(Bool.self, forKey: .failed)
         empty = try container.decodeIfPresent(Bool.self, forKey: .empty)
+        pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned)
+        updated = try container.decodeIfPresent(Date.self, forKey: .updated)
     }
 }
 

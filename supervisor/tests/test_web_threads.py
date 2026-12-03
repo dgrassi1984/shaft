@@ -25,7 +25,8 @@ class ThreadsWebTest(ChatRoutesCase):
 
     def thread(self, title: str, turns: list[dict], state: str = "idle", **extra) -> dict:
         chat = web_chat.new_thread("wisp", ME, title=title)
-        chat.update(turns=turns, state=state, **extra)
+        # made before its turns, as a real thread is: what orders the rail is when each last moved
+        chat.update(turns=turns, state=state, **({"created": turns[0]["ts"]} if turns else {}), **extra)
         web_chat.save(chat)
         return chat
 

@@ -15,7 +15,7 @@ def function(name):
 
 ROWS = r'''
 const assert = require('node:assert/strict');
-const cl = () => ({ contains: x => x === 'threadrow', add() {}, remove() {} });
+const cl = () => ({ contains: x => x === 'railinstance', add() {}, remove() {} });
 const parent = { children: [], dataset: {}, insertBefore(row, anchor) {
   if (row === anchor) return;
   this.children = this.children.filter(x => x !== row);
@@ -51,13 +51,13 @@ const rail = {querySelectorAll: () => [link]};
 ''')
 
     def test_move_placement_and_authoritative_order(self):
-        """Optimistic thread placement converges to the server's order and announces its position."""
+        """Optimistic instance placement converges to the server's order and announces its position."""
         node(ROWS + r'''
 let railMoving = false, railGeneration = 0, refreshed = 0, announcement = {};
 const region = () => announcement, csrf = () => 'token', toast = () => assert.fail('unexpected failure');
 const document = { querySelector: () => ({ dataset: {}, _tick() { refreshed++; } }) };
 const fetch = async (url, options) => {
-  assert.equal(url, '/chat/example/move'); assert.equal(options.body.get('id'), 'a');
+  assert.equal(url, '/instances/move'); assert.equal(options.body.get('name'), 'a');
   assert.equal(options.body.get('after'), 'c'); assert.equal(options.headers['X-CSRF-Token'], 'token');
   return { ok: true, text: async () => '' };
 };
@@ -195,7 +195,7 @@ const parent = { children: [], dataset: {}, insertBefore(row, anchor) {
 }};
 for (const [index, id] of ['a','b','c'].entries()) parent.children.push({
   dataset: {orderId:id,name:'example',title:id}, parentElement:parent,
-  classList: {contains: x => x === 'threadrow',add(){},remove(){}},
+  classList: {contains: x => x === 'railinstance',add(){},remove(){}},
   get nextSibling() { return parent.children[parent.children.indexOf(this)+1] || null; },
   getBoundingClientRect: () => ({top:index*40,height:40}) });
 const row = parent.children[0];
@@ -212,9 +212,24 @@ assert.deepEqual(ids(),['a','b','c']); assert.equal(sent.length,0);
 fire('pointerdown'); fire('pointermove',{clientY:3}); fire('pointerup',{clientY:3});
 assert.deepEqual(ids(),['a','b','c']); assert.equal(sent.length,0);
 fire('pointerdown'); fire('pointermove',{clientY:110}); fire('pointerup',{clientY:110});
-assert.deepEqual(ids(),['b','c','a']); assert.equal(sent[0][0],'/chat/example/move');
-assert.equal(JSON.stringify(sent[0][1]),JSON.stringify({id:'a',after:'c'}));
+assert.deepEqual(ids(),['b','c','a']); assert.equal(sent[0][0],'/instances/move');
+assert.equal(JSON.stringify(sent[0][1]),JSON.stringify({name:'a',after:'c'}));
 ''', str(test_web_threads_js.WEB_JS), 'thread')
+
+    def test_pin_menu_posts_the_thread_pin_route(self):
+        """Pin to top / Unpin post the thread's id to /chat/<n>/pin; the rail refreshes to the server's order."""
+        node(r'''
+const assert = require('node:assert/strict');
+const csrf = () => 'token', toast = () => assert.fail('unexpected error'), railRefresh = () => {};
+let refreshed = 0; const document = {dispatchEvent() { refreshed++; }}, Event = class {};
+const sent = [];
+const fetch = async (url, options) => { sent.push([url, options.body.get('cid'), options.body.get('pinned')]); return {ok:true}; };
+const row = {dataset:{name:'example',orderId:'web-topic',pinned:'0'},querySelector:()=>null};
+''' + function('railAction') + r'''
+(async () => { await railAction(row, 'pin', {pinned: '1'}); await railAction(row, 'pin', {pinned: '0'});
+assert.deepEqual(sent, [['/chat/example/pin', 'web-topic', '1'], ['/chat/example/pin', 'web-topic', '0']]);
+assert.equal(refreshed, 2); })().catch(e => {console.error(e); process.exitCode = 1;});
+''')
 
     def test_close_menu_posts_the_existing_action_route(self):
         """The row menu closes the chosen thread through the web's existing action endpoint."""

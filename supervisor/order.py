@@ -1,4 +1,5 @@
-"""Persist operator order so activity cannot move navigation rows."""
+"""Persist the operator's sidebar order: instances by hand, pinned threads and pinned artifacts (activity orders the
+other threads)."""
 import json
 import os
 import threading
@@ -14,13 +15,13 @@ class Refused(ValueError):
 
 
 class Missing(Refused):
-    """What was named does not exist (an artifact to pin)."""
+    """What was named does not exist (an artifact or a thread to pin)."""
 
 
-def _thread_path(name: str) -> Path:
+def _thread_pins_path(name: str) -> Path:
     if not core.NAME_RE.fullmatch(name):
         raise Refused("invalid instance name")
-    return core.SUP_DIR / "web" / "thread-order" / f"{name}.json"
+    return core.SUP_DIR / "web" / "thread-pins" / f"{name}.json"
 
 
 def _instance_path() -> Path:
@@ -50,21 +51,24 @@ def _write(path: Path, data: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def _ordered(stored: list[str], ids: list[str], *, missing_first: bool = False) -> list[str]:
+def _ordered(stored: list[str], ids: list[str]) -> list[str]:
     known = set(ids)
     kept = [i for i in stored if i in known]
     recorded = set(stored)
-    missing = [i for i in ids if i not in recorded]
-    return missing + kept if missing_first else kept + missing
+    return kept + [i for i in ids if i not in recorded]
 
 
-def threads(name: str, open_chats: list[dict]) -> list[dict]:
-    """Recover unrecorded threads first so older installations lose no rows."""
+def threads(name: str, open_chats: list[dict], updated: dict[str, str]) -> list[dict]:
+    """An instance's open threads as every device lists them: the pinned ones first, the last pinned on top, then the
+    others by when they last moved (`updated`, per id; set on each row), newest first (2026-12-03: threads were hand-ordered; the
+    operator asked for pins and the rest by last update). Each comes back with `pinned`."""
     with _lock:
-        stored = _read(_thread_path(name))
-        chats = sorted(open_chats, key=lambda c: c.get("created", ""), reverse=True)
-        by_id = {c["id"]: c for c in chats}
-        return [by_id[i] for i in _ordered(stored["ids"], list(by_id), missing_first=True)]
+        pins = _read(_thread_pins_path(name))["ids"]
+    rows = {c["id"]: {**c, "updated": updated.get(c["id"]) or c.get("created", "")} for c in open_chats}
+    top = [{**rows[i], "pinned": True} for i in pins if i in rows]
+    rest = sorted((c for c in rows.values() if c["id"] not in set(pins)),
+                  key=lambda c: (c["updated"], c.get("created", ""), c["id"]), reverse=True)
+    return top + [{**c, "pinned": False} for c in rest]
 
 
 def _open(name: str) -> list[dict]:
@@ -72,14 +76,29 @@ def _open(name: str) -> list[dict]:
     return [c for c in web_chat.chats(name) if c.get("state") != "ended"]
 
 
-def add_thread(name: str, cid: str):
-    """Save creation order even when timestamps tie."""
+def set_thread_pin(name: str, cid: str, on: bool) -> dict:
+    """Pin a thread (to the top of its instance's threads) or unpin it, for every device; either is idempotent. Only an
+    open thread can be pinned; pins of threads closed since are dropped as the list is written. Main is the instance's
+    own row, always above its threads: it has no pin."""
     from . import web_chat
-    path = _thread_path(name)
+    path = _thread_pins_path(name)
     with web_chat._inst_lock(name), _lock:
+        if cid in ("from", "current", ""):
+            raise Refused("the main conversation is the instance's own row: it cannot be pinned")
+        open_ids = {c["id"] for c in _open(name)}
+        if on and cid not in open_ids:
+            raise Missing(f"{name} has no open thread {cid}.")
         data = _read(path)
-        ids = [c["id"] for c in threads(name, _open(name)) if c["id"] != cid]
-        _write(path, {"rev": data["rev"] + 1, "ids": [cid, *ids]})
+        ids = [i for i in data["ids"] if i in open_ids]
+        if on and cid not in ids:
+            ids.insert(0, cid)                  # pinned again (another device): it keeps its place
+        elif not on:
+            ids = [i for i in ids if i != cid]
+        if ids == data["ids"]:
+            return data
+        out = {"rev": data["rev"] + 1, "ids": ids}
+        _write(path, out)
+        return out
 
 
 def _move(path: Path, ids: list[str], cid: str, after: str | None) -> dict:
@@ -93,17 +112,6 @@ def _move(path: Path, ids: list[str], cid: str, after: str | None) -> dict:
     out = {"rev": data["rev"] + 1, "ids": moved}
     _write(path, out)
     return out
-
-
-def move_thread(name: str, cid: str, after: str | None) -> dict:
-    """Serialize lifecycle and moves so two devices preserve each other's moves."""
-    from . import web_chat
-    path = _thread_path(name)
-    with web_chat._inst_lock(name), _lock:
-        if cid == "from":
-            raise Refused("the main conversation cannot be moved")
-        ids = [c["id"] for c in threads(name, _open(name))]
-        return _move(path, ids, cid, after)
 
 
 def instances(names: list[str]) -> list[str]:
@@ -126,10 +134,10 @@ def move_instance(name: str, after: str | None) -> dict:
         return _move(_instance_path(), instances(core.instance_names()), name, after)
 
 
-def thread_rev(name: str) -> int:
-    """Expose the saved counter for content revision hashes."""
+def thread_pins_rev(name: str) -> int:
+    """Expose the pins' counter for content revision hashes."""
     with _lock:
-        return _read(_thread_path(name))["rev"]
+        return _read(_thread_pins_path(name))["rev"]
 
 
 def instance_rev() -> int:
@@ -139,7 +147,7 @@ def instance_rev() -> int:
 
 
 # -- artifacts pinned to the sidebar ------------------------------------------------------------------------------------
-# One list for every device (web rail, apps' sidebars), as the hand order is: "instance/slug" ids, the last pinned first.
+# One list for every device (web rail, apps' sidebars), as the thread pins are: "instance/slug" ids, the last pinned first.
 def _pins_path() -> Path:
     return core.SUP_DIR / "web" / "artifact-pins.json"
 

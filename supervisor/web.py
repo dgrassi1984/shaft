@@ -737,17 +737,24 @@ def _post(req: Request, dev: str) -> Response:
         except order.Refused as e:
             return _html(400, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t="Pinned to the sidebar." if on else "Unpinned."))
-    if req.path == "/instances/move" or re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/move", req.path):
+    if m := re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/pin", req.path):
+        from . import order
+        if m[1] not in _names():
+            return _not_found(req.path)
+        form = req.form()
+        on = form.get("pinned", "1") != "0"
+        try:
+            order.set_thread_pin(m[1], form.get("cid", ""), on)
+        except order.Missing as e:
+            return _html(404, web_pages.h("<p>{t}</p>", t=str(e)))
+        except order.Refused as e:
+            return _html(400, web_pages.h("<p>{t}</p>", t=str(e)))
+        return _html(200, web_pages.h("<p>{t}</p>", t="Pinned to the top." if on else "Unpinned."))
+    if req.path == "/instances/move":
         from . import order
         form = req.form()
         try:
-            if req.path == "/instances/move":
-                moved = order.move_instance(form.get("name", ""), form.get("after") or None)
-            else:
-                name = req.path.split("/")[2]
-                if name not in _names():
-                    return _not_found(req.path)
-                moved = order.move_thread(name, form.get("id", ""), form.get("after") or None)
+            moved = order.move_instance(form.get("name", ""), form.get("after") or None)
         except order.Refused as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h('<p data-rev="{rev}" data-ids="{ids}">Order saved.</p>',
@@ -1527,7 +1534,8 @@ def _rail_chats(names: list[str]) -> dict[str, dict]:
         threads = []
         for c in web_chat.threads(n):
             waiting = (c.get("reply") or {}).get("waiting") if c.get("state") == "replying" else None
-            threads.append({"id": c["id"], "title": web_chat.title(c), "waiting": waiting,
+            threads.append({"id": c["id"], "title": web_chat.title(c), "waiting": waiting, "pinned": c["pinned"],
+                            "updated": c["updated"], "created": c.get("created", ""),
                             "state": "waiting" if waiting else "replying" if c.get("state") == "replying" else "idle",
                             "failed": web_chat.failed(c),
                             "last": web_chat.last_from(c, web_chat.sent_during(n, c)) or ""})

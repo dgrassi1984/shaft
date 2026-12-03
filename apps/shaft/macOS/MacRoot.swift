@@ -69,15 +69,11 @@ final class MacState {
         open(names[(index + by + names.count) % names.count])
     }
 
-    func moveThread(_ offset: Int?) {
+    /// Pin Thread / Unpin Thread: the thread on screen to the top of its instance's threads, or back among the others.
+    func togglePinThread() {
         guard let store, let chosen = selection, case .thread(let id) = chosen.ref,
-              let ids = store.threads(chosen.instance)?.threads.map(\.id),
-              let index = ids.firstIndex(of: id) else { return }
-        let target = offset.map { index + $0 } ?? 0
-        guard ids.indices.contains(target), index != target else { return }
-        let remaining = ids.filter { $0 != id }
-        let after = target == 0 ? nil : remaining[target - 1]
-        Task { await store.moveThread(chosen.instance, id: id, after: after) }
+              let row = store.threads(chosen.instance)?.threads.first(where: { $0.id == id }) else { return }
+        Task { await store.setThreadPin(chosen.instance, id: id, pinned: !row.isPinned) }
     }
 
     /// New Thread (⇧⌘N on a server with threads): one more beside the instance's others, shown once started.
