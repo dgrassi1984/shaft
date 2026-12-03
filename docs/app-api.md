@@ -772,7 +772,7 @@ The feed (§4) still carries the reply for clients not on the stream.
 
   | Param | Type | |
   |---|---|---|
-  | `cid` | str | optional thread id; absent, the current thread |
+  | `cid` | str | optional thread id; absent, Main (send the topic's id for a topic's stream) |
   | `after` | int | the `seq` of the last event the app has; default 0. A `Last-Event-ID` header stands for it when `after` is absent. Not a whole number ≥ 0: `400` |
   | `reply` | str | the `reply` of the events the app has. When it is not the buffered reply's (a newer one began), `after` is ignored and the whole reply comes |
   | `at` | int | as the feed's (§4): orders the watching mark against `away` |

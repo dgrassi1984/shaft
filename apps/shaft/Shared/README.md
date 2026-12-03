@@ -27,7 +27,7 @@ Voice mode sends after a pause of 1.5 seconds by default. Tap **Send** to send s
 ## Threads
 
 On a server with topic threads an instance has several open chats, each its own conversation, plus a From *instance*
-feed of what it sent from its cycles. Open threads line up with the instance row and a rail in the state column groups them. The list shows each thread's title, state and unread status. It also offers New thread. A thread's row has Rename… in its context menu, and the chat's ⋯ has Rename thread… and End. The selection
+feed of what it sent from its cycles. Open threads line up with the instance row and a rail in the state column groups them. The list shows each thread's title, state and unread status. It also offers New thread. A thread's row has Rename… in its context menu, and the chat's ⋯ has Rename thread… and Close thread. The selection
 is a `ChatSelection` (instance, and a `ChatRef` or nil for its default), resolved by
 `InstancesStore.resolve`. Selecting an instance opens its From feed, or its current chat on a server without threads.
 A link to an ended thread opens it as a read-only earlier chat. Each conversation has its own `ChatStore`, draft

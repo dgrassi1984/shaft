@@ -20,7 +20,7 @@ APNs alert to paired devices with native push if the scheduler stays unhealthy, 
 A deploy or completed drain has a 30-minute grace period from its start. An active drain gets at least 30 minutes
 from its start and can extend to 5 minutes past its own deadline. On scheduler startup
 after a gap longer than 15 minutes, each affected instance gets one catch-up note listing its due operator
-commitments and pending reminders.
+commitments. Reminders that came due meanwhile fire at the first tick instead.
 
 `shaft deploy TAG --json` runs the steps and the checks below as one command, one JSON line per step (the Mac app's
 Settings → Server → Update server runs it, after `shaft deploy --check --json` found a newer release). Each release

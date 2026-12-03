@@ -396,7 +396,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   **Next cycle** puts the message and its files in the instance's inbox. When scheduled cycles are enabled and the
   instance is unpaused, this asks the scheduler to wake it once idle. No immediate reply starts. The note appears
   in the topic it names, or in Main, marked **⏾ next cycle · waiting**, then **read** once a cycle has read it.
-  Its answer, if it sends one, comes in that thread (a card with Reply, and a push). Quoting a question answers it, as Send now does. Only the
+  Its answer, if it sends one, comes in that thread while it is still open, else in Main with a link back to it (a card with Reply, and a push). Quoting a question answers it, as Send now does. Only the
   button does this: Enter and Cmd-Enter never do.
   `POST /chat/<name>/uncycle` accepts `mid` or `file` to cancel a next-cycle note still in the inbox.
   A running cycle or reply refuses cancellation because it may already have read the note — a cycle paused for a
@@ -919,7 +919,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | POST | `/chat/<n>/new` | Start a topic with an optional `title`. Returns a link to the topic with its id in `data-cid` on the enclosing element. |
 | POST | `/chat/<n>/rename` | Rename a topic (`cid`, `title`). Returns HTML status or `409` on refusal. |
 | POST | `/chat/<n>/answer` | Answer a choice question (`cid`, `file`, `mid`, `picked` or `picked[]`, optional `other`). |
-| POST | `/bakeoffs/<n>/<id>/judge` | Save an operator judgment (`x`, `y`, `state`, `choice`, optional `note` and `runs`). |
+| POST | `/bakeoffs/<n>/<id>/judge` | Save an operator judgment (`x`, `y`, `state`, `choice`, `runs`, optional `note`). |
 | POST | `/chat/<n>/move`, `/instances/move` | Save thread or instance order |
 | POST | `/artifacts/<n>/pin` | Pin an artifact to the sidebar (`slug`; `pinned=0` unpins) |
 | POST | `/action/chat-stop`, `/action/chat-end`, `/feedback/<n>` | Chat controls and feedback |
