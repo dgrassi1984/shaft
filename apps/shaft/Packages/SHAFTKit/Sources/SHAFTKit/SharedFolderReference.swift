@@ -4,16 +4,14 @@ import Foundation
 /// The instance reads a shared folder as `shared/<label>/` (Settings → Access → Shared folders), so that is what the
 /// message names.
 public enum SharedFolderReference {
-    /// The label the server gave `path` in `after`: the entry whose path is `path` as given or as it resolves on this
-    /// machine (the server stores the resolved path, e.g. /private/var for /var), else the one entry new since `before`.
-    /// Nil when neither finds it: the grant went through but the app cannot tell which entry it made.
-    public static func label(for path: String, before: [AccessResponse.SharedFolder],
-                             after: [AccessResponse.SharedFolder]) -> String? {
+    /// The label of the folder a grant of `path` made, for a server that does not name it (`granted`, older servers):
+    /// the one entry whose path is `path` as given, without a trailing /, or as it resolves on this machine (the server
+    /// stores the resolved path, e.g. /private/var for /var). Nil unless exactly one entry matches: never a guess from
+    /// what else the list holds, which another device's grant may have grown meanwhile.
+    public static func label(for path: String, in folders: [AccessResponse.SharedFolder]) -> String? {
         let wanted = forms(of: path)
-        if let held = after.first(where: { wanted.contains($0.path) }) { return held.label }
-        let old = Set(before.map(\.label))
-        let new = after.filter { !old.contains($0.label) }
-        return new.count == 1 ? new[0].label : nil
+        let held = folders.filter { wanted.contains($0.path) }
+        return held.count == 1 ? held[0].label : nil
     }
 
     /// What the message says for a folder: its path as the instance sees it.
@@ -28,10 +26,9 @@ public enum SharedFolderReference {
     }
 
     private static func forms(of path: String) -> Set<String> {
-        let given = (path as NSString).expandingTildeInPath
-        var forms: Set<String> = [path, given]
-        if given.count > 1, given.hasSuffix("/") { forms.insert(String(given.dropLast())) }
-        if let real = realpath(given, nil) {
+        var forms: Set<String> = [path]
+        if path.count > 1, path.hasSuffix("/") { forms.insert(String(path.dropLast())) }
+        if let real = realpath(path, nil) {
             forms.insert(String(cString: real))
             free(real)
         }

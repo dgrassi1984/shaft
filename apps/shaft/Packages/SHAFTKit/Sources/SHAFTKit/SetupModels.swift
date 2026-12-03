@@ -101,6 +101,9 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var folder: String?
     /// The shared folders in grant order. Older servers omit this field.
     public var folders: [SharedFolder]?
+    /// After a folder grant: the folder it granted, as the server resolved it (label and path), whether new or already
+    /// shared; what the composer's Folder… names in the message. Absent from every other answer and older servers.
+    public var granted: SharedFolder?
     public var browser: Browser
     public var webSearch: Bool
     public var telegram: Bool

@@ -25,7 +25,7 @@ struct ShareFolderSheet: View {
                             Text("No shared folders yet.").foregroundStyle(Color.textSecondary)
                         }
                         ForEach(folders, id: \.label) { folder in
-                            Button { share(folder.path) } label: {
+                            Button { mention(folder) } label: {
                                 VStack(alignment: .leading, spacing: Design.Space.s4) {
                                     Text("shared/\(folder.label)/")
                                     Text(folder.path).font(.caption).foregroundStyle(Color.textSecondary)
@@ -71,7 +71,12 @@ struct ShareFolderSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(sharing) }
+                if sharing { ToolbarItem(placement: .confirmationAction) { ProgressView().controlSize(.small) } }
+            }
+            // Once sent, a grant is not called back by closing the sheet: it stays until its answer is in.
+            .interactiveDismissDisabled(sharing)
             .task { await load() }
         }
         .sheetFrame(minWidth: 460, minHeight: 360)
@@ -87,15 +92,25 @@ struct ShareFolderSheet: View {
     }
 
     private func share(_ folder: String) {
-        guard !sharing, !folder.isEmpty else { return }
+        guard !folder.isEmpty else { return }
+        run { await chat.shareFolders([folder]) }
+    }
+
+    private func mention(_ folder: AccessResponse.SharedFolder) {
+        run { await chat.mentionSharedFolder(folder) }
+    }
+
+    private func run(_ action: @escaping @MainActor () async -> Bool) {
+        guard !sharing else { return }
         sharing = true
         shareError = nil
         Task {
             defer { sharing = false }
-            if await chat.shareFolders([folder]) {
+            if await action() {
                 dismiss()
             } else {
-                shareError = chat.actionError?.message ?? String(localized: "Could not share \(folder).")
+                shareError = chat.actionError?.message ?? String(localized: "Could not add the folder.")
+                await load()
             }
         }
     }

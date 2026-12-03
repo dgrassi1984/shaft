@@ -441,7 +441,8 @@ struct ComposerView: View {
     }
 
     private func send(_ mode: SendMode) {
-        guard !chat.draft.isEmpty, !sending else { return }
+        // A folder from Folder… still on its way into the draft goes with this message, never with the next.
+        guard !chat.draft.isEmpty, !sending, !chat.sharingFolders else { return }
         sending = true
         #if os(macOS)
         // Sent from a card's answer, whose card goes with the send: the keyboard stays in the composer.
