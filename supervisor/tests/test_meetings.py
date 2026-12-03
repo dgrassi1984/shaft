@@ -160,7 +160,8 @@ class MeetingTest(AppTest):
                          ("failed", "Example error", {"engine": "example"}))
         self.assertEqual([m["id"] for m in self.get(MEETINGS)["meetings"]], [second.split("/")[-1], folder.name])
         response = self.api(first, "DELETE")
-        self.assertEqual(json.loads(response.body), {"id": folder.name, "deleted": True, "notes_recalled": 0, "log_rows_blanked": 0, "proposals_dropped": 0})
+        self.assertEqual(json.loads(response.body), {"id": folder.name, "deleted": True,
+                                                          "notes_recalled": 0, "log_rows_blanked": 0, "proposals_dropped": 0})
         self.assertFalse(folder.exists())
         self.assert_error(self.api(first), 404, "not_found")
         self.assertEqual(self.api(second, "DELETE").status, 200)
@@ -362,7 +363,8 @@ class MeetingTest(AppTest):
         meetings.set_state(row["id"], "failed", error="Example error")
         self.assertIn("audio_deleted", cli("delete-audio", row["id"]))
         self.assertFalse((folder / "audio.wav").exists())
-        self.assertEqual(cli("delete", row["id"]), {"id": row["id"], "deleted": True, "notes_recalled": 0, "log_rows_blanked": 0, "proposals_dropped": 0})
+        self.assertEqual(cli("delete", row["id"]), {"id": row["id"], "deleted": True,
+                                                       "notes_recalled": 0, "log_rows_blanked": 0, "proposals_dropped": 0})
         self.assertFalse(folder.exists())
 
     def handler(self, method, path, length, stream):
