@@ -3090,9 +3090,6 @@
     const grid = document.querySelector(".chatgrid");
     if (!grid) return;
     if (!on) {
-      // An artifact over the window (no browser full screen) leaves it with the drawer
-      const stage = grid.querySelector?.(".artstage.is-full");
-      if (stage && document.fullscreenElement !== stage) stageShown(stage, false);
       grid.classList.remove("docfullscreen");
       // An editor with nothing changed closes with the panel; one with changes stays (its draft is kept), and the
       // panel keeps waiting for it (busyIn): left open unchanged, it froze the panel for good (W4)
@@ -3183,7 +3180,6 @@
   document.addEventListener("keydown", (ev) => {
     if (!sheet || ev.defaultPrevented) return;
     if (ev.key === "Escape") {
-      if (sheet.kind === "docs" && sheet.panel.querySelector?.(".artstage.is-full")) return;
       ev.preventDefault();
       if (sheet.kind === "nav") showNav(false);
       else if (document.querySelector(".chatgrid").classList.contains("docfullscreen")) fullscreenDoc(false);
@@ -3289,6 +3285,18 @@
     document.querySelectorAll("form[data-keep]").forEach(restoreKept);
     notifyButton();
   }
+  document.addEventListener("click", (ev) => {
+    const link = ev.target.closest?.("[data-popout]");
+    if (!link || ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    const url = new URL(link.href);
+    const instance = url.pathname.split("/")[2];
+    const slug = url.searchParams.get("a");
+    const popup = window.open(link.href, `shaft-artifact-${instance}/${slug}`, "popup,width=1000,height=760");
+    if (!popup) return;
+    ev.preventDefault();
+    popup.focus();
+  });
+
   // An artifact on the whole screen (web_views.artifacts_page): its stage, so a new version polled into it stays there.
   // The browser's full screen where it has one (Esc leaves it); else, as on the iPhone, the stage over the window,
   // left with the same button or Esc. Either way the frame inside keeps its sandbox: the page around it asks.

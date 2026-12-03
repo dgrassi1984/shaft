@@ -251,6 +251,7 @@ targets:
       - path: macOS/MacTextViews.swift
       - path: Shared/Platform/TextViews.swift
       - path: Shared/Attachments/ItemImport.swift
+      - path: Shared/Artifacts/ThreadArtifacts.swift
       - path: Shared/Design/Design.swift
       - path: Shared/Design/Appearance.swift
       - path: Shared/Markdown/RenderedText.swift

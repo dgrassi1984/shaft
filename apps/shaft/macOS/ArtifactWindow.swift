@@ -2,22 +2,20 @@ import AppKit
 import SHAFTKit
 import SwiftUI
 
-/// Which artifact a full-screen window shows: one window per artifact (opening it again brings that window forward).
+/// Which artifact a window shows. Opening the same artifact again brings its window forward.
 struct ArtifactWindowRef: Codable, Hashable {
     static let windowID = "artifact"
     let instance: String
     let slug: String
 }
 
-/// An artifact on the whole screen, from the inspector's ⤢ button: its own window, which goes full screen as it opens
-/// and closes when it leaves full screen (Esc, ⌃⌘F or the green button), back to the chat it came from. The page is
-/// shown exactly as in the inspector (ArtifactPageView, its sandboxed ArtifactWebView) and follows the instance's
-/// changes the same way, every 3 s.
+/// A resizable window for an artifact from the inspector. It can enter and leave full screen and follows the
+/// instance's changes every 3 s.
 struct ArtifactWindow: View {
     let ref: ArtifactWindowRef
     @State private var artifacts: ArtifactsStore
     @State private var window: NSWindow?
-    @Environment(\.dismissWindow) private var dismissWindow
+    @State private var fullScreen = false
 
     init(client: APIClient, ref: ArtifactWindowRef) {
         self.ref = ref
@@ -30,15 +28,27 @@ struct ArtifactWindow: View {
             .background(WindowReader { found in
                 guard let found, window !== found else { return }
                 window = found
-                DispatchQueue.main.async {
-                    if !found.styleMask.contains(.fullScreen) { found.toggleFullScreen(nil) }
-                }
+                fullScreen = found.styleMask.contains(.fullScreen)
             })
-            .onExitCommand { window?.toggleFullScreen(nil) }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
-                if let window, note.object as? NSWindow === window {
-                    dismissWindow(id: ArtifactWindowRef.windowID, value: ref)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        window?.toggleFullScreen(nil)
+                    } label: {
+                        Label(fullScreen ? "Exit Full Screen" : "Enter Full Screen",
+                              systemImage: fullScreen ? "arrow.down.right.and.arrow.up.left"
+                                                      : "arrow.up.left.and.arrow.down.right")
+                    }
                 }
+            }
+            .onExitCommand {
+                if let window, window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
+                if let window, note.object as? NSWindow === window { fullScreen = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+                if let window, note.object as? NSWindow === window { fullScreen = false }
             }
             .task {
                 await artifacts.refresh()

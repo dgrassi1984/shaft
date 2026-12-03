@@ -190,21 +190,26 @@ def _artifact_poll(name: str, chosen: str, part: str, live: Html) -> Html:
              u=url, tag=etag(str(live).encode()), live=live, frame=Html(" data-art-frame") if part == "frame" else "")
 
 
-def _artifact_stage(frame: Html, chosen: str, drawer: bool = False) -> Html:
+def _artifact_stage(name: str, frame: Html, chosen: str, drawer: bool = False) -> Html:
     if not chosen:
         return frame
-    # Full screen acts on the stage, so the frame keeps its sandbox and can refresh in place.
     attrs = h(' data-k="artifact-{s}" data-art-stage', s=chosen) if drawer else ""
-    return h('<div class="artstage" id="artstage"{attrs}><div class="artbar"><button type="button" '
-             'data-fullscreen="artstage" aria-pressed="false">Full screen</button></div>{frame}</div>',
-             attrs=attrs, frame=frame)
+    if drawer:
+        button = h('<a class="button" href="/i/{n}/artifacts?a={s}" target="_blank" '
+                   'rel="noopener" data-popout>Pop out</a>',
+                   n=q(name), s=q(chosen))
+    else:
+        # Full screen acts on the stage, so the frame keeps its sandbox and can refresh in place.
+        button = Html('<button type="button" data-fullscreen="artstage" aria-pressed="false">Full screen</button>')
+    return h('<div class="artstage" id="artstage"{attrs}><div class="artbar">{button}</div>{frame}</div>',
+             attrs=attrs, button=button, frame=frame)
 
 
 def artifacts_page(name: str, parts: dict[str, Html], chosen: str, names: list[str], csrf: str) -> Html:
     picker = _artifact_poll(name, chosen, "list", parts["list"])
     frame = _artifact_poll(name, chosen, "frame", parts["frame"])
     return instance_frame(name, "artifacts", "Artifacts",
-                          section("Artifacts", join([picker, _artifact_stage(frame, chosen)])), names, csrf)
+                          section("Artifacts", join([picker, _artifact_stage(name, frame, chosen)])), names, csrf)
 
 
 def drawer_switch(name: str, listing: list[dict], active: bool) -> Html:
@@ -224,7 +229,8 @@ def artifact_drawer(name: str, listing: list[dict], chosen: str, shown: dict | N
                     thread: str, archived: bool, problem: Html) -> Html:
     picker = h('<div data-k="artifact-picker">{picker}</div>',
                picker=problem or artifacts_list(name, listing, chosen))
-    stage = (_artifact_stage(_artifact_poll(name, chosen, "frame", artifact_frame(name, shown, chosen)), chosen, drawer=True)
+    stage = (_artifact_stage(name, _artifact_poll(name, chosen, "frame", artifact_frame(name, shown, chosen)),
+                             chosen, drawer=True)
              if chosen else Html(""))
     notes = Html("")
     if chosen:
