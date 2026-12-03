@@ -476,6 +476,9 @@ def _second_judge_later() -> None:
 
 
 PAUSABLE = ("live", "sleep", "reflect")   # autonomous runs a conversation pauses at once
+MEASURING = "measure"   # the holder's kind while the supervisor measures a finished cycle: it lends the instance to a
+                        # reply (_YieldToReplies) and is never asked to yield — a yield flag left by a reply would
+                        # end the next cycle at its first turn
 
 
 class _Held:
@@ -488,6 +491,19 @@ class _Held:
         stack = ExitStack()
         stack.enter_context(run_lock(self.name, wait=wait, kind=self.kind))
         self.stack = stack
+
+    def relabel(self, kind: str) -> None:
+        """Say what the held run is doing now (busy_with: 'measure since 14:02' rather than the cycle it measures);
+        a lock taken back later carries the new kind too."""
+        self.kind = kind
+        if not self.stack:
+            return
+        with _run_lock_guard:
+            _run_locks[self.name] = kind
+            with (SUP_DIR / "locks" / f"{self.name}.lock").open("r+") as f:
+                f.seek(0)
+                f.truncate()
+                f.write(f"{os.getpid()} {kind} {datetime.now():%H:%M}\n")
 
     def release(self) -> None:
         if self.stack:
@@ -1285,6 +1301,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         _tell_broken(name, broker)
     if kind == "live":
         from . import metrics
+        if held is not None and held.stack is not None:
+            held.relabel(MEASURING)   # a waiting reply is told it waits for the measurement, not a cycle to pause
         with _YieldToReplies(name, kind, held) as yielding:
             metrics.after_cycle(name, yielding=yielding)
     _scrub_mind(name, root, run["before"])
@@ -1987,8 +2005,9 @@ class Turn:
                 stack.enter_context(run_lock(self.name, wait=False, kind=self.kind))
             except Busy:
                 holder = busy_with(self.name) or "another run"
-                if not holder.startswith(("talk", "api", *PAUSABLE)):
-                    request_yield([self.name])   # anything else wraps up at its next turn; a cycle is paused instead
+                if not holder.startswith(("talk", "api", MEASURING, *PAUSABLE)):
+                    request_yield([self.name])   # anything else wraps up at its next turn; a cycle is paused instead,
+                                                 # a measurement lends the instance
                 if on_wait:
                     on_wait(holder)
                 stack.enter_context(run_lock(self.name, wait=True, kind=self.kind))
