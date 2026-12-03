@@ -306,6 +306,8 @@ class RoutesTest(test_app_api.AppTest):
         other = self.inst / "wisp" / "notes" / "artifacts" / "other"
         other.mkdir()
         (other / "index.html").write_text("<title>Forecast &amp; costs</title>")
+        popout = ('<a class="button" href="/i/wisp/artifacts?a=board" target="_blank" '
+                  'rel="noopener" data-popout>Pop out</a>')
         for path in ("/i/wisp/artifacts?a=board", "/fragment/docs/wisp?art=board"):
             r = self.req(path, cookie=self.cookie)
             self.assertEqual(r.status, 200, r.body)
@@ -319,7 +321,7 @@ class RoutesTest(test_app_api.AppTest):
             self.assertIn('referrerpolicy="no-referrer"', frame)
             self.assertIn('src="/i/wisp/artifact?a=board&amp;v=', frame)
             if path.startswith("/fragment/"):
-                self.assertIn('data-popout="/i/wisp/artifacts?a=board">Pop out</button>', html)
+                self.assertIn(popout, html)
                 self.assertNotIn("data-fullscreen", html)
             else:
                 self.assertIn('data-fullscreen="artstage"', html)
@@ -329,7 +331,7 @@ class RoutesTest(test_app_api.AppTest):
         self.assertEqual(r.status, 200, r.body)
         self.assertIn(b'data-poll="/fragment/docs/wisp?art=board"', r.body)
         self.assertIn(b'data-drawer-artifacts data-focus="drawer-artifacts" aria-pressed="true"', r.body)
-        self.assertIn(b'data-popout="/i/wisp/artifacts?a=board"', r.body)
+        self.assertIn(popout.encode(), r.body)
         self.assertNotIn(b'data-fullscreen="artstage"', r.body)
 
     def test_the_deleted_frame_part_marks_the_slug_whose_live_iframe_should_stay(self):
@@ -375,6 +377,47 @@ assert.equal(last.hidden, false);
 assert.equal(inserted, true);
 """
         result = subprocess.run(["node"], input=script, text=True, capture_output=True, check=False, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_popout_uses_per_instance_windows_and_leaves_blocked_clicks_to_the_link(self):
+        js = Path(web.__file__).parent / "web_static" / "web.js"
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+const handlers = [];
+const document = {
+  readyState: "loading",
+  addEventListener(type, fn) { if (type === "click") handlers.push(fn); },
+  querySelector: () => null, querySelectorAll: () => [], getElementById: () => null,
+};
+const location = { href: "https://shaft.test/i/a/chat" };
+let open;
+const window = { addEventListener() {}, open(...args) { return open(...args); } };
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), { document, window, location, URL, setInterval() {} });
+async function click(instance, slug, blocked = false) {
+  const href = `https://shaft.test/i/${instance}/artifacts?a=${slug}`;
+  const link = { href };
+  const calls = [];
+  let prevented = false, focused = false;
+  open = (...args) => {
+    calls.push(args);
+    return blocked ? null : { focus() { focused = true; } };
+  };
+  const target = { closest: selector => selector === "[data-popout]" ? link : null };
+  for (const fn of handlers) await fn({ target, preventDefault() { prevented = true; } });
+  return { calls, prevented, focused };
+}
+(async () => {
+  assert.deepEqual([await click("a", "board"), await click("b", "board"), await click("a", "board", true)], [
+    { calls: [["https://shaft.test/i/a/artifacts?a=board", "shaft-artifact-a/board", "popup,width=1000,height=760"]],
+      prevented: true, focused: true },
+    { calls: [["https://shaft.test/i/b/artifacts?a=board", "shaft-artifact-b/board", "popup,width=1000,height=760"]],
+      prevented: true, focused: true },
+    { calls: [["https://shaft.test/i/a/artifacts?a=board", "shaft-artifact-a/board", "popup,width=1000,height=760"]],
+      prevented: false, focused: false },
+  ]);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", script, str(js)], text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_the_web_comment_form_target_round_trips_without_an_anchor(self):

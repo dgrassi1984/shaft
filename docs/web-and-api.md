@@ -584,10 +584,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   above it as problems, never dropped silently, and one artifact that cannot be shown is listed with why, never
   emptying the list. The apps show the same page (`/app/v1/artifacts`, app-api.md §10.7) in a web view with no
   persistent storage that blocks every load; a link it follows opens in the browser only after the operator confirms
-  the address. **Pop out** takes the artifact out of the chat; full screen is reached only from the popout. In the web
-  drawer it opens `/i/<name>/artifacts?a=<slug>` in a popup window of its own (one per artifact; a new tab where
-  popups are blocked), whose **Full screen** puts the preview on the whole screen (the browser's full screen, or over
-  the window where the browser has none; Esc or the button leaves it). The Mac app's Open in New Window opens an
+  the address. In the web drawer, **Pop out** opens `/i/<name>/artifacts?a=<slug>` in a popup window for that instance
+  and artifact. If the browser blocks the popup, the link opens the page in a new tab. On that page, **Full screen**
+  puts the preview on the whole screen or over the window if the browser lacks full-screen support. Esc or the
+  button leaves full screen. The Mac app's Open in New Window opens an
   ordinary window per artifact, which enters and leaves full screen from its toolbar button, the green button or
   ⌃⌘F and stays open when it leaves it. The iPhone/iPad app's Pop Out opens a sheet over the app, whose Full Screen
   opens a full-screen cover. Each is the same sandboxed page made the same way, following the instance's changes as

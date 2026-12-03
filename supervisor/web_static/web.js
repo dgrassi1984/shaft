@@ -3286,12 +3286,15 @@
     notifyButton();
   }
   document.addEventListener("click", (ev) => {
-    const b = ev.target.closest && ev.target.closest("[data-popout]");
-    if (!b) return;
-    const url = b.dataset.popout;
-    const slug = new URL(url, location.href).searchParams.get("a");
-    const popup = window.open(url, "shaft-artifact-" + slug, "popup,width=1000,height=760");
-    (popup || window.open(url, "_blank"))?.focus();
+    const link = ev.target.closest?.("[data-popout]");
+    if (!link || ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    const url = new URL(link.href);
+    const instance = url.pathname.split("/")[2];
+    const slug = url.searchParams.get("a");
+    const popup = window.open(link.href, `shaft-artifact-${instance}/${slug}`, "popup,width=1000,height=760");
+    if (!popup) return;
+    ev.preventDefault();
+    popup.focus();
   });
 
   // An artifact on the whole screen (web_views.artifacts_page): its stage, so a new version polled into it stays there.

@@ -195,7 +195,8 @@ def _artifact_stage(name: str, frame: Html, chosen: str, drawer: bool = False) -
         return frame
     attrs = h(' data-k="artifact-{s}" data-art-stage', s=chosen) if drawer else ""
     if drawer:
-        button = h('<button type="button" data-popout="/i/{n}/artifacts?a={s}">Pop out</button>',
+        button = h('<a class="button" href="/i/{n}/artifacts?a={s}" target="_blank" '
+                   'rel="noopener" data-popout>Pop out</a>',
                    n=q(name), s=q(chosen))
     else:
         # Full screen acts on the stage, so the frame keeps its sandbox and can refresh in place.
