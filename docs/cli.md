@@ -70,7 +70,7 @@ through. An open conversation's channel takes priority. See [integrations](integ
 
 ```text
 shaft live|reflect|sleep [names…|--all]
-shaft autonomy on|off|status
+shaft autonomy on|off|status [--force]
 shaft autonomy restart [--within MIN] [--wait] [--cancel]
 shaft cycle <name>
 shaft jobs [name] [on|off]
@@ -83,8 +83,8 @@ shaft wake <name>
 cycle` starts one detached cycle of an idle instance. `shaft tick` wakes each idle instance once. `shaft wake`
 applies scheduler wake rules to one instance.
 
-The scheduler uses `WAKE_INTERVAL_MINUTES`, default 120. Positive intervals are at least 10 minutes. Zero
-disables wakes. It skips busy instances and timed wakes with nothing to do, subject to the idle-wake rule.
+The scheduler uses `WAKE_INTERVAL_MINUTES`, default 120. It accepts any positive whole number of minutes. Zero disables
+wakes. The scheduler skips busy instances and timed wakes with nothing to do, subject to the idle-wake rule.
 Messages and due commitments can trigger wakes. Daily sleep starts from 04:00 and is made up if missed. Status
 explains skipped wakes.
 
@@ -104,10 +104,11 @@ shaft claude login|status
 shaft antigravity login|status
 shaft grok login|status
 shaft codex login [--json]|status|where [--json]
-shaft model on|off|status
+shaft model on|off|status [--force]
 shaft api on [--local] [--json] [--force]|restart [--json] [--force]|off|status|key|inbox-key
 shaft telegram token <name>|pair [--json]|unpair|on [--force]|restart [--force]|off|status
-shaft embed on|off|status
+shaft embed on|off|status [--force]
+shaft listen on|off|status [--force]
 shaft secrets set|unset <NAME> [--json]
 shaft secrets list [--json]
 shaft provider use openrouter|codex|custom [--model M] [--judge-model M] [--base-url URL]
@@ -134,8 +135,9 @@ changes no login or key, so it works on a local-only Mac and never exposes the A
 restart` does the same for the web service (it is what picks up a saved setting the web service holds, on a local-only
 Mac too). A restart of the api, web or Telegram service (`on` or `restart`) happens under the restart barrier (no
 conversation opens meanwhile) and restarts nothing while an instance is replying; a conversation that is open but
-quiet holds nothing back. `--force` skips the replying check (the reply is cut off), never the barrier; the panels'
-Force passes it. A restart of a service that is not installed is refused. `shaft api on` adds your tailnet login only
+quiet holds nothing back. `shaft api on|off|restart` is also refused while a run is using the API. `--force` skips
+both checks (a reply is cut off), never the barrier; the panels' Force passes it. A restart of a service that is not
+installed is refused. `shaft api on` adds your tailnet login only
 while `SHAFT_API_LOGINS` has none, never a second one. The app's and the web panel's Restart API run `api restart`. `shaft telegram` configures tokens and pairing and controls Telegram chat. `telegram pair --json` prints
 `{"ok": true, "code", "minutes"}` (the code to send to a bot as `/pair <code>`) or `{"ok": false, "error"}`. See
 [integrations](integrations.md).
@@ -150,6 +152,10 @@ are what the Mac app's Model step runs. See [secrets](configuration.md#superviso
 
 `shaft model` controls SHAFT's Bonsai 2 server on port 8780. It starts on demand and exits when idle. `shaft
 embed` controls the optional memory-search service.
+
+`shaft listen` manages the Apple Silicon meeting transcription worker (`com.shaft.listen`). `on` prepares
+`.venv-listen` with its pinned engines and bundled `ffmpeg`, starts the service, and requeues meetings that failed
+while Listen was unavailable. See [setting up Listen](meetings.md#set-up-the-listen-worker).
 
 `shaft codex login`, `shaft grok login`, `shaft claude login` and `shaft antigravity login` authenticate the plan channels.
 Their `status` commands show login,
@@ -171,8 +177,8 @@ device-code sign-in, `shaft codex login` in a terminal (the browser sign-in) sti
 ### Service entry points
 
 `shaft api serve`, `shaft web serve`, `shaft telegram serve`, and `shaft autonomy serve` run in the
-foreground. The installed services use these entry points. `autonomy`, `api`, `model`, and `embed` service
-changes refuse to interrupt active runs unless `--force` is given, which is logged.
+foreground. The installed services use these entry points. `autonomy`, `api`, `model`, `embed`, and `listen` service
+changes check for active work before proceeding. Bypassing the guard with `--force` is logged.
 
 For a Codex plan model, run `shaft codex login`, then `shaft config <name> set LLM_MODEL=codex/gpt-6-astra`
 (this also selects the broker). `shaft trial replay <name> <episode-ts> --model codex/gpt-6-astra` and `shaft
@@ -234,8 +240,8 @@ shaft secret <name> google <key> <address> --client <client> [--scope gmail.modi
 
 `shaft google client <name>` keeps a Desktop app OAuth client from the JSON Google Cloud downloads, read on stdin
 (`--json`: one line, `{"ok": true, "client", "login_again": [aliases]}`, naming accounts logged in with the client's
-earlier ID). `shaft google login` authorizes an account for Gmail read and drafts, Calendar read and write, and Drive
-read; with `--json` it opens no browser and prints `{"url"}` (the consent page) and then `{"ok": true, "alias",
+earlier ID). `shaft google login` authorizes an account for Gmail read and drafts, Calendar read and write,
+Drive read, and Google Chat read. With `--json` it opens no browser and prints `{"url"}` (the consent page) and then `{"ok": true, "alias",
 "address", "client", "granted", "missing"}` or `{"ok": false, "error"}`. The Mac app's "Set up Google…" runs both.
 `shaft google` lists accounts, clients, and scopes. `migrate` moves older mail-account files. See
 [integrations](integrations.md).
@@ -281,6 +287,23 @@ Without arguments, it shows all instances' switches and lists active reminders. 
 that instance's switch and counts. With `on` or `off`, it changes the switch.
 See [Reminders](integrations.md#reminders) for what the switch grants.
 
+### Meetings and speakers
+
+```text
+shaft meetings list|proposals [--json]
+shaft meetings show|delete|delete-audio|reprocess <id> [--json]
+shaft meetings import <file> [--title T] [--mode online|inperson] [--json]
+shaft meetings name <id> <label> <name> [--json]
+shaft meetings file <id> (<alias>|--suggested) [--json]
+shaft meetings grant|revoke <name> (<alias>|--unfiled) [--json]
+shaft speakers list [--json]
+shaft speakers rename <pid> <name> [--json]
+shaft speakers forget <pid> [--anonymise] [--json]
+```
+
+`shaft meetings` manages recordings, processing, speaker names, and transcript grants.
+`shaft speakers` lists, renames, or removes people from the speaker gallery. See the [Meetings CLI](meetings.md#cli) for each action.
+
 ## Evaluation: gate, judges, trials, battery, experiments
 
 ```text
@@ -308,7 +331,7 @@ shaft trial show <name> <id>
 shaft trial run <name> --cand PATH=FILE …
 shaft trial replay <name> <episode-ts>
 shaft trial work
-shaft trial models <name> --arm M[@EFFORT] …
+shaft trial models <name> --arm M[@EFFORT] … [--episodes TS… | --draw N [--since T] [--until T] [--kind operator|writes|check]]
 shaft judge catch [names]
 shaft judge second [names]
 shaft surprise [names] [--freeze]
@@ -388,7 +411,8 @@ TS…`, `--cycles N`, and `--sleep`. `replay` runs one past cycle with current c
 eligible now.
 
 `shaft trial models` replays past cycles on each arm and judges blind against the first arm as baseline.
-Options include `--episodes TS…`, `--judge M`, `--parallel N`, `--arm-parallel N`, and `--replay-only`. `--id
+Select cycles with `--episodes TS…` or `--draw N`. A draw accepts `--since`, `--until`, and
+`--kind operator|writes|check`. Other options include `--judge M`, `--parallel N`, `--arm-parallel N`, and `--replay-only`. `--id
 ID` resumes a run; `--report` prints it. `--export-cases DIR` and `--import-verdicts DIR`, with optional
 `--judged-by M`, support judging with Claude Code subagents rather than the API. Read [how to run a
 bake-off](bakeoffs/README.md) first.
@@ -495,8 +519,7 @@ each run, default 5 dollars. The instance's trial dollar cap does not apply. Loc
 cap, refuse to start while needed, and stop when demand arrives. `--model` overrides are refused for these two
 experiments. `--report` reads saved results without model calls. `--dry-run` reports outcome replays, one-turn
 prediction calls, and estimated replay model calls without spending. The estimate uses `MAX_STEPS_LIVE`;
-confirmations, retries and early finishes can change the actual count. See [the experiment
-endpoints].
+confirmations, retries and early finishes can change the actual count. See the experiment endpoints in the [web route reference](web-and-api.md#web-route-reference).
 
 ## Operator controls
 
@@ -602,6 +625,8 @@ shaft browser [install [--playwright X.Y.Z]]
 shaft deploy TAG --json [--services-only]
 shaft deploy --check [--local] --json
 shaft recover [name|--all]
+shaft redact <name>
+shaft watchdog check
 shaft finetune <name> --evaluate <adapter>
 shaft mind backfill|check [names…] --project PATH
 ```
@@ -614,7 +639,12 @@ project.
 `--iters N` and `--min-examples N`, default 20 examples. `--evaluate` evaluates an adapter.
 
 `shaft browser install` installs browser support, optionally with a specific Playwright version. `shaft
-recover` writes up unfinished conversations.
+recover` writes up unfinished conversations. `shaft redact <name>` scrubs configured secrets and credential fields
+from the instance's journal, episodes, and messages under its run lock.
+
+`shaft watchdog check` is run every 5 minutes by `com.shaft.watchdog` to check the scheduler heartbeat. After 15
+minutes of observed trouble it tries once to start a stopped scheduler. It alerts via APNs if the scheduler stays
+unhealthy.
 
 `shaft deploy TAG --json` moves this checkout onto release `TAG` as [deploy](deploy.md) says, one JSON line per step:
 it fast-forwards main and the template worktree to `TAG` and `template-TAG` (refusing a dirty tree or a

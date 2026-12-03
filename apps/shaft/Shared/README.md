@@ -8,26 +8,29 @@ Everything here compiles for iOS and macOS; what differs per platform sits behin
 |---|---|
 | `Design/` | tokens and `Appearance.swift`: the per-device appearance choices (theme, reading text size, typeface, reading width, message spacing) and `ReadingStyle`, which every view that draws reading content holds |
 | `Root/` | `SessionRoot` (startup error, pairing, or the paired app with the instances store in the environment), `PairingView`, `InstancesList` and its rows (an instance, its open threads, From *instance*, New thread), `ChatSelection` |
-| `Settings/` | `SettingsView` (the app's Settings: a sidebar of panes, General, Appearance, Notifications, Instances, Server, Server keys on the Mac and This device, with search; the same list pushes each pane on iPhone and in the iPad's sheet; General and Appearance only before pairing), `AppearancePane` (a live preview, theme thumbnails, text size, typeface, reading width, message spacing, Restore defaults), `InstanceSettingsView` (server settings for one instance), `ServerSection` (API restart and scheduler drain, shared with app settings through `session.store.services`; on the Mac also Update server and Use SHAFT from iPhone/iPad: `PhoneAccessRows.swift`, which adds Tailscale to a local-only install), and `UpdateServer.swift` (the Mac's Update server rows, and `NeedsNewerServer`, shown in place of the session when the server is older than the app needs: docs/app-api.md §19) |
-| `Chat/` | `ChatScreen` (header, feed, composer, sheets; the long-poll while visible and active; watching only while uncovered; seen marks while shown, `away`, seen, the new-reply announcement, drops), `ChatScreenModel` (sheets, focus requests, message actions, a send asked for by a menu), `ChatShell` (Documents and Cycles beside the chat), the sheets (Select text, a thumb's reason, earlier chats), `ArchivedChatView` (an earlier chat pushed over the current one) |
+| `Settings/` | `SettingsView` (the app's Settings: a sidebar of panes, General, Appearance, Notifications, Instances, Server, Server keys on the Mac and This device, with search; a wide iPad shows the selected pane beside the list; General and Appearance only before pairing), `AppearancePane` (a live preview, theme thumbnails, text size, typeface, message spacing, reading width on iPad and Mac, and Restore defaults when a setting differs from its default), `InstanceSettingsView` (server settings for one instance), `ServerSection` (API restart and scheduler drain, shared with app settings through `session.store.services`; on the Mac also Update server and Use SHAFT from iPhone/iPad: `PhoneAccessRows.swift`, which adds Tailscale to a local-only install), and `UpdateServer.swift` (the Mac's Update server rows, and `NeedsNewerServer`, shown in place of the session when the server is older than the app needs: docs/app-api.md §19) |
+| `Chat/` | `ChatScreen` (header, feed, composer, sheets; the long-poll while visible and active; watching only while uncovered; seen marks while shown, `away`, seen, the new-reply announcement, drops), `ChatScreenModel` (sheets, focus requests, message actions, a send asked for by a menu), `ChatShell` (Documents, Artifacts and Cycles beside the chat), the sheets (Select text, a thumb's reason, earlier chats), `ArchivedChatView` (an earlier chat pushed over the current one) |
 | `Feed/` | `FeedView` (pinned to the bottom until scrolled up, Latest and New below in the bar above the composer, Show the N earlier messages), a view per item kind (§4.4) and per row after them (live reply, queued, pending feedback and edits, not sent) |
-| `Composer/` | quote cards with their answers, attachment chips, the field, Send or Stop, and a "More ways to send" chevron beside Send once there is text or other draft content (Queue after reply / Next cycle); these choices also stay in + and, on iOS, a long press on Send; + also shares a folder with the instance and names it in the message (`ShareFolderSheet.swift` where the server Mac's folders cannot be browsed) |
+| `Composer/` | quote cards with their answers, attachment chips, the field, Send or Stop, and a "More ways to send" chevron beside Send once there is text or other draft content (Queue after reply / Next cycle); these choices also stay in + and, on iOS, a long press on Send; **+** → **Folder…** shares folders read-only and inserts their `shared/<label>/` references. On iPhone, iPad and remote Mac pairings, choose an existing share or enter a path on the server Mac |
 | `Documents/` | the panel (folders, sort, new document, Download… on a document's row: right-click or long-press, a leading swipe on a phone), a document (rendered, threads, overwritten lines, Select text with Reply and Comment — on the Mac its text also selects in place, with 💬 Comment beside the selection — Download…, Delete), `DocumentSaver.swift` (Download saves the document's bytes where the operator picks: the save panel, Files), `DocumentStatus.swift` (a write's answer or a download under way, over the page's foot), the editor with the stale-save choice, comments, `CommentHighlight.swift` and `DocumentMarkdown.swift` |
-| `Artifacts/` | `ArtifactsPanel` lists the instance's artifacts (interactive pages under `notes/artifacts/`, app-api.md §10.7) with when each changed, its open comments and a dot for one changed since this device showed it (`ArtifactsSeen`, per device), and shows one with its problems and its comment threads (on the whole artifact, written through `CommentWriting` as a document's are); `ArtifactWebView` loads its page as a string with no base URL in a web view with no persistent storage, a rule list that blocks every load and one script handler, `shaftSelection`, that only takes the selection the supervisor's script in the page reports (Comment on selection), reloads it only when its version moves, and opens a tapped http(s) link in the browser after confirmation; `ArtifactPageView` is the page the panel, the iOS full-screen cover and the Mac's full-screen `ArtifactWindow` (macOS/) all show |
-| `Cycles/` | `SidePanel` is one bar for the whole side panel (the Documents / Artifacts / Cycles picker and ✕ on every page) over the chosen panel, and owns the artifacts' store, so an open artifact survives a segment switch; `CyclesPanel` shows Next, filtered server days and earlier pages; `CycleDetailView` separates plans, actions, claims, judge verdicts and what remains |
+| `Artifacts/` | `ArtifactsPanel` lists the instance's artifacts (interactive pages under `notes/artifacts/`, app-api.md §10.7) with when each changed, its open comments and a dot for one changed since this device showed it (`ArtifactsSeen`, per device), and shows one with its problems and its comment threads (on the whole artifact or on selected text, written through `CommentWriting`); `ArtifactWebView` loads its page as a string with no base URL in a web view with no persistent storage, a rule list that blocks every load and one script handler, `shaftSelection`, that only takes the selection the supervisor's script in the page reports (Comment on selection), reloads it only when its version moves, and opens a tapped http(s) link in the browser after confirmation; `ArtifactPageView` is the page they all show: **Open in New Window** on the Mac opens it in its own `ArtifactWindow` (macOS/), **Pop Out** on iPhone and iPad in a large sheet (`ArtifactPopout`); both offer full screen |
+| `Cycles/` | `SidePanel` is one bar for the whole side panel (the Documents / Artifacts / Cycles picker and ✕ on every page) over the chosen panel, and owns the artifacts' store, so an open artifact survives a segment switch. Each current chat remembers its open artifact on this device. It reopens beside the chat where there is room, or appears when the Artifacts panel is opened. `CyclesPanel` shows Next, filtered server days and earlier pages; `CycleDetailView` separates plans, actions, claims, judge verdicts and what remains |
 | `Markdown/` | MarkdownUI with SHAFT's theme (tables that scroll, task lists, code with language, Copy and syntax colours), the operator's own text, Markdown as rendered text |
 | `Attachments/` | thumbnails and file chips (`FileViews.swift`); `FilePreviewView.swift` presents a Markdown file as a read-only page drawn as a document is, any other in a sheet with `QLPreviewView` on macOS and Quick Look on iOS; files coming in from Photos, a paste or a drop |
 | `Platform/` | the text seams: the composer's field and selectable text (`TextViews.swift`, iOS), a message's text (`MessageText.swift`) |
 | `Support/` | times, the clipboard, announcements, small view helpers |
 | `Voice/` | voice mode: `VoiceScreen` (its model, the iPhone's full-screen cover and the Mac's panel where the composer was) and `VoiceControls`; `VoiceSetup` (this device's voice preferences, permissions, the speech model, the session from the engine's parts, the Debug hooks); `VoicePicker` (a voice per language, with Preview); `VoiceReporter` (this device's voices, for the instance's `propose_voice`). The engine itself is in SHAFTKit's `Voice/` |
 
+Voice mode sends after a pause of 1.5 seconds by default. Tap **Send** to send sooner, or turn off
+**Send when I pause** to send by hand. Talking over a reply stops it and starts the next turn.
+
 ## Threads
 
 On a server with topic threads an instance has several open chats, each its own conversation, plus a From *instance*
-feed of what it sent from its cycles. The list nests them under the instance (title, replying or waiting, unread), with
-New thread; a thread's row has Rename… in its context menu, and the chat's ⋯ has Rename thread… and End. The selection
-is a `ChatSelection` (instance, and a `ChatRef` or nil for its default: the most recently active thread), resolved by
-`InstancesStore.resolve`; a thread that ended gives way to the default. Each conversation has its own `ChatStore`, draft
+feed of what it sent from its cycles. Open threads line up with the instance row and a rail in the state column groups them. The list shows each thread's title, state and unread status. It also offers New thread. A thread's row has Rename… in its context menu, and the chat's ⋯ has Rename thread… and Close thread. The selection
+is a `ChatSelection` (instance, and a `ChatRef` or nil for its default), resolved by
+`InstancesStore.resolve`. Selecting an instance opens its From feed, or its current chat on a server without threads.
+A link to an ended thread opens it as a read-only earlier chat. Each conversation has its own `ChatStore`, draft
 and unsent messages (SHAFTKit keys them by thread), so nothing typed in one thread shows in another. The header shows
 the thread's title after the name, and New thread (it ends nothing) replaces New chat. The From feed has its own
 conversation with Send now, Queue after reply, and Next cycle. Next cycle written in a thread carries the thread's id
@@ -43,14 +46,19 @@ and "Forget the pairing here only" when the server cannot be reached.
 
 In a current chat, "Settings for <name>" is first in ⋯ and also in the title's model/spend popover. It opens a
 sheet on every platform; while it is open the chat is covered for read tracking. Archived chats omit both entries.
-The form reads values and choices from `InstanceSettingsStore`. Text edits save on submit, focus loss and disappearance.
+The sheet has General, Model, Voice, Access and Server panes. Watches appears when the server offers watch settings.
+The Mac shows the panes in a sidebar and remembers the last one shown. The form reads values and choices from `InstanceSettingsStore`. Text edits save on submit, focus loss and disappearance.
 Successful saves show the server's value; refused saves preserve the draft. Pausing asks first; empty cloud cap
 removes the instance override, so the default cap still applies. Loading, load errors and older servers each have an explicit state.
+
+In Access, add or stop sharing read-only folders on the server Mac. Each appears as `shared/<label>/` from the next run.
+For each signed-in Google account, choose mail labels or the whole mailbox, drafts, calendars and event write access,
+Drive reach, and Google Chat.
 
 `SessionRoot` asks `GET /app/v1/version` once per paired store (`InstancesStore.checkCompatibility`); a server below
 `ServerCompatibility.minimumServerAPI` (0: one without the route is api 0 and keeps working; only the Mac setup wizard
 needs `setupServerAPI`, 1) gets `NeedsNewerServer` instead of the chat (Check
-again, and again whenever the app comes to the front). On the Mac, Settings → Services also has Update server when the
+again, and again whenever the app comes to the front). On the Mac, Settings → Server also has Update server when the
 app is paired with this Mac's own install (`MacSetup.updater`: a loopback pairing and `~/SHAFT`), and only once
 `/version`'s loopback `project` is that checkout (else it says where the server runs from): on appear it runs
 `shaft deploy --check --json`, which also names a deploy left unfinished ("Finish updating to vX.Y.Z"); "Update server to vX.Y.Z" runs
@@ -58,7 +66,7 @@ app is paired with this Mac's own install (`MacSetup.updater`: a loopback pairin
 Retry (`--services-only`) when the services step waited for an open conversation. The updater (SHAFTKit
 `ServerUpdater`) owns its run, so closing Settings never cuts a deploy halfway.
 
-Both settings screens show the Services section (`ServerSection`) using the paired session's shared `ServicesStore`, including in the Mac
+Both settings screens show the Services section in the Server pane (`ServerSection`) using the paired session's shared `ServicesStore`, including in the Mac
 Settings scene, which does not inherit the main window's store environment. API restarts ask first and retain the
 server's busy refusal; scheduler drains show their waiting list and Cancel. After `drained`, polling waits up to 90 seconds
 for a new PID; an unconfirmed result retains tracking for a later refresh. A screen leaving calls `stop()` only
@@ -95,7 +103,7 @@ running, both watches continue until completion or another settings screen close
 
 ## Cycles
 
-The header opens Documents or Cycles in the same inspector on iPad and Mac, or sheet on iPhone. Tapping the open
+The header opens Documents, Artifacts or Cycles in the same inspector on iPad and Mac, or sheet on iPhone. Tapping the open
 panel's header button closes it; the other button switches panels. Document links select Documents, including when
 Cycles is open. The Mac Documents command uses the same selection behavior.
 

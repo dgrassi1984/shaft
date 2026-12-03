@@ -25,7 +25,9 @@ setting, switched live from either. Talking while it thinks or speaks stops the 
 silence, two while it speaks, so its own voice leaking into the microphone does not), and what you say is answered by
 a new reply. When the car shows fewer than three buttons, Mute gives way to Send. The screen has nothing to read beyond the state. A start that fails becomes an alert with what is
 missing, and never asks the driver to pick up the iPhone. A missing speech model offers Download. The car never shows
-a permission prompt and never asks for a voice: it speaks with the system voice this time and says so.
+a permission prompt or asks for a voice. It uses the instance's voice for the chosen language. If that voice is
+missing, CarPlay announces the substitute. It tries the same voice at another quality, then another voice of the
+same locale, then the system voice.
 
 ## The entitlement
 

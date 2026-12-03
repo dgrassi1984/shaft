@@ -41,7 +41,7 @@ Source: [supervisor/core.py](../supervisor/core.py).
 | `OPENROUTER_API_KEY` | Every `openrouter/…` model: instance models, decision models, consultations, and judges, coding, recaps and image descriptions when their knobs name one | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
 | `SHAFT_CUSTOM_API_KEY` | The bearer for the `custom/` endpoint (`SHAFT_CUSTOM_BASE_URL`); a `custom/` model is refused without it, so a server that checks none still needs a placeholder value | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
 | `SCRAPEBADGER_API_KEY` | Web search | [broker.py](../supervisor/broker.py) |
-| `HF_TOKEN` | Hugging Face access token for gated model downloads. Stored and listed only: nothing in this release reads it yet | [opsecrets.py](../supervisor/opsecrets.py) |
+| `HF_TOKEN` | Hugging Face token that Listen uses to load pyannote's gated speaker diarisation model | [opsecrets.py](../supervisor/opsecrets.py), [listen_worker.py](../supervisor/listen_worker.py) |
 | `SHAFT_API_KEY` | API bearer key, created by `shaft api on` | [api.py](../supervisor/api.py) |
 | `SHAFT_INBOX_KEY` | Separate delivery-only inbox bearer key | [api.py](../supervisor/api.py) |
 | `SHAFT_API_LOGINS` | Allowed tailnet logins; identity policy, not a knob | [api.py](../supervisor/api.py) |

@@ -67,12 +67,12 @@ whatever `Host` it names, and must pass all three checks as above. Such a device
 ### 1.4 Responses
 
 - JSON, `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`, with the web UI's security
-  headers. Files (§8) and a document's raw download (§10.3) are the exceptions.
-- **Presence:** every field listed is always present. A field with no value is `null` (or `[]`, `""`, `false` where
+  headers. The chat event stream, file and raw document downloads, speaker clips, and Markdown transcript
+  downloads use their own content types.
+- **Presence:** fields are present unless marked optional or absent under a stated condition. A field with no value is `null` (or `[]`, `""`, `false` where
   the type says so). Partial feeds (§4.2) omit fields as marked there. Queue rows omit `due_at_text`
   when no unparseable due text exists. Only scheduler service rows have `drain`; API rows omit it (§15.2).
-- **Status codes:** `200` success; `304` a long-poll or a conditional `GET` with nothing new (empty body); the errors
-  below.
+- **Status codes:** `200` for success or `201` when creating a meeting. An unchanged long-poll or conditional `GET` returns `304` with an empty body.
 
 ### 1.5 Errors
 
@@ -314,7 +314,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
   | `since` | str | the `version` the app has (§4.3) |
   | `live` | str | the `live` revision the app has (`live=` when it is `""`). Send both, from the same response, or neither (`400`) |
   | `wait` | int | 0–25: how long to hold the request for a change (long-poll). Default 0. Out of range: `400` |
-  | `all` | `1` | every turn instead of the last 80 (the HTML's "Show the N earlier messages") |
+  | `all` | `1` | the full feed instead of the last 80 turns in a topic or items in Main (the HTML's "Show the N earlier messages") |
   | `at` | int | the device's clock in Unix ms when it sent the request (watching, below) |
   | `watch` | `0` or `1` | default 1: the chat is on screen. 0 while a sheet covers it (documents on iPhone) |
 
@@ -333,9 +333,8 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 
 ### 4.1 Window
 
-- Without `all=1` the feed holds the chat's last 80 turns (`CHAT_WINDOW`), as the HTML does. `earlier` says how many
-  turns are left out; the app offers "Show the N earlier messages", which asks again with `all=1` (and keeps `all=1` on
-  its next polls).
+- Without `all=1`, Main holds the last 80 feed items and a topic holds its last 80 turns and the items that follow them.
+  The app uses `earlier` for "Show the N earlier messages", which asks again with `all=1` and keeps it on later polls.
 - Messages the instance sent (§4.4 `sent`) and Next-cycle messages (`later`) older than the first turn shown are left
   out with them.
 - A cleared chat (§7.4) starts at its last clear instead: a `cleared` item, then at most 80 items after it; `earlier`
@@ -354,7 +353,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `reply` | object or null | the reply running now (§4.6); null when none |
 | `chat` † | object or null | `{id, title, state, created, ended, cleared}` below; null when no chat is shown |
 | `archived` † | bool | a past chat (`<cid>` of an ended chat): read-only, nothing in it acts on the current chat |
-| `earlier` † | int | turns left out by the window (§4.1), or, in a cleared chat, the items before its last clear and beyond the window; 0 with `all=1` or a short chat |
+| `earlier` † | int | turns left out of a topic or items left out of Main or a cleared chat (§4.1). 0 with `all=1` or a short chat |
 | `items` † | list | the conversation in time order (§4.4) |
 | `queued` † | list | messages queued for after the reply (§4.7) |
 | `pending_feedback` † | list | thumbs down waiting for the operator's next message (§4.8) |
@@ -362,7 +361,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `mids` † | list of str | every `mid` this chat holds (sent turns, queued ones, Next-cycle messages over its span): an outbox copy whose `mid` is here has arrived |
 | `last` † | timestamp or null | the newest item from the instance (an answer or a message it sent): what unread compares (§12); in a cleared chat, since its last clear |
 | `can_stop` † | bool | a reply runs and this is not an archived chat |
-| `can_end` † | bool | the chat is open, idle and has turns (the web's End button) |
+| `can_end` † | bool | a topic is open, idle and has turns. Always false for Main |
 | `can_clear` † | bool | the chat (Main or an open thread) is idle and something was said since its last clear (Clear conversation, §7.4) |
 
 `chat`:
@@ -370,7 +369,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | Field | Type | |
 |---|---|---|
 | `id` | str | `web-…` |
-| `title` | str | explicit title, else the first line of the operator's first message, else `"New thread"`; at most 80 characters |
+| `title` | str | the instance name for Main. For a topic, the explicit title, else the first line of the operator's first message, else `"New thread"`; at most 80 characters |
 | `state` | str | `"idle"`, `"replying"` or `"ended"` |
 | `created` | timestamp | |
 | `ended` | timestamp or null | |
@@ -426,6 +425,7 @@ Native apps normalize this only for drawing; Copy and Reply keep the source.
 | `incomplete` | bool | a partial answer that then failed (content and a failure both) |
 | `failure` | object or null | why it failed and how to recover (below); null for a reply that ended normally |
 | `docs` | list | documents it created or changed: `{path, created}` (`created` false: changed). In an archived chat a card opens the current document ("Open in the current chat to edit or comment") |
+| `artifacts` | list | artifacts it created or changed, each `{slug, title, created}`. Empty when none |
 | `answered` | list | comment threads it answered: `{id, doc}` ("💬 answered c3") |
 | `opened` | list | comment threads it opened: `{id, doc}` ("💬 opened c4") |
 | `rating` | object or null | the operator's thumb on it (§4.5) |
@@ -647,17 +647,18 @@ A second later, only the streamed answer moved (`?since=41d07be2c95a8f13&live=c0
 ### 4.10 `GET /app/v1/from/<n>`
 
 Returns the From feed from `web_chat.from_feed`, serialized as the full feed in §4.2: From's messages and the turns of
-the From conversation, its running `reply`, `queued` and `can_stop` as a thread's. `chat` is null until the first
-message written in From, then the From conversation (`title` "From <n>"); `can_end` is always false, `can_clear` as a thread's (§7.4).
+the Main conversation, with `reply`, `queued` and `can_stop` as in a thread. Once the server creates Main, `chat`
+holds its details and `title` is the instance name. Before then, `chat` is null. `can_end` is always false and
+`can_clear` works as in a thread (§7.4).
 Times and attachment URLs use the same serializer as thread feeds. This route long-polls exactly as §4 does:
 `since`, `live`, `wait` (and `all=1`) are parsed and validated the same, and the request is held — 304 after `wait`
 with nothing new, 200 with the whole feed when `version` changes, 200 partial when only `live` changes. `watch=0` and
 `at` have the same meaning as for a thread feed, scoped to `cid: "from"`; `all=1` returns every item (its last 80
 otherwise, `earlier` counting the rest).
 Unknown instances return `404 not_found`.
-Write in From through `/app/v1/chat/<n>/send` with `cid: "from"` and any mode (§6): `now` and `queue` are answered in
-From now, `background` leaves a note for the next cycle that names the From conversation. Its answer `chat` is
-`"from"`. Stream, stop, unqueue and clear take `cid: "from"` too; rename and end refuse it (`409 refused`).
+Write in Main through `/app/v1/chat/<n>/send` with `cid: "from"` (§6). A new `now` or `queue` delivery to Main returns
+`chat: "from"`. `background` leaves a note for the next cycle and returns `chat: null`. Stream, stop, unqueue and
+clear take `cid: "from"` too. Rename and end refuse it (`409 refused`).
 Use `cid: "from"` for seen and away (§7.5, §7.6).
 
 ## 5. Earlier chats
@@ -713,9 +714,9 @@ The web's `/chat/<n>/send` path (`web_chat.send`, `queue`, `background`), multip
 
   | Field | Type | |
   |---|---|---|
-  | `cid` | str | optional open thread of `<n>` for `now` and `queue`; omitted or empty selects the most recently active open thread, or starts one. An unknown, foreign or ended thread answers `409 refused`. `"from"`: the From conversation (made on its first message). With `background`: the thread the note was written in — while open, the note shows there and its answer comes there; `"from"`: From, naming the From conversation; omitted or an ended thread: From |
+  | `cid` | str | omit it, leave it empty or send `"from"` to use Main. A topic id selects that topic. A new `now` or `queue` send to an unknown, foreign or ended topic returns `409 refused`. A `background` note for an ended topic appears in Main |
   | `text` | str | what the operator wrote below the quotes; may be `""` |
-  | `mid` | str | required: the message's id (§1.3). The same `mid` again answers as the first send did, without sending twice — also across `now`, `queue` and `background` |
+  | `mid` | str | required message id (§1.3). Reusing it avoids a second delivery while the server still knows the original send. A repeat can return an already sent status. A background retry of a message already delivered in chat returns `chat: null` and `file: null` |
   | `mode` | str | `now` (default): a new reply, or an interjection while one runs ("Send now"). `queue`: after the running reply (sent now when idle). `background`: to the inbox for its next cycle, no reply now |
   | `quotes` | str | JSON list of `{quote, answer, doc}` (↩ Reply cards), `[]` or absent for none. `quote`: the selected text as shown; `answer`: its own answer, may be `""`; `doc`: the `notes/docs/`-relative path when it was quoted from a document, else `""` |
   | `in_reply_to` | str | optional stable `file` identity of the delivered `sent` item being answered. Accepted sends append statistics-only evidence to `.supervisor/reply-links.jsonl`. Unknown, malformed or wrong-instance identities are ignored and logged; they never refuse a send. Absent leaves the send unchanged. |
@@ -753,7 +754,6 @@ These links have no grade, probation or reward consumers.
 - **Errors:** `400 bad_request` (no `mid`, a bad `mode`, `quotes` not a JSON list of those objects, a bad `voice`); `409 refused`
   ("an empty message is not sent", "a message is at most 20000 characters (…)", a file over the limits, "the API is
   not reachable …"); `413 too_large`.
-- If the chat ended meanwhile, the message starts a new chat, as the web's send does.
 
 ```json
 // mode=now, text="Rerun it", quotes=[{"quote":"Should the nightly report keep the per-account lines?","answer":"Yes","doc":""}]
@@ -772,7 +772,7 @@ The feed (§4) still carries the reply for clients not on the stream.
 
   | Param | Type | |
   |---|---|---|
-  | `cid` | str | optional thread id; absent, the current thread |
+  | `cid` | str | optional thread id; absent, Main (send the topic's id for a topic's stream) |
   | `after` | int | the `seq` of the last event the app has; default 0. A `Last-Event-ID` header stands for it when `after` is absent. Not a whole number ≥ 0: `400` |
   | `reply` | str | the `reply` of the events the app has. When it is not the buffered reply's (a newer one began), `after` is ignored and the whole reply comes |
   | `at` | int | as the feed's (§4): orders the watching mark against `away` |
@@ -810,8 +810,8 @@ Every event:
 | `answer` | `text`: str | the reply ended: the answer as the chat keeps it (the `assistant` item's `content`); `""` when none, partial when it failed |
 | `end` | `failure`: str or null | the last event. null: the reply ended normally. Else the reply's note: `"stopped by you"`, or `"error: …"` |
 
-`draft`, `step_end`, `status`, `tool_start` and `tool_end` come only on a voice turn, when the API sends them.
-A typed reply's stream carries only `answer` and `end`. A field the API left out is `null`.
+A typed reply can carry `status` as well as `answer` and `end`. The relay handles `started` internally.
+`draft`, `step_end`, `tool_start` and `tool_end` are for spoken replies. A field the API left out is `null`.
 
 ```text
 GET /app/v1/chat/example/stream?after=0
@@ -859,7 +859,7 @@ All take JSON and answer `{"said": str}` unless said otherwise; a refused one an
 
 ### 7.1 `POST /app/v1/chat/<n>/unqueue`
 
-`{"mid": str, "cid"?: str}`: cancel a queued message in that open thread. Without `cid`, uses the most recently active open thread. `{"said": "queued message cancelled"}` (also when it had already gone).
+`{"mid": str, "cid"?: str}`: cancel a queued message in that open thread. Without `cid`, cancels the queued message in Main. `{"said": "queued message cancelled"}` (also when it had already gone).
 
 ### 7.1.1 `POST /app/v1/chat/<n>/uncycle`
 
@@ -879,7 +879,8 @@ is running".
 
 ### 7.3 `POST /app/v1/chat/<n>/end`
 
-`{"cid": str}`: end the conversation now (journal write-up requested). `{"said": "ended: journal write-up requested"}`.
+`{"cid": str}`: end the conversation now (journal write-up requested). Returns `{"said": "ended: journal write-up requested"}`, or
+`{"said": "ended"}` when the API conversation was already closed.
 Refused while it replies, or when it is already over. `{"cid": str, "if_empty": true}` closes it only while it is
 still empty (the thread row's `empty`, checked again under the lock): `409 not_empty` otherwise, and nothing ends.
 The apps send it when they close an empty thread without asking, and ask first on `not_empty`.
@@ -911,10 +912,10 @@ Only that feed is marked. An unknown chat or one belonging to another instance r
 
 ### 7.6 `POST /app/v1/chat/<n>/away`
 
-`{"at": int, "cid"?: str}` (Unix ms on the device): the selected feed left the screen (the app went to the background, the phone locked, the
+`{"at"?: number or null, "cid"?: str}`: the selected feed left the screen (the app went to the background, the phone locked, the
 operator opened another chat). Pushes for it reach this device again at once rather than after `WATCH_S`
 (`web_chat.unwatch`). `cid` is a chat id or `"from"`; omitted, it means the shown chat.
-Only that feed loses its watching mark. An unknown or foreign chat returns `404 not_found`. A held long-poll sent before `at` stops marking it watching. `{"ok": true}`.
+Only that feed loses its watching mark. An unknown or foreign chat returns `404 not_found`. Send device Unix milliseconds in `at` to stop an older held poll from marking it watched again. `{"ok": true}`.
 
 ### 7.7 `POST /app/v1/chat/<n>/new`
 
@@ -1114,7 +1115,7 @@ and any pinned one (§10.9) past those.
 | Field | Type | |
 |---|---|---|
 | `dir` | str | `"notes/artifacts"` |
-| `artifacts` | list | `{slug, title, mtime, bytes, version, problems, open_comments}` |
+| `artifacts` | list | `{slug, title, mtime, bytes, version, problems, open_comments, comments_rev, pinned}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
 | `title` | str | the page's `<title>`, else the slug |
 | `mtime` | timestamp | its newest file |
@@ -1122,6 +1123,7 @@ and any pinned one (§10.9) past those.
 | `version` | str | changes whenever anything the page shows does (its files, its data): poll this list and load the page again only when the shown one's version moved |
 | `problems` | list of str | what the page lacks or wants from the network, an invalid `data.json`, a size over the limits: shown above the page |
 | `open_comments` | int | Number of open comment threads on the artifact |
+| `comments_rev` | str | revision of the comment threads. `""` when unavailable |
 | `pinned` | bool | pinned to the sidebar (§10.9); absent from a server before pins, which offers no Pin |
 
 `500 internal` "artifacts not readable: …" when the folder cannot be read (no folder yet is an empty list). One
@@ -1129,9 +1131,10 @@ artifact that cannot be assembled is listed with why in `problems`, never droppi
 
 ### 10.8 `GET /app/v1/artifacts/<n>/page?slug=<slug>`
 
-The response has `{slug, title, version, problems, html, target, threads}`. The `target` is
+The response has `{slug, title, version, problems, html, target, comments_rev, threads}`. The `target` is
 `notes/artifacts/<slug>/`, the value of `doc` on the comment route. `threads` use the same shape as document threads.
-Their `anchor` is null, and `doc_changed` compares the thread's version with the current artifact version.
+`anchor` is null for a whole-artifact comment and holds the selected text and its context for a selection comment.
+`doc_changed` compares the saved version with the current artifact version.
 
 The `html` field holds a single self-contained document. Its scripts and styles
 are inlined, `data.json` is `window.SHAFT_DATA`, and its first element is a Content-Security-Policy `<meta>` that
@@ -1188,9 +1191,6 @@ Stop native push to this device. `{"removed": bool}`.
 `{"on": bool, "env": str or null, "reason": str, "problem": str or null}`: `apns.status(device)`, and `problem` from
 `apns.configured()` (null when the server is ready).
 
-A pushed question with choices also carries `question: {file, cid, choices}`. Digest events carry no question.
-The latest-push endpoint preserves this object. Web Push ignores fields it does not use.
-
 ### 11.4 `GET /app/v1/push/latest`
 
 What the notification shows: the events queued for this device (`webpush.take`), oldest first, taken off the queue.
@@ -1201,8 +1201,8 @@ The notification extension sends `?instance=<n>` from the push payload. This tak
 shown again, or the plain one if it has none. `instance` must be a valid instance name (a lowercase letter followed
 by at most 30 lowercase letters, digits or hyphens); otherwise `400 bad_request`. Without it, all queued events
 are taken as before. The extension of a meeting's notification sends `?meeting=<id>` instead and takes only that
-meeting's events.
-For a reminder push, send `?reminder=<id>` to take only that reminder's events. An invalid reminder ID returns
+meeting's events. It must have the form `m-YYYYMMDD-HHMM-<4 lowercase hex digits>`. An invalid value returns
+`400 bad_request`. For a reminder push, send `?reminder=<id>` to take only that reminder's events. An invalid reminder ID returns
 `400 bad_request`.
 
 | Field | Type | |
@@ -1214,6 +1214,7 @@ For a reminder push, send `?reminder=<id>` to take only that reminder's events. 
 | `tag` | str | replaces an earlier notification with the same tag |
 | `instance` | str or null | the instance to open: parsed from either chat or From URL; null for the plain one |
 | `cid` | str or null | Thread id, `"from"`, or null for an untargeted or legacy event |
+| `question` | object, optional | `{file, cid, choices}` on a pushed question with choices |
 | `badge` | int | as §12 |
 
 Reminder events use `/reminders?reminder=<id>` as their URL. Their APNs payload carries a top-level `reminder` ID.
@@ -1340,6 +1341,7 @@ plugin grants or global settings.
 | `operator_name` | `{"value": str}` |
 | `voice_mode` | `{"value": str, "choices": ["on", "off"]}`: `VOICE_MODE`, `"off"` when its `config.env` has none |
 | `voice_effort` | `{"value": str, "choices": [str] or null}`: `VOICE_REASONING_EFFORT`, the reasoning effort on spoken turns. `""` (also when not set) means its `effort`. Choices are `""` and the effort choices; null when those are |
+| `watch_mail`, `watch_calendar`, `watch_gchat`, `watch_meetings` | Each has `{"value": str, "choices": ["off", "inbox", "wake"]}`. Defaults to `"off"`. |
 
 Model choices come from `opconfig.model_choices()`. Codex, Grok and Antigravity use their cached provider
 listings, restricted by their `SHAFT_*_MODELS` settings when nonempty. Hidden Codex models are omitted.
@@ -1372,6 +1374,7 @@ the same write and reports each reset in `notes`. The fresh settings include the
 | `operator_name` | `opconfig.set_values` | `next run` |
 | `voice_mode` | `opconfig.set_values`; only `on` or `off`, else `409 refused` | `now` |
 | `voice_effort` | `opconfig.set_values`; only `""` or an effort choice, else `409 refused` | `next run` |
+| `watch_mail`, `watch_calendar`, `watch_gchat`, `watch_meetings` | `opconfig.set_values` | `now` |
 
 Cloud-cap null means the per-instance override is off, matching `shaft limits ... off`. The configured supervisor
 default cap still applies. It does not mean unlimited cloud spending.
@@ -1429,8 +1432,7 @@ Live `doing`, tool arguments, tool results, and the web-only `where` field do no
 | `improvement` | object or null | Latest Sleep or Reflection improvement plan: `{at, text}`, described below |
 | `improvement_error` | str | Empty when read or missing, otherwise `"could not read memory/journal.md: <reason>"` |
 
-`now.state`, `now.since`, and `now.goal` are strings or null. `since` is the time-of-day text supplied by live state
-(for example, `"18:06"`), sent as given.
+`now.state`, `now.since`, and `now.goal` are strings or null. `now.since` is an offset timestamp when live state supplies a date and time. A clock string such as `"18:06"` is sent as given.
 `goal` is non-null only in state `"in a cycle"`. `check.next` is next check text, and `check.skipped` is last skip text.
 `check.paused` is a bool. Next can be `"paused"` or `"unknown"`, with a reason in skipped.
 
@@ -1571,13 +1573,11 @@ The voices object:
 | `proposals` | list | the instance's proposals: `{id, language, identifier, name, why, ts, state}`, `state` `"open"` until decided |
 | `available` | object | `{platform: [voice]}`: what each platform reported, `{identifier, name, language, quality}` (`language` BCP-47, `quality` `"default"`, `"enhanced"` or `"premium"`) |
 
-The app reports its voices at launch and when the voice settings open. When the chosen voice is not installed on
-the device, the app says so on screen and speaks with the system voice for that language.
+The app reports its voices at launch and when the voice settings open. If the assigned voice is unavailable, the app
+tries the same voice at another quality, then another voice of the same locale, then the system voice for the language.
 
-A message's ▶ (read aloud) speaks with voice mode's voice for the instance: the language voice mode uses with it on
-this device and the voice chosen for that language, whatever language the message is in. Like voice mode it asks
-`GET /voices/<n>` first; when no answer comes within 2 s it reads with the voice the client last heard for the instance
-from any of these routes (answers kept in the order their requests were sent), or the system voice for that language.
+Read aloud uses the instance's voice for the voice-mode language on this device. Voice mode waits up to 3 seconds
+for the assignment and read aloud waits up to 2 seconds. Both can use the last assignment saved on the device.
 
 ## 18. Setup
 
@@ -1606,7 +1606,7 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/setup/telegram/pair/<n>` | (empty) | 200, the status with `code` and `minutes` (§18.5) |
 | POST | `/setup/telegram/service` | (empty) | 200, `{"said": <the verb's line>}` (§18.5) |
 | GET | `/access/<n>` | | 200, the access object (§18.6) |
-| POST | `/access/<n>` | `{grant, action, alias?, what?, all?, writable?}` | 200, the fresh access object (§18.6) |
+| POST | `/access/<n>` | `{grant, action, alias?, what?, all?, writable?, unfiled?}` | 200, the fresh access object, with `granted` after a folder grant (§18.6) |
 | GET | `/google/<alias>/labels` | | 200, `{"alias", "labels": [str]}` (§18.7) |
 | GET | `/google/<alias>/calendars` | | 200, `{"alias", "calendars": [{id, title, primary, access}]}` (§18.7) |
 | POST | `/setup/hello/<n>` | (empty) | 200, `{"said", "chat": {"id", "title"}}` (§18.8) |
@@ -1788,6 +1788,12 @@ object:
 | `shortcut` | `what` (a shortcut's identifier or name) | `shortcuts <n> grant|revoke <what>`; a name not on the Mac: `409 refused` |
 | `reminders` | None | `reminders <n> on` for grant and `reminders <n> off` for revoke |
 
+A folder grant adds `granted` to the fresh access object. It is the server-resolved `{label, path}`, or `null`
+if the path is no longer in the grants. Use the label as `shared/<label>/`.
+
+For mail, send `what` for one label or `all: true` for the whole mailbox. The whole-mailbox row returns
+`label: "*"` and `all: true`. Sending `what: "*"` or combining `what` with `all: true` returns `400 bad_request`.
+
 `alias` is a Google account alias (`[a-z][a-z0-9-]{0,30}`); `all` and `writable` are booleans. A field another grant
 takes, or a missing one: `400 bad_request`. Web search and Telegram have no grant here: their key and token go
 through `/setup/secret` and `/setup/telegram`.
@@ -1857,7 +1863,7 @@ not block: the calls report it themselves.
 
 The Mac app offers it only when it is paired over loopback, `~/SHAFT` is installed, and `/version`'s `project` is that
 same checkout (symlinks resolved). A server that runs from another checkout gets a line saying which, and that it is
-updated from there; one that does not say (`project` absent) gets nothing offered. Settings → Services then runs
+updated from there; one that does not say (`project` absent) gets nothing offered. Settings → Server then runs
 `shaft deploy --check --json` with the installed server's own Python (a local process, not this API):
 `{"ok": true, "current": str, "latest": "vX.Y.Z" or null, "template_tag": bool, "incomplete": "vX.Y.Z" or null,
 "incomplete_step": str or null}`. `latest` is the newest `vX.Y.Z` on origin that also has `template-vX.Y.Z` and is
@@ -1940,11 +1946,14 @@ Metadata contains `id`, `title`, `created`, `started`, `ended`, `mode`, `device`
 Timestamps follow §1.6. `channels` comes from `sidecar.channels` when present. `size` and `sha256` start as `null`.
 `error` and `processed_with` start as `null` and can be set by the processing worker.
 The state is one of `uploading`, `queued`, `processing`, `ready`, or `failed`.
-Recovered meetings also have a `worker_crashes` count.
+Recovered meetings also have a `worker_crashes` count. Meetings created unfiled carry `account_auto: true`.
+Listen can file one under an account from its calendar event and record `account_from: "calendar"`. Setting
+the account by hand clears `account_auto`.
 While `processing`, the metadata can carry `progress`: `{stage, fraction, eta_seconds, updated}`. `stage` is
 `decoding`, `speakers` (diarisation), `transcribing` or `finishing`; `fraction` runs from 0 to 1 and never goes back
 within one attempt; `eta_seconds` is `null` until the worker can estimate it. The worker estimates both from the
-step durations it measured on recent meetings, per second of audio. `progress` is absent in every other state.
+step durations it measured on recent meetings, per second of audio. `progress.updated` is the worker's offset
+timestamp and can include fractional seconds. `progress` is absent in every other state.
 `has_transcript` says whether a published transcript is saved.
 
 `GET /meetings/<id>/transcript.md` returns the whole saved transcript as one Markdown document (title, date,

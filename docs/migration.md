@@ -49,7 +49,7 @@ Assistant stay manual (below).
 | Instance working files: `memory/`, `notes/`, `logs/`, `self/`, `secrets/` (its own keys), `.browser/` (its browser sessions), `attachments/` | `instances/<name>/`, gitignored | copied with the folder |
 | Instance Python environment | `instances/<name>/.venv`, `.uv` | copied; rebuilt at the next wake if you delete it |
 | Supervisor credentials | `.env` (mode 600) | copied with the folder |
-| Supervisor state: settings, ledgers, judgments, schedule, jobs, trials, Google OAuth tokens (`google/`), paired browsers and native apps, push tokens and APNs signing key (`web/`), Telegram pairing | `.supervisor/` | copied with the folder |
+| Supervisor state: settings, ledgers, judgments, schedule, jobs, trials, Google OAuth tokens (`google/`), paired browsers and native apps, push tokens and APNs signing key (`web/`), Telegram pairing, meeting recordings (`meetings/`), speaker voiceprints (`speakers/`) | `.supervisor/` | copied with the folder |
 | Capability battery's held-out backup | `~/Library/Application Support/SHAFT/` | **copy separately** |
 | Push guard for `instance/*` | `.git/hooks/pre-push` | copied; `bin/shaft setup` reinstalls it |
 | launchd services | `~/Library/LaunchAgents/com.shaft.*.plist` | **reinstall** with each service's `on` command |
@@ -60,6 +60,8 @@ Assistant stay manual (below).
 | Local model packs | `.models/` | copy, or download again |
 | Grok CLI | `~/.grok/bin/grok` (`SHAFT_GROK_BIN`) | **install** the CLI if any instance uses a `grok/*` model; its login in `.supervisor/grok-home/` (`SHAFT_GROK_HOME`) is copied with the folder |
 | Codex | ChatGPT for Mac or the Codex CLI | **install** either if any instance uses a `codex/*` model; its login in `.supervisor/codex-home/` is copied with the folder |
+| Claude Code CLI | `~/.local/bin/claude` (`SHAFT_CLAUDE_BIN`) | **install** for `claudecode/*`. The project copy includes `.supervisor/claude-home/` (`SHAFT_CLAUDE_HOME` by default), and Claude Code can use the macOS login keychain. |
+| Antigravity CLI | `~/.local/bin/agy` (`SHAFT_ANTIGRAVITY_BIN`) | **install** for `antigravity/*`. Its default login directory `.supervisor/agy-home/` (`SHAFT_ANTIGRAVITY_HOME`) is copied with the project. |
 | Shared Chromium | `.browsers/` | **reinstall** with `bin/shaft browser install` |
 | Folders shared with an instance | your own folders, referenced by absolute path | **copy separately**, to the same path |
 | Development worktrees | `.claude/worktrees/`, `../shaft-*` | push their branches first |
@@ -110,11 +112,15 @@ so do that instead.
   [runtime search order and `SHAFT_CODEX_BIN` override](local-model.md#codex-plan-routing).
 - If any instance uses a `grok/*` model, install the Grok CLI. SHAFT expects
   `~/.grok/bin/grok`; `SHAFT_GROK_BIN` overrides the executable path.
+- If an instance uses a `claudecode/*` model, install Claude Code. SHAFT expects `~/.local/bin/claude`.
+  Use `SHAFT_CLAUDE_BIN` to override the path.
+- If an instance uses an `antigravity/*` model, install Antigravity CLI. SHAFT expects `~/.local/bin/agy`.
+  Use `SHAFT_ANTIGRAVITY_BIN` to override the path.
 - Local models need Apple Silicon (MLX). The model server's defaults assume
   a 64 GB Mac: `SHAFT_PROMPT_CACHE_GB=8` on top of about 8 GB of weights.
   On a Mac with less memory, lower it with
   `bin/shaft settings set SHAFT_PROMPT_CACHE_GB=<gb>`.
-  Instances that use cloud, Codex, Grok or a remote self-hosted server need none of this.
+  This setup is for instances using a model hosted locally on the new Mac.
 
 ### If the new Mac is a laptop
 
@@ -299,7 +305,8 @@ bin/shaft settings
 
 Look at `SHAFT_WEB_HOSTS`: if it is set, the web UI answers only those names,
 whatever `web on` records. Also look at `SHAFT_FT_PYTHON`, `SHAFT_BONSAI_PYTHON`,
-`SHAFT_CODEX_HOME`, `SHAFT_CODEX_BIN`, `SHAFT_GROK_BIN`, `SHAFT_GROK_HOME`, `SHAFT_FT_BASE_MODEL`, and any other
+`SHAFT_CODEX_HOME`, `SHAFT_CODEX_BIN`, `SHAFT_GROK_BIN`, `SHAFT_GROK_HOME`, `SHAFT_CLAUDE_BIN`,
+`SHAFT_CLAUDE_HOME`, `SHAFT_ANTIGRAVITY_BIN`, `SHAFT_ANTIGRAVITY_HOME`, `SHAFT_FT_BASE_MODEL`, and any other
 setting whose value is a path. Fix each one with
 `bin/shaft settings set KEY=VALUE`, or remove it with `bin/shaft settings unset KEY`.
 
@@ -353,6 +360,9 @@ That costs API dollars (with `SHAFT_CODEX_FALLBACK_MODEL=none` the run ends with
 
 For `grok/*` models, check `bin/shaft grok status` before starting the scheduler.
 If signed out or the copied login fails, run `bin/shaft grok login` again.
+
+For `claudecode/*` or `antigravity/*` models, check `bin/shaft claude status` or
+`bin/shaft antigravity status`. If signed out, run the corresponding `login` command.
 
 Talk to every instance and see it answer before you start the scheduler.
 `talk` works while paused. For instances that use a self-hosted model

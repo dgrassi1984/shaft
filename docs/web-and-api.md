@@ -168,6 +168,9 @@ process of their own, as before, and stream exactly as before. Source: `supervis
 | `X-Shaft-Channel` | `api`, `web`, or `telegram`; absent means `api` |
 | `X-Shaft-Request-Id` | Optional request id with the same character limits; non-streamed successful responses can be replayed with `replayed:true` |
 
+Completions return the conversation id in the `X-Shaft-Talk` header. Non-streamed completions also return it as
+`talk_id`.
+
 A non-streamed completion has `id`, `object:"chat.completion"`, `created` in Unix
 seconds, `model`, and `choices:[{index:0,finish_reason:"stop",message:{role:"assistant",
 content: str,reasoning_content: str}}]`. `usage` contains `prompt_tokens`,
@@ -191,7 +194,7 @@ Only the reply's last step is its `content`: text written before a tool call is 
 `reasoning_content` when the tool starts, so a step's text is held until the API knows which it was. Text of a model
 call cut off at its token limit is dropped when the call is asked again (`retry`), as the instance drops it. A `voice`
 request's stream is the same stream with extra chunks in between: each has an empty delta and a top-level
-`shaft_event`. Typed streams also carry `status` events, including `started` once the instance is held.
+`shaft_event`. Typed streams with `X-Shaft-Channel: web` also carry `status` events, including `started` once the reply holds the instance.
 
 | `shaft_event.type` | Fields | Sent |
 |---|---|---|
@@ -314,15 +317,17 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   there, is on screen in its feed in a visible tab (scrolled into view, not only rendered: one below the fold stays
   unread until you scroll to it). The rail marks each conversation separately; the app badge counts instances with anything unread. Config, Journal, earlier chats, another thread and a failed feed refresh do
   not consume a new reply. Marks live on the server and sync across every paired device. `POST /seen` accepts form fields
-  `inst`, `key` (thread id or `from` for Main), and `last` (the visible item's time), with the page's CSRF token.
-  It advances only that conversation, bounded to actual instance items at or before `last`; at the feed's newest
+  `inst`, `key` (thread id or `from` for Main), `last` (the visible item's time), and optional `count`, with the page's CSRF token.
+  `count` is the number of visible instance items at `last`. It is a nonnegative integer and defaults to `0`.
+  The request advances only that conversation, bounded to actual instance items at or before `last`; at the feed's newest
   timestamp it records the feed's count. Existing `shaft.seen` browser marks migrate once and are then removed.
   The rail reads server unread attributes and refreshes through its existing poll after a seen write.
 - **Topic threads.** The instance row opens its own conversation at `/i/<name>/chat`.
   It has the instance's name and retains its cycle messages, notes, and live replies. `/i/<name>/from` redirects there.
   The wire identity remains `from`, including seen marks, drafts, and push destinations.
-  Main cannot be renamed, closed, or cleared. An untargeted feed, send, stream, document action, or watcher uses Main.
-  Optional topic threads appear below each instance in saved order, indented on one line with a full-title tooltip.
+  Main keeps the instance's name and stays open. Use **Clear conversation** to start fresh in Main. An untargeted
+  feed, send, stream, document action, or watcher uses Main.
+  Optional topic threads appear below each instance in saved order, joined by a vertical rail. Each title fits on one line and has a full-title tooltip.
   A thread opens `/i/<name>/chat?id=<id>` and keeps its own composer, documents, and draft.
   Only the selected conversation has a filled row. When a thread is selected, its instance name is semibold without a fill.
   A disclosure button appears when there are open topics. Navigation into an instance expands it once.
@@ -332,7 +337,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Stopped and retried replies do not count as failed. Unread titles are bold with a trailing brand dot.
   The instance's dot represents Main only. Collapsed instances show a neutral count of unread topics.
   Aggregate unread counts affect the app badge and document title only.
-  Documents stay closed until requested. Cycle-message actions appear below the message body.
+  On a wide chat, Documents can open automatically after the conversation changes a document. The browser remembers
+  an explicit open or close. Cycle-message actions appear below the message body.
   Cycle cards have a solid border; only next-cycle notes have a dashed border. Failed replies omit rating controls.
   Close thread lives in the actions menu. Keyboard hints appear while the composer has focus on a wide screen.
   The compose icon in every conversation header and beside each instance starts a thread without ending another.
@@ -387,12 +393,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   on-screen keyboard leaves the page its height and is not taken for one), Return sends as on a computer, after its
   autocorrection, and Shift/Alt-Return is a new line;
   the shortcuts line under the field then shows (on a screen at least 600 px wide).
-  **Next cycle** is not answered now: the message,
-  with its files, goes to the instance's `inbox/` and it takes it up in its next scheduled cycle, as it reads any
-  inbox message. Nothing opens or holds a conversation. Its line in the menu, its tooltip and the confirmation say when that is
-  (the next wake's time, a cycle running now, no scheduled cycles, or paused). Its row is yours, in the thread it was
-  written in (in From when sent from From), marked **⏾ next cycle · waiting**, then **read** once a cycle has read it.
-  Its answer, if it sends one, comes in that thread (a card with Reply, and a push). Quoting a question answers it, as Send now does. Only the
+  **Next cycle** puts the message and its files in the instance's inbox. When scheduled cycles are enabled and the
+  instance is unpaused, this asks the scheduler to wake it once idle. No immediate reply starts. The note appears
+  in the topic it names, or in Main, marked **⏾ next cycle · waiting**, then **read** once a cycle has read it.
+  Its answer, if it sends one, comes in that thread while it is still open, else in Main with a link back to it (a card with Reply, and a push). Quoting a question answers it, as Send now does. Only the
   button does this: Enter and Cmd-Enter never do.
   `POST /chat/<name>/uncycle` accepts `mid` or `file` to cancel a next-cycle note still in the inbox.
   A running cycle or reply refuses cancellation because it may already have read the note — a cycle paused for a
@@ -410,11 +414,11 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   queued `mid`.
   Both require the same CSRF token as other web posts.
   Quotes and their individual answers are saved as drafts too. Picking files again adds them to the current
-  attachments. Files added during a send stay in the composer. Leaving with attachments asks for confirmation
-  because files cannot survive a reload.
+  attachments. Files added during a send stay in the composer. Leaving with attachments asks for confirmation.
+  Picked or dropped files must be attached again after a reload. Text pasted as a `.txt` attachment is restored
+  with the draft when browser storage is available.
   An unchanged retry keeps its message ID, including after reload. A reload, or the next chat refresh, drops the saved
-  draft if that ID is already in the chat. A restored attempt that had files says to attach them again (files cannot
-  survive a reload). Editing text or changing attachments starts a new message ID. The "sending…" copy of a message
+  draft if that ID is already in the chat. A restored attempt that had ordinary files says to attach them again. Editing text or changing attachments starts a new message ID. The "sending…" copy of a message
   goes as soon as the chat shows the message itself.
   Chat days are separated by date, using the supervisor’s local time. Today’s messages show only HH:MM;
   hover over a time for its full date and time.
@@ -549,7 +553,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   depth. Links, absolute paths and `..` are refused. Both routes require the tailnet login and paired browser.
   Folder zip downloads are not available),
   **Access** (tools, cloud cap, jobs, shared folders,
-  mail and calendar read/write grants, Google accounts and re-login, battery, key names),
+  mail, calendar, Drive, Google Chat, meetings and Shortcuts grants, Google accounts and re-login, battery, key names),
   **Judge**, **Changes**, **Benchmarks**, **Cycles**,
   **Journal**, **Activity** (connections, plugins, jobs), with its actions and earlier chats.
 - **Artifacts** are interactive pages an instance makes and keeps up to date, such as a dashboard.
@@ -582,10 +586,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   it as the last version. A scheduled plugin job can keep `data.json` current without a cycle, with `"publishes": {"notes/artifacts/<slug>/data.json": "data.json"}`.
   What a page names but does not have, or asks of the network, and a `data.json` that is not valid JSON, are listed
   above it as problems, never dropped silently, and one artifact that cannot be shown is listed with why, never
-  emptying the list. The apps show the same page (`/app/v1/artifacts`, app-api.md §10.7) in a web view with no
+  emptying the list. The apps show the same page (`/app/v1/artifacts/<n>/page?slug=<slug>`, app-api.md §10.8) in a web view with no
   persistent storage that blocks every load; a link it follows opens in the browser only after the operator confirms
   the address. In the web drawer, **Pop out** opens `/i/<name>/artifacts?a=<slug>` in a popup window for that instance
-  and artifact. If the browser blocks the popup, the link opens the page in a new tab. On that page, **Full screen**
+  and artifact. **Pop out** again brings that popup forward. If the browser blocks the popup, the link opens the page in a new tab. On that page, **Full screen**
   puts the preview on the whole screen or over the window if the browser lacks full-screen support. Esc or the
   button leaves full screen. The Mac app's Open in New Window opens an
   ordinary window per artifact, which enters and leaves full screen from its toolbar button, the green button or
@@ -594,7 +598,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   the panel does: the page around the frame asks for the screen, the page itself gains nothing. Each chat (Main and
   every thread) remembers, on the device, the artifact its apps' panel last showed: opening that chat again on a Mac
   or a wide iPad opens the panel on it, and on a phone the panel's Artifacts shows it; going back to the list, or
-  closing a panel that sits beside the chat, forgets it.
+  closing a panel that sits beside the chat, forgets it. On the web, **Artifacts** in the drawer reopens the last
+  artifact this browser showed in that conversation. The chat address keeps the open selection in `?art=<slug>`.
   Instances learn the format from the template's
   `skills/making-artifacts.md`.
 - **Cycles** keeps `/i/<name>/transcripts`. Next shows the current state, next check, the instance's next action
@@ -606,6 +611,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `?ts=<timestamp>` opens Planned, Did, Result, and Left, with separate second judgments and a raw transcript link.
   Missing duration or cost says "unknown"; an absent judgment says "not judged". Conversations retain the raw
   `/i/<name>/transcript?id=<id>` view.
+- **Access** lists read-only folders by their `shared/<label>/` references and lets you stop sharing one or all.
+  Mail grants cover a label or the whole mailbox, with a separate draft control. Access also has sections for
+  Drive, Google Chat, filed and unfiled meeting transcripts, and Shortcuts.
 - **Access Google accounts** lists each alias, address, OAuth client, granted scopes, login date, and missing operator scopes.
   Missing scopes show the exact CLI login command and the client's Google Cloud Data Access setup steps.
   Calendar rows show whether they are writable. **Allow writing** and **Read only** change the stored grant by calendar ID.
@@ -785,18 +793,20 @@ status code and example, is
 responses and retried turns as well as the chat scenarios. The apps' own tests decode those files, or the folder
 set by `SHAFT_APP_API_FIXTURES`.
 
-- **Who may use it.** As for the web UI, every request needs your tailnet login (`SHAFT_API_LOGINS`) and this Mac's
-  host accepted by `web.allowed_hosts()`, including a configured `SHAFT_WEB_HOSTS` override. Instead of the cookie it needs `Authorization: Bearer <device>.<secret>`, the same pair a
+- **Who may use it.** Over the tailnet, requests need your login (`SHAFT_API_LOGINS`) and this Mac's
+  host accepted by `web.allowed_hosts()`, including a configured `SHAFT_WEB_HOSTS` override. Routes other than
+  pairing and the loopback identity check need `Authorization: Bearer <device>.<secret>`, the same pair a
   paired browser's cookie holds, checked the same way (`devices.json`, the secret's hash). `/app/v1` reads no cookie
   and the web pages accept no bearer, so a web page can never reach the API with a credential the browser adds on
   its own; there is no CSRF token and no CORS.
 - **On loopback** (`SHAFT_WEB_LOCAL=on`, off by default): a request to `http://127.0.0.1:8785/app/v1/…` (or
   `localhost`) that carries none of the headers `tailscale serve`'s proxy adds skips the login and host checks. The
   paired device's bearer is then the only credential, and the request acts as that device's recorded login, never a
-  header. A request with a proxy header takes the tailnet path whatever its `Host`. See
+  header. `GET /app/v1/local` returns the server's local identity without a bearer on loopback and returns `404`
+  over the tailnet. A request with a proxy header takes the tailnet path whatever its `Host`. See
   [the contract](app-api.md#12-auth) and [SECURITY.md](../SECURITY.md#the-loopback-path-for-the-mac-app).
 - **Pairing.** `shaft web pair --name iphone-app` prints the link, as for a browser. Paste it into the app, which posts
-  it to `POST /app/v1/pair` and keeps the device's secret in its Keychain. The link still works once, for 10 minutes.
+  it to `POST /app/v1/pair` with the tailnet login, host and pairing token, and keeps the device's secret in its Keychain. The link still works once, for 10 minutes.
   A paired app is a paired device: `shaft web status` lists it under **native apps**, with its platform and whether
   native push reaches it (and the server's `native push: ready` or what is missing). `shaft web unpair` revokes it,
   as does **Unpair** in the app (`POST /app/v1/unpair`). Unpairing drops its push token and retains the operator's shared read marks.
@@ -827,9 +837,11 @@ set by `SHAFT_APP_API_FIXTURES`.
   `"voice": true` whenever the operator's last message was spoken, an interjection included. `GET
   /app/v1/chat/<name>/stream` is Server-Sent Events of the running reply, from the web server's memory as the API's
   chunks arrive: drafts, step ends, status, tool starts and ends, then the answer and the end. It does not wait for the
-  chat file (written every second) or a poll. Holding it counts as watching the chat. `/app/v1/instances` says
+  chat file (written every second) or a poll. Holding it counts as watching the chat unless the request sets `watch=0`. `/app/v1/instances` says
   `voice_mode` per instance; Settings has `voice_mode` and `voice_effort`; `/app/v1/voices/…` holds each instance's
-  voice per language. See [the contract](app-api.md#61-get-appv1chatnstream--the-reply-as-it-streams).
+  voice per language. In CarPlay, **Auto** sends after a pause of 1.5 seconds by default. **Manual** waits for **Send**.
+  Talking over a reply stops it and starts the next turn. If the assigned voice is unavailable, CarPlay announces
+  the substitute once. See [the contract](app-api.md#61-get-appv1chatnstream--the-reply-as-it-streams).
 - **Unread and the badge.** Native apps and the PWA share the operator's marks in
   `.supervisor/web/seen.json`. A conversation is unread when its newest instance timestamp is later than its mark,
   or when more instance items share the marked timestamp. The operator's own messages do not make it unread.
@@ -838,7 +850,10 @@ set by `SHAFT_APP_API_FIXTURES`.
   the badge counts instances with either. Push suppression uses watchers, not seen marks.
 - **Settings and restarts.** `GET` and `POST /app/v1/settings/<name>` read or save one setting with `expect`;
   `/pause` and `/resume` share the web action. `GET /app/v1/services` shows API and scheduler status and the server's version.
-  `POST /app/v1/services/api/restart` is guarded against active runs and replies. Scheduler `/restart` drains,
+  Instance settings have **General**, **Model**, **Voice**, **Access**, and **Server** panes, plus **Watches**
+  when the server offers watch settings.
+  `POST /app/v1/services/api/restart` is refused while a run is using the API, then restarts it under the restart
+  barrier, which waits for a reply in progress. The app route has no force. Scheduler `/restart` drains,
   and `/cancel` withdraws that request. Other services cannot be restarted here. See [the contract](app-api.md#15-instance-settings-and-service-restarts).
 - **Setup.** The Mac app's setup wizard creates an instance (`POST /app/v1/setup/instance`: `shaft new`, `config`,
   `drive`, created paused until your first answered reply; `/setup/autonomy/<name>` then sets whether that reply lets it
@@ -850,23 +865,21 @@ set by `SHAFT_APP_API_FIXTURES`.
 - Documents and comments, feedback, attachments and earlier chats are there too, each through the web UI's own
   logic. Push to the apps (APNs) is set up separately.
 - **The iPhone and iPad app** ([apps/shaft/README.md](../apps/shaft/README.md)) is the PWA chat natively: the chat
-  full screen with a chat switcher on a phone, the instances beside it on an iPad with the documents as a third
-  column; the same feed, composer (quote cards with answers, Send now, Queue after reply, Next cycle, the keyboard
+  full screen with a chat switcher on a phone, the instances beside it on an iPad with Documents, Artifacts and Cycles in an inspector; the same feed, composer (quote cards with answers, Send now, Queue after reply, Next cycle, the keyboard
   rules), not-sent messages with Retry, documents with comments, and ratings. A notification tap, or
   `shaft://chat/<instance>`, opens that chat; the chat on screen shows no banner. To try it without the live service,
   `apps/shaft/DevServer/fixture_server.py` serves the real `/app/v1` over throwaway data.
-- **The Mac app** (the same codebase, a native macOS app) has one window: the instances in the sidebar (state, last
-  line, unread mark, replying), the chat, and its documents as an inspector. A message's text selects in place, across
+- **The Mac app** (the same codebase, a native macOS app) has a main window with the instance sidebar, chat and inspector. It also opens separate windows for Meetings and artifacts. A message's text selects in place, across
   paragraphs, tables and code, with **↩ Reply** (**+ Quote** once a card waits) beside the selection and in its
   right-click menu, which also has Copy and Reply for the whole message, Copy code and the thumbs. Enter sends,
   Shift-Enter and Option-Enter insert a new line, Cmd-Enter queues (sends now when idle); `/` focuses the composer;
-  files pasted or dropped are attached. The composer's + also has **Folder…**: the folders picked are shared with the
-  instance, read-only, there and then (as Settings → Access → Shared folders does), and the message names each as
-  `shared/<label>/`, so the reply to it can read them. On the server Mac itself it opens the folder picker; on an
-  iPhone, an iPad or a Mac paired with another Mac it lists the folders already shared and takes a folder path on the
-  server Mac. The menu bar has New Message (⌘N), New Chat (⇧⌘N), Stop (⌘.), End (⇧⌘E),
+  files pasted or dropped are attached. Use **+** → **Folder…** to share a folder read-only or insert its existing `shared/<label>/` reference.
+  On the server Mac, this opens the folder picker. On iPhone, iPad and remote Mac pairings, choose a shared folder
+  or enter a new path on the server Mac. SHAFT uses the grant's returned label and holds Send while sharing.
+  The menu bar has New Message (⌘N), New Chat (⇧⌘N), Stop (⌘.), End (⇧⌘E),
   Queue after reply (⌘↩), Next cycle, Documents (⌥⌘D), Earlier chats (⇧⌘Y), Next/Previous chat (⌥↓/⌥↑) and Reload
-  (⌘R); Settings (⌘,) shows the server and this device, with Unpair. The chat long-polls and is marked seen while the window
+  (⌘R). In Settings (⌘,), **Server** has the service controls and **This device** has Unpair. **Appearance**
+  stores theme, text size, typeface and message spacing on this device. iPad and Mac also offer reading width. The chat long-polls and is marked seen while the window
   shows it, in front or beside another app's window; the Dock icon carries the server's badge; a notification click
   brings the window forward (opened again if it was closed: the app keeps running) on that chat.
 
@@ -890,17 +903,23 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | GET | `/calendar/proposals` | Pending approval queue |
 | GET | `/reminders[?reminder=<id>]`, `/fragment/reminders[?reminder=<id>]` | Reminder page and its refreshed list |
 | GET | `/experiments`, `/trials`, `/trials/<n>/<id>` | Experiment and trial pages |
+| GET | `/bakeoffs`, `/bakeoffs/<n>/<id>`, `/bakeoffs/<n>/<id>/judge`, `/bakeoffs/<n>/judge-all` | Bake-off list, results and blind judging. The single bake-off judge accepts repeated `vs` model indices. |
 | GET | `/settings`, `/services` | Settings and service status |
 | GET | `/fragment/overview`, `/fragment/changelog`, `/fragment/rail`, `/fragment/calendar-proposals` | Incremental page fragments |
 | GET | `/fragment/i/<n>/cycles-next`, `/fragment/i/<n>/live` | Instance cycle plan and live state |
 | GET | `/fragment/chat/<n>`, `/fragment/chat/<n>/header`, `/fragment/chat/<n>/live`, `/fragment/docs/<n>` | Chat, activity, and document fragments; `/fragment/chat/<n>?away=1&at=<Unix-ms>` clears watching and returns 204 |
+| GET | `/fragment/from/<n>`, `/fragment/from/<n>/header` | Main's feed and header. The feed accepts `all=1`. `?away=1&at=<Unix-ms>` clears watching and returns 204. |
 | GET | `/fragment/experiments`, `/fragment/trials`, `/fragment/trials/<n>/<id>`, `/fragment/settings`, `/fragment/services`, `/fragment/services/log` | Refreshable status and report fragments |
 | GET | `/chatfiles/<cid>/<k>/<j>`, `/files/<file>/<j>` | Chat and message attachments |
 | GET | `/google/login`, `/google/callback` | Re-login for existing Google accounts |
 | GET | `/push/key`, `/push/status`, `/push/latest`, `/push/token` | Web Push JSON; latest/token additionally require `Sec-Fetch-Site: same-origin` |
 | POST | `/push/subscribe`, `/push/unsubscribe`, `/unpair` | Browser notification registration and revocation |
-| POST | `/seen` | Advance the operator's shared conversation read mark (`inst`, `key`, `last`; CSRF required) |
+| POST | `/seen` | Advance the operator's shared conversation read mark (`inst`, `key`, `last`, optional `count`; CSRF required) |
 | POST | `/chat/<n>/send`, `/chat/<n>/unqueue`, `/chat/<n>/uncycle`, `/chat/<n>/clear` | Send, cancel a queued message or unread next-cycle note, or clear a conversation (it starts fresh) |
+| POST | `/chat/<n>/new` | Start a topic with an optional `title`. Returns a link to the topic with its id in `data-cid` on the enclosing element. |
+| POST | `/chat/<n>/rename` | Rename a topic (`cid`, `title`). Returns HTML status or `409` on refusal. |
+| POST | `/chat/<n>/answer` | Answer a choice question (`cid`, `file`, `mid`, `picked` or `picked[]`, optional `other`). |
+| POST | `/bakeoffs/<n>/<id>/judge` | Save an operator judgment (`x`, `y`, `state`, `choice`, `runs`, optional `note`). |
 | POST | `/chat/<n>/move`, `/instances/move` | Save thread or instance order |
 | POST | `/artifacts/<n>/pin` | Pin an artifact to the sidebar (`slug`; `pinned=0` unpins) |
 | POST | `/action/chat-stop`, `/action/chat-end`, `/feedback/<n>` | Chat controls and feedback |
