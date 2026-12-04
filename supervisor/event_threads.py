@@ -276,7 +276,8 @@ def _tidy(name: str, entry: dict, now: datetime) -> None:
         return
     if datetime.fromisoformat(entry["end"]) + timedelta(hours=KEEP_H) > now:
         return
-    if chat.get("turns") or chat.get("queued") or chat.get("state") != "idle" or entry["cid"] in order.pinned_threads(name):
+    if (chat.get("turns") or chat.get("queued") or chat.get("state") != "idle" or _noted_in(name, entry["cid"])
+            or entry["cid"] in order.pinned_threads(name)):
         return
     try:
         web_chat.end(entry["cid"])
@@ -285,6 +286,14 @@ def _tidy(name: str, entry: dict, now: datetime) -> None:
         return
     entry["closed"] = True
     log(f"event threads: {name}: closed {entry['cid']} («{entry['title']}»), {KEEP_H} h after the event")
+
+
+def _noted_in(name: str, cid: str) -> bool:
+    """The operator left a next-cycle note in the thread (a background message of theirs, not the supervisor's own
+    settled ones): they wrote in it."""
+    from . import messages
+    return any(m.get("thread") == cid and m["from"] == "operator" and m["to"] == name and not m.get("settled")
+               for m in messages.history())
 
 
 def sync(name: str, now: datetime | None = None) -> None:
@@ -299,12 +308,12 @@ def sync(name: str, now: datetime | None = None) -> None:
             entry = events.get(k)
             if entry is None:
                 if rel and datetime.fromisoformat(fresh["end"]) > now:
-                    events[k] = fresh
                     try:
                         _open(name, fresh, now)
-                    except Exception:
-                        events.pop(k, None)   # nothing opened: tried again at the next pass
-                        raise
+                    except Exception as e:   # nothing kept: tried again at the next pass, the other events go on
+                        log(f"event threads: {name}: «{fresh['title']}» not opened: {type(e).__name__}: {e}")
+                        continue
+                    events[k] = fresh
             else:
                 _follow(name, entry, fresh, rel)
         for k, entry in list(events.items()):

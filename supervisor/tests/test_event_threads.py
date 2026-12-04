@@ -38,6 +38,9 @@ class Base(unittest.TestCase):
                               side_effect=lambda name, text, **kw: self.told.append((name, text, kw)))
         p.start()
         self.addCleanup(p.stop)
+        p = mock.patch.object(messages, "history", return_value=[])   # no message log but the test's own
+        p.start()
+        self.addCleanup(p.stop)
         self.listed: list[dict] = []
         self.read = {"work/primary"}
         p = mock.patch.object(et, "_listing", side_effect=lambda name, now: (
@@ -184,6 +187,18 @@ class TidyTest(Base):
         order.set_thread_pin("wisp", entry["cid"], True)
         self.sync(late)
         self.assertEqual(web_chat.load(entry["cid"])["state"], "idle")
+
+    def test_a_next_cycle_note_of_the_operator_keeps_it_but_the_supervisors_own_do_not(self):
+        entry = self.open_one()
+        late = datetime.fromisoformat(entry["end"]) + timedelta(days=2)
+        own = {"from": "operator", "to": "wisp", "thread": entry["cid"], "settled": True, "ts": "x", "text": "t"}
+        mine = {**own, "settled": False}
+        with mock.patch.object(messages, "history", return_value=[own, mine]):
+            self.sync(late)
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "idle")
+        with mock.patch.object(messages, "history", return_value=[own]):
+            self.sync(late)
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "ended")
 
     def test_a_thread_the_operator_closed_is_never_opened_again(self):
         entry = self.open_one()
