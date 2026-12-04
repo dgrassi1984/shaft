@@ -136,8 +136,10 @@ stage and progress, with an estimate of remaining time when available. Once the 
 **Copy Transcript** copies the full Markdown transcript to the clipboard.
 
 The sidebar's Meetings row, on Mac, iPad and iPhone, shows a spinner while a meeting is queued or processing (with
-the count when there are more), and a count, in the accent color, of ready (transcribed) meetings that no account holds yet. Filing a meeting
-under an account takes it off the count.
+the count when there are more), and a count, in the accent color, of ready (transcribed) meetings that no account holds yet.
+The Meetings list puts **In Progress** and **To File** sections at the top. Each meeting to file says **Needs an account**.
+Choose an account from **File Under** in the meeting's context menu or from the account picker inside the meeting.
+Filing a meeting under an account takes it off the count.
 
 Online recordings use channel 1 for the microphone and channel 2 for system audio. In-person recordings use one
 channel. Listen diarises each channel separately; speaker labels begin with `M` for the microphone and `S` for

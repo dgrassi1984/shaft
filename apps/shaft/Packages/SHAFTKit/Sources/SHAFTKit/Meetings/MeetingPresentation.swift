@@ -45,13 +45,34 @@ public enum MeetingPresentation {
         return meetings.filter { $0.started < cutoff && ["ready", "failed"].contains($0.state) }
     }
 
-    /// A list section: "Today", "Yesterday", "This Week", then one per month ("November 2026"). Meetings keep the order
-    /// they came in (newest first); a section appears where its first meeting does.
+    /// A titled list section. Meetings keep the order they came in (newest first).
     public struct DaySection: Equatable, Sendable {
         public let title: String
         public let meetings: [Meeting]
     }
 
+    /// Put meetings that need the operator first, matching the sidebar marks.
+    public static func sections(_ meetings: [Meeting], now: Date = .now,
+                                calendar: Calendar = .current) -> [DaySection] {
+        var inProgress: [Meeting] = []
+        var toFile: [Meeting] = []
+        var remaining: [Meeting] = []
+        for meeting in meetings {
+            if meeting.state != "ready", meeting.state != "failed" {
+                inProgress.append(meeting)
+            } else if meeting.needsAccount {
+                toFile.append(meeting)
+            } else {
+                remaining.append(meeting)
+            }
+        }
+        var sections: [DaySection] = []
+        if !inProgress.isEmpty { sections.append(DaySection(title: "In Progress", meetings: inProgress)) }
+        if !toFile.isEmpty { sections.append(DaySection(title: "To File", meetings: toFile)) }
+        return sections + daySections(remaining, now: now, calendar: calendar)
+    }
+
+    /// Group by day or month, in the order each section first appears.
     public static func daySections(_ meetings: [Meeting], now: Date = .now,
                                    calendar: Calendar = .current) -> [DaySection] {
         var order: [String] = []
