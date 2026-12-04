@@ -439,6 +439,13 @@ private struct InstanceAccessSection: View {
                     ))
                     .disabled(saving)
                 }
+                if access.eventThreads != nil {
+                    Toggle("Event threads", isOn: Binding(
+                        get: { self.access?.eventThreads == true },
+                        set: { setGrant(AccessGrant(grant: "event_threads", action: $0 ? "grant" : "revoke")) }
+                    ))
+                    .disabled(saving)
+                }
                 if let folders = access.folders { sharedFolders(folders) }
                 if saving { ProgressView().controlSize(.small) }
             } else if error == nil {
@@ -461,6 +468,9 @@ private struct InstanceAccessSection: View {
                 Text("A Meetings (unfiled) grant lets the instance read ready transcripts from meetings without an account.")
                 if access?.shortcutsAvailable != nil {
                     Text("A Shortcut grant lets the instance run that shortcut on the server Mac, as you, whenever it chooses.")
+                }
+                if access?.eventThreads != nil {
+                    Text("Each relevant calendar event opens as a thread the instance prepares, a day ahead.")
                 }
                 if access?.folders != nil {
                     Text("Shared folders are read-only; the instance sees each one as shared/<name>/ from its next run.")
