@@ -1,8 +1,8 @@
-"""Predictions use supervisor clocks, isolate replay writes, and reach the stats head."""
+"""Predictions use supervisor clocks and isolate replay writes."""
 from datetime import timedelta
 from unittest import mock
 
-from supervisor import judge_probe, metrics, predictions, stats_head, unrecorded
+from supervisor import judge_probe, metrics, predictions, unrecorded
 from supervisor.tests.test_idle_exit import IsolatedCase, NOW
 
 
@@ -77,17 +77,3 @@ class PredictToolTest(IsolatedCase):
                 metrics.after_cycle("ember")
                 score.assert_called_once_with("ember")
                 write.assert_called_once_with("ember")
-
-    def test_stats_head_shows_due_unreported_prediction_then_removes_reported(self):
-        with self.clock(NOW):
-            self.assertTrue(self.make(self.box())["ok"])
-        for module, name, value in [(stats_head, "verdicts", []),
-                                    (stats_head, "since_sleep", []), (stats_head, "model_change", [])]:
-            self.enterContext(mock.patch.object(module, name, return_value=value))
-        self.enterContext(mock.patch("supervisor.battery.self_miss_lines", return_value=[]))
-        due = NOW + timedelta(hours=2)
-        self.assertIn("Prediction p1 was due", "\n".join(stats_head.head("ember", due)))
-        with self.clock(due):
-            result = self.box().call("predict", {"id": "p1", "outcome": "held", "evidence": "2026-11-11 14:00#1"})
-        self.assertTrue(result["ok"], result)
-        self.assertNotIn("Prediction p1 was due", "\n".join(stats_head.head("ember", due)))

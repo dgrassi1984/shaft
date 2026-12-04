@@ -1,4 +1,4 @@
-"""Sleep updates peer people files and the live prompt shows the 5,500-char stats head."""
+"""Sleep updates peer people files and the live prompt limits the stats excerpt to 5,500 characters."""
 from __future__ import annotations
 
 import json
@@ -42,7 +42,7 @@ class SleepPredictionsTest(unittest.TestCase):
         self.assertIn("memory/people/<instance name>.md", user)
         self.assertIn("not mail correspondents", user)
 
-    def test_live_stats_head_is_5500_characters(self):
+    def test_live_stats_excerpt_is_5500_characters(self):
         (self.root / "self" / "stats.md").write_text("x" * 5200 + "VISIBLE" + "y" * 293 + "HIDDEN")
         text = prompts.system_prompt(self.state, self.cfg, prompts.LIVE_MODE)
         self.assertIn("VISIBLE", text)

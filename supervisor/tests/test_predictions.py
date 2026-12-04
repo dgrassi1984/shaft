@@ -277,7 +277,6 @@ class PredictionsTest(unittest.TestCase):
         report = predictions.reported("ember", replay, "p2", "held", CITATION, now=DUE)
         self.assertEqual(predictions.fold("ember", DUE, [event, report])["p2"]["status"], "reported")
         self.assertIn("p2: open", predictions.record_text("ember", as_of=NOW, extra=[event]))
-        self.assertEqual(len(predictions.due_lines("ember", as_of=DUE, extra=[event])), 2)
         self.assertEqual(self.rows(), before)
 
     def test_torn_lines_are_skipped_and_next_append_survives(self):
@@ -309,14 +308,10 @@ class PredictionsTest(unittest.TestCase):
             clock.now.return_value = NOW + timedelta(days=29)
             self.assertEqual(len(predictions.stats_lines("ember")), 3)
 
-    def test_due_cap_order_and_record_order_limit(self):
-        """Reminders prioritize the oldest due times, while record limits retain the newest predictions last."""
+    def test_record_order_and_limit(self):
+        """Record limits retain the newest predictions and display them in time order."""
         for hours in (5, 2, 4, 3, 6):
             self.add(due=(NOW + timedelta(hours=hours)).isoformat())
-        lines = predictions.due_lines("ember", now=NOW + timedelta(hours=6))
-        self.assertEqual([line.split()[2] for line in lines], ["p2", "p4", "p3"])
-        self.assertIn('predict(id="p2", outcome="held"|"failed", evidence="<episode time>#<step>")', lines[0])
-        self.assertEqual(predictions.due_lines("ember", now=NOW), [])
         record = predictions.record_text("ember", limit=2, as_of=NOW)
         self.assertEqual([line.split(":")[0] for line in record.splitlines()], ["p4", "p5"])
         self.assertIn("subject (no subject); confidence None", record)

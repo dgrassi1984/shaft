@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import core, judge, metacog, metrics, provenance
+from supervisor import core, judge, metacog, metrics, panel, provenance
 from supervisor.tests.test_metacog import row
 
 NOW = datetime(2026, 11, 3, 12)
@@ -70,6 +70,30 @@ def fixture(count=20, padding=0):
 
 
 class StatsRebuildTest(unittest.TestCase):
+    def test_stats_tables_and_panel_alerts_omit_old_summary(self):
+        with fixture(6) as (_, path, _):
+            with path.open("a") as stream:
+                stream.write(json.dumps({"kind": "sleep", "ts": NOW.isoformat(), "content": "Done."}) + "\n")
+            verdicts = core.SUP_DIR / "verdicts"
+            verdicts.mkdir()
+            (verdicts / "bird.json").write_text(json.dumps([{"key": "base_rate", "alert": "No gain"}]))
+
+            text = metrics.stats_text("bird")
+            self.assertTrue(text.startswith("# My measured performance\n"))
+            self.assertNotIn("## Where I stand now", text)
+            self.assertNotIn("*Below: the full tables", text)
+
+            with mock.patch.object(panel, "instance_names", return_value=["bird"]), \
+                 mock.patch.object(panel, "_log_failures", return_value=[]), \
+                 mock.patch.object(core, "long_pauses", return_value=[]), \
+                 mock.patch.object(panel, "provider_alerts", return_value=[]), \
+                 mock.patch.object(panel.planchannel, "outage", return_value=None), \
+                 mock.patch.object(panel.corrections, "alerts", return_value=[]):
+                alerts = panel.alerts(snap={"services": [{"name": "scheduler", "running": False}]},
+                                      now=NOW, cost={"caps": [], "judge_today_total": 0, "judge_alert": 1})
+            self.assertIn("svc:scheduler:2026-11-03", [alert["id"] for alert in alerts])
+            self.assertFalse(any(alert["id"].startswith("verdict:") for alert in alerts))
+
     def test_c3_stats_bytes_match_before_optimization(self):
         for count in (6, 20):
             with self.subTest(count=count), fixture(count):
