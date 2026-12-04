@@ -424,15 +424,21 @@ def _usage_kpis(p: dict) -> Html:
         failures = h('<span class="bad">{n} failed{ratio}</span>', n=f"{p['errors']:,}", ratio=ratio)
     latency = (h('<span>avg {s} s</span>', s=f"{p['seconds'] / p['timed_calls']:.1f}")
                if p["timed_calls"] else Html(""))
-    cost, equivalent = "—", ""
+    equivalent = ""
+    # As the apps' Cost tile (UsageDashboard.cost) words it.
     if p["priced_calls"]:
         cost = usage.dollars(p["usd"])
+        if p["plan_calls"]:
+            equivalent = f"plus {p['plan_calls']:,} plan call{'s' * (p['plan_calls'] != 1)}"
     elif p["plan_calls"]:
         cost = "Plan"
-        if p["api_equivalent_calls"]:
-            equivalent = f"≈{usage.dollars(p['api_equivalent_usd'])} at API prices"
+        equivalent = (f"≈{usage.dollars(p['api_equivalent_usd'])} at API prices" if p["api_equivalent_calls"]
+                      else "Not billed per call")
     elif p["unpriced_calls"]:
         cost = "No price"
+        equivalent = f"{p['unpriced_calls']:,} unpriced calls"
+    else:
+        cost = "$0.00"
     cache = _usage_cache(p)
     tiles = (("Calls", f"{p['calls']:,}", join((failures, latency))),
              ("Tokens", usage.tokens(_usage_tokens(p)),
