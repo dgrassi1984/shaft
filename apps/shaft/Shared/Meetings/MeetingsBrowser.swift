@@ -164,7 +164,8 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         let query = filter.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return store.meetings }
         return store.meetings.filter { meeting in
-            [meeting.displayTitle, meeting.account ?? "Unfiled", meeting.state == "ready" ? "" : meeting.state]
+            [meeting.displayTitle, meeting.account ?? (meeting.needsAccount ? "Needs an account" : "Unfiled"),
+             meeting.state == "ready" ? "" : meeting.state]
                 .contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
@@ -191,7 +192,8 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             if ids.count == 1, let id = ids.first, let meeting = store.meetings.first(where: { $0.id == id }) {
                 if let aliases, !aliases.isEmpty {
                     Menu("File Under") {
-                        if meeting.account == nil, let suggestion = meeting.accountSuggestion {
+                        if meeting.account == nil, let suggestion = meeting.accountSuggestion,
+                           aliases.contains(suggestion.account) {
                             Button("File Under \(suggestion.account) (Suggested)") {
                                 Task { await store.file(meeting.id, account: suggestion.account, title: nil) }
                             }
