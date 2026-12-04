@@ -100,10 +100,10 @@ def backend(model: str) -> str:
     from . import cloudllm, planchannel, selfhosted
     if prefix := planchannel.prefix(model):
         return prefix
+    if selfhosted.serves(model):        # before the cloud models, as the broker routes it
+        return "selfhosted"
     if model in cloudllm.CLOUD_MODELS:
         return "openrouter" if model.startswith("openrouter/") else "custom" if model.startswith("custom/") else "claude"
-    if selfhosted.serves(model):
-        return "selfhosted"
     if model and model == config_values(_template_text()).get("LLM_MODEL"):
         return "local"
     return "other"
@@ -201,7 +201,8 @@ def fields(name: str) -> list[dict]:
             f["value"] = "(set, hidden)" if values.get(key) else "(empty)"
         if key == "LLM_MODEL":
             f["choices"] = [c["model"] for c in model_choices()]
-            f["groups"] = {m: backend_label(backend(m)) for m in f["choices"]}     # the web page groups them by backend
+            # The web page groups them by backend; the current value too, which may be a model no longer listed
+            f["groups"] = {m: backend_label(backend(m)) for m in f["choices"] + [f["value"]] if m}
         elif key == "LLM_REASONING_EFFORT" and efforts is not None:
             f["choices"] = list(efforts)
         elif key == "VOICE_MODE":
