@@ -55,7 +55,8 @@ import SwiftUI
 ///     wizard [name <n>|model <m>|create|cancel]  act on the wizard as its controls do, then log where it is
 ///     deleteinstance <name>         Settings → Instances → Delete… once the name is typed (the loopback call)
 ///     statusitem <name>             the menu bar extra (Meeting) as drawn, to <name>.png
-///     pretendrecording online|inperson|off  the recorder's state as while recording, no capture: for drawing checks
+///     pretendrecording online|inperson|off [<seconds>]  the recorder's state as while recording, no capture, begun that
+///                                   many seconds ago (0 if none: 3590 crosses the hour 10 s later): for drawing checks
 ///     suggestion calendar|calendarjoin|call|off [| <name>]  the meeting suggestion panel with a made-up meeting (calendarjoin: with a Meet link) or call (kept up
 ///                                   until off), drawn to <name>.png when a name is given
 ///     micapps                       log every process Core Audio lists (input/output running) and the call apps found
@@ -271,7 +272,10 @@ enum MacDevDriver {
             try? rep.representation(using: .png, properties: [:])?.write(to: url)
             log("statusitem \(Int(view.bounds.width))x\(Int(view.bounds.height)) \(url.path)")
         case "pretendrecording":
-            delegate.meetings.pretendRecording(online: rest == "off" ? nil : rest == "online")
+            let words = rest.split(separator: " ")
+            let mode = words.first.map(String.init) ?? "off"
+            delegate.meetings.pretendRecording(online: mode == "off" ? nil : mode == "online",
+                                               elapsed: words.dropFirst().first.flatMap { TimeInterval($0) } ?? 0)
             log("recording=\(delegate.meetings.isRecording) since=\(delegate.meetings.recordingStarted.map { "\($0)" } ?? "-")")
         case "micapps":
             log("audio processes: " + MeetingCallDetector.describeAll().joined(separator: "; "))

@@ -203,15 +203,15 @@ final class MeetingRecorder {
     @ObservationIgnored private var pretendLevels: (mic: Float, system: Float)?
 
     /// The recording state alone, with no capture and no file, for the dev driver's drawing checks
-    /// (MacDevDriver `pretendrecording`); nil ends it.
-    func pretendRecording(online: Bool?) {
+    /// (MacDevDriver `pretendrecording`), begun `elapsed` seconds ago; nil ends it.
+    func pretendRecording(online: Bool?, elapsed: TimeInterval = 0) {
         guard capture == nil, !starting else { return }      // a real recording is never pretended away
         recordingTimer?.invalidate()
         recordingTimer = nil
         recordedSeconds = 0
         pretendLevels = online == nil ? nil : (0.55, 0.35)
         guard let online else { return phase = .idle }
-        let started = Date()
+        let started = Date().addingTimeInterval(-elapsed)
         phase = .recording(started: started, online: online)
         startClock(from: started)
     }

@@ -12,6 +12,7 @@ enum SidebarPlace: Hashable {
 /// The sidebar's Meetings row: while this device records, a red mark and the time since the recording started, so the
 /// recording is in sight from any chat; while the server transcribes a meeting, a spinner (with the count past one); and
 /// the transcribed meetings no account holds yet, a count to file.
+/// The timer updates on its own and keeps the same width at the hour.
 struct MeetingsRow: View {
     var recordingSince: Date?
     /// The server's marks (the chat list's `meetings`); nil from a server before them.
@@ -26,9 +27,8 @@ struct MeetingsRow: View {
                 if let recordingSince {
                     HStack(spacing: 4) {
                         Image(systemName: "record.circle.fill").foregroundStyle(Color.danger)
-                        // A timer text redraws itself: no TimelineView in a list row.
-                        Text(recordingSince, style: .timer)
-                            .font(.caption.monospacedDigit())
+                        SteadyTimerText(since: recordingSince)
+                            .font(.caption)
                             .foregroundStyle(Color.danger)
                     }
                     .accessibilityElement(children: .ignore)

@@ -31,13 +31,41 @@ struct MacLayoutPinTests {
         let zeroed = try #require(source.range(of: ".frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)"))
         let column = try #require(source.range(of: "navigationSplitViewColumnWidth(min: MacRoot.splitChatMinimum"))
         let stack = try #require(source.range(of: "NavigationStack(path: $state.path) {"))
-        // On the stack itself (the first modifier after its closing brace, only comments between), not on a view in
-        // it, and inside the column's own width.
+        // The frame wraps the stack and its inset, inside the column's own width.
         let stackEnd = try #require(source.range(of: "\n            }\n", range: stack.upperBound..<zeroed.lowerBound))
-        let between = source[stackEnd.upperBound..<zeroed.lowerBound].split(separator: "\n")
+        let contentEnd = try #require(source.range(of: "\n            }\n", options: .backwards,
+                                                   range: stack.upperBound..<zeroed.lowerBound))
+        let between = source[contentEnd.upperBound..<zeroed.lowerBound].split(separator: "\n")
         #expect(between.map { $0.trimmingCharacters(in: .whitespaces) }.allSatisfy { $0.isEmpty || $0.hasPrefix("//") })
         #expect(!source[stack.upperBound..<stackEnd.lowerBound].contains(".frame(minWidth: 0"))
         #expect(zeroed.upperBound < column.lowerBound)
+    }
+
+    /// Bug (2026-12-04): the recording pill widened at 1:00:00 and changed the detail column's least until AppKit crashed.
+    @Test func theRecordingPillNeverReachesTheColumnsLeast() throws {
+        let source = try source("macOS/MacRoot.swift")
+        let stack = try #require(source.range(of: "NavigationStack(path: $state.path) {"))
+        let column = try #require(source.range(of: "navigationSplitViewColumnWidth(min: MacRoot.splitChatMinimum",
+                                                range: stack.upperBound..<source.endIndex))
+        let detail = source[stack.upperBound..<column.lowerBound]
+        let inset = try #require(detail.range(of: "\n            .safeAreaInset(edge: .top"))
+        let insetEnd = try #require(detail.range(of: "\n            }\n", range: inset.upperBound..<detail.endIndex))
+        let zeroed = try #require(detail.range(of: ".frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)"))
+        #expect(detail[inset.upperBound..<insetEnd.lowerBound].contains("RecordingPill("))
+        #expect(insetEnd.upperBound < zeroed.lowerBound)
+    }
+
+    /// Bug (2026-12-04): SwiftUI's timer text widened when the recording reached an hour.
+    @Test func recordingTimersKeepTheirWidthAtTheHour() throws {
+        let pill = "Shared/Meetings/RecordingPill.swift"
+        let timer = #"\bText\s*\([^,]+,\s*style:\s*\.timer\b"#
+        for path in [pill, "Shared/Root/SidebarPlace.swift", "macOS/Meetings/MeetingsWindow.swift"] {
+            var view = try source(path)
+            if path == pill {
+                view = view.replacingOccurrences(of: ".accessibilityValue(Text(since, style: .timer))", with: "")
+            }
+            #expect(view.range(of: timer, options: .regularExpression) == nil, "\(path)")
+        }
     }
 
     /// The split views count an open inspector twice: a chat column minimum of the full 380 ran all three columns off
