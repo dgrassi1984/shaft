@@ -164,15 +164,15 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         let query = filter.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return store.meetings }
         return store.meetings.filter { meeting in
-            [meeting.displayTitle, meeting.account ?? "Unfiled", meeting.state == "ready" ? "" : meeting.state]
+            [meeting.displayTitle, meeting.account ?? (meeting.needsAccount ? "Needs an account" : "Unfiled"),
+             meeting.state == "ready" ? "" : meeting.state]
                 .contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
 
     private var list: some View {
         List(selection: $selection) {
-            // By day (Today, Yesterday, This Week, then by month): a list of recordings is read by when they were.
-            ForEach(MeetingPresentation.daySections(filtered), id: \.title) { section in
+            ForEach(MeetingPresentation.sections(filtered), id: \.title) { section in
                 Section(section.title) {
                     ForEach(section.meetings) { meeting in
                         row(meeting)
@@ -190,6 +190,30 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         #endif
         .contextMenu(forSelectionType: String.self) { ids in
             if ids.count == 1, let id = ids.first, let meeting = store.meetings.first(where: { $0.id == id }) {
+                if let aliases, !aliases.isEmpty {
+                    Menu("File Under") {
+                        if meeting.account == nil, let suggestion = meeting.accountSuggestion,
+                           aliases.contains(suggestion.account) {
+                            Button("File Under \(suggestion.account) (Suggested)") {
+                                Task { await store.file(meeting.id, account: suggestion.account, title: nil) }
+                            }
+                            Divider()
+                        }
+                        ForEach(aliases, id: \.self) { alias in
+                            Button {
+                                Task { await store.file(meeting.id, account: alias, title: nil) }
+                            } label: {
+                                if alias == meeting.account {
+                                    Label(alias, systemImage: "checkmark")
+                                } else {
+                                    Text(alias)
+                                }
+                            }
+                            .disabled(alias == meeting.account)
+                        }
+                    }
+                    .disabled(store.mutating)
+                }
                 CopyMeetingReference(meeting: meeting)
                 CopyMeetingTranscript(id: id, available: meeting.state == "ready" && meeting.hasTranscript == true,
                                       store: store)
@@ -408,8 +432,13 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                     Text(meetingStateLabel(meeting)).foregroundStyle(color)
                 } else if let account = meeting.account {
                     Text(account).foregroundStyle(Color.textSecondary)
-                } else {
-                    Text("Unfiled").foregroundStyle(Color.textTertiary)
+                } else if meeting.needsAccount {
+                    HStack(spacing: Design.Space.s4) {
+                        Image(systemName: "tray.and.arrow.down")
+                            .accessibilityHidden(true)
+                        Text("Needs an account")
+                    }
+                    .foregroundStyle(Color.brand)
                 }
                 if meeting.account == nil, meeting.accountSuggestion != nil {
                     Circle().fill(Color.brand).frame(width: 6, height: 6)

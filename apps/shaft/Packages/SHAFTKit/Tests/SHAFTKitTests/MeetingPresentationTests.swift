@@ -3,14 +3,40 @@ import Testing
 @testable import SHAFTKit
 
 struct MeetingPresentationTests {
-    private static func meeting(_ id: String, _ started: String, state: String = "ready") throws -> Meeting {
+    private static func meeting(_ id: String, _ started: String, state: String = "ready",
+                                account: String? = nil) throws -> Meeting {
         let json = """
         {"id": "\(id)", "title": "\(id)", "created": "\(started)", "started": "\(started)", "ended": null,
-         "mode": "online", "device": "example", "account": null, "state": "\(state)", "error": null, "size": 10,
+         "mode": "online", "device": "example", "account": \(account.map { "\"\($0)\"" } ?? "null"),
+         "state": "\(state)", "error": null, "size": 10,
          "sha256": null, "ext": "m4a", "channels": null, "chunk_size": 8388608, "chunks_received": [],
          "processed_with": null}
         """
         return try SHAFTJSON.decoder().decode(Meeting.self, from: Data(json.utf8))
+    }
+
+    @Test func sectionsPutProgressAndFilingBeforeDaysAndIncludeEachMeetingOnce() throws {
+        let now = try #require(SHAFTJSON.parseStamp("2026-12-01T13:00:00+01:00"))
+        let meetings = try [
+            Self.meeting("filed", "2026-12-01T12:00:00+01:00", account: "example"),
+            Self.meeting("queued", "2026-12-01T11:00:00+01:00", state: "queued"),
+            Self.meeting("unfiled", "2026-12-01T10:00:00+01:00"),
+            Self.meeting("uploading", "2026-12-01T09:00:00+01:00", state: "uploading"),
+            Self.meeting("olderUnfiled", "2026-11-30T12:00:00+01:00"),
+            Self.meeting("processing", "2026-11-30T11:00:00+01:00", state: "processing", account: "example"),
+            Self.meeting("failed", "2026-11-30T10:00:00+01:00", state: "failed"),
+        ]
+        let sections = MeetingPresentation.sections(meetings, now: now, calendar: Self.calendar)
+        #expect(sections.map(\.title) == ["In Progress", "To File", "Today", "Yesterday"])
+        #expect(sections.map { $0.meetings.map(\.id) }
+                == [["queued", "uploading", "processing"], ["unfiled", "olderUnfiled"], ["filed"], ["failed"]])
+    }
+
+    @Test func sectionsOmitEmptySections() throws {
+        let now = try #require(SHAFTJSON.parseStamp("2026-12-01T13:00:00+01:00"))
+        let filed = try Self.meeting("filed", "2026-12-01T12:00:00+01:00", account: "example")
+        #expect(MeetingPresentation.sections([filed], now: now, calendar: Self.calendar).map(\.title) == ["Today"])
+        #expect(MeetingPresentation.sections([], now: now, calendar: Self.calendar).isEmpty)
     }
 
     private static var calendar: Calendar {

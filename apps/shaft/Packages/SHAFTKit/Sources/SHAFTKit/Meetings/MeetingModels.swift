@@ -31,6 +31,9 @@ public struct Meeting: Decodable, Sendable, Equatable, Identifiable {
     public let hasTranscript: Bool?
     public let transcript: MeetingTranscript?
 
+    /// The sidebar's "to file" count predicate. Keep in step with counts() in supervisor/meetings.py.
+    public var needsAccount: Bool { state == "ready" && account == nil }
+
     public struct Progress: Decodable, Sendable, Equatable {
         public let stage: String
         public let fraction: Double
