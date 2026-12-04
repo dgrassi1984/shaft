@@ -235,7 +235,9 @@ enum MacDevDriver {
             case "name": setup.edit { $0.instanceName = words.count > 1 ? words[1] : "" }
             case "model": setup.edit { $0.model = words.count > 1 ? words[1] : "" }
             case "create": setup.steps.createInstance(store: model.session?.store, setup: setup)
-            case "cancel": if let session = model.session { setup.finishWizard(session) }
+            case "cancel":                          // SetupWizard.cancelAdding: on the new instance once it exists
+                if let name = setup.state.createdInstance { model.openChat = ChatTarget(instance: name) }
+                if let session = model.session { setup.finishWizard(session) }
             default: break
             }
             try? await Task.sleep(for: .milliseconds(300))

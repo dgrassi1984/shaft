@@ -295,7 +295,7 @@ struct MacChats: View {
             state.menu.publish(MacMenu.Snapshot())
         }
         .onChange(of: MacMenu.snapshot(state), initial: true) { _, now in state.menu.publish(now) }
-        .onChange(of: store.instances.map(\.name)) { restore() }
+        .onChange(of: store.instances.map(\.name) + store.paused.map(\.name)) { restore() }
         .onChange(of: model.openChat) { restore() }
         // Threads read: the default named by its thread, an ended thread given way.
         .onChange(of: store.threadStates) { settle() }
@@ -376,6 +376,12 @@ struct MacChats: View {
             state.open(ChatSelection(target.instance, target.ref))
             state.bringForward()
             return
+        }
+        // The instance shown was deleted (Settings → Instances): its chat goes. A paused one stays: it still answers.
+        if let shown = state.selection?.instance, store.loaded,
+           !store.instances.contains(where: { $0.name == shown }), !store.paused.contains(where: { $0.name == shown }) {
+            state.path.removeAll()
+            state.selection = nil
         }
         guard state.selection == nil, !store.instances.isEmpty else { return }
         let names = store.instances.map(\.name)

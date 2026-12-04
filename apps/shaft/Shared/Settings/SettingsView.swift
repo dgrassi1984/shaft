@@ -432,14 +432,17 @@ private struct InstancesPane: View {
     }
 
     /// Every instance, running or paused, by name: the sidebar's rows and those it hides while paused.
-    private func rows(_ store: InstancesStore) -> [(name: String, paused: Bool, detail: String)] {
+    /// `allPaused`: listed by the server as "paused by you" while not paused on its own, which is the pause of every
+    /// instance (`shaft pause` with no name): its own Pause would add an individual pause that outlives that one.
+    private func rows(_ store: InstancesStore) -> [(name: String, paused: Bool, allPaused: Bool, detail: String)] {
         let paused = Set(store.paused.map(\.name))
         var rows = store.instances.filter { !paused.contains($0.name) }.map { row in
-            (name: row.name, paused: row.state == "paused",
-             detail: [row.state == "paused" ? String(localized: "Paused (all instances)") : row.state, row.model]
-                .filter { !$0.isEmpty && $0 != "?" }.joined(separator: " · "))
+            let all = row.state == "paused by you"
+            return (name: row.name, paused: false, allPaused: all,
+                    detail: [all ? String(localized: "Paused with all instances") : row.state, row.model]
+                        .filter { !$0.isEmpty && $0 != "?" }.joined(separator: " · "))
         }
-        rows += store.paused.map { (name: $0.name, paused: true, detail: String(localized: "Paused")) }
+        rows += store.paused.map { (name: $0.name, paused: true, allPaused: false, detail: String(localized: "Paused")) }
         return rows.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -461,10 +464,12 @@ private struct InstancesPane: View {
                             }
                             Spacer()
                             if busy == row.name { ProgressView().controlSize(.small) }
-                            Button(row.paused ? "Resume" : "Pause") { setPaused(store, row.name, !row.paused) }
-                                .foregroundStyle(Color.brand)
-                                .rowTextButton()
-                                .disabled(busy != nil)
+                            if !row.allPaused {
+                                Button(row.paused ? "Resume" : "Pause") { setPaused(store, row.name, !row.paused) }
+                                    .foregroundStyle(Color.brand)
+                                    .rowTextButton()
+                                    .disabled(busy != nil)
+                            }
                             Menu {
                                 Button("Settings…") { settingsOf = InstanceTarget(name: row.name) }
                                 #if os(macOS)
@@ -606,7 +611,9 @@ private struct DeleteInstanceSheet: View {
                 dismiss()
             } catch {
                 let api = APIError.from(error)
-                failure = api?.status == 404 && api?.code != "not_found"
+                // A server from before the route says "Nothing at …" (404 not_found, as for an unknown instance,
+                // which says "No instance named …").
+                failure = api?.status == 404 && api?.message.hasPrefix("No instance named") != true
                     ? String(localized: "This needs a newer SHAFT server: update it from Settings → Server.")
                     : api?.message ?? error.localizedDescription
             }

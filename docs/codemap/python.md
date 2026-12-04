@@ -144,6 +144,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_api.py` | `KeepingStringIO`, `FakeProc`, `ApiTest`, `InterjectTest`, `LongReplyTest`, `InboxDoorbellTest`, `ConversationIdTest`, `StreamHeardTest`, `TailscaleLookupTest`, `OutsideTheGuiSessionTest` | `fake_run_agent` |
 | `supervisor/tests/test_apns.py` | `APNsTest` | `unb64`, `raw_to_der` |
 | `supervisor/tests/test_app_api.py` | `StubApns`, `AppTest`, `ChoiceAnswerTest`, `CyclesTest`, `AuthTest`, `PairingTest`, `FeedTest`, `LongPollTest`, `SendTest`, `SeenTest`, `FeedbackTest`, `DocsTest`, `PushTest`, `FixturesTest` | `turn`, `html_keys`, `json_keys`, `write_or_check_fixtures` |
+| `supervisor/tests/test_app_api_delete.py` | `DeleteInstanceTest`, `SetupModelsTest` | — |
 | `supervisor/tests/test_app_api_live_state.py` | `LiveStateTest`, `PausedSidebarTest` | — |
 | `supervisor/tests/test_app_api_settings.py` | `SettingsTest` | — |
 | `supervisor/tests/test_app_api_setup.py` | `SetupTest`, `CreateTest`, `DrivesTest`, `SecretTest`, `TelegramTest`, `ProviderTest`, `AutonomyTest`, `AccessTest`, `HelloTest`, `BearerTest`, `LocalOnlyTest`, `UnpairedMeanwhileTest`, `SetupFixturesTest` | — |

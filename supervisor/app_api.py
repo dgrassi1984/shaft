@@ -1533,15 +1533,15 @@ def _delete_instance(req: Request, n: str) -> Response:
 
 def _setup_models(req: Request) -> Response:
     """What a new instance may run on (Settings → Instances → New instance…): the model setting's shape (§5) without
-    an instance. `value`, the one suggested: the model the first instance runs on, else the first choice."""
+    an instance. Suggest the first instance's model if it is offered, or the first choice."""
     from . import core, opconfig, planchannel
     choices = [{"model": c["model"], "label": c["label"], "backend": c["backend"]} for c in opconfig.model_choices()]
     for c in choices:
         c["name"] = planchannel.unprefix(c["model"]) if c["backend"] in planchannel.PROVIDERS else c["model"]
     names = core.instance_names()
-    value = (core.instance_config(names[0]).get("LLM_MODEL", "") if names else "") or (choices[0]["model"] if choices else "")
-    if value and value not in [c["model"] for c in choices]:
-        choices.append({"model": value, "label": value, "backend": opconfig.backend(value), "name": value})
+    value = core.instance_config(names[0]).get("LLM_MODEL", "") if names else ""
+    if not any(c["model"] == value for c in choices):
+        value = choices[0]["model"] if choices else ""
     backends = {}
     for c in choices:
         backends.setdefault(c["backend"], {"id": c["backend"], "label": opconfig.backend_label(c["backend"])})
@@ -1584,6 +1584,12 @@ def _setup_instance(req: Request) -> Response:
         raise Refusal(400, "bad_request", f"drive must be the drive's text, at most {DRIVE_MAX} characters.")
     if not isinstance(data["autonomy"], str) or data["autonomy"] not in AUTONOMY:
         raise Refusal(400, "bad_request", "autonomy must be own or talk.")
+    if opconfig.base_url_for(model) is None:
+        raise Refusal(400, "bad_request", f"{model!r} is not a model an instance may run on.")
+    try:
+        core.config_set_line("LLM_MODEL", model)
+    except ValueError as e:
+        raise Refusal(400, "bad_request", str(e)) from None
     who = _who(req)
     log(f"{who}: operator set up instance {name}")
     done: list[str] = []

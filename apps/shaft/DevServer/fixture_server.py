@@ -180,6 +180,11 @@ def setup(base: Path, port: int):
     from supervisor import app_api
     # The instances `new` finished (the real check reads the mind store's creation commit, which the fake `new` makes
     # no git store for): a retry of the wizard finishes those, and refuses one `new` left halfway.
+    # The models `provider use` configured (faked below, never in .env): accepted as the real verb's would be once the
+    # services restarted on them.
+    real_base_url_for = opconfig.base_url_for
+    mock.patch.object(opconfig, "base_url_for", side_effect=lambda model: "broker" if model in (
+        _read_json(setup_state).get("provider") or {}).get("models", []) else real_base_url_for(model)).start()
     mock.patch.object(app_api, "_unfinished", side_effect=lambda name: None if name in _read_json(setup_state).get(
         "created", []) else "its memory store was never made").start()
 

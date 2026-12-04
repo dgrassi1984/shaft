@@ -95,11 +95,21 @@ class SetupModelsTest(LocalTest):
         self.assertEqual(set(answer), {"value", "choices", "backend", "backends"})
         self.assertIsNone(core.instance_config("wisp").get("LLM_MODEL"))     # none set: the first choice
         self.assertEqual(answer["value"], answer["choices"][0]["model"])
-        with mock.patch.object(core, "instance_config", return_value={"LLM_MODEL": "someone/else"}):
+        offered = answer["choices"][1]
+        with mock.patch.object(core, "instance_config", return_value={"LLM_MODEL": offered["model"]}):
             set_one = self.get("/app/v1/setup/models")
-        self.assertEqual(set_one["value"], "someone/else")                    # not listed: added, never dropped
-        self.assertIn("someone/else", [c["model"] for c in set_one["choices"]])
+        self.assertEqual(set_one["value"], offered["model"])
+        self.assertEqual(set_one["backend"], offered["backend"])
+        self.assertEqual(set_one["choices"], answer["choices"])
         self.assertIn(answer["value"], [c["model"] for c in answer["choices"]])
         self.assertTrue(all({"model", "label", "backend", "name"} <= set(c) for c in answer["choices"]))
         self.assertEqual({b["id"] for b in answer["backends"]}, {c["backend"] for c in answer["choices"]})
         self.assertEqual(answer["backend"], next(c["backend"] for c in answer["choices"] if c["model"] == answer["value"]))
+
+    def test_retired_model_uses_the_first_choice_without_adding_the_retired_model(self):
+        from supervisor import core
+        answer = self.get("/app/v1/setup/models")
+        with mock.patch.object(core, "instance_config", return_value={"LLM_MODEL": "claude-retired"}):
+            set_one = self.get("/app/v1/setup/models")
+        self.assertEqual(set_one["value"], answer["choices"][0]["model"])
+        self.assertEqual(set_one["choices"], answer["choices"])

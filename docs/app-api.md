@@ -323,8 +323,9 @@ The server runs `shaft kill <n> --wait 120` to pause the instance and stop its w
 output line or its timeout message. Deletion always keeps an archive with `RESTORE.md` inside.
 
 Success returns `200` with `{"deleted": "<n>", "archive": str or null}`. `archive` is the archive's path relative to the
-project (`.supervisor/deleted/<n>-<stamp>.tar.gz`, from the verb's last line), null when that line was not found. The
-next `GET /app/v1/instances` omits the deleted instance. The Mac app's Settings → Instances sends it through its
+project (`.supervisor/deleted/<n>-<stamp>.tar.gz`, with a suffix such as `-2` before `.tar.gz` on a name collision).
+It is null when the verb's last line gives no archive path. The next `GET /app/v1/instances` omits the deleted
+instance. The Mac app's Settings → Instances sends it through its
 loopback client after the operator types the name.
 
 ## 4. The feed
@@ -1713,13 +1714,14 @@ It does not send the opening: that is `/setup/hello/<n>`, the wizard's last step
 
 `name`, `operator` and `model` are one non-empty line each (`name` at most 31 characters; `shaft new` checks the
 rest: lowercase letters, digits and `-`, not `operator`, not taken). `drive` is the drive's text, at most 20000
-characters. `autonomy` is `"own"` or `"talk"`.
+characters. `autonomy` is `"own"` or `"talk"`. If the config writer would reject the model, the route returns
+`400 bad_request` before it runs any command. Both use `opconfig.base_url_for` to check model availability.
 
 Success: `{"instance": str, "done": ["new", "config", "drive"], "paused": bool}`. A refused step answers
 `409 refused` with that verb's message and `done`, the steps already completed, inside `error`:
 
 ```json
-{"error": {"code": "refused", "message": "refused: LLM_MODEL: no such model", "done": ["new"]}}
+{"error": {"code": "refused", "message": "refused: drive.md changed since you looked: reload it", "done": ["new", "config"]}}
 ```
 
 An instance whose `new` succeeded stays created (and paused); the app shows the message and lets the operator fix the
@@ -1730,10 +1732,10 @@ choice is left as it is (§18.9 changes it). Any other existing name is `new`'s 
 
 #### `GET /setup/models`
 
-What a new instance may run on, for the Mac app's Settings → Instances → New Instance… (the wizard's instance steps
-on a server already set up, with no Model step): the same `{value, choices, backend, backends}` as a settings
-`model` (§5), where `value` is the model suggested — the first instance's `LLM_MODEL`, else the first choice — and is
-always among `choices`. The app sends the one picked as `/setup/instance`'s `model`.
+Returns the same `{value, choices, backend, backends}` as a settings `model` (§5).
+`choices` lists the models from `opconfig.model_choices`. If the first instance's `LLM_MODEL` appears in
+`choices`, `value` suggests that model. Otherwise, `value` suggests the first choice. If the list is empty,
+`value` is an empty string and `backend` is null. The Mac app sends the selected model to `/setup/instance`.
 
 ### 18.2 `GET /setup/drives`
 

@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -412,6 +413,38 @@ class DeleteTest(unittest.TestCase):
         self.assertEqual(said[-1], f"archive: {archives[0]} (RESTORE.md inside)")
         with self.assertRaises(delete.Refused):      # and once it is gone, there is nothing to delete
             delete.delete("kdx")
+
+    def test_delete_refuses_if_another_delete_finished_before_it_takes_the_lock(self):
+        archives = self.sup / delete.ARCHIVES
+        first = archives / "kdx-20261204-120000.tar.gz"
+        original = None
+
+        def finish_first(name):
+            nonlocal original
+            with mock.patch.object(kill, "running", return_value=[]):
+                self.assertEqual(delete.delete(name, say=lambda _: None), 0)
+            original = first.read_bytes()
+            return []
+
+        # The second delete has passed its first find when the first delete runs to completion.
+        with mock.patch.object(kill, "running", side_effect=finish_first), mock.patch.object(delete, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 4, 12)
+            with self.assertRaisesRegex(delete.Refused, "no instance named 'kdx', it was just deleted"):
+                delete.delete("kdx")
+        self.assertEqual(list(archives.iterdir()), [first])
+        self.assertEqual(first.read_bytes(), original)
+        self.assertFalse((self.sup / "paused-kdx").exists())
+
+    def test_archive_collision_keeps_the_first_and_names_the_second_in_restore(self):
+        found = delete.find("kdx")
+        first = delete.archive(found, "20261204-120000")
+        original = first.read_bytes()
+        second = delete.archive(found, "20261204-120000")
+        self.assertEqual(second, first.with_name("kdx-20261204-120000-2.tar.gz"))
+        self.assertEqual(first.read_bytes(), original)
+        with tarfile.open(second) as tar:
+            restore = tar.extractfile("RESTORE.md").read().decode()
+        self.assertIn(f"tar -xzf .supervisor/deleted/{second.name} ", restore)
 
     def test_delete_removes_ledger_mirror_and_served_records(self):
         """A recreated instance inherited the old ledger copy and fingerprints."""

@@ -142,9 +142,14 @@ class FixtureSetupTest(unittest.TestCase):
                                                                "model": "codex/gpt-6-astra", "drive": drives[0]["text"],
                                                                "autonomy": "own"})
                 self.assertEqual(again["done"], ["new", "config", "drive"])
-                err = api("/app/v1/setup/instance", "POST", {"name": "wisp", "operator": "Ada", "model": "m",
-                                                             "drive": "d", "autonomy": "own"}, expected=409)
+                err = api("/app/v1/setup/instance", "POST", {"name": "wisp", "operator": "Ada",
+                                                             "model": "codex/gpt-6-astra", "drive": "d",
+                                                             "autonomy": "own"}, expected=409)
                 self.assertIn("already exists", err["error"]["message"])
+                err = api("/app/v1/setup/instance", "POST", {"name": "other", "operator": "Ada", "model": "m",
+                                                             "drive": "d", "autonomy": "own"}, expected=400)
+                self.assertIn("not a model an instance may run on", err["error"]["message"])   # refused before `new`
+                self.assertFalse((core.INSTANCES / "other").exists())
 
                 # Access (the wizard's non-Google rows): nothing granted yet; then a folder, the browser, web search
                 # and a Telegram bot, each answered with the fresh access.

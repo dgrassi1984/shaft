@@ -209,6 +209,19 @@ extension MacSetupTests {
         #expect(setup.route == .session)
         #expect(setup.state == SetupState())
         #expect(try SetupStateStore(defaults: defaults).load() == SetupState())
+
+        // Review fix: the pairing lost mid-add (unpaired, revoked) gives the add up: the gate shows how to pair again,
+        // never a wizard stuck past Install with nothing to reach.
+        setup.addInstance(session)
+        #expect(setup.route == .wizard)
+        let unpaired = SHAFTSession(pairing: PairingStore(store: MemoryCredentialStore()),
+                                    outbox: try Outbox(directory: root.appending(path: "outbox2")),
+                                    drafts: DraftStore(directory: root.appending(path: "drafts2")))
+        #expect(unpaired.store == nil)
+        setup.update(unpaired)
+        #expect(!setup.state.adding)                       // no ~/SHAFT in this home: the first-run wizard, from Welcome
+        #expect(setup.state.step == .welcome)
+        #expect(try SetupStateStore(defaults: defaults).load() == SetupState())
         #expect(runner.shaftCalls.isEmpty)
     }
 }
