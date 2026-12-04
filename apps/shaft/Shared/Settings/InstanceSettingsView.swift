@@ -7,7 +7,7 @@ import SwiftUI
 /// An instance's settings, one pane per job, as the app's Settings: a sidebar of panes beside the pane open in a wide
 /// sheet on the Mac and an iPad; on an iPhone the same list pushes each pane.
 enum InstanceSettingsPane: String, CaseIterable, Identifiable {
-    case general, model, voice, access, watches, server
+    case general, model, usage, voice, access, watches, server
 
     var id: String { rawValue }
 
@@ -18,6 +18,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: "General"
         case .model: "Model"
+        case .usage: "Usage"
         case .voice: "Voice"
         case .access: "Access"
         case .watches: "Watches"
@@ -29,6 +30,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: String(localized: "General")
         case .model: String(localized: "Model")
+        case .usage: String(localized: "Usage")
         case .voice: String(localized: "Voice")
         case .access: String(localized: "Access")
         case .watches: String(localized: "Watches")
@@ -40,6 +42,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: "gearshape.fill"
         case .model: "cpu.fill"
+        case .usage: "chart.bar.xaxis"
         case .voice: "waveform"
         case .access: "lock.shield.fill"
         case .watches: "eye.fill"
@@ -51,6 +54,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: .gray
         case .model: .purple
+        case .usage: .teal
         case .voice: .pink
         case .access: .blue
         case .watches: .orange
@@ -219,6 +223,7 @@ struct InstanceSettingsView: View {
             switch pane {
             case .general: general(settings)
             case .model: model(settings)
+            case .usage: UsagePane(store: store)
             case .voice: VoiceSettingsSection(store: store, client: instances.client, settings: settings, model: voice)
             case .access:
                 InstanceAccessSection(client: instances.client, instance: store.instance,
@@ -339,7 +344,6 @@ struct InstanceSettingsView: View {
                 .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
-        UsageSection(store: store)
     }
 
     @ViewBuilder

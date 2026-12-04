@@ -63,6 +63,8 @@ import SwiftUI
 ///                                   in memory, never written to the app's saved preferences
 ///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, instances,
 ///                                   server, serverKeys, device), drawn off screen at 760×560 to <name>.png
+///                                   (SHAFT_DEV_SETTINGS_HEIGHT sets a taller window); instancesettingsshot <instance>
+///                                   <pane> | <name> the same for an instance's settings
 ///     blocks                        log each code block and table: its frame and how wide its text is
 ///     scrollblock <n> <x>           scroll the n-th block sideways to x
 ///     wheelblock <n> <dx> <dy>      a wheel gesture over the n-th block's text; logs where the block and the feed went
@@ -360,7 +362,9 @@ enum MacDevDriver {
                 root = AnyView(MacSettings(model: model, setup: delegate.setup, updates: delegate.updates))
             }
             UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
-            let offscreen = OffscreenWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 780, height: 600),
+            // SHAFT_DEV_SETTINGS_HEIGHT: a taller window, to draw a long pane (Usage) whole.
+            let height = Double(ProcessInfo.processInfo.environment["SHAFT_DEV_SETTINGS_HEIGHT"] ?? "") ?? 600
+            let offscreen = OffscreenWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 780, height: height),
                                             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                                             backing: .buffered, defer: false)
             offscreen.isReleasedWhenClosed = false

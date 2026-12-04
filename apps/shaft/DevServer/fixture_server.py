@@ -1076,7 +1076,7 @@ def seed(base: Path, web, web_chat, messages) -> None:
                    "next_cycle": "a cycle is running and read its inbox when it began: this starts the next one once it ends"},
         "wisp": {"state": "idle", "model": "qwen3.6-35b", "next_cycle": "for wisp's next cycle, which this starts now"},
         "ada": {"state": "sleeping", "since": "until 18:30", "model": "qwen3.6-35b"}}, indent=1))
-    # The Model pane's Usage section (usage.py): tundra on the cloud model, earlier on a Codex plan; ada's calls on the
+    # The Usage pane (usage.py): tundra on the cloud model, earlier on a Codex plan; ada's calls on the
     # Codex plan, and the plan's 5-hour and weekly windows as the runner saves them. Instances start on the cloud model.
     from supervisor import cloudllm
     cloud = cloudllm.CLOUD_MODELS[0]
@@ -1092,6 +1092,27 @@ def seed(base: Path, web, web_chat, messages) -> None:
                                 "output_tokens": out, "cached_input_tokens": cached, "usd": usd,
                                 "unpriced": usd is None, "seconds": 5.0, "stop_reason": "tool_calls",
                                 "error": None}) + "\n")
+        # Thirty days of a busier history for ada, so the Usage pane's charts have a shape: a plan model most days,
+        # a cheap cloud model on some, a third now and then, a few failures, quiet weekends.
+        import random
+        rng = random.Random(7)
+        for day in range(1, 30):
+            weekend = (now - timedelta(days=day)).weekday() >= 5
+            for k in range(rng.randint(1, 3) if weekend else rng.randint(4, 12)):
+                model = "codex/gpt-6.2-sol" if k % 4 else (cloud if day % 3 else "openrouter/deepseek/deepseek-v4.1-flash")
+                prompt = rng.randint(40_000, 120_000)
+                f.write(json.dumps({"ts": ts(day * 1440 + rng.randint(0, 600)), "instance": "ada", "model": model,
+                                    "input_tokens": prompt, "output_tokens": rng.randint(100, 3_000),
+                                    "cached_input_tokens": int(prompt * rng.uniform(0.55, 0.97)),
+                                    "usd": None if model.startswith("codex/") else round(prompt * 2e-7, 6),
+                                    "unpriced": model.startswith("codex/"), "seconds": round(rng.uniform(2, 40), 1),
+                                    "stop_reason": "tool_calls",
+                                    "error": "timeout" if rng.random() < 0.06 else None}) + "\n")
+        for hour in range(1, 20, 2):
+            f.write(json.dumps({"ts": ts(hour * 60 + 5), "instance": "ada", "model": "codex/gpt-6.2-sol",
+                                "input_tokens": 60_000 + hour * 1_000, "output_tokens": 400,
+                                "cached_input_tokens": 50_000, "usd": None, "unpriced": True, "seconds": 8.0,
+                                "stop_reason": "tool_calls", "error": None}) + "\n")
     later = (now + timedelta(hours=3)).timestamp()
     (base / "sup" / "codex_rate.json").write_text(json.dumps({
         "used_percent": 23, "window_mins": 10080, "resets_at": (now + timedelta(days=4)).timestamp(),

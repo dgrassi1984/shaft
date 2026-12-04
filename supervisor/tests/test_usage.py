@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 import urllib.response
-from datetime import date
+from datetime import date, datetime, timedelta
 from email.message import Message
 from pathlib import Path
 from unittest import mock
@@ -20,7 +20,7 @@ from supervisor import planchannel, usage
 TODAY = date(2026, 12, 3)
 
 
-def row(ts, model="codex/gpt-6.2-sol", instance="wisp", **kw):
+def row(ts, model="codex/gpt-6.2-sol", instance="ada", **kw):
     return {"ts": ts, "instance": instance, "model": model, "input_tokens": 1000, "output_tokens": 10,
             "cached_input_tokens": 800, "usd": None, "unpriced": True, "seconds": 1.0, "stop_reason": "stop",
             "error": None, **kw}
@@ -39,9 +39,46 @@ class UsageTest(unittest.TestCase):
             for r in rows:
                 f.write(json.dumps(r) + "\n")
 
-    def period(self, label, instance="wisp"):
+    def period(self, label, instance="ada"):
         rows, _ = usage.periods(instance, TODAY, self.path)
         return next(p for p in rows if p["label"] == label)
+
+    def summary(self, now=datetime(2026, 12, 3, 0, 30)):
+        with mock.patch.object(usage.core, "SUP_DIR", self.dir), \
+                mock.patch("supervisor.cloudllm.daily_cap", return_value=8), \
+                mock.patch("supervisor.cloudllm.spent_today", return_value=0):
+            return usage.summary("ada", {}, today=TODAY, now=now)
+
+    def test_summary_buckets_and_periods_agree(self):
+        self.write(row("2026-12-02T23:59:00", seconds=2.3458, usd=0.25),
+                   row("2026-12-03T00:01:00", seconds=0.1258, usd=0.5),
+                   row("2026-12-03T00:05:00", seconds=None),
+                   row("2026-12-03T00:06:00", seconds=True),
+                   row("2026-12-03T00:10:00", model="example", input_tokens=5000, seconds="3"),
+                   row("2026-12-03T00:11:00", model="example", stop_reason="late_usage", seconds=100),
+                   row("2026-11-04T10:00:00", seconds=1, api_equivalent_usd=0.125))
+        u = self.summary()
+        daily, hourly = u["daily"], u["hourly"]
+        self.assertEqual([d["date"] for d in daily],
+                         [(TODAY - timedelta(days=i)).isoformat() for i in range(29, -1, -1)])
+        self.assertEqual([h["hour"] for h in hourly], ["2026-12-02T%02d" % i for i in range(1, 24)] + ["2026-12-03T00"])
+        for empty in (daily[1], hourly[0]):
+            self.assertEqual({k: empty[k] for k in usage.COUNTS}, dict.fromkeys(usage.COUNTS, 0))
+            self.assertEqual(empty["models"], [])
+        for buckets in (daily, hourly):
+            previous, current = buckets[-2:]
+            self.assertEqual((previous["calls"], previous["seconds"], previous["timed_calls"]), (1, 2.346, 1))
+            self.assertEqual((current["calls"], current["seconds"], current["timed_calls"]), (4, 0.126, 1))
+            self.assertIsInstance(current["seconds"], float)
+            self.assertEqual([(m["model"], m["timed_calls"], m["seconds"]) for m in current["models"]],
+                             [("example", 0, 0.0), ("codex/gpt-6.2-sol", 1, 0.126)])
+            self.assertEqual([m["model"] for m in previous["models"]], ["codex/gpt-6.2-sol"])
+        for p in u["periods"]:
+            for key in usage.COUNTS:
+                with self.subTest(period=p["label"], count=key):
+                    total = sum(d[key] for d in daily[-p["days"]:])
+                    places = 3 if key == "seconds" else 6
+                    self.assertAlmostEqual(p[key], total, places=places)
 
     def test_parallel_tool_rows_and_late_usage_are_not_calls(self):
         # Codex books a turn's parallel tool calls as zero-token rows and Antigravity books late usage as its own
@@ -53,14 +90,15 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(today["calls"], 1)
         self.assertEqual(today["input_tokens"], 2000)
         self.assertEqual(today["cached_tokens"], 1600)
+        self.assertEqual((today["seconds"], today["timed_calls"]), (1.0, 1))
 
     def test_claude_api_prompt_adds_the_cache_back(self):
         # A Claude API row's input_tokens is only the uncached rest (cloudllm.billed): the prompt is the sum.
-        self.write({"ts": "2026-12-03T09:00:00", "instance": "wisp", "model": "claude-haiku-5-5", "input_tokens": 4,
+        self.write({"ts": "2026-12-03T09:00:00", "instance": "ada", "model": "claude-haiku-5-5", "input_tokens": 4,
                     "output_tokens": 39, "cache_read_tokens": 12291, "cache_write_5m_tokens": 0,
                     "cache_write_1h_tokens": 51, "usd": 0.003662, "seconds": 1.7, "stop_reason": "end_turn",
                     "error": None},
-                   {"ts": "2026-12-03T09:01:00", "instance": "wisp", "model": "openrouter/deepseek/deepseek-v4.1-flash",
+                   {"ts": "2026-12-03T09:01:00", "instance": "ada", "model": "openrouter/deepseek/deepseek-v4.1-flash",
                     "input_tokens": 32755, "output_tokens": 859, "cache_read_tokens": 31488, "cache_write_tokens": 0,
                     "usd": 0.00104, "unpriced": False, "seconds": 8.1, "stop_reason": "tool_calls", "error": None})
         today = self.period("today")
@@ -89,12 +127,12 @@ class UsageTest(unittest.TestCase):
     def test_periods_other_instances_and_plan_equivalents(self):
         self.write(row("2026-12-03T08:00:00"), row("2026-11-28T08:00:00"), row("2026-11-04T08:00:00"),
                    row("2026-11-03T23:59:59"),                                    # 31 days back: out
-                   row("2026-12-03T08:00:00", instance="wisp@trial:replay"),      # billed under another name
+                   row("2026-12-03T08:00:00", instance="ada@trial:replay"),      # billed under another name
                    row("2026-12-03T08:00:00", instance="other"),
                    row("2026-12-02T08:00:00", model="claudecode/claude-opus-5-5", api_equivalent_usd=0.5),
                    row("2026-12-02T08:01:00", error="Codex error: x", input_tokens=0, output_tokens=0),
                    row("2026-12-02T09:00:00", model="racer/bonsai2"))                 # self-hosted: no price at all
-        rows, bad = usage.periods("wisp", TODAY, self.path)
+        rows, bad = usage.periods("ada", TODAY, self.path)
         self.assertEqual(bad, 0)
         self.assertEqual([(p["label"], p["calls"]) for p in rows], [("today", 1), ("7 days", 4), ("30 days", 5)])
         week = rows[1]
@@ -122,7 +160,7 @@ class UsageTest(unittest.TestCase):
     def test_unreadable_lines_are_counted_not_hidden(self):
         with self.path.open("w") as f:
             f.write("{not json\n" + json.dumps({"ts": 1}) + "\n" + json.dumps(row("2026-12-03T08:00:00")) + "\n")
-        rows, bad = usage.periods("wisp", TODAY, self.path)
+        rows, bad = usage.periods("ada", TODAY, self.path)
         self.assertEqual((bad, rows[0]["calls"]), (2, 1))
 
     def test_plan_windows_saved_and_legacy(self):
@@ -171,6 +209,18 @@ class UsageTest(unittest.TestCase):
                 mock.patch.object(planchannel, "rate_limit", return_value=None), \
                 mock.patch.object(planchannel, "models", return_value=["codex/gpt-6.2-sol"]):
             self.assertEqual([a["backend"] for a in usage.allowances("codex/gpt-6.2-sol", None)], [])  # not offered
+
+    def test_window_elapsed_percent_uses_reset_and_duration(self):
+        def elapsed(**window):
+            rate = {"used_percent": 40, "window_mins": 300, "resets_at": 100_000, **window}
+            return usage._windows(rate, now=91_000)[0]["elapsed_percent"]
+
+        self.assertEqual(elapsed(), 50.0)
+        self.assertEqual(elapsed(resets_at=120_000), 0.0)
+        self.assertIsNone(elapsed(resets_at=None))
+        self.assertIsNone(elapsed(window_mins=None))
+        self.assertIsNone(elapsed(resets_at=91_000))
+        self.assertIsNone(elapsed(resets_at=90_000))
 
     def test_no_plan_report_yet_and_unreadable_report(self):
         with mock.patch.object(usage.core, "SUP_DIR", self.dir), mock.patch.object(planchannel, "rate_limit",
@@ -252,30 +302,48 @@ class UsageTest(unittest.TestCase):
         self.assertEqual([usage.tokens(n) for n in (999, 1000, 253944, 104760522, 1_500_000_000)],
                          ["999", "1k", "253.9k", "104.8M", "1.5B"])
 
-    def test_web_panel_words(self):
+    def test_web_panel_renders_periods_metrics_and_plan_pace(self):
         from supervisor import web_config
-        self.write(row("2026-12-03T08:00:00", input_tokens=2_000_000, cached_input_tokens=1_500_000),
-                   row("2026-12-01T08:00:00", model="openrouter/deepseek/deepseek-v4.1-flash", usd=0.75, unpriced=False))
-        rows, _ = usage.periods("wisp", TODAY, self.path)
-        u = {"model": "codex/gpt-6.2-sol", "periods": rows, "unreadable_rows": 0,
-             "allowance": {"kind": "plan", "provider": "Codex", "windows": [
-                 {"name": "5 hours", "window_mins": 300, "used_percent": 40, "resets_at": None, "expired": False}]}}
+
+        self.write(row("2026-12-03T00:01:00", input_tokens=2_000_000, cached_input_tokens=1_500_000),
+                   row("2026-12-01T08:00:00", model="openrouter/example", usd=0.75))
+        u = self.summary()
+        reset = datetime.fromisoformat(u["generated_at"]).timestamp() + 14_400
+        plan = {"kind": "plan", "provider": "Codex", "windows": [{
+            "name": "5 hours", "window_mins": 300, "used_percent": 40, "resets_at": reset,
+            "expired": False, "elapsed_percent": 20}]}
+        u["allowance"], u["allowances"] = plan, None          # a server before `allowances`: the own one alone
         body = str(web_config.usage_panel(u))
-        for want in ("Model now: <b>codex/gpt-6.2-sol</b>", "2M (75% cached)", "$0.75 · 1 plan call, not billed",
-                     "↳ openrouter/deepseek/deepseek-v4.1-flash", "Codex plan allowance: 5 hours: 40% used"):
+        for want in ("Codex plan", "5 hours", "40%", "Ahead of pace", 'class="usage-pace" x1="20%"', "Resets in 4 h",
+                     "2M", "75%", "$0.75", "openrouter/example"):
             self.assertIn(want, body)
-        credit = {**u, "allowance": {"kind": "credit", "provider": "OpenRouter", "limit_usd": 50.0,
-                                     "remaining_usd": 12.5, "used_today_usd": 1.25, "used_month_usd": 20.0,
-                                     "limit_reset": "monthly"}}
-        self.assertIn("$12.50 left of $50.00 (resets monthly)", str(web_config.usage_panel(credit)))
-        failed = {**u, "allowance": {"kind": "credit", "provider": "OpenRouter", "error": "OpenRouter did not say: x"}}
+        self.assertEqual(body.count('class="usage-charts '), 3)
+        self.assertEqual(body.count('class="usage-plot"'), 12)
+        for label in ("Tokens", "Calls", "Cache hit", "Failures"):
+            self.assertIn(f'>{label}</label>', body)
+        self.assertEqual(body.count('type="radio"'), 7)
+        self.assertNotIn("<script", body)
+
+        credit = {"kind": "credit", "provider": "OpenRouter", "limit_usd": 50.0, "remaining_usd": 12.5,
+                  "used_today_usd": 1.25, "used_month_usd": 20.0, "limit_reset": "monthly", "in_use": False}
+        u["allowances"] = [{**plan, "in_use": True}, credit]
+        body = str(web_config.usage_panel(u))
+        for want in ("In use", "Not in use", "$12.50 left of $50.00", "(resets monthly)", "$1.25 today"):
+            self.assertIn(want, body)
+        failed = {**u, "allowances": [{**credit, "error": "OpenRouter did not say: x"}]}
         self.assertIn("OpenRouter did not say", str(web_config.usage_panel(failed)))
-        self.assertIn("reports no allowance", str(web_config.usage_panel({**u, "allowance": None})))
-        both = {**u, "allowances": [{**u["allowance"], "backend": "codex", "in_use": True},
+        self.assertIn("reports no allowance", str(web_config.usage_panel({**u, "allowance": None, "allowances": []})))
+        both = {**u, "allowances": [{**plan, "backend": "codex", "in_use": True},
                                     {"kind": "plan", "provider": "Claude", "backend": "claudecode", "in_use": False,
                                      "windows": [{"name": "week", "window_mins": 10080, "used_percent": 11,
-                                                  "resets_at": None, "expired": False}]}]}
+                                                  "resets_at": None, "expired": False, "elapsed_percent": None}]}]}
         body = str(web_config.usage_panel(both))
-        self.assertIn("Codex plan allowance: 5 hours: 40% used", body)
-        self.assertIn("Claude plan allowance <span class=\"dim\">(not in use by this instance)</span>: week: 11% used",
-                      body)
+        self.assertIn("Codex plan", body)
+        self.assertIn("Claude plan", body)
+        self.assertEqual(body.count("Not in use"), 1)
+        # An allowance that failed keeps its "not in use" marker: the error must not hide which plan it is.
+        broken = {**u, "allowances": [{"kind": "plan", "provider": "Claude", "backend": "claudecode", "in_use": False,
+                                       "windows": [], "error": "claudecode_rate.json could not be read"}]}
+        body = str(web_config.usage_panel(broken))
+        self.assertIn("Not in use", body)
+        self.assertIn("could not be read", body)

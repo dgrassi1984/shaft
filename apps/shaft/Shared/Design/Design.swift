@@ -117,6 +117,10 @@ enum Design {
         static let composer: CGFloat = 24
         static let card: CGFloat = 10
         static let pill: CGFloat = 6
+        /// A legend or row swatch, and the chart callout's colour chips.
+        static let swatch: CGFloat = 2
+        /// A thin marker on a gauge (the pace tick).
+        static let tick: CGFloat = 1
     }
 
     enum Text {
