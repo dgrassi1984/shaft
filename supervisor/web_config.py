@@ -860,7 +860,7 @@ def _shortcuts(name: str) -> dict:
 
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
-    from . import battery, cloudllm, google, jobs, usage
+    from . import battery, cloudllm, google, jobs
     from .core import location_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, read_secrets, meetings_grants, shared_folders)
