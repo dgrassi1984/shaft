@@ -76,6 +76,19 @@ final class MacState {
         Task { await store.setThreadPin(chosen.instance, id: id, pinned: !row.isPinned) }
     }
 
+    /// Move Thread Up / Down (⌥⌘↑/↓) / to Top: the thread on screen among its instance's unpinned threads.
+    func moveThread(_ offset: Int?) {
+        guard let store, let chosen = selection, case .thread(let id) = chosen.ref,
+              let move = store.threads(chosen.instance)?.move(id, by: offset) else { return }
+        Task { await store.moveThread(chosen.instance, id: move.id, after: move.after) }
+    }
+
+    /// Sort Threads by Last Update: the shown instance's unpinned threads leave the hand order.
+    func sortThreadsByUpdate() {
+        guard let store, let name = selection?.instance else { return }
+        Task { await store.sortThreadsByUpdate(name) }
+    }
+
     /// New Thread (⇧⌘N on a server with threads): one more beside the instance's others, shown once started.
     func newThread() {
         guard let store, let name = selection?.instance else { return }

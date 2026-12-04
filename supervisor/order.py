@@ -1,5 +1,5 @@
-"""Persist the operator's sidebar order: instances by hand, pinned threads and pinned artifacts (activity orders the
-other threads)."""
+"""Persist the operator's sidebar order: instances by hand, pinned threads, the other threads (by last update until the
+operator moves one by hand) and pinned artifacts."""
 import json
 import os
 import threading
@@ -58,24 +58,110 @@ def _ordered(stored: list[str], ids: list[str]) -> list[str]:
     return kept + [i for i in ids if i not in recorded]
 
 
+def _thread_order_path(name: str) -> Path:
+    if not core.NAME_RE.fullmatch(name):
+        raise Refused("invalid instance name")
+    return core.SUP_DIR / "web" / "thread-order" / f"{name}.json"
+
+
+def _rest(stored: list[str], rest: list[dict]) -> list[dict]:
+    """The movable threads (`rest`, by last update, newest first) in the operator's hand order `stored`: the threads it
+    does not record yet (new since the last move, unpinned or past their event) on top by last update, then the
+    recorded ones as they were placed. No hand order (`stored` empty): by last update."""
+    if not stored:
+        return rest
+    known = set(stored)
+    by_id = {c["id"]: c for c in rest}
+    return [c for c in rest if c["id"] not in known] + [by_id[i] for i in stored if i in by_id]
+
+
 def threads(name: str, open_chats: list[dict], updated: dict[str, str], events: dict[str, dict] | None = None) -> list[dict]:
     """An instance's open threads as every device lists them: the pinned ones first, the last pinned on top, then the
     threads of upcoming calendar events (`events`, per id: event_threads.index) by start, then the others by when they
-    last moved (`updated`, per id; set on each row), newest first (2026-12-03: threads were hand-ordered; the operator
-    asked for pins and the rest by last update; 2026-12-04: event threads). Each comes back with `pinned` and, for an
-    event thread, `event`."""
+    last moved (`updated`, per id; set on each row), newest first, or in the order the operator dragged them into once
+    he moved one, new threads on top (2026-12-03: threads were hand-ordered; the operator asked for pins and the rest by
+    last update; 2026-12-04: event threads; 2026-12-04: the rest can be moved by hand again, "Sort by Last Update"
+    goes back). Each comes back with `pinned`, `movable` (it can be moved by hand: one of the others) and, for an event
+    thread, `event`."""
     from .event_threads import upcoming
     with _lock:
         pins = _read(_thread_pins_path(name))["ids"]
+        stored = _read(_thread_order_path(name))["ids"]
     events = events or {}
     rows = {c["id"]: {**c, "updated": updated.get(c["id"]) or c.get("created", ""),
                       **({"event": events[c["id"]]} if c["id"] in events else {})} for c in open_chats}
-    top = [{**rows[i], "pinned": True} for i in pins if i in rows]
+    top = [{**rows[i], "pinned": True, "movable": False} for i in pins if i in rows]
     unpinned = [c for c in rows.values() if c["id"] not in set(pins)]
-    soon = sorted((c for c in unpinned if upcoming(c.get("event"))), key=lambda c: (c["event"]["start"], c["id"]))
-    rest = sorted((c for c in unpinned if not upcoming(c.get("event"))),
+    ahead = {c["id"] for c in unpinned if upcoming(c.get("event"))}       # read once: an event may end meanwhile
+    soon = sorted((c for c in unpinned if c["id"] in ahead), key=lambda c: (c["event"]["start"], c["id"]))
+    rest = sorted((c for c in unpinned if c["id"] not in ahead),
                   key=lambda c: (c["updated"], c.get("created", ""), c["id"]), reverse=True)
-    return top + [{**c, "pinned": False} for c in soon + rest]
+    return (top + [{**c, "pinned": False, "movable": False} for c in soon]
+            + [{**c, "pinned": False, "movable": True} for c in _rest(stored, rest)])
+
+
+def hand_ordered(name: str) -> bool:
+    """The operator moved one of the instance's unpinned threads by hand since it last sorted them by last update."""
+    with _lock:
+        return bool(_read(_thread_order_path(name))["ids"])
+
+
+def move_thread(name: str, cid: str, after: str | None) -> dict:
+    """Move one of the instance's movable threads (unpinned, no upcoming event) right below `after`, or to the top of
+    them (`after` None, or a thread above them: pinned or of an upcoming event), for every device. The first move
+    records the order on screen, so the others keep their places; from then on new threads come on top and activity
+    no longer moves a thread."""
+    from . import web_chat
+    path = _thread_order_path(name)
+    with web_chat._inst_lock(name), _lock:
+        listed = web_chat.threads(name)
+        movable = [c["id"] for c in listed if c["movable"]]
+        if cid not in movable:
+            if any(c["id"] == cid for c in listed):
+                raise Refused("a pinned thread or one of an upcoming event is not moved by hand: unpin it first")
+            raise Missing(f"{name} has no open thread {cid}.")
+        if after is not None and after not in movable:
+            if not any(c["id"] == after for c in listed):
+                raise Refused("the thread to move it below is not open any more")
+            after = None
+        data = _read(path)
+        if after == cid:
+            return data
+        moved = [i for i in movable if i != cid]
+        moved.insert(moved.index(after) + 1 if after is not None else 0, cid)
+        if moved == movable:                    # in place already: no move, and no switch to hand order
+            return data
+        # A recorded thread that is open but not movable now (pinned, or of an event again) keeps its recorded place,
+        # right below the one it followed, for when it is movable again.
+        open_ids = {c["id"] for c in listed}
+        for at, i in enumerate(data["ids"]):
+            if i in open_ids and i not in moved:
+                above = next((j for j in reversed(data["ids"][:at]) if j in moved), None)
+                moved.insert(moved.index(above) + 1 if above is not None else 0, i)
+        if moved == data["ids"]:
+            return data
+        out = {"rev": data["rev"] + 1, "ids": moved}
+        _write(path, out)
+        return out
+
+
+def sort_threads_by_update(name: str) -> dict:
+    """Forget the hand order: the unpinned threads are listed by last update again, newest first."""
+    from . import web_chat
+    path = _thread_order_path(name)
+    with web_chat._inst_lock(name), _lock:
+        data = _read(path)
+        if not data["ids"]:
+            return data
+        out = {"rev": data["rev"] + 1, "ids": []}
+        _write(path, out)
+        return out
+
+
+def thread_order_rev(name: str) -> int:
+    """Expose the hand order's counter for content revision hashes."""
+    with _lock:
+        return _read(_thread_order_path(name))["rev"]
 
 
 def _open(name: str) -> list[dict]:

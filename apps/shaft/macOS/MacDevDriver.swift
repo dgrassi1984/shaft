@@ -38,6 +38,7 @@ import SwiftUI
 ///     retryunsent                   what Retry on the first not-sent message does
 ///     quicklook <path>              open a file as a file chip does (file preview sheet)
 ///     rows                          log the chat list's unread marks and the badge
+///     threads                       log the shown instance's threads in sidebar order (pinned / movable) and its order
 ///     selecttext <doc> | <text>     open Select text over <text> (<doc>: the document it is from, or "")
 ///     sheetpick <text> | <item>     in the sheet's text, select <text> and pick an item of its right-click menu
 ///     toolbarmenu <item>            pick the item with that title in a toolbar item's menu (⋯), without opening it
@@ -551,6 +552,11 @@ enum MacDevDriver {
             state.screen?.preview.open(local: URL(fileURLWithPath: rest))
             try? await Task.sleep(for: .seconds(2))
             log("file preview sheet requested: \(state.screen?.preview.showing == true), markdown page: \(state.screen?.preview.page != nil)")
+        case "threads":
+            // The shown instance's threads as the sidebar lists them: "*" pinned, "~" movable by hand.
+            guard let name = state.selection?.instance, let list = state.store?.threads(name) else { return log("threads: none") }
+            log("threads: " + list.threads.map { "\($0.title)\($0.isPinned ? "*" : "")\($0.movable == true ? "~" : "")" }
+                .joined(separator: ", ") + " order \(list.order ?? "-")")
         case "rows":
             // The chat list as drawn: name, unread, replying.
             log("rows: " + (state.store?.instances.map { "\($0.name)\($0.unread ? " (unread)" : "")\($0.replying ? " (replying)" : "")" } ?? []).joined(separator: ", ") + " badge \(state.store?.badge ?? -1)")

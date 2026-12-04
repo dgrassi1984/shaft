@@ -138,15 +138,54 @@ public struct ThreadsResponse: Codable, Sendable, Equatable {
     public var threads: [ThreadRow]
     public var from: FromRow
     public var threadsRev: OrderRevision? = nil
+    /// `"hand"` once the operator moved an unpinned thread by hand (Sort by Last Update goes back), `"updated"` while
+    /// the unpinned threads follow their last update; nil from a server before hand order.
+    public var order: String? = nil
 
     public init(threads: [ThreadRow], from: FromRow) {
         self.threads = threads
         self.from = from
     }
 
+    public var isHandOrdered: Bool { order == "hand" }
+
+    /// A thread moved by hand among the movable ones: it goes right below `after` (nil: on top of them).
+    public struct Move: Equatable, Sendable {
+        public var id: String
+        public var after: String?
+    }
+
+    /// The movable threads' ids (neither pinned nor of an upcoming event), in order: listed together below the others.
+    public var movableIDs: [String] { threads.filter { $0.movable == true }.map(\.id) }
+
+    /// Move to Top / Up / Down: `id` moved by `offset` among the movable threads (nil: to their top); nil when it is
+    /// not movable or cannot move so.
+    public func move(_ id: String, by offset: Int?) -> Move? {
+        let ids = movableIDs
+        guard let index = ids.firstIndex(of: id) else { return nil }
+        let target = offset.map { index + $0 } ?? 0
+        guard ids.indices.contains(target), target != index else { return nil }
+        let remaining = ids.filter { $0 != id }
+        return Move(id: id, after: target == 0 ? nil : remaining[target - 1])
+    }
+
+    /// A drag of the row at `source` to `destination` (a List's onMove indices, over every row): the movable row it then
+    /// sits right below, or none (on top of the movable ones) when a pinned or an event's row is above it.
+    public func drop(from source: Int, to destination: Int) -> Move? {
+        guard threads.indices.contains(source), threads[source].movable == true else { return nil }
+        var rows = threads
+        let row = rows.remove(at: source)
+        let target = min(max(0, destination > source ? destination - 1 : destination), rows.count)
+        guard target != source else { return nil }
+        let above = target > 0 ? rows[target - 1] : nil
+        return Move(id: row.id, after: above?.movable == true ? above?.id : nil)
+    }
+
     /// Where an unpinned `row` goes among `rows` (the server's order: pinned first, then by last update, newest
-    /// first), for the row to move at once while the server is asked.
-    static func unpinnedPlace(of row: ThreadRow, in rows: [ThreadRow]) -> Int {
+    /// first; in hand order the server knows its old place, so it goes on top of the others until the answer comes),
+    /// for the row to move at once while the server is asked.
+    static func unpinnedPlace(of row: ThreadRow, in rows: [ThreadRow], handOrdered: Bool = false) -> Int {
+        if handOrdered { return rows.firstIndex { $0.movable == true } ?? rows.count }
         let moved = row.updated ?? row.last ?? row.created
         return rows.firstIndex { !$0.isPinned && ($0.updated ?? $0.last ?? $0.created) < moved } ?? rows.count
     }
@@ -179,6 +218,9 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     /// When it last moved, either side writing (what orders the unpinned threads); nil from a server before pins.
     public var updated: Date? = nil
     public var event: ThreadEvent? = nil
+    /// It can be moved by hand among the instance's other unpinned threads (neither pinned nor of an upcoming event);
+    /// nil from a server before hand order.
+    public var movable: Bool? = nil
 
     public init(id: String, title: String, created: Date, last: Date?, line: String, state: String, waiting: String?,
                 unread: Bool) {
@@ -208,7 +250,7 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     public var closeNeedsConfirmation: Bool { empty != true }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, created, last, line, state, waiting, unread, failed, empty, pinned, updated, event
+        case id, title, created, last, line, state, waiting, unread, failed, empty, pinned, updated, event, movable
     }
 
     /// `last` and `waiting` are null-able; a server that leaves them out means null too.
@@ -227,6 +269,7 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
         pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned)
         updated = try container.decodeIfPresent(Date.self, forKey: .updated)
         event = try container.decodeIfPresent(ThreadEvent.self, forKey: .event)
+        movable = try container.decodeIfPresent(Bool.self, forKey: .movable)
     }
 }
 

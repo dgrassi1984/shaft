@@ -370,7 +370,7 @@ documents, earlier meetings, open points, what to decide), which it sends there 
 You write in the thread as in any other.
 
 The sidebar lists the upcoming event threads right after the pinned ones, by start, with a calendar mark and the
-start time; once over, a thread sorts by its last update like the rest. A moved event shows its new time and the
+start time; once over, a thread joins the rest (by its last update, or on top of them while they are in hand order). A moved event shows its new time and the
 instance is told in the thread; a cancelled or declined one is marked cancelled, and told. `SHAFT_EVENT_THREADS_KEEP_H`
 (12) hours after the event, a thread you never wrote in nor pinned closes; one you wrote in stays. A thread you
 closed is not opened again for that event. When Listen names a meeting recording after the event (see

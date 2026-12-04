@@ -412,24 +412,62 @@ public final class InstancesStore {
         let previous = answer
         var item = answer.threads.remove(at: index)
         item.pinned = pinned
-        answer.threads.insert(item, at: pinned ? 0 : ThreadsResponse.unpinnedPlace(of: item, in: answer.threads))
+        item.movable = !pinned && item.event?.upcoming() != true
+        answer.threads.insert(item, at: pinned ? 0 : ThreadsResponse.unpinnedPlace(of: item, in: answer.threads,
+                                                                                   handOrdered: answer.isHandOrdered))
+        await changeThreads(name, optimistic: answer, previous: previous) {
+            try await self.client.pinThread(name, id: id, pinned: pinned)
+        }
+    }
+
+    /// Move an unpinned thread right below `after` (nil: to the top of the unpinned ones), for every device (§3.1). The
+    /// row moves at once; the server's answer replaces the list. From the first move the unpinned threads keep the
+    /// order they were dragged into (new ones on top) until Sort by Last Update.
+    public func moveThread(_ name: String, id: String, after: String?) async {
+        guard case .loaded(var answer) = threadsState(name), id != after, !moving.contains(name),
+              let index = answer.threads.firstIndex(where: { $0.id == id }), answer.threads[index].movable == true
+        else { return }
+        let previous = answer
+        let item = answer.threads.remove(at: index)
+        let top = answer.threads.firstIndex { $0.movable == true } ?? answer.threads.count
+        let target = after.flatMap { anchor in
+            answer.threads.firstIndex { $0.id == anchor && $0.movable == true }.map { $0 + 1 }
+        } ?? top
+        answer.threads.insert(item, at: target)
+        answer.order = "hand"
+        await changeThreads(name, optimistic: answer, previous: previous) {
+            try await self.client.moveThread(name, id: id, after: after)
+        }
+    }
+
+    /// Sort by Last Update: the unpinned threads follow their last update again, on every device (§3.1).
+    public func sortThreadsByUpdate(_ name: String) async {
+        guard case .loaded(let answer) = threadsState(name), answer.isHandOrdered, !moving.contains(name) else { return }
+        await changeThreads(name, optimistic: answer, previous: answer) {
+            try await self.client.sortThreadsByUpdate(name)
+        }
+    }
+
+    /// One change of an instance's threads list at a time: shown at once (`optimistic`), replaced by the server's
+    /// answer, put back (`previous`) when it fails; then read once more, as a pin change does.
+    private func changeThreads(_ name: String, optimistic: ThreadsResponse, previous: ThreadsResponse,
+                               _ request: @escaping () async throws -> ThreadsResponse) async {
         moving.insert(name)
         threadsGeneration[name, default: 0] += 1
-        threadStates[name] = .loaded(answer)
+        threadStates[name] = .loaded(optimistic)
         do {
-            let response = try await client.pinThread(name, id: id, pinned: pinned)
+            let response = try await request()
             moving.remove(name)
             threadsGeneration[name, default: 0] += 1
             threadStates[name] = .loaded(response)
-            // Read once more: a poll held off meanwhile (another device's pin) may hold a newer list than this answer,
-            // and recording the instance row as read would keep it from ever being fetched.
-            await refreshThreads(name)
         } catch {
             moving.remove(name)
             threadStates[name] = .loaded(previous)
             if let error = APIError.from(error) { report(error) }
-            await refreshThreads(name)
         }
+        // Read once more: a poll held off meanwhile (another device's change) may hold a newer list than this answer,
+        // and recording the instance row as read would keep it from ever being fetched.
+        await refreshThreads(name)
     }
 
     public func moveInstance(_ name: String, after: String?) async {
