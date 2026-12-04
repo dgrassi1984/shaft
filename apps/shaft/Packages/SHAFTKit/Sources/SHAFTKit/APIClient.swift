@@ -575,6 +575,17 @@ public final class APIClient: Sendable {
         try await post("/app/v1/setup/provider/check", json: ["provider": provider], timeout: 200)
     }
 
+    /// The models a new instance may run on, and the one it starts on unless another is picked (§18.1).
+    public func setupModels() async throws -> InstanceSettings.Model {
+        try await get("/app/v1/setup/models")
+    }
+
+    /// `shaft kill` then `shaft delete --yes` (its archive always kept): loopback only, the name typed to confirm. The
+    /// kill waits up to 120 s for its runs to settle, and the archive may take minutes for a large memory.
+    public func deleteInstance(_ instance: String) async throws -> DeleteInstanceResponse {
+        try await post("/app/v1/instances/\(instance)/delete", json: ["confirm": instance], timeout: 480)
+    }
+
     /// `new`, `config set` and `drive set` in a row: `new` alone may take `actions.SLOW_S`.
     public func setupInstance(name: String, operator: String, model: String, drive: String,
                               autonomy: String) async throws -> SetupInstanceResponse {

@@ -102,6 +102,11 @@ final class MacSetup {
             return
         }
         let hasStore = session.store != nil
+        if !hasStore, wizardOpen, state.adding {
+            // Adding an instance needs the pairing it was opened on: lost (unpaired, revoked), the add is given up and
+            // the gate shows how to pair again, never a wizard with no way back to Install.
+            endWizard()
+        }
         if hasStore, wizardOpen, !wizardContinues {
             // Paired (a pasted link from Welcome, a dev run's SHAFT_DEV_PAIR, or the install): the wizard is done.
             endWizard()
@@ -266,6 +271,22 @@ final class MacSetup {
         pairTask?.cancel()
         wizardOpen = true
         loadState()
+        update(session)
+    }
+
+    /// Settings → Instances → New instance…: the wizard's instance steps on this paired session (`SetupState.adding`),
+    /// from "Your instance". A wizard already open (another instance being added, or a first setup) is left as it is.
+    func addInstance(_ session: SHAFTSession) {
+        guard session.store != nil, !wizardOpen else { return }
+        steps.reset()
+        var fresh = SetupState()
+        fresh.adding = true
+        fresh.step = .instance
+        state = fresh
+        stateError = nil
+        wizardOpen = true
+        wizardContinues = true
+        save()
         update(session)
     }
 

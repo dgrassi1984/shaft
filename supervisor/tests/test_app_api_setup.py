@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from supervisor import (actions, app_api, calendar, core, drive_presets, google, mail, mind, opconfig, setup, shortcuts,
-                        web_chat, web_config)
+from supervisor import (actions, app_api, calendar, cloudllm, core, drive_presets, google, mail, mind, opconfig,
+                        planchannel, setup, shortcuts, web_chat, web_config)
 from supervisor.tests.test_app_api import AppTest, write_or_check_fixtures
 from supervisor.tests.test_web import ME
 from supervisor.tests.test_web_local import LocalTest
@@ -150,8 +150,8 @@ class SetupTest(LocalTest):
         return [c["args"] for c in self.calls]
 
     def create(self, **over):
-        body = {"name": "ledger", "operator": "Ada", "model": "openrouter/x/model", "drive": DRIVE, "autonomy": "own",
-                **over}
+        body = {"name": "ledger", "operator": "Ada", "model": "openrouter/xiaomi/mimo-v2.6-pro",
+                "drive": DRIVE, "autonomy": "own", **over}
         return self.api("/app/v1/setup/instance", "POST", body)
 
 
@@ -163,7 +163,8 @@ class CreateTest(SetupTest):
         self.assertEqual(json.loads(r.body), {"instance": "ledger", "done": ["new", "config", "drive"], "paused": True})
         ran = self.verbs()
         self.assertEqual(ran[0], ["new", "ledger", "--json", "--paused-until-first-reply", "resume"])
-        self.assertEqual(ran[1], ["config", "ledger", "set", "OPERATOR_NAME=Ada", "LLM_MODEL=openrouter/x/model"])
+        self.assertEqual(ran[1], ["config", "ledger", "set", "OPERATOR_NAME=Ada",
+                                  "LLM_MODEL=openrouter/xiaomi/mimo-v2.6-pro"])
         self.assertEqual(ran[2][:4], ["drive", "ledger", "set", "--file"])
         # the sha of the drive.md `shaft new` left (the template's), not "none": the real verb refuses a wrong one
         self.assertEqual(ran[2][-2:], ["--expect-sha", hashlib.sha256(DEFAULT_DRIVE.encode()).hexdigest()])
@@ -194,6 +195,34 @@ class CreateTest(SetupTest):
         self.assertEqual(err["message"], "refused: LLM_MODEL: no such model")
         self.assertEqual(err["done"], ["new"])
         self.assertEqual([a[0] for a in self.verbs()], ["new", "config"])
+
+    def test_unacceptable_model_is_refused_before_new(self):
+        err = self.error(self.create(model="openrouter/retired/model"), 400, "bad_request")
+        self.assertEqual(err["message"], "'openrouter/retired/model' is not a model an instance may run on.")
+        actions.run_json.assert_not_called()
+        self.assertEqual(self.calls, [])
+
+    def test_listed_model_that_cannot_be_written_is_refused_before_new(self):
+        model = 'custom/with"quote'
+        with mock.patch.object(cloudllm, "CLOUD_MODELS", [model]):
+            err = self.error(self.create(model=model), 400, "bad_request")
+        self.assertIn("without double quotes", err["message"])
+        actions.run_json.assert_not_called()
+
+    def test_setup_accepts_cloud_plan_and_template_models(self):
+        cloud = ["openrouter/xiaomi/mimo-v2.6-pro", "custom/example"]
+        plans = ["codex/gpt-6.2-sol", "claudecode/claude-opus-5-5"]
+        local = "ternary-bonsai-2-27b-mlx"
+        (self.tmpl / "config.env").write_text(f'LLM_MODEL="{local}"\n')
+        with mock.patch.object(cloudllm, "CLOUD_MODELS", cloud), \
+                mock.patch.object(planchannel, "models", return_value=plans), \
+                mock.patch.object(opconfig, "TEMPLATE", self.tmpl):
+            for i, model in enumerate([*cloud, *plans, local]):
+                with self.subTest(model=model):
+                    response = self.create(name=f"example-{i}", model=model)
+                    self.assertEqual(response.status, 200, response.body)
+                    self.assertIn(["config", f"example-{i}", "set", "OPERATOR_NAME=Ada", f"LLM_MODEL={model}"],
+                                  self.verbs())
 
     def test_a_refused_new_reports_its_own_words_and_nothing_done(self):
         self.refuse["new"] = (2, [{"ok": False, "error": "instance 'ledger' already exists"}])
@@ -951,6 +980,7 @@ class SetupFixturesTest(SetupTest):
         r = self.create()
         out["setup-instance"] = json.loads(r.body)
         out["setup-drives"] = self.get("/app/v1/setup/drives")         # the template's drive.md is this test's
+        out["setup-models"] = self.get("/app/v1/setup/models")         # SHAFTKit decodes it as InstanceSettings.Model
         out["setup-provider"] = self.get("/app/v1/setup/provider", method="POST", data={"provider": "openrouter"})
         out["setup-check"] = self.get("/app/v1/setup/provider/check", method="POST", data={"provider": "openrouter"})
         out["setup-autonomy"] = self.get("/app/v1/setup/autonomy/wisp", method="POST", data={"then": "stay"})

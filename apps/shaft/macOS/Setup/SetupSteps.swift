@@ -51,6 +51,9 @@ final class SetupSteps {
     private(set) var drives: [DrivePreset] = []
     private(set) var loadingDrives: Work = .idle
     private(set) var creating: Work = .idle
+    /// Adding an instance (`SetupState.adding`): the models it may run on (`GET /setup/models`), in place of the Model step.
+    private(set) var models: InstanceSettings.Model?
+    private(set) var loadingModels: Work = .idle
 
     // MARK: Access
     /// What the server says is granted (`GET /access/<n>`), refreshed by each grant's answer.
@@ -113,8 +116,8 @@ final class SetupSteps {
 
     /// Something of the step on screen runs: Back and Continue wait.
     var busy: Bool {
-        [saving, testing, signingIn, loadingDrives, creating, loadingAccess, granting, loadingSettings, savingAlone,
-         greeting].contains(.running) || google.busy
+        [saving, testing, signingIn, loadingDrives, loadingModels, creating, loadingAccess, granting, loadingSettings,
+         savingAlone, greeting].contains(.running) || google.busy
     }
 
     // MARK: - Lifecycle
@@ -145,6 +148,7 @@ final class SetupSteps {
         form = ProviderForm()
         (saving, testing, signingIn, loadingDrives, creating, loadingAccess, granting, loadingSettings, savingAlone,
          greeting) = (.idle, .idle, .idle, .idle, .idle, .idle, .idle, .idle, .idle, .idle)
+        (models, loadingModels) = (nil, .idle)
         (coverage, saved, check, checked, settings, restarting) = (nil, nil, nil, nil, nil, nil)
         clearLoginDetails()
         (signedIn, drives, capText) = (false, [], "")
@@ -381,6 +385,28 @@ final class SetupSteps {
             self.drives = answer.drives
             if setup.state.drive == nil, setup.state.driveText.isEmpty, let improve = answer.drives.last {
                 setup.edit { DriveText.choose(improve, into: &$0) }
+            }
+        }
+    }
+
+    /// Adding an instance: the server's models, the one it suggests chosen when none is yet, and your name as an
+    /// existing instance has it when none is typed yet (its `OPERATOR_NAME`).
+    func loadModels(store: InstancesStore?, setup: MacSetup) {
+        guard setup.state.adding, models == nil else { return }
+        perform("models", \.loadingModels, store: store) { [weak self] client, current in
+            let answer: InstanceSettings.Model
+            do {
+                answer = try await client.setupModels()
+            } catch where APIError.from(error)?.status == 404 {
+                throw FormProblem("Adding an instance needs a newer SHAFT server. Update it from Settings → Server, "
+                                  + "then try again.")
+            }
+            guard current(), let self else { return }
+            self.models = answer
+            if setup.state.model.isEmpty { setup.edit { $0.model = answer.value } }
+            if setup.state.operatorName.isEmpty, let existing = store?.instances.first?.name ?? store?.paused.first?.name,
+               let named = try? await client.settings(existing), current(), setup.state.operatorName.isEmpty {
+                setup.edit { $0.operatorName = named.operatorName.value }
             }
         }
     }

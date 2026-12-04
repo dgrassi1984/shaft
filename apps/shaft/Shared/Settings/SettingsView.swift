@@ -54,7 +54,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .appearance: "textformat.size"
         case .notifications: "bell.badge.fill"
         case .meetings: "waveform"
-        case .instances: "pause.circle.fill"
+        case .instances: "square.stack.3d.up.fill"
         case .server: "server.rack"
         case .serverKeys: "key.fill"
         case .device: "laptopcomputer.and.iphone"
@@ -89,7 +89,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
                            "column", "spacing", "compact", "roomy"]
         case .notifications: ["push", "alerts", "permission", "apns"]
         case .meetings: ["record", "recording", "calendar", "call", "zoom", "teams", "meet", "suggest", "popup"]
-        case .instances: ["paused", "resume", "hidden"]
+        case .instances: ["paused", "pause", "resume", "hidden", "new", "create", "add", "delete", "remove", "backend",
+                          "model"]
         case .server: ["services", "restart", "api", "scheduler", "deploy", "update server", "address", "tailnet",
                        "iphone", "ipad", "phone", "tailscale", "demo"]
         case .serverKeys: ["keys", "token", "env", "api key", "secret"]
@@ -416,36 +417,211 @@ private struct NotificationsPane: View {
 /// Paused instances, hidden from the sidebar, with Resume.
 private struct InstancesPane: View {
     let session: SHAFTSession
+    #if os(macOS)
+    @Environment(\.addInstance) private var addInstance
+    @Environment(\.serverKeys) private var serverKeys
+    #endif
+    @State private var busy: String?
+    @State private var settingsOf: InstanceTarget?
+    @State private var deleting: InstanceTarget?
+    @State private var deleted: String?
+
+    struct InstanceTarget: Identifiable {
+        let name: String
+        var id: String { name }
+    }
+
+    /// Every instance, running or paused, by name: the sidebar's rows and those it hides while paused.
+    /// `allPaused`: listed by the server as "paused by you" while not paused on its own, which is the pause of every
+    /// instance (`shaft pause` with no name): its own Pause would add an individual pause that outlives that one.
+    private func rows(_ store: InstancesStore) -> [(name: String, paused: Bool, allPaused: Bool, detail: String)] {
+        let paused = Set(store.paused.map(\.name))
+        var rows = store.instances.filter { !paused.contains($0.name) }.map { row in
+            let all = row.state == "paused by you"
+            return (name: row.name, paused: false, allPaused: all,
+                    detail: [all ? String(localized: "Paused with all instances") : row.state, row.model]
+                        .filter { !$0.isEmpty && $0 != "?" }.joined(separator: " · "))
+        }
+        rows += store.paused.map { (name: $0.name, paused: true, allPaused: false, detail: String(localized: "Paused")) }
+        return rows.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
 
     var body: some View {
-        Section {
+        Group {
             if let store = session.store {
-                if store.paused.isEmpty {
-                    Text("No instance is paused.").foregroundStyle(Color.textSecondary)
-                }
-                ForEach(store.paused, id: \.name) { instance in
-                    HStack {
-                        Text(instance.name)
-                        Spacer()
-                        Button("Resume") { Task { await store.resume(instance.name) } }
-                            .foregroundStyle(Color.brand)
-                            .rowTextButton()
+                Section {
+                    let all = rows(store)
+                    if all.isEmpty {
+                        Text("No instances yet.").foregroundStyle(Color.textSecondary)
                     }
+                    ForEach(all, id: \.name) { row in
+                        HStack(spacing: Design.Space.s12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.name)
+                                if !row.detail.isEmpty {
+                                    Text(row.detail).font(.caption).foregroundStyle(Color.textSecondary).lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                            if busy == row.name { ProgressView().controlSize(.small) }
+                            if !row.allPaused {
+                                Button(row.paused ? "Resume" : "Pause") { setPaused(store, row.name, !row.paused) }
+                                    .foregroundStyle(Color.brand)
+                                    .rowTextButton()
+                                    .disabled(busy != nil)
+                            }
+                            Menu {
+                                Button("Settings…") { settingsOf = InstanceTarget(name: row.name) }
+                                #if os(macOS)
+                                Divider()
+                                Button("Delete…", role: .destructive) { deleting = InstanceTarget(name: row.name) }
+                                    .disabled(serverKeys?.reach != .here)
+                                #endif
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                            .accessibilityLabel("More for \(row.name)")
+                        }
+                    }
+                    if let error = store.error {
+                        Text(error.message).font(.footnote).foregroundStyle(Color.danger)
+                    }
+                    if let deleted {
+                        Text(deleted).font(.footnote).foregroundStyle(Color.textSecondary).textSelection(.enabled)
+                    }
+                } header: {
+                    Text("Instances")
+                } footer: {
+                    Text(footer).foregroundStyle(Color.textSecondary)
                 }
-                if let error = store.error {
-                    Text(error.message).font(.footnote).foregroundStyle(Color.danger)
+                .listRowBackground(Color.elevated)
+                #if os(macOS)
+                if let addInstance {
+                    Section {
+                        Button("New Instance…", action: addInstance)
+                    } footer: {
+                        Text("Name it, pick its model and drive, then grant what it may read, in the main window.")
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                    .listRowBackground(Color.elevated)
+                }
+                #endif
+            }
+        }
+        .settingsForm()
+        .sheet(item: $settingsOf) { target in
+            if let store = session.store {
+                InstanceSettingsView(store: store.settings(target.name), services: store.services)
+                    .environment(store)
+            }
+        }
+        #if os(macOS)
+        .sheet(item: $deleting) { target in
+            if let store = session.store, let serverKeys {
+                DeleteInstanceSheet(name: target.name, keys: serverKeys) { said in
+                    deleted = said
+                    Task { await store.refresh() }
                 }
             }
-        } header: {
-            Text("Paused")
-        } footer: {
-            Text("Paused instances are hidden from the sidebar. They still answer if you open their chat.")
-                .foregroundStyle(Color.textSecondary)
         }
-        .listRowBackground(Color.elevated)
-        .settingsForm()
+        #endif
+    }
+
+    private var footer: String {
+        var text = String(localized: "Paused instances are hidden from the sidebar. They still answer if you open their chat. Backend, model and the rest are in each instance's Settings.")
+        #if os(macOS)
+        if serverKeys?.reach == .elsewhere {
+            text += " " + String(localized: "Delete an instance from the app on the Mac that runs SHAFT.")
+        }
+        #else
+        text += " " + String(localized: "Create and delete instances from the app on the Mac that runs SHAFT.")
+        #endif
+        return text
+    }
+
+    private func setPaused(_ store: InstancesStore, _ name: String, _ paused: Bool) {
+        busy = name
+        Task {
+            if paused { await store.pause(name) } else { await store.resume(name) }
+            busy = nil
+        }
     }
 }
+
+#if os(macOS)
+/// Delete an instance: its name typed to confirm, then `POST /instances/<n>/delete` through this Mac's loopback client
+/// (the route answers loopback only). The server stops what it runs, archives it (RESTORE.md inside) and removes it.
+private struct DeleteInstanceSheet: View {
+    let name: String
+    let keys: ServerKeys
+    let done: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var typed = ""
+    @State private var running = false
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s12) {
+            Text("Delete \(name)?").font(.title2.bold())
+            Text("Whatever \(name) is running is stopped, then the instance is archived on the server "
+                 + "(.supervisor/deleted/, with RESTORE.md inside) and removed: its chats, memory, documents, plugins "
+                 + "and access. Accounts it signed in to on its own are not revoked.")
+                .foregroundStyle(Color.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("Type \(name) to confirm", text: $typed)
+                .textFieldStyle(.roundedBorder)
+                .disabled(running)
+                .onSubmit(delete)
+            if running {
+                HStack(spacing: Design.Space.s8) {
+                    ProgressView().controlSize(.small)
+                    Text("Stopping and archiving: this can take a few minutes.").foregroundStyle(Color.textSecondary)
+                }
+            }
+            if let failure {
+                Text(failure).foregroundStyle(Color.danger).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(running)
+                Button("Delete", role: .destructive, action: delete)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(typed != name || running)
+            }
+        }
+        .padding(Design.Space.s24)
+        .frame(width: 460)
+        .interactiveDismissDisabled(running)
+    }
+
+    private func delete() {
+        guard typed == name, !running else { return }
+        running = true
+        failure = nil
+        Task {
+            do {
+                let answer = try await keys.localClient().deleteInstance(name)
+                done(answer.archive.map { String(localized: "Deleted \(answer.deleted). Archive: \($0)") }
+                     ?? String(localized: "Deleted \(answer.deleted)."))
+                dismiss()
+            } catch {
+                let api = APIError.from(error)
+                // A server from before the route says "Nothing at …" (404 not_found, as for an unknown instance,
+                // which says "No instance named …").
+                failure = api?.status == 404 && api?.message.hasPrefix("No instance named") != true
+                    ? String(localized: "This needs a newer SHAFT server: update it from Settings → Server.")
+                    : api?.message ?? error.localizedDescription
+            }
+            running = false
+        }
+    }
+}
+#endif
 
 /// The server this device is paired with, and its services (restart, and on the Mac Update server and iPhone access).
 private struct ServerPane: View {

@@ -25,6 +25,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import count
 from pathlib import Path
 from typing import Callable
 
@@ -362,15 +363,20 @@ def archive(f: Found, stamp: str) -> Path:
     """One tar.gz with everything of it that delete removes (but its bot token); read back whole before it counts."""
     out_dir = SUP_DIR / ARCHIVES
     out_dir.mkdir(parents=True, exist_ok=True)
-    final = out_dir / f"{f.name}-{stamp}.tar.gz"
-    part = final.with_name(final.name + ".part")
-    try:
-        _write_archive(f, stamp, part)
-    except BaseException:
-        part.unlink(missing_ok=True)   # nothing was removed yet: the delete stops here, leaving no half archive
-        raise
-    os.replace(part, final)
-    return final
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix=".archive-") as tmp:
+        for attempt in count(1):
+            suffix = "" if attempt == 1 else f"-{attempt}"
+            final = out_dir / f"{f.name}-{stamp}{suffix}.tar.gz"
+            if os.path.lexists(final):
+                continue
+            part = Path(tmp) / final.name
+            _write_archive(f, stamp, part)
+            try:
+                os.link(part, final)   # publish the verified archive without replacing an existing file
+            except FileExistsError:
+                part.unlink()
+                continue
+            return final
 
 
 def _write_archive(f: Found, stamp: str, part: Path) -> None:
@@ -393,7 +399,7 @@ def _write_archive(f: Found, stamp: str, part: Path) -> None:
         for edit, taken in f.edits:
             body = "".join(t if isinstance(t, str) else json.dumps(t, ensure_ascii=False) + "\n" for t in taken)
             _add_bytes(tar, f"purged/{edit.path.relative_to(SUP_DIR)}", body.encode())
-        _add_bytes(tar, "RESTORE.md", RESTORE.format(name=f.name, stamp=stamp).encode())
+        _add_bytes(tar, "RESTORE.md", RESTORE.format(name=f.name, stamp=stamp, archive=part.name).encode())
     with tarfile.open(part, "r:gz") as tar:   # every member decompressed once: a truncated archive fails here
         for member in tar:
             if member.isfile():
@@ -410,7 +416,7 @@ RESTORE = """# {name}, deleted {stamp}
 
 What `shaft delete {name}` removed, kept here. To bring it back by hand (no `shaft new {name}` meanwhile):
 
-    mkdir /tmp/{name} && tar -xzf .supervisor/deleted/{name}-{stamp}.tar.gz -C /tmp/{name}
+    mkdir /tmp/{name} && tar -xzf .supervisor/deleted/{archive} -C /tmp/{name}
     git fetch /tmp/{name}/instance-{name}.bundle refs/heads/instance/{name}:refs/heads/instance/{name}
     git worktree add instances/{name} instance/{name}
     rsync -a /tmp/{name}/folder/ instances/{name}/          # its mind, notes, browser profile, own secrets
@@ -438,10 +444,12 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
         pass   # a reply holds it: kill.running says so
     if left := kill.running(name):
         raise Refused(f"{name} is busy ({'; '.join(left)}): shaft kill {name} first")
-    set_paused(name, True, reason="a delete")
     try:
         with run_lock(name, wait=False, kind="delete"):   # nor a reply or a cycle started by hand
             found = find(name)                              # as it is now, under the lock
+            if not found.anything():
+                raise Refused(f"no instance named {name!r}, it was just deleted")
+            set_paused(name, True, reason="a delete")
             own_accounts = bool(found.folder and (found.folder / "secrets").exists())
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             where = archive(found, stamp) if keep_archive else None
@@ -466,10 +474,11 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
     if gone or mind.exists(name):
         raise RuntimeError(f"{name}: still there after the delete: {', '.join(map(str, gone or [mind.store(name)]))}")
     say(f"deleted {name}: " + ", ".join(found.describe()))
-    say(f"archive: {_shown(where)} (RESTORE.md inside)" if where else "no archive kept")
     if own_accounts:
         say(f"note: accounts {name} signed in to on its own (its secrets/) are not revoked: revoke them at the "
             "provider if they should end too")
+    # The app API receives only the last line from actions.run_now.
+    say(f"archive: {_shown(where)} (RESTORE.md inside)" if where else "no archive kept")
     log(f"delete {name}: done")
     return 0
 

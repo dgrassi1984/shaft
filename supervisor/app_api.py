@@ -1501,11 +1501,55 @@ ALIAS = r"(?P<alias>[a-z][a-z0-9-]{0,30})"        # google.ALIAS_RE
 
 def _local_only(req: Request) -> None:
     """The routes that change where every model call goes or what holds a key (the provider keys and preset, the
-    custom endpoint, a Telegram bot and its service) answer only the Mac app on the Mac that runs SHAFT (loopback): a
-    device paired over the tailnet could otherwise point every instance's model traffic at a server of its choosing."""
+    custom endpoint, a Telegram bot and its service), and deleting an instance, answer only the Mac app on the Mac that
+    runs SHAFT (loopback): a device paired over the tailnet could otherwise point every instance's model traffic at a
+    server of its choosing, or remove an instance."""
     if not req.local:
-        log(f"app api refused a setup change from a tailnet device ({req.method} {req.path})")
+        log(f"app api refused a local-only request from a tailnet device ({req.method} {req.path})")
         raise Refusal(403, "local_only", "Do this on the Mac that runs SHAFT.")
+
+
+def _delete_instance(req: Request, n: str) -> Response:
+    """`shaft kill <n>`, then `shaft delete <n> --yes`: the archive is always kept (never --no-archive), RESTORE.md
+    inside. Loopback only, and the name typed to confirm ({"confirm": "<n>"}). A refusal of either verb: 409 with its
+    words (after a kill that worked, the instance stays paused)."""
+    from . import actions
+    _local_only(req)
+    data = _body(req)
+    if set(data) != {"confirm"} or data["confirm"] != n:
+        raise Refusal(400, "bad_request", "Type the instance's name to delete it.")
+    who = _who(req)
+    log(f"{who}: operator deletes {n}")
+    ok, said = actions.run_now(["kill", n, "--wait", "120"], timeout=150, who=who)
+    if not ok:
+        raise Refusal(409, "refused", said)
+    ok, said = actions.run_now(["delete", n, "--yes"], timeout=300, who=who)
+    if not ok:
+        raise Refusal(409, "refused", said)
+    log(f"{who}: operator deleted {n}")
+    archive = re.fullmatch(r"archive: (.+) \(RESTORE\.md inside\)", said)    # delete.delete's last line
+    return _json(200, {"deleted": n, "archive": archive[1] if archive else None})
+
+
+def _setup_models(req: Request) -> Response:
+    """What a new instance may run on (Settings → Instances → New instance…): the model setting's shape (§5) without
+    an instance. Suggest the first instance's model if it is offered, or the first choice."""
+    from . import core, opconfig, planchannel
+    choices = [{"model": c["model"], "label": c["label"], "backend": c["backend"]} for c in opconfig.model_choices()]
+    for c in choices:
+        c["name"] = planchannel.unprefix(c["model"]) if c["backend"] in planchannel.PROVIDERS else c["model"]
+    names = core.instance_names()
+    value = core.instance_config(names[0]).get("LLM_MODEL", "") if names else ""
+    if not any(c["model"] == value for c in choices):
+        value = choices[0]["model"] if choices else ""
+    backends = {}
+    for c in choices:
+        backends.setdefault(c["backend"], {"id": c["backend"], "label": opconfig.backend_label(c["backend"])})
+    order = (*planchannel.PROVIDERS, "openrouter", "claude", "custom", "selfhosted", "local")   # as _settings
+    rank = lambda b: order.index(b) if b in order else len(order)                                 # noqa: E731
+    return _json(200, {"value": value, "choices": choices,
+                       "backend": next((c["backend"] for c in choices if c["model"] == value), None),
+                       "backends": sorted(backends.values(), key=lambda b: rank(b["id"]))})
 
 
 def _text(data: dict, key: str, most: int = 500) -> str:
@@ -1540,6 +1584,12 @@ def _setup_instance(req: Request) -> Response:
         raise Refusal(400, "bad_request", f"drive must be the drive's text, at most {DRIVE_MAX} characters.")
     if not isinstance(data["autonomy"], str) or data["autonomy"] not in AUTONOMY:
         raise Refusal(400, "bad_request", "autonomy must be own or talk.")
+    if opconfig.base_url_for(model) is None:
+        raise Refusal(400, "bad_request", f"{model!r} is not a model an instance may run on.")
+    try:
+        core.config_set_line("LLM_MODEL", model)
+    except ValueError as e:
+        raise Refusal(400, "bad_request", str(e)) from None
     who = _who(req)
     log(f"{who}: operator set up instance {name}")
     done: list[str] = []
@@ -2087,6 +2137,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/unpair", {"POST": _unpair}),
     (r"/instances", {"GET": _instances}),
     (r"/instances/move", {"POST": _move}),
+    (rf"/instances/{N}/delete", {"POST": _delete_instance}),
     (rf"/plan/{N}", {"GET": _plan}),
     (rf"/cycles/{N}", {"GET": _cycles}),
     (rf"/cycles/{N}/(?P<ts>\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}})", {"GET": _cycle}),
@@ -2132,6 +2183,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),
     (r"/setup/instance", {"POST": _setup_instance}),
     (r"/setup/drives", {"GET": _setup_drives}),
+    (r"/setup/models", {"GET": _setup_models}),
     (r"/setup/secret", {"POST": _setup_secret}),
     (r"/setup/secrets", {"GET": _setup_secrets}),
     (r"/setup/provider", {"POST": _setup_provider}),

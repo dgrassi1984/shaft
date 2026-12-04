@@ -21,7 +21,8 @@ struct SetupWizard: View {
             }
         } else {
             HStack(spacing: 0) {
-                SetupSidebar(current: setup.state.step)
+                SetupSidebar(current: setup.state.step, steps: setup.state.steps,
+                             title: setup.state.adding ? "New instance" : "Set up SHAFT")
                     .frame(width: 240)
                     .background(Color.elevated.ignoresSafeArea())
                 Rectangle().fill(Color.hairline).frame(width: 1).ignoresSafeArea()
@@ -92,6 +93,11 @@ struct SetupWizard: View {
                 Text(error).font(.callout).foregroundStyle(Color.warning).lineLimit(2)
             }
             Spacer()
+            if setup.state.adding, setup.state.step != .hello {
+                // One more instance: leave whenever. Once created it stays, paused until its first reply.
+                Button(setup.state.createdInstance == nil ? "Cancel" : "Close") { cancelAdding() }
+                    .disabled(busy)
+            }
             if setup.state.step == .access, !connecting {
                 // Everything on Access is optional: on, granting nothing.
                 Button("Skip all") { setup.steps.skipAccess(setup: setup) }
@@ -127,7 +133,7 @@ struct SetupWizard: View {
 
     private var backAction: (() -> Void)? {
         if connecting { return { connecting = false } }
-        let all = SetupWizardStep.allCases
+        let all = setup.state.steps
         guard let index = all.firstIndex(of: setup.state.step), index > 0 else { return nil }
         return { setup.go(to: all[index - 1]) }
     }
@@ -158,6 +164,12 @@ struct SetupWizard: View {
         }
     }
 
+    /// Adding an instance, left before Say hello: back to the chats, on the instance once it exists.
+    private func cancelAdding() {
+        if let name = setup.state.createdInstance { model.openChat = ChatTarget(instance: name) }
+        setup.finishWizard(session)
+    }
+
     /// Resumed past Install without a pairing (it was dropped since): back to Install, which pairs again. A dev run
     /// opened at a later step (SHAFT_DEV_SETUP) pairs at launch on its own and stays where it was opened.
     private func resume() {
@@ -165,7 +177,9 @@ struct SetupWizard: View {
         #if DEBUG
         devRun = SetupEnvironment.devStep() != nil
         #endif
-        if MacSetup.isAfterInstall(setup.state.step), session.store == nil, !devRun { setup.go(to: .install) }
+        if MacSetup.isAfterInstall(setup.state.step), session.store == nil, !devRun, !setup.state.adding {
+            setup.go(to: .install)
+        }
         if setup.state.step != .welcome { understood = true }   // Welcome was passed once already
     }
 }
@@ -173,14 +187,16 @@ struct SetupWizard: View {
 /// The wizard's steps, in order, each with a short line about it.
 struct SetupSidebar: View {
     let current: SetupWizardStep
+    var steps: [SetupWizardStep] = SetupWizardStep.allCases
+    var title: LocalizedStringKey = "Set up SHAFT"
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s16) {
-            Text("Set up SHAFT")
+            Text(title)
                 .font(.headline)
                 .foregroundStyle(Color.textPrimary)
                 .padding(.bottom, Design.Space.s4)
-            ForEach(Array(SetupWizardStep.allCases.enumerated()), id: \.element) { index, step in
+            ForEach(Array(steps.enumerated()), id: \.element) { index, step in
                 row(step, number: index + 1)
             }
             Spacer()
@@ -205,7 +221,7 @@ struct SetupSidebar: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Step \(number) of \(SetupWizardStep.allCases.count), \(Self.title(step)), "
+        .accessibilityLabel("Step \(number) of \(steps.count), \(Self.title(step)), "
                             + (status == .done ? "done" : status == .current ? "current" : "to come"))
     }
 

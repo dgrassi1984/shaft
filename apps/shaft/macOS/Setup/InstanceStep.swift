@@ -11,14 +11,18 @@ struct InstanceStepView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s16) {
-            Text("Your instance").font(.largeTitle.bold()).foregroundStyle(Color.textPrimary)
+            Text(setup.state.adding ? "New instance" : "Your instance").font(.largeTitle.bold())
+                .foregroundStyle(Color.textPrimary)
             if let created = setup.state.createdInstance {
                 createdView(created)
             } else {
                 editor
             }
         }
-        .onAppear { steps.loadDrives(store: session.store, setup: setup) }
+        .onAppear {
+            steps.loadDrives(store: session.store, setup: setup)
+            steps.loadModels(store: session.store, setup: setup)
+        }
     }
 
     private func createdView(_ name: String) -> some View {
@@ -45,7 +49,9 @@ struct InstanceStepView: View {
                 }
                 TextField("Your name", text: binding(\.operatorName))
                     .textContentType(.name)
-                if setup.state.provider == ProviderKind.custom.rawValue {
+                if setup.state.adding {
+                    modelPicker
+                } else if setup.state.provider == ProviderKind.custom.rawValue {
                     TextField("Model", text: binding(\.model))
                 } else {
                     LabeledContent("Model") {
@@ -100,6 +106,43 @@ struct InstanceStepView: View {
             if let failure = steps.creating.failure {
                 SetupFailure(message: failure) { steps.createInstance(store: session.store, setup: setup) }
             }
+        }
+    }
+
+    /// Adding an instance: Backend, then Model among that backend's, as Settings → Model shows them (the server's
+    /// list, `GET /setup/models`). Its effort, budget and the rest are in its settings once it exists.
+    @ViewBuilder
+    private var modelPicker: some View {
+        if let models = steps.models {
+            let current = setup.state.model
+            let backends = models.backends ?? []
+            let backend = models.choices.first { $0.model == current }?.backend
+            let choices = backend.map { b in models.choices.filter { $0.backend == b } } ?? models.choices
+            if !backends.isEmpty {
+                Picker("Backend", selection: Binding<String?>(
+                    get: { backend },
+                    set: { picked in
+                        guard let picked, picked != backend,
+                              let first = models.choices.first(where: { $0.backend == picked }) else { return }
+                        setup.edit { $0.model = first.model }
+                    }
+                )) {
+                    if backend == nil { Text("Not set").tag(String?.none) }
+                    ForEach(backends, id: \.id) { Text($0.label).tag(Optional($0.id)) }
+                }
+            }
+            Picker("Model", selection: binding(\.model)) {
+                if !choices.contains(where: { $0.model == current }) {
+                    Text(current.isEmpty ? String(localized: "Not set") : current).tag(current)
+                }
+                ForEach(choices, id: \.model) { choice in
+                    Text(backend != nil ? choice.name ?? choice.label : choice.label).tag(choice.model)
+                }
+            }
+        } else if let failure = steps.loadingModels.failure {
+            SetupFailure(message: failure) { steps.loadModels(store: session.store, setup: setup) }
+        } else {
+            LabeledContent("Model") { ProgressView().controlSize(.small) }
         }
     }
 

@@ -59,7 +59,7 @@ struct SHAFTApp: App {
         }
 
         Settings {
-            MacSettings(model: delegate.model, setup: delegate.setup, updates: delegate.updates)
+            MacSettings(model: delegate.model, setup: delegate.setup, updates: delegate.updates, state: delegate.state)
                 .modifier(MacAppearance())
         }
         .defaultSize(width: 760, height: 560)
@@ -248,6 +248,7 @@ struct MacSettings: View {
     let model: AppModel
     let setup: MacSetup
     let updates: AppUpdates
+    let state: MacState
 
     var body: some View {
         Group {
@@ -256,6 +257,10 @@ struct MacSettings: View {
                     .environment(\.serverUpdater, setup.updater(for: session))
                     .environment(\.phoneAccess, setup.phoneAccess(for: session))
                     .environment(\.serverKeys, setup.serverKeys(for: session))
+                    .environment(\.addInstance, {
+                        setup.addInstance(session)
+                        state.bringForward()
+                    })
             } else {
                 SettingsView(session: nil)
             }

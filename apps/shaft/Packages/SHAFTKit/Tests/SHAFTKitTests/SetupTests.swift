@@ -464,7 +464,7 @@ struct SetupTests {
         let keys = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any]).keys
         #expect(Set(keys).isSubset(of: ["step", "operatorName", "email", "provider", "model", "instanceName",
                                         "createdInstance", "startedInstance", "drive", "driveText", "autonomy",
-                                        "google"]),
+                                        "google", "adding"]),
                 "\(keys)")
         // The Google setup's part: stage names and the address typed, nothing else.
         let google = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])["google"]
@@ -558,6 +558,17 @@ struct SetupTests {
         #expect(older.operatorName == "Ada")
         #expect(older.autonomy == "own")
         #expect(older.google == GoogleSetupProgress())
+
+        #expect(older.adding == false)
+        #expect(older.steps == SetupWizardStep.allCases)
+
+        // Adding one more instance: kept as such, and only the instance steps.
+        var adding = SetupState()
+        adding.adding = true
+        adding.step = .instance
+        try reopened.save(adding)
+        #expect(try reopened.load() == adding)
+        #expect(try reopened.load().steps == [.instance, .access, .alone, .hello])
 
         // A corrupt value is an error, not a silent restart.
         defaults.set(Data(#"{"step": "nowhere"}"#.utf8), forKey: SetupStateStore.key)

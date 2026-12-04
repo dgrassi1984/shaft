@@ -76,6 +76,12 @@ final class ServerKeys {
         }
     }
 
+    /// The loopback client once `reach == .here`: also what Settings → Instances deletes through (loopback only).
+    func localClient() throws -> APIClient {
+        guard let client else { throw APIError.notPaired }
+        return try client()
+    }
+
     func load() async {
         guard let client else { return }
         loadGeneration += 1

@@ -33,6 +33,33 @@ class FixtureSetupTest(unittest.TestCase):
                                  {"said": f"{name} saved"})
             self.assertEqual(api("GET", "secrets"), {"names": ["SCRAPEBADGER_API_KEY", "HF_TOKEN"]})
 
+    def test_a_new_instance_then_its_deletion(self):
+        with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
+            self.addCleanup(mock.patch.stopall)
+            web, *_ = fixture.setup(Path(directory), 8899)
+            for method in ("run", "Popen"):
+                mock.patch(f"subprocess.{method}", side_effect=AssertionError("fixture spawned a process")).start()
+            device, secret = web.add_device("mac-app", "operator@local", "macos")
+            headers = {"host": "127.0.0.1:8899", "authorization": f"Bearer {device}.{secret}",
+                       "content-type": "application/json"}
+
+            def api(method, path, data=None):
+                response = web.respond(web.Request(method, f"/app/v1/{path}", headers,
+                                                   json.dumps(data).encode() if data is not None else b""))
+                self.assertEqual(response.status, 200, response.body)
+                return json.loads(response.body)
+
+            models = api("GET", "setup/models")
+            self.assertIn(models["value"], [c["model"] for c in models["choices"]])
+            api("POST", "setup/instance", {"name": "ledger", "operator": "Ada", "model": models["value"],
+                                           "drive": "Keep the ledgers.", "autonomy": "own"})
+            listed = api("GET", "instances")
+            self.assertIn("ledger", [r["name"] for r in listed["instances"]] + [p["name"] for p in listed["paused"]])
+            self.assertEqual(api("POST", "instances/ledger/delete", {"confirm": "ledger"}),
+                             {"deleted": "ledger", "archive": ".supervisor/deleted/ledger-fixture.tar.gz"})
+            listed = api("GET", "instances")
+            self.assertNotIn("ledger", [r["name"] for r in listed["instances"]] + [p["name"] for p in listed["paused"]])
+
     def test_the_wizard_from_model_to_hello(self):
         with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory:
             base = Path(directory).resolve()   # setup resolves it too: /var is /private/var on macOS
@@ -115,9 +142,14 @@ class FixtureSetupTest(unittest.TestCase):
                                                                "model": "codex/gpt-6-astra", "drive": drives[0]["text"],
                                                                "autonomy": "own"})
                 self.assertEqual(again["done"], ["new", "config", "drive"])
-                err = api("/app/v1/setup/instance", "POST", {"name": "wisp", "operator": "Ada", "model": "m",
-                                                             "drive": "d", "autonomy": "own"}, expected=409)
+                err = api("/app/v1/setup/instance", "POST", {"name": "wisp", "operator": "Ada",
+                                                             "model": "codex/gpt-6-astra", "drive": "d",
+                                                             "autonomy": "own"}, expected=409)
                 self.assertIn("already exists", err["error"]["message"])
+                err = api("/app/v1/setup/instance", "POST", {"name": "other", "operator": "Ada", "model": "m",
+                                                             "drive": "d", "autonomy": "own"}, expected=400)
+                self.assertIn("not a model an instance may run on", err["error"]["message"])   # refused before `new`
+                self.assertFalse((core.INSTANCES / "other").exists())
 
                 # Access (the wizard's non-Google rows): nothing granted yet; then a folder, the browser, web search
                 # and a Telegram bot, each answered with the fresh access.

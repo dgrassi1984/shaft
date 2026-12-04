@@ -172,6 +172,11 @@ cp -R build/dd/Build/Products/Debug/SHAFT.app /tmp/ && codesign --force --deep -
 SHAFT_DEV_DIR=/tmp/shaft-mac SHAFT_DEV_PAIR='http://127.0.0.1:8899/pair?t=…' /tmp/SHAFT.app/Contents/MacOS/SHAFT
 ```
 
+A Debug build has the release's bundle identifier, so its preferences (the setup wizard's progress among them) are the
+installed app's: build it with `SHAFT_BUNDLE_PREFIX=dev.<anything>` added to the `xcodebuild` line for a run that
+writes them (`addinstance`, the wizard), so the installed app never opens on a test's wizard. The fixture fakes
+`kill` (a pause) and `delete` (its folder goes, the archive line as `shaft delete` prints it) for Settings → Instances.
+
 `SHAFT_DEV_DIR` stores credentials as JSON on disk and accepts only loopback servers
 (`127.0.0.1`, `localhost`, or `::1`). Use Keychain pairing for a tailnet server.
 Development runs ask for notification permission only with `SHAFT_DEV_NOTIFY=1`;
