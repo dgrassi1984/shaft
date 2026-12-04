@@ -1,5 +1,5 @@
 {
-  "threads_rev": "b5d3a3bcdce6986f",
+  "threads_rev": "0bd12d799dee9a1f",
   "threads": [
     {
       "id": "web-3f9a1c0d7e2b4a65",
@@ -13,7 +13,8 @@
       "last": "2026-11-03T14:13:00+01:00",
       "unread": true,
       "failed": false,
-      "empty": false
+      "empty": false,
+      "event": null
     },
     {
       "id": "web-0000000000000084",
@@ -27,7 +28,8 @@
       "last": "2026-11-03T14:12:00+01:00",
       "unread": true,
       "failed": false,
-      "empty": false
+      "empty": false,
+      "event": null
     }
   ],
   "from": {

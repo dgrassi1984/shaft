@@ -1,0 +1,444 @@
+"""Event threads: each relevant event on an instance's granted calendars opens, ahead of time, as a thread of that
+instance in the operator's sidebar, which the instance prepares for them.
+
+The operator switches it on per instance (core.event_threads_enabled; Access → Event threads, `shaft event-threads`),
+off by default, and it reads only the calendars granted to that instance. A pass every EVERY_S seconds, with no model,
+lists the events starting within AHEAD_H hours and opens one thread per relevant event (`relevant`): timed, not
+cancelled, not declined by the operator, an ordinary event (no focus time, out of office, working location or
+birthday) with at least one other person invited (a room is not one). The same event seen on two granted calendars is
+one thread (`key`). The instance is asked in that thread to prepare it — a settled background note, nobody waiting —
+and answers there with send_message(conversation=<thread id>), as it answers any note written in a thread.
+
+The event stays in step: moved, the row shows its new time and the instance is told in the thread; cancelled,
+declined or left with nobody else, the row says so and the instance is told. The sidebar lists the upcoming event
+threads right after the pinned ones, by start time (order.threads). KEEP_H hours after an event ends, its thread is
+closed when the operator never wrote in it and did not pin it; one they wrote in stays a thread like any other. A
+thread the operator closed is never opened again for that event.
+
+When Listen names a recording after an event (listen_worker.calendar_event), the meeting keeps the event's key; once
+it is ready (watch.meeting_ready), an instance that holds that event's open thread and the meeting's grant is asked
+in the thread for what was decided and who owes what.
+
+The pass runs in the web server's process (web.serve), the one that writes the chat files under its own locks. State,
+per instance, in .supervisor/event-threads/<name>.json: {events: {key: entry}}, read and written under a file lock (the
+Listen worker writes the meeting it noted).
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import threading
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from . import core
+from .core import knob, log, positive_int
+
+EVERY_S = knob("SHAFT_EVENT_THREADS_EVERY_S", "300", positive_int,
+               "seconds between two passes that open threads for upcoming calendar events (instances with Event "
+               "threads on)", group="Inbox and benchmarks", services=("web",))[0]
+AHEAD_H = knob("SHAFT_EVENT_THREADS_AHEAD_H", "24", positive_int,
+               "hours ahead of an event its thread opens, for the instance to prepare it", group="Inbox and benchmarks",
+               services=("web",))[0]
+KEEP_H = knob("SHAFT_EVENT_THREADS_KEEP_H", "12", positive_int,
+              "hours after an event ends that its thread closes, when the operator never wrote in it nor pinned it",
+              group="Inbox and benchmarks", services=("web",))[0]
+FORGET_DAYS = 30                       # an entry is dropped this long after its event ended (its thread stays)
+SKIPPED_TYPES = {"focusTime", "outOfOffice", "workingLocation", "birthday", "fromGmail"}
+
+
+def _dir() -> Path:
+    return core.SUP_DIR / "event-threads"
+
+
+def _path(name: str) -> Path:
+    if not core.NAME_RE.fullmatch(name):
+        raise ValueError("invalid instance name")
+    return _dir() / f"{name}.json"
+
+
+def _read(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {"events": {}}
+    events = data.get("events") if isinstance(data, dict) else None
+    return {"events": {k: v for k, v in events.items() if isinstance(v, dict)} if isinstance(events, dict) else {}}
+
+
+@contextlib.contextmanager
+def _locked(name: str):
+    """The instance's state, read and written under one lock: yields it, saves it on the way out, an exception's way
+    too, so a thread a pass opened before it failed stays tracked and is never opened twice."""
+    path = _path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = _read(path)
+        before = json.dumps(data, sort_keys=True)
+        try:
+            yield data
+        finally:
+            _save(path, data, before)
+
+
+def _save(path: Path, data: dict, before: str) -> None:
+    if json.dumps(data, sort_keys=True) == before:
+        return
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+# -- events --------------------------------------------------------------------------------------------------------
+def key(ev: dict) -> str:
+    """One event wherever it shows: its iCalUID (the same on every calendar it is on), and for one occurrence of a
+    recurring series the start it was scheduled at (which a move leaves unchanged)."""
+    original = ev.get("originalStartTime") or {}
+    at = original.get("dateTime") or original.get("date") or ""
+    if at:
+        with contextlib.suppress(ValueError):
+            at = datetime.fromisoformat(at).astimezone().isoformat() if "T" in at else at
+    return f"{ev.get('iCalUID') or ev.get('id') or ''}|{at}"
+
+
+def others(ev: dict, address: str) -> list[dict]:
+    """The people invited besides the operator: no room or other resource, not the account itself."""
+    mine = (address or "").casefold()
+    return [a for a in ev.get("attendees") or []
+            if not a.get("self") and not a.get("resource") and (a.get("email") or "").casefold() != mine]
+
+
+def relevant(ev: dict, address: str) -> bool:
+    from . import calendar as gcal
+    if ev.get("status") == "cancelled" or ev.get("eventType", "default") in SKIPPED_TYPES:
+        return False
+    if gcal.all_day(ev) or not (ev.get("start") or {}).get("dateTime"):
+        return False
+    if gcal.own_response(ev) == "declined":
+        return False
+    return bool(others(ev, address))
+
+
+def _times(ev: dict) -> tuple[str, str]:
+    from . import calendar as gcal
+    start = gcal.start_key(ev)
+    end_raw = (ev.get("end") or {}).get("dateTime")
+    end = datetime.fromisoformat(end_raw).astimezone() if end_raw else start + timedelta(hours=1)
+    return start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds")
+
+
+def _title(ev: dict) -> str:
+    return " ".join((ev.get("summary") or "(no title)").split())[:80]
+
+
+def _who(ev: dict, address: str) -> list[str]:
+    return [(a.get("displayName") or a.get("email") or "?").strip() for a in others(ev, address)][:20]
+
+
+def _link(ev: dict) -> str:
+    if ev.get("hangoutLink"):
+        return ev["hangoutLink"]
+    return next((p["uri"] for p in (ev.get("conferenceData") or {}).get("entryPoints") or []
+                 if p.get("entryPointType") == "video" and p.get("uri")), "")
+
+
+def _when(entry: dict) -> str:
+    start, end = (datetime.fromisoformat(entry[k]) for k in ("start", "end"))
+    tail = f"{end:%H:%M}" if end.date() == start.date() else f"{end:%Y-%m-%d %H:%M}"
+    return f"{start:%a %Y-%m-%d %H:%M}–{tail} {start.tzname() or ''}".strip()
+
+
+# -- what the instance is told in the thread ------------------------------------------------------------------------
+def _prepare_text(entry: dict) -> str:
+    cid = entry["cid"]
+    who = ", ".join(entry.get("people") or []) or "?"
+    return (f"Event thread. The operator has «{entry['title']}» on {_when(entry)} with {who} (event {entry['handle']}, "
+            f"calendar {entry['where']}). This thread is theirs for that event: they will read it before it and may "
+            "write here.\n\n"
+            "Prepare it now. Read the event (calendar_event), then look, with the tools you have, for what they need "
+            "to walk in ready: the people and the last exchanges with them (mail, chat), the documents it is about "
+            "(Drive, shared folders), earlier meetings with them (meeting_search), your own notes and commitments. "
+            f"Then read_thread(id='{cid}') and send_message(to='operator', conversation='{cid}') with a short brief: "
+            "who they are and what it is about, where things stand, the open points, what they may want to decide or "
+            "ask, and links. Say what you could not check. If it needs no preparation, say so in one line. Nobody is "
+            "waiting on an answer now.")
+
+
+def _moved_text(entry: dict) -> str:
+    return (f"Event moved: «{entry['title']}» is now on {_when(entry)} (event {entry['handle']}). Update this thread "
+            f"(conversation='{entry['cid']}') only if the move changes something.")
+
+
+def _cancelled_text(entry: dict, why: str) -> str:
+    return (f"Event {why}: «{entry['title']}» ({_when(entry)}, event {entry['handle']}). No preparation is needed "
+            "unless the operator asks for it here.")
+
+
+def _restored_text(entry: dict) -> str:
+    return (f"Event back on: «{entry['title']}» on {_when(entry)} (event {entry['handle']}). If this thread has no "
+            f"brief yet, prepare it as asked above (conversation='{entry['cid']}').")
+
+
+def _tell(name: str, entry: dict, text: str, shown: str) -> bool:
+    """A settled note to the instance in the event's thread; False (logged) when it could not be left."""
+    from . import messages
+    try:
+        messages.deliver_background(name, text, shown=shown, thread=(entry["cid"], entry["title"]), settled=True)
+    except Exception as e:
+        log(f"event threads: {name}: note for «{entry['title']}» not left: {type(e).__name__}: {e}")
+        return False
+    return True
+
+
+def _prepare(name: str, entry: dict) -> None:
+    """Ask the instance to prepare the thread; one not asked yet is asked again at the next pass."""
+    if _tell(name, entry, _prepare_text(entry), f"📅 {entry['title']} · {_when(entry)} — {name} prepares this thread"):
+        entry.pop("unprepared", None)
+    else:
+        entry["unprepared"] = True
+
+
+# -- the pass ------------------------------------------------------------------------------------------------------
+def _listing(name: str, now: datetime) -> tuple[dict[str, tuple[dict, str, dict]], set[str]]:
+    """{key: (grant, account address, event)} of the events on the granted calendars from KEEP_H ago to AHEAD_H
+    ahead, the first grant's copy of an event on two of them, and the grants read ({account}/{calendar})."""
+    from . import calendar as gcal, google
+    found: dict[str, tuple[dict, str, dict]] = {}
+    read: set[str] = set()
+    secrets = core.secrets_env()
+    for g in core.calendar_grants(name):
+        where = f"{g['account']}/{g['calendar']}"
+        try:
+            acct = google.Account(g["account"], secrets).require(google.CALENDAR)
+            items, more = gcal.events(acct, g["calendar"], now - timedelta(hours=KEEP_H), now + timedelta(hours=AHEAD_H))
+        except Exception as e:   # one calendar that cannot be read never stops the others, nor marks theirs gone
+            log(f"event threads: {name}: {g['account']}/{g['name']} not read: {type(e).__name__}: {e}")
+            continue
+        read.add(where)
+        if more:    # past the first page: an event left out is checked on its own (_gone), never taken as cancelled
+            log(f"event threads: {name}: {g['account']}/{g['name']}: more than one page of events, the first read")
+        for ev in items:
+            if ev.get("id") and gcal.EVENT_RE.match(ev["id"]):
+                found.setdefault(key(ev), (g, acct.address, ev))
+    return found, read
+
+
+def _entry(name: str, g: dict, address: str, ev: dict) -> dict:
+    from . import calendar as gcal
+    start, end = _times(ev)
+    return {"title": _title(ev), "start": start, "end": end, "account": g["account"], "calendar": g["calendar"],
+            "where": f"{g['account']}/{g['name']}", "event_id": ev["id"],
+            "handle": gcal.handle(g["account"], g["calendar"], ev["id"]), "people": _who(ev, address),
+            "link": _link(ev), "cancelled": False}
+
+
+def _open(name: str, entry: dict, now: datetime) -> None:
+    from . import web_chat
+    chat = web_chat.new_thread(name, "", entry["title"])
+    entry.update(cid=chat["id"], opened=now.isoformat(timespec="seconds"))
+    log(f"event threads: {name}: opened {chat['id']} for «{entry['title']}» ({entry['start']})")
+
+
+def _follow(name: str, entry: dict, fresh: dict, rel: bool) -> None:
+    """Bring a tracked event in step with what the calendar says now, telling the instance what changed."""
+    if entry.get("closed"):
+        entry.update({k: fresh[k] for k in ("title", "start", "end", "people", "link")}, cancelled=not rel)
+        return
+    moved = (fresh["start"], fresh["end"]) != (entry["start"], entry["end"])
+    entry.update({k: fresh[k] for k in ("start", "end", "people", "link")})
+    if not rel and not entry.get("cancelled"):
+        entry["cancelled"] = True
+        _tell(name, entry, _cancelled_text(entry, "cancelled or declined"), f"📅 {entry['title']}: cancelled")
+    elif rel and entry.get("cancelled"):
+        entry["cancelled"] = False
+        _tell(name, entry, _restored_text(entry), f"📅 {entry['title']}: back on, {_when(entry)}")
+    elif rel and moved:
+        _tell(name, entry, _moved_text(entry), f"📅 {entry['title']}: moved to {_when(entry)}")
+
+
+def _gone(name: str, entry: dict, now: datetime) -> None:
+    """A tracked event the listing no longer holds: cancelled, deleted, moved out of reach, or no longer readable."""
+    from . import calendar as gcal, google
+    if datetime.fromisoformat(entry["end"]) < now - timedelta(hours=KEEP_H) or entry.get("cancelled"):
+        return
+    try:
+        acct = google.Account(entry["account"], core.secrets_env()).require(google.CALENDAR)
+        ev = gcal.event(acct, entry["calendar"], entry["event_id"])
+    except gcal.NotVisible:
+        ev = {"status": "cancelled"}
+    except Exception as e:
+        log(f"event threads: {name}: «{entry['title']}» not checked: {type(e).__name__}: {e}")
+        return
+    if ev.get("status") == "cancelled":
+        if not entry.get("closed"):
+            entry["cancelled"] = True
+            _tell(name, entry, _cancelled_text(entry, "cancelled"), f"📅 {entry['title']}: cancelled")
+        else:
+            entry["cancelled"] = True
+        return
+    fresh = _entry(name, {"account": entry["account"], "calendar": entry["calendar"],
+                          "name": entry["where"].split("/", 1)[-1]}, acct.address, ev)
+    _follow(name, entry, fresh, relevant(ev, acct.address))
+
+
+def _tidy(name: str, entry: dict, now: datetime) -> None:
+    """Close the thread KEEP_H after its event when the operator never wrote in it nor pinned it; note one they
+    closed, so it is never opened again."""
+    from . import order, web_chat
+    if entry.get("closed") or not entry.get("cid"):
+        return
+    chat = web_chat.load(entry["cid"])
+    if not chat or chat.get("state") == "ended":
+        entry["closed"] = True
+        return
+    if datetime.fromisoformat(entry["end"]) + timedelta(hours=KEEP_H) > now:
+        return
+    if (chat.get("turns") or chat.get("queued") or chat.get("state") != "idle" or _noted_in(name, entry["cid"])
+            or entry["cid"] in order.pinned_threads(name)):
+        return
+    try:
+        web_chat.end(entry["cid"])
+    except web_chat.Refused as e:
+        log(f"event threads: {name}: {entry['cid']} not closed: {e}")
+        return
+    entry["closed"] = True
+    log(f"event threads: {name}: closed {entry['cid']} («{entry['title']}»), {KEEP_H} h after the event")
+
+
+def _noted_in(name: str, cid: str) -> bool:
+    """The operator left a next-cycle note in the thread (a background message of theirs, not the supervisor's own
+    settled ones): they wrote in it."""
+    from . import messages
+    return any(m.get("thread") == cid and m["from"] == "operator" and m["to"] == name and not m.get("settled")
+               for m in messages.history())
+
+
+def sync(name: str, now: datetime | None = None) -> None:
+    """One pass for one instance: open, follow and close its event threads."""
+    now = (now or datetime.now()).astimezone()
+    found, read = _listing(name, now)
+    with _locked(name) as st:
+        events = st["events"]
+        for k, (g, address, ev) in found.items():
+            rel = relevant(ev, address)
+            fresh = _entry(name, g, address, ev)
+            entry = events.get(k)
+            if entry is None:
+                if rel and datetime.fromisoformat(fresh["end"]) > now:
+                    try:
+                        _open(name, fresh, now)
+                    except Exception as e:   # nothing kept: tried again at the next pass, the other events go on
+                        log(f"event threads: {name}: «{fresh['title']}» not opened: {type(e).__name__}: {e}")
+                        continue
+                    events[k] = fresh
+                    _prepare(name, fresh)
+            else:
+                _follow(name, entry, fresh, rel)
+        unread = {f"{g['account']}/{g['calendar']}" for g in core.calendar_grants(name)} - read
+        for k, entry in list(events.items()):
+            where = f"{entry['account']}/{entry['calendar']}"
+            if where in unread:    # its calendar not read this time: its times may be stale, so nothing is closed
+                continue
+            if k not in found and where in read:
+                _gone(name, entry, now)
+            if entry.get("unprepared") and entry.get("cid") and not entry.get("closed") and not entry.get("cancelled") \
+                    and datetime.fromisoformat(entry["end"]) > now:
+                _prepare(name, entry)
+            _tidy(name, entry, now)
+            if datetime.fromisoformat(entry["end"]) < now - timedelta(days=FORGET_DAYS):
+                del events[k]
+
+
+def run_pass(now: datetime | None = None) -> None:
+    for name in core.instance_names():
+        try:
+            if core.event_threads_enabled(name) and core.calendar_grants(name) and not core.paused_alone(name):
+                sync(name, now)
+        except (Exception, SystemExit) as e:   # one instance's trouble (one deleted mid-pass: SystemExit) never
+                                               # stops another's, nor the loop
+            log(f"event threads: {name}: {type(e).__name__}: {e}")
+
+
+def start() -> threading.Event:
+    """The pass, every EVERY_S seconds, in the web server's process; set the returned event to stop it."""
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            run_pass()
+            stop.wait(EVERY_S)
+    threading.Thread(target=loop, daemon=True, name="event-threads").start()
+    return stop
+
+
+# -- what the sidebar shows ----------------------------------------------------------------------------------------
+_cache: dict[str, tuple[tuple, dict]] = {}
+
+
+def index(name: str) -> dict[str, dict]:
+    """{thread id: {start, end, cancelled, link}} of the instance's event threads, for rows and their order. Read
+    again only when the state file changes."""
+    try:
+        path = _path(name)
+    except ValueError:
+        return {}
+    stamp = core.file_stamp(path)
+    hit = _cache.get(name)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    out = {e["cid"]: {"start": e["start"], "end": e["end"], "cancelled": bool(e.get("cancelled")),
+                      "link": e.get("link") or None}
+           for e in _read(path)["events"].values() if e.get("cid") and not e.get("closed")}
+    _cache[name] = (stamp, out)
+    return out
+
+
+def upcoming(event: dict | None, now: datetime | None = None) -> bool:
+    """Not over yet and not cancelled: listed right after the pinned threads, by start."""
+    if not event or event.get("cancelled"):
+        return False
+    try:
+        return datetime.fromisoformat(event["end"]) > (now or datetime.now()).astimezone()
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+# -- meetings ------------------------------------------------------------------------------------------------------
+def meeting_ready(metadata: dict) -> list[str]:
+    """A ready meeting named after an event (`event_key`): each instance holding that event's open thread and the
+    meeting's grant is asked there, once, for the outcome. The instances told."""
+    from . import web_chat
+    k, account = metadata.get("event_key"), metadata.get("account")
+    if not k:
+        return []
+    told = []
+    for name in core.instance_names():
+        try:
+            if not _path(name).exists():
+                continue
+            if not any(g["account"] == account for g in core.meetings_grants(name)):
+                continue
+            with _locked(name) as st:
+                entry = st["events"].get(k)
+                if not entry or entry.get("closed") or not entry.get("cid") or entry.get("meeting") == metadata["id"]:
+                    continue
+                chat = web_chat.load(entry["cid"])
+                if not chat or chat.get("state") == "ended":
+                    continue
+                entry["meeting"] = metadata["id"]
+                _tell(name, entry,
+                      f"The recording of «{entry['title']}» is ready: meeting {metadata['id']}. Read it "
+                      f"(meeting_read), then read_thread(id='{entry['cid']}') and send_message(to='operator', "
+                      f"conversation='{entry['cid']}') with what was decided, who owes what by when, and the "
+                      "follow-ups you suggest. Nobody is waiting on an answer now.",
+                      f"🎙 {entry['title']}: recording ready — {name} writes up the outcome here")
+                told.append(name)
+        except Exception as e:
+            log(f"event threads: {name}: meeting {metadata.get('id')} not noted: {type(e).__name__}: {e}")
+    return told

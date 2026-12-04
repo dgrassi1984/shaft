@@ -184,6 +184,20 @@ struct FixtureTests {
         #expect(old.claudeNotes == nil)
     }
 
+    @Test func eventThreadsDecodeFromAccessAndAreOptionalForOlderServers() throws {
+        let data = try DecodingTests.fixture("access")
+        let decoder = SHAFTJSON.decoder()
+        var access = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for enabled in [true, false] {
+            access["event_threads"] = enabled
+            let current = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
+            #expect(current.eventThreads == enabled)
+        }
+        access.removeValue(forKey: "event_threads")
+        let old = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
+        #expect(old.eventThreads == nil)
+    }
+
     @Test func shortcutsDecodeFromAccessAndAreOptionalForOlderServers() throws {
         let data = try DecodingTests.fixture("access")
         let decoder = SHAFTJSON.decoder()

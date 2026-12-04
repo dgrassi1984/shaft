@@ -38,6 +38,7 @@
   "meetings_unfiled": false,
   "claude_notes": true,
   "reminders": false,
+  "event_threads": false,
   "location": false,
   "shortcuts": [
     {

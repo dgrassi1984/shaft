@@ -644,7 +644,7 @@ struct InstancesList: View {
     }
 
     private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
-        // The server's order: pinned first (the last pinned on top), then by last update, newest first; no hand order
+        // The server orders pins, upcoming events by start, then other threads by last update.
         ForEach(threads.threads) { thread in
             threadRow(name, thread, last: thread.id == threads.threads.last?.id)
         }
@@ -804,7 +804,14 @@ struct ThreadRowView: View {
                 .font(.system(size: 13))
                 .scaleEffect(0.85)
                 .frame(width: SidebarMetrics.state)
-            Text(thread.title).font(.subheadline).fontWeight(thread.unread ? .bold : .medium).lineLimit(1)
+            if let event = thread.event {
+                Image(systemName: "calendar").font(.system(size: 9)).foregroundStyle(Color.textSecondary)
+                    .opacity(event.cancelled == true ? 0.5 : 1)
+                    .accessibilityHidden(true)
+            }
+            Text(thread.title).font(.subheadline).fontWeight(thread.unread ? .bold : .medium)
+                .strikethrough(thread.event?.cancelled == true)
+                .lineLimit(1)
                 .layoutPriority(1)
             if thread.isPinned {
                 Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Color.textSecondary)
@@ -814,8 +821,11 @@ struct ThreadRowView: View {
             #if os(macOS)
             if thread.unread { Circle().fill(Color.brand).frame(width: 6, height: 6) }
             #endif
-            if let last = thread.shownTime {
-                // Never squeezed, on iOS too: the title's layout priority wrapped it one character per line on iPad.
+            // Never squeezed, on iOS too: the title's layout priority wrapped it one character per line on iPad.
+            if let event = thread.event, event.upcoming() {
+                Text(SidebarStamp.eventTime(event.start)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                    .fixedSize()
+            } else if let last = thread.shownTime {
                 Text(SidebarStamp.text(last)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                     .fixedSize()
             }
