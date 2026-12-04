@@ -12,9 +12,11 @@ and refusals, and is logged as `web: operator …`. Secret values never pass thr
 from __future__ import annotations
 
 import difflib
+import math
 import secrets as _secrets
+from datetime import datetime
 
-from . import actions
+from . import actions, usage
 from .core import SUP_DIR
 from .web_actions import Refused, button, post_attrs
 from .web_pages import Html, h, join
@@ -337,50 +339,266 @@ def _mail_scope(label: str) -> dict:
     return {"all": "1"} if label == "*" else {"what": label}
 
 
-def usage_panel(u: dict) -> Html:
-    """The Model usage section: today, 7 and 30 days of the instance's own model calls, and what its provider says is
-    left (usage.summary)."""
-    from . import usage
-    from .web_views import table
-    rows = []
-    for p in u["periods"]:
-        cached = f" ({p['cached_tokens'] * 100 // p['input_tokens']}% cached)" if p["input_tokens"] else ""
-        rows.append([p["label"], f"{p['calls']:,}", usage.tokens(p["input_tokens"]) + cached,
-                     usage.tokens(p["output_tokens"]), usage.cost(p), f"{p['errors']:,}"])
-        for m in p["models"]:
-            rows.append(([h('<span class="dim">↳ {m}</span>', m=m["model"]), f"{m['calls']:,}",
-                          usage.tokens(m["input_tokens"]), usage.tokens(m["output_tokens"]), usage.cost(m),
-                          f"{m['errors']:,}"], "dim"))
-    parts = [h('<p>Model now: <b>{m}</b></p>', m=u["model"] or "not set"),
-             table(["period", "calls", "tokens in", "tokens out", "cost", "errors"], rows, "num")]
-    if u.get("allowance") is None:
-        parts.append(h('<p class="dim">This provider reports no allowance to SHAFT.</p>'))
-    for a in u.get("allowances", [u["allowance"]] if u.get("allowance") else []):
-        parts.append(_allowance_line(a))
-    if u.get("unreadable_rows"):
-        parts.append(h('<p class="warn">{n} ledger line(s) could not be read and are not counted</p>',
-                       n=u["unreadable_rows"]))
-    return join(parts)
+_USAGE_PERIODS = (("today", "Today"), ("week", "7 days"), ("month", "30 days"))
+_USAGE_METRICS = (("tokens", "Tokens"), ("calls", "Calls"), ("cache", "Cache hit"), ("failures", "Failures"))
 
 
-def _allowance_line(a: dict) -> Html:
-    """One provider's allowance: the instance's own, or another plan it could switch to ("not in use")."""
-    from . import usage
-    other = Html("") if a.get("in_use", True) else Html(' <span class="dim">(not in use by this instance)</span>')
+def _usage_bar(percent: float, color: str, pace: float | None = None) -> Html:
+    tick = h('<line class="usage-pace" x1="{x}%" x2="{x}%" y1="0" y2="12"/>',
+             x=pace) if pace is not None else Html("")
+    return h('<svg class="usage-bar" height="12" aria-hidden="true">'
+             '<rect class="usage-track" y="3" width="100%" height="6" rx="3"/>'
+             '<rect class="{c}" y="3" width="{w}%" height="6" rx="3"/>{tick}</svg>',
+             c=color, w=min(100, max(0, percent)), tick=tick)
+
+
+def _usage_plan(a: dict, now: float) -> Html:
+    pill = (h('<span class="usage-pill{active}">{label}</span>', active=" active" if a["in_use"] else "",
+              label="In use" if a["in_use"] else "Not in use") if "in_use" in a else Html(""))
+    plan = a["kind"] == "plan"
+    parts = []
     if a.get("error"):
-        return h('<p class="warn">{p}: {e}</p>', p=a["provider"], e=a["error"])
-    if a["kind"] == "plan":
-        lines = [usage.window_text(w) for w in a["windows"]] or [a.get("note", "")]
-        return h('<p>{p} plan allowance{o}: {l}</p>', p=a["provider"], o=other, l="; ".join(lines))
-    if a.get("limit_usd") is not None:
-        text = f"${a['remaining_usd'] or 0:.2f} left of ${a['limit_usd']:.2f}" + (
-            f" (resets {a['limit_reset']})" if a.get("limit_reset") else "")
+        parts.append(h('<p class="warn">{error}</p>', error=a["error"]))
+    elif plan:
+        for w in a["windows"]:
+            used = w["used_percent"]
+            pace = None if w["expired"] else w.get("elapsed_percent")
+            color = ("usage-expired" if w["expired"] else "usage-danger" if used >= 90 else
+                     "usage-warning" if used >= 70 else "usage-accent")
+            ahead = pace is not None and used > pace + 10
+            status = (h(' · <span class="{c}">{text}</span>', c="warn" if ahead else "",
+                        text="Ahead of pace" if ahead else "On pace") if pace is not None else Html(""))
+            parts.append(h('<div class="usage-window"><div class="usage-window-head"><span>{name}</span>'
+                           '<b>{used}%</b></div>{bar}<p class="dim">{caption}{status}</p></div>',
+                           name=w["name"].capitalize(), used=f"{used:g}", bar=_usage_bar(used, color, pace),
+                           caption=usage.window_text(w, now), status=status))
+        if a.get("note"):
+            parts.append(h('<p class="dim">{note}</p>', note=a["note"]))
     else:
-        text = "no credit limit on this key"
-    if a.get("used_today_usd") is not None:
-        text += f"; the key spent ${a['used_today_usd']:.2f} today, ${a['used_month_usd'] or 0:.2f} this month " \
-                "(every instance using it)"
-    return h('<p>OpenRouter key: {t}</p>', t=text)
+        limit = a.get("limit_usd")
+        if limit is None:
+            parts.append(Html('<p>No credit limit on this key.</p>'))
+        else:
+            left = a.get("remaining_usd")
+            balance = f"{usage.dollars(left)} left of {usage.dollars(limit)}" if left is not None else (
+                f"{usage.dollars(limit)} credit limit")
+            used = a.get("used_usd")
+            if used is None and left is not None:
+                used = limit - left
+            pct = 100 * used / limit if used is not None and limit > 0 else None
+            color = "usage-danger" if pct is not None and pct >= 90 else (
+                "usage-warning" if pct is not None and pct >= 70 else "usage-accent")
+            parts.append(h('<p><b>{balance}</b>{reset}</p>{bar}', balance=balance,
+                           reset=f" (resets {a['limit_reset']})" if a.get("limit_reset") else "",
+                           bar=_usage_bar(pct, color) if pct is not None else Html("")))
+        spent = [f"{usage.dollars(a[key])} {label}" for key, label in
+                 (("used_today_usd", "today"), ("used_month_usd", "this month")) if a.get(key) is not None]
+        if spent:
+            parts.append(h('<p class="dim">Spent {spent}</p>', spent=" · ".join(spent)))
+    as_of = a.get("as_of")
+    stamp = datetime.fromtimestamp(as_of).strftime("As of %a %d %b %H:%M · ") if as_of is not None else ""
+    return h('<section class="usage-card"><header class="usage-card-head"><h4>{name}</h4>{pill}</header>{body}'
+             '<footer class="dim">{stamp}Shared by every instance on it.</footer></section>',
+             name=a["provider"] + (" plan" if plan else " key"), pill=pill, body=join(parts), stamp=stamp)
+
+
+def _usage_tokens(bucket: dict) -> int:
+    return bucket["input_tokens"] + bucket["output_tokens"]
+
+
+def _usage_cache(bucket: dict) -> float | None:
+    return 100 * bucket["cached_tokens"] / bucket["input_tokens"] if bucket["input_tokens"] else None
+
+
+def _pct(value: float | None) -> str:
+    """62%, <1%, — : as the apps write a share (UsageDashboard.percent)."""
+    if value is None:
+        return "—"
+    return "<1%" if 0 < value < 1 else f"{round(value)}%"
+
+
+def _usage_kpis(p: dict) -> Html:
+    failures = Html("")
+    if p["errors"]:
+        ratio = f" ({_pct(100 * p['errors'] / p['calls'])})" if p["calls"] else ""
+        failures = h('<span class="bad">{n} failed{ratio}</span>', n=f"{p['errors']:,}", ratio=ratio)
+    latency = (h('<span>avg {s} s</span>', s=f"{p['seconds'] / p['timed_calls']:.1f}")
+               if p["timed_calls"] else Html(""))
+    cost, equivalent = "—", ""
+    if p["priced_calls"]:
+        cost = usage.dollars(p["usd"])
+    elif p["plan_calls"]:
+        cost = "Plan"
+        if p["api_equivalent_calls"]:
+            equivalent = f"≈{usage.dollars(p['api_equivalent_usd'])} at API prices"
+    elif p["unpriced_calls"]:
+        cost = "No price"
+    cache = _usage_cache(p)
+    tiles = (("Calls", f"{p['calls']:,}", join((failures, latency))),
+             ("Tokens", usage.tokens(_usage_tokens(p)),
+              f"{usage.tokens(p['input_tokens'])} in · {usage.tokens(p['output_tokens'])} out"),
+             ("Cache hit", _pct(cache), f"{usage.tokens(p['cached_tokens'])} cached"),
+             ("Cost", cost, equivalent))
+    return join(h('<div class="usage-tile"><dt>{label}</dt><dd><b>{value}</b>'
+                  '<div class="usage-tile-note dim">{note}</div></dd></div>',
+                  label=label, value=value, note=note) for label, value, note in tiles)
+
+
+def _usage_breakdown(p: dict, buckets: list[dict], slots: dict) -> Html:
+    models = p["models"]
+    if not models:
+        names = {m["model"] for bucket in buckets for m in bucket["models"]}
+        models = [{**p, "model": name} for name in sorted(names)] if len(names) == 1 else []
+    other = {k: 0 for k in usage.COUNTS}
+    rows = []
+    for m in models:
+        if m["model"] in slots:
+            rows.append((m["model"], slots[m["model"]], m))
+        else:
+            for k in usage.COUNTS:
+                other[k] += m[k]
+    if len(rows) < len(models):
+        rows.append(("Other", "usage-other", other))
+    total = _usage_tokens(p)
+    parts = []
+    for name, color, m in rows:
+        count = _usage_tokens(m)
+        cache = _usage_cache(m)
+        parts.append(h('<li><div class="usage-model-name"><svg width="10" height="10" aria-hidden="true">'
+                       '<rect class="{c}" width="10" height="10" rx="2"/></svg><b>{name}</b></div>'
+                       '{bar}<span class="dim">{calls} calls · {tokens} tokens · {cache} · {cost}</span></li>',
+                       c=color, name=name, bar=_usage_bar(100 * count / total if total else 0, color),
+                       calls=f"{m['calls']:,}", tokens=usage.tokens(count),
+                       cache=f"{_pct(cache)} cached", cost=usage.cost(m)))
+    return h('<ul class="usage-models">{rows}</ul>', rows=join(parts)) if parts else (
+        Html('<p class="dim">No model usage in this period.</p>'))
+
+
+def _usage_chart(buckets: list[dict], period: str, metric: str, label: str, slots: dict) -> Html:
+    if not buckets:
+        return Html('<p class="dim">No usage history in this period.</p>')
+    hourly = period == "today"
+    stride = {"today": 6, "week": 1, "month": 7}[period]
+    measure = {"tokens": _usage_tokens, "calls": lambda b: b["calls"], "cache": _usage_cache,
+               "failures": lambda b: b["errors"]}[metric]
+    values = [measure(b) for b in buckets]
+    top, base, left, right = 18, 152, 62, 580
+    height = base - top
+    step = (right - left) / len(buckets)
+    ceiling = 100 if metric == "cache" else 2 * max(1, math.ceil(max(values) / 2))
+    parts = []
+    for tick in (ceiling, ceiling // 2, 0):
+        y = base - height * tick / ceiling
+        text = f"{tick}%" if metric == "cache" else usage.tokens(tick)
+        parts.append(h('<line class="usage-gridline" x1="{l}" x2="{r}" y1="{y}" y2="{y}"/>'
+                       '<text x="{x}" y="{y}" text-anchor="end" dominant-baseline="middle">{label}</text>',
+                       l=left, r=right, y=round(y, 2), x=left - 8, label=text))
+
+    marks, path = [], []
+    connected = False
+    for i, (b, value) in enumerate(zip(buckets, values)):
+        x = left + step * i
+        center = x + step / 2
+        stamp = b["hour"] + ":00" if hourly else b["date"]
+        cache = _usage_cache(b)
+        tip = (f"{stamp} · {b['calls']:,} calls · {b['input_tokens']:,} in · {b['output_tokens']:,} out · "
+               f"{b['cached_tokens']:,} cached · {b['errors']:,} failed")
+        if cache is not None:
+            tip += f" · {_pct(cache)} cache hit"
+        if i % stride == 0:
+            axis_label = b["hour"][-2:] + ":00" if hourly else b["date"][5:]
+            parts.append(h('<text x="{x}" y="180" text-anchor="middle">{label}</text>',
+                           x=round(center, 2), label=axis_label))
+        shapes = []
+        if metric == "cache":
+            if value is not None:
+                y = base - height * min(100, max(0, value)) / 100
+                path.append(f"{'L' if connected else 'M'}{center:.2f} {y}")
+                shapes.append(h('<circle class="usage-accent" cx="{x}" cy="{y}" r="4">'
+                                '<title>{tip}</title></circle>', x=round(center, 2), y=round(y, 2), tip=tip))
+            connected = value is not None
+        elif value:
+            if metric == "failures":
+                segments = {"usage-danger": value}
+            else:
+                segments = {}
+                for model in b["models"]:
+                    color = slots.get(model["model"], "usage-other")
+                    segments[color] = segments.get(color, 0) + measure(model)
+                segments = {color: n for color, n in sorted(segments.items()) if n > 0}
+            if segments:
+                bar_height = height * value / ceiling
+                gap = min(2, bar_height / (2 * len(segments)))
+                drawable = bar_height - gap * (len(segments) - 1)
+                bottom, width = base, step * 0.72
+                for index, (color, count) in enumerate(segments.items(), 1):
+                    size = drawable * count / value
+                    bx, by = center - width / 2, bottom - size
+                    radius = min(4, width / 2, size) if index == len(segments) else 0
+                    d = (f"M{bx:.2f} {bottom:.2f} V{by + radius:.2f} Q{bx:.2f} {by:.2f} {bx + radius:.2f} {by:.2f} "
+                         f"H{bx + width - radius:.2f} Q{bx + width:.2f} {by:.2f} "
+                         f"{bx + width:.2f} {by + radius:.2f} V{bottom:.2f} Z")
+                    shapes.append(h('<path class="{c}" d="{d}"><title>{tip}</title></path>',
+                                    c=color, d=d, tip=tip))
+                    bottom = by - gap
+        marks.append(h('<g><title>{tip}</title><rect class="usage-target" x="{x}" y="{y}" width="{w}" '
+                       'height="{height}"/>{shapes}</g>',
+                       tip=tip, x=round(x, 2), y=top - 4, w=round(step, 2), height=height + 8, shapes=join(shapes)))
+    line = h('<path class="usage-cache-line" d="{d}"/>', d=" ".join(path)) if path else Html("")
+    return h('<svg class="usage-plot" viewBox="0 0 600 190" role="img" aria-label="{label}">'
+             '{axes}{line}{marks}</svg>', label=label, axes=join(parts), line=line, marks=join(marks))
+
+
+def _usage_radios(uid: str, group: str, options: tuple, default: str) -> tuple[Html, Html]:
+    inputs, labels = [], []
+    for key, label in options:
+        id_ = f"{uid}-{group}-{key}"
+        inputs.append(h('<input class="usage-radio usage-{group}-{key}" type="radio" name="{uid}-{group}" '
+                        'id="{id}" aria-label="{label}"{checked}>', group=group, key=key, uid=uid, id=id_, label=label,
+                        checked=Html(" checked") if key == default else Html("")))
+        labels.append(h('<label class="usage-label-{group}-{key}" for="{id}">{label}</label>',
+                        group=group, key=key, id=id_, label=label))
+    return join(inputs), join(labels)
+
+
+def usage_panel(u: dict) -> Html:
+    """The Access page's usage dashboard, rendered from usage.summary."""
+    allowances = u.get("allowances") or ([u["allowance"]] if u.get("allowance") else [])
+    now = datetime.fromisoformat(u["generated_at"]).timestamp() if u.get("generated_at") else datetime.now().timestamp()
+    plans = join(_usage_plan(a, now) for a in allowances) if allowances else (
+        Html('<p class="dim">This provider reports no allowance to SHAFT.</p>'))
+    daily = u["daily"]
+    totals = {}
+    for day in daily:
+        for m in day["models"]:
+            totals[m["model"]] = totals.get(m["model"], 0) + _usage_tokens(m)
+    order = sorted(totals, key=lambda model: (-totals[model], model))
+    slots = {m: f"usage-s{i}" for i, m in enumerate(order[:4], 1)}
+
+    uid = f"usage-{_secrets.token_hex(6)}"
+    period_inputs, period_labels = _usage_radios(uid, "period", _USAGE_PERIODS, "week")
+    metric_inputs, metric_labels = _usage_radios(uid, "metric", _USAGE_METRICS, "tokens")
+    kpis, charts, breakdowns = [], [], []
+    for (period, label), p, series in zip(_USAGE_PERIODS, u["periods"], (u["hourly"], daily[-7:], daily)):
+        kpis.append(h('<dl class="usage-kpis usage-show-{p}">{tiles}</dl>', p=period, tiles=_usage_kpis(p)))
+        charts.append(h('<div class="usage-charts usage-show-{p}">{charts}</div>', p=period, charts=join(
+            h('<div class="usage-chart usage-show-{metric}">{svg}</div>', metric=metric,
+              svg=_usage_chart(series, period, metric, f"{title} · {label}", slots))
+            for metric, title in _USAGE_METRICS)))
+        breakdowns.append(h('<div class="usage-breakdown usage-show-{p}">{rows}</div>', p=period,
+                            rows=_usage_breakdown(p, daily[-p["days"]:], slots)))
+    unreadable = (h('<p class="warn">Unreadable ledger rows omitted: {n}.</p>', n=f"{u['unreadable_rows']:,}")
+                  if u.get("unreadable_rows") else Html(""))
+    return h('<div class="usage-panel"><h3>Plans</h3><div class="usage-plans">{plans}</div>'
+             '<p class="dim">Model now: <b>{model}</b></p>'
+             '<div class="usage-dashboard">{period_inputs}<header class="usage-heading"><h3>Usage</h3>'
+             '<div class="usage-tabs" role="group" aria-label="Period">{period_labels}</div></header>{kpis}'
+             '{metric_inputs}<div class="usage-chart-card"><div class="usage-tabs" role="group" aria-label="Metric">'
+             '{metric_labels}</div>{charts}</div><h3>By model</h3>{breakdowns}</div>'
+             '<footer class="usage-notes">{unreadable}<p class="dim">This instance’s own calls through the broker.'
+             '</p></footer></div>', model=u.get("model") or "not set", plans=plans, period_inputs=period_inputs, period_labels=period_labels,
+             metric_inputs=metric_inputs, metric_labels=metric_labels, kpis=join(kpis), charts=join(charts),
+             breakdowns=join(breakdowns), unreadable=unreadable)
 
 
 def access_page(name: str, a: dict, row: str = "") -> Html:

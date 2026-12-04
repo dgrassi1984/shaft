@@ -3,7 +3,7 @@
 
 Consumption comes from the instance's own rows in cloud_usage.jsonl (every call its model made through the broker,
 billed under the instance's name; trials, battery and bake-off runs are billed under other names and stay out). The
-ledger is large (~120k rows) and only grows, so it is folded once into per (instance, day, model) totals and then only
+ledger is large (~120k rows) and only grows, so it is folded once into per (instance, hour, model) totals and then only
 the bytes appended since are read, the way ledger.spend reads it.
 
 Tokens: `input` is the whole prompt a call sent and `cached` the part of it read from the provider's cache. Claude API
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
 import threading
 import time
@@ -36,7 +37,7 @@ from .jsonl import jsonl_lines
 LEDGER = "cloud_usage.jsonl"       # in core.SUP_DIR, read when asked (tests point SUP_DIR elsewhere)
 PERIODS = (("today", 1), ("7 days", 7), ("30 days", 30))
 COUNTS = ("calls", "errors", "input_tokens", "cached_tokens", "output_tokens", "usd", "priced_calls", "plan_calls",
-          "unpriced_calls", "api_equivalent_usd", "api_equivalent_calls")
+          "unpriced_calls", "api_equivalent_usd", "api_equivalent_calls", "seconds", "timed_calls")
 WINDOW_NAMES = {300: "5 hours", 1440: "day", 10080: "week"}
 KEY_API = "https://openrouter.ai/api/v1/key"
 KEY_TTL_S = 300
@@ -57,11 +58,14 @@ def _prompt(r: dict) -> tuple[int, int]:
 def _add(totals: dict, r: dict) -> None:
     prompt, cached = _prompt(r)
     out = r.get("output_tokens") if isinstance(r.get("output_tokens"), int) else 0
-    # A late usage report books tokens of a call already counted; a row with no tokens and no error is one of a
-    # turn's parallel tool calls, not a model call of its own.
+    # Late usage books tokens for a call already counted. Zero-token rows do not count as calls.
     call = r.get("stop_reason") != "late_usage" and bool(prompt or out)
     if call:
         totals["calls"] += 1
+        seconds = r.get("seconds")
+        if type(seconds) in (int, float) and math.isfinite(seconds):
+            totals["seconds"] += seconds
+            totals["timed_calls"] += 1
     if r.get("error"):
         totals["errors"] += 1
     totals["input_tokens"] += prompt
@@ -82,19 +86,19 @@ def _add(totals: dict, r: dict) -> None:
 
 
 def _blank() -> dict:
-    return {k: 0 for k in COUNTS} | {"usd": 0.0, "api_equivalent_usd": 0.0}
+    return {k: 0 for k in COUNTS} | {"usd": 0.0, "api_equivalent_usd": 0.0, "seconds": 0.0}
 
 
 def _book(buckets: dict, r: dict) -> bool:
     ts, who, model = r.get("ts"), r.get("instance"), r.get("model")
     if not (isinstance(ts, str) and isinstance(who, str) and isinstance(model, str)):
         return False
-    _add(buckets.setdefault((who, ts[:10], model), _blank()), r)
+    _add(buckets.setdefault((who, ts[:13], model), _blank()), r)
     return True
 
 
 def buckets(path=None) -> tuple[dict, int]:
-    """{(instance, day, model): totals} over the whole ledger, and how many lines could not be read. Only what was
+    """{(instance, hour, model): totals} over the whole ledger, and how many lines could not be read. Only what was
     appended since the last call is read; a replaced or shrunk file (`shaft delete` rewrites it) is read again."""
     path = path or core.SUP_DIR / LEDGER
     key = str(path)
@@ -139,31 +143,54 @@ def periods(instance: str, today: date | None = None, path=None) -> tuple[list[d
     model (busiest first) when the period saw more than one."""
     today = today or date.today()
     folded, bad = buckets(path)
+    return _periods(_daily(folded, instance, today)), bad
+
+
+def _merge(total: dict, counts: dict) -> None:
+    for k in COUNTS:
+        total[k] += counts[k]
+
+
+def _daily(folded: dict, instance: str, today: date) -> dict:
+    days = {(today - timedelta(days=i)).isoformat(): {} for i in range(29, -1, -1)}
+    for (who, hour, model), counts in folded.items():
+        if who == instance and hour[:10] in days:
+            _merge(days[hour[:10]].setdefault(model, _blank()), counts)
+    return days
+
+
+def _periods(daily: dict) -> list[dict]:
     out = []
     for label, days in PERIODS:
-        first = (today - timedelta(days=days - 1)).isoformat()
-        total, models = _blank(), {}
-        for (who, day, model), t in folded.items():
-            if who != instance or not first <= day <= today.isoformat():
-                continue
-            m = models.setdefault(model, _blank())
-            for k in COUNTS:
-                total[k] += t[k]
-                m[k] += t[k]
-        by_model = sorted(({"model": k, **v} for k, v in models.items()),
-                          key=lambda m: (-(m["input_tokens"] + m["output_tokens"]), m["model"]))
-        out.append({"label": label, "days": days, "since": first, **_rounded(total),
-                    "models": [_rounded(m) for m in by_model] if len(by_model) > 1 else []})
-    return out, bad
+        dates = list(daily)[-days:]
+        models = {}
+        for day in dates:
+            for model, counts in daily[day].items():
+                _merge(models.setdefault(model, _blank()), counts)
+        total = _bucket_total(models)
+        if len(models) == 1:
+            total["models"] = []
+        out.append({"label": label, "days": days, "since": dates[0], **total})
+    return out
+
+
+def _bucket_total(models: dict) -> dict:
+    total = _blank()
+    for counts in models.values():
+        _merge(total, counts)
+    order = sorted(models, key=lambda m: (-(models[m]["input_tokens"] + models[m]["output_tokens"]), m))
+    return {**_rounded(total), "models": [{"model": model, **_rounded(models[model])} for model in order]}
 
 
 def _rounded(t: dict) -> dict:
-    return {**t, "usd": round(t["usd"], 6), "api_equivalent_usd": round(t["api_equivalent_usd"], 6)}
+    return {**t, "usd": round(t["usd"], 6), "api_equivalent_usd": round(t["api_equivalent_usd"], 6),
+            "seconds": round(t["seconds"], 3)}
 
 
 # -- the provider's allowance ------------------------------------------------------------------------------------------
-def _windows(rate: dict) -> list[dict]:
+def _windows(rate: dict, now: float | None = None) -> list[dict]:
     """A saved plan rate as windows, shortest first. Rates saved before windows were kept have the weekly one only."""
+    now = time.time() if now is None else now
     raw = rate.get("windows")
     if not isinstance(raw, list):
         raw = [{"used_percent": rate.get("used_percent"), "window_mins": rate.get("window_mins"),
@@ -174,12 +201,15 @@ def _windows(rate: dict) -> list[dict]:
             continue
         mins = w.get("window_mins")
         reset = w.get("resets_at")
+        reset = reset if isinstance(reset, (int, float)) and not isinstance(reset, bool) else None
+        # A window past its reset says nothing about now: the next report comes with the plan's next reply.
+        expired = reset is not None and reset <= now
+        elapsed = (max(0.0, 100 * (1 - (reset - now) / (mins * 60)))
+                   if not expired and reset is not None and type(mins) is int and mins > 0 else None)
         out.append({"name": WINDOW_NAMES.get(mins) or w.get("name") or (f"{mins} minutes" if mins else "window"),
                     "window_mins": mins if isinstance(mins, int) else None,
-                    "used_percent": w["used_percent"],
-                    "resets_at": reset if isinstance(reset, (int, float)) and not isinstance(reset, bool) else None})
-        # A window past its reset says nothing about now: the next report comes with the plan's next reply.
-        out[-1]["expired"] = out[-1]["resets_at"] is not None and out[-1]["resets_at"] <= time.time()
+                    "used_percent": w["used_percent"], "resets_at": reset, "expired": expired,
+                    "elapsed_percent": elapsed})
     return sorted(out, key=lambda w: (w["window_mins"] is None, w["window_mins"] or 0))
 
 
@@ -279,20 +309,32 @@ def allowances(model: str, own_allowance: dict | None) -> list[dict]:
     return out
 
 
-def summary(instance: str, cfg: dict | None = None, today: date | None = None) -> dict:
+def summary(instance: str, cfg: dict | None = None, today: date | None = None, now: datetime | None = None) -> dict:
+    """Instance totals and provider allowance. Use local dates and hour labels for the ledger buckets."""
     from . import cloudllm
     cfg = core.instance_config(instance) if cfg is None else cfg
     model = cfg.get("LLM_MODEL", "")
-    rows, bad = periods(instance, today)
+    now = datetime.now().astimezone() if now is None else now.astimezone()
+    folded, bad = buckets()
+    daily = _daily(folded, instance, today or now.date())
+    # Ledger timestamps use local wall time, so each hour label appears once even across a clock change.
+    wall = now.replace(tzinfo=None)
+    hourly = {(wall - timedelta(hours=i)).isoformat(timespec="hours"): {} for i in range(23, -1, -1)}
+    for (who, hour, name), counts in folded.items():
+        if who == instance and hour in hourly:
+            hourly[hour][name] = counts
     cap = {"daily_usd": cloudllm.daily_cap(instance), "spent_today_usd": None}
     try:
         cap["spent_today_usd"] = round(cloudllm.spent_today(instance), 6)
     except (ValueError, KeyError) as e:
         cap["error"] = f"{type(e).__name__}: {e}"
     own = allowance(model)
-    return {"instance": instance, "model": model, "periods": rows, "allowance": own,
-            "allowances": allowances(model, own), "cap": cap,
-            "unreadable_rows": bad, "generated_at": datetime.now().astimezone().isoformat(timespec="seconds")}
+    return {"instance": instance, "model": model, "periods": _periods(daily), "allowance": own,
+            "allowances": allowances(model, own),
+            "daily": [{"date": day, **_bucket_total(models)} for day, models in daily.items()],
+            "hourly": [{"hour": hour, **_bucket_total(models)} for hour, models in hourly.items()],
+            "cap": cap,
+            "unreadable_rows": bad, "generated_at": now.isoformat(timespec="seconds")}
 
 
 # -- words for the web page (the apps format the same JSON themselves) --------------------------------------------------
@@ -325,7 +367,14 @@ def cost(p: dict) -> str:
 
 
 def window_text(w: dict, now: float | None = None) -> str:
-    when = datetime.fromtimestamp(w["resets_at"]).strftime("%a %d %b %H:%M") if w["resets_at"] else None
+    reset = w["resets_at"]
     if w["expired"]:
-        return f"{w['name']}: {w['used_percent']}% when last reported; reset {when}, no report since"
-    return f"{w['name']}: {w['used_percent']}% used" + (f", resets {when}" if when else "")
+        when = datetime.fromtimestamp(reset).strftime("%a %d %b %H:%M")
+        return f"Last report {w['used_percent']:g}%: reset at {when}, no report since"
+    if reset is None:
+        return "Reset time unavailable"
+    when = datetime.fromtimestamp(reset).strftime("%a %H:%M")
+    now = time.time() if now is None else now
+    hours, minutes = divmod(max(0, math.ceil((reset - now) / 60)), 60)
+    remaining = f"{hours} h {minutes} min" if hours else f"{minutes} min"
+    return f"Resets in {remaining} · {when}"
