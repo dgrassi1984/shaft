@@ -190,13 +190,17 @@ class ConfigPagesTest(ActionsTest):
             self.assertIn(want, body)
 
     def test_every_new_tab_is_linked(self):
-        with mock.patch.object(web_config, "access", return_value=dict(ACCESS, accounts=[], google_accounts={})):
+        # No account signed in and no grant left on one (a logged-out alias holding grants keeps its panel instead)
+        none = dict(ACCESS, accounts=[], google_accounts={}, mail=[], calendar=[], gdrive=[], gchat=[], meetings=[])
+        with mock.patch.object(web_config, "access", return_value=none):
             body = self.page("/i/wisp/access")
         for href in ("/i/wisp/config", "/i/wisp/drive", "/i/wisp/access"):
             self.assertIn(f'href="{href}"', body)
 
     def test_access_without_google_accounts(self):
-        with mock.patch.object(web_config, "access", return_value=dict(ACCESS, accounts=[], google_accounts={})):
+        # No account signed in and no grant left on one (a logged-out alias holding grants keeps its panel instead)
+        none = dict(ACCESS, accounts=[], google_accounts={}, mail=[], calendar=[], gdrive=[], gchat=[], meetings=[])
+        with mock.patch.object(web_config, "access", return_value=none):
             body = self.page("/i/wisp/access")
         self.assertEqual(body.count("<h2>Google accounts</h2>"), 1)
         self.assertIn("No Google account logged in: <code>shaft google login …</code> in your terminal.", body)
