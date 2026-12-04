@@ -118,45 +118,6 @@ struct UsagePane: View {
     }
 }
 
-// MARK: - Colours
-
-/// The chart's model colours, by slot (UsageDashboard.slots), and Other: a validated categorical palette with its own
-/// steps for the dark surface. Text never wears them; a swatch beside the name carries the identity.
-enum UsageColors {
-    static let slots: [Color] = [
-        dynamic(0x257DE0, 0x338CED), dynamic(0xF47230, 0xE76624), dynamic(0x00B894, 0x00A888), dynamic(0xF2A600, 0xD28E05),
-    ]
-    static let other = dynamic(0x9A9A93, 0x6B6B66)
-
-    static func color(_ slot: Int?) -> Color { slot.map { slots[$0] } ?? other }
-
-    static func level(_ level: UsageLevel) -> Color {
-        switch level {
-        case .normal: .accentColor
-        case .warning: .warning
-        case .critical: .danger
-        case .stale: .textTertiary
-        }
-    }
-
-    private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
-        func rgb(_ v: UInt32) -> (CGFloat, CGFloat, CGFloat) {
-            (CGFloat(v >> 16 & 0xFF) / 255, CGFloat(v >> 8 & 0xFF) / 255, CGFloat(v & 0xFF) / 255)
-        }
-        #if os(macOS)
-        return Color(nsColor: NSColor(name: nil) { appearance in
-            let (r, g, b) = rgb(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
-            return NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
-        })
-        #else
-        return Color(uiColor: UIColor { traits in
-            let (r, g, b) = rgb(traits.userInterfaceStyle == .dark ? dark : light)
-            return UIColor(red: r, green: g, blue: b, alpha: 1)
-        })
-        #endif
-    }
-}
-
 // MARK: - Plans
 
 private struct PlanSection: View {
@@ -301,7 +262,7 @@ private struct GaugeBar: View {
                 Capsule().fill(Color.hairline)
                 Capsule().fill(color).frame(width: max(w * min(max(fraction, 0), 1), fraction > 0 ? 6 : 0))
                 if let tick {
-                    RoundedRectangle(cornerRadius: 1)
+                    RoundedRectangle(cornerRadius: Design.Radius.tick)
                         .fill(Color.textPrimary)
                         .frame(width: 2, height: 14)
                         .offset(x: min(max(w * tick - 1, 0), w - 2))
@@ -563,7 +524,7 @@ private struct FlowLegend: View {
     private var entries: some View {
         ForEach(items, id: \.0) { name, color in
             HStack(spacing: Design.Space.s4) {
-                RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 10, height: 10)
+                RoundedRectangle(cornerRadius: Design.Radius.swatch).fill(color).frame(width: 10, height: 10)
                 Text(name).font(.caption).foregroundStyle(Color.textSecondary).lineLimit(1)
             }
         }
@@ -588,7 +549,7 @@ private struct Callout: View {
                  + (bucket.errors > 0 ? " · \(bucket.errors) failed" : ""))
             ForEach(bucket.models.prefix(4)) { m in
                 HStack(spacing: Design.Space.s4) {
-                    RoundedRectangle(cornerRadius: 2).fill(UsageColors.color(usage.slot(of: m.model)))
+                    RoundedRectangle(cornerRadius: Design.Radius.swatch).fill(UsageColors.color(usage.slot(of: m.model)))
                         .frame(width: 8, height: 8)
                     Text("\(m.model) \(UsageWords.tokens(m.tokens))").lineLimit(1)
                 }
@@ -597,9 +558,9 @@ private struct Callout: View {
         .font(.caption2.monospacedDigit())
         .foregroundStyle(Color.textPrimary)
         .padding(Design.Space.s8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.elevated)
+        .background(RoundedRectangle(cornerRadius: Design.Radius.pill).fill(Color.elevated)
             .shadow(color: .black.opacity(0.15), radius: 6, y: 2))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.hairline))
+        .overlay(RoundedRectangle(cornerRadius: Design.Radius.pill).strokeBorder(Color.hairline))
     }
 }
 
@@ -613,7 +574,7 @@ private struct ModelRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
             HStack(spacing: Design.Space.s8) {
-                RoundedRectangle(cornerRadius: 3).fill(UsageColors.color(slot)).frame(width: 12, height: 12)
+                RoundedRectangle(cornerRadius: Design.Radius.swatch).fill(UsageColors.color(slot)).frame(width: 12, height: 12)
                 Text(totals.model).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 Text(UsageDashboard.percent(share * 100)).font(.subheadline.monospacedDigit())
