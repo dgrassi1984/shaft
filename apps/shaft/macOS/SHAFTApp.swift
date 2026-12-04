@@ -88,6 +88,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     lazy var meetings = MeetingRecorder(client: { [weak self] in self?.model.session?.store?.client },
                                         folder: MacDevSession.directory?.appending(path: "Meetings", directoryHint: .isDirectory)
                                             ?? MeetingRecorder.defaultFolder)
+    /// The floating suggestion to record a meeting about to start, or a call just joined (Settings → Meetings).
+    lazy var meetingPrompts = MeetingPrompter(recorder: meetings, client: { [weak self] in self?.model.session?.store?.client })
     private var keyMonitor: Any?
     @AppStorage(AppTheme.storageKey) private var rawTheme = AppTheme.system.rawValue
 
@@ -130,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             await self?.meetings.sendPending()
         }
         HitchMonitor.start()
+        meetingPrompts.start()
         #if DEBUG
         FrameMeter.startIfAsked()
         #endif

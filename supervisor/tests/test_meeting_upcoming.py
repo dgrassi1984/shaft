@@ -1,0 +1,95 @@
+"""Upcoming meetings for the Mac app's suggestion to record: the operator's relevant meetings starting from 15 min ago
+to 30 min ahead on every logged-in account's primary calendar, deduplicated, read at most once a minute, an account
+that fails left out."""
+import unittest
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest import mock
+
+from supervisor import app_api, calendar as gcal, core, google, meeting_upcoming as mu
+
+NOW = datetime(2026, 12, 4, 9, 0).astimezone()
+
+
+def event(eid, start, me, minutes=30, others=True, **extra):
+    attendees = [{"email": me, "self": True, "responseStatus": "accepted"}]
+    if others:
+        attendees.append({"email": "ann@example.com", "responseStatus": "accepted"})
+    ev = {"id": eid, "iCalUID": f"{eid}@google.com", "summary": f"  Sync   {eid} ", "status": "confirmed",
+          "start": {"dateTime": start.isoformat()}, "end": {"dateTime": (start + timedelta(minutes=minutes)).isoformat()},
+          "attendees": attendees}
+    ev.update(extra)
+    return ev
+
+
+class UpcomingTest(unittest.TestCase):
+    def setUp(self):
+        mu._cache = None
+        self.calendars = {
+            "work": [event("a", NOW + timedelta(minutes=5), "me@work.com"),
+                     event("alone", NOW + timedelta(minutes=10), "me@work.com", others=False),
+                     event("old", NOW - timedelta(minutes=40), "me@work.com", minutes=120)],
+            "home": [event("a", NOW + timedelta(minutes=5), "me@home.com"),     # the same invitation on both
+                     event("b", NOW - timedelta(minutes=5), "me@home.com")],
+            "broken": RuntimeError("token expired"),
+        }
+        self.reads = []
+
+        def account(alias, secrets):
+            return SimpleNamespace(require=lambda scope: SimpleNamespace(alias=alias, address=f"me@{alias}.com"))
+
+        def events(acct, cal_id, t0, t1):
+            self.reads.append((acct.alias, cal_id, t0, t1))
+            found = self.calendars[acct.alias]
+            if isinstance(found, Exception):
+                raise found
+            return found, False
+
+        for target, name, value in [(google, "accounts", lambda: {a: {} for a in self.calendars}),
+                                    (google, "Account", account), (gcal, "events", events),
+                                    (core, "secrets_env", lambda: {}), (mu, "log", lambda msg: None)]:
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_relevant_meetings_in_the_window_once_each_by_start(self):
+        found = mu.upcoming(NOW)
+        self.assertEqual([e["title"] for e in found], ["Sync b", "Sync a"])
+        self.assertEqual(found[1], {"key": "a@google.com|", "title": "Sync a",
+                                    "start": (NOW + timedelta(minutes=5)).isoformat(timespec="seconds"),
+                                    "end": (NOW + timedelta(minutes=35)).isoformat(timespec="seconds"),
+                                    "account": "home"})
+        self.assertEqual({(alias, cal) for alias, cal, _, _ in self.reads},
+                         {("work", "primary"), ("home", "primary"), ("broken", "primary")})
+        _, _, t0, t1 = self.reads[0]
+        self.assertEqual((t0, t1), (NOW - timedelta(minutes=15), NOW + timedelta(minutes=30)))
+
+    def test_the_calendars_are_read_at_most_once_a_minute(self):
+        mu.upcoming(NOW)
+        mu.upcoming(NOW)
+        self.assertEqual(len(self.reads), 3)
+        with mock.patch.object(mu.time, "monotonic", return_value=mu.time.monotonic() + 61):
+            mu.upcoming(NOW)
+        self.assertEqual(len(self.reads), 6)
+
+    def test_meetings_sort_by_time_across_a_change_of_offset(self):
+        """Review 2026-12-04: sorted by their text, 02:55+02:00 came after 02:05+01:00, which is ten minutes later."""
+        from datetime import timezone
+        summer, winter = timezone(timedelta(hours=2)), timezone(timedelta(hours=1))
+        first = datetime(2026, 10, 25, 2, 55, tzinfo=summer)
+        second = datetime(2026, 10, 25, 2, 5, tzinfo=winter)
+        self.calendars = {"work": [event("second", second, "me@work.com"), event("first", first, "me@work.com")]}
+        with mock.patch.object(mu, "_moment", side_effect=lambda point: datetime.fromisoformat(point["dateTime"])):
+            found = mu.read(first)
+        self.assertEqual([e["title"] for e in found], ["Sync first", "Sync second"])
+
+    def test_the_route_answers_the_events(self):
+        with mock.patch.object(mu, "upcoming", return_value=[{"key": "k"}]):
+            response = app_api._upcoming_meetings(SimpleNamespace())
+        self.assertEqual(response.status, 200)
+        self.assertIn(b'"events"', response.body)
+        self.assertTrue(any(pattern == r"/meetings/upcoming" for pattern, _ in app_api.ROUTES))
+
+
+if __name__ == "__main__":
+    unittest.main()

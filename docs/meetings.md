@@ -62,6 +62,18 @@ of their own, beside a chat.
 The same Siri phrases and Shortcuts actions work on Mac. **Record Meeting** defaults to **Online**.
 Choose **In Person** in Shortcuts to record only the microphone.
 
+## Suggestions to record on the Mac
+
+**Settings → Meetings** has two switches, off until you turn them on. **Before calendar meetings**: a minute before a
+meeting with other people on your Google calendars starts (read by the server, `GET /app/v1/meetings/upcoming`), a
+small window at the top right of the screen offers to record it, until ten minutes after its start. **When a call
+starts**: the same window offers to record once Zoom, Teams, Webex, FaceTime, Slack, Discord, WhatsApp, Signal, Telegram or Skype has
+held the microphone for 5 seconds, or a browser (Meet and other web calls) for 30 seconds. SHAFT reads only which
+app holds the microphone (Core Audio's process list), never its audio. **Record** starts an online recording, as
+**Record Online Meeting**; **Not Now** closes it. Each meeting is suggested once, each call once until the microphone
+has been free for 30 seconds, nothing while a recording runs, and answering one also answers the calendar meeting
+about to start. The window floats over other apps and full-screen calls without taking the keyboard.
+
 The Mac records IMA4 audio in a `.caf` file (two channels at the microphone's rate, about 2.9 MB a minute at
 48 kHz). Quitting SHAFT while recording finishes the file first; if SHAFT crashes or macOS ends it, the file stays
 readable up to that moment (audio reaches the file about four times a second, so a crash loses well under a second), and at
