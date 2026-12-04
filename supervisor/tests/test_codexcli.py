@@ -867,7 +867,7 @@ class ChannelTest(unittest.TestCase):
         with self.assertRaisesRegex(codex.CodexFailure, "weekly cap"):
             self.channel.complete(body())
         weekly = {"used_percent": 85, "window_mins": 10080, "resets_at": 12345}
-        # The cap reads the weekly window; the 5-hour one is kept beside it for the Usage section.
+        # The cap reads the weekly window; the 5-hour one is kept beside it for the Usage pane.
         self.assertEqual(codex.rate_limit(), {**weekly, "windows": [
             {"used_percent": 40, "window_mins": 300, "resets_at": 111}, weekly]})
         self.assertFalse(self.requests("thread/start"))

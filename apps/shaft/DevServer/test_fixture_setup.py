@@ -174,7 +174,7 @@ class FixtureSetupTest(unittest.TestCase):
                                  [(fixture.ME, True), ("team@group.calendar.google.com", False)])
                 granted = api("/app/v1/access/ledger", "POST", {"grant": "mail", "action": "grant", "alias": "google",
                                                                 "what": "Receipts"})
-                self.assertEqual(granted["mail"], [{"account": "google", "label": "Receipts", "draft": False}])
+                self.assertEqual(granted["mail"], [{"account": "google", "label": "Receipts", "all": False, "draft": False}])
                 self.assertEqual([a["alias"] for a in granted["google_accounts"]], ["google"])
                 err = api("/app/v1/access/ledger", "POST", {"grant": "mail", "action": "grant", "alias": "google",
                                                             "what": "Refused here"}, expected=409)

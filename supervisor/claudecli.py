@@ -441,7 +441,7 @@ class Channel(planchannel.Channel):
                 STATE.rate = {'used_percent': round(utilization * 100), 'window_mins': 10080,
                               'resets_at': weekly.get('resetsAt', info.get('resetsAt'))}
             if STATE.rate is not None:
-                # Every window the plan reports (five_hour beside seven_day), for the Usage section; the cap reads
+                # Every window the plan reports (five_hour beside seven_day), for the Usage pane; the cap reads
                 # the weekly one only.
                 kept = {w['window_mins']: w for w in previous_windows if isinstance(w, dict)}
                 for name, window in unified.items():

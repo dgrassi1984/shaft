@@ -1439,7 +1439,9 @@ It is read-only and is not a setting: the Model pane reads it when it opens.
 | Field | Value |
 |---|---|
 | `instance`, `model` | str: the instance and its `LLM_MODEL` now |
-| `periods` | list, in this order: `today`, `7 days`, `30 days` (each counting today). Each has `label`, `days`, `since` (a date, `YYYY-MM-DD`), `calls`, `errors`, `input_tokens`, `cached_tokens`, `output_tokens`, `usd`, `priced_calls`, `plan_calls` (on a subscription plan: no charge per call), `unpriced_calls` (no price at all, e.g. self-hosted), `api_equivalent_usd`, `api_equivalent_calls`, and `models`: the same counts per model, busiest first, only when the period saw more than one model (else `[]`) |
+| `periods` | list, in this order: `today`, `7 days`, `30 days` (each counting today). Each has `label`, `days`, `since` (a date, `YYYY-MM-DD`), `calls`, `errors`, `input_tokens`, `cached_tokens`, `output_tokens`, `usd`, `priced_calls`, `plan_calls` (on a subscription plan: no charge per call), `unpriced_calls` (no price at all, e.g. self-hosted), `api_equivalent_usd`, `api_equivalent_calls`, `seconds`, `timed_calls`, and `models`: the same counts per model, busiest first, only when the period saw more than one model (else `[]`) |
+| `daily` | 30 entries, oldest first, ending on today's local date. Each has `date` (`YYYY-MM-DD`), the same counts as a period, and `models` with every model that has a row in the bucket. Empty buckets have zero counts and `models: []`. |
+| `hourly` | 24 entries, oldest first, ending at the current local hour. Same counts and models as `daily`, with `hour` (`YYYY-MM-DDTHH`) in place of `date`. |
 | `allowance` | null when the provider reports nothing (the Claude API, self-hosted and local models); else an object, below |
 | `allowances` | list: `allowance` first when there is one (with `backend` and `in_use: true`), then every other offered plan that reports an allowance (Codex, Claude Code), each with `backend` and `in_use: false`, so the operator can weigh a switch of backend |
 | `cap` | `{"daily_usd": float, "spent_today_usd": float}`, the instance's daily cloud cap; when the ledger cannot be read, `spent_today_usd` is null and `error` says why |
@@ -1451,10 +1453,15 @@ other names and stay out. `input_tokens` is the whole prompt and `cached_tokens`
 cache (a Claude API row's uncached input and cache counts are added up). A row with no tokens (one of a turn's parallel
 tool calls) or a late usage report is not a call. `usd` sums what was billed; plan calls bill nothing, and the Claude
 and Antigravity plans' `api_equivalent_usd` is what the same tokens would cost on the API, never money spent.
+Models are ordered by input plus output tokens. `seconds` sums model time for counted calls with a numeric
+ledger duration, rounded to three decimal places. `timed_calls` counts those calls. Divide `seconds` by
+`timed_calls` for average latency when `timed_calls` is nonzero.
 
 `allowance.kind` is `plan` or `credit`, with `provider` (a label). A plan has `windows`, shortest first, each
 `{"name": "5 hours" | "week" | …, "window_mins": int or null, "used_percent": number, "resets_at": epoch seconds or
-null, "expired": bool}`, and `as_of` (epoch seconds of the report). The Codex and Claude plans report windows (the
+null, "expired": bool, "elapsed_percent": float or null}`, and `as_of` (epoch seconds of the report).
+`elapsed_percent` is the share of the window that has elapsed, clamped to 0–100. It is null if the window
+expired or the report lacks a reset time or window length. The Codex and Claude plans report windows (the
 runner saves the last report in `codex_rate.json` / `claudecode_rate.json`); `expired` means the window passed its
 reset with no report since. Other plans have no windows and a `note`. A credit (an OpenRouter key, `GET
 /api/v1/key`, asked at most every 5 minutes) has `limit_usd` (null: no limit), `remaining_usd`, `used_usd`,

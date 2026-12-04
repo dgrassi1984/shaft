@@ -276,7 +276,7 @@ class ChannelTest(unittest.TestCase):
         reply = self.channel.complete(body())
         weekly = {'used_percent': 87, 'window_mins': 10080, 'resets_at': claude.STATE.rate['resets_at']}
         five = claude.STATE.rate['windows'][0]
-        # The cap reads the weekly window; the 5-hour one is kept beside it for the Usage section.
+        # The cap reads the weekly window; the 5-hour one is kept beside it for the Usage pane.
         expected = {**weekly, 'windows': [{'used_percent': 25, 'window_mins': 300, 'resets_at': five['resets_at']},
                                           weekly]}
         self.assertGreater(weekly['resets_at'], five['resets_at'])

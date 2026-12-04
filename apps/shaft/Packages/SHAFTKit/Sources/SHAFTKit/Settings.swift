@@ -11,7 +11,7 @@ public final class InstanceSettingsStore {
     public private(set) var notice: String?
     public private(set) var saveError: String?
     public private(set) var unsupported = false
-    /// The Model pane's Usage section; nil until loaded. `usageMissing`: a server older than the usage route.
+    /// The Usage pane; nil until loaded. `usageMissing`: a server older than the usage route.
     public private(set) var usage: InstanceUsage?
     public private(set) var usageError: String?
     public private(set) var usageMissing = false
