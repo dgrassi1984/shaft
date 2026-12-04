@@ -859,9 +859,12 @@ set by `SHAFT_APP_API_FIXTURES`.
 - **Settings and restarts.** `GET` and `POST /app/v1/settings/<name>` read or save one setting with `expect`;
   `/pause` and `/resume` share the web action. `GET /app/v1/services` shows API and scheduler status and the server's version.
   Instance settings have **General**, **Model**, **Voice**, **Access**, and **Server** panes, plus **Watches**
-  when the server offers watch settings. The Model pane's **Usage** section reads `GET /app/v1/usage/<name>`: the
-  instance's calls, tokens and cost for today, 7 and 30 days, and its plan's windows or its OpenRouter key's credit
-  ([the contract](app-api.md#153-usage)); the web Access page shows the same as **Model usage**.
+  when the server offers watch settings. The Model pane picks the **Backend** first (Codex plan, Claude Code plan,
+  OpenRouter, …) and then a model of that backend; the web config page groups `LLM_MODEL`'s choices the same way.
+  Its **Usage** section reads `GET /app/v1/usage/<name>`: the
+  instance's calls, tokens and cost for today, 7 and 30 days, its plan's windows or its OpenRouter key's credit, and
+  the windows of the other plans it could switch to ([the contract](app-api.md#153-usage)); the web Access page shows
+  the same as **Model usage**.
   `POST /app/v1/services/api/restart` is refused while a run is using the API, then restarts it under the restart
   barrier, which waits for a reply in progress. The app route has no force. Scheduler `/restart` drains,
   and `/cancel` withdraws that request. Other services cannot be restarted here. See [the contract](app-api.md#15-instance-settings-and-service-restarts).

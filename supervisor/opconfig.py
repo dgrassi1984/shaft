@@ -82,9 +82,36 @@ def _template_text() -> str:
         return ""
 
 
+# Backends that are not a plan: what the apps call them.
+BACKEND_LABELS = {"openrouter": "OpenRouter (billed per call)", "claude": "Claude API (billed per call)",
+                  "custom": "Custom endpoint (billed per call)", "selfhosted": "Self-hosted",
+                  "local": "SHAFT's own server", "other": "Not offered any more"}
+
+
+def backend_label(backend_id: str) -> str:
+    from . import planchannel
+    return planchannel.backend_label(backend_id) if backend_id in planchannel.PROVIDERS else BACKEND_LABELS[backend_id]
+
+
+def backend(model: str) -> str:
+    """What runs `model`: a subscription plan driven through its own CLI (codex, claudecode, grok, antigravity), a cloud
+    API billed per call (openrouter, claude, custom), a self-hosted server, SHAFT's own server, or "other" (a model no
+    longer offered). The apps offer the backend first and the models of the chosen backend under it."""
+    from . import cloudllm, planchannel, selfhosted
+    if prefix := planchannel.prefix(model):
+        return prefix
+    if selfhosted.serves(model):        # before the cloud models, as the broker routes it
+        return "selfhosted"
+    if model in cloudllm.CLOUD_MODELS:
+        return "openrouter" if model.startswith("openrouter/") else "custom" if model.startswith("custom/") else "claude"
+    if model and model == config_values(_template_text()).get("LLM_MODEL"):
+        return "local"
+    return "other"
+
+
 def model_choices() -> list[dict]:
     """The models an instance may run on: SHAFT_CLOUD_MODELS and the self-hosted servers through the broker, or SHAFT's
-    own server — each with the LLM_BASE_URL it needs."""
+    own server — each with the LLM_BASE_URL it needs and its backend (backend())."""
     from . import cloudllm, planchannel, selfhosted
     out = [{"model": m, "base_url": "broker", "label": f"{m} (cloud)"} for m in cloudllm.CLOUD_MODELS]
     out += [{"model": m, "base_url": "broker", "label": f"{m} ({planchannel.label(m)} plan)"} for m in planchannel.models()]
@@ -93,6 +120,8 @@ def model_choices() -> list[dict]:
     local = config_values(_template_text()).get("LLM_MODEL")
     if local:
         out.append({"model": local, "base_url": LOCAL_URL, "label": f"{local} (SHAFT's own server)"})
+    for c in out:
+        c["backend"] = backend(c["model"])
     return out
 
 
@@ -172,6 +201,8 @@ def fields(name: str) -> list[dict]:
             f["value"] = "(set, hidden)" if values.get(key) else "(empty)"
         if key == "LLM_MODEL":
             f["choices"] = [c["model"] for c in model_choices()]
+            # The web page groups them by backend; the current value too, which may be a model no longer listed
+            f["groups"] = {m: backend_label(backend(m)) for m in f["choices"] + [f["value"]] if m}
         elif key == "LLM_REASONING_EFFORT" and efforts is not None:
             f["choices"] = list(efforts)
         elif key == "VOICE_MODE":

@@ -564,7 +564,7 @@ class ModelsTest(Case):
     def test_operator_choices_and_setting_choices(self):
         with mock.patch.object(opconfig, "_template_text", return_value=""), \
                 mock.patch.object(opconfig, "model_choices", wraps=opconfig.model_choices):
-            self.assertIn({"model": MODEL, "base_url": "broker", "label": f"{MODEL} (Codex plan)"}, opconfig.model_choices())
+            self.assertIn({"model": MODEL, "base_url": "broker", "label": f"{MODEL} (Codex plan)", "backend": "codex"}, opconfig.model_choices())
             self.assertEqual(opconfig.base_url_for(MODEL), "broker")
             opconfig._check("bird", self.root, "LLM_MODEL", MODEL, MODEL)
         settings.load_all()

@@ -1149,12 +1149,19 @@ def _who(req: Request) -> str:
 
 
 def _settings(n: str, cfg: dict | None = None) -> dict:
-    from . import autonomy, channel, cloudllm, core, opconfig
+    from . import autonomy, channel, cloudllm, core, opconfig, planchannel
     cfg = core.instance_config(n) if cfg is None else cfg
     model = cfg.get("LLM_MODEL", "")
-    choices = [{"model": c["model"], "label": c["label"]} for c in opconfig.model_choices()]
+    choices = [{"model": c["model"], "label": c["label"], "backend": c["backend"]} for c in opconfig.model_choices()]
     if model not in [c["model"] for c in choices]:
-        choices.append({"model": model, "label": model})
+        choices.append({"model": model, "label": model, "backend": opconfig.backend(model)})
+    backends = {}
+    for c in choices:                   # in the order of their first model
+        backends.setdefault(c["backend"], {"id": c["backend"], "label": opconfig.backend_label(c["backend"])})
+    order = (*planchannel.PROVIDERS, "openrouter", "claude", "custom", "selfhosted", "local")   # plans first
+    rank = lambda b: order.index(b) if b in order else len(order)
+    for c in choices:
+        c["name"] = planchannel.unprefix(c["model"]) if c["backend"] in planchannel.PROVIDERS else c["model"]
     efforts = opconfig.effort_choices(core.instance_root(n), model)
     raw = cfg.get("WAKE_INTERVAL_MINUTES", "")
     try:
@@ -1163,7 +1170,9 @@ def _settings(n: str, cfg: dict | None = None) -> dict:
         minutes = autonomy.WAKE_DEFAULT_MIN
     interval = autonomy.wake_interval(n, cfg)
     cap = core._tool_settings(n).get("cloud_daily_usd")
-    return {"instance": n, "paused": core.paused(n), "model": {"value": model, "choices": choices},
+    return {"instance": n, "paused": core.paused(n),
+            "model": {"value": model, "choices": choices, "backend": next(c["backend"] for c in choices if c["model"] == model),
+                      "backends": sorted(backends.values(), key=lambda b: rank(b["id"]))},
             **{f"watch_{kind}": {"value": cfg.get(key, "off"), "choices": list(MODES)}
                for kind, key in CONFIG_KEYS.items()},
             "effort": {"value": cfg.get("LLM_REASONING_EFFORT"), "choices": list(efforts) if efforts is not None else None},
