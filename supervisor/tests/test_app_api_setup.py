@@ -606,7 +606,7 @@ class AccessTest(SetupTest):
         got = self.get("/app/v1/access/wisp")
         self.assertEqual(got, {"instance": "wisp", "folders": [], "folder": None, "browser": {"installed": "1.64.0", "run": True},
                                "web_search": False, "telegram": False, "mail": [], "calendar": [], "drive": [],
-                               "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False, "shortcuts": [], "shortcuts_available": [],
+                               "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False, "event_threads": False, "shortcuts": [], "shortcuts_available": [],
                                "shortcuts_problem": "Shortcuts is not on this computer (macOS only)",
                                "google_accounts": []})
 

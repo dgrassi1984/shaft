@@ -241,9 +241,10 @@ app offers Resume from Settings. Pause-all hides nothing.
 Returns `{"threads": [...], "from": {"line": str, "last": timestamp or null, "unread": bool, "state": str,
 "waiting": str or null, "failed": bool}}`. Main's `state` and `waiting` describe its own conversation, like a topic's (`idle` before its first message).
 The response also has `threads_rev`, the same string returned in the instance row. It changes on creation,
-rename, close, state changes including waiting, failed outcomes, pins, and a thread's `updated` (so its row's time and
-place). It stays stable otherwise. Threads are the open conversations, pinned first (the last pinned on top), then by
-`updated`, newest first (§3.2). Each row has:
+rename, close, state changes including waiting, failed outcomes, pins, a thread's `updated` (so its row's time and
+place) and its calendar event (when it moves, is cancelled, or ends, which moves its row). It stays stable otherwise.
+Threads are the open conversations, pinned first (the last pinned on top), then the threads of upcoming calendar
+events by start, then by `updated`, newest first (§3.2). Each row has:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -259,6 +260,7 @@ place). It stays stable otherwise. Threads are the open conversations, pinned fi
 | `empty` | bool | Nothing is in it yet: closing it ends no conversation, so the apps close it without asking |
 | `pinned` | bool | Pinned to the top of the instance's threads, for every device (§3.2) |
 | `updated` | timestamp | When it last moved: its newest turn either side, message routed to it, clear or creation |
+| `event` | object or null | A calendar event's thread (event threads, [integrations](integrations.md#event-threads)): `{start, end, cancelled, link}`, timestamps, `link` the event's video link or null; null for any other thread and absent from a server before event threads. Upcoming while not cancelled and `end` is ahead |
 
 The `from` object represents Main and uses the same preview, unread, and failed rules. Lifecycle `state` remains unchanged. Unknown instances return `404 not_found`.
 
@@ -291,7 +293,8 @@ Unknown instances return `404 not_found`.
 - `POST /app/v1/instances/move`: JSON `{"name": str, "after": str or null}`.
 
 Both require the paired bearer from §1.2. `GET /app/v1/threads/<n>` lists the pinned threads first, the last pinned
-on top, then the others by `updated` (when the thread last moved: its newest turn either side, message routed to it,
+on top, then the threads of upcoming calendar events (`event`, not cancelled, not over) by start, then the others by
+`updated` (when the thread last moved: its newest turn either side, message routed to it,
 clear or creation), newest first; each row carries `pinned` and `updated`. Threads are not ordered by hand. The pins
 are one list per instance for every device, in `.supervisor/web/thread-pins/<n>.json` (`supervisor.order`). A pin
 answers the threads as `GET /app/v1/threads/<n>` does; pinning or unpinning twice changes nothing. Pinning an unknown
@@ -1808,6 +1811,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `meetings_unfiled` | boolean | Whether the instance may read published unfiled meetings. |
 | `claude_notes` | bool | its inbox takes notes from the operator's Claude sessions (`shaft claude-notes`, integrations.md "Notes from your Claude sessions") |
 | `reminders` | bool | the instance may make and manage its reminders |
+| `event_threads` | bool | its relevant calendar events open as threads it prepares (needs a calendar grant) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
 | `shortcuts_problem` | str or null | why they could not be listed (no Shortcuts on this computer, or `shortcuts list` failed) |
@@ -1828,6 +1832,7 @@ object:
 | `claude` | | `claude-notes <n> on`; revoke: `claude-notes <n> off` |
 | `shortcut` | `what` (a shortcut's identifier or name) | `shortcuts <n> grant|revoke <what>`; a name not on the Mac: `409 refused` |
 | `reminders` | None | `reminders <n> on` for grant and `reminders <n> off` for revoke |
+| `event_threads` | None | `event-threads <n> on` for grant and `event-threads <n> off` for revoke |
 
 A folder grant adds `granted` to the fresh access object. It is the server-resolved `{label, path}`, or `null`
 if the path is no longer in the grants. Use the label as `shared/<label>/`.

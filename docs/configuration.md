@@ -174,6 +174,9 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_WATCH` | `on` | the supervisor's mail, calendar, and Google Chat watch, for instances that opt in with WATCH_MAIL, WATCH_CALENDAR, or WATCH_GCHAT in their config.env (on or off) | [watch.py](../supervisor/watch.py) |
 | `SHAFT_WATCH_WAKE_MIN` | `15` | minutes between two wakes the mail, calendar, and Google Chat watch gives one instance; a change sooner waits in its inbox | [watch.py](../supervisor/watch.py) |
 | `SHAFT_WATCH_EVERY_S` | `60` | seconds between two passes of the mail, calendar, and Google Chat watch (the scheduler looks every 30 seconds) | [watch.py](../supervisor/watch.py) |
+| `SHAFT_EVENT_THREADS_EVERY_S` | `300` | seconds between two passes that open threads for upcoming calendar events (instances with Event threads on) | [event_threads.py](../supervisor/event_threads.py) |
+| `SHAFT_EVENT_THREADS_AHEAD_H` | `24` | hours ahead of an event its thread opens, for the instance to prepare it | [event_threads.py](../supervisor/event_threads.py) |
+| `SHAFT_EVENT_THREADS_KEEP_H` | `12` | hours after an event ends that its thread closes, when the operator never wrote in it nor pinned it | [event_threads.py](../supervisor/event_threads.py) |
 | `SHAFT_JOB_LONG_TIMEOUT_S` | `900` | seconds one run of a long scheduled job (`"long": true` in its schedule) may take before it is stopped (and resumed if it wrote its checkpoint); positive integer | [jobs.py](../supervisor/jobs.py) |
 | `SHAFT_JOB_LONG_CALLS` | `200` | supervisor tool calls one run of a long scheduled job may make; positive integer | [jobs.py](../supervisor/jobs.py) |
 | `SHAFT_JOB_LONG_RESUMES` | `4` | times a long scheduled job that timed out after writing its checkpoint is resumed before it gives up (0: never resumed) | [jobs.py](../supervisor/jobs.py) |
