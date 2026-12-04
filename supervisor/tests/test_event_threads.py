@@ -50,6 +50,9 @@ class Base(unittest.TestCase):
         p = mock.patch.object(web_chat, "_post", return_value=(404, {"error": {"type": "not_found"}}))
         p.start()
         self.addCleanup(p.stop)
+        p = mock.patch.object(core, "calendar_grants", return_value=[GRANT])
+        p.start()
+        self.addCleanup(p.stop)
 
     def sync(self, now=NOW):
         et.sync("wisp", now)
@@ -284,6 +287,48 @@ class SwitchTest(Base):
                                   "cancelled": False, "link": None})
         self.assertEqual(set(row), {"start", "end", "cancelled", "link"})
         self.assertIsNone(app_api._event_row(None))
+
+
+class ReviewFixesTest(Base):
+    """2026-12-04 review: a failed note or a failed pass never opens an event's thread twice; a calendar not read
+    never closes a thread on stale times; an instance deleted mid-pass never stops the loop."""
+
+    def test_a_note_that_could_not_be_left_keeps_the_thread_and_is_left_at_the_next_pass(self):
+        self.listed = [event()]
+        with mock.patch.object(messages, "deliver_background", side_effect=OSError("inbox full")):
+            (entry,) = self.sync().values()
+        self.assertTrue(entry["unprepared"])
+        self.assertEqual(len(web_chat.chats("wisp")), 1)
+        (entry,) = self.sync().values()
+        self.assertNotIn("unprepared", entry)
+        self.assertEqual(len(self.told), 1)
+        self.assertEqual(len(web_chat.chats("wisp")), 1)   # the bug opened a second thread here
+
+    def test_a_pass_that_fails_after_opening_keeps_what_it_opened(self):
+        self.listed = [event()]
+        with mock.patch.object(et, "_tidy", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+            et.sync("wisp", NOW)
+        self.assertEqual(len(et._read(et._path("wisp"))["events"]), 1)
+        self.sync()
+        self.assertEqual(len(web_chat.chats("wisp")), 1)
+
+    def test_a_calendar_not_read_closes_nothing(self):
+        self.listed = [event()]
+        (entry,) = self.sync().values()
+        later = datetime.fromisoformat(entry["end"]) + timedelta(hours=et.KEEP_H, minutes=1)
+        self.listed, self.read = [], set()
+        (entry,) = self.sync(later).values()
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "idle")
+        self.assertFalse(entry.get("closed"))
+
+    def test_an_instance_deleted_mid_pass_never_stops_the_loop(self):
+        core.set_event_threads_enabled("wisp", True)
+        with mock.patch.object(core, "instance_names", return_value=["wisp", "other"]), \
+                mock.patch.object(core, "paused_alone", return_value=False), \
+                mock.patch.object(core, "event_threads_enabled", return_value=True), \
+                mock.patch.object(et, "sync", side_effect=[SystemExit("no instance wisp"), None]) as sync:
+            et.run_pass(NOW)
+        self.assertEqual(sync.call_count, 2)
 
 
 if __name__ == "__main__":

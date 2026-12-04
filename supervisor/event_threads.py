@@ -70,21 +70,29 @@ def _read(path: Path) -> dict:
 
 @contextlib.contextmanager
 def _locked(name: str):
-    """The instance's state, read and written under one lock: yields it, saves it on the way out."""
+    """The instance's state, read and written under one lock: yields it, saves it on the way out, an exception's way
+    too, so a thread a pass opened before it failed stays tracked and is never opened twice."""
     path = _path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_suffix(".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         data = _read(path)
         before = json.dumps(data, sort_keys=True)
-        yield data
-        if json.dumps(data, sort_keys=True) != before:
-            tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
-            try:
-                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
-                os.replace(tmp, path)
-            finally:
-                tmp.unlink(missing_ok=True)
+        try:
+            yield data
+        finally:
+            _save(path, data, before)
+
+
+def _save(path: Path, data: dict, before: str) -> None:
+    if json.dumps(data, sort_keys=True) == before:
+        return
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # -- events --------------------------------------------------------------------------------------------------------
@@ -177,9 +185,23 @@ def _restored_text(entry: dict) -> str:
             f"brief yet, prepare it as asked above (conversation='{entry['cid']}').")
 
 
-def _tell(name: str, entry: dict, text: str, shown: str) -> None:
+def _tell(name: str, entry: dict, text: str, shown: str) -> bool:
+    """A settled note to the instance in the event's thread; False (logged) when it could not be left."""
     from . import messages
-    messages.deliver_background(name, text, shown=shown, thread=(entry["cid"], entry["title"]), settled=True)
+    try:
+        messages.deliver_background(name, text, shown=shown, thread=(entry["cid"], entry["title"]), settled=True)
+    except Exception as e:
+        log(f"event threads: {name}: note for «{entry['title']}» not left: {type(e).__name__}: {e}")
+        return False
+    return True
+
+
+def _prepare(name: str, entry: dict) -> None:
+    """Ask the instance to prepare the thread; one not asked yet is asked again at the next pass."""
+    if _tell(name, entry, _prepare_text(entry), f"📅 {entry['title']} · {_when(entry)} — {name} prepares this thread"):
+        entry.pop("unprepared", None)
+    else:
+        entry["unprepared"] = True
 
 
 # -- the pass ------------------------------------------------------------------------------------------------------
@@ -194,11 +216,13 @@ def _listing(name: str, now: datetime) -> tuple[dict[str, tuple[dict, str, dict]
         where = f"{g['account']}/{g['calendar']}"
         try:
             acct = google.Account(g["account"], secrets).require(google.CALENDAR)
-            items, _ = gcal.events(acct, g["calendar"], now - timedelta(hours=KEEP_H), now + timedelta(hours=AHEAD_H))
+            items, more = gcal.events(acct, g["calendar"], now - timedelta(hours=KEEP_H), now + timedelta(hours=AHEAD_H))
         except Exception as e:   # one calendar that cannot be read never stops the others, nor marks theirs gone
             log(f"event threads: {name}: {g['account']}/{g['name']} not read: {type(e).__name__}: {e}")
             continue
         read.add(where)
+        if more:    # past the first page: an event left out is checked on its own (_gone), never taken as cancelled
+            log(f"event threads: {name}: {g['account']}/{g['name']}: more than one page of events, the first read")
         for ev in items:
             if ev.get("id") and gcal.EVENT_RE.match(ev["id"]):
                 found.setdefault(key(ev), (g, acct.address, ev))
@@ -219,7 +243,6 @@ def _open(name: str, entry: dict, now: datetime) -> None:
     chat = web_chat.new_thread(name, "", entry["title"])
     entry.update(cid=chat["id"], opened=now.isoformat(timespec="seconds"))
     log(f"event threads: {name}: opened {chat['id']} for «{entry['title']}» ({entry['start']})")
-    _tell(name, entry, _prepare_text(entry), f"📅 {entry['title']} · {_when(entry)} — {name} prepares this thread")
 
 
 def _follow(name: str, entry: dict, fresh: dict, rel: bool) -> None:
@@ -314,11 +337,19 @@ def sync(name: str, now: datetime | None = None) -> None:
                         log(f"event threads: {name}: «{fresh['title']}» not opened: {type(e).__name__}: {e}")
                         continue
                     events[k] = fresh
+                    _prepare(name, fresh)
             else:
                 _follow(name, entry, fresh, rel)
+        unread = {f"{g['account']}/{g['calendar']}" for g in core.calendar_grants(name)} - read
         for k, entry in list(events.items()):
-            if k not in found and f"{entry['account']}/{entry['calendar']}" in read:
+            where = f"{entry['account']}/{entry['calendar']}"
+            if where in unread:    # its calendar not read this time: its times may be stale, so nothing is closed
+                continue
+            if k not in found and where in read:
                 _gone(name, entry, now)
+            if entry.get("unprepared") and entry.get("cid") and not entry.get("closed") and not entry.get("cancelled") \
+                    and datetime.fromisoformat(entry["end"]) > now:
+                _prepare(name, entry)
             _tidy(name, entry, now)
             if datetime.fromisoformat(entry["end"]) < now - timedelta(days=FORGET_DAYS):
                 del events[k]
@@ -329,7 +360,8 @@ def run_pass(now: datetime | None = None) -> None:
         try:
             if core.event_threads_enabled(name) and core.calendar_grants(name) and not core.paused_alone(name):
                 sync(name, now)
-        except Exception as e:      # one instance's trouble never stops another's
+        except (Exception, SystemExit) as e:   # one instance's trouble (one deleted mid-pass: SystemExit) never
+                                               # stops another's, nor the loop
             log(f"event threads: {name}: {type(e).__name__}: {e}")
 
 
