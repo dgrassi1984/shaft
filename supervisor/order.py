@@ -92,8 +92,9 @@ def threads(name: str, open_chats: list[dict], updated: dict[str, str], events: 
                       **({"event": events[c["id"]]} if c["id"] in events else {})} for c in open_chats}
     top = [{**rows[i], "pinned": True, "movable": False} for i in pins if i in rows]
     unpinned = [c for c in rows.values() if c["id"] not in set(pins)]
-    soon = sorted((c for c in unpinned if upcoming(c.get("event"))), key=lambda c: (c["event"]["start"], c["id"]))
-    rest = sorted((c for c in unpinned if not upcoming(c.get("event"))),
+    ahead = {c["id"] for c in unpinned if upcoming(c.get("event"))}       # read once: an event may end meanwhile
+    soon = sorted((c for c in unpinned if c["id"] in ahead), key=lambda c: (c["event"]["start"], c["id"]))
+    rest = sorted((c for c in unpinned if c["id"] not in ahead),
                   key=lambda c: (c["updated"], c.get("created", ""), c["id"]), reverse=True)
     return (top + [{**c, "pinned": False, "movable": False} for c in soon]
             + [{**c, "pinned": False, "movable": True} for c in _rest(stored, rest)])
@@ -124,8 +125,19 @@ def move_thread(name: str, cid: str, after: str | None) -> dict:
                 raise Refused("the thread to move it below is not open any more")
             after = None
         data = _read(path)
+        if after == cid:
+            return data
         moved = [i for i in movable if i != cid]
         moved.insert(moved.index(after) + 1 if after is not None else 0, cid)
+        if moved == movable:                    # in place already: no move, and no switch to hand order
+            return data
+        # A recorded thread that is open but not movable now (pinned, or of an event again) keeps its recorded place,
+        # right below the one it followed, for when it is movable again.
+        open_ids = {c["id"] for c in listed}
+        for at, i in enumerate(data["ids"]):
+            if i in open_ids and i not in moved:
+                above = next((j for j in reversed(data["ids"][:at]) if j in moved), None)
+                moved.insert(moved.index(above) + 1 if above is not None else 0, i)
         if moved == data["ids"]:
             return data
         out = {"rev": data["rev"] + 1, "ids": moved}

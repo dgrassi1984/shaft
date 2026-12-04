@@ -2200,8 +2200,9 @@
   }
   function railStep(row, step) {
     if (railMoving) return;
-    const original = railItems(row).indexOf(row);
-    railPlace(row, Math.max(0, Math.min(railItems(row).length - 1, original + step)));
+    const original = railItems(row).indexOf(row), target = Math.max(0, Math.min(railItems(row).length - 1, original + step));
+    if (target === original) return;                 // at the edge already: nothing to move or save
+    railPlace(row, target);
     railSave(row, original);
   }
   function railCancel() {
@@ -2236,7 +2237,7 @@
     if (ev.code === "Space" || ev.key === " ") {
       ev.preventDefault();
       if (!railInteraction) railLift(row, grip);
-      else { const original = railInteraction.original; railEnd(); railSave(row, original); }
+      else { const original = railInteraction.original; railEnd(); if (railItems(row).indexOf(row) !== original) railSave(row, original); }
     } else if (railInteraction && ["ArrowUp", "ArrowDown"].includes(ev.key)) {
       ev.preventDefault();
       railPlace(row, Math.max(0, Math.min(railItems(row).length - 1, railItems(row).indexOf(row) + (ev.key === "ArrowUp" ? -1 : 1))));
@@ -2272,7 +2273,7 @@
     const move = railInteraction;
     if (!move?.pointer || move.pointer.id !== ev.pointerId) return;
     const { row, original, active } = move;
-    railEnd(); if (active) railSave(row, original);
+    railEnd(); if (active && railItems(row).indexOf(row) !== original) railSave(row, original);
   });
   document.addEventListener("pointercancel", () => railCancel());
   document.addEventListener("click", ev => {

@@ -120,6 +120,24 @@ class OrderTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-b", "web-a", "web-e", "web-d", "web-c"])
         self.assertEqual((self.sup / "web/thread-order/wisp.json").stat().st_mode & 0o777, 0o600)
 
+    def test_a_move_in_place_keeps_the_order_by_last_update_and_a_pinned_thread_keeps_its_place(self):
+        """Review 2026-12-04: ⌥⌘↑ on the top thread switched the instance to hand order without moving anything; a move
+        made while a thread was pinned forgot that thread's place; a thread moved below itself was a 500."""
+        from supervisor import order
+        self.thread("web-a", "2026-01-01")
+        self.thread("web-b", "2026-01-02")
+        self.thread("web-c", "2026-01-03")
+        self.assertEqual(order.move_thread("wisp", "web-c", None), {"rev": 0, "ids": []})     # on top already
+        self.assertEqual(order.move_thread("wisp", "web-b", "web-c"), {"rev": 0, "ids": []})  # below c already
+        self.assertFalse(order.hand_ordered("wisp"))
+        self.assertEqual(order.move_thread("wisp", "web-c", "web-c"), {"rev": 0, "ids": []})
+        order.move_thread("wisp", "web-c", "web-a")                                           # b, a, c
+        order.set_thread_pin("wisp", "web-a", True)
+        order.move_thread("wisp", "web-c", None)                                              # c, b (a pinned)
+        self.assertEqual(order.move_thread("wisp", "web-c", "web-c")["ids"], ["web-c", "web-b", "web-a"])
+        order.set_thread_pin("wisp", "web-a", False)
+        self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-c", "web-b", "web-a"])
+
     def test_upcoming_event_threads_are_not_moved_by_hand(self):
         from supervisor import order
         self.thread("web-a", "2026-01-01")
@@ -218,9 +236,9 @@ class OrderRoutesTest(app_tests.AppTest):
         self.assertEqual(self.req("/chat/wisp/pin", "POST", cookie=cookie, body=b"cid=from", headers=headers).status, 400)
         self.assertEqual(self.req("/chat/wisp/pin", "POST", cookie=cookie, body=b"cid=web-z", headers=headers).status, 404)
         self.assertEqual(self.req("/chat/wisp/move", "POST", cookie=cookie, body=b"id=web-z", headers=headers).status, 404)
-        r = self.req("/chat/wisp/move", "POST", cookie=cookie, body=b"id=web-a&after=web-b", headers=headers)
+        r = self.req("/chat/wisp/move", "POST", cookie=cookie, body=b"id=web-b&after=web-a", headers=headers)
         self.assertEqual(r.status, 200, r.body)
-        self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-b", "web-a"])
+        self.assertEqual([c["id"] for c in web_chat.threads("wisp")], ["web-a", "web-b"])
         self.assertIn('data-hand="1"', self.req("/fragment/rail?c=i:wisp", cookie=cookie).body.decode())
         self.assertEqual(self.req("/chat/wisp/sort", "POST", cookie=cookie, body=b"cid=web-a", headers=headers).status, 200)
         self.assertFalse(order.hand_ordered("wisp"))

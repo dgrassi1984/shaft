@@ -454,7 +454,7 @@ def _threads_rev(n: str, chats: list[dict]) -> str:
     """Refetch rows when titles, lifecycle, waiting state, pins, a thread's last update (its time and place) or its
     calendar event (and whether it is still upcoming, which moves it) change."""
     from . import event_threads, web_chat
-    rows = [(c["id"], web_chat.title(c), c.get("pinned", False), c.get("updated"), c.get("event"), event_threads.upcoming(c.get("event")),
+    rows = [(c["id"], web_chat.title(c), c.get("pinned", False), c.get("movable", False), c.get("updated"), c.get("event"), event_threads.upcoming(c.get("event")),
              "waiting" if c["state"] == "replying" and (c.get("reply") or {}).get("waiting") else c["state"], web_chat.failed(c)) for c in chats]
     return hashlib.sha256(json.dumps([order.thread_pins_rev(n), order.thread_order_rev(n), rows, web_chat.failed(web_chat.from_chat(n))]).encode()).hexdigest()[:16]
 

@@ -1,0 +1,23 @@
+# Hand order of the unpinned threads (Window menu: Move Thread Up / Down / to Top, Sort Threads by Last Update),
+# against the fixture with three threads for wisp. Runs behind other apps' windows (no activate, no float).
+wait 5
+open wisp
+wait 3
+threads
+menu Sort Threads by Last Update
+wait 2
+threads
+thread 3
+wait 2
+menu Move Thread to Top
+wait 2
+threads
+shot thread-order-top
+menu Move Thread Down
+wait 2
+threads
+menu Sort Threads by Last Update
+wait 2
+threads
+shot thread-order-sorted
+quit
