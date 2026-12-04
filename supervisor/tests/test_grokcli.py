@@ -385,7 +385,7 @@ class WiringTest(unittest.TestCase):
         self.assertTrue(judge.same_model(model,'openrouter/x-ai/grok-4.7'))
         self.assertEqual(opconfig.base_url_for(model),'broker')
         with mock.patch.object(opconfig,'_template_text',return_value=''):
-            self.assertIn({'model':model,'base_url':'broker','label':model+' (Grok plan)'},opconfig.model_choices())
+            self.assertIn({'model':model,'base_url':'broker','label':model+' (Grok plan)','backend':'grok'},opconfig.model_choices())
         self.assertIn('grokcli',settings.MODULES)
         self.assertEqual(bakeoff.parse_arm(model+'@high',('high',))['model'],model)
         self.assertEqual(bakeoff._redactor({'arms':[]})('Grok grok/grok-4.7'), '[model] [model]')

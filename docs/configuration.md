@@ -595,8 +595,14 @@ supervisor cloud jobs such as judging, image descriptions, consults or recaps.
 | `SHAFT_CLAUDE_FALLBACK_MODEL` | `openrouter/deepseek/deepseek-v4.1-flash` | Cloud fallback for the remainder of a live run |
 | `SHAFT_CLAUDE_TIMEOUT_S` | `300` | Model step timeout, then one retry on a new session; held calls are exempt |
 
+To move an instance onto Claude Code, pick the **Claude Code plan** backend in the Model pane (or set
+`LLM_MODEL` to a `claudecode/` model). Anthropic's terms let the unmodified Claude Code binary run headless on the
+operator's own subscription and count it against the plan's limits, which assume ordinary individual use: an
+instance waking every few minutes can spend the weekly allowance, so watch the Usage section after a switch.
+
 The allowance is shared with other Claude use. The broker saves observed weekly
-usage in `.supervisor/claudecode_rate.json`. At the ceiling, or after a channel
+usage in `.supervisor/claudecode_rate.json`; it is refreshed only by SHAFT's own Claude calls (Claude Code reports
+its windows only with a model reply), so the apps show it with the time of the last report. At the ceiling, or after a channel
 failure, a live run uses the configured cloud fallback. Trials and bake-offs fail
 without fallback. Outages persist in `.supervisor/claudecode_outage.json`.
 Usage rows keep token counts and API equivalent cost with `usd=null`; costs views
