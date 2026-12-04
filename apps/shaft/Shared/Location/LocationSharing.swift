@@ -3,8 +3,16 @@ import MapKit
 import Observation
 import OSLog
 import SHAFTKit
+#if os(iOS)
 import UIKit
+#else
+import AppKit
+#endif
 
+/// This device's share of the operator's location (Settings › Location, on the iPhone and the Mac): the opt-in, the
+/// system's location permission it asks for, the significant-change monitoring (and, on the iPhone, visits) and the
+/// queue of reports to the server. Turning it on asks for the permission when the system has not been asked yet; a
+/// refusal is shown with a way to the system's settings (`permissionDenied`, `settingsURL`).
 @MainActor
 @Observable
 final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate {
@@ -34,6 +42,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     private var optInAt: Date?
     private var pendingReports: [PendingReport] = []
     private var retentionDays = 7
+    /// An instance's "Your location" switched on while this pairing's deletion was still pending: sharing turns on once
+    /// the deletion lands.
+    private var enableAfterDeletion = false
 
     private(set) var isEnabled = false
     private(set) var authorization: CLAuthorizationStatus = .notDetermined
@@ -63,6 +74,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         client = current
         isEnabled = false
         deletionPending = false
+        enableAfterDeletion = false
         optInAt = nil
         pendingReports = []
         lastSent = nil
@@ -103,6 +115,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             return
         }
         prepareManager()
+        requestPermissionIfNeeded()
         loadError = nil
         do {
             let state = try await client.location()
@@ -121,6 +134,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         guard let client, client === pairedClient(), enabled != isEnabled else { return }
         let key = preferenceKey(client)
         if !enabled {
+            enableAfterDeletion = false
             defaults.set(true, forKey: key + ".deletionPending")
             deletionPending = true
             clearLocalSharing(key)
@@ -136,11 +150,80 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         isEnabled = true
         prepareManager()
         needsInitialFix = true
-        requestingAlways = authorization == .notDetermined || authorization == .authorizedWhenInUse
-        if authorization == .notDetermined { manager?.requestWhenInUseAuthorization() }
+        requestingAlways = authorization == .notDetermined || whenInUseOnly
+        defaults.removeObject(forKey: key + ".reasked")
+        requestPermissionIfNeeded(explicit: true)
         requestAlwaysIfReady()
         updateMonitoring()
         requestInitialFixIfReady()
+    }
+
+    /// An instance's "Your location" switched on: this device shares too, which asks for the system's permission if
+    /// it was never asked. Sharing already on only asks again when the system has not been asked yet.
+    /// `client` is the one the grant went through: a grant that lands after the app moved to another server changes
+    /// nothing here.
+    func shareForInstanceAccess(using client: APIClient) {
+        updateSession()
+        guard client === self.client, client === pairedClient() else { return }
+        prepareManager()
+        if deletionPending {
+            enableAfterDeletion = true
+        } else if isEnabled {
+            requestPermissionIfNeeded(explicit: true)
+        } else {
+            setEnabled(true)
+        }
+    }
+
+    /// The operator's own "Allow location access" (sharing on, the system not asked or an Allow Once expired).
+    func askPermission() {
+        prepareManager()
+        requestPermissionIfNeeded(explicit: true)
+    }
+
+    /// The system's location permission refused, or restricted by the device's management or Screen Time: only the
+    /// system's settings can change it, so the panes point there (`settingsURL`).
+    var permissionDenied: Bool { authorization == .denied || authorization == .restricted }
+
+    /// SHAFT's page in the system's settings: Settings › SHAFT › Location on the iPhone, System Settings › Privacy &
+    /// Security › Location Services on the Mac.
+    static var settingsURL: URL? {
+        #if os(iOS)
+        URL(string: UIApplication.openSettingsURLString)
+        #else
+        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices")
+        #endif
+    }
+
+    /// Sharing on and the system not asked (turned on before this version asked, the permission reset in the system's
+    /// settings, or an Allow Once expired): ask now, while the app is in front. The operator's own switch asks every
+    /// time (`explicit`); coming to the front asks once per opt-in, so Allow Once never brings a prompt at each return.
+    private func requestPermissionIfNeeded(explicit: Bool = false) {
+        guard isEnabled, !deletionPending, authorization == .notDetermined, appIsActive, let client else { return }
+        let reasked = preferenceKey(client) + ".reasked"
+        if !explicit {
+            guard !defaults.bool(forKey: reasked) else { return }
+            defaults.set(true, forKey: reasked)
+        }
+        requestingAlways = true
+        manager?.requestWhenInUseAuthorization()
+    }
+
+    /// Granted only while the app is in use: the iPhone then asks once more for Always. A Mac grants only Always.
+    var whenInUseOnly: Bool {
+        #if os(iOS)
+        authorization == .authorizedWhenInUse
+        #else
+        false
+        #endif
+    }
+
+    private var appIsActive: Bool {
+        #if os(iOS)
+        UIApplication.shared.applicationState == .active
+        #else
+        true
+        #endif
     }
 
     func forget() {
@@ -153,6 +236,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         defaults.removeObject(forKey: key + ".optInAt")
         defaults.removeObject(forKey: key + ".lastSent")
         defaults.removeObject(forKey: key + ".pendingReports")
+        defaults.removeObject(forKey: key + ".reasked")
         isEnabled = false
         optInAt = nil
         pendingReports = []
@@ -177,10 +261,14 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             forgetError = nil
             loadError = nil
         }
+        #if os(iOS)
         let background = BackgroundTask(name: deleting ? "Forget location" : "Share location")
+        #endif
         let sync = Task {
             defer {
+                #if os(iOS)
                 background.end()
+                #endif
                 syncing = false
                 isForgetting = false
                 if retryRequested {
@@ -194,6 +282,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
                 await sendPending(using: client)
             }
         }
+        #if os(iOS)
         background.onExpiration = { [weak self] in
             sync.cancel()
             self?.geocoding?.cancel()
@@ -201,6 +290,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
                 self?.lastError = "Location sharing was interrupted."
             }
         }
+        #else
+        _ = sync
+        #endif
     }
 
     private func deleteHistory(using client: APIClient) async {
@@ -221,6 +313,10 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         }
         defaults.removeObject(forKey: preferenceKey(client) + ".deletionPending")
         deletionPending = false
+        if enableAfterDeletion, !isUnsupported {
+            enableAfterDeletion = false
+            setEnabled(true)
+        }
     }
 
     private func apply(_ state: LocationState, using client: APIClient) {
@@ -240,20 +336,21 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     }
 
     private func requestAlwaysIfReady() {
-        guard requestingAlways, isEnabled, authorization == .authorizedWhenInUse,
-              UIApplication.shared.applicationState == .active else { return }
+        guard requestingAlways, isEnabled, whenInUseOnly,
+              appIsActive else { return }
         requestingAlways = false
         manager?.requestAlwaysAuthorization()
     }
 
     func becameActive() {
+        requestPermissionIfNeeded()
         requestAlwaysIfReady()
         requestInitialFixIfReady()
         retryPending()
     }
 
     private func requestInitialFixIfReady() {
-        guard needsInitialFix, monitoring, UIApplication.shared.applicationState == .active else { return }
+        guard needsInitialFix, monitoring, appIsActive else { return }
         needsInitialFix = false
         let manager = CLLocationManager()
         initialFixManager = manager
@@ -271,7 +368,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         if CLLocationManager.significantLocationChangeMonitoringAvailable() {
             manager.startMonitoringSignificantLocationChanges()
         }
+        #if os(iOS)
         manager.startMonitoringVisits()
+        #endif
     }
 
     private func stopMonitoring() {
@@ -281,7 +380,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         initialFixManager = nil
         geocoding?.cancel()
         manager?.stopMonitoringSignificantLocationChanges()
+        #if os(iOS)
         manager?.stopMonitoringVisits()
+        #endif
         monitoring = false
     }
 
@@ -310,6 +411,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         enqueue(report, isInitialFix: isInitialFix)
     }
 
+    #if os(iOS)
     func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {
         guard manager === self.manager,
               let report = LocationFilter.visit(latitude: visit.coordinate.latitude, longitude: visit.coordinate.longitude,
@@ -317,6 +419,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
                                                 departure: visit.departureDate) else { return }
         enqueue(report)
     }
+    #endif
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
         guard manager === initialFixManager || manager === self.manager else { return }

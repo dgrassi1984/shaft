@@ -1085,24 +1085,26 @@ def _latest(req: Request) -> Response:
 
 # -- the operator's location (location.py) ----------------------------------------------------------------------------
 def _location(req: Request) -> Response:
-    """The last report kept, the instances that see it and the days kept (the iPhone's Settings › Location)."""
+    """The last report kept, the instances that see it and the days kept (the apps' Settings › Location)."""
     from . import location
     return _json(200, location.state(web._names()))
 
 
 def _report_location(req: Request) -> Response:
-    """One report from the iPhone app: a place arrived at or left, or a larger move, reverse-geocoded on the phone."""
+    """One report from the iPhone or Mac app: a place arrived at or left, or a larger move, reverse-geocoded on the
+    device."""
     from . import location
     who = _who(req)
+    platform = (web.devices().get(req.device) or {}).get("platform") or ""
     try:
-        location.record(_body(req), who.removeprefix("app "))
+        location.record(_body(req), who.removeprefix("app "), platform)
     except location.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
     return _json(200, location.state(web._names()))
 
 
 def _forget_location(req: Request) -> Response:
-    """Delete every report kept (the iPhone's sharing switched off)."""
+    """Delete every report kept (an app's sharing switched off)."""
     from . import location
     log(f"{_who(req)}: operator deleted the location reports")
     forgotten = location.forget()

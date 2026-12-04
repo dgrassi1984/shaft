@@ -1,6 +1,5 @@
 import CoreLocation
 import SwiftUI
-import UIKit
 
 struct LocationSettingsPane: View {
     @Environment(LocationSharing.self) private var sharing
@@ -25,12 +24,7 @@ struct LocationSettingsPane: View {
                 Text("This server does not support location yet: update it.")
             } else {
                 LabeledContent("Location permission", value: authorization)
-                if sharing.isEnabled && sharing.authorization != .authorizedAlways {
-                    Text("Choose Always in Settings to share your location in the background.")
-                    Button("Open Settings") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                    }
-                }
+                if sharing.isEnabled { LocationPermissionHelp() }
                 if let error = sharing.lastError {
                     Text(error).foregroundStyle(Color.warning)
                 } else if let time = sharing.lastSentAt {
@@ -54,12 +48,19 @@ struct LocationSettingsPane: View {
         } header: {
             Text("Location")
         } footer: {
-            Text("Your iPhone sends the places you arrive at and leave, and larger moves, to your SHAFT server. Only instances you switch on in their Access settings see it. Turning this off stops sharing and requests deletion of your location history.")
-                .foregroundStyle(Color.textSecondary)
+            Text(footer).foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
         .settingsForm()
         .task { await sharing.refresh() }
+    }
+
+    private var footer: LocalizedStringKey {
+        #if os(iOS)
+        "Your iPhone sends the places you arrive at and leave, and larger moves, to your SHAFT server. Only instances you switch on in their Access settings see it. Turning this off stops sharing and requests deletion of your location history."
+        #else
+        "This Mac sends where it is when it moves a good distance to your SHAFT server. Only instances you switch on in their Access settings see it. Turning this off stops sharing and requests deletion of your location history."
+        #endif
     }
 
     private var authorization: String {
@@ -67,9 +68,54 @@ struct LocationSettingsPane: View {
         case .notDetermined: String(localized: "Not requested")
         case .restricted: String(localized: "Restricted")
         case .denied: String(localized: "Denied")
+        #if os(iOS)
         case .authorizedWhenInUse: String(localized: "When In Use")
+        #endif
+        #if os(iOS)
         case .authorizedAlways: String(localized: "Always")
+        #else
+        case .authorizedAlways: String(localized: "Allowed")
+        #endif
         @unknown default: String(localized: "Unknown")
         }
+    }
+}
+
+/// What this device's sharing still needs from the system's location permission, with the way to its settings: the
+/// permission not asked (a button that asks), refused or restricted, or (on the iPhone) granted only while the app is
+/// in use. Nothing once the permission is enough.
+struct LocationPermissionHelp: View {
+    @Environment(LocationSharing.self) private var sharing
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        if sharing.authorization == .notDetermined {
+            Button("Allow location access") { sharing.askPermission() }
+        } else if let message {
+            Text(message).foregroundStyle(sharing.permissionDenied ? Color.warning : Color.textSecondary)
+            Button(openTitle) { if let url = LocationSharing.settingsURL { openURL(url) } }
+        }
+    }
+
+    private var message: LocalizedStringKey? {
+        if sharing.permissionDenied {
+            #if os(iOS)
+            return "SHAFT may not use your location: allow it in Settings › SHAFT › Location (Always)."
+            #else
+            return "SHAFT may not use this Mac's location: allow it in System Settings › Privacy & Security › Location Services."
+            #endif
+        }
+        if sharing.whenInUseOnly {
+            return "Choose Always in Settings to share your location in the background."
+        }
+        return nil
+    }
+
+    private var openTitle: LocalizedStringKey {
+        #if os(iOS)
+        "Open Settings"
+        #else
+        "Open System Settings"
+        #endif
     }
 }

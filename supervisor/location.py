@@ -1,7 +1,9 @@
-"""The operator's location, as his iPhone shares it, for the instances he lets see it.
+"""The operator's location, as his iPhone and Mac share it, for the instances he lets see it.
 
 The SHAFT iPhone app (Settings › Location) reports the places he arrives at and leaves (iOS visits) and larger moves
-(the significant-change service), reverse-geocoded on the phone: POST /app/v1/location. One supervisor-owned store,
+(the significant-change service), reverse-geocoded on the phone; the Mac app reports its larger moves only (macOS has
+no visits): POST /app/v1/location. Each row keeps which kind of device sent it (`source`), and an instance is told when
+a report came from the Mac, which may sit at home while he is out. One supervisor-owned store,
 .supervisor/location/history.json, outside instances/: rows kept SHAFT_LOCATION_DAYS, pruned at every read and write
 (an expired row is never shown, in a replay either), all of it deleted when he turns sharing off (DELETE
 /app/v1/location) or runs `shaft location forget`.
@@ -41,7 +43,7 @@ def _days(s: str) -> int:
 
 
 DAYS, _ = knob("SHAFT_LOCATION_DAYS", "7", _days, "days the server keeps the operator's location reports "
-               "(the iPhone app's Settings › Location)", group="Runs and conversations", services=("api", "runs"))
+               "(the apps' Settings › Location)", group="Runs and conversations", services=("api", "runs"))
 
 
 class Refused(ValueError):
@@ -176,12 +178,14 @@ def check(data) -> dict:
     return row
 
 
-def record(data, device: str) -> dict:
-    """Keep one report from a paired device; the rows older than DAYS (or past MAX_ROWS) leave the store."""
+def record(data, device: str, platform: str = "") -> dict:
+    """Keep one report from a paired device (`platform` its app's, "ios" or "macos"); the rows older than DAYS (or
+    past MAX_ROWS) leave the store."""
     row = check(data)
     now = _now()
     # to the microsecond: a trial replay's as_of must tell a report from the cycle that started the same second
-    row.update(received_at=now.isoformat(timespec="microseconds"), device=str(device or "")[:DEVICE_CHARS])
+    row.update(received_at=now.isoformat(timespec="microseconds"), device=str(device or "")[:DEVICE_CHARS],
+               source="mac" if platform == "macos" else "iphone")
     with _store(write=True) as rows:
         rows.append(row)
     core.log(f"location: {row['kind']} report from {row['device'] or 'a device'}")   # never the place or coordinates
@@ -248,8 +252,15 @@ def _ago(iso: str, now: datetime) -> str:
 VERB = {"arrived": "arrived at", "left": "left", "moved": "was near"}
 
 
+def _mac(row: dict) -> bool:
+    return row.get("source") == "mac"   # rows from before the Mac shared have no source: they are the iPhone's
+
+
 def _event(row: dict, now: datetime) -> str:
-    line = f"{VERB[row['kind']]} {_where(row)} at {_when(row['at'], now)}"
+    """One report as a clause: what he did, or, for the Mac's, where his Mac was (it may sit at home while he is out)."""
+    subject = "his Mac" if _mac(row) else "he"
+    verb = "was near" if _mac(row) else VERB[row["kind"]]
+    line = f"{subject} {verb} {_where(row)} at {_when(row['at'], now)}"
     if row.get("arrived_at"):
         line += f" (there since {_when(row['arrived_at'], now)})"
     return line
@@ -261,13 +272,23 @@ def text(as_of: datetime | None = None) -> str | None:
     kept = reports(now)
     if not kept:
         return None
-    last = kept[-1]
-    out = f"Last report: he {_event(last, now)} ({_ago(last['at'], now)})."
-    earlier = [r for r in kept[:-1] if _instant(r["at"]) >= now - EARLIER][-EARLIER_ROWS:]
+    # The iPhone travels with him: its last report leads. A Mac's is where the Mac is, shown after it when newer.
+    phone = [i for i, r in enumerate(kept) if not _mac(r)]
+    at = phone[-1] if phone else len(kept) - 1
+    last = kept[at]
+    out = f"Last report: {_event(last, now)} ({_ago(last['at'], now)})."
+    since = [r for r in kept[at + 1:] if _mac(r)]
+    if since:
+        out += f" Since then: {_event(since[-1], now)} ({_ago(since[-1]['at'], now)})."
+    earlier = [r for r in kept[:at] if _instant(r["at"]) >= now - EARLIER][-EARLIER_ROWS:]
     if earlier:
         out += " Before that: " + "; ".join(_event(r, now) for r in reversed(earlier)) + "."
-    out += " His iPhone reports only when he arrives somewhere, leaves, or moves far, so "
-    out += ("where he is since he left is unknown until the next report." if last["kind"] == "left" else
-            "between reports he is probably still where it last said.")
+    if not _mac(last):
+        out += " His iPhone reports only when he arrives somewhere, leaves, or moves far, so "
+        out += ("where he is since he left is unknown until the next report." if last["kind"] == "left" else
+                "between reports he is probably still where it last said.")
+    if _mac(last) or since or any(_mac(r) for r in earlier):
+        out += (" His Mac reports only when it moves far, and he may have left it behind: a Mac report says where "
+                "the Mac is, not where he is.")
     return out + (" It is private: never pass it to anyone else, or into anything you send or publish, unless he "
                   "asks.")

@@ -186,6 +186,13 @@ targets:
           SHAFT listens while voice mode is open or you dictate a message, so you can talk with an instance; that
           audio stays on this Mac and only the transcript is sent. When you record a meeting, the recording goes to your SHAFT server and nowhere
           else.
+        # Location sharing (Settings → Location): asked when it is first switched on.
+        NSLocationUsageDescription: >-
+          SHAFT sends where this Mac is to your SHAFT server when it moves a good distance, so the instances you choose
+          can see where you are.
+        NSLocationWhenInUseUsageDescription: >-
+          SHAFT sends where this Mac is to your SHAFT server when it moves a good distance, so the instances you choose
+          can see where you are.
         # Meeting recording (online): the other participants, through the sound other apps play.
         NSAudioCaptureUsageDescription: >-
           SHAFT records the sound of your call while you record a meeting, so the transcript has everyone who spoke.
@@ -244,6 +251,8 @@ targets:
         # stays on (ENABLE_HARDENED_RUNTIME); NotificationService-macOS keeps its sandbox (extensions must).
         # The microphone for voice mode, under the hardened runtime.
         com.apple.security.device.audio-input: true
+        # Location sharing (Settings → Location), under the hardened runtime.
+        com.apple.security.personal-information.location: true
         com.apple.developer.aps-environment: $(SHAFT_APS_ENVIRONMENT)
         keychain-access-groups: [$(SHAFT_KEYCHAIN_GROUP)]
 

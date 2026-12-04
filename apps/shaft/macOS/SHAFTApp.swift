@@ -16,6 +16,15 @@ struct SHAFTApp: App {
         Window("SHAFT", id: MacRoot.windowID) {
             MacRoot(model: delegate.model, state: delegate.state, setup: delegate.setup, recorder: delegate.meetings)
                 .environment(\.appUpdates, delegate.updates)
+                .environment(delegate.locationSharing)
+                // Pairing, unpairing or another server: sharing follows the session (iOS does the same).
+                .onChange(of: (delegate.model.session?.store?.client).map(ObjectIdentifier.init), initial: true) {
+                    delegate.locationSharing.updateSession()
+                }
+                // As iOS at each return to the front: a permission reset since is asked again (once per opt-in).
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    delegate.locationSharing.becameActive()
+                }
                 .modifier(MacAppearance())
         }
         .defaultSize(width: 1100, height: 760)
@@ -60,6 +69,7 @@ struct SHAFTApp: App {
 
         Settings {
             MacSettings(model: delegate.model, setup: delegate.setup, updates: delegate.updates, state: delegate.state)
+                .environment(delegate.locationSharing)
                 .modifier(MacAppearance())
         }
         .defaultSize(width: 760, height: 560)
@@ -90,6 +100,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                                             ?? MeetingRecorder.defaultFolder)
     /// The floating suggestion to record a meeting about to start, or a call just joined (Settings → Meetings).
     lazy var meetingPrompts = MeetingPrompter(recorder: meetings, client: { [weak self] in self?.model.session?.store?.client })
+    /// This Mac's share of the operator's location (Settings → Location), on while it is paired with a real server.
+    lazy var locationSharing = LocationSharing { [weak self] in
+        guard let session = self?.model.session, session.isPaired, !session.isDemo else { return nil }
+        return session.store?.client
+    }
     private var keyMonitor: Any?
     @AppStorage(AppTheme.storageKey) private var rawTheme = AppTheme.system.rawValue
 

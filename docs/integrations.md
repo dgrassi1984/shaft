@@ -730,9 +730,13 @@ The [command reference](cli.md#reminders) covers the Access switch in a terminal
 
 An instance can know where the operator is. On the iPhone, turn on **Settings › Location › Share my location** and
 allow location access **Always**: the app then sends the places you arrive at and leave, and larger moves, to your
-server. It uses iOS visits and the significant-change service, never continuous GPS. Places are named by the phone;
-the server never calls a geocoder. Then turn on **Your location** for each instance that may see it: in **Settings →
-Access** in the apps, on the instance's web **Access** page, or with `shaft location <name> on`. The switch starts off.
+server. It uses iOS visits and the significant-change service, never continuous GPS. The Mac app's **Settings ›
+Location** does the same for the Mac's larger moves (macOS has no visits); an instance is told when a report came from
+the Mac, which may stay home while you are out. Places are named by the device; the server never calls a geocoder.
+Then turn on **Your location** for each instance that may see it: in **Settings → Access** in the apps, on the
+instance's web **Access** page, or with `shaft location <name> on`. The switch starts off. Turning it on in an app also
+turns on that device's sharing, so the system asks for location permission right away; if the permission was refused,
+the app says so and opens the system's settings.
 
 An instance with the switch on sees the last report, its age and the places before it in the last 12 hours, in the
 order they happened. A cycle's prompt shows it in its "Now" section; a conversation shows it at the first reply and
@@ -741,7 +745,7 @@ longer shared. It is context, not a tool, and costs no call. Plugins can read th
 cycle's start; a battery exam never sees it.
 
 The server keeps the reports `SHAFT_LOCATION_DAYS` (default 7) and drops older ones at every read, so an expired
-report is never shown, in a replay either. Turning sharing off on the iPhone, or `shaft location forget`, deletes all
+report is never shown, in a replay either. Turning sharing off in an app, or `shaft location forget`, deletes all
 of them.
 
 ## The operator's Shortcuts (`shaft shortcuts`)
