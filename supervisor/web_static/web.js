@@ -1392,7 +1392,11 @@
       if (ev.defaultPrevented || railInteraction) return;
       if (!ev.metaKey && !ev.ctrlKey && !ev.shiftKey && typing && ev.target.matches("form.composer textarea") && ev.target.value) return;
       const step = ev.key === "ArrowUp" ? -1 : 1;
-      if (ev.metaKey || ev.ctrlKey) return;      // threads are not moved by hand (pinned first, then by last update)
+      if (ev.metaKey || ev.ctrlKey) {            // ⌥⌘↑/↓ moves the open thread among the movable ones
+        const row = document.querySelector(".thread.on")?.closest(".threadrow");
+        if (row?.dataset.movable === "1" && !railMoving) { ev.preventDefault(); railStep(row, step); }
+        return;
+      }
       const chats = [...document.querySelectorAll(ev.shiftKey ? "nav .rail a[data-inst]" :
         "nav .rail a[data-inst], nav .rail a[data-seen-key]")].filter(a => !a.closest("[hidden]"));
       const selected = document.querySelector("nav .rail [aria-current=page]");
@@ -2149,8 +2153,11 @@
         (at + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
     }
   });
+  // The rows a row moves among: the instances, or an instance's movable threads (neither pinned nor of an upcoming
+  // event, listed together below those)
   function railItems(row) {
-    return [...row.parentElement.children].filter(el => el.dataset.orderId !== undefined);
+    const thread = row.classList.contains("threadrow");
+    return [...row.parentElement.children].filter(el => el.dataset.orderId !== undefined && (!thread || el.dataset.movable === "1"));
   }
   function railPlace(row, index) {
     const items = railItems(row).filter(el => el !== row);
@@ -2166,11 +2173,11 @@
   async function railSave(row, original) {
     railMoving = true;
     railGeneration++;
-    // Instances only: threads are ordered by the server (pinned first, then by last update)
-    const items = railItems(row), at = items.indexOf(row);
-    const body = new URLSearchParams({ name: row.dataset.orderId, after: at > 0 ? items[at - 1].dataset.orderId : "" });
+    const items = railItems(row), at = items.indexOf(row), thread = row.classList.contains("threadrow");
+    const body = new URLSearchParams({ [thread ? "id" : "name"]: row.dataset.orderId,
+      after: at > 0 ? items[at - 1].dataset.orderId : "" });
     try {
-      const response = await fetch("/instances/move", {
+      const response = await fetch(thread ? `/chat/${encodeURIComponent(row.dataset.name)}/move` : "/instances/move", {
         method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrf(),
           "Content-Type": "application/x-www-form-urlencoded" }, body });
       if (!response.ok) { railPlace(row, original); toast(textOf(await response.text()) || "Could not move this row.", true); }
@@ -2321,6 +2328,13 @@
         const title = window.prompt("Thread title", row.dataset.title);
         if (title?.trim()) railAction(row, "rename", { title: title.trim() });
       });
+      if (row.dataset.movable === "1") {
+        const at = railItems(row).indexOf(row), last = railItems(row).length - 1;
+        add("Move to top", () => railStep(row, -at), at === 0 || railMoving);
+        add("Move up", () => railStep(row, -1), at === 0 || railMoving);
+        add("Move down", () => railStep(row, 1), at === last || railMoving);
+      }
+      if (row.parentElement.dataset.hand === "1") add("Sort by last update", () => railAction(row, "sort"));
       add("Close thread", () => railAction(row, "end"));
     } else {
       const at = railItems(row).indexOf(row), last = railItems(row).length - 1;

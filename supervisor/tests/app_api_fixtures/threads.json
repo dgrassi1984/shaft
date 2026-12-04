@@ -1,11 +1,13 @@
 {
-  "threads_rev": "0bd12d799dee9a1f",
+  "threads_rev": "86f0f6e19dde9bb5",
+  "order": "updated",
   "threads": [
     {
       "id": "web-3f9a1c0d7e2b4a65",
       "title": "> Ship the ledger fix today?",
       "created": "2026-11-03T13:58:40+01:00",
       "pinned": true,
+      "movable": false,
       "updated": "2026-11-03T14:13:00+01:00",
       "state": "idle",
       "waiting": null,
@@ -21,6 +23,7 @@
       "title": "Message 0.",
       "created": "2026-11-02T09:00:00+01:00",
       "pinned": false,
+      "movable": true,
       "updated": "2026-11-02T10:23:00+01:00",
       "state": "idle",
       "waiting": null,

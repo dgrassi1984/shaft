@@ -186,6 +186,8 @@ private final class DemoState: @unchecked Sendable {
     private var artifactPinned = false
     /// Threads pinned to the top, per instance, the last pinned first: only on this device, gone with the demo.
     private var threadPins: [String: [String]] = [:]
+    /// The unpinned threads in the order they were moved into by hand, per instance (none: by last update).
+    private var threadOrder: [String: [String]] = [:]
 
     init() {
         for name in names {
@@ -220,18 +222,21 @@ private final class DemoState: @unchecked Sendable {
 
     private func chat(_ cid: String) -> [String: Any] { feeds[cid]?["chat"] as? [String: Any] ?? [:] }
 
-    /// The threads as the server lists them (§3.1): pinned first, then the upcoming event, then by last update.
+    /// The threads as the server lists them (§3.1): pinned first, then the upcoming event, then by last update or in
+    /// hand order (new ones on top).
     private func threadsJSON(_ name: String, now: Date) -> [String: Any] {
         let pins = threadPins[name, default: []].filter { self.order[name]?.contains($0) == true }
         let last = { (id: String) in self.feeds[id]?["last"] as? String ?? "" }
         let unpinned = (order[name] ?? []).filter { !pins.contains($0) }
         let upcoming = Date() < eventEnd ? unpinned.filter { $0 == eventID } : []
-        let rest = unpinned.filter { !upcoming.contains($0) }.sorted { last($0) > last($1) }
+        let byUpdate = unpinned.filter { !upcoming.contains($0) }.sorted { last($0) > last($1) }
+        let stored = threadOrder[name, default: []]
+        let rest = byUpdate.filter { !stored.contains($0) } + stored.filter { byUpdate.contains($0) }
         return ["threads": (pins + upcoming + rest).map { id -> [String: Any] in
             let info = chat(id)
             var row: [String: Any] = ["id": id, "title": info["title"] ?? "New thread", "created": info["created"]!,
                     "last": feeds[id]!["last"]!, "updated": feeds[id]!["last"]!, "pinned": pins.contains(id),
-                    "line": "Explore a sample conversation", "state": info["state"]!,
+                    "movable": rest.contains(id), "line": "Explore a sample conversation", "state": info["state"]!,
                     "unread": unread.contains(name), "waiting": NSNull()]
             if id == eventID {
                 row["event"] = ["start": DemoData.stamp(eventStart), "end": DemoData.stamp(eventEnd),
@@ -239,7 +244,8 @@ private final class DemoState: @unchecked Sendable {
             }
             return row
         }, "from": ["line": name == "wisp" ? "A question for you" : "", "last": DemoData.stamp(now),
-                     "unread": name == "wisp" && unread.contains(name)], "threads_rev": String(revision)]
+                     "unread": name == "wisp" && unread.contains(name)], "threads_rev": String(revision),
+                "order": threadOrder[name] == nil ? "updated" : "hand"]
     }
 
     private func accessJSON(_ name: String) -> [String: Any] {
@@ -357,6 +363,22 @@ private final class DemoState: @unchecked Sendable {
                 var pins = threadPins[name, default: []].filter { $0 != id }
                 if json["pinned"] as? Bool ?? true { pins.insert(id, at: 0) }
                 threadPins[name] = pins
+                revision += 1
+                return .json(threadsJSON(name, now: now))
+            case ("POST", "threads") where parts.count == 3 && action == "move":
+                let movable = ((threadsJSON(name, now: now)["threads"] as? [[String: Any]]) ?? [])
+                    .filter { $0["movable"] as? Bool == true }.compactMap { $0["id"] as? String }
+                guard let id = json["id"] as? String, movable.contains(id) else {
+                    return .error(409, code: "refused", message: "Only an unpinned thread is moved by hand.")
+                }
+                var ids = movable.filter { $0 != id }
+                let after = json["after"] as? String
+                ids.insert(id, at: after.flatMap { ids.firstIndex(of: $0).map { $0 + 1 } } ?? 0)
+                threadOrder[name] = ids
+                revision += 1
+                return .json(threadsJSON(name, now: now))
+            case ("POST", "threads") where parts.count == 3 && action == "sort":
+                threadOrder[name] = nil
                 revision += 1
                 return .json(threadsJSON(name, now: now))
             case ("GET", "chats") where parts.count == 2:

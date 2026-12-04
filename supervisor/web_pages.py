@@ -170,21 +170,22 @@ def _rail_state(state: str, waiting: str | None = None, failed: bool = False) ->
     return h('<span class="tdot t-{kind}" title="{label}" aria-hidden="true">{mark}</span>', kind=kind, mark=mark, label=label), label
 
 
-def _rail_controls(n: str, cid: str = "", title: str = "") -> Html:
-    """A row's actions menu; an instance row also has its grip (instances are ordered by hand, threads are not)."""
+def _rail_controls(n: str, cid: str = "", title: str = "", grip: bool = True) -> Html:
+    """A row's actions menu, after its grip when it is moved by hand: an instance row, or a thread row that is neither
+    pinned nor of an upcoming event (`grip`)."""
     key = f"{n}/{cid}" if cid else n
-    grip = Html("") if cid else h('<button type="button" class="railgrip" data-grip aria-pressed="false" '
-                                  'data-focus="grip-{key}" aria-label="Reorder {title}" title="Reorder {title}">{grip}'
-                                  '</button>', key=key, title=title or n, grip=icon("grip", 12))
+    handle = h('<button type="button" class="railgrip" data-grip aria-pressed="false" data-focus="grip-{key}" '
+               'aria-label="Reorder {title}" title="Reorder {title}">{grip}</button>',
+               key=key, title=title or n, grip=icon("grip", 12)) if grip else Html("")
     return h('{grip}<button type="button" class="railmore" data-row-menu data-focus="menu-{key}" '
              'aria-label="Actions for {title}" aria-haspopup="menu">{more}</button>',
-             key=key, title=title or n, more=icon("more", 14), grip=grip)
+             key=key, title=title or n, more=icon("more", 14), grip=handle)
 
 
 def thread_rows(n: str, threads: list[dict], from_last: str, on: str = "", from_state: str = "idle",
-                from_waiting: str | None = None) -> Html:
-    """Open topic threads as the server orders them (pinned first, then upcoming calendar events by start, then by last
-    update). Main is the instance row."""
+                from_waiting: str | None = None, hand: bool = False) -> Html:
+    """Open topic threads as the server orders them (pinned first, then upcoming calendar events by start, then the
+    others by last update, or in the operator's hand order once he moved one: `hand`). Main is the instance row."""
     from . import event_threads, web_seen
     unread = web_seen.unread_conversations("", n)
     rows = []
@@ -203,20 +204,20 @@ def thread_rows(n: str, threads: list[dict], from_last: str, on: str = "", from_
                    tip="Cancelled event" if ev and ev.get("cancelled") else "Calendar event") if ev else Html("")
         evsay = ("cancelled event" if ev.get("cancelled") else f"event {when}" if soon else "event") if ev else ""
         rows.append(h('<div class="railrow threadrow{pin_cls}" data-order-id="{id}" data-name="{n}" data-title="{title}" '
-                      'data-pinned="{pinned}">'
+                      'data-pinned="{pinned}" data-movable="{movable}">'
                       '<a href="/i/{n}/chat?id={id}" class="thread{on}" data-thread-of="{n}" data-seen-key="{id}" '
                       'data-last="{last}" data-unread="{unread}" title="{title}"{cur}>{dot}'
                       '{evmark}<span class="ttl" aria-hidden="true">{title}</span><span class="sr">{accessible}</span>{pin}'
                       '<time class="railtime" aria-hidden="true">{time}</time><span class="unread-dot" aria-hidden="true"></span></a>{controls}</div>',
                       time=when or (moved or "")[11:16], evmark=evmark,
                       n=n, id=t["id"], title=t["title"], last=t.get("last") or "", unread=int(news),
-                      pin_cls=" pinned" if pinned else "", pinned=int(pinned),
+                      pin_cls=" pinned" if pinned else "", pinned=int(pinned), movable=int(bool(t.get("movable"))),
                       pin=h('<span class="threadpin" title="Pinned" aria-hidden="true">{i}</span>', i=icon("pin", 11)) if pinned else Html(""),
                       on=" on" if on == t["id"] else "", cur=Html(' aria-current="page"') if on == t["id"] else "",
                       dot=dot, accessible=", ".join(x for x in [t["title"], evsay, "pinned" if pinned else "", state, "unread" if news else ""] if x),
-                      controls=_rail_controls(n, t["id"], t["title"])))
-    return h('<div class="railthreads" id="threads-{n}" role="group" aria-label="Threads with {n}">{rows}</div>',
-             n=n, rows=join(rows))
+                      controls=_rail_controls(n, t["id"], t["title"], grip=bool(t.get("movable")))))
+    return h('<div class="railthreads" id="threads-{n}" role="group" aria-label="Threads with {n}" data-hand="{hand}">'
+             '{rows}</div>', n=n, rows=join(rows), hand=int(hand))
 
 
 def _event_when(start: str) -> str:
@@ -298,7 +299,8 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
                        lasts=json.dumps(lasts, separators=(",", ":")), time=(c.get("from_last") or "")[11:16], dot=dot, line=line, pill=count or "",
                        accessible=", ".join(x for x in [n, state, "unread" if main else ""] if x),
                        disclosure=disclosure, compose=icon("compose", 14), controls=_rail_controls(n), a=post_attrs("the chats"),
-                       threads=thread_rows(n, threads, c.get("from_last") or "", thread if selected else "") if threads else Html("")))
+                       threads=thread_rows(n, threads, c.get("from_last") or "", thread if selected else "",
+                                           hand=bool(c.get("hand"))) if threads else Html("")))
     counts = reminders.counts()
     reminder_link = Html("")
     if counts["kept"] or any(core.reminders_enabled(n) for n in names):

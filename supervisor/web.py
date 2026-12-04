@@ -750,6 +750,21 @@ def _post(req: Request, dev: str) -> Response:
         except order.Refused as e:
             return _html(400, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t="Pinned to the top." if on else "Unpinned."))
+    if m := re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/(move|sort)", req.path):
+        from . import order
+        if m[1] not in _names():
+            return _not_found(req.path)
+        form = req.form()
+        try:
+            if m[2] == "sort":
+                order.sort_threads_by_update(m[1])
+            else:
+                order.move_thread(m[1], form.get("id", ""), form.get("after") or None)
+        except order.Missing as e:
+            return _html(404, web_pages.h("<p>{t}</p>", t=str(e)))
+        except order.Refused as e:
+            return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
+        return _html(200, web_pages.h("<p>{t}</p>", t="Sorted by last update." if m[2] == "sort" else "Order saved."))
     if req.path == "/instances/move":
         from . import order
         form = req.form()
@@ -1527,7 +1542,7 @@ def _rail_chats(names: list[str]) -> dict[str, dict]:
     waiting, waiting's words, and `last`: when the instance last wrote in it, as the thread's feed computes it) and
     when it last wrote in its From feed (`from_last`): the browser's unread marks per thread compare these with what
     it saw in each feed (web.js markRail)."""
-    from . import messages, web_chat
+    from . import messages, order, web_chat
     history = messages.history()
     out = {}
     for n in names:
@@ -1535,13 +1550,14 @@ def _rail_chats(names: list[str]) -> dict[str, dict]:
         for c in web_chat.threads(n):
             waiting = (c.get("reply") or {}).get("waiting") if c.get("state") == "replying" else None
             threads.append({"id": c["id"], "title": web_chat.title(c), "waiting": waiting, "pinned": c["pinned"],
+                            "movable": c["movable"],
                             "updated": c["updated"], "created": c.get("created", ""),
                             "state": "waiting" if waiting else "replying" if c.get("state") == "replying" else "idle",
                             "failed": web_chat.failed(c),
                             "last": web_chat.last_from(c, web_chat.sent_during(n, c)) or ""})
         fc = web_chat.from_chat(n)               # a reply in From pulses its dot, as a thread's does
         waiting = (fc.get("reply") or {}).get("waiting") if fc and fc.get("state") == "replying" else None
-        out[n] = {**web_chat.summary(n, history), "threads": threads, "from_last": web_chat.from_feed(n)["last"] or "",
+        out[n] = {**web_chat.summary(n, history), "threads": threads, "hand": order.hand_ordered(n), "from_last": web_chat.from_feed(n)["last"] or "",
                   "from_state": ("waiting" if waiting else "replying" if fc and fc.get("state") == "replying"
                                  else "idle"), "from_waiting": waiting, "from_failed": web_chat.failed(fc),
                   "notes": web_chat.pending_notes(n)}

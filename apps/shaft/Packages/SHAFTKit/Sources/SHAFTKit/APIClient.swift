@@ -204,6 +204,17 @@ public final class APIClient: Sendable {
         try await post("/app/v1/threads/\(instance)/pin", json: ThreadPin(id: id, pinned: pinned))
     }
 
+    /// Move an unpinned thread right below `after` (nil: to the top of the unpinned ones) (§3.1); the answer is the
+    /// threads, as `threads` reads.
+    public func moveThread(_ instance: String, id: String, after: String?) async throws -> ThreadsResponse {
+        try await post("/app/v1/threads/\(instance)/move", json: ThreadMove(id: id, after: after))
+    }
+
+    /// Sort by Last Update: forget the hand order of the instance's unpinned threads (§3.1); the answer is the threads.
+    public func sortThreadsByUpdate(_ instance: String) async throws -> ThreadsResponse {
+        try await post("/app/v1/threads/\(instance)/sort", json: [String: String]())
+    }
+
     public func moveInstance(_ name: String, after: String?) async throws -> OrderMoveResponse {
         try await post("/app/v1/instances/move", json: InstanceMove(name: name, after: after))
     }
@@ -806,6 +817,17 @@ final class OriginRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
 private struct ThreadPin: Encodable {
     let id: String
     let pinned: Bool
+}
+
+private struct ThreadMove: Encodable {
+    let id: String
+    let after: String?
+    enum CodingKeys: String, CodingKey { case id, after }
+    func encode(to encoder: any Encoder) throws {
+        var box = encoder.container(keyedBy: CodingKeys.self)
+        try box.encode(id, forKey: .id)
+        try box.encode(after, forKey: .after)
+    }
 }
 
 private struct InstanceMove: Encodable {

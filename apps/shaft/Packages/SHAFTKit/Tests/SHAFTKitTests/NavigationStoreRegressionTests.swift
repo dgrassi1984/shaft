@@ -266,6 +266,72 @@ struct NavigationStoreRegressionTests {
         #expect(ThreadsResponse.unpinnedPlace(of: row("x", 0), in: rows) == 4)
     }
 
+    /// 2026-12-04: the unpinned threads are moved by hand again (drag, Move Up/Down/to Top); pinned rows and an
+    /// upcoming event's are not, and a drop below them goes to the top of the movable ones.
+    @Test func handMovesStayAmongTheMovableThreads() {
+        func row(_ id: String, movable: Bool) -> ThreadRow {
+            var r = ThreadRow(id: id, title: id, created: Date(timeIntervalSince1970: 0), last: nil, line: "",
+                              state: "idle", waiting: nil, unread: false)
+            r.movable = movable
+            r.pinned = !movable
+            return r
+        }
+        let list = ThreadsResponse(threads: [row("p", movable: false), row("a", movable: true), row("b", movable: true),
+                                             row("c", movable: true)], from: FromRow(line: "", last: nil, unread: false))
+        #expect(list.movableIDs == ["a", "b", "c"])
+        #expect(list.move("c", by: nil) == .init(id: "c", after: nil))
+        #expect(list.move("c", by: -1) == .init(id: "c", after: "a"))
+        #expect(list.move("a", by: 1) == .init(id: "a", after: "b"))
+        #expect(list.move("a", by: -1) == nil)                         // already on top of the movable ones
+        #expect(list.move("c", by: 1) == nil)
+        #expect(list.move("p", by: 1) == nil)                          // a pinned row is not moved by hand
+        #expect(list.drop(from: 3, to: 0) == .init(id: "c", after: nil))   // dropped above the pin: top of the others
+        #expect(list.drop(from: 3, to: 2) == .init(id: "c", after: "a"))
+        #expect(list.drop(from: 1, to: 4) == .init(id: "a", after: "c"))
+        #expect(list.drop(from: 1, to: 1) == nil)
+        #expect(list.drop(from: 0, to: 3) == nil)
+    }
+
+    @Test func aHandMoveShowsAtOnceAndAsksTheServer() async throws {
+        let folder = try temporaryFolder("hand-move")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let listed = """
+        {"threads":[
+        {"id":"web-b","title":"B","created":"2026-11-10T10:00:00Z","line":"","state":"idle","unread":false,"movable":true},
+        {"id":"web-a","title":"A","created":"2026-11-10T09:00:00Z","line":"","state":"idle","unread":false,"movable":true}],
+        "from":{"line":"","last":null,"unread":false},"threads_rev":"content-1","order":"updated"}
+        """
+        let moved = """
+        {"threads":[
+        {"id":"web-a","title":"A","created":"2026-11-10T09:00:00Z","line":"","state":"idle","unread":false,"movable":true},
+        {"id":"web-b","title":"B","created":"2026-11-10T10:00:00Z","line":"","state":"idle","unread":false,"movable":true}],
+        "from":{"line":"","last":null,"unread":false},"threads_rev":"content-2","order":"hand"}
+        """
+        let bodies = SentBodies()
+        let server = StubServer { request in
+            if request.path.hasSuffix("/move") || request.path.hasSuffix("/sort") {
+                bodies.add(request.body)
+                return .json(200, request.path.hasSuffix("/move") ? moved : listed)
+            }
+            if request.path == "/app/v1/threads/example" {
+                return .json(200, bodies.count == 1 ? moved : listed)
+            }
+            return Self.answer(request)
+        }
+        let store = try makeStore(server, folder: folder)
+        await store.refreshThreads("example")
+        #expect(store.threads("example")?.isHandOrdered == false)
+        await store.moveThread("example", id: "web-a", after: nil)
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-a", "web-b"])
+        #expect(store.threads("example")?.isHandOrdered == true)
+        let sent = try #require(bodies.first.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])
+        #expect(bodies.count == 1 && sent["id"] as? String == "web-a" && sent["after"] is NSNull)
+        await store.sortThreadsByUpdate("example")
+        #expect(bodies.count == 2)
+        #expect(store.threads("example")?.isHandOrdered == false)
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-b", "web-a"])
+    }
+
     @Test func aThreadCreatedDuringAPinDoesNotSettleAgainstTheOldList() async throws {
         let folder = try temporaryFolder("create-during-pin")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -317,4 +383,14 @@ struct NavigationStoreRegressionTests {
         #expect(try store.drafts.load("example", cid: "web-b").text == "Old")
     }
 
+}
+
+/// The bodies a stub server was sent, in order.
+private final class SentBodies: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bodies: [Data] = []
+
+    func add(_ body: Data) { lock.withLock { bodies.append(body) } }
+    var count: Int { lock.withLock { bodies.count } }
+    var first: Data? { lock.withLock { bodies.first } }
 }
