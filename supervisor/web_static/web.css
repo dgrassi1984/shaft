@@ -1335,7 +1335,7 @@ html.artfull { overflow: hidden; }
 .usage-tile-note span { display: block; }
 .usage-chart-card { margin-bottom: .95rem; }
 .usage-plot { display: block; width: 100%; max-height: 270px; margin-top: .45rem; }
-.usage-plot text { fill: var(--dim); font-size: 17px; }
+.usage-plot text { fill: var(--dim); font-size: 9px; }
 .usage-gridline { stroke: var(--line); vector-effect: non-scaling-stroke; }
 .usage-cache-line { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .usage-target { fill: transparent; }
@@ -1350,5 +1350,8 @@ html.artfull { overflow: hidden; }
 @container usage (max-width: 600px) {
   .usage-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .usage-chart-card { padding: .6rem; }
-  .usage-plot text { font-size: 20px; }
+  .usage-plot text { font-size: 19px; }
 }
+.usage-legend { list-style: none; display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin: .3rem 0 0; padding: 0;
+                font-size: .8rem; color: var(--dim); }
+.usage-legend li { display: flex; align-items: center; gap: .35rem; }

@@ -375,6 +375,11 @@ def window_text(w: dict, now: float | None = None) -> str:
         return "Reset time unavailable"
     when = datetime.fromtimestamp(reset).strftime("%a %H:%M")
     now = time.time() if now is None else now
-    hours, minutes = divmod(max(0, math.ceil((reset - now) / 60)), 60)
-    remaining = f"{hours} h {minutes} min" if hours else f"{minutes} min"
+    days, minutes = divmod(max(0, math.ceil((reset - now) / 60)), 1440)
+    hours, minutes = divmod(minutes, 60)
+    # As the apps write it (UsageDashboard.remaining): days and hours, hours and minutes, or minutes.
+    if days:
+        remaining = f"{days} day{'s' * (days != 1)}" + (f" {hours} h" if hours else "")
+    else:
+        remaining = (f"{hours} h" + (f" {minutes} min" if minutes else "")) if hours else f"{minutes} min"
     return f"Resets in {remaining} · {when}"

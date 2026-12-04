@@ -314,7 +314,7 @@ class UsageTest(unittest.TestCase):
             "expired": False, "elapsed_percent": 20}]}
         u["allowance"], u["allowances"] = plan, None          # a server before `allowances`: the own one alone
         body = str(web_config.usage_panel(u))
-        for want in ("Codex plan", "5 hours", "40%", "Ahead of pace", 'class="usage-pace" x1="20%"', "Resets in 4 h 0 min",
+        for want in ("Codex plan", "5 hours", "40%", "Ahead of pace", 'class="usage-pace" x1="20%"', "Resets in 4 h",
                      "2M", "75%", "$0.75", "openrouter/example"):
             self.assertIn(want, body)
         self.assertEqual(body.count('class="usage-charts '), 3)

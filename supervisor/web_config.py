@@ -474,6 +474,14 @@ def _usage_breakdown(p: dict, buckets: list[dict], slots: dict) -> Html:
         Html('<p class="dim">No model usage in this period.</p>'))
 
 
+def _nice_ceiling(top: float) -> int:
+    """The axis top: the smallest of 2, 4, 5, 10 × 10^k at or over `top`, so its half is a round label too."""
+    if top <= 2:
+        return 2
+    scale = 10 ** math.floor(math.log10(top))
+    return int(next(scale * f for f in (1, 2, 4, 5, 10) if scale * f >= top))
+
+
 def _usage_chart(buckets: list[dict], period: str, metric: str, label: str, slots: dict) -> Html:
     if not buckets:
         return Html('<p class="dim">No usage history in this period.</p>')
@@ -482,10 +490,10 @@ def _usage_chart(buckets: list[dict], period: str, metric: str, label: str, slot
     measure = {"tokens": _usage_tokens, "calls": lambda b: b["calls"], "cache": _usage_cache,
                "failures": lambda b: b["errors"]}[metric]
     values = [measure(b) for b in buckets]
-    top, base, left, right = 18, 152, 62, 580
+    top, base, left, right = 18, 152, 72, 590
     height = base - top
     step = (right - left) / len(buckets)
-    ceiling = 100 if metric == "cache" else 2 * max(1, math.ceil(max(values) / 2))
+    ceiling = 100 if metric == "cache" else _nice_ceiling(max((v or 0) for v in values))
     parts = []
     for tick in (ceiling, ceiling // 2, 0):
         y = base - height * tick / ceiling
@@ -545,8 +553,19 @@ def _usage_chart(buckets: list[dict], period: str, metric: str, label: str, slot
                        'height="{height}"/>{shapes}</g>',
                        tip=tip, x=round(x, 2), y=top - 4, w=round(step, 2), height=height + 8, shapes=join(shapes)))
     line = h('<path class="usage-cache-line" d="{d}"/>', d=" ".join(path)) if path else Html("")
-    return h('<svg class="usage-plot" viewBox="0 0 600 190" role="img" aria-label="{label}">'
-             '{axes}{line}{marks}</svg>', label=label, axes=join(parts), line=line, marks=join(marks))
+    svg = h('<svg class="usage-plot" viewBox="0 0 600 190" role="img" aria-label="{label}">'
+            '{axes}{line}{marks}</svg>', label=label, axes=join(parts), line=line, marks=join(marks))
+    if metric not in ("tokens", "calls"):
+        return svg
+    # Two or more series: a legend, so a model is never told by its colour alone.
+    shown = {slots.get(m["model"], "usage-other"): m["model"] for b in buckets for m in b["models"]}
+    names = [(c, m) for m, c in slots.items() if c in shown] + (
+        [("usage-other", "Other")] if "usage-other" in shown else [])
+    if len(names) < 2:
+        return svg
+    return join([svg, h('<ul class="usage-legend">{items}</ul>', items=join(
+        h('<li><svg width="10" height="10" aria-hidden="true"><rect class="{c}" width="10" height="10" rx="2"/></svg>'
+          '{name}</li>', c=c, name=name) for c, name in names))])
 
 
 def _usage_radios(uid: str, group: str, options: tuple, default: str) -> tuple[Html, Html]:
@@ -589,8 +608,8 @@ def usage_panel(u: dict) -> Html:
                             rows=_usage_breakdown(p, daily[-p["days"]:], slots)))
     unreadable = (h('<p class="warn">Unreadable ledger rows omitted: {n}.</p>', n=f"{u['unreadable_rows']:,}")
                   if u.get("unreadable_rows") else Html(""))
-    return h('<div class="usage-panel"><h3>Plans</h3><div class="usage-plans">{plans}</div>'
-             '<p class="dim">Model now: <b>{model}</b></p>'
+    return h('<div class="usage-panel"><p class="dim">Model now: <b>{model}</b></p>'
+             '<h3>Plans</h3><div class="usage-plans">{plans}</div>'
              '<div class="usage-dashboard">{period_inputs}<header class="usage-heading"><h3>Usage</h3>'
              '<div class="usage-tabs" role="group" aria-label="Period">{period_labels}</div></header>{kpis}'
              '{metric_inputs}<div class="usage-chart-card"><div class="usage-tabs" role="group" aria-label="Metric">'
