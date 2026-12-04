@@ -37,7 +37,7 @@ def access(name: str) -> dict:
             "chat": [{"account": g["account"]} for g in a["gchat"]],
             **({"meetings": filed} if filed else {}),
             "meetings_unfiled": {"account": None} in a["meetings"],
-            "claude_notes": a["claude_notes"], "reminders": a["reminders"],
+            "claude_notes": a["claude_notes"], "reminders": a["reminders"], "location": a["location"],
             "shortcuts": a["shortcuts"], "shortcuts_available": a["shortcuts_available"],
             "shortcuts_problem": a["shortcuts_problem"],
             "google_accounts": [{"alias": alias, "address": data.get("address") or "",

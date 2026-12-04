@@ -156,7 +156,7 @@ class WholeMailboxAccessTest(unittest.TestCase):
     def test_access_and_the_opening_say_whole_mailbox(self):
         fake = {"shared": [], "tools_off": [], "mail": [{"account": "work", "label": "*", "draft": True},
                                                         {"account": "work", "label": "Assist"}],
-                "calendar": [], "gdrive": [], "gchat": [], "meetings": [], "claude_notes": False, "reminders": False,
+                "calendar": [], "gdrive": [], "gchat": [], "meetings": [], "claude_notes": False, "reminders": False, "location": False,
                 "shortcuts": [], "shortcuts_available": [], "shortcuts_problem": None, "google_accounts": {}}
         with mock.patch("supervisor.web_config.access", lambda n: fake), \
                 mock.patch("supervisor.browser.version", lambda: None), \

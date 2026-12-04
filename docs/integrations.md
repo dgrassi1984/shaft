@@ -703,6 +703,24 @@ Their cycles pick up that work.
 Use **Reminders** in the native apps or [Reminders in the web UI](web-and-api.md#reminders) to create, complete, snooze, cancel, or reopen reminders.
 The [command reference](cli.md#reminders) covers the Access switch in a terminal.
 
+## The operator's location (`shaft location`)
+
+An instance can know where the operator is. On the iPhone, turn on **Settings › Location › Share my location** and
+allow location access **Always**: the app then sends the places you arrive at and leave, and larger moves, to your
+server. It uses iOS visits and the significant-change service, never continuous GPS. Places are named by the phone;
+the server never calls a geocoder. Then turn on **Your location** for each instance that may see it: in **Settings →
+Access** in the apps, on the instance's web **Access** page, or with `shaft location <name> on`. The switch starts off.
+
+An instance with the switch on sees the last report, its age and the places before it in the last 12 hours, in the
+order they happened. A cycle's prompt shows it in its "Now" section; a conversation shows it at the first reply and
+again whenever a new report comes, and if you switch it off mid-conversation the next reply tells the instance it is no
+longer shared. It is context, not a tool, and costs no call. Plugins can read the same text with `broker.location()`. A trial replay sees what was known at its
+cycle's start; a battery exam never sees it.
+
+The server keeps the reports `SHAFT_LOCATION_DAYS` (default 7) and drops older ones at every read, so an expired
+report is never shown, in a replay either. Turning sharing off on the iPhone, or `shaft location forget`, deletes all
+of them.
+
 ## The operator's Shortcuts (`shaft shortcuts`)
 
 An instance can run the Shortcuts you grant it, on the server Mac, as you: a shortcut that reads Apple Notes, turns

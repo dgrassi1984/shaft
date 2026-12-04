@@ -532,6 +532,22 @@ public final class APIClient: Sendable {
         var settings: InstanceSettings
     }
 
+    // MARK: Location
+
+    public func reportLocation(_ report: LocationReport) async throws -> LocationState {
+        try await post("/app/v1/location", json: report)
+    }
+
+    public func location() async throws -> LocationState {
+        try await get("/app/v1/location")
+    }
+
+    public func forgetLocation() async throws -> LocationForgetResponse {
+        let path = "/app/v1/location"
+        let (data, _) = try await send(makeRequest("DELETE", path), path: path)
+        return try Self.decode(data, path: path)
+    }
+
     // MARK: Setup (§18)
 
     /// The four starting drives.

@@ -287,6 +287,12 @@ Without arguments, it shows all instances' switches and lists active reminders. 
 that instance's switch and counts. With `on` or `off`, it changes the switch.
 See [Reminders](integrations.md#reminders) for what the switch grants.
 
+### Location
+
+`shaft location [<name> [on|off]]` controls the Location Access switch, which starts off for each instance.
+Without arguments, it shows all instances' switches and the last report kept. `shaft location forget` deletes every
+report kept. See [Location](integrations.md#the-operators-location-shaft-location).
+
 ### Meetings and speakers
 
 ```text
