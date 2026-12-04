@@ -255,16 +255,6 @@ def score(name, now=None) -> int:
     return count
 
 
-def due_lines(name, now=None, as_of=None, extra=()) -> list[str]:
-    """Show at most three overdue, unreported predictions, with the oldest due first."""
-    now = commitments._local(now if now is not None else as_of if as_of is not None else datetime.now())
-    items = [it for it in fold(name, as_of, extra).values()
-             if it["report"] is None and it["score"] is None and commitments._at(it["due"]) <= now]
-    items.sort(key=lambda it: (commitments._at(it["due"]), int(it["id"][1:])))
-    return [f'- Prediction {it["id"]} was due {it["due"]}: "{it["text"][:100]}" — report what happened: '
-            f'predict(id="{it["id"]}", outcome="held"|"failed", evidence="<episode time>#<step>")' for it in items[:3]]
-
-
 def stats_lines(name) -> list[str]:
     """Count outcomes by subject and measure confidence calibration only where an outcome was checked."""
     items = list(fold(name).values())

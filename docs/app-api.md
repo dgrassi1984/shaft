@@ -1506,7 +1506,7 @@ Projects fields (`supervisor.projects.panel`; an app may get no `projects` from 
 | `rows[].id`, `name`, `success` | str | Its id, its name, and what "done" means for it |
 | `rows[].status` | str | `"open"`, `"done"`, `"abandoned"` or `"failed"` |
 | `rows[].opened_at`, `deadline` | str | Offset timestamps (§1.6) |
-| `rows[].health` | str or null | Open: `"on track"`, `"at risk: <boundaries>"` or `"past boundary: <boundaries>"`, as in the stats head; closed: null |
+| `rows[].health` | str or null | Open: `"on track"`, `"at risk: <boundaries>"` or `"past boundary: <boundaries>"`, as on the stats page; closed: null |
 | `rows[].hours_left` | number or null | Open: hours to the deadline (negative once past); closed: null |
 | `rows[].calls`, `usd` | number or null | Open: measured use over its cycles; `usd` is null for a plan-billed model. Closed: null |
 | `rows[].budget_calls`, `budget_usd` | number or null | Its budgets; null is unbounded |

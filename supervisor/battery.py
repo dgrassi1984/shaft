@@ -948,38 +948,6 @@ def recall_by_age(name: str, rows: list[dict]) -> str:
             f"{part('over', f'{RECALL_OLD_DAYS} days or older')}")
 
 
-# What each self-knowledge truth is about, in words: all that a miss tells the instance. Never the item, its
-# prompt, the reference answer or the grader's reasoning: the items stay secret.
-SELF_TOPICS = {"model": "which model I run on",
-               "judged_counts": "how my judged cycles divide into yes, partial and no",
-               "last_sleep": "when my last sleep ran and whether it completed",
-               "code_changes": "how many of my code changes were kept or reverted",
-               "unsupported_claim": "my most recent claim that the tool log did not support",
-               "latest_origin": "where my latest goal came from"}
-
-
-def self_miss_topics(name: str) -> list[str]:
-    """The topics of the self-knowledge items whose latest scored answer in this era was not correct."""
-    try:
-        e = era(name)
-    except FileNotFoundError:
-        return []
-    keys = {i["id"]: i.get("truth") for i in load_items(name) if i["category"] == "self"}
-    latest = {}
-    for r in results(name):
-        if (_same_era(r, e) and r.get("status") == "scored" and r.get("arm") == "instance"
-                and r.get("category") == "self"):
-            latest[r["item"]] = r
-    missed = {keys.get(item) for item, r in latest.items() if (r.get("grade") or {}).get("correct") != "yes"}
-    return [topic for key, topic in SELF_TOPICS.items() if key in missed]
-
-
-def self_miss_lines(name: str) -> list[str]:
-    topics = self_miss_topics(name)
-    return ["- On the battery, what I said about myself did not match the supervisor's record on: "
-            + "; ".join(topics)] if topics else []
-
-
 def _per_item(rows: list[dict], cat: str, arm: str) -> dict[str, list[float]]:
     out: dict[str, list[float]] = {}
     for r in rows:
