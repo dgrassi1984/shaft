@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""Remove clean worktrees whose commits have merged."""
+import argparse
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
+from functools import cache
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+
+# Anything outside this allowlist (for example private/ or .env) blocks removal.
+DISPOSABLE_IGNORED_PATHS = (
+    "/.supervisor/*",
+    "/.tmp/*",
+    "/template/*",
+    "*/__pycache__/*",
+    "*.pyc",
+    "*/.DS_Store",
+    "/.claude/skills/*",
+    "/apps/shaft/Generated/*",
+    "/apps/shaft/build/*",
+    "/apps/shaft/SHAFT.xcodeproj/*",
+    "/apps/shaft/Signing.local.yml",
+    "*/.build/*",
+    "*/.swiftpm/*",
+    "*/DerivedData/*",
+    "*/xcuserdata/*",
+)
+
+
+@dataclass(frozen=True)
+class Worktree:
+    path: Path
+    head: str
+    branch: str
+    locked: bool
+
+
+class PRLookupError(Exception):
+    pass
+
+
+def run(*args, cwd=None, allowed=(0,), env=None):
+    result = subprocess.run(args, cwd=cwd, capture_output=True, env=env)
+    if result.returncode not in allowed:
+        detail = " ".join(os.fsdecode(result.stderr).splitlines())
+        raise RuntimeError(detail or f"{args[0]} {args[1]} exited {result.returncode}")
+    return subprocess.CompletedProcess(args, result.returncode, os.fsdecode(result.stdout))
+
+
+@cache
+def local_git_vars():
+    # Git hooks can export an index or repository that would override cwd.
+    return set(run("git", "rev-parse", "--local-env-vars").stdout.splitlines())
+
+
+def repo_env():
+    return {name: value for name, value in os.environ.items() if name not in local_git_vars()}
+
+
+def git(*args, cwd=None, allowed=(0,)):
+    return run("git", "--no-optional-locks", *args, cwd=cwd, allowed=allowed, env=repo_env())
+
+
+def output(*args, cwd=None):
+    return git(*args, cwd=cwd).stdout.removesuffix("\n")
+
+
+def worktrees():
+    listing = output("worktree", "list", "--porcelain", "-z")
+    result = {}
+    for record in listing.split("\0\0"):
+        if not record:
+            continue
+        fields = {}
+        for field in record.split("\0"):
+            key, _, value = field.partition(" ")
+            fields[key] = value
+        path = Path(fields["worktree"])
+        result[path] = Worktree(
+            path, fields.get("HEAD", ""), fields.get("branch", "").removeprefix("refs/heads/"),
+            "locked" in fields,
+        )
+    return result
+
+
+def merged_prs(branch):
+    try:
+        rows = json.loads(run(
+            "gh", "pr", "list", "--state", "merged", "--head", branch,
+            "--limit", "1000", "--json", "headRefOid,number", env=repo_env(),
+        ).stdout)
+        return {row["headRefOid"]: row["number"] for row in rows}
+    except FileNotFoundError as exc:
+        raise PRLookupError("gh missing") from exc
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+        raise PRLookupError("gh lookup failed") from exc
+
+
+def protection(tree, primary, cwd, keep):
+    path = tree.path
+    if path == primary:
+        return "primary checkout"
+    if path.is_relative_to(primary / "instances"):
+        return "instance worktree"
+    if path == primary / "template":
+        return "primary template"
+    if cwd.is_relative_to(path):
+        return "current dir"
+    if path in keep:
+        return "--keep"
+    if tree.locked:
+        return "locked"
+    if path != path.resolve():
+        return "worktree path resolves elsewhere"
+    if (path / ".keep-worktree").is_file():
+        return "keep marker"
+    return ""
+
+
+def merge_decision(pr, upstream, idle_age, idle_seconds, unmerged_reason):
+    if pr is not None:
+        return True, f"MERGED PR #{pr}"
+    if not upstream:
+        return False, unmerged_reason
+    if idle_age < idle_seconds:
+        return False, f"idle only {max(0, idle_age) / 3600:.1f}h"
+    return True, "merged and idle"
+
+
+def reserved_branch(branch):
+    return branch in ("main", "template") or branch.startswith("instance/")
+
+
+def dirty_files(path):
+    status = output(
+        "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none",
+        cwd=path,
+    )
+    entries = iter(status.split("\0"))
+    count = 0
+    for entry in entries:
+        if entry:
+            count += 1
+            if "R" in entry[:2] or "C" in entry[:2]:
+                next(entries)  # Git emits a second path for renames and copies.
+    return count
+
+
+def ignored_files_reason(path):
+    status = output(
+        "status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=normal",
+        cwd=path,
+    )
+    blocked = []
+    for entry in status.split("\0"):
+        if entry.startswith("!! "):
+            ignored = entry[3:]
+            if not any(fnmatchcase("/" + ignored, pattern) for pattern in DISPOSABLE_IGNORED_PATHS):
+                blocked.append(ignored)
+                if len(blocked) == 3:
+                    break
+    return f"ignored files: {', '.join(blocked)}" if blocked else ""
+
+
+def tip_time(head):
+    return int(output("show", "-s", "--format=%ct", head))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true", help="remove eligible worktrees")
+    parser.add_argument("--no-fetch", action="store_true", help="use existing origin refs")
+    parser.add_argument("--keep", action="append", type=Path, default=[], metavar="PATH")
+    parser.add_argument("--idle-hours", type=float, default=24)
+    parser.add_argument("--branches", action="store_true", help="also delete eligible local branches on apply")
+    args = parser.parse_args(argv)
+    idle_seconds = args.idle_hours * 3600
+    if not math.isfinite(idle_seconds) or idle_seconds < 0:
+        parser.error("--idle-hours must be a finite, nonnegative number")
+
+    try:
+        return clean(args, idle_seconds)
+    except (OSError, RuntimeError) as exc:
+        print(f"Cleanup failed: {exc}", file=sys.stderr)
+        return 1
+
+
+def clean(args, idle_seconds):
+    common = Path(output("rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+    primary = common.parent
+    if not args.no_fetch:
+        git("fetch", "-q", "origin")
+    cwd = Path.cwd().resolve()
+    keep = {path.resolve() for path in args.keep}
+    now = time.time()
+    upstream = {}
+    for name in ("origin/main", "origin/template"):
+        ref = git("rev-parse", "--verify", "--quiet", f"refs/remotes/{name}", allowed=(0, 1))
+        if ref.returncode == 0:
+            upstream[name] = ref.stdout.strip()
+
+    @cache
+    def on_upstream(head):
+        return any(git("merge-base", "--is-ancestor", head, tip, allowed=(0, 1)).returncode == 0
+                   for tip in upstream.values())
+
+    @cache
+    def pr_heads(branch):
+        if branch:
+            try:
+                return merged_prs(branch), ""
+            except PRLookupError as exc:
+                return {}, str(exc)
+        return {}, ""
+
+    def assess(tree, listed):
+        path = tree.path
+        reason = protection(tree, primary, cwd, keep)
+        if reason:
+            return False, reason, None
+        if path.name == "template" and path.parent in listed:
+            return False, "nested template", None
+
+        nested = listed.get(path / "template")
+        marker = path / "template" / ".git"
+        if any(child.is_relative_to(path) and child not in (path, path / "template")
+               for child in listed):
+            return False, "contains another worktree", None
+        if nested and (reason := protection(nested, primary, cwd, keep)):
+            return False, f"template: {reason}", None
+        if (nested and not marker.is_file()) or (not nested and marker.exists()):
+            return False, "template registration mismatch", None
+
+        dirty = dirty_files(path)
+        if dirty:
+            return False, f"dirty: {dirty} files", None
+        if reason := ignored_files_reason(path):
+            return False, reason, None
+        if nested:
+            if dirty_files(nested.path):
+                return False, "template dirty", None
+            if reason := ignored_files_reason(nested.path):
+                return False, f"template: {reason}", None
+            if not on_upstream(nested.head):
+                return False, "template unmerged", None
+
+        prs, lookup_error = pr_heads(tree.branch)
+        pr = prs.get(tree.head)
+        merged = False
+        idle_age = 0
+        unmerged_reason = "unmerged: origin/main and origin/template unavailable"
+        if pr is None:
+            merged = on_upstream(tree.head)
+            if merged:
+                index = Path(output("rev-parse", "--git-path", "index", cwd=path))
+                idle_age = now - max(tip_time(tree.head), (path / index).stat().st_mtime)
+            elif upstream:
+                name, tip = next(iter(upstream.items()))
+                count = output("rev-list", "--count", f"{tip}..{tree.head}")
+                unmerged_reason = f"unmerged: {count} commits not on {name}"
+        removable, reason = merge_decision(pr, merged, idle_age, idle_seconds, unmerged_reason)
+        if lookup_error:
+            reason += f" ({lookup_error})"
+        return removable, reason, nested
+
+    removed = []
+    kept = {}
+    preview_count = 0
+    deleted = []
+    failures = []
+    freed_kib = 0
+
+    def delete_branch(branch, head):
+        if not branch or reserved_branch(branch):
+            return
+        ref = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", allowed=(0, 1))
+        if ref.stdout.strip() != head:
+            raise RuntimeError(f"branch {branch} changed")
+        journal = common / "deleted-branches.log"
+        with journal.open("a", encoding="utf-8", errors="surrogateescape") as log:
+            git("branch", "-D", "--", branch)
+            deleted.append(branch)
+            log.write(f"{branch} {head}\n")
+
+    def remove(tree):
+        nonlocal freed_kib
+        path = tree.path
+        kib = int(run("du", "-sk", str(path)).stdout.split(maxsplit=1)[0])
+        current = worktrees()
+        if current.get(path) != tree:
+            raise RuntimeError(f"worktree registration changed for {path}")
+        if (any(child != path and child.is_relative_to(path) for child in current)
+                or (path / "template" / ".git").exists()):
+            raise RuntimeError(f"another worktree is still inside {path}")
+        reason = protection(tree, primary, cwd, keep)
+        if not reason:
+            reason = "dirty" if dirty_files(path) else ignored_files_reason(path)
+        if reason:
+            raise RuntimeError(f"{path} changed before removal ({reason})")
+        git("worktree", "remove", "--force", str(path))
+        if path.exists() or path.is_symlink() or path in worktrees():
+            raise RuntimeError(f"removal could not be verified for {path}")
+        freed_kib += kib
+        removed.append(path)
+        kept.pop(path, None)
+
+    print(f"{'STATUS':<10}  {'WORKTREE':<8}  REASON")
+    listed = worktrees()
+    for path, tree in listed.items():
+        if path in removed:
+            continue
+        try:
+            removable, reason, nested = assess(tree, listed)
+            print(f"{'REMOVABLE' if removable else 'KEPT':<10}  {str(path):<8}  {reason}")
+            if not removable:
+                kept[path] = reason
+                continue
+            if not args.apply:
+                preview_count += 1
+                continue
+
+            current = worktrees()
+            if current.get(path) != tree or current.get(path / "template") != nested:
+                raise RuntimeError("worktree registration changed")
+            removable, reason, nested = assess(tree, current)
+            if not removable:
+                kept[path] = reason
+                continue
+            if nested:
+                remove(nested)
+            remove(tree)
+            for removed_tree in (nested, tree):
+                if removed_tree:
+                    try:
+                        delete_branch(removed_tree.branch, removed_tree.head)
+                    except (OSError, RuntimeError) as exc:
+                        failures.append(f"{removed_tree.branch}: {exc}")
+        except (OSError, RuntimeError) as exc:
+            failures.append(f"{path}: {exc}")
+            if path not in removed:
+                kept[path] = "cleanup check or removal failed"
+
+    if args.apply:
+        try:
+            git("worktree", "prune")
+            remaining = worktrees()
+            for path in removed:
+                if path.exists() or path.is_symlink() or path in remaining:
+                    failures.append(f"{path}: removal could not be verified after prune")
+            if args.branches:
+                checked_out = {tree.branch for tree in remaining.values()}
+                rows = output("for-each-ref", "--format=%(refname:lstrip=2) %(objectname) %(committerdate:unix)",
+                              "refs/heads")
+                for row in filter(None, rows.split("\n")):
+                    branch, head, committed = row.rsplit(" ", 2)
+                    if (branch in checked_out or reserved_branch(branch)
+                            or now - int(committed) < idle_seconds):
+                        continue
+                    try:
+                        if not on_upstream(head):
+                            prs, lookup_error = pr_heads(branch)
+                            if lookup_error:
+                                print(f"Branch kept {branch} ({lookup_error})")
+                            if head not in prs:
+                                continue
+                        delete_branch(branch, head)
+                    except (OSError, RuntimeError) as exc:
+                        failures.append(f"{branch}: {exc}")
+        except (OSError, RuntimeError) as exc:
+            failures.append(str(exc))
+
+    preview = f"{preview_count} removable, " if not args.apply else ""
+    print(f"\n{preview}{len(removed)} removed, {len(kept)} kept, "
+          f"{len(deleted)} branches deleted, {freed_kib / 1024:.2f} MB freed")
+    for path in removed:
+        print(f"  REMOVED {path}")
+    for path, reason in kept.items():
+        print(f"  KEPT {path} ({reason})")
+    for branch in deleted:
+        print(f"  DELETED {branch}")
+    for failure in failures:
+        print(f"  FAILED {failure}", file=sys.stderr)
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

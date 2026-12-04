@@ -5,6 +5,10 @@
   in-sandbox with the broker `run` tool. No change to the sandbox, broker, gate, tool registry or
   prompts may weaken that path; before adding a supervisor tool, ask whether an instance could build it.
 - **Judges grade effectiveness first** (useful/correct beats "sounds like the instance").
+- **Clean up after a merge.** A thread whose PR merged removes its own worktree(s), nested `template/`,
+  local branch and the temporary build folders it made before reporting done
+  (`bin/clean-worktrees --apply --branches`, docs/worktrees.md). Anything dirty or unmerged is kept and
+  named, never forced.
 - The supervisor never imports agent code; instances never see secrets; the API is reachable on the tailnet only,
   or on loopback (127.0.0.1) for the native app on the same Mac with a paired device's bearer — `/app/v1` only,
   never the web UI pages.
