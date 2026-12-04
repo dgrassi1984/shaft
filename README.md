@@ -244,6 +244,8 @@ The developer path, from a terminal. It needs no local model, only cloud API key
   native apps. [Artifacts](docs/web-and-api.md#the-web-ui-shaft-web-on).
 - **Reminders** can be set by an instance when its grant is on and managed in the web UI and native apps.
   [Reminders](docs/integrations.md#reminders).
+- **Location**: the iPhone app can share where you are, and the instances you choose see it in their prompts.
+  [Location](docs/integrations.md#the-operators-location-shaft-location).
 - **Evaluation**: trials, the capability battery, model bake-offs and measurement reports:
   [command reference](docs/cli.md).
 

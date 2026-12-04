@@ -1,0 +1,241 @@
+"""The operator's location, as his iPhone shares it, for the instances he lets see it.
+
+The SHAFT iPhone app (Settings › Location) reports the places he arrives at and leaves (iOS visits) and larger moves
+(the significant-change service), reverse-geocoded on the phone: POST /app/v1/location. One supervisor-owned store,
+.supervisor/location/history.json, outside instances/: rows kept SHAFT_LOCATION_DAYS, pruned at every write, all of it
+deleted when he turns sharing off (DELETE /app/v1/location) or runs `shaft location forget`.
+
+An instance sees it only while the operator's switch for it is on (core.location_enabled, `shaft location <n> on`, the
+apps' Access settings), and only as context: the broker's GET /location (not a tool, it costs no call) answers `text()`,
+which its prompt's "Now" section and a conversation's per-reply context show. A trial replay sees what was known at its
+cycle's start; a battery exam sees nothing. The supervisor never calls a geocoder and never logs a coordinate."""
+from __future__ import annotations
+
+import fcntl
+import json
+import math
+import os
+import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+
+from . import core
+from .core import knob
+
+KINDS = ("arrived", "left", "moved")
+FIELDS = {"latitude", "longitude", "accuracy_m", "at", "kind", "arrived_at", "place"}
+PLACE_FIELDS = ("name", "address", "locality", "country")
+PLACE_CHARS = 200
+DEVICE_CHARS = 80
+MAX_ROWS = 5000
+AHEAD = timedelta(minutes=5)      # a phone's clock a little ahead is accepted; a report from the future is not
+EARLIER = timedelta(hours=12)     # the places before the last one an instance is shown
+EARLIER_ROWS = 3
+
+
+def _days(s: str) -> int:
+    n = int(s)
+    if n < 1:
+        raise ValueError(f"must be 1 day or more, not {s!r}")
+    return n
+
+
+DAYS, _ = knob("SHAFT_LOCATION_DAYS", "7", _days, "days the server keeps the operator's location reports "
+               "(the iPhone app's Settings › Location)", group="Runs and conversations", services=("api", "runs"))
+
+
+class Refused(ValueError):
+    """A report the store refuses: its message says why."""
+
+
+def _dir():
+    return core.SUP_DIR / "location"
+
+
+@contextmanager
+def _store(write: bool = False):
+    """The rows, oldest first, under an exclusive lock across processes; written back atomically when `write`."""
+    folder = _dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "history.json"
+    with (folder / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            rows = json.loads(path.read_text()).get("reports", [])
+        except FileNotFoundError:
+            rows = []
+        except (OSError, ValueError, AttributeError) as e:   # never silently start over on a store it could not read
+            raise RuntimeError(f"location store {path} unreadable: {type(e).__name__}: {e}") from e
+        yield rows
+        if write:
+            fd, tmp = tempfile.mkstemp(dir=folder, prefix=".history-")
+            with os.fdopen(fd, "w") as f:
+                json.dump({"reports": rows}, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+
+
+def _now() -> datetime:
+    return datetime.now().astimezone()
+
+
+def _aware(at: datetime) -> datetime:
+    return at if at.tzinfo else at.astimezone()     # naive: this Mac's local time, as the broker's as_of is
+
+
+def _time(value, field: str) -> datetime:
+    if not isinstance(value, str):
+        raise Refused(f"{field} is an ISO-8601 date-time with an offset (2026-12-04T09:00:00+01:00)")
+    try:
+        at = datetime.fromisoformat(value.strip())
+    except ValueError:
+        raise Refused(f"{field} {value[:60]!r} is not an ISO-8601 date-time") from None
+    if at.tzinfo is None:
+        raise Refused(f"{field} needs an offset (2026-12-04T09:00:00+01:00)")
+    return at
+
+
+def _number(data: dict, field: str, low: float, high: float) -> float:
+    value = data.get(field)
+    if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+        raise Refused(f"{field} is a number from {low:g} to {high:g}")
+    return float(value)
+
+
+def _place(value) -> dict:
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or set(value) - set(PLACE_FIELDS):
+        raise Refused(f"place is an object of {', '.join(PLACE_FIELDS)}")
+    out = {}
+    for k in PLACE_FIELDS:
+        v = value.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, str):
+            raise Refused(f"place.{k} is text")
+        if (v := " ".join(v.split())[:PLACE_CHARS]):
+            out[k] = v
+    return out
+
+
+def check(data) -> dict:
+    """The report a device sent, checked and normalised (raises Refused)."""
+    if not isinstance(data, dict):
+        raise Refused("send a JSON object")
+    if (extra := set(data) - FIELDS):
+        raise Refused(f"unknown field(s) {', '.join(sorted(extra))}; a report has {', '.join(sorted(FIELDS))}")
+    kind = data.get("kind")
+    if kind not in KINDS:
+        raise Refused(f"kind is one of {', '.join(KINDS)}")
+    now = _now()
+    at = _time(data.get("at"), "at")
+    if at > now + AHEAD:
+        raise Refused(f"at {at.isoformat(timespec='minutes')} is in the future")
+    if at < now - timedelta(days=DAYS):
+        raise Refused(f"at {at.isoformat(timespec='minutes')} is older than the {DAYS} days kept")
+    row = {"kind": kind, "at": at.isoformat(timespec="seconds"),
+           "latitude": round(_number(data, "latitude", -90, 90), 6),
+           "longitude": round(_number(data, "longitude", -180, 180), 6),
+           "accuracy_m": round(_number(data, "accuracy_m", 0, 100_000), 1)}
+    if "arrived_at" in data and data["arrived_at"] is not None:
+        if kind != "left":
+            raise Refused("arrived_at goes only with kind left")
+        arrived = _time(data["arrived_at"], "arrived_at")
+        if arrived > at:
+            raise Refused("arrived_at is after at")
+        row["arrived_at"] = arrived.isoformat(timespec="seconds")
+    if (place := _place(data.get("place"))):
+        row["place"] = place
+    return row
+
+
+def record(data, device: str) -> dict:
+    """Keep one report from a paired device; the rows older than DAYS (or past MAX_ROWS) leave the store."""
+    row = check(data)
+    now = _now()
+    row.update(received_at=now.isoformat(timespec="seconds"), device=str(device or "")[:DEVICE_CHARS])
+    cutoff = now - timedelta(days=DAYS)
+    with _store(write=True) as rows:
+        rows.append(row)
+        rows.sort(key=lambda r: r["received_at"])
+        rows[:] = [r for r in rows if datetime.fromisoformat(r["received_at"]) >= cutoff][-MAX_ROWS:]
+    core.log(f"location: {row['kind']} report from {row['device'] or 'a device'}")   # never the place or coordinates
+    return row
+
+
+def forget() -> int:
+    """Delete every report kept; how many there were."""
+    with _store(write=True) as rows:
+        n = len(rows)
+        rows.clear()
+    core.log(f"location: {n} report(s) deleted by the operator")
+    return n
+
+
+def reports(as_of: datetime | None = None) -> list[dict]:
+    """The kept reports, oldest first, as known at `as_of` (received by then; default now) and within DAYS of it."""
+    at = _aware(as_of) if as_of else _now()
+    cutoff = at - timedelta(days=DAYS)
+    with _store() as rows:
+        return [r for r in rows if cutoff <= datetime.fromisoformat(r["received_at"]) <= at]
+
+
+def state(instances: list[str]) -> dict:
+    """What the apps show: the last report, the instances that see it, the days kept."""
+    kept = reports()
+    return {"last": kept[-1] if kept else None,
+            "instances": [n for n in instances if core.location_enabled(n)], "days": DAYS}
+
+
+def _where(row: dict) -> str:
+    place = row.get("place") or {}
+    parts = [place.get("name"), place.get("address"), place.get("locality"), place.get("country")]
+    named = []
+    for p in parts:   # the name is often the address's first line: say each thing once
+        if p and not any(p.lower() in q.lower() for q in named):
+            named.append(p)
+    coords = f"{row['latitude']:.4f}, {row['longitude']:.4f} ±{row['accuracy_m']:.0f} m"
+    return f"{named[0]}{' (' + ', '.join(named[1:]) + ')' if named[1:] else ''} [{coords}]" if named \
+        else f"an unnamed place [{coords}]"
+
+
+def _when(iso: str, now: datetime) -> str:
+    at = datetime.fromisoformat(iso).astimezone(now.tzinfo)
+    return f"{at:%H:%M}" if at.date() == now.date() else f"{at:%a %Y-%m-%d %H:%M}"
+
+
+def _ago(iso: str, now: datetime) -> str:
+    minutes = max(0, int((now - datetime.fromisoformat(iso)).total_seconds() // 60))
+    if minutes < 60:
+        return f"{minutes} min ago"
+    if minutes < 48 * 60:
+        return f"{minutes // 60} h {minutes % 60:02d} min ago"
+    return f"{minutes // (24 * 60)} days ago"
+
+
+VERB = {"arrived": "arrived at", "left": "left", "moved": "was near"}
+
+
+def _event(row: dict, now: datetime) -> str:
+    line = f"{VERB[row['kind']]} {_where(row)} at {_when(row['at'], now)}"
+    if row.get("arrived_at"):
+        line += f" (there since {_when(row['arrived_at'], now)})"
+    return line
+
+
+def text(as_of: datetime | None = None) -> str | None:
+    """The operator's location as an instance is told it (the broker's GET /location), or None with nothing kept."""
+    now = _aware(as_of) if as_of else _now()
+    kept = reports(now)
+    if not kept:
+        return None
+    last = kept[-1]
+    out = f"Last report: he {_event(last, now)} ({_ago(last['at'], now)})."
+    earlier = [r for r in kept[:-1] if datetime.fromisoformat(r["at"]) >= now - EARLIER][-EARLIER_ROWS:]
+    if earlier:
+        out += " Before that: " + "; ".join(_event(r, now) for r in reversed(earlier)) + "."
+    return (out + " His iPhone reports only when he arrives somewhere, leaves, or moves far, so between reports he "
+            "is probably still where it last said. It is private: never pass it to anyone else, or into anything you "
+            "send or publish, unless he asks.")

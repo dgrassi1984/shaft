@@ -1808,6 +1808,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `meetings_unfiled` | boolean | Whether the instance may read published unfiled meetings. |
 | `claude_notes` | bool | its inbox takes notes from the operator's Claude sessions (`shaft claude-notes`, integrations.md "Notes from your Claude sessions") |
 | `reminders` | bool | the instance may make and manage its reminders |
+| `location` | bool | the instance sees the operator's location as the iPhone app shares it (§22) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
 | `shortcuts_problem` | str or null | why they could not be listed (no Shortcuts on this computer, or `shortcuts list` failed) |
@@ -1828,6 +1829,7 @@ object:
 | `claude` | | `claude-notes <n> on`; revoke: `claude-notes <n> off` |
 | `shortcut` | `what` (a shortcut's identifier or name) | `shortcuts <n> grant|revoke <what>`; a name not on the Mac: `409 refused` |
 | `reminders` | None | `reminders <n> on` for grant and `reminders <n> off` for revoke |
+| `location` | None | `location <n> on` for grant and `location <n> off` for revoke |
 
 A folder grant adds `granted` to the fresh access object. It is the server-resolved `{label, path}`, or `null`
 if the path is no longer in the grants. Use the label as `shared/<label>/`.
@@ -2120,6 +2122,37 @@ A stale revision or a store refusal returns `409 refused`. Including `notify_ope
 | `complete`, `cancel`, `reopen` | None |
 | `snooze` | `preset` of `15m`, `1h`, `3h`, or `tomorrow` (09:00 the next day), or a date-time `until` with optional `timezone`. |
 | `update` | One or more of `title`, `body`, and `due_at`. A new time may include `timezone`. |
+
+## 22. Location
+
+The iPhone app's **Settings › Location** shares the operator's location with the server: the places he arrives at
+and leaves (iOS visits) and larger moves (the significant-change service), reverse-geocoded on the phone. The server
+keeps the reports `SHAFT_LOCATION_DAYS` (default 7) in `.supervisor/location/history.json` and shows them only to the
+instances whose `location` access is on ([Location](integrations.md#the-operators-location-shaft-location)).
+
+### `GET /app/v1/location`
+
+Returns `{last, instances, days}`: the last report kept (or `null`), the instances whose switch is on, and the days
+kept.
+
+### `POST /app/v1/location`
+
+One report. Any other field returns `400 bad_request` naming it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `latitude`, `longitude` | number | degrees (WGS 84) |
+| `accuracy_m` | number | horizontal accuracy in metres, 0 to 100000 |
+| `at` | ISO-8601 with offset | when it was observed; at most 5 minutes ahead, not older than the days kept |
+| `kind` | `arrived`, `left` or `moved` | a visit's arrival or departure, or a significant change |
+| `arrived_at` | ISO-8601 with offset (optional) | with `left` only: when the visit began |
+| `place` | {`name`, `address`, `locality`, `country`} (optional, each optional) | the phone's reverse geocoding |
+
+Returns `200` with the `GET` object; the stored row adds `received_at` and `device` (the paired device's name).
+
+### `DELETE /app/v1/location`
+
+Deletes every report (the iPhone's sharing switched off). Returns `{forgotten, last, instances, days}`.
 
 ## Appendix A. Implementation notes
 

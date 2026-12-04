@@ -1050,6 +1050,32 @@ def _latest(req: Request) -> Response:
     return _json(200, {"events": events, "badge": web_seen.badge(req.device)})
 
 
+# -- the operator's location (location.py) ----------------------------------------------------------------------------
+def _location(req: Request) -> Response:
+    """The last report kept, the instances that see it and the days kept (the iPhone's Settings › Location)."""
+    from . import location
+    return _json(200, location.state(web._names()))
+
+
+def _report_location(req: Request) -> Response:
+    """One report from the iPhone app: a place arrived at or left, or a larger move, reverse-geocoded on the phone."""
+    from . import location
+    who = _who(req)
+    try:
+        location.record(_body(req), who.removeprefix("app "))
+    except location.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, location.state(web._names()))
+
+
+def _forget_location(req: Request) -> Response:
+    """Delete every report kept (the iPhone's sharing switched off)."""
+    from . import location
+    log(f"{_who(req)}: operator deleted the location reports")
+    forgotten = location.forget()
+    return _json(200, {"forgotten": forgotten, **location.state(web._names())})
+
+
 # -- reminders --------------------------------------------------------------------------------------------------------
 RID = r"(?P<rid>r-[0-9]{8}-[0-9a-f]{8})"
 
@@ -1731,7 +1757,7 @@ def _setup_hello(req: Request, n: str) -> Response:
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
-                "reminders": set()}
+                "reminders": set(), "location": set()}
 GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -1763,6 +1789,8 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [["claude-notes", n, "on" if action == "grant" else "off"]]
     if grant == "reminders":
         return [["reminders", n, "on" if action == "grant" else "off"]]
+    if grant == "location":
+        return [["location", n, "on" if action == "grant" else "off"]]
     if grant == "shortcut":
         return [["shortcuts", n, action, _text(data, "what", 200)]]
     if grant == "meetings" and "unfiled" in data:
@@ -2072,6 +2100,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/push/register", {"POST": _register, "DELETE": _unregister}),
     (r"/push/status", {"GET": _push_status}),
     (r"/push/latest", {"GET": _latest}),
+    (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),
     (r"/setup/instance", {"POST": _setup_instance}),

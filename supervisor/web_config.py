@@ -21,7 +21,7 @@ from .web_pages import Html, h, join
 
 WHO = "web"
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat",
-         "meetings", "shortcuts", "claude-notes", "reminders", "battery-switch", "channel", "orders-add", "orders-drop")
+         "meetings", "shortcuts", "claude-notes", "reminders", "location", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
 
 
@@ -123,6 +123,10 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if form.get("op") not in ("on", "off"):
             raise Refused("reminders on or off?")
         return _ran(["reminders", name, form["op"]])
+    if verb == "location":
+        if form.get("op") not in ("on", "off"):
+            raise Refused("location on or off?")
+        return _ran(["location", name, form["op"]])
     if verb == "claude-notes":
         if form.get("op") not in ("on", "off"):
             raise Refused("notes from Claude on or off?")
@@ -531,6 +535,15 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                f"{'Stop' if reminders_on else 'Let'} {n} {'setting' if reminders_on else 'set'} reminders?",
                {"name": n, "op": "off" if reminders_on else "on"}, cls="small")])
 
+    location_on = a.get("location", False)
+    location_access = join([
+        h('<p>Your location: <b>{s}</b>. When on, {n} sees where you are as the SHAFT iPhone app shares it (the places '
+          'you arrive at and leave, and larger moves; iPhone app: Settings › Location), in every prompt as context. '
+          'It never sees it while this is off.</p>', s="on" if location_on else "off", n=n),
+        button("location", "Turn off" if location_on else "Turn on",
+               f"{'Stop' if location_on else 'Let'} {n} {'seeing' if location_on else 'see'} where you are?",
+               {"name": n, "op": "off" if location_on else "on"}, cls="small")])
+
     bat_op = "on" if a["battery_off"] else "off"
     battery = join([h('<p>The capability battery is <b>{s}</b> for {n}.</p>', s="off" if a["battery_off"] else "on",
                       n=n),
@@ -563,6 +576,7 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                 ("shortcuts", "Your Shortcuts it may run (shaft shortcuts)", shortcut_access),
                 ("claude-notes", "Notes from your Claude sessions (shaft claude-notes)", claude_access),
                 ("reminders", "Reminders (shaft reminders)", reminder_access),
+                ("location", "Your location (shaft location)", location_access),
                 ("", "Google accounts", google_accounts(n, a.get("google_accounts", {}))),
                 ("battery-switch", "Capability battery", battery),
                 ("", "Its own keys (shaft secret): names only", join([keys, h(
@@ -590,7 +604,7 @@ def _shortcuts(name: str) -> dict:
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import battery, cloudllm, google, jobs, usage
-    from .core import reminders_enabled
+    from .core import location_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, read_secrets, meetings_grants, shared_folders)
     from . import channel
@@ -604,7 +618,7 @@ def access(name: str) -> dict:
             "shared": [{"label": label, "path": str(p)} for label, p in shared_folders(name).items()],
             "mail": mail_grants(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
-            "reminders": reminders_enabled(name), **_shortcuts(name),
+            "reminders": reminders_enabled(name), "location": location_enabled(name), **_shortcuts(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},
             "battery_off": battery.off_path(name).exists(),
