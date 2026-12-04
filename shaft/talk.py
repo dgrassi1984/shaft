@@ -384,7 +384,8 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             else:
                 if "journal" in held:   # written again mid-conversation: its journal section shows what came till now
                     held["journal"] = len(state.journal_entries())
-                held.update(at=at, kept=made_of(at), system=system)
+                # the location the kept prompt's "Now" shows: the per-reply context repeats it only once it changed
+                held.update(at=at, kept=made_of(at), system=system, location=prompts.location_line(cfg.OPERATOR_NAME))
         dialogue = [{"role": m["role"], "content": _text(m.get("content"))}
                     for m in request.get("messages", []) if m.get("role") in ("user", "assistant")]
         if not dialogue or dialogue[-1]["role"] != "user":
@@ -440,6 +441,10 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict) -> str:
     if unwritten and unwritten != held.get("unwritten"):
         parts.append("## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten)
     held["unwritten"] = unwritten
+    where = prompts.location_line(cfg.OPERATOR_NAME)   # said again only when it changed (the kept prompt has the first)
+    if where and where != held.get("location"):
+        parts.append(where)
+    held["location"] = where
     return prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context="\n\n".join(parts))
 
 

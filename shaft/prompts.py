@@ -465,6 +465,17 @@ VOICE_NOTE = ("\n\nThe operator is talking to you by voice and hears your reply 
 # A voice session (PLAN-voice §7: one process kept for the whole conversation) builds its system prompt once, so the
 # model's session is kept from one turn to the next; what changes between turns comes with each message instead, in
 # this block before the operator's words (talk.answer, `held`).
+# The operator's location (supervisor/location.py), when he lets me see it: the supervisor writes the sentence.
+LOCATION = "{operator}'s location, from his iPhone: {text}"
+
+
+def location_line(operator: str) -> str:
+    """The "Now" section's location paragraph, or "" when the supervisor gives none (switched off, nothing reported)."""
+    from . import broker
+    text = broker.location()
+    return LOCATION.format(operator=operator, text=text) if text else ""
+
+
 TURN_CONTEXT = ("[SHAFT, about this moment of the conversation — not {operator}'s words]\n\n{context}\n\n"
                 "[{operator}]\n\n")
 
@@ -712,7 +723,9 @@ def context_sections(state, cfg, at: datetime | None = None) -> dict:
         caps = allot(wanted, full, max(0, total - len(queue)))
         if caps != wanted:
             out = _render(state, cfg, raw, caps, at)
-    return {**out, "surprises": queue, "now": f"{at:%A %Y-%m-%d %H:%M}" + (KEPT_NOW if kept else "")}
+    where = location_line(cfg.OPERATOR_NAME)
+    return {**out, "surprises": queue,
+            "now": f"{at:%A %Y-%m-%d %H:%M}" + (KEPT_NOW if kept else "") + (f"\n\n{where}" if where else "")}
 
 
 def sources(state, cfg, at: datetime) -> dict:

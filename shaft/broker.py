@@ -58,6 +58,18 @@ def envelope() -> dict | None:
     return env if ok else None   # a malformed one must not break the cycle that shows it
 
 
+def location() -> str | None:
+    """Where the operator is, as his iPhone shares it, when he lets me see it (GET /location; not a tool, so asking
+    costs no call). None when he does not, with nothing reported, or without a supervisor that serves it."""
+    if not available():
+        return None
+    try:
+        text = _request("/location", timeout=2).get("location")
+    except (BrokerError, AttributeError, TypeError, ValueError):
+        return None
+    return text if isinstance(text, str) and text.strip() else None
+
+
 def consult(model: str, messages: list[dict], max_tokens: int | None = None, caller: str = "",
             timeout: int = 110, **options) -> dict:
     """Ask another model on my consult allowance (POST /llm/consult/v1/chat/completions; skills/choosing-a-model.md).
