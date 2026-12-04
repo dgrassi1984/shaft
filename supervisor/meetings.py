@@ -467,6 +467,15 @@ def name_from_calendar(meeting_id: str, title: str, account: str | None) -> None
             _save(folder, metadata)
 
 
+def link_event(meeting_id: str, key: str) -> None:
+    """Keep the key of the calendar event Listen matched (event_threads.key): once the meeting is ready, the thread
+    an instance prepared for that event is asked for its outcome (event_threads.meeting_ready)."""
+    with _locked(meeting_id) as (folder, metadata):
+        if key and metadata.get("event_key") != key:
+            metadata["event_key"] = key
+            _save(folder, metadata)
+
+
 def file_from_calendar(meeting_id: str, alias: str) -> bool:
     """File an unfiled meeting under the account whose calendar holds its event (review 2026-11-27: with two Google
     accounts the apps file nothing, so every meeting stayed invisible to every instance until filed by hand). Never
@@ -701,6 +710,11 @@ def _deliver(folder: Path, metadata: dict, transcript: dict) -> None:
 
     notified = metadata.get("notified") or []
     notified.extend(watch.meeting_ready(metadata, transcript))
+    try:   # the thread an instance prepared for this meeting's event, when it has one (event_threads)
+        from . import event_threads
+        event_threads.meeting_ready(metadata)
+    except Exception as e:
+        core.log(f"meetings: {metadata['id']}: event thread not told ({type(e).__name__}: {e})")
     metadata["notified"] = notified
     metadata.pop("notification_owed", None)
     _save(folder, metadata)

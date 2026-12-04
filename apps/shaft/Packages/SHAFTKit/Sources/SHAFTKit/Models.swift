@@ -178,6 +178,7 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     public var pinned: Bool? = nil
     /// When it last moved, either side writing (what orders the unpinned threads); nil from a server before pins.
     public var updated: Date? = nil
+    public var event: ThreadEvent? = nil
 
     public init(id: String, title: String, created: Date, last: Date?, line: String, state: String, waiting: String?,
                 unread: Bool) {
@@ -207,7 +208,7 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     public var closeNeedsConfirmation: Bool { empty != true }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, created, last, line, state, waiting, unread, failed, empty, pinned, updated
+        case id, title, created, last, line, state, waiting, unread, failed, empty, pinned, updated, event
     }
 
     /// `last` and `waiting` are null-able; a server that leaves them out means null too.
@@ -225,7 +226,17 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
         empty = try container.decodeIfPresent(Bool.self, forKey: .empty)
         pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned)
         updated = try container.decodeIfPresent(Date.self, forKey: .updated)
+        event = try container.decodeIfPresent(ThreadEvent.self, forKey: .event)
     }
+}
+
+public struct ThreadEvent: Codable, Sendable, Equatable {
+    public var start: Date
+    public var end: Date
+    public var cancelled: Bool?
+    public var link: String?
+
+    public func upcoming(now: Date = Date()) -> Bool { cancelled != true && end > now }
 }
 
 /// The From *instance* feed's row: what it sent from its cycles.

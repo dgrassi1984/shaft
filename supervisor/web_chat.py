@@ -234,10 +234,11 @@ def updated(name: str, chat: dict) -> str:
 
 
 def threads(name: str) -> list[dict]:
-    """An instance's open threads, as every device lists them (order.threads): pinned first, the rest by last update."""
-    from . import order
+    """An instance's open threads, as every device lists them (order.threads): pinned first, then upcoming calendar
+    events by start (event_threads), the rest by last update."""
+    from . import event_threads, order
     open_ = [c for c in chats(name) if c.get("state") != "ended"]
-    return order.threads(name, open_, {c["id"]: updated(name, c) for c in open_})
+    return order.threads(name, open_, {c["id"]: updated(name, c) for c in open_}, event_threads.index(name))
 
 
 def target(name: str, cid: str | None, login: str = "", *, writing: bool = True) -> dict | None:

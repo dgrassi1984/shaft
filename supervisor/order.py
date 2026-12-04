@@ -58,17 +58,24 @@ def _ordered(stored: list[str], ids: list[str]) -> list[str]:
     return kept + [i for i in ids if i not in recorded]
 
 
-def threads(name: str, open_chats: list[dict], updated: dict[str, str]) -> list[dict]:
+def threads(name: str, open_chats: list[dict], updated: dict[str, str], events: dict[str, dict] | None = None) -> list[dict]:
     """An instance's open threads as every device lists them: the pinned ones first, the last pinned on top, then the
-    others by when they last moved (`updated`, per id; set on each row), newest first (2026-12-03: threads were hand-ordered; the
-    operator asked for pins and the rest by last update). Each comes back with `pinned`."""
+    threads of upcoming calendar events (`events`, per id: event_threads.index) by start, then the others by when they
+    last moved (`updated`, per id; set on each row), newest first (2026-12-03: threads were hand-ordered; the operator
+    asked for pins and the rest by last update; 2026-12-04: event threads). Each comes back with `pinned` and, for an
+    event thread, `event`."""
+    from .event_threads import upcoming
     with _lock:
         pins = _read(_thread_pins_path(name))["ids"]
-    rows = {c["id"]: {**c, "updated": updated.get(c["id"]) or c.get("created", "")} for c in open_chats}
+    events = events or {}
+    rows = {c["id"]: {**c, "updated": updated.get(c["id"]) or c.get("created", ""),
+                      **({"event": events[c["id"]]} if c["id"] in events else {})} for c in open_chats}
     top = [{**rows[i], "pinned": True} for i in pins if i in rows]
-    rest = sorted((c for c in rows.values() if c["id"] not in set(pins)),
+    unpinned = [c for c in rows.values() if c["id"] not in set(pins)]
+    soon = sorted((c for c in unpinned if upcoming(c.get("event"))), key=lambda c: (c["event"]["start"], c["id"]))
+    rest = sorted((c for c in unpinned if not upcoming(c.get("event"))),
                   key=lambda c: (c["updated"], c.get("created", ""), c["id"]), reverse=True)
-    return top + [{**c, "pinned": False} for c in rest]
+    return top + [{**c, "pinned": False} for c in soon + rest]
 
 
 def _open(name: str) -> list[dict]:
@@ -132,6 +139,12 @@ def move_instance(name: str, after: str | None) -> dict:
     """Apply moves to current names so removed instances cannot return."""
     with _lock:
         return _move(_instance_path(), instances(core.instance_names()), name, after)
+
+
+def pinned_threads(name: str) -> list[str]:
+    """The ids of the instance's pinned threads, the last pinned first."""
+    with _lock:
+        return _read(_thread_pins_path(name))["ids"]
 
 
 def thread_pins_rev(name: str) -> int:

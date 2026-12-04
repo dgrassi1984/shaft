@@ -534,6 +534,9 @@ def cmd_status(names: list[str]) -> int:
         from .core import reminders_enabled
         if reminders_enabled(name):
             print(f"  reminders   may set reminders shown in your apps (shaft reminders {name} off)")
+        from .core import event_threads_enabled
+        if event_threads_enabled(name):
+            print(f"  events      prepares a thread for each relevant calendar event (shaft event-threads {name} off)")
         from .core import location_enabled
         if location_enabled(name):
             print(f"  location    sees where you are, as your iPhone shares it (shaft location {name} off)")
@@ -1140,6 +1143,27 @@ def cmd_reminders(target: str | None, action: str | None) -> int:
     if action:
         set_reminders_enabled(target, action == "on")
         log(f"{target}: reminders {action} by the operator")
+    show(target)
+    return 0
+
+
+def cmd_event_threads(target: str | None, action: str | None) -> int:
+    """Show or change which instances have their relevant calendar events opened as threads (event_threads.py)."""
+    from .core import calendar_grants, event_threads_enabled, set_event_threads_enabled
+
+    def show(name: str) -> None:
+        on = event_threads_enabled(name)
+        print(f"{name}: event threads " + ("on" if on else "off")
+              + (" — no calendar granted, so none open (shaft calendar)" if on and not calendar_grants(name) else ""))
+
+    if not target:
+        for name in instance_names():
+            show(name)
+        return 0
+    instance_root(target)
+    if action:
+        set_event_threads_enabled(target, action == "on")
+        log(f"{target}: event threads {action} by the operator")
     show(target)
     return 0
 
@@ -2254,6 +2278,10 @@ def main(argv: list[str]) -> int:
                                          "alone lists the switches and the active reminders")
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("on", "off"))
+    p = sub.add_parser("event-threads", help="whether an instance's relevant calendar events open as threads it "
+                                             "prepares, in your sidebar: '<name> on|off'; alone lists the switches")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("on", "off"))
     p = sub.add_parser("location", help="whether an instance sees where you are, as the iPhone app shares it: "
                                         "'<name> on|off'; 'forget' deletes every report kept; alone lists the "
                                         "switches and the last report")
@@ -2510,6 +2538,8 @@ def _dispatch(args, parser) -> int:
         return cmd_claude_notes(args.target, args.action)
     if args.cmd == "reminders":
         return cmd_reminders(args.target, args.action)
+    if args.cmd == "event-threads":
+        return cmd_event_threads(args.target, args.action)
     if args.cmd == "location":
         return cmd_location(args.target, args.action)
     if args.cmd == "mcp":

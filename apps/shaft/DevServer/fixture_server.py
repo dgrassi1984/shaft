@@ -328,11 +328,12 @@ def setup(base: Path, port: int):
             state["browser"] = "1.58.0-fixture"
             _write_json(setup_state, state)
             return True, "Chromium 1.58.0-fixture installed"
-        if verb == "reminders" and len(args) == 3 and args[2] in ("on", "off"):   # the real switch, on this folder
+        if verb in ("reminders", "event-threads") and len(args) == 3 and args[2] in ("on", "off"):
             if args[1] not in names():
                 return False, f"no instance named {args[1]!r}"
-            core.set_reminders_enabled(args[1], args[2] == "on")
-            return True, f"{args[1]}: reminders {args[2]}"
+            set_enabled = core.set_reminders_enabled if verb == "reminders" else core.set_event_threads_enabled
+            set_enabled(args[1], args[2] == "on")
+            return True, f"{args[1]}: {verb} {args[2]}"
         if verb == "location" and len(args) == 3 and args[2] in ("on", "off"):   # the real switch, on this folder
             if args[1] not in names():
                 return False, f"no instance named {args[1]!r}"
@@ -964,7 +965,7 @@ def _seed_cycles(base: Path, now: datetime) -> None:
 
 
 def seed(base: Path, web, web_chat, messages) -> None:
-    from supervisor import doc_comments, feedback
+    from supervisor import core, doc_comments, event_threads, feedback
     if (base / "seeded").exists():
         return
     inst = base / "instances"
@@ -1070,6 +1071,15 @@ def seed(base: Path, web, web_chat, messages) -> None:
                        {"role": "user", "ts": ts(90), "content": "Water the basil?", "shown": "Water the basil?",
                         "mid": "seed-wisp"},
                        {"role": "assistant", "ts": ts(89), "content": "Watered. The soil was *dry*."}]})
+    event_title = "Quarterly review with Ann"
+    event_chat = web_chat.new_thread("ada", ME, event_title)
+    start = now.astimezone() + timedelta(hours=2)
+    with event_threads._locked("ada") as state:
+        state["events"]["fixture-quarterly-review"] = {
+            "cid": event_chat["id"], "title": event_title, "start": start.isoformat(),
+            "end": (start + timedelta(hours=1)).isoformat(), "cancelled": False, "link": None,
+        }
+    core.set_event_threads_enabled("ada", True)
     (base / "state.json").write_text(json.dumps({
         "tundra": {"state": "in a cycle", "since": now.strftime("%H:%M"), "model": "cloud claude-sonnet-5",
                    "usd_today": 0.42, "goal": "Controllare novembre", "next_check": "18:30",
