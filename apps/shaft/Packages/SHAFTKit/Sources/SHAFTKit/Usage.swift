@@ -9,7 +9,13 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
     public var periods: [Period]
     /// nil: the provider reports nothing (the Claude API, self-hosted and local models).
     public var allowance: Allowance?
+    /// The instance's own provider first (`inUse`), then every other plan that reports an allowance; nil on a server
+    /// before it (then `allowance` alone).
     public var allowances: [Allowance]?
+    /// The last 30 days, oldest first, today last; nil on a server before the charts.
+    public var daily: [Bucket]?
+    /// The last 24 hours, oldest first, the current hour last.
+    public var hourly: [Bucket]?
     public var cap: Cap
     public var unreadableRows: Int
     public var generatedAt: Date
@@ -34,6 +40,9 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
         /// What plan calls would have cost on the API (Claude and Antigravity plans): never money spent.
         public var apiEquivalentUsd: Double
         public var apiEquivalentCalls: Int
+        /// Model time of the counted calls, over `timedCalls`; nil on a server before it.
+        public var seconds: Double?
+        public var timedCalls: Int?
         /// Per model, busiest first, only when the period saw more than one (each without its own `models`).
         public var models: [ModelTotals]?
 
@@ -53,14 +62,40 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
         public var unpricedCalls: Int
         public var apiEquivalentUsd: Double
         public var apiEquivalentCalls: Int
+        public var seconds: Double?
+        public var timedCalls: Int?
 
         public var id: String { model }
+    }
+
+    /// One day (`date`) or one hour (`hour`, "YYYY-MM-DDTHH") of the instance's calls, and the same per model.
+    public struct Bucket: Codable, Sendable, Equatable, Identifiable {
+        public var date: String?
+        public var hour: String?
+        public var calls: Int
+        public var errors: Int
+        public var inputTokens: Int
+        public var cachedTokens: Int
+        public var outputTokens: Int
+        public var usd: Double
+        public var pricedCalls: Int
+        public var planCalls: Int
+        public var unpricedCalls: Int
+        public var apiEquivalentUsd: Double
+        public var apiEquivalentCalls: Int
+        public var seconds: Double?
+        public var timedCalls: Int?
+        public var models: [ModelTotals]
+
+        public var id: String { hour ?? date ?? "" }
     }
 
     public struct Allowance: Codable, Sendable, Equatable {
         /// "plan" (windows of a subscription) or "credit" (an API key's credit limit).
         public var kind: String
         public var provider: String
+        /// The backend it belongs to (`codex`, `claudecode`, `openrouter`, …) and whether this instance uses it now;
+        /// nil on a server before `allowances`.
         public var backend: String?
         public var inUse: Bool?
         public var windows: [Window]?
@@ -84,6 +119,8 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
         public var resetsAt: Double?
         /// Past its reset with no report since: the percentage is the last one seen, not now.
         public var expired: Bool
+        /// How much of the window has gone by, 0–100; nil when the plan did not say or the window is past its reset.
+        public var elapsedPercent: Double?
 
         public var id: String { name }
         public var resets: Date? { resetsAt.map { Date(timeIntervalSince1970: $0) } }
