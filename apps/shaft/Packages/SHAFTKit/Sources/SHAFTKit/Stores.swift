@@ -213,12 +213,14 @@ public final class InstancesStore {
     }
 
     /// The store of `name`'s conversation `ref` (one per conversation, kept while the app runs); `.current` is the one
-    /// chat of a server before threads. An earlier chat's is `archivedChat`.
+    /// chat of a server before threads. An earlier chat is kept too: a thread that ended while on screen resolves to
+    /// `.earlier`, and the screen asks for its store again at every redraw. A new, never started store each time left
+    /// it on "Loading the chat…" for good (2026-12-04). Earlier chats pushed from Earlier chats use `archivedChat`.
     public func chat(_ name: String, _ ref: ChatRef = .current) -> ChatStore {
         let key = ChatKey(instance: name, ref: ref)
         if let store = chats[key] { return store }
         let store = ChatStore(instance: name, ref: ref, owner: self)
-        if !ref.isEarlier { chats[key] = store }
+        chats[key] = store
         return store
     }
 
@@ -956,12 +958,14 @@ public final class ChatStore {
         await act { try await $0.stop(name, cid: cid) }
     }
 
-    /// End this conversation (§7.3): on a server with threads, this thread only.
-    public func end() async {
-        guard let cid = chatID else { return }
+    /// End this conversation (§7.3): on a server with threads, this thread only. False when it was not ended.
+    @discardableResult
+    public func end() async -> Bool {
+        guard let cid = chatID else { return false }
         let name = instance
-        await act { try await $0.end(name, cid: cid) }
+        let ended = await act { try await $0.end(name, cid: cid) }
         owner?.threadsMoved(instance)
+        return ended
     }
 
     /// Close this thread unasked because it looked empty. False when the server found something in it since
