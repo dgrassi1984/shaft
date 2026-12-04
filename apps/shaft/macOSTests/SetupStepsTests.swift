@@ -355,6 +355,33 @@ struct SetupStepsTests {
         #expect(f.setup.state.step == .access)
     }
 
+    @Test func addingAnInstancePicksItsModelFromTheServersList() async throws {
+        let f = try Fixture(step: .instance) { $0.adding = true }
+        let models = #"{"value": "codex/gpt-6.2-sol", "backend": "codex", "choices": [{"model": "codex/gpt-6.2-sol", "label": "x", "backend": "codex", "name": "gpt-6.2-sol"}, {"model": "claudecode/claude-opus-5-5", "label": "y", "backend": "claudecode", "name": "claude-opus-5-5"}], "backends": [{"id": "codex", "label": "ChatGPT plan"}, {"id": "claudecode", "label": "Claude plan"}]}"#
+        f.server.answer { request in
+            request.path == "/app/v1/setup/models" ? .init(200, models)
+                : .init(404, #"{"error": {"code": "not_found", "message": "no"}}"#)
+        }
+        f.setup.steps.loadModels(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(f.setup.steps.models?.choices.count == 2)
+        #expect(f.setup.state.model == "codex/gpt-6.2-sol")      // the suggested one, until another is picked
+        #expect(f.setup.state.operatorName == "Ada")              // typed already: kept
+
+        // A server from before the route: said as such, not "no".
+        let old = try Fixture(step: .instance) { $0.adding = true }
+        old.setup.steps.loadModels(store: old.store, setup: old.setup)
+        await old.settle()
+        #expect(old.setup.steps.loadingModels.failure?.contains("newer SHAFT server") == true)
+        #expect(old.setup.state.model.isEmpty)
+
+        // The first-run wizard never asks: its model comes from the Model step.
+        let first = try Fixture(step: .instance)
+        first.setup.steps.loadModels(store: first.store, setup: first.setup)
+        await first.settle()
+        #expect(first.server.requests.isEmpty)
+    }
+
     /// Fix round 1: a refusal after `new` left no way on but Continue with the instance half set up. Now its name is
     /// kept, the fields stay editable, and Try again sends the request again (the server finishes it, no second new).
     @Test func aRefusalAfterNewKeepsTheNameAndTryAgainFinishesIt() async throws {

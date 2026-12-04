@@ -175,7 +175,7 @@ struct FixtureTests {
                      "earlier", "ended", "cleared", "instances", "docs", "doc-comments", "push-latest", "errors", "pair", "chats",
                      "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from",
                      "setup-instance", "setup-drives", "setup-provider", "setup-check", "setup-autonomy", "setup-hello",
-                     "setup-errors", "setup-telegram-pair", "setup-secrets",
+                     "setup-errors", "setup-telegram-pair", "setup-secrets", "setup-models", "instance-delete",
                      "access", "google-labels", "google-calendars", "version", "changelog"] {
             #expect(names.contains("\(name).json"), "missing fixture \(name)")
         }
@@ -371,6 +371,8 @@ enum FixtureShape {
         if has("instance", "done", "paused") { return roundTrip(SetupInstanceResponse.self) }
         if keys == ["instance", "then"] { return roundTrip(SetupAutonomyResponse.self) }
         if keys == ["drives"] { return roundTrip(DrivePresets.self) }
+        if keys == ["value", "choices", "backend", "backends"] { return roundTrip(InstanceSettings.Model.self) }
+        if keys == ["deleted", "archive"] { return roundTrip(DeleteInstanceResponse.self) }
         if keys == ["names"] { return roundTrip(SetupSecretNames.self) }
         if has("provider", "covers", "off") { return roundTrip(ProviderUseResponse.self) }
         if has("provider", "ok", "models") { return roundTrip(ProviderCheckResponse.self) }

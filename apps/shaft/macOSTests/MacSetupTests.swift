@@ -165,6 +165,54 @@ extension MacSetupTests {
     }
 }
 
+extension MacSetupTests {
+    /// Settings → Instances → New instance…: the paired window shows the wizard's instance steps, from "Your instance",
+    /// kept across a relaunch, and Cancel (finishWizard) returns to the chats with nothing of it kept.
+    @Test func newInstanceOpensTheInstanceStepsAndCancelReturnsToTheSession() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "mac-setup-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appending(path: "home", directoryHint: .isDirectory)
+        let suite = "mac-setup-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let configuration = Installer.Configuration(home: home)
+        let runner = DeployCheckRunner(python: "/nonexistent")
+        let setup = MacSetup(states: SetupStateStore(defaults: defaults), configure: { configuration }, runner: runner)
+        let credentials = MemoryCredentialStore()
+        try credentials.save(ServerCredential(baseURL: URL(string: "http://127.0.0.1:9")!, device: "d-1", secret: "s",
+                                              name: "mac-app", login: "local@mac"))
+        let session = SHAFTSession(pairing: PairingStore(store: credentials),
+                                   outbox: try Outbox(directory: root.appending(path: "outbox")),
+                                   drafts: DraftStore(directory: root.appending(path: "drafts")))
+        setup.update(session)
+        #expect(setup.route == .session)
+
+        setup.addInstance(session)
+        #expect(setup.route == .wizard)
+        #expect(setup.state.adding)
+        #expect(setup.state.step == .instance)
+        #expect(setup.state.steps == [.instance, .access, .alone, .hello])
+        setup.update(session)                              // the session's own updates keep the wizard on screen
+        #expect(setup.route == .wizard)
+
+        // Relaunched mid-way: the wizard resumes there, still adding.
+        let reopened = MacSetup(states: SetupStateStore(defaults: defaults), configure: { configuration }, runner: runner)
+        reopened.update(session)
+        #expect(reopened.route == .wizard)
+        #expect(reopened.state.adding && reopened.state.step == .instance)
+
+        setup.edit { $0.instanceName = "ledger" }
+        setup.addInstance(session)                         // already open: left as it is
+        #expect(setup.state.instanceName == "ledger")
+
+        setup.finishWizard(session)                        // Cancel
+        #expect(setup.route == .session)
+        #expect(setup.state == SetupState())
+        #expect(try SetupStateStore(defaults: defaults).load() == SetupState())
+        #expect(runner.shaftCalls.isEmpty)
+    }
+}
+
 /// Answers uv's Python lookup; records each `shaft` call (none is expected).
 private final class DeployCheckRunner: ProcessRunning, @unchecked Sendable {
     private let lock = NSLock()

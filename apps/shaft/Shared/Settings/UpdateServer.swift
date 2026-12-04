@@ -11,6 +11,8 @@ extension EnvironmentValues {
     /// Settings → Server keys for this session (MacSetup.serverKeys): nil unpaired; shown once it reaches this Mac's
     /// server over loopback (ServerKeys.reach).
     @Entry var serverKeys: ServerKeys? = nil
+    /// Settings → Instances → New instance…: the wizard's instance steps in the main window (MacSetup.addInstance).
+    @Entry var addInstance: (() -> Void)? = nil
 }
 
 /// Settings → Services → Update server (docs/app-api.md §19): the newer release, its page, then each step of

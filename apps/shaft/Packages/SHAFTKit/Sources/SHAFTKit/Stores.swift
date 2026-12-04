@@ -156,8 +156,17 @@ public final class InstancesStore {
     }
 
     public func resume(_ name: String) async {
+        await setPaused(name, false)
+    }
+
+    /// Settings → Instances' Pause: a running cycle is asked to stop at its next turn (§9).
+    public func pause(_ name: String) async {
+        await setPaused(name, true)
+    }
+
+    private func setPaused(_ name: String, _ paused: Bool) async {
         do {
-            _ = try await client.setPaused(name, paused: false)
+            _ = try await client.setPaused(name, paused: paused)
             await refresh()
         } catch {
             guard let error = APIError.from(error) else { return }

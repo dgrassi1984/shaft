@@ -32,12 +32,21 @@ public struct SetupState: Codable, Equatable, Sendable {
     /// How far the Google setup (Access → Set up Google…) got: its stages done and the address typed. Never the
     /// client's JSON or anything in it: that goes to the server's `.env` on `shaft google client`'s stdin.
     public var google = GoogleSetupProgress()
+    /// Settings → Instances → New instance…: one more instance on a server already set up. The wizard runs its
+    /// instance steps only (Your instance, Access, How it works alone, Say hello), picks the model from the server's
+    /// list (`GET /setup/models`) instead of setting up a provider, and can be cancelled.
+    public var adding = false
 
     public init() {}
 
+    /// The steps this run of the wizard goes through, in order.
+    public var steps: [SetupWizardStep] {
+        adding ? [.instance, .access, .alone, .hello] : SetupWizardStep.allCases
+    }
+
     private enum CodingKeys: String, CodingKey {
         case step, operatorName, email, provider, model, instanceName, createdInstance, startedInstance, drive, driveText
-        case autonomy, google
+        case autonomy, google, adding
     }
 
     /// A state saved by an older app lacks the newer fields: they take their defaults. An unknown step is an error.
@@ -55,6 +64,7 @@ public struct SetupState: Codable, Equatable, Sendable {
         driveText = try c.decodeIfPresent(String.self, forKey: .driveText) ?? ""
         autonomy = try c.decodeIfPresent(String.self, forKey: .autonomy) ?? "own"
         google = try c.decodeIfPresent(GoogleSetupProgress.self, forKey: .google) ?? GoogleSetupProgress()
+        adding = try c.decodeIfPresent(Bool.self, forKey: .adding) ?? false
     }
 }
 

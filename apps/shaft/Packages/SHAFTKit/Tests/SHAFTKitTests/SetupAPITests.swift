@@ -91,6 +91,27 @@ struct SetupAPITests {
         #expect(error?.message == "LLM_MODEL: no such model.")
     }
 
+    @Test func newInstanceModelsDecodeAsTheModelSetting() async throws {
+        let server = StubServer { _ in .json(200, Self.fixture("setup-models")) }
+        let models = try await server.client.setupModels()
+        #expect(!models.value.isEmpty)
+        #expect(models.choices.contains { $0.model == models.value })
+        #expect(models.backend == models.choices.first { $0.model == models.value }?.backend)
+        #expect(Set((models.backends ?? []).map(\.id)) == Set(models.choices.compactMap(\.backend)))
+        let request = try #require(server.requests.first)
+        #expect((request.method, request.path) == ("GET", "/app/v1/setup/models"))
+    }
+
+    @Test func deletingSendsTheTypedNameAndWaitsForTheArchive() async throws {
+        let server = StubServer { _ in .json(200, Self.fixture("instance-delete")) }
+        let answer = try await server.client.deleteInstance("wisp")
+        #expect(answer == DeleteInstanceResponse(deleted: "wisp", archive: ".supervisor/deleted/wisp-20261204-120000.tar.gz"))
+        let request = try #require(server.requests.first)
+        #expect((request.method, request.path) == ("POST", "/app/v1/instances/wisp/delete"))
+        #expect(request.json as? [String: String] == ["confirm": "wisp"])
+        #expect(request.timeout >= 450)                 // kill (≤150 s) then delete (≤300 s) on the server
+    }
+
     @Test func accessIsReadAndGrantedWithOnlyItsFields() async throws {
         let server = StubServer { _ in .json(200, Self.fixture("access")) }
         let read = try await server.client.access("wisp")

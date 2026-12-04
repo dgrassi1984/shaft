@@ -87,6 +87,7 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 | 403 | `host` | `Host` is not in `web.allowed_hosts()` | — |
 | 403 | `pair_expired` | The pairing token is unknown, used, or older than 10 minutes | — |
 | 403 | `local_pair` | `POST /app/v1/pair` on loopback (§1.2): pair with `shaft web pair --local` | — |
+| 403 | `local_only` | A tailnet device called an instance deletion (§3.3) or setup route (§18) that requires loopback | — |
 | 404 | `not_found` | No such route, instance, chat, turn, attachment, document | — |
 | 405 | `method` | The route exists, the method does not | — |
 | 409 | `refused` | Malformed comment post or thread ids, unavailable ratings, or a settings writer, service command, setup verb (§18) or action that refused the request: `web_chat.Refused`, `doc_comments.Refused`, `docs.Refused`, `voices.Refused` (§17), a feedback `ValueError`. The message says why ("it is still replying: stop the reply first") | `POST /setup/instance`: `done`, the steps already completed (§18.1) |
@@ -309,6 +310,22 @@ to the latest saved order, so sequential moves from two devices both apply. Unkn
 Removed instances are ignored on reads and pruned on the next write.
 Clients discard order responses older than a revision they already hold. After an ambiguous network failure,
 refetch the order. `rev` is the saved order counter; `threads_rev` is a content hash, not a counter.
+
+### 3.3 `POST /app/v1/instances/<n>/delete`
+
+Requires a paired bearer on loopback. A tailnet request for a known instance returns `403 local_only`.
+An unknown instance returns `404 not_found`. The JSON body must be exactly `{"confirm": "<n>"}`, with the
+instance name the operator typed. Any other body returns `400 bad_request` with
+"Type the instance's name to delete it."
+
+The server runs `shaft kill <n> --wait 120` to pause the instance and stop its work, then runs
+`shaft delete <n> --yes`. If either command fails, the server returns `409 refused` with the command's last
+output line or its timeout message. Deletion always keeps an archive with `RESTORE.md` inside.
+
+Success returns `200` with `{"deleted": "<n>", "archive": str or null}`. `archive` is the archive's path relative to the
+project (`.supervisor/deleted/<n>-<stamp>.tar.gz`, from the verb's last line), null when that line was not found. The
+next `GET /app/v1/instances` omits the deleted instance. The Mac app's Settings → Instances sends it through its
+loopback client after the operator types the name.
 
 ## 4. The feed
 
@@ -1332,6 +1349,7 @@ plugin grants or global settings.
 | POST | `/settings/<n>` | 200, `{"settings": <fresh settings>, "applies": "next run" or "now", "notes": []}` |
 | POST | `/settings/<n>/pause` | 200, `{"settings": <fresh settings>}` |
 | POST | `/settings/<n>/resume` | 200, `{"settings": <fresh settings>}` |
+| POST | `/instances/<n>/delete` | 200, `{"deleted": str, "archive": str or null}`, loopback only (§3.3) |
 | GET | `/usage/<n>` | 200, the usage object (§15.3) |
 | GET | `/version` | 200, `{"server": str, "api": int}`, plus `project` on loopback and `local_port`, `local_id` with `SHAFT_WEB_LOCAL` on (§19) |
 | GET | `/local` | 200, `{"local_id": str}`, loopback only, no bearer; 404 over the tailnet (§19) |
@@ -1658,6 +1676,7 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 |---|---|---|---|
 | POST | `/setup/instance` | `{name, operator, model, drive, autonomy}` | 200, `{"instance", "done", "paused"}` (§18.1) |
 | GET | `/setup/drives` | | 200, `{"drives": [preset]}` (§18.2) |
+| GET | `/setup/models` | | 200, the model setting's shape without an instance: `{value, choices, backend, backends}` (§18.1) |
 | POST | `/setup/secret` | `{name, value}` | 200, `{"said": "<NAME> saved"}` (§18.3) |
 | GET | `/setup/secrets` | | 200, `{"names": [str]}` (§18.3.1) |
 | POST | `/setup/provider` | `{provider, model?, judge_model?, base_url?, price_in?, price_out?, judge_price_in?, judge_price_out?, vision?}` | 200, the coverage (§18.4) |
@@ -1708,6 +1727,13 @@ setting and send the same request again, or `shaft delete <name>`. A request nam
 has its first-reply marker (a setup made it, and nobody has answered it yet: a later step was refused, or the app quit
 before it heard the answer) skips `new` and runs the remaining steps, `done` then listing all three; its first-reply
 choice is left as it is (§18.9 changes it). Any other existing name is `new`'s own refusal ("already exists").
+
+#### `GET /setup/models`
+
+What a new instance may run on, for the Mac app's Settings → Instances → New Instance… (the wizard's instance steps
+on a server already set up, with no Model step): the same `{value, choices, backend, backends}` as a settings
+`model` (§5), where `value` is the model suggested — the first instance's `LLM_MODEL`, else the first choice — and is
+always among `choices`. The app sends the one picked as `/setup/instance`'s `model`.
 
 ### 18.2 `GET /setup/drives`
 

@@ -16,6 +16,12 @@ public struct SetupInstanceResponse: Codable, Sendable, Equatable {
     public var paused: Bool
 }
 
+/// `POST /instances/<n>/delete`: the instance removed, and where its archive went (RESTORE.md inside).
+public struct DeleteInstanceResponse: Codable, Sendable, Equatable {
+    public var deleted: String
+    public var archive: String?
+}
+
 /// `GET /setup/drives`: four starting drives; `suggests` names the access rows to pre-tick (`DrivePreset.grants`).
 public struct DrivePresets: Codable, Sendable, Equatable {
     public var drives: [DrivePreset]

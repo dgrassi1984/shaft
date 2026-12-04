@@ -62,6 +62,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -323,6 +324,19 @@ def setup(base: Path, port: int):
             held = core.shared_folders(name)
             return True, "; ".join(f"{name} may read {p} as shared/{label}/ (read-only)" for label, p in held.items()) \
                 or f"{name} has no shared folder"
+        if verb == "kill" and len(args) >= 2:              # nothing runs in a fixture: pause, as `shaft kill` does
+            if args[1] not in names():
+                return False, f"no instance named {args[1]!r}"
+            core.set_paused(args[1], True, reason="a kill", note=False)
+            return True, f"killed {args[1]}: nothing was running"
+        if verb == "delete" and args[2:] == ["--yes"]:     # the folder goes; the archive line as delete.delete says it
+            name = args[1]
+            if name not in names():
+                return False, f"not deleted: no instance named {name!r}, and nothing of one left"
+            shutil.rmtree(inst / name)
+            for flag in (core.SUP_DIR / f"paused-{name}", core.SUP_DIR / f"first-reply-{name}"):
+                flag.unlink(missing_ok=True)
+            return True, f"archive: .supervisor/deleted/{name}-fixture.tar.gz (RESTORE.md inside)"
         if args == ["browser", "install"]:                # never Playwright: a version recorded here
             state = _read_json(setup_state)
             state["browser"] = "1.58.0-fixture"

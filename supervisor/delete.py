@@ -466,10 +466,11 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
     if gone or mind.exists(name):
         raise RuntimeError(f"{name}: still there after the delete: {', '.join(map(str, gone or [mind.store(name)]))}")
     say(f"deleted {name}: " + ", ".join(found.describe()))
-    say(f"archive: {_shown(where)} (RESTORE.md inside)" if where else "no archive kept")
     if own_accounts:
         say(f"note: accounts {name} signed in to on its own (its secrets/) are not revoked: revoke them at the "
             "provider if they should end too")
+    # The app API receives only the last line from actions.run_now.
+    say(f"archive: {_shown(where)} (RESTORE.md inside)" if where else "no archive kept")
     log(f"delete {name}: done")
     return 0
 

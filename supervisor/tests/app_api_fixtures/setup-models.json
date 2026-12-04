@@ -1,0 +1,60 @@
+{
+  "value": "claude-haiku-5-5",
+  "choices": [
+    {
+      "model": "claude-haiku-5-5",
+      "label": "claude-haiku-5-5 (cloud)",
+      "backend": "claude",
+      "name": "claude-haiku-5-5"
+    },
+    {
+      "model": "claude-opus-5-5",
+      "label": "claude-opus-5-5 (cloud)",
+      "backend": "claude",
+      "name": "claude-opus-5-5"
+    },
+    {
+      "model": "openrouter/xiaomi/mimo-v2.6-pro",
+      "label": "openrouter/xiaomi/mimo-v2.6-pro (cloud)",
+      "backend": "openrouter",
+      "name": "openrouter/xiaomi/mimo-v2.6-pro"
+    },
+    {
+      "model": "claudecode/claude-opus-5-5",
+      "label": "claudecode/claude-opus-5-5 (Claude plan)",
+      "backend": "claudecode",
+      "name": "claude-opus-5-5"
+    },
+    {
+      "model": "claudecode/claude-sonnet-5-5",
+      "label": "claudecode/claude-sonnet-5-5 (Claude plan)",
+      "backend": "claudecode",
+      "name": "claude-sonnet-5-5"
+    },
+    {
+      "model": "ternary-bonsai-2-27b-mlx",
+      "label": "ternary-bonsai-2-27b-mlx (SHAFT's own server)",
+      "backend": "local",
+      "name": "ternary-bonsai-2-27b-mlx"
+    }
+  ],
+  "backend": "claude",
+  "backends": [
+    {
+      "id": "claudecode",
+      "label": "Claude Code plan"
+    },
+    {
+      "id": "openrouter",
+      "label": "OpenRouter (billed per call)"
+    },
+    {
+      "id": "claude",
+      "label": "Claude API (billed per call)"
+    },
+    {
+      "id": "local",
+      "label": "SHAFT's own server"
+    }
+  ]
+}

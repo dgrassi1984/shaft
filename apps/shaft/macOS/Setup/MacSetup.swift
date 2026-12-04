@@ -269,6 +269,22 @@ final class MacSetup {
         update(session)
     }
 
+    /// Settings → Instances → New instance…: the wizard's instance steps on this paired session (`SetupState.adding`),
+    /// from "Your instance". A wizard already open (another instance being added, or a first setup) is left as it is.
+    func addInstance(_ session: SHAFTSession) {
+        guard session.store != nil, !wizardOpen else { return }
+        steps.reset()
+        var fresh = SetupState()
+        fresh.adding = true
+        fresh.step = .instance
+        state = fresh
+        stateError = nil
+        wizardOpen = true
+        wizardContinues = true
+        save()
+        update(session)
+    }
+
     /// The wizard is done: its progress is forgotten and the window shows the session.
     func finishWizard(_ session: SHAFTSession) {
         wizardContinues = false

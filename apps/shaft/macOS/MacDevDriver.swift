@@ -51,6 +51,9 @@ import SwiftUI
 ///     divider <width>               drag the inspector's divider so the inspector is that wide
 ///     state                         log the chat's draft, quotes, selection and focus
 ///     shot <name>                   screenshot of the window to $SHAFT_DEV_DIR/<name>.png
+///     addinstance                   Settings → Instances → New Instance…: the wizard's instance steps
+///     wizard [name <n>|model <m>|create|cancel]  act on the wizard as its controls do, then log where it is
+///     deleteinstance <name>         Settings → Instances → Delete… once the name is typed (the loopback call)
 ///     statusitem <name>             the menu bar extra (Meeting) as drawn, to <name>.png
 ///     pretendrecording online|inperson|off  the recorder's state as while recording, no capture: for drawing checks
 ///     suggestion calendar|call|off [| <name>]  the meeting suggestion panel with a made-up meeting or call (kept up
@@ -218,6 +221,43 @@ enum MacDevDriver {
             log("place=\(state.place) chat=\(state.selection.map { [$0.instance, state.store?.resolve($0).seenID].compactMap { $0 }.joined(separator: "/") } ?? "-") archived=\(state.screen?.archived ?? false) draft=\(String(reflecting: chat?.draft.text ?? "")) quotes=\(chat?.draft.quotes.map(\.quote) ?? []) answers=\(chat?.draft.quotes.map(\.answer) ?? []) files=\(chat?.draft.attachments.map(\.name) ?? []) first=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") said=\(chat?.said ?? "-") error=\(chat?.actionError?.message ?? "-") visibleChat=\(model.visibleChat.map { [$0.instance, $0.cid].compactMap { $0 }.joined(separator: "/") } ?? "-") docs=\(state.screen?.showDocuments ?? false) dock=\(NSApp.dockTile.badgeLabel ?? "-") window=[key \(window?.isKeyWindow ?? false) occluded \(!(window?.occlusionState.contains(.visible) ?? false)) active \(NSApp.isActive)] replying=\(chat?.feed?.reply != nil) feed=\(chat?.feed != nil) polling=\(chat?.isPolling ?? false) connection=\(String(describing: chat?.connection)) queued=\(chat?.content?.queued.count ?? -1) unsent=\(chat?.unsent.count ?? -1)")
         case "shot":
             shot(rest, dir: dir)
+        case "addinstance":
+            // Settings → Instances → New Instance… (a SwiftUI button a script cannot press): the wizard's instance steps.
+            guard let session = model.session else { return log("no session") }
+            delegate.setup.addInstance(session)
+            log("addinstance: route=\(delegate.setup.route) step=\(delegate.setup.state.step) adding=\(delegate.setup.state.adding)")
+        case "wizard":
+            // `wizard` logs where the wizard is; `wizard name <n>` types the name; `wizard create`, `wizard model <m>`,
+            // `wizard cancel` do what the step's controls do.
+            let setup = delegate.setup
+            let words = rest.split(separator: " ", maxSplits: 1).map(String.init)
+            switch words.first {
+            case "name": setup.edit { $0.instanceName = words.count > 1 ? words[1] : "" }
+            case "model": setup.edit { $0.model = words.count > 1 ? words[1] : "" }
+            case "create": setup.steps.createInstance(store: model.session?.store, setup: setup)
+            case "cancel": if let session = model.session { setup.finishWizard(session) }
+            default: break
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            for _ in 0..<200 where setup.steps.busy { try? await Task.sleep(for: .milliseconds(50)) }
+            log("wizard: route=\(setup.route) step=\(setup.state.step) adding=\(setup.state.adding) "
+                + "name=\(setup.state.instanceName) operator=\(setup.state.operatorName) model=\(setup.state.model) "
+                + "created=\(setup.state.createdInstance ?? "-") models=\(setup.steps.models?.choices.count ?? -1) "
+                + "failure=\(setup.steps.creating.failure ?? setup.steps.loadingModels.failure ?? "-")")
+        case "deleteinstance":
+            // Settings → Instances → Delete… once the name is typed: the sheet's own call, through this Mac's loopback.
+            guard let session = model.session, let keys = delegate.setup.serverKeys(for: session) else {
+                return log("no session")
+            }
+            await keys.resolve()
+            do {
+                let answer = try await keys.localClient().deleteInstance(rest)
+                await session.store?.refresh()
+                log("deleteinstance: deleted=\(answer.deleted) archive=\(answer.archive ?? "-") "
+                    + "now=\((session.store?.instances.map(\.name) ?? []) + (session.store?.paused.map(\.name) ?? []))")
+            } catch {
+                log("deleteinstance: failed \(APIError.from(error)?.message ?? error.localizedDescription)")
+            }
         case "statusitem":
             // The menu bar extra is a window of its own (NSStatusBarWindow) that `shot` misses.
             guard let item = NSApp.windows.first(where: { String(describing: type(of: $0)).contains("StatusBar") }),
@@ -395,7 +435,7 @@ enum MacDevDriver {
                     .environment(model))
             } else {
                 arguments[SettingsPane.storageKey] = parts[0]
-                root = AnyView(MacSettings(model: model, setup: delegate.setup, updates: delegate.updates))
+                root = AnyView(MacSettings(model: model, setup: delegate.setup, updates: delegate.updates, state: delegate.state))
             }
             UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
             // SHAFT_DEV_SETTINGS_HEIGHT: a taller window, to draw a long pane (Usage) whole.

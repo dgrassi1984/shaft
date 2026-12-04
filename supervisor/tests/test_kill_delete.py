@@ -409,7 +409,7 @@ class DeleteTest(unittest.TestCase):
         self.assertIn("refs/heads/instance/kdx", git(self.project, "bundle", "list-heads", str(bundle)))
         # the name is free again: what `shaft new` checks
         self.assertFalse(self.root.exists() or mind.exists("kdx"))
-        self.assertTrue(any("archive" in s for s in said))
+        self.assertEqual(said[-1], f"archive: {archives[0]} (RESTORE.md inside)")
         with self.assertRaises(delete.Refused):      # and once it is gone, there is nothing to delete
             delete.delete("kdx")
 

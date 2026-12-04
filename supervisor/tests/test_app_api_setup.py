@@ -951,6 +951,7 @@ class SetupFixturesTest(SetupTest):
         r = self.create()
         out["setup-instance"] = json.loads(r.body)
         out["setup-drives"] = self.get("/app/v1/setup/drives")         # the template's drive.md is this test's
+        out["setup-models"] = self.get("/app/v1/setup/models")         # SHAFTKit decodes it as InstanceSettings.Model
         out["setup-provider"] = self.get("/app/v1/setup/provider", method="POST", data={"provider": "openrouter"})
         out["setup-check"] = self.get("/app/v1/setup/provider/check", method="POST", data={"provider": "openrouter"})
         out["setup-autonomy"] = self.get("/app/v1/setup/autonomy/wisp", method="POST", data={"then": "stay"})
