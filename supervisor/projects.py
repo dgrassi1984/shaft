@@ -53,7 +53,7 @@ def _fold(text: str) -> dict[str, dict]:
 
 
 def assess(pid: str, item: dict, episodes: list[dict], judged: dict, now: datetime) -> dict:
-    """An open project against its boundaries: the one computation behind the stats-head line and the Cycles panel."""
+    """An open project against its boundaries: the one computation behind the stats page and the Cycles panel."""
     return _health(item, _usage(pid, episodes, judged), now)
 
 
@@ -129,7 +129,7 @@ def lines(items: dict, episodes: list[dict], verdicts: list[dict], now: datetime
 
 
 def _plan_channel(name: str) -> bool:
-    """A plan-billed model (no per-call cost): the stats head and the panel show no dollar usage for it."""
+    """A plan-billed model (no per-call cost): the stats page and the panel show no dollar usage for it."""
     from . import planchannel
     cfg = core.config_values(core.safe_read(core.INSTANCES / name, "config.env", ""))
     return cfg.get("LLM_BASE_URL") == "broker" and bool(planchannel.prefix(cfg.get("LLM_MODEL")))
