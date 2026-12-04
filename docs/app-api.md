@@ -1345,7 +1345,7 @@ plugin grants or global settings.
 |---|---|
 | `instance` | str, the instance name |
 | `paused` | bool, including a global operator pause |
-| `model` | `{"value": str, "choices": [{"model": str, "label": str}]}` |
+| `model` | `{"value": str, "choices": [{"model": str, "label": str, "backend": str, "name": str}], "backend": str, "backends": [{"id": str, "label": str}]}` |
 | `effort` | `{"value": str or null, "choices": [str] or null}` |
 | `wake_interval` | `{"value": int, "effective": int}`, in minutes |
 | `cloud_cap` | `{"value": float or null, "spent_today": float}`, in dollars |
@@ -1354,6 +1354,14 @@ plugin grants or global settings.
 | `voice_mode` | `{"value": str, "choices": ["on", "off"]}`: `VOICE_MODE`, `"off"` when its `config.env` has none |
 | `voice_effort` | `{"value": str, "choices": [str] or null}`: `VOICE_REASONING_EFFORT`, the reasoning effort on spoken turns. `""` (also when not set) means its `effort`. Choices are `""` and the effort choices; null when those are |
 | `watch_mail`, `watch_calendar`, `watch_gchat`, `watch_meetings` | Each has `{"value": str, "choices": ["off", "inbox", "wake"]}`. Defaults to `"off"`. |
+
+Each model choice names its `backend` (`opconfig.backend`): a subscription plan SHAFT drives through its own CLI
+(`codex`, `claudecode` for Claude Code, `grok`, `antigravity`), a cloud API billed per call (`openrouter`, `claude`,
+`custom`), `selfhosted`, `local` (SHAFT's own server) or `other` (the current model, no longer offered). `name` is the
+model without its plan prefix. `backends` lists every backend among the choices, plans first, with its label
+(`Codex plan`, `Claude Code plan`, `OpenRouter (billed per call)`, …); `backend` is the current model's. The apps
+offer the backend first and the models of that backend under it: choosing a backend saves its first model with the
+same `model` field, so there is no separate setting. Older apps ignore the new keys and keep the flat list.
 
 Model choices come from `opconfig.model_choices()`. Codex, Grok and Antigravity use their cached provider
 listings, restricted by their `SHAFT_*_MODELS` settings when nonempty. Hidden Codex models are omitted.
@@ -1430,6 +1438,7 @@ It is read-only and is not a setting: the Model pane reads it when it opens.
 | `instance`, `model` | str: the instance and its `LLM_MODEL` now |
 | `periods` | list, in this order: `today`, `7 days`, `30 days` (each counting today). Each has `label`, `days`, `since` (a date, `YYYY-MM-DD`), `calls`, `errors`, `input_tokens`, `cached_tokens`, `output_tokens`, `usd`, `priced_calls`, `plan_calls` (on a subscription plan: no charge per call), `unpriced_calls` (no price at all, e.g. self-hosted), `api_equivalent_usd`, `api_equivalent_calls`, and `models`: the same counts per model, busiest first, only when the period saw more than one model (else `[]`) |
 | `allowance` | null when the provider reports nothing (the Claude API, self-hosted and local models); else an object, below |
+| `allowances` | list: `allowance` first when there is one (with `backend` and `in_use: true`), then every other offered plan that reports an allowance (Codex, Claude Code), each with `backend` and `in_use: false`, so the operator can weigh a switch of backend |
 | `cap` | `{"daily_usd": float, "spent_today_usd": float}`, the instance's daily cloud cap; when the ledger cannot be read, `spent_today_usd` is null and `error` says why |
 | `unreadable_rows` | int: ledger lines that could not be read and are not counted |
 | `generated_at` | RFC 3339 time with offset |
@@ -1506,7 +1515,7 @@ Projects fields (`supervisor.projects.panel`; an app may get no `projects` from 
 | `rows[].id`, `name`, `success` | str | Its id, its name, and what "done" means for it |
 | `rows[].status` | str | `"open"`, `"done"`, `"abandoned"` or `"failed"` |
 | `rows[].opened_at`, `deadline` | str | Offset timestamps (§1.6) |
-| `rows[].health` | str or null | Open: `"on track"`, `"at risk: <boundaries>"` or `"past boundary: <boundaries>"`, as in the stats head; closed: null |
+| `rows[].health` | str or null | Open: `"on track"`, `"at risk: <boundaries>"` or `"past boundary: <boundaries>"`, as on the stats page; closed: null |
 | `rows[].hours_left` | number or null | Open: hours to the deadline (negative once past); closed: null |
 | `rows[].calls`, `usd` | number or null | Open: measured use over its cycles; `usd` is null for a plan-billed model. Closed: null |
 | `rows[].budget_calls`, `budget_usd` | number or null | Its budgets; null is unbounded |

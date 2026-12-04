@@ -147,6 +147,31 @@ class UsageTest(unittest.TestCase):
         self.assertIsNone(usage.allowance("claude-haiku-5-5"))
         self.assertIsNone(usage.allowance("racer/bonsai2"))
 
+    def test_allowances_add_the_other_offered_plans(self):
+        # Backend choice (Codex or Claude Code): the Model pane showed only the instance's own plan, so the Claude plan
+        # stayed invisible to an instance on Codex.
+        future = time.time() + 3600
+        (self.dir / "codex_rate.json").write_text(json.dumps({"used_percent": 6, "window_mins": 10080,
+                                                              "resets_at": future}))
+        (self.dir / "claudecode_rate.json").write_text(json.dumps({"used_percent": 11, "window_mins": 10080,
+                                                                   "resets_at": future}))
+        offered = ["codex/gpt-6.2-sol", "claudecode/claude-opus-5-5", "grok/grok-4.7"]
+        with mock.patch.object(usage.core, "SUP_DIR", self.dir), \
+                mock.patch.object(planchannel, "rate_limit", return_value=None), \
+                mock.patch.object(planchannel, "models", return_value=offered):
+            on_codex = usage.allowances("codex/gpt-6.2-sol", usage.allowance("codex/gpt-6.2-sol"))
+            on_claude = usage.allowances("claudecode/claude-opus-5-5", usage.allowance("claudecode/claude-opus-5-5"))
+            on_cloud = usage.allowances("claude-haiku-5-5", None)
+        self.assertEqual([(a["backend"], a["provider"], a["in_use"]) for a in on_codex],
+                         [("codex", "Codex", True), ("claudecode", "Claude", False)])
+        self.assertEqual(on_codex[1]["windows"][0]["used_percent"], 11)
+        self.assertEqual([(a["backend"], a["in_use"]) for a in on_claude], [("claudecode", True), ("codex", False)])
+        self.assertEqual([(a["backend"], a["in_use"]) for a in on_cloud], [("codex", False), ("claudecode", False)])
+        with mock.patch.object(usage.core, "SUP_DIR", self.dir), \
+                mock.patch.object(planchannel, "rate_limit", return_value=None), \
+                mock.patch.object(planchannel, "models", return_value=["codex/gpt-6.2-sol"]):
+            self.assertEqual([a["backend"] for a in usage.allowances("codex/gpt-6.2-sol", None)], [])  # not offered
+
     def test_no_plan_report_yet_and_unreadable_report(self):
         with mock.patch.object(usage.core, "SUP_DIR", self.dir), mock.patch.object(planchannel, "rate_limit",
                                                                               return_value=None):
@@ -246,3 +271,11 @@ class UsageTest(unittest.TestCase):
         failed = {**u, "allowance": {"kind": "credit", "provider": "OpenRouter", "error": "OpenRouter did not say: x"}}
         self.assertIn("OpenRouter did not say", str(web_config.usage_panel(failed)))
         self.assertIn("reports no allowance", str(web_config.usage_panel({**u, "allowance": None})))
+        both = {**u, "allowances": [{**u["allowance"], "backend": "codex", "in_use": True},
+                                    {"kind": "plan", "provider": "Claude", "backend": "claudecode", "in_use": False,
+                                     "windows": [{"name": "week", "window_mins": 10080, "used_percent": 11,
+                                                  "resets_at": None, "expired": False}]}]}
+        body = str(web_config.usage_panel(both))
+        self.assertIn("Codex plan allowance: 5 hours: 40% used", body)
+        self.assertIn("Claude plan allowance <span class=\"dim\">(not in use by this instance)</span>: week: 11% used",
+                      body)

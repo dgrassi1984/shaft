@@ -187,8 +187,16 @@ def _field_form(name: str, f: dict) -> Html:
     hidden = join(h('<input type="hidden" name="{k}" value="{v}">', k=k, v=v) for k, v in fields.items())
     if f["choices"]:
         opts = list(f["choices"]) + ([f["value"]] if f["set"] and f["value"] not in f["choices"] else [])
-        control = h('<select name="value" aria-label="{k} value">{o}</select>', k=f["key"], o=join(
-            h('<option value="{v}"{s}>{v}</option>', v=o, s=Html(" selected") if o == f["value"] else "") for o in opts))
+        option = lambda o: h('<option value="{v}"{s}>{v}</option>', v=o, s=Html(" selected") if o == f["value"] else "")
+        if f.get("groups"):             # LLM_MODEL: the models under their backend (Codex plan, Claude Code plan, …)
+            groups: dict[str, list] = {}
+            for o in opts:
+                groups.setdefault(f["groups"].get(o, "Not offered any more"), []).append(o)
+            body = join(h('<optgroup label="{g}">{o}</optgroup>', g=g, o=join(option(o) for o in os))
+                        for g, os in groups.items())
+        else:
+            body = join(option(o) for o in opts)
+        control = h('<select name="value" aria-label="{k} value">{o}</select>', k=f["key"], o=body)
     else:
         control = h('<input name="value" value="{v}" {num} maxlength="500" aria-label="{k} value">', v=f["value"],
                     k=f["key"], num=Html('inputmode="numeric" pattern="[0-9]+"') if f["numeric"] else "")
@@ -345,28 +353,34 @@ def usage_panel(u: dict) -> Html:
                           f"{m['errors']:,}"], "dim"))
     parts = [h('<p>Model now: <b>{m}</b></p>', m=u["model"] or "not set"),
              table(["period", "calls", "tokens in", "tokens out", "cost", "errors"], rows, "num")]
-    a = u.get("allowance")
-    if a is None:
+    if u.get("allowance") is None:
         parts.append(h('<p class="dim">This provider reports no allowance to SHAFT.</p>'))
-    elif a.get("error"):
-        parts.append(h('<p class="warn">{p}: {e}</p>', p=a["provider"], e=a["error"]))
-    elif a["kind"] == "plan":
-        lines = [usage.window_text(w) for w in a["windows"]] or [a.get("note", "")]
-        parts.append(h('<p>{p} plan allowance: {l}</p>', p=a["provider"], l="; ".join(lines)))
-    else:
-        if a.get("limit_usd") is not None:
-            text = f"${a['remaining_usd'] or 0:.2f} left of ${a['limit_usd']:.2f}" + (
-                f" (resets {a['limit_reset']})" if a.get("limit_reset") else "")
-        else:
-            text = "no credit limit on this key"
-        if a.get("used_today_usd") is not None:
-            text += f"; the key spent ${a['used_today_usd']:.2f} today, ${a['used_month_usd'] or 0:.2f} this month " \
-                    "(every instance using it)"
-        parts.append(h('<p>OpenRouter key: {t}</p>', t=text))
+    for a in u.get("allowances", [u["allowance"]] if u.get("allowance") else []):
+        parts.append(_allowance_line(a))
     if u.get("unreadable_rows"):
         parts.append(h('<p class="warn">{n} ledger line(s) could not be read and are not counted</p>',
                        n=u["unreadable_rows"]))
     return join(parts)
+
+
+def _allowance_line(a: dict) -> Html:
+    """One provider's allowance: the instance's own, or another plan it could switch to ("not in use")."""
+    from . import usage
+    other = Html("") if a.get("in_use", True) else Html(' <span class="dim">(not in use by this instance)</span>')
+    if a.get("error"):
+        return h('<p class="warn">{p}: {e}</p>', p=a["provider"], e=a["error"])
+    if a["kind"] == "plan":
+        lines = [usage.window_text(w) for w in a["windows"]] or [a.get("note", "")]
+        return h('<p>{p} plan allowance{o}: {l}</p>', p=a["provider"], o=other, l="; ".join(lines))
+    if a.get("limit_usd") is not None:
+        text = f"${a['remaining_usd'] or 0:.2f} left of ${a['limit_usd']:.2f}" + (
+            f" (resets {a['limit_reset']})" if a.get("limit_reset") else "")
+    else:
+        text = "no credit limit on this key"
+    if a.get("used_today_usd") is not None:
+        text += f"; the key spent ${a['used_today_usd']:.2f} today, ${a['used_month_usd'] or 0:.2f} this month " \
+                "(every instance using it)"
+    return h('<p>OpenRouter key: {t}</p>', t=text)
 
 
 def access_page(name: str, a: dict, row: str = "") -> Html:

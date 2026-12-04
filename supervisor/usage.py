@@ -15,8 +15,10 @@ Antigravity plans) bill nothing per call: their rows carry no usd, and Claude an
 `api_equivalent_usd`, what the same tokens would cost on the API — shown as such, never as money spent.
 
 Allowance: the Codex and Claude plans report how much of each window (5 hours, a week) is used; the runner saves the
-last report (planchannel.save_rate). An OpenRouter key reports its credit limit and what it has used (cached a few
-minutes). The other providers report none.
+last report (planchannel.save_rate), so a plan no instance used lately shows its last report and when. An OpenRouter
+key reports its credit limit and what it has used (cached a few minutes). The other providers report none.
+`allowance` is the instance's own provider; `allowances` adds every other offered plan that reports one, so the
+operator can weigh a switch of backend.
 """
 from __future__ import annotations
 
@@ -257,6 +259,26 @@ def allowance(model: str) -> dict | None:
     return None
 
 
+# The plans that report an allowance: the instance's own comes first, the others follow so the operator can weigh a
+# switch of backend (a plan is shared by every instance on it, and by the operator's own use of it).
+REPORTING_PLANS = ("codex", "claudecode")
+
+
+def allowances(model: str, own_allowance: dict | None) -> list[dict]:
+    """The allowance of the instance's provider (`own_allowance`, in_use) and of every other offered plan that reports
+    one."""
+    from . import planchannel
+    own = planchannel.prefix(model)
+    out = []
+    if (a := own_allowance) is not None:
+        out.append({**a, "backend": own or "openrouter", "in_use": True})
+    offered = {planchannel.prefix(m) for m in planchannel.models(refresh=False)}
+    for prefix in REPORTING_PLANS:
+        if prefix != own and prefix in offered:
+            out.append({**plan_allowance(prefix), "backend": prefix, "in_use": False})
+    return out
+
+
 def summary(instance: str, cfg: dict | None = None, today: date | None = None) -> dict:
     from . import cloudllm
     cfg = core.instance_config(instance) if cfg is None else cfg
@@ -267,8 +289,9 @@ def summary(instance: str, cfg: dict | None = None, today: date | None = None) -
         cap["spent_today_usd"] = round(cloudllm.spent_today(instance), 6)
     except (ValueError, KeyError) as e:
         cap["error"] = f"{type(e).__name__}: {e}"
-    return {"instance": instance, "model": model, "periods": rows, "allowance": allowance(model),
-            "cap": cap,
+    own = allowance(model)
+    return {"instance": instance, "model": model, "periods": rows, "allowance": own,
+            "allowances": allowances(model, own), "cap": cap,
             "unreadable_rows": bad, "generated_at": datetime.now().astimezone().isoformat(timespec="seconds")}
 
 

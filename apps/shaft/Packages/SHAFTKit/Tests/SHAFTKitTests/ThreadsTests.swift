@@ -445,6 +445,25 @@ struct ThreadsTests {
         #expect(store.threadsError["gone"]?.code == "not_found")
     }
 
+    /// Bug 2026-12-04: closing the thread on screen left "Earlier chat" over "Loading the chat…" for good. The ended
+    /// thread resolves to `.earlier`, and the screen asks for that store at every redraw: each call made a new store
+    /// nobody started, so the feed it read never came.
+    @Test func aThreadEndedOnScreenKeepsTheOneStoreItStarted() async throws {
+        let folder = try temporaryFolder("thread-ended-on-screen")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = try threadsServer()
+        let store = try makeStore(server, folder: folder)
+        await store.refresh()
+        await store.refreshMovedThreads()
+        let ref = store.resolve("wisp", .thread("web-ended"))
+        #expect(ref == .earlier("web-ended"))
+        let started = store.chat("wisp", ref)
+        #expect(started === store.chat("wisp", ref))
+        started.start()
+        defer { started.stop() }
+        try await waitUntil { store.chat("wisp", ref).feed != nil }
+    }
+
     @Test func loadedThreadsOpenMainAndAnEndedThreadKeepsItsHistory() async throws {
         let folder = try temporaryFolder("thread-load")
         defer { try? FileManager.default.removeItem(at: folder) }
