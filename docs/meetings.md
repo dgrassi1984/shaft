@@ -96,7 +96,9 @@ unless an event as long on another account's calendar makes it ambiguous, or the
 included) in the app or with `shaft meetings file`. Meetings from before this are never filed by Listen.
 A title the operator sets is never replaced, nor is a meeting filed under another account while Listen read the
 calendar. A calendar that cannot be read is logged in the Listen log and only costs the title. The event's
-invitees' names join the prompt (below).
+invitees' names join the prompt (below). The meeting keeps the event's key (`event_key`): when it is ready, an
+instance that prepared a thread for that event ([event threads](integrations.md#event-threads)) is asked there for
+its outcome.
 
 ## Set up the Listen worker
 

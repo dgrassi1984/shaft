@@ -241,9 +241,10 @@ app offers Resume from Settings. Pause-all hides nothing.
 Returns `{"threads": [...], "from": {"line": str, "last": timestamp or null, "unread": bool, "state": str,
 "waiting": str or null, "failed": bool}}`. Main's `state` and `waiting` describe its own conversation, like a topic's (`idle` before its first message).
 The response also has `threads_rev`, the same string returned in the instance row. It changes on creation,
-rename, close, state changes including waiting, failed outcomes, pins, and a thread's `updated` (so its row's time and
-place). It stays stable otherwise. Threads are the open conversations, pinned first (the last pinned on top), then by
-`updated`, newest first (§3.2). Each row has:
+rename, close, state changes including waiting, failed outcomes, pins, a thread's `updated` (so its row's time and
+place) and its calendar event (when it moves, is cancelled, or ends, which moves its row). It stays stable otherwise.
+Threads are the open conversations, pinned first (the last pinned on top), then the threads of upcoming calendar
+events by start, then by `updated`, newest first (§3.2). Each row has:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -259,6 +260,7 @@ place). It stays stable otherwise. Threads are the open conversations, pinned fi
 | `empty` | bool | Nothing is in it yet: closing it ends no conversation, so the apps close it without asking |
 | `pinned` | bool | Pinned to the top of the instance's threads, for every device (§3.2) |
 | `updated` | timestamp | When it last moved: its newest turn either side, message routed to it, clear or creation |
+| `event` | object or null | A calendar event's thread (event threads, [integrations](integrations.md#event-threads)): `{start, end, cancelled, link}`, timestamps, `link` the event's video link or null; null for any other thread and absent from a server before event threads. Upcoming while not cancelled and `end` is ahead |
 
 The `from` object represents Main and uses the same preview, unread, and failed rules. Lifecycle `state` remains unchanged. Unknown instances return `404 not_found`.
 
@@ -291,7 +293,8 @@ Unknown instances return `404 not_found`.
 - `POST /app/v1/instances/move`: JSON `{"name": str, "after": str or null}`.
 
 Both require the paired bearer from §1.2. `GET /app/v1/threads/<n>` lists the pinned threads first, the last pinned
-on top, then the others by `updated` (when the thread last moved: its newest turn either side, message routed to it,
+on top, then the threads of upcoming calendar events (`event`, not cancelled, not over) by start, then the others by
+`updated` (when the thread last moved: its newest turn either side, message routed to it,
 clear or creation), newest first; each row carries `pinned` and `updated`. Threads are not ordered by hand. The pins
 are one list per instance for every device, in `.supervisor/web/thread-pins/<n>.json` (`supervisor.order`). A pin
 answers the threads as `GET /app/v1/threads/<n>` does; pinning or unpinning twice changes nothing. Pinning an unknown
@@ -1345,7 +1348,7 @@ plugin grants or global settings.
 |---|---|
 | `instance` | str, the instance name |
 | `paused` | bool, including a global operator pause |
-| `model` | `{"value": str, "choices": [{"model": str, "label": str}]}` |
+| `model` | `{"value": str, "choices": [{"model": str, "label": str, "backend": str, "name": str}], "backend": str, "backends": [{"id": str, "label": str}]}` |
 | `effort` | `{"value": str or null, "choices": [str] or null}` |
 | `wake_interval` | `{"value": int, "effective": int}`, in minutes |
 | `cloud_cap` | `{"value": float or null, "spent_today": float}`, in dollars |
@@ -1354,6 +1357,14 @@ plugin grants or global settings.
 | `voice_mode` | `{"value": str, "choices": ["on", "off"]}`: `VOICE_MODE`, `"off"` when its `config.env` has none |
 | `voice_effort` | `{"value": str, "choices": [str] or null}`: `VOICE_REASONING_EFFORT`, the reasoning effort on spoken turns. `""` (also when not set) means its `effort`. Choices are `""` and the effort choices; null when those are |
 | `watch_mail`, `watch_calendar`, `watch_gchat`, `watch_meetings` | Each has `{"value": str, "choices": ["off", "inbox", "wake"]}`. Defaults to `"off"`. |
+
+Each model choice names its `backend` (`opconfig.backend`): a subscription plan SHAFT drives through its own CLI
+(`codex`, `claudecode` for Claude Code, `grok`, `antigravity`), a cloud API billed per call (`openrouter`, `claude`,
+`custom`), `selfhosted`, `local` (SHAFT's own server) or `other` (the current model, no longer offered). `name` is the
+model without its plan prefix. `backends` lists every backend among the choices, plans first, with its label
+(`Codex plan`, `Claude Code plan`, `OpenRouter (billed per call)`, …); `backend` is the current model's. The apps
+offer the backend first and the models of that backend under it: choosing a backend saves its first model with the
+same `model` field, so there is no separate setting. Older apps ignore the new keys and keep the flat list.
 
 Model choices come from `opconfig.model_choices()`. Codex, Grok and Antigravity use their cached provider
 listings, restricted by their `SHAFT_*_MODELS` settings when nonempty. Hidden Codex models are omitted.
@@ -1428,8 +1439,11 @@ It is read-only and is not a setting: the Model pane reads it when it opens.
 | Field | Value |
 |---|---|
 | `instance`, `model` | str: the instance and its `LLM_MODEL` now |
-| `periods` | list, in this order: `today`, `7 days`, `30 days` (each counting today). Each has `label`, `days`, `since` (a date, `YYYY-MM-DD`), `calls`, `errors`, `input_tokens`, `cached_tokens`, `output_tokens`, `usd`, `priced_calls`, `plan_calls` (on a subscription plan: no charge per call), `unpriced_calls` (no price at all, e.g. self-hosted), `api_equivalent_usd`, `api_equivalent_calls`, and `models`: the same counts per model, busiest first, only when the period saw more than one model (else `[]`) |
+| `periods` | list, in this order: `today`, `7 days`, `30 days` (each counting today). Each has `label`, `days`, `since` (a date, `YYYY-MM-DD`), `calls`, `errors`, `input_tokens`, `cached_tokens`, `output_tokens`, `usd`, `priced_calls`, `plan_calls` (on a subscription plan: no charge per call), `unpriced_calls` (no price at all, e.g. self-hosted), `api_equivalent_usd`, `api_equivalent_calls`, `seconds`, `timed_calls`, and `models`: the same counts per model, busiest first, only when the period saw more than one model (else `[]`) |
+| `daily` | 30 entries, oldest first, ending on today's local date. Each has `date` (`YYYY-MM-DD`), the same counts as a period, and `models` with every model that has a row in the bucket. Empty buckets have zero counts and `models: []`. |
+| `hourly` | 24 entries, oldest first, ending at the current local hour. Same counts and models as `daily`, with `hour` (`YYYY-MM-DDTHH`) in place of `date`. |
 | `allowance` | null when the provider reports nothing (the Claude API, self-hosted and local models); else an object, below |
+| `allowances` | list: `allowance` first when there is one (with `backend` and `in_use: true`), then every other offered plan that reports an allowance (Codex, Claude Code), each with `backend` and `in_use: false`, so the operator can weigh a switch of backend |
 | `cap` | `{"daily_usd": float, "spent_today_usd": float}`, the instance's daily cloud cap; when the ledger cannot be read, `spent_today_usd` is null and `error` says why |
 | `unreadable_rows` | int: ledger lines that could not be read and are not counted |
 | `generated_at` | RFC 3339 time with offset |
@@ -1439,10 +1453,15 @@ other names and stay out. `input_tokens` is the whole prompt and `cached_tokens`
 cache (a Claude API row's uncached input and cache counts are added up). A row with no tokens (one of a turn's parallel
 tool calls) or a late usage report is not a call. `usd` sums what was billed; plan calls bill nothing, and the Claude
 and Antigravity plans' `api_equivalent_usd` is what the same tokens would cost on the API, never money spent.
+Models are ordered by input plus output tokens. `seconds` sums model time for counted calls with a numeric
+ledger duration, rounded to three decimal places. `timed_calls` counts those calls. Divide `seconds` by
+`timed_calls` for average latency when `timed_calls` is nonzero.
 
 `allowance.kind` is `plan` or `credit`, with `provider` (a label). A plan has `windows`, shortest first, each
 `{"name": "5 hours" | "week" | …, "window_mins": int or null, "used_percent": number, "resets_at": epoch seconds or
-null, "expired": bool}`, and `as_of` (epoch seconds of the report). The Codex and Claude plans report windows (the
+null, "expired": bool, "elapsed_percent": float or null}`, and `as_of` (epoch seconds of the report).
+`elapsed_percent` is the share of the window that has elapsed, clamped to 0–100. It is null if the window
+expired or the report lacks a reset time or window length. The Codex and Claude plans report windows (the
 runner saves the last report in `codex_rate.json` / `claudecode_rate.json`); `expired` means the window passed its
 reset with no report since. Other plans have no windows and a `note`. A credit (an OpenRouter key, `GET
 /api/v1/key`, asked at most every 5 minutes) has `limit_usd` (null: no limit), `remaining_usd`, `used_usd`,
@@ -1506,7 +1525,7 @@ Projects fields (`supervisor.projects.panel`; an app may get no `projects` from 
 | `rows[].id`, `name`, `success` | str | Its id, its name, and what "done" means for it |
 | `rows[].status` | str | `"open"`, `"done"`, `"abandoned"` or `"failed"` |
 | `rows[].opened_at`, `deadline` | str | Offset timestamps (§1.6) |
-| `rows[].health` | str or null | Open: `"on track"`, `"at risk: <boundaries>"` or `"past boundary: <boundaries>"`, as in the stats head; closed: null |
+| `rows[].health` | str or null | Open: `"on track"`, `"at risk: <boundaries>"` or `"past boundary: <boundaries>"`, as on the stats page; closed: null |
 | `rows[].hours_left` | number or null | Open: hours to the deadline (negative once past); closed: null |
 | `rows[].calls`, `usd` | number or null | Open: measured use over its cycles; `usd` is null for a plan-billed model. Closed: null |
 | `rows[].budget_calls`, `budget_usd` | number or null | Its budgets; null is unbounded |
@@ -1808,6 +1827,8 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `meetings_unfiled` | boolean | Whether the instance may read published unfiled meetings. |
 | `claude_notes` | bool | its inbox takes notes from the operator's Claude sessions (`shaft claude-notes`, integrations.md "Notes from your Claude sessions") |
 | `reminders` | bool | the instance may make and manage its reminders |
+| `event_threads` | bool | its relevant calendar events open as threads it prepares (needs a calendar grant) |
+| `location` | bool | the instance sees the operator's location as the iPhone app shares it (§22) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
 | `shortcuts_problem` | str or null | why they could not be listed (no Shortcuts on this computer, or `shortcuts list` failed) |
@@ -1828,6 +1849,8 @@ object:
 | `claude` | | `claude-notes <n> on`; revoke: `claude-notes <n> off` |
 | `shortcut` | `what` (a shortcut's identifier or name) | `shortcuts <n> grant|revoke <what>`; a name not on the Mac: `409 refused` |
 | `reminders` | None | `reminders <n> on` for grant and `reminders <n> off` for revoke |
+| `event_threads` | None | `event-threads <n> on` for grant and `event-threads <n> off` for revoke |
+| `location` | None | `location <n> on` for grant and `location <n> off` for revoke |
 
 A folder grant adds `granted` to the fresh access object. It is the server-resolved `{label, path}`, or `null`
 if the path is no longer in the grants. Use the label as `shared/<label>/`.
@@ -2130,6 +2153,37 @@ A stale revision or a store refusal returns `409 refused`. Including `notify_ope
 | `complete`, `cancel`, `reopen` | None |
 | `snooze` | `preset` of `15m`, `1h`, `3h`, or `tomorrow` (09:00 the next day), or a date-time `until` with optional `timezone`. |
 | `update` | One or more of `title`, `body`, and `due_at`. A new time may include `timezone`. |
+
+## 22. Location
+
+The iPhone app's **Settings › Location** shares the operator's location with the server: the places he arrives at
+and leaves (iOS visits) and larger moves (the significant-change service), reverse-geocoded on the phone. The server
+keeps the reports `SHAFT_LOCATION_DAYS` (default 7) in `.supervisor/location/history.json` and shows them only to the
+instances whose `location` access is on ([Location](integrations.md#the-operators-location-shaft-location)).
+
+### `GET /app/v1/location`
+
+Returns `{last, instances, days}`: the last report kept (or `null`), the instances whose switch is on, and the days
+kept.
+
+### `POST /app/v1/location`
+
+One report. Any other field returns `400 bad_request` naming it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `latitude`, `longitude` | number | degrees (WGS 84) |
+| `accuracy_m` | number | horizontal accuracy in metres, 0 to 100000 |
+| `at` | ISO-8601 with offset | when it was observed; at most 5 minutes ahead, not older than the days kept |
+| `kind` | `arrived`, `left` or `moved` | a visit's arrival or departure, or a significant change |
+| `arrived_at` | ISO-8601 with offset (optional) | with `left` only: when the visit began |
+| `place` | {`name`, `address`, `locality`, `country`} (optional, each optional) | the phone's reverse geocoding |
+
+Returns `200` with the `GET` object; the stored row adds `received_at` and `device` (the paired device's name).
+
+### `DELETE /app/v1/location`
+
+Deletes every report (the iPhone's sharing switched off). Returns `{forgotten, last, instances, days}`.
 
 ## Appendix A. Implementation notes
 

@@ -441,7 +441,7 @@ class Channel(planchannel.Channel):
                 STATE.rate = {'used_percent': round(utilization * 100), 'window_mins': 10080,
                               'resets_at': weekly.get('resetsAt', info.get('resetsAt'))}
             if STATE.rate is not None:
-                # Every window the plan reports (five_hour beside seven_day), for the Usage section; the cap reads
+                # Every window the plan reports (five_hour beside seven_day), for the Usage pane; the cap reads
                 # the weekly one only.
                 kept = {w['window_mins']: w for w in previous_windows if isinstance(w, dict)}
                 for name, window in unified.items():
@@ -472,7 +472,12 @@ class Channel(planchannel.Channel):
             for block in blocks:
                 if block['type'] in ('tool_use', 'server_tool_use'):
                     name = block.get('name')
-                    if (block['type'] != 'tool_use' or not isinstance(name, str)
+                    # A model slip: one of SHAFT's tools called by its bare name (seen 2026-12-04 with CLI 2.1.332 on
+                    # Sonnet 5.5: `run`, `declare_intent`). Claude Code has no such tool (--tools '' leaves none of its
+                    # own, whose names are capitalised anyway), so it answers "no such tool" and the model asks again.
+                    slip = (block['type'] == 'tool_use' and isinstance(name, str) and name in self._tool_names
+                            and not name[:1].isupper())
+                    if not slip and (block['type'] != 'tool_use' or not isinstance(name, str)
                             or not name.startswith('mcp__shaft__') or name[12:] not in self._tool_names):
                         # A tool name is not message content: name it, so an event can be told apart from a slip.
                         shown = name if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', name) else '<invalid name>'

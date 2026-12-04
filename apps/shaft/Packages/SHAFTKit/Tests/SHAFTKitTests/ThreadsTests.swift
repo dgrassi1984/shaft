@@ -51,6 +51,7 @@ struct ThreadsTests {
         let answer = try SHAFTJSON.decoder().decode(ThreadsResponse.self, from: Data(Self.threadsJSON.utf8))
         #expect(answer.threads.map(\.id) == [Self.threadA, Self.threadB])
         #expect(answer.threads[0].waiting == nil)
+        #expect(answer.threads[0].event == nil)
         #expect(answer.threads[1].replying)
         #expect(answer.threads[1].waiting == "waiting: answering in «Ledger fix»")
         #expect(answer.threads[1].unread)
@@ -74,6 +75,27 @@ struct ThreadsTests {
         #expect(decoded.threads[1].waiting == nil)
         #expect(decoded.newest?.id == "web-c")
         #expect(decoded.from.last == nil)
+    }
+
+    @Test func calendarEventDecodesAndIsUpcomingUntilItsEndUnlessCancelled() throws {
+        let json = """
+        {"id":"web-event","title":"Quarterly review with Ann","created":"2026-12-03T14:00:00+01:00",
+         "line":"","state":"idle","unread":false,
+         "event":{"start":"2026-12-04T14:00:00+01:00","end":"2026-12-04T15:00:00+01:00",
+                  "cancelled":false,"link":"https://meet.google.com/example"}}
+        """
+        let row = try SHAFTJSON.decoder().decode(ThreadRow.self, from: Data(json.utf8))
+        var event = try #require(row.event)
+        let start = try Date.ISO8601FormatStyle().parse("2026-12-04T13:00:00Z")
+        let end = try Date.ISO8601FormatStyle().parse("2026-12-04T14:00:00Z")
+        #expect(event.start == start)
+        #expect(event.end == end)
+        #expect(event.cancelled == false)
+        #expect(event.link == "https://meet.google.com/example")
+        #expect(event.upcoming(now: start))
+        #expect(!event.upcoming(now: end))
+        event.cancelled = true
+        #expect(!event.upcoming(now: start))
     }
 
     /// Bug 2026-11-25: closing a thread with nothing in it asked "End the conversation…? It writes up its journal".
@@ -443,6 +465,25 @@ struct ThreadsTests {
         await store.refreshThreads("gone")
         #expect(store.threadsState("gone") == .unknown)
         #expect(store.threadsError["gone"]?.code == "not_found")
+    }
+
+    /// Bug 2026-12-04: closing the thread on screen left "Earlier chat" over "Loading the chat…" for good. The ended
+    /// thread resolves to `.earlier`, and the screen asks for that store at every redraw: each call made a new store
+    /// nobody started, so the feed it read never came.
+    @Test func aThreadEndedOnScreenKeepsTheOneStoreItStarted() async throws {
+        let folder = try temporaryFolder("thread-ended-on-screen")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = try threadsServer()
+        let store = try makeStore(server, folder: folder)
+        await store.refresh()
+        await store.refreshMovedThreads()
+        let ref = store.resolve("wisp", .thread("web-ended"))
+        #expect(ref == .earlier("web-ended"))
+        let started = store.chat("wisp", ref)
+        #expect(started === store.chat("wisp", ref))
+        started.start()
+        defer { started.stop() }
+        try await waitUntil { store.chat("wisp", ref).feed != nil }
     }
 
     @Test func loadedThreadsOpenMainAndAnEndedThreadKeepsItsHistory() async throws {

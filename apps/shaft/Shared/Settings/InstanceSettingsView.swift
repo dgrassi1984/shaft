@@ -7,7 +7,7 @@ import SwiftUI
 /// An instance's settings, one pane per job, as the app's Settings: a sidebar of panes beside the pane open in a wide
 /// sheet on the Mac and an iPad; on an iPhone the same list pushes each pane.
 enum InstanceSettingsPane: String, CaseIterable, Identifiable {
-    case general, model, voice, access, watches, server
+    case general, model, usage, voice, access, watches, server
 
     var id: String { rawValue }
 
@@ -18,6 +18,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: "General"
         case .model: "Model"
+        case .usage: "Usage"
         case .voice: "Voice"
         case .access: "Access"
         case .watches: "Watches"
@@ -29,6 +30,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: String(localized: "General")
         case .model: String(localized: "Model")
+        case .usage: String(localized: "Usage")
         case .voice: String(localized: "Voice")
         case .access: String(localized: "Access")
         case .watches: String(localized: "Watches")
@@ -40,6 +42,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: "gearshape.fill"
         case .model: "cpu.fill"
+        case .usage: "chart.bar.xaxis"
         case .voice: "waveform"
         case .access: "lock.shield.fill"
         case .watches: "eye.fill"
@@ -51,6 +54,7 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: .gray
         case .model: .purple
+        case .usage: .teal
         case .voice: .pink
         case .access: .blue
         case .watches: .orange
@@ -219,6 +223,7 @@ struct InstanceSettingsView: View {
             switch pane {
             case .general: general(settings)
             case .model: model(settings)
+            case .usage: UsagePane(store: store)
             case .voice: VoiceSettingsSection(store: store, client: instances.client, settings: settings, model: voice)
             case .access:
                 InstanceAccessSection(client: instances.client, instance: store.instance,
@@ -269,11 +274,38 @@ struct InstanceSettingsView: View {
 
     @ViewBuilder
     private func model(_ settings: InstanceSettings) -> some View {
-        Section("Model") {
+        let current = settings.model
+        let backends = current.backends ?? []
+        let hasCurrentBackend = backends.contains { $0.id == current.backend }
+        let choices = hasCurrentBackend ? current.choices.filter { $0.backend == current.backend } : current.choices
+        let selection = stringBinding(.model, read: { store.settings?.model.value ?? "" })
+        Section {
+            if !backends.isEmpty {
+                savingRow(.model) {
+                    Picker("Backend", selection: Binding<String?>(
+                        get: { store.settings?.model.backend },
+                        set: { backend in
+                            guard let backend, backend != current.backend,
+                                  let choice = current.choices.first(where: { $0.backend == backend }) else { return }
+                            selection.wrappedValue = choice.model
+                        }
+                    )) {
+                        if !hasCurrentBackend {
+                            Text(current.backend ?? String(localized: "Not set")).tag(current.backend)
+                        }
+                        ForEach(backends, id: \.id) { backend in
+                            Text(backend.label).tag(Optional(backend.id))
+                        }
+                    }
+                }
+            }
             savingRow(.model) {
-                Picker("Model", selection: stringBinding(.model, read: { store.settings?.model.value ?? "" })) {
-                    ForEach(settings.model.choices, id: \.model) { choice in
-                        Text(choice.label).tag(choice.model)
+                Picker("Model", selection: selection) {
+                    if !backends.isEmpty, !choices.contains(where: { $0.model == current.value }) {
+                        Text(current.value).tag(current.value)
+                    }
+                    ForEach(choices, id: \.model) { choice in
+                        Text(hasCurrentBackend ? choice.name ?? choice.label : choice.label).tag(choice.model)
                     }
                 }
             }
@@ -297,6 +329,11 @@ struct InstanceSettingsView: View {
                     Text("Effort choices are unavailable.").font(.footnote).foregroundStyle(Color.textSecondary)
                 }
             }
+        } header: {
+            Text("Model")
+        } footer: {
+            Text("A plan backend runs on your own subscription through its CLI; a per-call backend bills each call.")
+                .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
         Section {
@@ -307,7 +344,6 @@ struct InstanceSettingsView: View {
                 .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
-        UsageSection(store: store)
     }
 
     @ViewBuilder
@@ -439,6 +475,20 @@ private struct InstanceAccessSection: View {
                     ))
                     .disabled(saving)
                 }
+                if access.eventThreads != nil {
+                    Toggle("Event threads", isOn: Binding(
+                        get: { self.access?.eventThreads == true },
+                        set: { setGrant(AccessGrant(grant: "event_threads", action: $0 ? "grant" : "revoke")) }
+                    ))
+                    .disabled(saving)
+                }
+                if access.location != nil {
+                    Toggle("Your location", isOn: Binding(
+                        get: { self.access?.location == true },
+                        set: { setGrant(AccessGrant(grant: "location", action: $0 ? "grant" : "revoke")) }
+                    ))
+                    .disabled(saving)
+                }
                 if let folders = access.folders { sharedFolders(folders) }
                 if saving { ProgressView().controlSize(.small) }
             } else if error == nil {
@@ -461,6 +511,12 @@ private struct InstanceAccessSection: View {
                 Text("A Meetings (unfiled) grant lets the instance read ready transcripts from meetings without an account.")
                 if access?.shortcutsAvailable != nil {
                     Text("A Shortcut grant lets the instance run that shortcut on the server Mac, as you, whenever it chooses.")
+                }
+                if access?.eventThreads != nil {
+                    Text("Each relevant calendar event opens as a thread the instance prepares, a day ahead.")
+                }
+                if access?.location != nil {
+                    Text("Your location lets the instance see where you are, as your iPhone shares it (Settings › Location on the iPhone).")
                 }
                 if access?.folders != nil {
                     Text("Shared folders are read-only; the instance sees each one as shared/<name>/ from its next run.")

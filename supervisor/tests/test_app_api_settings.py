@@ -42,7 +42,7 @@ class SettingsTest(AppTest):
                   mock.patch.object(actions, "run_now", self.command),
                   self.spent_today,
                   mock.patch.object(opconfig, "model_choices", return_value=[
-                      {"model": "new-model", "label": "New model", "base_url": self.fake}]),
+                      {"model": "new-model", "label": "New model", "base_url": self.fake, "backend": "codex"}]),
                   mock.patch.object(opconfig, "base_url_for", side_effect=lambda m: "broker" if m == "new-model" else None)):
             p.start()
             self.addCleanup(p.stop)
@@ -140,8 +140,11 @@ class SettingsTest(AppTest):
             "watch_gchat": {"value": "off", "choices": ["off", "inbox", "wake"]},
             "watch_meetings": {"value": "off", "choices": ["off", "inbox", "wake"]},
             "model": {"value": "openrouter/openai/gpt-6.1-sol", "choices": [
-                {"model": "new-model", "label": "New model"},
-                {"model": "openrouter/openai/gpt-6.1-sol", "label": "openrouter/openai/gpt-6.1-sol"}]},
+                {"model": "new-model", "label": "New model", "backend": "codex", "name": "new-model"},
+                {"model": "openrouter/openai/gpt-6.1-sol", "label": "openrouter/openai/gpt-6.1-sol", "backend": "other",
+                 "name": "openrouter/openai/gpt-6.1-sol"}],
+                "backend": "other",
+                "backends": [{"id": "codex", "label": "Codex plan"}, {"id": "other", "label": "Not offered any more"}]},
             "effort": {"value": "medium", "choices": ["low", "medium", "xhigh"]},
             "wake_interval": {"value": 5, "effective": 5},
             "cloud_cap": {"value": None, "spent_today": 0.25},

@@ -358,6 +358,14 @@ extension InstancesStore {
         return settled == selection ? nil : settled
     }
 
+    /// End `ended`'s conversation (§7.3), confirmed in the sidebar. Returns where a screen still showing it goes: the
+    /// instance's Main for a thread, as an empty thread's close does; nil when it stays (Main, or the end refused). It
+    /// stayed on the ended thread as an earlier chat, stuck on "Loading the chat…" (2026-12-04).
+    func end(_ ended: ChatSelection) async -> ChatSelection? {
+        guard let ref = ended.ref, await chat(ended.instance, ref).end(), case .thread = ref else { return nil }
+        return ChatSelection(ended.instance, defaultRef(ended.instance))
+    }
+
     /// The store of the conversation `selection` shows.
     func chat(_ selection: ChatSelection) -> ChatStore {
         chat(selection.instance, resolve(selection))
@@ -485,8 +493,9 @@ struct InstancesList: View {
         .confirmationDialog(closeTitle, isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
                             titleVisibility: .visible) {
             Button("End it", role: .destructive) {
-                if let closing, let ref = closing.ref {
-                    Task { await store.chat(closing.instance, ref).end() }
+                if let closing {
+                    // Where the screen is when the end comes back, not when it was asked: another chat chosen meanwhile stays.
+                    Task { if let next = await store.end(closing), selection == closing { selection = next } }
                 }
                 closing = nil
             }
@@ -635,7 +644,7 @@ struct InstancesList: View {
     }
 
     private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
-        // The server's order: pinned first (the last pinned on top), then by last update, newest first; no hand order
+        // The server orders pins, upcoming events by start, then other threads by last update.
         ForEach(threads.threads) { thread in
             threadRow(name, thread, last: thread.id == threads.threads.last?.id)
         }
@@ -795,7 +804,14 @@ struct ThreadRowView: View {
                 .font(.system(size: 13))
                 .scaleEffect(0.85)
                 .frame(width: SidebarMetrics.state)
-            Text(thread.title).font(.subheadline).fontWeight(thread.unread ? .bold : .medium).lineLimit(1)
+            if let event = thread.event {
+                Image(systemName: "calendar").font(.system(size: 9)).foregroundStyle(Color.textSecondary)
+                    .opacity(event.cancelled == true ? 0.5 : 1)
+                    .accessibilityHidden(true)
+            }
+            Text(thread.title).font(.subheadline).fontWeight(thread.unread ? .bold : .medium)
+                .strikethrough(thread.event?.cancelled == true)
+                .lineLimit(1)
                 .layoutPriority(1)
             if thread.isPinned {
                 Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Color.textSecondary)
@@ -805,8 +821,11 @@ struct ThreadRowView: View {
             #if os(macOS)
             if thread.unread { Circle().fill(Color.brand).frame(width: 6, height: 6) }
             #endif
-            if let last = thread.shownTime {
-                // Never squeezed, on iOS too: the title's layout priority wrapped it one character per line on iPad.
+            // Never squeezed, on iOS too: the title's layout priority wrapped it one character per line on iPad.
+            if let event = thread.event, event.upcoming() {
+                Text(SidebarStamp.eventTime(event.start)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                    .fixedSize()
+            } else if let last = thread.shownTime {
                 Text(SidebarStamp.text(last)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                     .fixedSize()
             }

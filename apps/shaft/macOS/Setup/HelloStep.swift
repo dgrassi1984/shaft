@@ -1,8 +1,8 @@
 import SHAFTKit
 import SwiftUI
 
-/// The wizard's last step: the setup asks the instance for its welcome (`/setup/hello`), then the window shows its
-/// chat, where the welcome arrives.
+/// The wizard's last step lists where things are in the app before the setup asks for the instance's welcome
+/// (`/setup/hello`) and opens its chat, where the welcome arrives.
 struct HelloStepView: View {
     let setup: MacSetup
     let steps: SetupSteps
@@ -22,12 +22,42 @@ struct HelloStepView: View {
                  : "Answer it whenever you like: \(name) stays paused, answering when you write.")
                 .foregroundStyle(Color.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: Design.Space.s12) {
+                Text("Around the app").font(.headline).foregroundStyle(Color.textPrimary)
+                tip("bubble.left.and.bubble.right", "Threads: File → New Thread (⇧⌘N) starts a topic of its own "
+                    + "beside the main chat. Chat → Pin Thread keeps one at the top; unpinned ones follow by last update.")
+                tip("plus.circle", "The composer's + attaches files, and + → Folder… shares a folder of this Mac "
+                    + "with \(name), read-only.")
+                tip("mic", "The microphone beside Send dictates into the message (⇧⌘D). Turn voice mode on in the Voice "
+                    + "pane of its settings to talk with \(name) (⇧⌘T), on iPhone in CarPlay too.")
+                tip("square.on.square", "Pages \(name) makes open in Artifacts beside the chat (⌥⌘A); Open in New "
+                    + "Window gives one a window of its own. Each chat reopens the page it last showed.")
+                tip("gearshape", "Settings for \(name), in the chat header's menu: Access grants more (folders, the "
+                    + "whole mailbox, Reminders, Shortcuts), and Model → Usage shows what its model used and, "
+                    + "where the provider reports it, how much of your plan or credit is used.")
+                tip("textformat.size", "SHAFT → Settings (⌘,) → Appearance sets the theme, text size, typeface and "
+                    + "reading width.")
+                tip("sparkles", "What's new, at the foot of the sidebar, lists what the recent releases changed.")
+            }
+            .padding(Design.Space.s16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .elevatedBlock()
+
             if let failure = steps.greeting.failure {
                 SetupFailure(message: failure, retry: retry)
                 Button("Open SHAFT without the welcome", action: skip)
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.brand)
             }
+        }
+    }
+
+    private func tip(_ symbol: String, _ text: String) -> some View {
+        Label {
+            Text(text).foregroundStyle(Color.textPrimary).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(Color.brand)
         }
     }
 }

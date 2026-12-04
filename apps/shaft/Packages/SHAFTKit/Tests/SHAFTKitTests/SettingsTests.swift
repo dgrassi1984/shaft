@@ -49,6 +49,10 @@ struct SettingsTests {
         #expect(settings.model.value == "new-model")
         #expect(settings.model.choices.map(\.model) == ["new-model"])
         #expect(settings.model.choices.map(\.label) == ["New model"])
+        #expect(settings.model.backend == nil)
+        #expect(settings.model.backends == nil)
+        #expect(settings.model.choices.first?.backend == nil)
+        #expect(settings.model.choices.first?.name == nil)
         #expect(settings.effort.value == "medium")
         #expect(settings.effort.choices == ["medium", "xhigh", "low"])
         #expect(settings.wakeInterval.value == 5)
@@ -100,6 +104,23 @@ struct SettingsTests {
         #expect(scheduler.drain?.pending == true)
         #expect(scheduler.drain?.waiting == ["wisp is replying"])
         #expect(scheduler.drain?.deadline == SHAFTJSON.parseStamp("2026-11-05T11:00:00+01:00"))
+    }
+
+    @Test func decodesModelBackendsAndShortNames() throws {
+        let payload = settingsExample.replacingOccurrences(
+            of: #""value":"new-model","choices":[{"model":"new-model","label":"New model"}]"#,
+            with: #"""
+            "value":"claudecode/claude-opus-5-5","backend":"claudecode",
+            "backends":[{"id":"codex","label":"Codex plan"},{"id":"claudecode","label":"Claude Code plan"}],
+            "choices":[{"model":"claudecode/claude-opus-5-5","label":"claudecode/claude-opus-5-5 (Claude plan)",
+                        "backend":"claudecode","name":"claude-opus-5-5"}]
+            """#)
+        let settings = try SHAFTJSON.decoder().decode(InstanceSettings.self, from: Data(payload.utf8))
+        #expect(settings.model.backend == "claudecode")
+        #expect(settings.model.backends?.map(\.id) == ["codex", "claudecode"])
+        #expect(settings.model.backends?.map(\.label) == ["Codex plan", "Claude Code plan"])
+        #expect(settings.model.choices.first?.backend == "claudecode")
+        #expect(settings.model.choices.first?.name == "claude-opus-5-5")
     }
 
     @Test func oldDrainStatesAreNotPending() throws {

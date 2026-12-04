@@ -221,8 +221,8 @@ for the log) when its window must be in front. The `activate` step then takes th
 
 An unpaired Mac app chooses its first screen from `~/SHAFT` (`macOS/Setup/SetupGate.swift`): no `~/SHAFT/.git` opens
 the setup wizard (Welcome, Install, then on the pairing Install made: Model, Your instance, Access, How it works alone
-and Say hello, which opens the new instance's chat; its Welcome's "Connect to an existing SHAFT" is the pasted-link
-pairing), and an install that is there is paired with on its own (`shaft web pair --local`, no link). A loopback pairing the
+and Say hello, whose page lists where things are in the app before it opens the new instance's chat; its Welcome's
+"Connect to an existing SHAFT" is the pasted-link pairing), and an install that is there is paired with on its own (`shaft web pair --local`, no link). A loopback pairing the
 server no longer knows (`401 unpaired`) is deleted and paired again once on its own; a second loss shows the error.
 
 Debug builds only, these move the install away from the real `~/SHAFT` and the newest release:

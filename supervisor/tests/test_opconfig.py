@@ -694,3 +694,17 @@ class ModelEffortsTest(OpConfigTest):
                 opconfig.set_values("wisp", {key: "medium"})
         opconfig.set_values("wisp", {"LLM_REASONING_EFFORT": None})   # unsetting is what it offers
         self.assertNotIn("LLM_REASONING_EFFORT=", self.text())
+
+
+class BackendTest(unittest.TestCase):
+    def test_backend_follows_the_broker_route(self):
+        # Review 2026-12-04: a self-hosted server named like a cloud prefix took the cloud label while the broker
+        # routes the model to the server.
+        from supervisor import cloudllm, selfhosted
+        with mock.patch.object(selfhosted, "SERVERS", {"openrouter": {}, "gpu": {}}), \
+                mock.patch.object(cloudllm, "CLOUD_MODELS", ["openrouter/x/y", "openrouter/a/b", "claude-haiku-5-5"]):
+            self.assertEqual(opconfig.backend("openrouter/x/y"), "selfhosted")
+            self.assertEqual(opconfig.backend("gpu/other-model"), "selfhosted")
+            self.assertEqual(opconfig.backend("claude-haiku-5-5"), "claude")
+            self.assertEqual(opconfig.backend("claudecode/claude-opus-5-5"), "claudecode")
+            self.assertEqual(opconfig.backend_label("claudecode"), "Claude Code plan")

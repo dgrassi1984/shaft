@@ -94,7 +94,7 @@ def setup(base: Path, port: int):
     sys.path.insert(0, str(ROOT))
     import supervisor
     from supervisor import (actions, autonomy, channel, cloudllm, commitments, core, dashboard, docs, messages, metrics,
-                            opconfig, version, web, web_chat, webpush, web_settings)
+                            opconfig, planchannel, version, web, web_chat, webpush, web_settings)
     from supervisor import __main__ as shaft_cli       # the real `first-reply` verb, on this folder (SUP_DIR below)
     from supervisor import setup as setup_access       # GET/POST /access answers (§18.6)
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
@@ -328,11 +328,17 @@ def setup(base: Path, port: int):
             state["browser"] = "1.58.0-fixture"
             _write_json(setup_state, state)
             return True, "Chromium 1.58.0-fixture installed"
-        if verb == "reminders" and len(args) == 3 and args[2] in ("on", "off"):   # the real switch, on this folder
+        if verb in ("reminders", "event-threads") and len(args) == 3 and args[2] in ("on", "off"):
             if args[1] not in names():
                 return False, f"no instance named {args[1]!r}"
-            core.set_reminders_enabled(args[1], args[2] == "on")
-            return True, f"{args[1]}: reminders {args[2]}"
+            set_enabled = core.set_reminders_enabled if verb == "reminders" else core.set_event_threads_enabled
+            set_enabled(args[1], args[2] == "on")
+            return True, f"{args[1]}: {verb} {args[2]}"
+        if verb == "location" and len(args) == 3 and args[2] in ("on", "off"):   # the real switch, on this folder
+            if args[1] not in names():
+                return False, f"no instance named {args[1]!r}"
+            core.set_location_enabled(args[1], args[2] == "on")
+            return True, f"{args[1]}: location {args[2]}"
         if verb == "tools" and len(args) == 4 and args[2] in ("on", "off"):
             name, tool = args[1], args[3]
             if name not in names():
@@ -537,6 +543,10 @@ def setup(base: Path, port: int):
                                 bool(version.service(name, stale=False))),
               mock.patch.object(version, "_alive", side_effect=alive),
               mock.patch.object(opconfig, "_commit", return_value=False),
+              # Settings and Usage derive their responses from the same offered plans and seeded rate report.
+              mock.patch.object(planchannel, "models", return_value=["codex/gpt-6.2-sol", "claudecode/claude-opus-5-5"]),
+              mock.patch.object(planchannel, "efforts", return_value=(("low", "medium", "high"), "medium")),
+              mock.patch.object(planchannel, "rate_limit", return_value=None),
               mock.patch.object(web_chat, "_api_conn", side_effect=lambda timeout: _VoiceAPI(web_chat)),
               mock.patch.object(web_chat, "_headers", side_effect=lambda chat: {"X-Shaft-Conversation": chat["id"]}),
               mock.patch.object(web_chat, "_start", side_effect=lambda cid: _start(web_chat, cid)),
@@ -955,7 +965,7 @@ def _seed_cycles(base: Path, now: datetime) -> None:
 
 
 def seed(base: Path, web, web_chat, messages) -> None:
-    from supervisor import doc_comments, feedback
+    from supervisor import core, doc_comments, event_threads, feedback
     if (base / "seeded").exists():
         return
     inst = base / "instances"
@@ -1061,15 +1071,23 @@ def seed(base: Path, web, web_chat, messages) -> None:
                        {"role": "user", "ts": ts(90), "content": "Water the basil?", "shown": "Water the basil?",
                         "mid": "seed-wisp"},
                        {"role": "assistant", "ts": ts(89), "content": "Watered. The soil was *dry*."}]})
+    event_title = "Quarterly review with Ann"
+    event_chat = web_chat.new_thread("ada", ME, event_title)
+    start = now.astimezone() + timedelta(hours=2)
+    with event_threads._locked("ada") as state:
+        state["events"]["fixture-quarterly-review"] = {
+            "cid": event_chat["id"], "title": event_title, "start": start.isoformat(),
+            "end": (start + timedelta(hours=1)).isoformat(), "cancelled": False, "link": None,
+        }
+    core.set_event_threads_enabled("ada", True)
     (base / "state.json").write_text(json.dumps({
         "tundra": {"state": "in a cycle", "since": now.strftime("%H:%M"), "model": "cloud claude-sonnet-5",
                    "usd_today": 0.42, "goal": "Controllare novembre", "next_check": "18:30",
                    "next_cycle": "a cycle is running and read its inbox when it began: this starts the next one once it ends"},
         "wisp": {"state": "idle", "model": "qwen3.6-35b", "next_cycle": "for wisp's next cycle, which this starts now"},
         "ada": {"state": "sleeping", "since": "until 18:30", "model": "qwen3.6-35b"}}, indent=1))
-    # The Model pane's Usage section (usage.py): tundra on the cloud model, earlier on a Codex plan; ada's calls on the
-    # Codex plan, and the plan's 5-hour and weekly windows as the runner saves them. Every instance here stays on the
-    # cloud model: a Codex model's effort choices would start the Mac's own Codex.
+    # The Usage pane (usage.py): tundra on the cloud model, earlier on a Codex plan; ada's calls on the
+    # Codex plan, and the plan's 5-hour and weekly windows as the runner saves them. Instances start on the cloud model.
     from supervisor import cloudllm
     cloud = cloudllm.CLOUD_MODELS[0]
     with (base / "sup" / "cloud_usage.jsonl").open("a") as f:
@@ -1084,6 +1102,27 @@ def seed(base: Path, web, web_chat, messages) -> None:
                                 "output_tokens": out, "cached_input_tokens": cached, "usd": usd,
                                 "unpriced": usd is None, "seconds": 5.0, "stop_reason": "tool_calls",
                                 "error": None}) + "\n")
+        # Thirty days of a busier history for ada, so the Usage pane's charts have a shape: a plan model most days,
+        # a cheap cloud model on some, a third now and then, a few failures, quiet weekends.
+        import random
+        rng = random.Random(7)
+        for day in range(1, 30):
+            weekend = (now - timedelta(days=day)).weekday() >= 5
+            for k in range(rng.randint(1, 3) if weekend else rng.randint(4, 12)):
+                model = "codex/gpt-6.2-sol" if k % 4 else (cloud if day % 3 else "openrouter/deepseek/deepseek-v4.1-flash")
+                prompt = rng.randint(40_000, 120_000)
+                f.write(json.dumps({"ts": ts(day * 1440 + rng.randint(0, 600)), "instance": "ada", "model": model,
+                                    "input_tokens": prompt, "output_tokens": rng.randint(100, 3_000),
+                                    "cached_input_tokens": int(prompt * rng.uniform(0.55, 0.97)),
+                                    "usd": None if model.startswith("codex/") else round(prompt * 2e-7, 6),
+                                    "unpriced": model.startswith("codex/"), "seconds": round(rng.uniform(2, 40), 1),
+                                    "stop_reason": "tool_calls",
+                                    "error": "timeout" if rng.random() < 0.06 else None}) + "\n")
+        for hour in range(1, 20, 2):
+            f.write(json.dumps({"ts": ts(hour * 60 + 5), "instance": "ada", "model": "codex/gpt-6.2-sol",
+                                "input_tokens": 60_000 + hour * 1_000, "output_tokens": 400,
+                                "cached_input_tokens": 50_000, "usd": None, "unpriced": True, "seconds": 8.0,
+                                "stop_reason": "tool_calls", "error": None}) + "\n")
     later = (now + timedelta(hours=3)).timestamp()
     (base / "sup" / "codex_rate.json").write_text(json.dumps({
         "used_percent": 23, "window_mins": 10080, "resets_at": (now + timedelta(days=4)).timestamp(),

@@ -6,6 +6,9 @@ import SwiftUI
 /// app does. Before pairing it holds General and Appearance only.
 enum SettingsPane: String, CaseIterable, Identifiable {
     case general, appearance, notifications, meetings, instances, server, serverKeys, device
+    #if os(iOS)
+    case location
+    #endif
 
     var id: String { rawValue }
 
@@ -22,6 +25,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .server: "Server"
         case .serverKeys: "Server keys"
         case .device: "This device"
+        #if os(iOS)
+        case .location: "Location"
+        #endif
         }
     }
 
@@ -36,6 +42,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .server: String(localized: "Server")
         case .serverKeys: String(localized: "Server keys")
         case .device: String(localized: "This device")
+        #if os(iOS)
+        case .location: String(localized: "Location")
+        #endif
         }
     }
 
@@ -49,6 +58,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .server: "server.rack"
         case .serverKeys: "key.fill"
         case .device: "laptopcomputer.and.iphone"
+        #if os(iOS)
+        case .location: "location.fill"
+        #endif
         }
     }
 
@@ -63,6 +75,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .server: .green
         case .serverKeys: .yellow
         case .device: .indigo
+        #if os(iOS)
+        case .location: .blue
+        #endif
         }
     }
 
@@ -79,6 +94,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
                        "iphone", "ipad", "phone", "tailscale", "demo"]
         case .serverKeys: ["keys", "token", "env", "api key", "secret"]
         case .device: ["pairing", "unpair", "forget", "name", "demo", "leave"]
+        #if os(iOS)
+        case .location: ["share", "permission", "places", "gps"]
+        #endif
         }
     }
 
@@ -114,6 +132,9 @@ struct SettingsView: View {
                 #else
                 false
                 #endif
+            #if os(iOS)
+            case .location: !session.isDemo
+            #endif
             case .serverKeys:
                 #if os(macOS)
                 serverKeys?.reach == .here
@@ -211,6 +232,9 @@ struct SettingsView: View {
                 EmptyView()
                 #endif
             case .device: if let session { DevicePane(session: session) }
+            #if os(iOS)
+            case .location: if session?.isPaired == true, session?.isDemo == false { LocationSettingsPane() }
+            #endif
             }
         }
         .navigationTitle(pane.name)

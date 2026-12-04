@@ -117,6 +117,10 @@ enum Design {
         static let composer: CGFloat = 24
         static let card: CGFloat = 10
         static let pill: CGFloat = 6
+        /// A legend or row swatch, and the chart callout's colour chips.
+        static let swatch: CGFloat = 2
+        /// A thin marker on a gauge (the pace tick).
+        static let tick: CGFloat = 1
     }
 
     enum Text {
@@ -311,6 +315,12 @@ struct ConversationRowState {
 
 /// Compact dates leave room for sidebar titles.
 enum SidebarStamp {
+    static func eventTime(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let style = Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).hour().minute()
+        if calendar.isDate(date, inSameDayAs: now) { return date.formatted(style) }
+        return date.formatted(style.weekday(.abbreviated))
+    }
+
     static func text(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
                                            to: calendar.startOfDay(for: now)).day
@@ -347,7 +357,15 @@ enum SidebarRowLabels {
         else if thread.state == "waiting" { status = "waiting" }
         else if thread.state == "replying" { status = "replying" }
         else { status = thread.failed == true ? "reply failed" : "idle" }
-        return [thread.title, thread.isPinned ? "pinned" : "", status, thread.unread ? "unread" : ""]
+        let event: String
+        if let meeting = thread.event {
+            if meeting.cancelled == true { event = String(localized: "cancelled event") }
+            else if meeting.upcoming() { event = String(localized: "event at \(SidebarStamp.eventTime(meeting.start))") }
+            else { event = String(localized: "event") }
+        } else {
+            event = ""
+        }
+        return [thread.title, event, thread.isPinned ? "pinned" : "", status, thread.unread ? "unread" : ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }

@@ -377,6 +377,9 @@ def process_next(engines) -> bool:
             filed = bool(alias and not row.get("account") and meetings.file_from_calendar(meeting_id, alias))
             if title and row.get("title_auto"):
                 meetings.name_from_calendar(meeting_id, title, alias if filed else row.get("account"))
+            if event:
+                from . import event_threads
+                meetings.link_event(meeting_id, event_threads.key(event))
             invited = [person for person in (event or {}).get("attendees") or [] if not person.get("resource")]
             people = [person["displayName"] for person in invited if person.get("displayName")]
             progress = Progress(row)

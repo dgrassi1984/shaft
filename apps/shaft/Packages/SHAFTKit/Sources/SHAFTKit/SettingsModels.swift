@@ -36,10 +36,19 @@ public struct InstanceSettings: Codable, Sendable, Equatable {
     public struct Model: Codable, Sendable, Equatable {
         public var value: String
         public var choices: [Choice]
+        public var backend: String?
+        public var backends: [Backend]?
+
+        public struct Backend: Codable, Sendable, Equatable {
+            public var id: String
+            public var label: String
+        }
 
         public struct Choice: Codable, Sendable, Equatable {
             public var model: String
             public var label: String
+            public var backend: String?
+            public var name: String?
         }
     }
 

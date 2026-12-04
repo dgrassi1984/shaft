@@ -168,6 +168,10 @@ private final class DemoState: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private let now = Date()
     private let names = ["tundra", "wisp", "ada"]
+    private let eventID = "ada-quarterly-review"
+    private var eventStart: Date { now.addingTimeInterval(2 * 3600) }
+    private var eventEnd: Date { eventStart.addingTimeInterval(3600) }
+    private var eventThreadsEnabled: Set<String> = ["ada"]
     private var feeds: [String: [String: Any]] = [:]
     private var order: [String: [String]] = [:]
     private var unread: Set<String> = ["wisp", "ada"]
@@ -206,6 +210,8 @@ private final class DemoState: @unchecked Sendable {
             from["can_clear"] = (from["items"] as? [Any])?.isEmpty == false
             feeds["\(name)-from"] = from
         }
+        order["ada"]?.append(eventID)
+        feeds[eventID] = DemoData.feed("ada", cid: eventID, title: "Quarterly review with Ann", at: now)
     }
 
     private func key(_ name: String, _ cid: String?) -> String {
@@ -214,19 +220,32 @@ private final class DemoState: @unchecked Sendable {
 
     private func chat(_ cid: String) -> [String: Any] { feeds[cid]?["chat"] as? [String: Any] ?? [:] }
 
-    /// The threads as the server lists them (§3.1): pinned first, the last pinned on top, then by last update.
+    /// The threads as the server lists them (§3.1): pinned first, then the upcoming event, then by last update.
     private func threadsJSON(_ name: String, now: Date) -> [String: Any] {
         let pins = threadPins[name, default: []].filter { self.order[name]?.contains($0) == true }
         let last = { (id: String) in self.feeds[id]?["last"] as? String ?? "" }
-        let rest = (order[name] ?? []).filter { !pins.contains($0) }.sorted { last($0) > last($1) }
-        return ["threads": (pins + rest).map { id -> [String: Any] in
+        let unpinned = (order[name] ?? []).filter { !pins.contains($0) }
+        let upcoming = Date() < eventEnd ? unpinned.filter { $0 == eventID } : []
+        let rest = unpinned.filter { !upcoming.contains($0) }.sorted { last($0) > last($1) }
+        return ["threads": (pins + upcoming + rest).map { id -> [String: Any] in
             let info = chat(id)
-            return ["id": id, "title": info["title"] ?? "New thread", "created": info["created"]!,
+            var row: [String: Any] = ["id": id, "title": info["title"] ?? "New thread", "created": info["created"]!,
                     "last": feeds[id]!["last"]!, "updated": feeds[id]!["last"]!, "pinned": pins.contains(id),
                     "line": "Explore a sample conversation", "state": info["state"]!,
                     "unread": unread.contains(name), "waiting": NSNull()]
+            if id == eventID {
+                row["event"] = ["start": DemoData.stamp(eventStart), "end": DemoData.stamp(eventEnd),
+                                "cancelled": false, "link": NSNull()] as [String: Any]
+            }
+            return row
         }, "from": ["line": name == "wisp" ? "A question for you" : "", "last": DemoData.stamp(now),
                      "unread": name == "wisp" && unread.contains(name)], "threads_rev": String(revision)]
+    }
+
+    private func accessJSON(_ name: String) -> [String: Any] {
+        ["instance": name, "browser": ["run": false], "web_search": false, "telegram": false,
+         "mail": [], "calendar": [], "drive": [], "chat": [], "google_accounts": [],
+         "event_threads": eventThreadsEnabled.contains(name)]
     }
 
     private func touch(_ cid: String) {
@@ -320,6 +339,15 @@ private final class DemoState: @unchecked Sendable {
             let action = parts.count == 3 ? parts[2] : ""
             let cid = key(name, (json["cid"] as? String) ?? value("cid"))
             switch (method, parts[0]) {
+            case ("GET", "access") where parts.count == 2:
+                return .json(accessJSON(name))
+            case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "event_threads":
+                switch json["action"] as? String {
+                case "grant": eventThreadsEnabled.insert(name)
+                case "revoke": eventThreadsEnabled.remove(name)
+                default: return .unavailable
+                }
+                return .json(accessJSON(name))
             case ("GET", "threads") where parts.count == 2:
                 return .json(threadsJSON(name, now: now))
             case ("POST", "threads") where parts.count == 3 && action == "pin":

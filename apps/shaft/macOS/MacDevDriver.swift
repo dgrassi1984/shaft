@@ -12,6 +12,8 @@ import SwiftUI
 ///     float                         keep the window above other apps' windows (shown, not in front)
 ///     open <instance>               show that chat
 ///     thread <n>                    show the n-th thread (from 1) of the instance shown, as a click on its row
+///     endit                         End it in the chat's ⋯ → Close thread, confirmed
+///     endrow <n>                    End it on the n-th thread's Close Thread in the sidebar, confirmed
 ///     key <combo>                   return, shift+return, option+return, cmd+return, option+down, cmd+., slash, …
 ///     type <text>                   type the text, a key at a time
 ///     select <text>                 select <text> in the first message that shows it (as a selection made there)
@@ -64,6 +66,8 @@ import SwiftUI
 ///                                   in memory, never written to the app's saved preferences
 ///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, instances,
 ///                                   server, serverKeys, device), drawn off screen at 760×560 to <name>.png
+///                                   (SHAFT_DEV_SETTINGS_HEIGHT sets a taller window); instancesettingsshot <instance>
+///                                   <pane> | <name> the same for an instance's settings
 ///     blocks                        log each code block and table: its frame and how wide its text is
 ///     scrollblock <n> <x>           scroll the n-th block sideways to x
 ///     wheelblock <n> <dx> <dy>      a wheel gesture over the n-th block's text; logs where the block and the feed went
@@ -147,6 +151,20 @@ enum MacDevDriver {
                 return log("no thread \(rest) for the instance shown")
             }
             state.open(ChatSelection(name, .thread(ids[index - 1])))
+        case "endit":
+            // What End it does in the chat's own ⋯ → Close thread (a SwiftUI dialog a script cannot press).
+            guard let screen = state.screen else { return log("no chat shown") }
+            await screen.endConfirmed()
+            log("endit: said=\(screen.chat.said ?? "-") error=\(screen.chat.actionError?.message ?? "-")")
+        case "endrow":
+            // What End it does on the sidebar's Close Thread of the n-th thread of the instance shown.
+            guard state.place == .chat, let store = state.store, let name = state.selection?.instance,
+                  let index = Int(rest), index > 0, let ids = store.threads(name)?.threads.map(\.id),
+                  ids.indices.contains(index - 1) else {
+                return log("no thread \(rest) for the instance shown")
+            }
+            let ended = ChatSelection(name, .thread(ids[index - 1]))
+            if let next = await store.end(ended), state.selection == ended { state.open(next) }
         case "wait":
             try? await Task.sleep(for: .seconds(Double(rest) ?? 1))
         case "key":
@@ -380,7 +398,9 @@ enum MacDevDriver {
                 root = AnyView(MacSettings(model: model, setup: delegate.setup, updates: delegate.updates))
             }
             UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
-            let offscreen = OffscreenWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 780, height: 600),
+            // SHAFT_DEV_SETTINGS_HEIGHT: a taller window, to draw a long pane (Usage) whole.
+            let height = Double(ProcessInfo.processInfo.environment["SHAFT_DEV_SETTINGS_HEIGHT"] ?? "") ?? 600
+            let offscreen = OffscreenWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 780, height: height),
                                             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                                             backing: .buffered, defer: false)
             offscreen.isReleasedWhenClosed = false

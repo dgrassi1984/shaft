@@ -26,6 +26,23 @@ struct UsageTests {
         #expect(windows[0].usedPercent == 41 && !windows[0].expired && windows[1].expired)
         #expect(windows[0].resets == Date(timeIntervalSince1970: 1796313794))
         #expect(usage.cap.spentTodayUsd == 0.25)
+        #expect(usage.allowances == nil)
+        #expect(usage.allowance?.backend == nil)
+        #expect(usage.allowance?.inUse == nil)
+    }
+
+    @Test func decodesCurrentAndOtherPlanAllowances() throws {
+        let payload = usageExample.replacingOccurrences(of: #""cap":"#, with: #"""
+            "allowances":[
+                {"kind":"plan","provider":"Codex","backend":"codex","in_use":true},
+                {"kind":"plan","provider":"Claude Code","backend":"claudecode","in_use":false}
+            ],"cap":
+            """#)
+        let usage = try SHAFTJSON.decoder().decode(InstanceUsage.self, from: Data(payload.utf8))
+        let allowances = try #require(usage.allowances)
+        #expect(allowances.map(\.provider) == ["Codex", "Claude Code"])
+        #expect(allowances.map(\.backend) == ["codex", "claudecode"])
+        #expect(allowances.map(\.inUse) == [true, false])
     }
 
     @Test func decodesAnOpenRouterCreditAndNoAllowance() throws {
@@ -40,5 +57,86 @@ struct UsageTests {
                 == ["999", "1k", "253.9k", "104.8M", "1.5B"])
         #expect(UsageWords.cost(usd: 0, priced: 0, plan: 3, unpriced: 1, equivalent: 0.5, equivalentCalls: 1)
                 == "3 plan calls, not billed ($0.50 at API prices) · 1 call with no price")
+    }
+
+    /// A server with the charts: 30 days and 24 hours, several models, plan windows with their elapsed share.
+    private func dashboard() throws -> InstanceUsage {
+        func counts(_ calls: Int, _ input: Int, _ cached: Int, _ out: Int, errors: Int = 0) -> String {
+            #""calls":\#(calls),"errors":\#(errors),"input_tokens":\#(input),"cached_tokens":\#(cached),"output_tokens":\#(out),"usd":0.0,"priced_calls":0,"plan_calls":\#(calls),"unpriced_calls":0,"api_equivalent_usd":0.0,"api_equivalent_calls":0,"seconds":\#(Double(calls) * 5),"timed_calls":\#(calls)"#
+        }
+        func model(_ name: String, _ calls: Int, _ input: Int, errors: Int = 0) -> String {
+            #"{"model":"\#(name)",\#(counts(calls, input, input / 2, 100, errors: errors))}"#
+        }
+        // Day 0..29: "big" every day (1000 tokens in), "mid" on the last 7 days only, "a", "b", "c" once each.
+        var days: [String] = []
+        for d in 0..<30 {
+            var models = [model("big", 1, 1000)]
+            if d >= 23 { models.append(model("mid", 2, 1600, errors: 1)) }
+            if d == 3 { models += [model("a", 1, 300), model("b", 1, 200), model("c", 1, 100)] }
+            let date = String(format: "2026-11-%02d", d + 1)
+            days.append(#"{"date":"\#(date)",\#(counts(models.count, 0, 0, 0)),"models":[\#(models.joined(separator: ","))]}"#)
+        }
+        let hours = (0..<24).map { h in
+            #"{"hour":"2026-11-30T\#(String(format: "%02d", h))",\#(counts(0, 0, 0, 0)),"models":[]}"#
+        }
+        var json = usageExample.replacing(#""unreadable_rows""#, with:
+            #""daily":[\#(days.joined(separator: ","))],"hourly":[\#(hours.joined(separator: ","))],"unreadable_rows""#)
+        json = json.replacing(#""resets_at":1796313794,"expired":false"#,
+                              with: #""resets_at":1796313794,"expired":false,"elapsed_percent":20.5"#)
+        return try SHAFTJSON.decoder().decode(InstanceUsage.self, from: Data(json.utf8))
+    }
+
+    @Test func modelColoursFollowThirtyDayTokensAndNeverRank() throws {
+        let usage = try dashboard()
+        // big: 30 × 1100; mid: 7 × 1700 (busier per day lately, still second over 30 days); then a, b, c.
+        #expect(usage.modelOrder == ["big", "mid", "a", "b", "c"])
+        #expect(usage.slot(of: "big") == 0 && usage.slot(of: "b") == 3 && usage.slot(of: "c") == nil)
+        #expect(usage.series(of: "c") == UsageDashboard.other)
+        // The week has only big and mid: their slots stay those of the month.
+        #expect(usage.byModel(.week).map(\.model) == ["mid", "big"])
+        #expect(usage.byModel(.week).map { usage.slot(of: $0.model) } == [1, 0])
+    }
+
+    @Test func rangesPickTheirBucketsAndModelSums() throws {
+        let usage = try dashboard()
+        #expect(usage.buckets(.today)?.count == 24 && usage.buckets(.week)?.count == 7 && usage.buckets(.month)?.count == 30)
+        #expect(usage.buckets(.week)?.first?.date == "2026-11-24")
+        let mid = try #require(usage.byModel(.week).first { $0.model == "mid" })
+        #expect(mid.calls == 14 && mid.errors == 7 && mid.inputTokens == 11200 && mid.timedCalls == 14)
+        #expect(mid.failurePercent == 50 && mid.cacheHitPercent == 50 && mid.averageSeconds == 5)
+        #expect(usage.byModel(.today).map(\.model) == ["mid", "big"])
+        #expect(usage.buckets(.week)?.last?.value(.calls, model: "mid") == 2)
+        #expect(usage.buckets(.week)?.last?.value(.tokens, model: "a") == 0)
+    }
+
+    @Test func olderServerFallsBackToPeriodsAndOwnAllowance() throws {
+        let usage = try SHAFTJSON.decoder().decode(InstanceUsage.self, from: Data(usageExample.utf8))
+        #expect(usage.daily == nil && usage.buckets(.week) == nil)
+        #expect(usage.byModel(.week).map(\.model) == ["codex/gpt-6.2-sol", "openrouter/deepseek/deepseek-v4.1-flash"])
+        // One model in the period: the whole period under the instance's model, not an empty list.
+        #expect(usage.byModel(.today).map(\.model) == ["codex/gpt-6.2-sol"])
+        #expect(usage.shownAllowances.map(\.provider) == ["Codex"])
+        #expect(usage.modelOrder.first == "codex/gpt-6.2-sol")
+    }
+
+    @Test func paceAndLevel() throws {
+        let windows = try #require(try dashboard().allowance?.windows)
+        #expect(windows[0].elapsedPercent == 20.5)
+        #expect(UsagePace.of(windows[0]) == .ahead)          // 41 % used, 20.5 % of the window gone
+        #expect(UsagePace.of(windows[1]) == .unknown)        // expired
+        var w = windows[0]
+        w.usedPercent = 25
+        #expect(UsagePace.of(w) == .onPace)
+        #expect([0, 69.9, 70, 89, 90, 100].map { UsageLevel.of(percent: $0) }
+                == [.normal, .normal, .warning, .warning, .critical, .critical])
+        #expect(UsageLevel.of(percent: 95, expired: true) == .stale)
+    }
+
+    @Test func dashboardWords() {
+        #expect(UsageDashboard.remaining(134 * 60) == "2 h 14 min")
+        #expect(UsageDashboard.remaining((3 * 1440 + 4 * 60) * 60) == "3 days 4 h")
+        #expect(UsageDashboard.remaining(-5) == "0 min")
+        #expect([nil, 0, 0.4, 61.6].map(UsageDashboard.percent) == ["—", "0%", "<1%", "62%"])
+        #expect(UsageDashboard.seconds(6.31) == "6.3 s" && UsageDashboard.seconds(72) == "1 min 12 s")
     }
 }
