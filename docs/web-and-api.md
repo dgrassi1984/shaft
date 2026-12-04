@@ -560,8 +560,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   show the reason. `secrets/`, `config.env`, `.git/`, `mail/` and `.browser/` are hidden and refused at every
   depth. Links, absolute paths and `..` are refused. Both routes require the tailnet login and paired browser.
   Folder zip downloads are not available),
-  **Access** (tools, cloud cap, jobs, shared folders,
-  mail, calendar, Drive, Google Chat, meetings and Shortcuts grants, Google accounts and re-login, battery, key names),
+  **Access** (channel, tools, limits, usage, jobs, Google account grants and sign-in, personal grants, shared folders,
+  Shortcuts, battery, key names),
   **Judge**, **Changes**, **Benchmarks**, **Cycles**,
   **Journal**, **Activity** (connections, plugins, jobs), with its actions and earlier chats.
 - **Artifacts** are interactive pages an instance makes and keeps up to date, such as a dashboard.
@@ -619,10 +619,14 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `?ts=<timestamp>` opens Planned, Did, Result, and Left, with separate second judgments and a raw transcript link.
   Missing duration or cost says "unknown"; an absent judgment says "not judged". Conversations retain the raw
   `/i/<name>/transcript?id=<id>` view.
-- **Access** lists read-only folders by their `shared/<label>/` references and lets you stop sharing one or all.
-  Mail grants cover a label or the whole mailbox, with a separate draft control. Access also has sections for
-  Drive, Google Chat, filed and unfiled meeting transcripts, and Shortcuts.
-- **Access Google accounts** lists each alias, address, OAuth client, granted scopes, login date, and missing operator scopes.
+- **Access** has one panel per Google account, sorted by alias (an account logged out since keeps its panel while it
+  still holds grants, so they can be revoked). Each panel shows the account address,
+  a summary of the instance's grants, and controls for Mail, Calendar, Drive, Google Chat, and Meetings.
+  Mail grants cover a label or the whole mailbox, with a separate draft control.
+  **Personal** contains Reminders, Event threads, the operator's location, meetings without an account, and notes
+  from Claude sessions. **Shared folders** lists read-only folders by their `shared/<label>/` references and lets the
+  operator stop sharing one or all. Shortcuts have their own panel.
+- **Sign-in** in each Google account panel shows the OAuth client, granted scopes, login date, and missing operator scopes.
   Missing scopes show the exact CLI login command and the client's Google Cloud Data Access setup steps.
   Calendar rows show whether they are writable. **Allow writing** and **Read only** change the stored grant by calendar ID.
   The grant form's **writable** checkbox grants reading, then writing. Writing requires `calendar.events` consent;
@@ -859,7 +863,11 @@ set by `SHAFT_APP_API_FIXTURES`.
 - **Settings and restarts.** `GET` and `POST /app/v1/settings/<name>` read or save one setting with `expect`;
   `/pause` and `/resume` share the web action. `GET /app/v1/services` shows API and scheduler status and the server's version.
   Instance settings have **General**, **Model**, **Usage**, **Voice**, **Access**, and **Server** panes, plus **Watches**
-  when the server offers watch settings. The Model pane picks the **Backend** first (Codex plan, Claude Code plan,
+  when the server offers watch settings. The **Access** pane has a card per Google account (its initial, alias,
+  address and a one-line summary of what it grants; open, it shows Mail, Drafts, Calendar, Drive, Google Chat and
+  Meetings for that account alone; with more than one account the cards start folded and stay as the operator left
+  them), then **Personal** (Event threads, Reminders, location, meetings without an account, notes from Claude),
+  **Shared folders** and **Shortcuts**. The Model pane picks the **Backend** first (Codex plan, Claude Code plan,
   OpenRouter, …) and then a model of that backend; the web config page groups `LLM_MODEL`'s choices the same way.
   The **Usage** pane reads `GET /app/v1/usage/<name>` ([the contract](app-api.md#153-usage)): a card per plan (the
   instance's own and the others it could switch to) with each window's gauge, a pace tick and its reset, then the

@@ -412,7 +412,7 @@ def saved_row(verb: str, form: dict) -> Html:
         return web_config.orders_panel(name)
     if verb in web_config.VERBS:
         row = form["limit"] if verb == "limit" else verb
-        return web_config.access_page(name, web_config.access(name), row)
+        return web_config.access_page(name, web_config.access(name), row, alias=form.get("alias", "").strip())
     raise ValueError(f"no saved row for {verb}")
 
 

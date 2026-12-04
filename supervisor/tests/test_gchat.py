@@ -893,13 +893,13 @@ class ChatGrantsTest(unittest.TestCase):
     def test_web_form_confirms_every_conversation_and_revoke_deletion(self):
         from supervisor import web_config
         from supervisor.tests.test_web_config import ACCESS
-        page = str(web_config.access_page('wisp', dict(ACCESS, gchat=[{'account': 'work'}]), 'gchat'))
+        page = str(web_config.access_page('wisp', dict(ACCESS, gchat=[{'account': 'work'}]), 'gchat', alias='work'))
         self.assertIn('read every Google Chat conversation on this account?', page)
         self.assertIn('Downloads are deleted on revoke.', page)
         self.assertIn('data-post="/action/gchat" data-confirm=', page)
         self.assertIn('data-check="Access"', page)
         self.assertIn('name="op" value="revoke"', page)
-        self.assertIn('name="op" value="off"', page)
+        self.assertNotIn('name="op" value="off"', page)
         self.assertNotIn('type="checkbox"', page)
 
     def test_show_and_list_grants(self):

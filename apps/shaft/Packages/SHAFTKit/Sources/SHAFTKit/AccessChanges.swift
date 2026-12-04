@@ -72,6 +72,42 @@ public enum AccessChanges {
         [.chat(alias: alias, action: on ? "grant" : "revoke")]
     }
 
+    /// The accounts to show: those signed in, then any alias that still holds a grant though it is no longer signed in
+    /// (address empty), so that grant stays visible and can be revoked.
+    public static func accounts(current: AccessResponse) -> [AccessResponse.GoogleAccount] {
+        let signedIn = Set(current.googleAccounts.map(\.alias))
+        let held = current.mail.map(\.account) + current.calendar.map(\.account) + current.drive.map(\.account)
+            + current.chat.map(\.account) + (current.meetings ?? []).map(\.account)
+        let orphans = Set(held).subtracting(signedIn).sorted()
+        return current.googleAccounts + orphans.map { AccessResponse.GoogleAccount(alias: $0, address: "", scopes: []) }
+    }
+
+    /// What one Google account grants, as short parts in the order its rows show them (Mail, Calendar, Drive, Chat,
+    /// Meetings); empty when it grants nothing. The account card's header line, open or folded.
+    public static func summary(alias: String, current: AccessResponse) -> [String] {
+        var parts: [String] = []
+        let mail = current.mail.filter { $0.account == alias }
+        if !mail.isEmpty {
+            let labels = mail.filter { !$0.isWholeMailbox }.count
+            let base = mail.contains(where: \.isWholeMailbox) ? "Whole mailbox"
+                : labels == 1 ? "Mail: 1 label" : "Mail: \(labels) labels"
+            parts.append(mail.contains(where: \.draft) ? base + " + drafts" : base)
+        }
+        let calendars = current.calendar.filter { $0.account == alias }
+        if !calendars.isEmpty {
+            let base = calendars.count == 1 ? "1 calendar" : "\(calendars.count) calendars"
+            parts.append(calendars.contains(where: \.write) ? base + " (can change events)" : base)
+        }
+        switch driveReach(alias: alias, current: current) {
+        case .off: break
+        case .own: parts.append("Drive: its own files")
+        case .all: parts.append("Drive: also shared files")
+        }
+        if current.chat.contains(where: { $0.account == alias }) { parts.append("Google Chat") }
+        if current.meetings?.contains(where: { $0.account == alias }) == true { parts.append("Meetings") }
+        return parts
+    }
+
     private static func mailChange(_ grant: AccessResponse.MailGrant, action: String,
                                    writable: Bool = false) -> AccessGrant {
         if grant.isWholeMailbox {

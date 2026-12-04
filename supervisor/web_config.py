@@ -630,8 +630,152 @@ def usage_panel(u: dict) -> Html:
              breakdowns=join(breakdowns), unreadable=unreadable)
 
 
-def access_page(name: str, a: dict, row: str = "") -> Html:
+_GOOGLE_GRANTS = {"mail": "Mail", "calendar": "Calendar", "gdrive": "Drive",
+                  "gchat": "Google Chat", "meetings": "Meetings"}
+
+
+def _account_grants(alias: str, a: dict, kind: str) -> list[dict]:
+    return [g for g in a.get(kind, []) if g["account"] == alias]
+
+
+def account_summary(alias: str, a: dict) -> str:
+    """Summarize the instance's grants for one Google account."""
+    parts = []
+    mail = _account_grants(alias, a, "mail")
+    if mail:
+        labels = "label" if len(mail) == 1 else "labels"
+        scope = "Whole mailbox" if any(g["label"] == "*" for g in mail) else f"Mail: {len(mail)} {labels}"
+        parts.append(scope + (" + drafts" if any(g.get("draft") for g in mail) else ""))
+    calendars = _account_grants(alias, a, "calendar")
+    if calendars:
+        noun = "calendar" if len(calendars) == 1 else "calendars"
+        writable = " (can change events)" if any(g.get("write") for g in calendars) else ""
+        parts.append(f"{len(calendars)} {noun}{writable}")
+    drive = _account_grants(alias, a, "gdrive")
+    if drive:
+        parts.append("Drive: also shared files" if any(g["reach"] == "all" for g in drive) else "Drive: its own files")
+    if _account_grants(alias, a, "gchat"):
+        parts.append("Google Chat")
+    if _account_grants(alias, a, "meetings"):
+        parts.append("Meetings")
+    return " · ".join(parts) or "Nothing granted"
+
+
+def _grant_block(id: str, title: str, body: Html) -> Html:
+    return h('<div class="grant-block" data-row id="{id}"><h3>{title}</h3>{body}</div>',
+             id=id, title=title, body=body)
+
+
+def _grant_list(rows: list[Html]) -> Html:
+    return h('<ul class="lines">{r}</ul>', r=join(rows)) if rows else h('<p class="dim">none</p>')
+
+
+def _scoped_access(n: str, kind: str, items: list[dict], account_field: Html) -> Html:
+    what_key, what_label = ("label", "label") if kind == "mail" else ("calendar", "name")
+    rows = [h('<li>{acct}/{label} {w} {b}</li>', acct=g["account"],
+              label="(whole mailbox)" if kind == "mail" and g[what_label] == "*" else g[what_label],
+              w=(join([h('<span>{s}</span>', s="writable" if g.get("write") else "read only"),
+                       button("calendar", "Read only" if g.get("write") else "Allow writing",
+                              (f"Make {n}'s calendar {g['account']}/{g['name']} read only? " if g.get("write")
+                               else f"Allow {n} to write to {g['account']}/{g['name']}? ") + WRITE_CONFIRM,
+                              {"name": n, "op": "revoke-write" if g.get("write") else "grant-write",
+                               "alias": g["account"], "what": g["calendar"]}, cls="small")])
+                 if kind == "calendar" else join([
+                     h('<span>{s}</span>', s="drafts" if g.get("draft") else "read only"),
+                     button("mail", "Read only" if g.get("draft") else "Allow drafts",
+                            (f"Make {n}'s mail {g['account']}/{g['label']} read only?"
+                             if g.get("draft") else
+                             f"Allow {n} to leave drafts for {g['account']}/{g['label']}? This never allows sending."),
+                            {"name": n, "op": "revoke-draft" if g.get("draft") else "grant-draft",
+                             "alias": g["account"], **_mail_scope(g["label"])}, cls="small")])),
+              b=button(kind, "Revoke", f"revoke {n}'s {kind} grant {g['account']}/{g[what_label]}? From its next "
+                       f"{kind} call.", {"name": n, "op": "revoke", "alias": g["account"],
+                                         **(_mail_scope(g[what_key]) if kind == "mail" else {"what": g[what_key]})},
+                       cls="small")) for g in items]
+    grant = h('<form class="act" data-post="/action/{k}" data-confirm="Let {n} read this {thing}? The check is '
+              'made by the CLI. {confirm}"{a}><input type="hidden" name="name" value="{n}"><input type="hidden" name="op" '
+              'value="grant">{account}<input name="what" '
+              'placeholder="{ph}" aria-label="{thing}"{req}>{writable}<button type="submit" class="small">Grant</button>'
+              '</form>', k=kind, n=n, account=account_field, thing="label" if kind == "mail" else "calendar",
+              req=Html("") if kind == "mail" else Html(" required"),
+              ph="label" if kind == "mail" else "primary, a title or an ID",
+              confirm=WRITE_CONFIRM if kind == "calendar" else "With whole mailbox ticked it reads every thread.",
+              writable=Html('<label><input type="checkbox" name="writable" value="1">writable</label>')
+                       if kind == "calendar" else Html('<label><input type="checkbox" name="all" value="1">whole '
+                                                       'mailbox (no label: every thread but drafts, trash and '
+                                                       'spam)</label>'),
+              a=post_attrs("Access", actions.RUN_NOW_S))
+    return _grant_list(rows) + grant
+
+
+def _google_grant_block(n: str, a: dict, kind: str, alias: str) -> Html:
+    items = _account_grants(alias, a, kind)
+    account_field = h('<input type="hidden" name="alias" value="{alias}">', alias=alias)
+    block_id, title = f"access-{kind}-{alias}", _GOOGLE_GRANTS[kind]
+    if kind in ("mail", "calendar"):
+        return _grant_block(block_id, title, _scoped_access(n, kind, items, account_field))
+    if kind == "gdrive":
+        rows = [h('<li>{alias} ({reach}) {b}</li>', alias=g["account"], reach=g["reach"],
+                  b=button("gdrive", "Revoke", f"revoke {n}'s Drive grant {g['account']} and delete its copies?",
+                           {"name": n, "op": "revoke", "alias": g["account"]}, cls="small")) for g in items]
+        grant = h('<form class="act" data-post="/action/gdrive" data-confirm="Let {n} read this Google Drive account? '
+                  'If everything is ticked, files shared by strangers also reach the instance."{a}>'
+                  '<input type="hidden" name="name" value="{n}"><input type="hidden" name="op" value="grant">'
+                  '{account}<label><input type="checkbox" name="all" value="1">everything, including files shared '
+                  'from outside</label><button type="submit" class="small">Grant</button></form>',
+                  n=n, account=account_field, a=post_attrs("Access", actions.RUN_NOW_S))
+    elif kind == "gchat":
+        rows = [h('<li>{alias} {b}</li>', alias=g["account"],
+                  b=button("gchat", "Revoke", f"revoke {n}'s Chat grant {g['account']} and delete its copies?",
+                           {"name": n, "op": "revoke", "alias": g["account"]}, cls="small")) for g in items]
+        grant = h('<form class="act" data-post="/action/gchat" data-confirm="Let {n} read every Google Chat conversation '
+                  'on this account? Downloads are deleted on revoke."{a}>'
+                  '<input type="hidden" name="name" value="{n}"><input type="hidden" name="op" value="grant">'
+                  '{account}<button type="submit" class="small">Grant</button></form>',
+                  n=n, account=account_field, a=post_attrs("Access", actions.RUN_NOW_S))
+    else:
+        rows = [h('<li>{alias} {b}</li>', alias=g["account"],
+                  b=button("meetings", "Revoke", f"Revoke the meeting grant for {g['account']}?",
+                           {"name": n, "op": "revoke", "alias": g["account"]}, cls="small")) for g in items]
+        grant = h('<form class="act" data-post="/action/meetings" '
+                  'data-confirm="Let {n} read transcripts filed under this account?"{a}>'
+                  '<input type="hidden" name="name" value="{n}"><input type="hidden" name="op" value="grant">'
+                  '{account}<button type="submit" class="small">Grant</button></form>',
+                  n=n, account=account_field, a=post_attrs("Access", actions.RUN_NOW_S))
+    return _grant_block(block_id, title, _grant_list(rows) + grant)
+
+
+def _account_summary_line(alias: str, a: dict) -> Html:
+    return h('<p class="dim" id="access-summary-{alias}">{summary}</p>', alias=alias, summary=account_summary(alias, a))
+
+
+def _google_access(name: str, a: dict) -> Html:
+    # An account logged out since keeps its grants (the CLI still lists and revokes them): its panel stays, so they
+    # remain visible and revocable here.
+    held = {g["account"] for kind in _GOOGLE_GRANTS for g in a.get(kind, []) if g["account"] is not None}
+    aliases = sorted(set(a["accounts"]) | held)
+    if not aliases:
+        return h('<section class="panel"><h2>Google accounts</h2><p class="dim">No Google account logged in: '
+                 '<code>shaft google login …</code> in your terminal.</p></section>')
+    panels = []
+    for alias in aliases:
+        data = a.get("google_accounts", {}).get(alias)
+        signin = (google_accounts(name, {alias: data}) if data is not None else
+                  h('<p class="dim">Not logged in: <code>shaft google login {alias} …</code> in your terminal.</p>',
+                    alias=alias))
+        panels.append(h('<section class="panel" id="access-google-{alias}"><h2>{alias} '
+                        '<span class="dim">{address}</span></h2>{summary}{grants}{signin}</section>',
+                        alias=alias, address=(data or {}).get("address") or "not logged in",
+                        summary=_account_summary_line(alias, a),
+                        grants=join(_google_grant_block(name, a, kind, alias) for kind in _GOOGLE_GRANTS),
+                        signin=_grant_block(f"access-sign-in-{alias}", "Sign-in", signin)))
+    return join(panels)
+
+
+def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> Html:
     from .web_actions import tool_switches
+    if alias and row in _GOOGLE_GRANTS:
+        return _google_grant_block(name, a, row, alias) + _account_summary_line(alias, a)
     n = name
     cap = h('<div data-row><div class="kv">'
         '<div class="row"><span class="label">cloud cap</span><span>${cap} a day {capd} · spent today ${spent}</span>'
@@ -666,99 +810,6 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                     a=post_attrs("Access", actions.RUN_NOW_S)),
                   button("share", "Stop sharing all", f"stop sharing every folder with {n}?",
                          {"name": n, "folder": "off"}, cls="small") if len(folders) > 1 else Html("")])
-    accounts = a["accounts"]
-    acct_opts = join(h('<option value="{x}">{x}</option>', x=x) for x in accounts)
-
-    def grants(kind: str, items: list[dict], what_key: str, what_label: str) -> Html:
-        rows = [h('<li>{acct}/{label} {w} {b}</li>', acct=g["account"],
-                  label="(whole mailbox)" if kind == "mail" and g[what_label] == "*" else g[what_label],
-                  w=(join([h('<span>{s}</span>', s="writable" if g.get("write") else "read only"),
-                           button("calendar", "Read only" if g.get("write") else "Allow writing",
-                                  (f"Make {n}'s calendar {g['account']}/{g['name']} read only? " if g.get("write")
-                                   else f"Allow {n} to write to {g['account']}/{g['name']}? ") + WRITE_CONFIRM,
-                                  {"name": n, "op": "revoke-write" if g.get("write") else "grant-write",
-                                                  "alias": g["account"], "what": g["calendar"]}, cls="small")])
-                     if kind == "calendar" else join([
-                         h('<span>{s}</span>', s="drafts" if g.get("draft") else "read only"),
-                         button("mail", "Read only" if g.get("draft") else "Allow drafts",
-                                (f"Make {n}'s mail {g['account']}/{g['label']} read only?"
-                                 if g.get("draft") else
-                                 f"Allow {n} to leave drafts for {g['account']}/{g['label']}? This never allows sending."),
-                                {"name": n, "op": "revoke-draft" if g.get("draft") else "grant-draft",
-                                 "alias": g["account"], **_mail_scope(g["label"])}, cls="small")])),
-                  b=button(kind, "Revoke", f"revoke {n}'s {kind} grant {g['account']}/{g[what_label]}? From its next "
-                           f"{kind} call.", {"name": n, "op": "revoke", "alias": g["account"],
-                                             **(_mail_scope(g[what_key]) if kind == "mail" else {"what": g[what_key]})},
-                           cls="small")) for g in items]
-        grant = (h('<form class="act" data-post="/action/{k}" data-confirm="Let {n} read this {thing}? The check is '
-                   'made by the CLI. {confirm}"{a}><input type="hidden" name="name" value="{n}"><input type="hidden" name="op" '
-                   'value="grant"><select name="alias" aria-label="account">{o}</select><input name="what" '
-                   'placeholder="{ph}" aria-label="{thing}"{req}>{writable}<button type="submit" class="small">Grant</button>'
-                   '</form>', k=kind, n=n, o=acct_opts, thing="label" if kind == "mail" else "calendar",
-                   req=Html("") if kind == "mail" else Html(" required"),
-                   ph="label" if kind == "mail" else "primary, a title or an ID",
-                   confirm=WRITE_CONFIRM if kind == "calendar" else "With whole mailbox ticked it reads every thread.",
-                   writable=Html('<label><input type="checkbox" name="writable" value="1">writable</label>')
-                            if kind == "calendar" else Html('<label><input type="checkbox" name="all" value="1">whole '
-                                                            'mailbox (no label: every thread but drafts, trash and '
-                                                            'spam)</label>'),
-                   a=post_attrs("Access", actions.RUN_NOW_S))
-                 if accounts else h('<p class="dim">No Google account logged in: <code>shaft google login …</code> in '
-                                    'your terminal.</p>'))
-        off = button(kind, f"Revoke all {kind}", f"revoke every {kind} grant of {n}?", {"name": n, "op": "off"},
-                     "" if items else "none granted", cls="small")
-        return join([h('<ul class="lines">{r}</ul>', r=join(rows)) if rows else h('<p class="dim">none</p>'), grant, off])
-
-    drive_items = a.get("gdrive", [])
-    drive_rows = [h('<li>{alias} ({reach}) {b}</li>', alias=g["account"], reach=g["reach"],
-                    b=button("gdrive", "Revoke", f"revoke {n}'s Drive grant {g['account']} and delete its copies?",
-                             {"name": n, "op": "revoke", "alias": g["account"]}, cls="small")) for g in drive_items]
-    drive_grant = (h('<form class="act" data-post="/action/gdrive" data-confirm="Let {n} read this Google Drive account? '
-                     'If everything is ticked, files shared by strangers also reach the instance."{a}>'
-                     '<input type="hidden" name="name" value="{n}"><input type="hidden" name="op" value="grant">'
-                     '<select name="alias" aria-label="account">{o}</select>'
-                     '<label><input type="checkbox" name="all" value="1">everything, including files shared from outside'
-                     '</label><button type="submit" class="small">Grant</button></form>',
-                     n=n, o=acct_opts, a=post_attrs("Access", actions.RUN_NOW_S)) if accounts else
-                   h('<p class="dim">No Google account logged in: <code>shaft google login …</code> in your terminal.</p>'))
-    drive_access = join([h('<ul class="lines">{r}</ul>', r=join(drive_rows)) if drive_rows else
-                         h('<p class="dim">none</p>'), drive_grant,
-                         button("gdrive", "Revoke all Drive", f"revoke every Drive grant of {n} and delete its copies?",
-                                {"name": n, "op": "off"}, "" if drive_items else "none granted", cls="small")])
-
-    chat_items = a.get("gchat", [])
-    chat_rows = [h('<li>{alias} {b}</li>', alias=g["account"],
-                    b=button("gchat", "Revoke", f"revoke {n}'s Chat grant {g['account']} and delete its copies?",
-                             {"name": n, "op": "revoke", "alias": g["account"]}, cls="small")) for g in chat_items]
-    chat_grant = (h('<form class="act" data-post="/action/gchat" data-confirm="Let {n} read every Google Chat conversation on this account? '
-                     'Downloads are deleted on revoke."{a}>'
-                     '<input type="hidden" name="name" value="{n}"><input type="hidden" name="op" value="grant">'
-                     '<select name="alias" aria-label="account">{o}</select>'
-                     '<button type="submit" class="small">Grant</button></form>',
-                     n=n, o=acct_opts, a=post_attrs("Access", actions.RUN_NOW_S)) if accounts else
-                   h('<p class="dim">No Google account logged in: <code>shaft google login …</code> in your terminal.</p>'))
-    chat_access = join([h('<ul class="lines">{r}</ul>', r=join(chat_rows)) if chat_rows else
-                         h('<p class="dim">none</p>'), chat_grant,
-                         button("gchat", "Revoke all Chat", f"revoke every Chat grant of {n} and delete its copies?",
-                                {"name": n, "op": "off"}, "" if chat_items else "none granted", cls="small")])
-
-    meeting_rows = [h('<li>{alias} {b}</li>', alias=g["account"],
-                      b=button("meetings", "Revoke", f"Revoke the meeting grant for {g['account']}?",
-                               {"name": n, "op": "revoke", "alias": g["account"]}, cls="small"))
-                    for g in a.get("meetings", []) if g["account"] is not None]
-    op = "revoke" if {"account": None} in a.get("meetings", []) else "grant"
-    meeting_rows.append(h('<li>Unfiled meetings {b}</li>',
-                          b=button("meetings", op.title(), f"{op.title()} access to unfiled meetings for {n}?",
-                                   {"name": n, "op": op, "unfiled": "1"}, cls="small")))
-    meeting_grant = (h('<form class="act" data-post="/action/meetings" '
-                       'data-confirm="Let {n} read transcripts filed under this account?"{a}>'
-                       '<input type="hidden" name="name" value="{n}"><input type="hidden" name="op" value="grant">'
-                       '<select name="alias" aria-label="account">{o}</select>'
-                       '<button type="submit" class="small">Grant</button></form>',
-                       n=n, o=acct_opts, a=post_attrs("Access", actions.RUN_NOW_S)) if accounts else
-                     h('<p class="dim">No Google account logged in.</p>'))
-    meeting_access = join([h('<ul class="lines">{r}</ul>', r=join(meeting_rows)), meeting_grant])
-
     shortcut_rows = [h('<li>{s}{gone} {b}</li>', s=g["name"],
                        gone=" (no longer on this Mac)" if g["present"] is False else "",
                        b=button("shortcuts", "Revoke", f"Stop {n} running the shortcut {g['name']}?",
@@ -815,6 +866,20 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                f"{'Stop' if location_on else 'Let'} {n} {'seeing' if location_on else 'see'} where you are?",
                {"name": n, "op": "off" if location_on else "on"}, cls="small")])
 
+    unfiled_op = "revoke" if {"account": None} in a.get("meetings", []) else "grant"
+    unfiled = h('<ul class="lines"><li>Unfiled meetings {b}</li></ul>',
+                b=button("meetings", unfiled_op.title(), f"{unfiled_op.title()} access to unfiled meetings for {n}?",
+                         {"name": n, "op": unfiled_op, "unfiled": "1"}, cls="small"))
+    personal = {
+        "reminders": ("Reminders", reminder_access),
+        "event-threads": ("Event threads", event_access),
+        "location": ("Your location", location_access),
+        "meetings": ("Meetings without an account", unfiled),
+        "claude-notes": ("Notes from your Claude sessions", claude_access),
+    }
+    if row in personal:
+        return _grant_block(f"access-personal-{row}", *personal[row])
+
     bat_op = "on" if a["battery_off"] else "off"
     battery = join([h('<p>The capability battery is <b>{s}</b> for {n}.</p>', s="off" if a["battery_off"] else "on",
                       n=n),
@@ -833,29 +898,28 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                       for v in ("auto", "web", "telegram")))])
     if row == "cloud-cap":
         return cap
-    sections = [("channel", "Where it reaches you (shaft channel)", reach),
-                ("", "Supervisor tools (shaft tools)", tool_switches(n, set(a["tools_off"]))),
-                ("", "Limits (shaft limits)", cap),
-                *([("", "Model usage", usage_panel(a["usage"]))] if a.get("usage") and not row else []),
-                ("jobs", "Scheduled jobs (shaft jobs)", jobs),
-                ("share", "Shared folders (shaft share)", share),
-                ("mail", "Your mail it may read (shaft mail)", grants("mail", a["mail"], "label", "label")),
-                ("calendar", "Your calendars (shaft calendar)", grants("calendar", a["calendar"], "calendar", "name")),
-                ("gdrive", "Your Drive it may read (shaft gdrive)", drive_access),
-                ("gchat", "Your Google Chat it may read (shaft gchat)", chat_access),
-                ("meetings", "Meeting transcripts it may read (shaft meetings)", meeting_access),
-                ("shortcuts", "Your Shortcuts it may run (shaft shortcuts)", shortcut_access),
-                ("claude-notes", "Notes from your Claude sessions (shaft claude-notes)", claude_access),
-                ("reminders", "Reminders (shaft reminders)", reminder_access),
-                ("event-threads", "Event threads (shaft event-threads)", event_access),
-                ("location", "Your location (shaft location)", location_access),
-                ("", "Google accounts", google_accounts(n, a.get("google_accounts", {}))),
-                ("battery-switch", "Capability battery", battery),
-                ("", "Its own keys (shaft secret): names only", join([keys, h(
-                    '<p class="dim">Set or delete a key in your terminal: <code>shaft secret {n} set &lt;key&gt; '
-                    '--hosts …</code>. A value never passes through this page.</p>', n=n)]))]
-    return join(h('<section class="panel"{swap}><h2>{t}</h2>{b}</section>',
-                  swap=Html(" data-row") if key else "", t=t, b=b) for key, t, b in sections if not row or key == row)
+
+    def panels(sections) -> Html:
+        return join(h('<section class="panel"{swap}><h2>{t}</h2>{b}</section>',
+                      swap=Html(" data-row") if key else "", t=t, b=b)
+                    for key, t, b in sections if not row or key == row)
+
+    first = panels([("channel", "Where it reaches you (shaft channel)", reach),
+                    ("", "Supervisor tools (shaft tools)", tool_switches(n, set(a["tools_off"]))),
+                    ("", "Limits (shaft limits)", cap),
+                    *([("", "Model usage", usage_panel(a["usage"]))] if a.get("usage") and not row else []),
+                    ("jobs", "Scheduled jobs (shaft jobs)", jobs)])
+    last = panels([("share", "Shared folders (shaft share)", share),
+                   ("shortcuts", "Your Shortcuts it may run (shaft shortcuts)", shortcut_access),
+                   ("battery-switch", "Capability battery", battery),
+                   ("", "Its own keys (shaft secret): names only", join([keys, h(
+                       '<p class="dim">Set or delete a key in your terminal: <code>shaft secret {n} set &lt;key&gt; '
+                       '--hosts …</code>. A value never passes through this page.</p>', n=n)]))])
+    if row:
+        return first + last
+    personal_panel = h('<section class="panel"><h2>Personal</h2>{blocks}</section>',
+                       blocks=join(_grant_block(f"access-personal-{key}", *part) for key, part in personal.items()))
+    return join([first, _google_access(n, a), personal_panel, last])
 
 
 def _shortcuts(name: str) -> dict:

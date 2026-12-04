@@ -30,7 +30,7 @@ fakes is what lies outside the web service, as supervisor/tests/test_app_api.py 
   service record (never launchd); `telegram pair --json` issues a real code on this folder, and the fixture "sends" it
   to the bot PAIR_AFTER_S (3 s) later, so the wizard sees the pairing land.
 - Google (§18.6–18.7): never Google. The app runs `shaft google client|login` itself, against the installed server, which
-  a fixture run has not: `act google [address]` stands in for that login, writing an account `google` (a fake token) on
+  a fixture run has not: `act google [address [alias]]` stands in for that login, writing an account `google` (or that alias; a fake token) on
   this folder. Its labels and calendars are GOOGLE_LABELS and GOOGLE_CALENDARS; `mail|calendar|gdrive|gchat <n> grant`
   and their revokes run the real grant setters here, refusing a label or calendar the account does not have, and a
   label whose name contains "Refused" (to drive the wizard's first-failure stop).
@@ -1231,9 +1231,10 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
     elif what == "google":                             # the app's local `shaft google login`, which a fixture run has not
         from supervisor import google
         address = args[0] if args else ME
-        google._save_account("google", {"address": address, "client": "google", "refresh_token": "fixture",
-                                        "scope": " ".join(google.SCOPES), "created": now})
-        print(f"Google account google is {address} (fixture: every scope, a fake token)")
+        alias = args[1] if len(args) > 1 else "google"     # a second alias: the Access pane's cards for two accounts
+        google._save_account(alias, {"address": address, "client": "google", "refresh_token": "fixture",
+                                     "scope": " ".join(google.SCOPES), "created": now})
+        print(f"Google account {alias} is {address} (fixture: every scope, a fake token)")
     elif what == "meeting":                            # Listen finishing a meeting (or failing it), or a speaker proposal
         _act_meeting(base, args)
     elif what == "reminder":                           # an instance's reminder falling due now, notifying the operator

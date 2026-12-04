@@ -7,7 +7,7 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
-from supervisor import actions, opconfig, web, web_config
+from supervisor import actions, google, opconfig, web, web_config
 from supervisor.tests.test_web_actions import ActionsTest
 
 FIELDS = [{"key": "LLM_MODEL", "set": True, "value": "openrouter/xiaomi/mimo-v2.6-pro", "default": "bonsai",
@@ -24,7 +24,10 @@ ACCESS = {"channel": "web", "channel_now": "telegram", "channel_why": "the opera
                                                                   {"label": "Notes", "path": "/Users/example/Notes"}],
           "mail": [{"account": "work", "label": "AssistantAccess"}],
           "calendar": [{"account": "home", "calendar": "abc@group.calendar.google.com", "name": "the operator's Cal"}],
-          "accounts": ["work", "home"], "battery_off": True,
+          "accounts": ["work", "home"],
+          "google_accounts": {alias: {"address": f"{alias}@example.com", "scope": " ".join(google.SCOPES)}
+                              for alias in ("work", "home")},
+          "battery_off": True,
           "keys": ["github: hosts api.github.com · Authorization Bearer · stored 2026-10-14 09:00"]}
 
 
@@ -174,7 +177,8 @@ class ConfigPagesTest(ActionsTest):
         self.assertGreaterEqual(int(got.group(1)), actions.RUN_NOW_S)
 
     def test_the_access_page_shows_every_grant_and_key_names_only(self):
-        with mock.patch.object(web_config, "access", return_value=ACCESS):
+        with mock.patch.object(web_config, "access", return_value=ACCESS), \
+                mock.patch("supervisor.core.secrets_env", return_value={}):
             body = self.page("/i/wisp/access")
         for want in ("$15.00 a day (yours)", "spent today $3.03", "watcher: every 15 min",
                      "/Users/example/Shared", "as shared/Notes/", "/Users/example/Notes", "Stop sharing all", "work/AssistantAccess", "home/the operator&#x27;s Cal", "battery is <b>off</b>",
@@ -186,7 +190,19 @@ class ConfigPagesTest(ActionsTest):
             self.assertIn(want, body)
 
     def test_every_new_tab_is_linked(self):
-        with mock.patch.object(web_config, "access", return_value=ACCESS):
+        # No account signed in and no grant left on one (a logged-out alias holding grants keeps its panel instead)
+        none = dict(ACCESS, accounts=[], google_accounts={}, mail=[], calendar=[], gdrive=[], gchat=[], meetings=[])
+        with mock.patch.object(web_config, "access", return_value=none):
             body = self.page("/i/wisp/access")
         for href in ("/i/wisp/config", "/i/wisp/drive", "/i/wisp/access"):
             self.assertIn(f'href="{href}"', body)
+
+    def test_access_without_google_accounts(self):
+        # No account signed in and no grant left on one (a logged-out alias holding grants keeps its panel instead)
+        none = dict(ACCESS, accounts=[], google_accounts={}, mail=[], calendar=[], gdrive=[], gchat=[], meetings=[])
+        with mock.patch.object(web_config, "access", return_value=none):
+            body = self.page("/i/wisp/access")
+        self.assertEqual(body.count("<h2>Google accounts</h2>"), 1)
+        self.assertIn("No Google account logged in: <code>shaft google login …</code> in your terminal.", body)
+        self.assertIn('<h2>Personal</h2><div class="grant-block" data-row', body)
+        self.assertNotIn('id="access-google-', body)

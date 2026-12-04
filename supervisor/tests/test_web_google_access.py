@@ -131,10 +131,10 @@ class GoogleAccessTest(ActionsTest):
 
     def test_scope_display_setup_and_real_login_command(self):
         a = copy.deepcopy(ACCESS)
-        a["google_accounts"] = {"work": self.original}
+        a["google_accounts"]["work"] = self.original
         self.env.clear()
         body = str(web_config.access_page("wisp", a))
-        for want in ("Google accounts", "calendar.events", "https://console.cloud.google.com/auth/scopes",
+        for want in ('id="access-sign-in-work"', "calendar.events", "https://console.cloud.google.com/auth/scopes",
                      "shaft google login work operator@work.example --client corp", "2026-10-01", "Web application",
                      "https://shaft.test/google/callback", "GMAIL_CORP_WEB_CLIENT_ID", "GMAIL_CORP_WEB_CLIENT_SECRET",
                      "Allow writing", 'name="writable"', "/calendar/proposals"):
@@ -149,6 +149,86 @@ class GoogleAccessTest(ActionsTest):
         self.assertIn(">Log in again</button>", str(web_config.access_page("wisp", a)))
         a["calendar"][0]["write"] = True
         self.assertIn(">Read only</button>", str(web_config.access_page("wisp", a)))
+
+    def test_grants_and_forms_are_grouped_by_account(self):
+        a = dict(ACCESS, mail=[*ACCESS["mail"], {"account": "home", "label": "Personal <label>"}],
+                 gdrive=[{"account": "home", "reach": "own"}], gchat=[{"account": "work"}],
+                 meetings=[{"account": "work"}, {"account": None}])
+        body = str(web_config.access_page("wisp", a))
+        home, work = (body.split(f'<section class="panel" id="access-google-{alias}">')[1].split("</section>")[0]
+                      for alias in ("home", "work"))
+        self.assertLess(body.index('id="access-google-home"'), body.index('id="access-google-work"'))
+        self.assertIn('<h2>home <span class="dim">home@example.com</span></h2>', home)
+        self.assertIn("home/Personal &lt;label&gt;", home)
+        self.assertNotIn("Personal &lt;label&gt;", work)
+        self.assertIn("work/AssistantAccess", work)
+        self.assertNotIn("AssistantAccess", home)
+        self.assertIn("home (own)", home)
+        self.assertNotIn("home (own)", work)
+        self.assertIn("Allow writing", home)
+        self.assertNotIn("Allow writing", work)
+        self.assertIn("Google Chat · Meetings</p>", work)
+        self.assertNotIn("Google Chat · Meetings</p>", home)
+        self.assertIn("Unfiled meetings", body)
+        for alias, panel in (("home", home), ("work", work)):
+            self.assertNotIn('<select name="alias"', panel)
+            self.assertNotIn('name="op" value="off"', panel)
+            self.assertNotIn("Unfiled meetings", panel)
+            kinds = ("mail", "calendar", "gdrive", "gchat", "meetings", "sign-in")
+            positions = [panel.index(f'id="access-{kind}-{alias}"') for kind in kinds]
+            self.assertEqual(positions, sorted(positions))
+            for kind in kinds[:-1]:
+                block = panel.split(f'id="access-{kind}-{alias}"')[1].split("</div>")[0]
+                grant = block.split('name="op" value="grant"')[1].split("</form>")[0]
+                self.assertIn(f'<input type="hidden" name="alias" value="{alias}">', grant)
+
+    def test_grants_of_an_account_logged_out_since_keep_a_panel_to_revoke_them(self):
+        a = dict(ACCESS, gchat=[{"account": "gone"}])
+        body = str(web_config.access_page("wisp", a))
+        self.assertNotIn("gone", a["accounts"])
+        panel = body.split('<section class="panel" id="access-google-gone">')[1].split("</section>")[0]
+        self.assertIn('<span class="dim">not logged in</span>', panel)
+        self.assertIn("shaft google login gone", panel)
+        self.assertIn(">Revoke</button>", panel.split('id="access-gchat-gone"')[1].split("</div>")[0])
+
+    def test_summary_lists_only_the_accounts_grants_in_order(self):
+        summary = web_config.account_summary
+        self.assertEqual(summary("home", {"mail": [{"account": "work", "label": "*"}],
+                                          "meetings": [{"account": None}]}), "Nothing granted")
+        self.assertEqual(summary("home", {"mail": [{"account": "home", "label": "*"},
+                                                  {"account": "home", "label": "Other", "draft": True}]}),
+                         "Whole mailbox + drafts")
+        a = {"mail": [{"account": "home", "label": "One"}, {"account": "home", "label": "Two"}],
+             "calendar": [{"account": "home", "write": True}], "gdrive": [{"account": "home", "reach": "own"}],
+             "gchat": [{"account": "home"}], "meetings": [{"account": "home"}]}
+        self.assertEqual(summary("home", a),
+                         "Mail: 2 labels · 1 calendar (can change events) · Drive: its own files · Google Chat · Meetings")
+        self.assertEqual(summary("home", {"gdrive": [{"account": "home", "reach": "all"}]}),
+                         "Drive: also shared files")
+
+    def test_access_action_rows_return_the_block_then_any_updated_summary(self):
+        a = dict(ACCESS, mail=[{"account": "work", "label": "AssistantAccess", "draft": True}],
+                 meetings=[{"account": "work"}, {"account": None}])
+        for verb, fields, block_id, after in (
+            ("mail", {"op": "grant-draft", "alias": "work", "what": "AssistantAccess"}, "access-mail-work",
+             '<p class="dim" id="access-summary-work">Mail: 1 label + drafts · Meetings</p>'),
+            ("meetings", {"op": "grant", "unfiled": "1"}, "access-personal-meetings", ""),
+        ):
+            with self.subTest(verb=verb), mock.patch.object(web_config, "access", return_value=a):
+                r = self.req(f"/action/{verb}", "POST", cookie=self.cookie,
+                             body=urllib.parse.urlencode(dict(fields, name="wisp")).encode(),
+                             headers={"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(self.cookie), "x-row": "1"})
+                self.assertEqual(r.status, 200, r.body)
+                self.assertEqual(r.headers.get("X-Row"), "1")
+                fragment = r.body.decode().split("<template data-saved-row>")[1].split("</template>")[0]
+                self.assertTrue(fragment.startswith(f'<div class="grant-block" data-row id="{block_id}">'), fragment)
+                block, siblings = fragment.split("</div>", 1)
+                self.assertEqual(siblings, after)
+                if verb == "meetings":
+                    self.assertIn("<h3>Meetings without an account</h3>", block)
+                    self.assertIn('name="unfiled" value="1"', block)
+                    self.assertIn('name="op" value="revoke"', block)
+                    self.assertNotIn('name="alias"', block)
 
     def test_toggle_action_and_writable_form_use_cli_and_calendar_id(self):
         for op in ("grant-write", "revoke-write"):

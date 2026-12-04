@@ -5,11 +5,43 @@ import Testing
 struct AccessChangesTests {
     private let alias = "work"
 
-    private func access(mail: String = "[]", calendar: String = "[]", drive: String = "[]") throws -> AccessResponse {
+    private func access(mail: String = "[]", calendar: String = "[]", drive: String = "[]", chat: String = "[]",
+                        meetings: String = "[]") throws -> AccessResponse {
         try SHAFTJSON.decoder().decode(AccessResponse.self, from: Data("""
             {"instance":"example","browser":{"run":false},"web_search":false,"telegram":false,
-             "mail":\(mail),"calendar":\(calendar),"drive":\(drive),"chat":[],"google_accounts":[]}
+             "mail":\(mail),"calendar":\(calendar),"drive":\(drive),"chat":\(chat),"meetings":\(meetings),
+             "google_accounts":[]}
             """.utf8))
+    }
+
+    @Test func accountsKeepAnAliasThatStillHoldsAGrantAfterSigningOut() throws {
+        var current = try access(chat: #"[{"account":"gone"}]"#, meetings: #"[{"account":"work"}]"#)
+        current.googleAccounts = [AccessResponse.GoogleAccount(alias: "work", address: "me@work.example", scopes: [])]
+        #expect(AccessChanges.accounts(current: current).map(\.alias) == ["work", "gone"])
+        #expect(AccessChanges.accounts(current: current).last?.address == "")
+    }
+
+    @Test func summaryIsEmptyWhenTheAccountGrantsNothingEvenIfAnotherDoes() throws {
+        let current = try access(mail: #"[{"account":"personal","label":"*","draft":true}]"#,
+                                 drive: #"[{"account":"personal","reach":"all"}]"#,
+                                 chat: #"[{"account":"personal"}]"#, meetings: #"[{"account":"personal"}]"#)
+        #expect(AccessChanges.summary(alias: alias, current: current).isEmpty)
+        #expect(AccessChanges.summary(alias: "personal", current: current) == [
+            "Whole mailbox + drafts", "Drive: also shared files", "Google Chat", "Meetings"
+        ])
+    }
+
+    @Test func summaryCountsLabelsAndCalendarsOfThatAccountOnly() throws {
+        let current = try access(
+            mail: #"[{"account":"work","label":"Receipts","draft":false},{"account":"work","label":"Travel","draft":false},{"account":"personal","label":"Kids","draft":true}]"#,
+            calendar: #"[{"account":"work","calendar":"a","name":"A","write":false},{"account":"work","calendar":"b","name":"B","write":true}]"#,
+            drive: #"[{"account":"work","reach":"own"}]"#)
+        #expect(AccessChanges.summary(alias: alias, current: current) == [
+            "Mail: 2 labels", "2 calendars (can change events)", "Drive: its own files"
+        ])
+        let one = try access(mail: #"[{"account":"work","label":"Receipts","draft":true}]"#,
+                             calendar: #"[{"account":"work","calendar":"a","name":"A","write":false}]"#)
+        #expect(AccessChanges.summary(alias: alias, current: one) == ["Mail: 1 label + drafts", "1 calendar"])
     }
 
     @Test func offToLabelsNeedsNoGrantUntilALabelIsPicked() throws {
