@@ -117,6 +117,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var claudeNotes: Bool?
     /// Whether it may set reminders (shown in Reminders), nil on older servers.
     public var reminders: Bool?
+    /// Whether it may see the operator's shared location, nil on older servers.
+    public var location: Bool?
     /// The operator's Shortcuts it may run on the server Mac, nil on older servers.
     public var shortcuts: [ShortcutGrant]?
     /// Every shortcut on the server Mac (empty when they could not be listed), nil on older servers.

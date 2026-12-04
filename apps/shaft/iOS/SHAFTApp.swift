@@ -20,8 +20,15 @@ struct SHAFTApp: App {
     var body: some Scene {
         WindowGroup {
             IOSRoot(model: delegate.model, recorder: delegate.meetings)
-                .onChange(of: scenePhase, initial: true) { updateMeetingUploads() }
-                .onChange(of: meetingClient.map(ObjectIdentifier.init)) { updateMeetingUploads() }
+                .environment(delegate.locationSharing)
+                .onChange(of: scenePhase, initial: true) {
+                    updateMeetingUploads()
+                    if scenePhase == .active { delegate.locationSharing.becameActive() }
+                }
+                .onChange(of: meetingClient.map(ObjectIdentifier.init)) {
+                    updateMeetingUploads()
+                    delegate.locationSharing.updateSession()
+                }
                 .preferredColorScheme(AppTheme.stored(rawTheme).colorScheme)
                 // shaft://chat/<instance>: the chat a notification tap opens, from a link or a shortcut.
                 .onOpenURL { url in
@@ -80,6 +87,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     lazy var meetings = IOSMeetingRecorder(audio: SystemMeetingAudio(), audioUse: .shared,
                                            device: { UIDevice.current.name }, startActivity: SystemMeetingActivity.start)
+    lazy var locationSharing = LocationSharing { [weak self] in
+        guard let session = self?.model.session, session.isPaired, !session.isDemo else { return nil }
+        return session.store?.client
+    }
     /// The Apple Watch app's way to the server (it has none of its own).
     private lazy var watch = WatchRelay(model: model)
 
@@ -100,6 +111,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }
         }
         #endif
+        locationSharing.updateSession()
         UNUserNotificationCenter.current().delegate = self
         // At launch, before anything waits: a watch message may be what woke the app.
         watch.start()

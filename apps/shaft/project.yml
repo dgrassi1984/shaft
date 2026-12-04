@@ -84,6 +84,12 @@ targets:
         # Keep voice mode and meeting recording running while the device is locked or the app is in the background.
         UIBackgroundModes: [remote-notification, audio]
         NSSupportsLiveActivities: true
+        NSLocationWhenInUseUsageDescription: >-
+          SHAFT sends the places you arrive at and leave to your SHAFT server, so the instances you choose can see
+          where you are.
+        NSLocationAlwaysAndWhenInUseUsageDescription: >-
+          SHAFT sends the places you arrive at and leave to your SHAFT server in the background, so the
+          instances you choose can see where you are.
         NSMicrophoneUsageDescription: >-
           SHAFT uses the microphone for voice mode, dictation and meeting recordings. Voice mode and dictation send
           only the transcript.

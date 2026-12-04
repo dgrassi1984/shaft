@@ -1,0 +1,59 @@
+import Foundation
+
+public enum LocationFilter {
+    public struct SentPoint: Codable, Sendable, Equatable {
+        public let latitude: Double
+        public let longitude: Double
+        public let sentAt: Date
+
+        public init(report: LocationReport, sentAt: Date) {
+            latitude = report.latitude
+            longitude = report.longitude
+            self.sentAt = sentAt
+        }
+    }
+
+    public static func shouldSend(_ report: LocationReport, lastSent: SentPoint?, now: Date) -> Bool {
+        guard (0...1_000).contains(report.accuracyM),
+              (-90...90).contains(report.latitude), (-180...180).contains(report.longitude) else { return false }
+        guard report.kind == .moved, let lastSent else { return true }
+        return now.timeIntervalSince(lastSent.sentAt) >= 30 * 60 || distance(report, from: lastSent) >= 200
+    }
+
+    /// The fix requested when sharing is turned on: iOS answers with a recent cached one when it has it (observed in
+    /// the simulator: delivered at once, stamped before the switch), and that is where the operator is now.
+    public static let requestedFixGrace: TimeInterval = 120
+
+    public static func observedSinceOptIn(_ report: LocationReport, optInAt: Date,
+                                          requested: Bool = false) -> LocationReport? {
+        guard report.at >= optInAt.addingTimeInterval(requested ? -requestedFixGrace : 0) else { return nil }
+        guard let arrivedAt = report.arrivedAt, arrivedAt < optInAt else { return report }
+        // A departure can be new even when the arrival was before sharing started.
+        return LocationReport(latitude: report.latitude, longitude: report.longitude,
+                              accuracyM: report.accuracyM, at: report.at, kind: report.kind, place: report.place)
+    }
+
+    /// Core Location uses distantFuture for an ongoing visit and distantPast when the arrival is unknown.
+    public static func visit(latitude: Double, longitude: Double, accuracyM: Double,
+                             arrival: Date, departure: Date) -> LocationReport? {
+        let arrivedAt = arrival == .distantPast ? nil : arrival
+        if departure == .distantFuture {
+            guard let arrivedAt else { return nil }
+            return LocationReport(latitude: latitude, longitude: longitude, accuracyM: accuracyM,
+                                  at: arrivedAt, kind: .arrived)
+        }
+        return LocationReport(latitude: latitude, longitude: longitude, accuracyM: accuracyM,
+                              at: departure, kind: .left, arrivedAt: arrivedAt)
+    }
+
+    private static func distance(_ report: LocationReport, from last: SentPoint) -> Double {
+        let radians = Double.pi / 180
+        let firstLatitude = last.latitude * radians
+        let secondLatitude = report.latitude * radians
+        let halfLatitudeChange = (secondLatitude - firstLatitude) / 2
+        let halfLongitudeChange = (report.longitude - last.longitude) * radians / 2
+        let haversine = pow(sin(halfLatitudeChange), 2)
+            + cos(firstLatitude) * cos(secondLatitude) * pow(sin(halfLongitudeChange), 2)
+        return 2 * 6_371_000 * asin(sqrt(min(1, haversine)))
+    }
+}

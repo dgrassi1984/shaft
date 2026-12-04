@@ -439,6 +439,13 @@ private struct InstanceAccessSection: View {
                     ))
                     .disabled(saving)
                 }
+                if access.location != nil {
+                    Toggle("Your location", isOn: Binding(
+                        get: { self.access?.location == true },
+                        set: { setGrant(AccessGrant(grant: "location", action: $0 ? "grant" : "revoke")) }
+                    ))
+                    .disabled(saving)
+                }
                 if let folders = access.folders { sharedFolders(folders) }
                 if saving { ProgressView().controlSize(.small) }
             } else if error == nil {
@@ -461,6 +468,9 @@ private struct InstanceAccessSection: View {
                 Text("A Meetings (unfiled) grant lets the instance read ready transcripts from meetings without an account.")
                 if access?.shortcutsAvailable != nil {
                     Text("A Shortcut grant lets the instance run that shortcut on the server Mac, as you, whenever it chooses.")
+                }
+                if access?.location != nil {
+                    Text("Your location lets the instance see where you are, as your iPhone shares it (Settings › Location on the iPhone).")
                 }
                 if access?.folders != nil {
                     Text("Shared folders are read-only; the instance sees each one as shared/<name>/ from its next run.")
