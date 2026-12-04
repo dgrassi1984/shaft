@@ -1059,6 +1059,32 @@ def _latest(req: Request) -> Response:
     return _json(200, {"events": events, "badge": web_seen.badge(req.device)})
 
 
+# -- the operator's location (location.py) ----------------------------------------------------------------------------
+def _location(req: Request) -> Response:
+    """The last report kept, the instances that see it and the days kept (the iPhone's Settings › Location)."""
+    from . import location
+    return _json(200, location.state(web._names()))
+
+
+def _report_location(req: Request) -> Response:
+    """One report from the iPhone app: a place arrived at or left, or a larger move, reverse-geocoded on the phone."""
+    from . import location
+    who = _who(req)
+    try:
+        location.record(_body(req), who.removeprefix("app "))
+    except location.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, location.state(web._names()))
+
+
+def _forget_location(req: Request) -> Response:
+    """Delete every report kept (the iPhone's sharing switched off)."""
+    from . import location
+    log(f"{_who(req)}: operator deleted the location reports")
+    forgotten = location.forget()
+    return _json(200, {"forgotten": forgotten, **location.state(web._names())})
+
+
 # -- reminders --------------------------------------------------------------------------------------------------------
 RID = r"(?P<rid>r-[0-9]{8}-[0-9a-f]{8})"
 
@@ -1158,12 +1184,19 @@ def _who(req: Request) -> str:
 
 
 def _settings(n: str, cfg: dict | None = None) -> dict:
-    from . import autonomy, channel, cloudllm, core, opconfig
+    from . import autonomy, channel, cloudllm, core, opconfig, planchannel
     cfg = core.instance_config(n) if cfg is None else cfg
     model = cfg.get("LLM_MODEL", "")
-    choices = [{"model": c["model"], "label": c["label"]} for c in opconfig.model_choices()]
+    choices = [{"model": c["model"], "label": c["label"], "backend": c["backend"]} for c in opconfig.model_choices()]
     if model not in [c["model"] for c in choices]:
-        choices.append({"model": model, "label": model})
+        choices.append({"model": model, "label": model, "backend": opconfig.backend(model)})
+    backends = {}
+    for c in choices:                   # in the order of their first model
+        backends.setdefault(c["backend"], {"id": c["backend"], "label": opconfig.backend_label(c["backend"])})
+    order = (*planchannel.PROVIDERS, "openrouter", "claude", "custom", "selfhosted", "local")   # plans first
+    rank = lambda b: order.index(b) if b in order else len(order)
+    for c in choices:
+        c["name"] = planchannel.unprefix(c["model"]) if c["backend"] in planchannel.PROVIDERS else c["model"]
     efforts = opconfig.effort_choices(core.instance_root(n), model)
     raw = cfg.get("WAKE_INTERVAL_MINUTES", "")
     try:
@@ -1172,7 +1205,9 @@ def _settings(n: str, cfg: dict | None = None) -> dict:
         minutes = autonomy.WAKE_DEFAULT_MIN
     interval = autonomy.wake_interval(n, cfg)
     cap = core._tool_settings(n).get("cloud_daily_usd")
-    return {"instance": n, "paused": core.paused(n), "model": {"value": model, "choices": choices},
+    return {"instance": n, "paused": core.paused(n),
+            "model": {"value": model, "choices": choices, "backend": next(c["backend"] for c in choices if c["model"] == model),
+                      "backends": sorted(backends.values(), key=lambda b: rank(b["id"]))},
             **{f"watch_{kind}": {"value": cfg.get(key, "off"), "choices": list(MODES)}
                for kind, key in CONFIG_KEYS.items()},
             "effort": {"value": cfg.get("LLM_REASONING_EFFORT"), "choices": list(efforts) if efforts is not None else None},
@@ -1740,7 +1775,7 @@ def _setup_hello(req: Request, n: str) -> Response:
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
-                "reminders": set(), "event_threads": set()}
+                "reminders": set(), "event_threads": set(), "location": set()}
 GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -1774,6 +1809,8 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [["reminders", n, "on" if action == "grant" else "off"]]
     if grant == "event_threads":
         return [["event-threads", n, "on" if action == "grant" else "off"]]
+    if grant == "location":
+        return [["location", n, "on" if action == "grant" else "off"]]
     if grant == "shortcut":
         return [["shortcuts", n, action, _text(data, "what", 200)]]
     if grant == "meetings" and "unfiled" in data:
@@ -2083,6 +2120,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/push/register", {"POST": _register, "DELETE": _unregister}),
     (r"/push/status", {"GET": _push_status}),
     (r"/push/latest", {"GET": _latest}),
+    (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),
     (r"/setup/instance", {"POST": _setup_instance}),

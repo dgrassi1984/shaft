@@ -1226,6 +1226,8 @@ class Broker:
                     return self._reply(200, {"tools": broker.tool_specs()})
                 if self.path == "/envelope":
                     return self._reply(200, {"ok": True, "envelope": broker.envelope()})
+                if self.path == "/location":
+                    return self._reply(200, {"ok": True, "location": broker.operator_location()})
                 self._reply(404, {"ok": False, "error": "not found"})
 
             def do_POST(self):
@@ -3545,6 +3547,21 @@ class Broker:
         instance's own runs and its trial replays (simulated there), never in a battery exam."""
         from .core import reminders_enabled
         return getattr(self, "grants_allowed", False) and reminders_enabled(self.name)
+
+    def operator_location(self) -> str | None:
+        """The operator's location as he lets this instance see it (core.location_enabled, read on every call; GET
+        /location, not a tool: it costs no call): location.text, as known at a trial replay's cycle start; None when
+        switched off, in a battery exam, with nothing kept, or when the store cannot be read."""
+        from .core import location_enabled
+        if not (getattr(self, "grants_allowed", False) and location_enabled(self.name)):
+            return None
+        from . import location
+        from .core import log
+        try:
+            return location.text(self.as_of)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as e:   # a broken store never breaks a prompt
+            log(f"{self.name}: location unavailable ({type(e).__name__}: {e})")
+            return None
 
     def _reminder_source(self) -> dict | None:
         return {"cid": self.talk_id} if self.talk_id else {"run": self.run_kind} if self.run_kind else None

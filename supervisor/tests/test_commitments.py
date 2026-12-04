@@ -572,7 +572,7 @@ class CommitmentsTest(unittest.TestCase):
         self.write_episodes([])
         self.assertEqual(supervisor.verify("x", item), "no such episode")
 
-    def test_stats_head_cut_prioritizes_commitments_value_and_failure_modes(self):
+    def test_stats_text_prioritizes_commitments_value_and_failure_modes(self):
         from supervisor.tests.test_measurement import judgment
 
         self.write_rows([MADE])

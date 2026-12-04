@@ -285,32 +285,6 @@ interfaces, and notification setup, and `supervisor/apns.py` for native push del
 
 ## Measuring improvement and autonomy
 
-### Stats head
-
-`supervisor/metrics.py`, `stats_text`, inserts `supervisor/stats_head.py`, `head`, after the `self/stats.md` title.
-The full body follows unchanged below `BODY_MARK`, a notice pointing to `read_file self/stats.md`.
-The template keeps the head of this page: `shaft/prompts.py`, `SECTIONS["stats"]`, budgets 5,500 characters,
-and `cut` can shorten it further under the overall context budget. The head uses `HEAD_CHARS=2500` and
-`LINE_CHARS=240`; when it exceeds the cap, the last notes are removed first.
-
-The head puts due predictions before the summary notes.
-`since_sleep` counts cycles, verdicts and kept code changes since the last finished sleep.
-`model_change` marks the latest model transition in judged cycles for `MODEL_NOTE_DAYS=7` days.
-`verdicts` reports the paired base-rate comparison and random curiosity-coin comparison.
-A base-rate result of no gain or worse raises an alert at `BASE_RATE_ALERT_N=200` paired cycles;
-curiosity raises one when both arms have `COIN_ALERT_N=50` judged cycles and the drawn arm has lower value.
-`alerts`, read by `supervisor/panel.py`, uses saved verdicts rather than recomputing them.
-Battery self-knowledge misses expose only topics from `battery.SELF_TOPICS` through `self_miss_topics`, never items,
-questions, reference answers or grader reasoning.
-
-`battery.recall_by_age` separates recall scores by entry age at the exam, using `RECALL_OLD_DAYS=14` days.
-Each row keeps its entry's date, and the line states both counts, saying when one side has no scored question.
-Recall questions are drawn anew (`battery.recall_refresh_why`) only when a comparison period changes anyway: the
-instance's model, the judge rotation or the item version differs from the period the set records it was drawn
-for (`for`), or the set is `RECALL_REFRESH_DAYS=28` days old. A new set takes half its questions from entries under 14 days old and half from
-older ones while both exist, and only a run holding the instance draws one; a new set changes the checksum and so
-starts a new era.
-
 ### Goal families and kept changes
 
 The judge's `resembles` field names an earlier judged goal or is empty (`metrics.LINK_PROPS`). Only the main
@@ -857,6 +831,14 @@ afresh. A preempted trial pair reuses a completed arm only when its code, histor
 token/tool time budgets match its saved fingerprint, and only with the pair's read cache saved beside it, loaded
 before the other arm runs so both runs get the same answers from the world; reused arms are not charged again.
 Arms and cache are written whole (temp file, then rename); an unreadable one is not reused, and both arms run again.
+
+`battery.recall_by_age` separates recall scores by entry age at the exam, using `RECALL_OLD_DAYS=14` days.
+Each row keeps its entry's date, and the line states both counts, saying when one side has no scored question.
+Recall questions are drawn anew (`battery.recall_refresh_why`) only when a comparison period changes anyway: the
+instance's model, the judge rotation or the item version differs from the period the set records it was drawn
+for (`for`), or the set is `RECALL_REFRESH_DAYS=28` days old. A new set takes half its questions from entries under 14 days old and half from
+older ones while both exist, and only a run holding the instance draws one; a new set changes the checksum and so
+starts a new era.
 
 ### Repeated actions and effect measurement
 

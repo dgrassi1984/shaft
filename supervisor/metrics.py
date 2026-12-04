@@ -1976,24 +1976,10 @@ def _base_rate_lines(rows: list[dict]) -> list[str]:
     return out
 
 
-TITLE = "# My measured performance"
-
-
-def stats_text(name: str, save: bool = False) -> str:
-    """self/stats.md's text: its title, the head (stats_head.py: what the instance reads on every run), then the
-    tables. Its sections share one parse of the episode logs (review C3), kept only while it runs. `save`: the build
-    that writes the page also keeps the head's verdicts for the panel."""
+def stats_text(name: str) -> str:
+    """Build self/stats.md with one shared parse of the episode logs."""
     with shared_episodes():
-        text = _stats_text(name)
-        from . import stats_head
-        try:
-            head = stats_head.head(name, save=save)
-        except (Exception, SystemExit) as e:   # the head must never cost the instance its page
-            log(f"{name}: stats head failed: {type(e).__name__}: {e}")
-            head = []
-        if head and text.startswith(TITLE + "\n\n"):
-            text = TITLE + "\n\n" + "\n".join(head) + "\n" + text[len(TITLE) + 2:]
-        return text
+        return _stats_text(name)
 
 
 def plan_lines(name: str) -> list[str]:
@@ -2243,7 +2229,7 @@ def write_stats(name: str) -> None:
     battery's record) is skipped."""
     if not (INSTANCES / name / "shaft").is_dir():   # deleted: writing would recreate a half folder (shaft delete)
         return
-    for rel, content in (("self/stats.md", stats_text(name, save=True)),
+    for rel, content in (("self/stats.md", stats_text(name)),
                          (CALIBRATION_FILE, json.dumps(base_rates(judgments_for_stats(name)), indent=2) + "\n")):
         try:
             safe_write(INSTANCES / name, rel, content)

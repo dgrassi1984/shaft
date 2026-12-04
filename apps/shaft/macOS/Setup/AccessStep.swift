@@ -37,7 +37,8 @@ struct AccessStepView: View {
             }
 
             group("Your Mac") {
-                row(.folder, detail: "\(name) reads it, never writes it: it sees it as shared/.") { folder }
+                row(.folder, detail: "\(name) reads it, never writes it, as shared/ and the folder's name. "
+                    + "Share more later from the composer's + → Folder…") { folder }
                 row(.browser, detail: "Chromium, shared by every instance, used from inside its run tool. The first "
                     + "install downloads it: a few minutes.") { browser }
             }
@@ -252,7 +253,8 @@ struct AccessStepView: View {
         let progress = setup.state.google
         let problem = GoogleScopes.problem(chosen: steps.googleChosen, signedIn: progress.isDone(.signIn))
         return group("Google — one-time setup, about 10 minutes, guided") {
-            row(.mail, detail: "Gmail, one label at a time: \(name) reads what you file there, never sends.") {
+            row(.mail, detail: "Gmail, the labels you pick: \(name) reads what you file there, never sends. "
+                + "Settings can grant the whole mailbox later.") {
                 EmptyView()
             }
             row(.calendar, detail: "The calendars you pick, each read-only or also able to change events.") {

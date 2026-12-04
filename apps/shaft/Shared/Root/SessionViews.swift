@@ -358,6 +358,14 @@ extension InstancesStore {
         return settled == selection ? nil : settled
     }
 
+    /// End `ended`'s conversation (§7.3), confirmed in the sidebar. Returns where a screen still showing it goes: the
+    /// instance's Main for a thread, as an empty thread's close does; nil when it stays (Main, or the end refused). It
+    /// stayed on the ended thread as an earlier chat, stuck on "Loading the chat…" (2026-12-04).
+    func end(_ ended: ChatSelection) async -> ChatSelection? {
+        guard let ref = ended.ref, await chat(ended.instance, ref).end(), case .thread = ref else { return nil }
+        return ChatSelection(ended.instance, defaultRef(ended.instance))
+    }
+
     /// The store of the conversation `selection` shows.
     func chat(_ selection: ChatSelection) -> ChatStore {
         chat(selection.instance, resolve(selection))
@@ -485,8 +493,9 @@ struct InstancesList: View {
         .confirmationDialog(closeTitle, isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
                             titleVisibility: .visible) {
             Button("End it", role: .destructive) {
-                if let closing, let ref = closing.ref {
-                    Task { await store.chat(closing.instance, ref).end() }
+                if let closing {
+                    // Where the screen is when the end comes back, not when it was asked: another chat chosen meanwhile stays.
+                    Task { if let next = await store.end(closing), selection == closing { selection = next } }
                 }
                 closing = nil
             }

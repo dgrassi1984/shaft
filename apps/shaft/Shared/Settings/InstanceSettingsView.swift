@@ -269,11 +269,38 @@ struct InstanceSettingsView: View {
 
     @ViewBuilder
     private func model(_ settings: InstanceSettings) -> some View {
-        Section("Model") {
+        let current = settings.model
+        let backends = current.backends ?? []
+        let hasCurrentBackend = backends.contains { $0.id == current.backend }
+        let choices = hasCurrentBackend ? current.choices.filter { $0.backend == current.backend } : current.choices
+        let selection = stringBinding(.model, read: { store.settings?.model.value ?? "" })
+        Section {
+            if !backends.isEmpty {
+                savingRow(.model) {
+                    Picker("Backend", selection: Binding<String?>(
+                        get: { store.settings?.model.backend },
+                        set: { backend in
+                            guard let backend, backend != current.backend,
+                                  let choice = current.choices.first(where: { $0.backend == backend }) else { return }
+                            selection.wrappedValue = choice.model
+                        }
+                    )) {
+                        if !hasCurrentBackend {
+                            Text(current.backend ?? String(localized: "Not set")).tag(current.backend)
+                        }
+                        ForEach(backends, id: \.id) { backend in
+                            Text(backend.label).tag(Optional(backend.id))
+                        }
+                    }
+                }
+            }
             savingRow(.model) {
-                Picker("Model", selection: stringBinding(.model, read: { store.settings?.model.value ?? "" })) {
-                    ForEach(settings.model.choices, id: \.model) { choice in
-                        Text(choice.label).tag(choice.model)
+                Picker("Model", selection: selection) {
+                    if !backends.isEmpty, !choices.contains(where: { $0.model == current.value }) {
+                        Text(current.value).tag(current.value)
+                    }
+                    ForEach(choices, id: \.model) { choice in
+                        Text(hasCurrentBackend ? choice.name ?? choice.label : choice.label).tag(choice.model)
                     }
                 }
             }
@@ -297,6 +324,11 @@ struct InstanceSettingsView: View {
                     Text("Effort choices are unavailable.").font(.footnote).foregroundStyle(Color.textSecondary)
                 }
             }
+        } header: {
+            Text("Model")
+        } footer: {
+            Text("A plan backend runs on your own subscription through its CLI; a per-call backend bills each call.")
+                .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
         Section {
@@ -446,6 +478,13 @@ private struct InstanceAccessSection: View {
                     ))
                     .disabled(saving)
                 }
+                if access.location != nil {
+                    Toggle("Your location", isOn: Binding(
+                        get: { self.access?.location == true },
+                        set: { setGrant(AccessGrant(grant: "location", action: $0 ? "grant" : "revoke")) }
+                    ))
+                    .disabled(saving)
+                }
                 if let folders = access.folders { sharedFolders(folders) }
                 if saving { ProgressView().controlSize(.small) }
             } else if error == nil {
@@ -471,6 +510,9 @@ private struct InstanceAccessSection: View {
                 }
                 if access?.eventThreads != nil {
                     Text("Each relevant calendar event opens as a thread the instance prepares, a day ahead.")
+                }
+                if access?.location != nil {
+                    Text("Your location lets the instance see where you are, as your iPhone shares it (Settings › Location on the iPhone).")
                 }
                 if access?.folders != nil {
                     Text("Shared folders are read-only; the instance sees each one as shared/<name>/ from its next run.")

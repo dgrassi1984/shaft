@@ -1162,6 +1162,15 @@ def set_event_threads_enabled(name: str, on: bool) -> None:
     _update_tool_settings(name, event_threads=True if on else None)
 
 
+def location_enabled(name: str) -> bool:
+    """Whether the operator lets this instance see his location as his iPhone shares it (location.py); off by default."""
+    return _tool_settings(name).get("location") is True
+
+
+def set_location_enabled(name: str, on: bool) -> None:
+    _update_tool_settings(name, location=True if on else None)
+
+
 def remove_gchat_copies(name: str, alias: str = "") -> None:
     _remove_google_copies(name, "gchat", alias)
 

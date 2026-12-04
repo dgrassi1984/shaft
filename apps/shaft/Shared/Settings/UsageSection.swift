@@ -11,7 +11,13 @@ struct UsageSection: View {
             if store.usageMissing {
                 EmptyView()
             } else if let usage = store.usage {
-                allowance(usage)
+                if let allowances = usage.allowances {
+                    ForEach(allowances.indices, id: \.self) { index in
+                        allowance(allowances[index])
+                    }
+                } else if let own = usage.allowance {
+                    allowance(own)
+                }
                 periods(usage)
             } else {
                 Section("Usage") {
@@ -24,34 +30,41 @@ struct UsageSection: View {
                 .listRowBackground(Color.elevated)
             }
         }
-        .task(id: store.instance) { await store.loadUsage() }
+        .task(id: [store.instance, store.settings?.model.value ?? ""]) { await store.loadUsage() }
     }
 
-    @ViewBuilder
-    private func allowance(_ usage: InstanceUsage) -> some View {
-        if let a = usage.allowance {
-            Section {
-                if let error = a.error {
-                    Text(error).font(.footnote).foregroundStyle(Color.warning)
-                } else if a.kind == "credit" {
-                    credit(a)
-                } else if let windows = a.windows, !windows.isEmpty {
-                    ForEach(windows) { window in WindowRow(window: window) }
-                } else if let note = a.note {
-                    Text(note).font(.footnote).foregroundStyle(Color.textSecondary)
-                }
-            } header: {
-                Text(a.kind == "credit" ? "\(a.provider) key" : "\(a.provider) plan")
-            } footer: {
+    private func allowance(_ a: InstanceUsage.Allowance) -> some View {
+        Section {
+            if let error = a.error {
+                Text(error).font(.footnote).foregroundStyle(Color.warning)
+            } else if a.kind == "credit" {
+                credit(a)
+            } else if let windows = a.windows, !windows.isEmpty {
+                ForEach(windows) { window in WindowRow(window: window) }
+            } else if let note = a.note {
+                Text(note).font(.footnote).foregroundStyle(Color.textSecondary)
+            }
+        } header: {
+            let title = Text(a.kind == "credit" ? "\(a.provider) key" : "\(a.provider) plan")
+            if a.inUse == false {
+                Text("\(title) · not in use")
+            } else {
+                title
+            }
+        } footer: {
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
                 if a.kind == "plan", let asOf = a.asOf {
                     Text("As the plan last reported, \(Date(timeIntervalSince1970: asOf).formatted(.relative(presentation: .named))).")
-                        .foregroundStyle(Color.textSecondary)
                 } else if a.kind == "credit" {
-                    Text("The key is shared by every instance that uses it.").foregroundStyle(Color.textSecondary)
+                    Text("The key is shared by every instance that uses it.")
+                }
+                if a.kind == "plan", a.inUse == false {
+                    Text("Shared with every instance on this plan and your own use of it.")
                 }
             }
-            .listRowBackground(Color.elevated)
+            .foregroundStyle(Color.textSecondary)
         }
+        .listRowBackground(Color.elevated)
     }
 
     @ViewBuilder

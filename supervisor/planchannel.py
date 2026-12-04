@@ -81,6 +81,14 @@ def label(model: str) -> str:
     return provider(model).LABEL
 
 
+# What the apps call each plan as a backend: the CLI SHAFT drives on the operator's own subscription.
+BACKENDS = {"codex": "Codex plan", "claudecode": "Claude Code plan", "grok": "Grok plan", "antigravity": "Antigravity plan"}
+
+
+def backend_label(prefix: str) -> str:
+    return BACKENDS[prefix]
+
+
 def fallback_model(model: str) -> str:
     return provider(model).FALLBACK_MODEL
 

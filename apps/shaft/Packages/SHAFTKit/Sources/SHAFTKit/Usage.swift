@@ -9,6 +9,7 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
     public var periods: [Period]
     /// nil: the provider reports nothing (the Claude API, self-hosted and local models).
     public var allowance: Allowance?
+    public var allowances: [Allowance]?
     public var cap: Cap
     public var unreadableRows: Int
     public var generatedAt: Date
@@ -60,6 +61,8 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
         /// "plan" (windows of a subscription) or "credit" (an API key's credit limit).
         public var kind: String
         public var provider: String
+        public var backend: String?
+        public var inUse: Bool?
         public var windows: [Window]?
         public var note: String?
         public var error: String?

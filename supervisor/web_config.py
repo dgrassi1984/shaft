@@ -21,7 +21,7 @@ from .web_pages import Html, h, join
 
 WHO = "web"
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat",
-         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "battery-switch", "channel", "orders-add", "orders-drop")
+         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "location", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
 
 
@@ -127,6 +127,10 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if form.get("op") not in ("on", "off"):
             raise Refused("event threads on or off?")
         return _ran(["event-threads", name, form["op"]])
+    if verb == "location":
+        if form.get("op") not in ("on", "off"):
+            raise Refused("location on or off?")
+        return _ran(["location", name, form["op"]])
     if verb == "claude-notes":
         if form.get("op") not in ("on", "off"):
             raise Refused("notes from Claude on or off?")
@@ -187,8 +191,16 @@ def _field_form(name: str, f: dict) -> Html:
     hidden = join(h('<input type="hidden" name="{k}" value="{v}">', k=k, v=v) for k, v in fields.items())
     if f["choices"]:
         opts = list(f["choices"]) + ([f["value"]] if f["set"] and f["value"] not in f["choices"] else [])
-        control = h('<select name="value" aria-label="{k} value">{o}</select>', k=f["key"], o=join(
-            h('<option value="{v}"{s}>{v}</option>', v=o, s=Html(" selected") if o == f["value"] else "") for o in opts))
+        option = lambda o: h('<option value="{v}"{s}>{v}</option>', v=o, s=Html(" selected") if o == f["value"] else "")
+        if f.get("groups"):             # LLM_MODEL: the models under their backend (Codex plan, Claude Code plan, …)
+            groups: dict[str, list] = {}
+            for o in opts:
+                groups.setdefault(f["groups"].get(o, "Not offered any more"), []).append(o)
+            body = join(h('<optgroup label="{g}">{o}</optgroup>', g=g, o=join(option(o) for o in os))
+                        for g, os in groups.items())
+        else:
+            body = join(option(o) for o in opts)
+        control = h('<select name="value" aria-label="{k} value">{o}</select>', k=f["key"], o=body)
     else:
         control = h('<input name="value" value="{v}" {num} maxlength="500" aria-label="{k} value">', v=f["value"],
                     k=f["key"], num=Html('inputmode="numeric" pattern="[0-9]+"') if f["numeric"] else "")
@@ -345,28 +357,34 @@ def usage_panel(u: dict) -> Html:
                           f"{m['errors']:,}"], "dim"))
     parts = [h('<p>Model now: <b>{m}</b></p>', m=u["model"] or "not set"),
              table(["period", "calls", "tokens in", "tokens out", "cost", "errors"], rows, "num")]
-    a = u.get("allowance")
-    if a is None:
+    if u.get("allowance") is None:
         parts.append(h('<p class="dim">This provider reports no allowance to SHAFT.</p>'))
-    elif a.get("error"):
-        parts.append(h('<p class="warn">{p}: {e}</p>', p=a["provider"], e=a["error"]))
-    elif a["kind"] == "plan":
-        lines = [usage.window_text(w) for w in a["windows"]] or [a.get("note", "")]
-        parts.append(h('<p>{p} plan allowance: {l}</p>', p=a["provider"], l="; ".join(lines)))
-    else:
-        if a.get("limit_usd") is not None:
-            text = f"${a['remaining_usd'] or 0:.2f} left of ${a['limit_usd']:.2f}" + (
-                f" (resets {a['limit_reset']})" if a.get("limit_reset") else "")
-        else:
-            text = "no credit limit on this key"
-        if a.get("used_today_usd") is not None:
-            text += f"; the key spent ${a['used_today_usd']:.2f} today, ${a['used_month_usd'] or 0:.2f} this month " \
-                    "(every instance using it)"
-        parts.append(h('<p>OpenRouter key: {t}</p>', t=text))
+    for a in u.get("allowances", [u["allowance"]] if u.get("allowance") else []):
+        parts.append(_allowance_line(a))
     if u.get("unreadable_rows"):
         parts.append(h('<p class="warn">{n} ledger line(s) could not be read and are not counted</p>',
                        n=u["unreadable_rows"]))
     return join(parts)
+
+
+def _allowance_line(a: dict) -> Html:
+    """One provider's allowance: the instance's own, or another plan it could switch to ("not in use")."""
+    from . import usage
+    other = Html("") if a.get("in_use", True) else Html(' <span class="dim">(not in use by this instance)</span>')
+    if a.get("error"):
+        return h('<p class="warn">{p}: {e}</p>', p=a["provider"], e=a["error"])
+    if a["kind"] == "plan":
+        lines = [usage.window_text(w) for w in a["windows"]] or [a.get("note", "")]
+        return h('<p>{p} plan allowance{o}: {l}</p>', p=a["provider"], o=other, l="; ".join(lines))
+    if a.get("limit_usd") is not None:
+        text = f"${a['remaining_usd'] or 0:.2f} left of ${a['limit_usd']:.2f}" + (
+            f" (resets {a['limit_reset']})" if a.get("limit_reset") else "")
+    else:
+        text = "no credit limit on this key"
+    if a.get("used_today_usd") is not None:
+        text += f"; the key spent ${a['used_today_usd']:.2f} today, ${a['used_month_usd'] or 0:.2f} this month " \
+                "(every instance using it)"
+    return h('<p>OpenRouter key: {t}</p>', t=text)
 
 
 def access_page(name: str, a: dict, row: str = "") -> Html:
@@ -545,6 +563,14 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
         button("event-threads", "Turn off" if events_on else "Turn on",
                f"{'Stop opening' if events_on else 'Open'} threads for {n}'s calendar events?",
                {"name": n, "op": "off" if events_on else "on"}, cls="small")])
+    location_on = a.get("location", False)
+    location_access = join([
+        h('<p>Your location: <b>{s}</b>. When on, {n} sees where you are as the SHAFT iPhone app shares it (the places '
+          'you arrive at and leave, and larger moves; iPhone app: Settings › Location), in every prompt as context. '
+          'It never sees it while this is off.</p>', s="on" if location_on else "off", n=n),
+        button("location", "Turn off" if location_on else "Turn on",
+               f"{'Stop' if location_on else 'Let'} {n} {'seeing' if location_on else 'see'} where you are?",
+               {"name": n, "op": "off" if location_on else "on"}, cls="small")])
 
     bat_op = "on" if a["battery_off"] else "off"
     battery = join([h('<p>The capability battery is <b>{s}</b> for {n}.</p>', s="off" if a["battery_off"] else "on",
@@ -579,6 +605,7 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                 ("claude-notes", "Notes from your Claude sessions (shaft claude-notes)", claude_access),
                 ("reminders", "Reminders (shaft reminders)", reminder_access),
                 ("event-threads", "Event threads (shaft event-threads)", event_access),
+                ("location", "Your location (shaft location)", location_access),
                 ("", "Google accounts", google_accounts(n, a.get("google_accounts", {}))),
                 ("battery-switch", "Capability battery", battery),
                 ("", "Its own keys (shaft secret): names only", join([keys, h(
@@ -606,7 +633,7 @@ def _shortcuts(name: str) -> dict:
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import battery, cloudllm, google, jobs, usage
-    from .core import event_threads_enabled, reminders_enabled
+    from .core import event_threads_enabled, location_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, read_secrets, meetings_grants, shared_folders)
     from . import channel
@@ -620,7 +647,8 @@ def access(name: str) -> dict:
             "shared": [{"label": label, "path": str(p)} for label, p in shared_folders(name).items()],
             "mail": mail_grants(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
-            "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name), **_shortcuts(name),
+            "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
+            "location": location_enabled(name), **_shortcuts(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},
             "battery_off": battery.off_path(name).exists(),

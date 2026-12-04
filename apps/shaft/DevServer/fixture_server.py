@@ -94,7 +94,7 @@ def setup(base: Path, port: int):
     sys.path.insert(0, str(ROOT))
     import supervisor
     from supervisor import (actions, autonomy, channel, cloudllm, commitments, core, dashboard, docs, messages, metrics,
-                            opconfig, version, web, web_chat, webpush, web_settings)
+                            opconfig, planchannel, version, web, web_chat, webpush, web_settings)
     from supervisor import __main__ as shaft_cli       # the real `first-reply` verb, on this folder (SUP_DIR below)
     from supervisor import setup as setup_access       # GET/POST /access answers (§18.6)
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
@@ -334,6 +334,11 @@ def setup(base: Path, port: int):
             set_enabled = core.set_reminders_enabled if verb == "reminders" else core.set_event_threads_enabled
             set_enabled(args[1], args[2] == "on")
             return True, f"{args[1]}: {verb} {args[2]}"
+        if verb == "location" and len(args) == 3 and args[2] in ("on", "off"):   # the real switch, on this folder
+            if args[1] not in names():
+                return False, f"no instance named {args[1]!r}"
+            core.set_location_enabled(args[1], args[2] == "on")
+            return True, f"{args[1]}: location {args[2]}"
         if verb == "tools" and len(args) == 4 and args[2] in ("on", "off"):
             name, tool = args[1], args[3]
             if name not in names():
@@ -538,6 +543,10 @@ def setup(base: Path, port: int):
                                 bool(version.service(name, stale=False))),
               mock.patch.object(version, "_alive", side_effect=alive),
               mock.patch.object(opconfig, "_commit", return_value=False),
+              # Settings and Usage derive their responses from the same offered plans and seeded rate report.
+              mock.patch.object(planchannel, "models", return_value=["codex/gpt-6.2-sol", "claudecode/claude-opus-5-5"]),
+              mock.patch.object(planchannel, "efforts", return_value=(("low", "medium", "high"), "medium")),
+              mock.patch.object(planchannel, "rate_limit", return_value=None),
               mock.patch.object(web_chat, "_api_conn", side_effect=lambda timeout: _VoiceAPI(web_chat)),
               mock.patch.object(web_chat, "_headers", side_effect=lambda chat: {"X-Shaft-Conversation": chat["id"]}),
               mock.patch.object(web_chat, "_start", side_effect=lambda cid: _start(web_chat, cid)),
@@ -1078,8 +1087,7 @@ def seed(base: Path, web, web_chat, messages) -> None:
         "wisp": {"state": "idle", "model": "qwen3.6-35b", "next_cycle": "for wisp's next cycle, which this starts now"},
         "ada": {"state": "sleeping", "since": "until 18:30", "model": "qwen3.6-35b"}}, indent=1))
     # The Model pane's Usage section (usage.py): tundra on the cloud model, earlier on a Codex plan; ada's calls on the
-    # Codex plan, and the plan's 5-hour and weekly windows as the runner saves them. Every instance here stays on the
-    # cloud model: a Codex model's effort choices would start the Mac's own Codex.
+    # Codex plan, and the plan's 5-hour and weekly windows as the runner saves them. Instances start on the cloud model.
     from supervisor import cloudllm
     cloud = cloudllm.CLOUD_MODELS[0]
     with (base / "sup" / "cloud_usage.jsonl").open("a") as f:
