@@ -428,7 +428,7 @@ struct InstancesList: View {
                     .accessibilityAddTraits(place == .reminders ? .isSelected : [])
             }
             if let meetings {
-                MeetingsRow(recordingSince: recordingSince, open: meetings)
+                MeetingsRow(recordingSince: recordingSince, counts: store.meetings, open: meetings)
                     .listRowInsets(SidebarMetrics.rowInsets)
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .meetings))

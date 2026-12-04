@@ -292,6 +292,7 @@ struct NativeChromePinTests {
         #expect(source.contains(".fill(selected ? Color.rowSelected : Color.clear)"))
         #expect(source.contains(".listRowBackground(rowFill(selected: place == .chat && selection == tag))"))
         #expect(source.contains(".listRowBackground(rowFill(selected: place == .meetings))"))
+        #expect(source.contains("MeetingsRow(recordingSince: recordingSince, counts: store.meetings, open: meetings)"))
         #expect(source.contains(".listRowBackground(rowFill(selected: place == .reminders))"))
         #expect(source.contains("table.selectionHighlightStyle = .none"))
     }

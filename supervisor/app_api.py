@@ -305,7 +305,8 @@ def _instances(req: Request) -> Response:
     from . import reminders
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
                           "badge": sum(unread.values()), "pins": order.pins(names),
-                          "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)}})
+                          "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)},
+                          "meetings": meetings.counts()})
 
 
 def _etagged(req: Request, data: dict) -> Response:

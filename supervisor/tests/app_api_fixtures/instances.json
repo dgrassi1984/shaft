@@ -33,5 +33,9 @@
     "open": 0,
     "kept": 0,
     "enabled": false
+  },
+  "meetings": {
+    "processing": 0,
+    "unfiled": 0
   }
 }

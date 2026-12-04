@@ -38,6 +38,18 @@ struct FixtureTests {
         #expect(old.pins == nil)
     }
 
+    /// The sidebar's Meetings marks come with the chat list; a server before them sends none, and the row shows none.
+    @Test func theChatListCarriesTheMeetingMarks() throws {
+        let decoder = SHAFTJSON.decoder()
+        let listed = try decoder.decode(InstancesResponse.self, from: DecodingTests.fixture("instances"))
+        #expect(listed.meetings == MeetingCounts(processing: 0, unfiled: 0))
+        let marked = try decoder.decode(InstancesResponse.self, from: Data(
+            #"{"instances": [], "badge": 0, "meetings": {"processing": 2, "unfiled": 1}}"#.utf8))
+        #expect(marked.meetings == MeetingCounts(processing: 2, unfiled: 1))
+        let old = try decoder.decode(InstancesResponse.self, from: Data(#"{"instances": [], "badge": 0}"#.utf8))
+        #expect(old.meetings == nil)
+    }
+
     @Test func aClearedFeedStartsWithTheClearMarker() throws {
         let feed = try SHAFTJSON.decoder().decode(Feed.self, from: DecodingTests.fixture("cleared"))
         let content = try #require(feed.content)

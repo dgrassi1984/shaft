@@ -228,6 +228,46 @@ def list_meetings() -> list[dict]:
     return sorted(rows, key=lambda row: (datetime.fromisoformat(row["created"]), row["id"]), reverse=True)
 
 
+_COUNT_CACHE: dict[str, tuple[tuple[int, int], str | None, bool]] = {}
+"""Each meeting's (mtime, size) of meeting.json -> (state, unfiled), so a poll stats the folder instead of parsing it."""
+
+
+def counts() -> dict:
+    """The sidebar's Meetings marks: {"processing": meetings queued for or in transcription, "unfiled": transcribed
+    (ready) meetings no account holds yet}. Read without the meeting locks: the instances list asks on every poll, and
+    meeting.json is only ever replaced whole (_save), so a read sees one version or the other. A meeting that cannot be
+    read (deleted meanwhile, torn, not an object) counts for neither: it must never fail the chat list."""
+    processing = unfiled = 0
+    seen = set()
+    try:
+        folders = [folder for folder in _root().iterdir() if re.fullmatch(ID, folder.name)]
+    except OSError:
+        folders = []  # No meetings yet.
+    for folder in folders:
+        path = folder / "meeting.json"
+        try:
+            stat = path.stat()
+            key = (stat.st_mtime_ns, stat.st_size)
+            cached = _COUNT_CACHE.get(folder.name)
+            if cached is None or cached[0] != key:
+                metadata = json.loads(path.read_bytes())
+                if not isinstance(metadata, dict):
+                    continue
+                cached = (key, metadata.get("state"), metadata.get("account") is None)
+                _COUNT_CACHE[folder.name] = cached
+        except (OSError, ValueError):
+            continue
+        seen.add(folder.name)
+        _, state, no_account = cached
+        if state in ("queued", "processing"):
+            processing += 1
+        elif state == "ready" and no_account:
+            unfiled += 1
+    for gone in set(_COUNT_CACHE) - seen:
+        _COUNT_CACHE.pop(gone, None)
+    return {"processing": processing, "unfiled": unfiled}
+
+
 def _account_alias(alias, *, configured=True) -> str:
     from . import google
 
