@@ -7,7 +7,8 @@ import SwiftUI
 /// them on (Settings → Meetings): a meeting with other people on the operator's calendars, from a minute before it
 /// starts (the server reads the calendars, §20.7), and a call app that has held the microphone for a few seconds
 /// (`MeetingCallDetector`). Each meeting and each call is suggested once; nothing is suggested while a recording is
-/// under way. Recording starts only from the panel's Record button, the operator's own click.
+/// under way. Recording starts only from the panel's Record button, the operator's own click (or Join & Record, shown
+/// for a calendar meeting with a join link: it opens the link, then records).
 @MainActor
 @Observable
 final class MeetingPrompter {
@@ -143,6 +144,14 @@ final class MeetingPrompter {
         panel.close()
     }
 
+    /// The panel's Join & Record, for a calendar meeting with a join link: the link opens in its app (the browser for
+    /// Meet, Zoom or Teams where installed), then Record as below.
+    func joinAndRecord() {
+        guard case .calendar(let event) = shown, let url = event.joinURL else { return record() }
+        NSWorkspace.shared.open(url)
+        record()
+    }
+
     /// The panel's Record: an online recording, as Record Online Meeting (⇧⌘R). The panel stays until it started,
     /// or says why it did not (until OK, a recording started another way, or its switch turned off).
     func record() {
@@ -265,9 +274,16 @@ struct MeetingPromptView: View {
                     if prompter.problem == nil {
                         Button("Not Now") { prompter.dismiss() }
                             .keyboardShortcut(.cancelAction)
-                        Button("Record") { prompter.record() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.red)
+                        if joinable {
+                            Button("Record") { prompter.record() }
+                            Button("Join & Record") { prompter.joinAndRecord() }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.red)
+                        } else {
+                            Button("Record") { prompter.record() }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.red)
+                        }
                     } else {
                         Button("OK") { prompter.dismiss() }
                     }
@@ -281,6 +297,12 @@ struct MeetingPromptView: View {
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Design.Radius.chip, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(headline)
+    }
+
+    /// A calendar meeting with a join link: Join & Record is the main button, Record beside it.
+    private var joinable: Bool {
+        if case .calendar(let event) = prompter.shown { return event.joinURL != nil }
+        return false
     }
 
     private var headline: String {

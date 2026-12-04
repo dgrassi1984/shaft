@@ -70,7 +70,8 @@ small window at the top right of the screen offers to record it, until ten minut
 starts**: the same window offers to record once Zoom, Teams, Webex, FaceTime, Slack, Discord, WhatsApp, Signal, Telegram or Skype has
 held the microphone for 5 seconds, or a browser (Meet and other web calls) for 30 seconds. SHAFT reads only which
 app holds the microphone (Core Audio's process list), never its audio. **Record** starts an online recording, as
-**Record Online Meeting**; **Not Now** closes it. Each meeting is suggested once, each call once until the microphone
+**Record Online Meeting**; **Join & Record**, shown when the calendar meeting has a Meet, Zoom, Teams or Webex
+link, opens that link (in its app or the browser) and starts the same recording; **Not Now** closes it. Each meeting is suggested once, each call once until the microphone
 has been free for 30 seconds, nothing while a recording runs, and answering one also answers the calendar meeting
 about to start. The window floats over other apps and full-screen calls without taking the keyboard.
 

@@ -58,7 +58,7 @@ class UpcomingTest(unittest.TestCase):
         self.assertEqual(found[1], {"key": "a@google.com|", "title": "Sync a",
                                     "start": (NOW + timedelta(minutes=5)).isoformat(timespec="seconds"),
                                     "end": (NOW + timedelta(minutes=35)).isoformat(timespec="seconds"),
-                                    "account": "home"})
+                                    "account": "home", "join_url": None})
         self.assertEqual({(alias, cal) for alias, cal, _, _ in self.reads},
                          {("work", "primary"), ("home", "primary"), ("broken", "primary")})
         _, _, t0, t1 = self.reads[0]
@@ -71,6 +71,34 @@ class UpcomingTest(unittest.TestCase):
         with mock.patch.object(mu.time, "monotonic", return_value=mu.time.monotonic() + 61):
             mu.upcoming(NOW)
         self.assertEqual(len(self.reads), 6)
+
+    def test_upcoming_rows_include_join_links(self):
+        meet = "https://meet.google.com/abc-defg-hij"
+        zoom = "https://us02web.zoom.us/j/1234"
+        teams = "https://teams.microsoft.com/l/meetup-join/123?context=one&anon=true"
+        tel = "tel:+15550101000"
+        long_url = "https://zoom.us/" + "x" * (2049 - len("https://zoom.us/"))
+        cases = [
+            ("hangoutLink", {"hangoutLink": meet, "location": zoom}, meet),
+            ("video entry point", {"conferenceData": {"entryPoints": [
+                {"entryPointType": "phone", "uri": tel}, {"entryPointType": "video", "uri": zoom}]}}, zoom),
+            ("HTML description", {"description": f'<a href="{teams.replace("&", "&amp;")}">Join</a>'}, teams),
+            ("location before description", {"location": f"Join ({zoom})", "description": teams}, zoom),
+            ("HTTP", {"location": "http://zoom.us/j/1234"}, None),
+            ("unknown host", {"description": "https://example.com/x"}, None),
+            ("safelinks", {"description": f"https://eur.safelinks.protection.outlook.com/?url={zoom}"}, None),
+            ("phone entry point", {"conferenceData": {"entryPoints": [
+                {"entryPointType": "phone", "uri": tel}]}}, None),
+            ("invalid conference link", {"hangoutLink": "https:///missing-host", "description": teams}, teams),
+            ("2048 characters", {"location": long_url[:-1]}, long_url[:-1]),
+            ("overlong conference link", {"hangoutLink": long_url}, None),
+            ("overlong text link", {"location": long_url}, None),
+        ]
+        for name, fields, expected in cases:
+            with self.subTest(name=name):
+                self.calendars = {"work": [event("call", NOW, "me@work.com", **fields)]}
+                row, = mu.read(NOW)
+                self.assertEqual(row["join_url"], expected)
 
     def test_meetings_sort_by_time_across_a_change_of_offset(self):
         """Review 2026-12-04: sorted by their text, 02:55+02:00 came after 02:05+01:00, which is ten minutes later."""
