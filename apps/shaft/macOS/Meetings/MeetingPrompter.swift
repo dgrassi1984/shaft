@@ -144,17 +144,23 @@ final class MeetingPrompter {
         panel.close()
     }
 
-    /// The panel's Join & Record, for a calendar meeting with a join link: the link opens in its app (the browser for
-    /// Meet, Zoom or Teams where installed), then Record as below.
-    func joinAndRecord() {
-        guard case .calendar(let event) = shown, let url = event.joinURL else { return record() }
-        NSWorkspace.shared.open(url)
+    /// The panel's Join & Record, for a calendar meeting with a join link: the link the button was drawn with opens in
+    /// its app (Zoom, Teams, Webex where installed, else the browser), then Record as below. A link that does not open
+    /// records nothing: the panel says so.
+    func joinAndRecord(_ url: URL) {
+        guard !recorder.starting, !recorder.isRecording, problem == nil else { return }   // a second click
+        guard NSWorkspace.shared.open(url) else {
+            problem = "Could not open the meeting link."
+            panel.present()
+            return
+        }
         record()
     }
 
     /// The panel's Record: an online recording, as Record Online Meeting (⇧⌘R). The panel stays until it started,
     /// or says why it did not (until OK, a recording started another way, or its switch turned off).
     func record() {
+        guard !recorder.starting, !recorder.isRecording else { return }   // a second click while the first starts
         answered()
         Task {
             await recorder.start(online: true)
@@ -274,9 +280,9 @@ struct MeetingPromptView: View {
                     if prompter.problem == nil {
                         Button("Not Now") { prompter.dismiss() }
                             .keyboardShortcut(.cancelAction)
-                        if joinable {
+                        if let joinURL {
                             Button("Record") { prompter.record() }
-                            Button("Join & Record") { prompter.joinAndRecord() }
+                            Button("Join & Record") { prompter.joinAndRecord(joinURL) }
                                 .buttonStyle(.borderedProminent)
                                 .tint(.red)
                         } else {
@@ -299,10 +305,10 @@ struct MeetingPromptView: View {
         .accessibilityLabel(headline)
     }
 
-    /// A calendar meeting with a join link: Join & Record is the main button, Record beside it.
-    private var joinable: Bool {
-        if case .calendar(let event) = prompter.shown { return event.joinURL != nil }
-        return false
+    /// A calendar meeting's join link: Join & Record is then the main button, Record beside it.
+    private var joinURL: URL? {
+        if case .calendar(let event) = prompter.shown { return event.joinURL }
+        return nil
     }
 
     private var headline: String {
