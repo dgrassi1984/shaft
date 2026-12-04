@@ -44,13 +44,34 @@ struct MeetingPromptTests {
             #expect(request.path == "/app/v1/meetings/upcoming")
             return .json(200, """
                 {"events": [{"key": "abc@google.com|", "title": "Weekly sync", "start": "2026-12-04T10:00:00+01:00",
-                 "end": "2026-12-04T10:30:00+01:00", "account": "work"}]}
+                 "end": "2026-12-04T10:30:00+01:00", "account": "work",
+                 "join_url": "https://meet.google.com/abc-defg-hij"},
+                 {"key": "b|", "title": "No link", "start": "2026-12-04T11:00:00+01:00",
+                 "end": "2026-12-04T11:30:00+01:00", "account": "work", "join_url": null},
+                 {"key": "c|", "title": "Older server", "start": "2026-12-04T12:00:00+01:00",
+                 "end": "2026-12-04T12:30:00+01:00", "account": "work"}]}
                 """)
         }
         let events = try await server.client.upcomingMeetings()
-        #expect(events.map(\.title) == ["Weekly sync"])
+        #expect(events.map(\.title) == ["Weekly sync", "No link", "Older server"])
         #expect(events.first?.start == Self.now)
         #expect(events.first?.account == "work")
+        #expect(events.map(\.joinURL?.absoluteString) == ["https://meet.google.com/abc-defg-hij", nil, nil])
+    }
+
+    /// Join & Record opens only an https link with a host: anything else on the event shows no button.
+    @Test func onlyAnHttpsJoinLinkIsOffered() {
+        func url(_ link: String?) -> URL? {
+            UpcomingMeeting(key: "k", title: "t", start: Self.now, end: Self.now, account: "a", joinUrl: link).joinURL
+        }
+        #expect(url("https://us02web.zoom.us/j/123?pwd=x")?.host() == "us02web.zoom.us")
+        #expect(url("HTTPS://teams.microsoft.com/l/meetup-join/x") != nil)
+        #expect(url("http://meet.google.com/abc") == nil)
+        #expect(url("zoommtg://zoom.us/join?confno=1") == nil)
+        #expect(url("javascript:alert(1)") == nil)
+        #expect(url("https:///nohost") == nil)
+        #expect(url("") == nil)
+        #expect(url(nil) == nil)
     }
 
     @Test func callAppsAreKnownByBundleIDAndTheirHelpersOthersAreNot() {
