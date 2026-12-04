@@ -184,7 +184,8 @@ can complete or cancel reminders they created. See [Reminders](integrations.md#r
 ### Location
 
 `shaft location` lets an instance see the operator's location as his iPhone shares it. The grant starts off and is
-read on every prompt, so turning it off hides the location from the next one. The instance gets text from the
+read on every prompt and every conversation reply, so turning it off hides the location from the next one; a
+conversation's kept prompt never holds it, and the next reply says it is no longer shared. The instance gets text from the
 supervisor, never the store; it is told the location is private. The supervisor never logs a place or a coordinate,
 keeps reports `SHAFT_LOCATION_DAYS` (default 7), and deletes them all when sharing is turned off. See
 [Location](integrations.md#the-operators-location-shaft-location).

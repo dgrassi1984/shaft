@@ -2,8 +2,9 @@
 
 The SHAFT iPhone app (Settings › Location) reports the places he arrives at and leaves (iOS visits) and larger moves
 (the significant-change service), reverse-geocoded on the phone: POST /app/v1/location. One supervisor-owned store,
-.supervisor/location/history.json, outside instances/: rows kept SHAFT_LOCATION_DAYS, pruned at every write, all of it
-deleted when he turns sharing off (DELETE /app/v1/location) or runs `shaft location forget`.
+.supervisor/location/history.json, outside instances/: rows kept SHAFT_LOCATION_DAYS, pruned at every read and write
+(an expired row is never shown, in a replay either), all of it deleted when he turns sharing off (DELETE
+/app/v1/location) or runs `shaft location forget`.
 
 An instance sees it only while the operator's switch for it is on (core.location_enabled, `shaft location <n> on`, the
 apps' Access settings), and only as context: the broker's GET /location (not a tool, it costs no call) answers `text()`,
@@ -13,7 +14,6 @@ from __future__ import annotations
 
 import fcntl
 import json
-import math
 import os
 import tempfile
 from contextlib import contextmanager
@@ -53,21 +53,46 @@ def _dir():
 
 
 @contextmanager
-def _store(write: bool = False):
-    """The rows, oldest first, under an exclusive lock across processes; written back atomically when `write`."""
+def _locked():
+    """The store's folder, under an exclusive lock across processes. A writer's temporary copy (.history-*) left by
+    one that died before its rename is deleted here: under the lock, no other writer has one open."""
     folder = _dir()
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "history.json"
     with (folder / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        for stale in folder.glob(".history-*"):
+            stale.unlink(missing_ok=True)
+        yield folder
+
+
+def _instant(iso: str) -> datetime:
+    return datetime.fromisoformat(iso)
+
+
+def _fresh(rows: list[dict], now: datetime) -> list[dict]:
+    """The rows received within DAYS of `now` (wall-clock), by receipt instant, at most MAX_ROWS."""
+    cutoff = now - timedelta(days=DAYS)
+    kept = [r for r in rows if _instant(r["received_at"]) >= cutoff]
+    return sorted(kept, key=lambda r: _instant(r["received_at"]))[-MAX_ROWS:]
+
+
+@contextmanager
+def _store(write: bool = False):
+    """The unexpired rows, by receipt, under the lock; written back atomically when `write` or when expired rows left."""
+    with _locked() as folder:
+        path = folder / "history.json"
         try:
             rows = json.loads(path.read_text()).get("reports", [])
         except FileNotFoundError:
             rows = []
         except (OSError, ValueError, AttributeError) as e:   # never silently start over on a store it could not read
             raise RuntimeError(f"location store {path} unreadable: {type(e).__name__}: {e}") from e
+        read = len(rows)
+        rows = _fresh(rows, _now())
+        expired = len(rows) != read
         yield rows
-        if write:
+        if write or expired:
+            rows[:] = _fresh(rows, _now())
             fd, tmp = tempfile.mkstemp(dir=folder, prefix=".history-")
             with os.fdopen(fd, "w") as f:
                 json.dump({"reports": rows}, f, ensure_ascii=False, indent=1)
@@ -97,8 +122,8 @@ def _time(value, field: str) -> datetime:
 
 
 def _number(data: dict, field: str, low: float, high: float) -> float:
-    value = data.get(field)
-    if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+    value = data.get(field)   # bounds first: an int too large for a float, or NaN, fails them without converting
+    if type(value) not in (int, float) or not low <= value <= high:
         raise Refused(f"{field} is a number from {low:g} to {high:g}")
     return float(value)
 
@@ -155,31 +180,36 @@ def record(data, device: str) -> dict:
     """Keep one report from a paired device; the rows older than DAYS (or past MAX_ROWS) leave the store."""
     row = check(data)
     now = _now()
-    row.update(received_at=now.isoformat(timespec="seconds"), device=str(device or "")[:DEVICE_CHARS])
-    cutoff = now - timedelta(days=DAYS)
+    # to the microsecond: a trial replay's as_of must tell a report from the cycle that started the same second
+    row.update(received_at=now.isoformat(timespec="microseconds"), device=str(device or "")[:DEVICE_CHARS])
     with _store(write=True) as rows:
         rows.append(row)
-        rows.sort(key=lambda r: r["received_at"])
-        rows[:] = [r for r in rows if datetime.fromisoformat(r["received_at"]) >= cutoff][-MAX_ROWS:]
     core.log(f"location: {row['kind']} report from {row['device'] or 'a device'}")   # never the place or coordinates
     return row
 
 
 def forget() -> int:
-    """Delete every report kept; how many there were."""
-    with _store(write=True) as rows:
-        n = len(rows)
-        rows.clear()
+    """Delete every report kept, without reading them first (a store it cannot parse is deleted too); how many there
+    were, when it could count them."""
+    with _locked() as folder:
+        path = folder / "history.json"
+        try:
+            n = len(json.loads(path.read_text()).get("reports", []))
+        except (OSError, ValueError, AttributeError):
+            n = 0
+        path.unlink(missing_ok=True)
     core.log(f"location: {n} report(s) deleted by the operator")
     return n
 
 
 def reports(as_of: datetime | None = None) -> list[dict]:
-    """The kept reports, oldest first, as known at `as_of` (received by then; default now) and within DAYS of it."""
+    """The unexpired reports (received within DAYS of now) as known at `as_of` (received by then, within DAYS of it;
+    default now), in the order they happened (`at`): a visit the phone sent late sits where it belongs."""
     at = _aware(as_of) if as_of else _now()
     cutoff = at - timedelta(days=DAYS)
     with _store() as rows:
-        return [r for r in rows if cutoff <= datetime.fromisoformat(r["received_at"]) <= at]
+        known = [r for r in rows if cutoff <= _instant(r["received_at"]) <= at]
+    return sorted(known, key=lambda r: _instant(r["at"]))
 
 
 def state(instances: list[str]) -> dict:
@@ -207,7 +237,7 @@ def _when(iso: str, now: datetime) -> str:
 
 
 def _ago(iso: str, now: datetime) -> str:
-    minutes = max(0, int((now - datetime.fromisoformat(iso)).total_seconds() // 60))
+    minutes = max(0, int((now - _instant(iso)).total_seconds() // 60))
     if minutes < 60:
         return f"{minutes} min ago"
     if minutes < 48 * 60:
@@ -233,9 +263,11 @@ def text(as_of: datetime | None = None) -> str | None:
         return None
     last = kept[-1]
     out = f"Last report: he {_event(last, now)} ({_ago(last['at'], now)})."
-    earlier = [r for r in kept[:-1] if datetime.fromisoformat(r["at"]) >= now - EARLIER][-EARLIER_ROWS:]
+    earlier = [r for r in kept[:-1] if _instant(r["at"]) >= now - EARLIER][-EARLIER_ROWS:]
     if earlier:
         out += " Before that: " + "; ".join(_event(r, now) for r in reversed(earlier)) + "."
-    return (out + " His iPhone reports only when he arrives somewhere, leaves, or moves far, so between reports he "
-            "is probably still where it last said. It is private: never pass it to anyone else, or into anything you "
-            "send or publish, unless he asks.")
+    out += " His iPhone reports only when he arrives somewhere, leaves, or moves far, so "
+    out += ("where he is since he left is unknown until the next report." if last["kind"] == "left" else
+            "between reports he is probably still where it last said.")
+    return out + (" It is private: never pass it to anyone else, or into anything you send or publish, unless he "
+                  "asks.")
