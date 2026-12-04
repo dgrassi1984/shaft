@@ -26,19 +26,19 @@ struct HelloStepView: View {
             VStack(alignment: .leading, spacing: Design.Space.s12) {
                 Text("Around the app").font(.headline).foregroundStyle(Color.textPrimary)
                 tip("bubble.left.and.bubble.right", "Threads: File → New Thread (⇧⌘N) starts a topic of its own "
-                    + "beside the main chat. Chat → Pin Thread keeps one at the top; the others follow by last update.")
+                    + "beside the main chat. Chat → Pin Thread keeps one at the top; unpinned ones follow by last update.")
                 tip("plus.circle", "The composer's + attaches files, and + → Folder… shares a folder of this Mac "
                     + "with \(name), read-only.")
-                tip("mic", "The microphone beside Send dictates into the message (⇧⌘D); the waveform in the chat's header talks "
-                    + "by voice (⇧⌘T). On iPhone, voice mode works in CarPlay too.")
-                tip("square.on.square", "Pages \(name) makes open in Artifacts beside the chat (⌥⌘A); Pop Out gives "
-                    + "one a window of its own. Each chat reopens the page it showed.")
+                tip("mic", "The microphone beside Send dictates into the message (⇧⌘D). Turn voice mode on in the Voice "
+                    + "pane of its settings to talk with \(name) (⇧⌘T), on iPhone in CarPlay too.")
+                tip("square.on.square", "Pages \(name) makes open in Artifacts beside the chat (⌥⌘A); Open in New "
+                    + "Window gives one a window of its own. Each chat reopens the page it last showed.")
                 tip("gearshape", "Settings for \(name), in the chat header's menu: Access grants more (folders, the "
-                    + "whole mailbox, Reminders, Shortcuts), and Model → Usage shows what its model used and what "
-                    + "your plan has left.")
+                    + "whole mailbox, Reminders, Shortcuts), and Model → Usage shows what its model used and, "
+                    + "where the provider reports it, how much of your plan or credit is used.")
                 tip("textformat.size", "SHAFT → Settings (⌘,) → Appearance sets the theme, text size, typeface and "
                     + "reading width.")
-                tip("sparkles", "What's new, at the foot of the sidebar, lists what each release changed.")
+                tip("sparkles", "What's new, at the foot of the sidebar, lists what the recent releases changed.")
             }
             .padding(Design.Space.s16)
             .frame(maxWidth: .infinity, alignment: .leading)

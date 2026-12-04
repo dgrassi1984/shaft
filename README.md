@@ -135,18 +135,19 @@ Settings lets you turn the check off.
    talking only when you talk to it, and its daily budgets.
 8. **Say hello** opens its chat: it introduces itself and asks a few questions. Your first answer applies the choice of
    step 7. The page first lists where to find threads and pins, the composer's **+ → Folder…**, dictation and voice,
-   **Artifacts** and **Pop Out**, the instance's **Settings** with **Access** and **Model → Usage**, **Appearance**,
-   and **What's new**.
+   **Artifacts** and **Open in New Window**, the instance's **Settings** with **Access** and **Model → Usage**,
+   **Appearance**, and **What's new**.
 
 The server stays in `~/SHAFT`; Settings → Server → **Update server** moves it to a newer release
 ([deploying a release](docs/deploy.md)). Tailscale is optional: Settings → Server → **Use SHAFT from iPhone/iPad**
 sets it up later, for the iPhone and iPad apps and the web UI. The app keeps working without it.
 
-**After setup.** **What's new** at the foot of the sidebar lists each release's notes on Mac, iPhone, iPad and web.
-Pin a thread with **Chat → Pin Thread** on Mac, the menu or a swipe on iPhone and iPad, or **Pin to top** on the web.
-Other threads sort by last update. The instance's **Settings → Model → Usage** shows tokens and cost. For ChatGPT,
-Claude Code or OpenRouter, it shows what the plan or key has left. **Meetings → Delete Old Meetings** removes
-recordings by age.
+**After setup.** **What's new** at the foot of the sidebar lists the recent releases' notes on Mac, iPhone, iPad and
+web. Pin a thread with **Chat → Pin Thread** on Mac, the menu or a swipe on iPhone and iPad, or **Pin to top** on the
+web: pinned threads come first, the others by last update. The instance's **Settings → Model → Usage** shows its calls,
+tokens and cost, and where the provider reports it, how much of a ChatGPT or Claude Code plan is used or what an
+OpenRouter key with a limit has left. **Meetings → Delete Old Meetings** deletes meetings older than an age you pick,
+whole or audio only.
 
 ## Quickstart: cloud-only
 

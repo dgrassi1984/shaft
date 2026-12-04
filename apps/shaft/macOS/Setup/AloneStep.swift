@@ -98,7 +98,7 @@ struct AloneStepView: View {
             if setup.state.provider == ProviderKind.codex.rawValue {
                 Text("With ChatGPT (Codex), the models on your plan spend its weekly share, not dollars: these budgets "
                      + "count only the calls that cost money."
-                     + " Settings → Model → Usage shows what is left of the plan.")
+                     + " Settings → Model → Usage shows how much of the plan is used.")
                     .foregroundStyle(Color.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
