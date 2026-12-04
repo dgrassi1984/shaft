@@ -1,0 +1,275 @@
+"""Event threads: relevant calendar events open as threads the instance prepares, follow the event, sort after the
+pins by start, close when untouched after the event, and receive the meeting's outcome request."""
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from supervisor import calendar as gcal, core, event_threads as et, messages, order, web_chat
+
+ME = "me@example.com"
+NOW = datetime(2026, 12, 4, 9, 0).astimezone()
+GRANT = {"account": "work", "calendar": "primary", "name": "Work"}
+
+
+def event(eid="e1", start=NOW + timedelta(hours=3), minutes=60, **extra):
+    ev = {"id": eid, "iCalUID": f"{eid}@google.com", "summary": f"Review {eid}", "status": "confirmed",
+          "start": {"dateTime": start.isoformat()}, "end": {"dateTime": (start + timedelta(minutes=minutes)).isoformat()},
+          "organizer": {"email": "ann@example.com"},
+          "attendees": [{"email": ME, "self": True, "responseStatus": "accepted"},
+                        {"email": "ann@example.com", "displayName": "Ann", "responseStatus": "accepted"}]}
+    ev.update(extra)
+    return ev
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.sup = Path(tmp.name)
+        for target in (core, web_chat):
+            p = mock.patch.object(target, "SUP_DIR", self.sup)
+            p.start()
+            self.addCleanup(p.stop)
+        et._cache.clear()
+        self.told = []
+        p = mock.patch.object(messages, "deliver_background",
+                              side_effect=lambda name, text, **kw: self.told.append((name, text, kw)))
+        p.start()
+        self.addCleanup(p.stop)
+        self.listed: list[dict] = []
+        self.read = {"work/primary"}
+        p = mock.patch.object(et, "_listing", side_effect=lambda name, now: (
+            {et.key(ev): (GRANT, ME, ev) for ev in self.listed}, set(self.read)))
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(web_chat, "_post", return_value=(404, {"error": {"type": "not_found"}}))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def sync(self, now=NOW):
+        et.sync("wisp", now)
+        return et._read(et._path("wisp"))["events"]
+
+
+class RelevanceTest(unittest.TestCase):
+    def test_a_meeting_with_someone_else_is_relevant(self):
+        self.assertTrue(et.relevant(event(), ME))
+
+    def test_what_is_not_a_meeting_with_others_is_left_out(self):
+        alone = event(attendees=[{"email": ME, "self": True}])
+        room = event(attendees=[{"email": ME, "self": True}, {"email": "r@resource.calendar.google.com", "resource": True}])
+        no_list = event()
+        no_list.pop("attendees")
+        declined = event(attendees=[{"email": ME, "self": True, "responseStatus": "declined"}, {"email": "a@x.com"}])
+        all_day = event()
+        all_day.update(start={"date": "2026-12-05"}, end={"date": "2026-12-06"})
+        for name, ev in [("alone", alone), ("room only", room), ("no attendees", no_list), ("declined", declined),
+                         ("all day", all_day), ("focus", event(eventType="focusTime")),
+                         ("out of office", event(eventType="outOfOffice")), ("cancelled", event(status="cancelled"))]:
+            with self.subTest(name):
+                self.assertFalse(et.relevant(ev, ME))
+
+    def test_the_account_address_counts_as_the_operator_without_the_self_flag(self):
+        ev = event(attendees=[{"email": ME.upper()}, {"email": "ann@example.com"}])
+        self.assertEqual([a["email"] for a in et.others(ev, ME)], ["ann@example.com"])
+
+    def test_one_event_on_two_calendars_is_one_key_and_a_moved_occurrence_keeps_its_key(self):
+        a, b = event(), event()
+        b["id"] = "other-copy-id"
+        self.assertEqual(et.key(a), et.key(b))
+        occ = event(eid="s_20261204T120000Z", recurringEventId="s", iCalUID="s@google.com",
+                    originalStartTime={"dateTime": "2026-12-04T12:00:00Z"})
+        moved = {**occ, "start": {"dateTime": (NOW + timedelta(hours=6)).isoformat()}}
+        self.assertEqual(et.key(occ), et.key(moved))
+        nxt = {**occ, "originalStartTime": {"dateTime": "2026-12-11T12:00:00Z"}}
+        self.assertNotEqual(et.key(occ), et.key(nxt))
+
+
+class SyncTest(Base):
+    def test_a_relevant_event_opens_one_thread_and_asks_the_instance_there(self):
+        self.listed = [event()]
+        events = self.sync()
+        (entry,) = events.values()
+        chat = web_chat.load(entry["cid"])
+        self.assertEqual((chat["instance"], chat["title"], chat["state"]), ("wisp", "Review e1", "idle"))
+        (name, text, kw) = self.told[0]
+        self.assertEqual((name, kw["thread"], kw["settled"]), ("wisp", (entry["cid"], "Review e1"), True))
+        self.assertIn(f"conversation='{entry['cid']}'", text)
+        self.assertIn(gcal.handle("work", "primary", "e1"), text)
+        self.assertEqual(entry["people"], ["Ann"])
+        self.sync()                                     # a second pass opens nothing more
+        self.assertEqual(len(web_chat.chats("wisp")), 1)
+        self.assertEqual(len(self.told), 1)
+
+    def test_no_thread_for_an_event_already_over_or_irrelevant(self):
+        self.listed = [event(eid="past", start=NOW - timedelta(hours=3)), event(eid="solo", attendees=[])]
+        self.assertEqual(self.sync(), {})
+        self.assertEqual(web_chat.chats("wisp"), [])
+
+    def test_a_moved_event_updates_its_row_and_tells_the_instance(self):
+        self.listed = [event()]
+        self.sync()
+        later = NOW + timedelta(hours=5)
+        self.listed = [event(start=later)]
+        (entry,) = self.sync().values()
+        self.assertEqual(entry["start"], later.isoformat(timespec="seconds"))
+        self.assertIn("Event moved", self.told[-1][1])
+        self.assertEqual(et.index("wisp")[entry["cid"]]["start"], entry["start"])
+
+    def test_a_declined_event_is_marked_cancelled_then_back_on_when_accepted_again(self):
+        self.listed = [event()]
+        self.sync()
+        declined = event(attendees=[{"email": ME, "self": True, "responseStatus": "declined"},
+                                    {"email": "ann@example.com"}])
+        self.listed = [declined]
+        (entry,) = self.sync().values()
+        self.assertTrue(entry["cancelled"])
+        self.assertIn("cancelled or declined", self.told[-1][1])
+        self.assertFalse(et.upcoming(et.index("wisp")[entry["cid"]], NOW))
+        self.sync()                                     # said once
+        self.assertEqual(len(self.told), 2)
+        self.listed = [event()]
+        (entry,) = self.sync().values()
+        self.assertFalse(entry["cancelled"])
+        self.assertIn("back on", self.told[-1][1])
+
+    def test_an_event_gone_from_the_listing_is_checked_and_marked_cancelled(self):
+        self.listed = [event()]
+        self.sync()
+        self.listed = []
+        with mock.patch("supervisor.google.Account") as acct, \
+                mock.patch.object(gcal, "event", side_effect=gcal.NotVisible("gone")):
+            acct.return_value.require.return_value.address = ME
+            (entry,) = self.sync().values()
+        self.assertTrue(entry["cancelled"])
+
+    def test_a_calendar_that_could_not_be_read_marks_nothing_gone(self):
+        self.listed = [event()]
+        self.sync()
+        self.listed, self.read = [], set()
+        with mock.patch.object(gcal, "event") as fetched:
+            (entry,) = self.sync().values()
+        fetched.assert_not_called()
+        self.assertFalse(entry["cancelled"])
+
+
+class TidyTest(Base):
+    def open_one(self):
+        self.listed = [event()]
+        (entry,) = self.sync().values()
+        return entry
+
+    def test_an_untouched_thread_closes_keep_hours_after_its_event(self):
+        entry = self.open_one()
+        end = datetime.fromisoformat(entry["end"])
+        self.sync(end + timedelta(hours=et.KEEP_H) - timedelta(minutes=1))
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "idle")
+        (entry,) = self.sync(end + timedelta(hours=et.KEEP_H, minutes=1)).values()
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "ended")
+        self.assertTrue(entry["closed"])
+        self.assertEqual(et.index("wisp"), {})
+
+    def test_a_thread_the_operator_wrote_in_or_pinned_stays(self):
+        entry = self.open_one()
+        chat = web_chat.load(entry["cid"])
+        chat["turns"] = [{"role": "user", "content": "notes", "ts": "2026-12-04T10:00:00"}]
+        web_chat.save(chat)
+        late = datetime.fromisoformat(entry["end"]) + timedelta(days=2)
+        self.sync(late)
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "idle")
+        chat["turns"] = []
+        web_chat.save(chat)
+        order.set_thread_pin("wisp", entry["cid"], True)
+        self.sync(late)
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "idle")
+
+    def test_a_thread_the_operator_closed_is_never_opened_again(self):
+        entry = self.open_one()
+        web_chat.end(entry["cid"])
+        events = self.sync()
+        self.assertTrue(events[et.key(event())]["closed"])
+        self.assertEqual(len(web_chat.chats("wisp")), 1)
+
+
+class OrderTest(Base):
+    def test_upcoming_events_follow_the_pins_by_start_and_drop_back_once_over(self):
+        def plain(cid, created):
+            web_chat.save({"id": cid, "instance": "wisp", "created": created, "state": "idle", "turns": [],
+                           "reply": None})
+        plain("web-old", "2026-12-01T08:00:00")
+        plain("web-new", "2026-12-04T08:30:00")
+        plain("web-pin", "2026-11-01T08:00:00")
+        order.set_thread_pin("wisp", "web-pin", True)
+        self.listed = [event(eid="late", start=NOW + timedelta(hours=8)), event(eid="soon", start=NOW + timedelta(hours=1))]
+        events = self.sync()
+        late, soon = events[et.key(event(eid="late"))]["cid"], events[et.key(event(eid="soon"))]["cid"]
+        with mock.patch.object(et, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = NOW
+            ids = [c["id"] for c in web_chat.threads("wisp")]
+            self.assertEqual(ids[:3], ["web-pin", soon, late])
+            self.assertEqual(ids[3:], ["web-new", "web-old"])
+            clock.now.return_value = NOW + timedelta(hours=3)   # "soon" is over: it sorts by its last update
+            ids = [c["id"] for c in web_chat.threads("wisp")]
+            self.assertEqual(ids[:2], ["web-pin", late])
+            self.assertIn(soon, ids[2:])
+        row = next(c for c in web_chat.threads("wisp") if c["id"] == late)
+        self.assertEqual(row["event"]["start"], (NOW + timedelta(hours=8)).isoformat(timespec="seconds"))
+
+
+class MeetingTest(Base):
+    def test_a_ready_meeting_of_the_event_is_written_up_in_its_thread_once(self):
+        self.listed = [event()]
+        (entry,) = self.sync().values()
+        meta = {"id": "m1", "account": "work", "event_key": et.key(event())}
+        with mock.patch.object(core, "instance_names", return_value=["wisp"]), \
+                mock.patch.object(core, "meetings_grants", return_value=[{"account": "work"}]):
+            self.assertEqual(et.meeting_ready(meta), ["wisp"])
+            self.assertEqual(et.meeting_ready(meta), [])
+        self.assertEqual(self.told[-1][2]["thread"][0], entry["cid"])
+        self.assertIn("meeting m1", self.told[-1][1])
+
+    def test_no_note_without_the_meeting_grant_or_the_event(self):
+        self.listed = [event()]
+        self.sync()
+        with mock.patch.object(core, "instance_names", return_value=["wisp"]), \
+                mock.patch.object(core, "meetings_grants", return_value=[{"account": "home"}]):
+            self.assertEqual(et.meeting_ready({"id": "m1", "account": "work", "event_key": et.key(event())}), [])
+        with mock.patch.object(core, "instance_names", return_value=["wisp"]), \
+                mock.patch.object(core, "meetings_grants", return_value=[{"account": "work"}]):
+            self.assertEqual(et.meeting_ready({"id": "m2", "account": "work"}), [])
+
+
+class SwitchTest(Base):
+    def test_off_by_default_and_access_maps_to_the_verb(self):
+        from supervisor import app_api
+        self.assertFalse(core.event_threads_enabled("wisp"))
+        core.set_event_threads_enabled("wisp", True)
+        self.assertTrue(core.event_threads_enabled("wisp"))
+        self.assertEqual(app_api._access_args("wisp", {"grant": "event_threads", "action": "grant"}),
+                         [["event-threads", "wisp", "on"]])
+        self.assertEqual(app_api._access_args("wisp", {"grant": "event_threads", "action": "revoke"}),
+                         [["event-threads", "wisp", "off"]])
+
+    def test_the_pass_skips_an_instance_switched_off(self):
+        with mock.patch.object(core, "instance_names", return_value=["wisp"]), \
+                mock.patch.object(core, "calendar_grants", return_value=[GRANT]), \
+                mock.patch.object(et, "sync") as sync:
+            et.run_pass(NOW)
+            sync.assert_not_called()
+            core.set_event_threads_enabled("wisp", True)
+            with mock.patch.object(core, "paused_alone", return_value=False):
+                et.run_pass(NOW)
+            sync.assert_called_once()
+
+    def test_the_app_row_carries_the_event(self):
+        from supervisor import app_api
+        row = app_api._event_row({"start": "2026-12-04T12:00:00+01:00", "end": "2026-12-04T13:00:00+01:00",
+                                  "cancelled": False, "link": None})
+        self.assertEqual(set(row), {"start", "end", "cancelled", "link"})
+        self.assertIsNone(app_api._event_row(None))
+
+
+if __name__ == "__main__":
+    unittest.main()

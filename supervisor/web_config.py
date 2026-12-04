@@ -21,7 +21,7 @@ from .web_pages import Html, h, join
 
 WHO = "web"
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat",
-         "meetings", "shortcuts", "claude-notes", "reminders", "battery-switch", "channel", "orders-add", "orders-drop")
+         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
 
 
@@ -123,6 +123,10 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if form.get("op") not in ("on", "off"):
             raise Refused("reminders on or off?")
         return _ran(["reminders", name, form["op"]])
+    if verb == "event-threads":
+        if form.get("op") not in ("on", "off"):
+            raise Refused("event threads on or off?")
+        return _ran(["event-threads", name, form["op"]])
     if verb == "claude-notes":
         if form.get("op") not in ("on", "off"):
             raise Refused("notes from Claude on or off?")
@@ -531,6 +535,17 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                f"{'Stop' if reminders_on else 'Let'} {n} {'setting' if reminders_on else 'set'} reminders?",
                {"name": n, "op": "off" if reminders_on else "on"}, cls="small")])
 
+    events_on = a.get("event_threads", False)
+    event_access = join([
+        h('<p>Event threads: <b>{s}</b>. When on, each relevant event on the calendars granted to {n} (timed, not '
+          'declined, with someone else invited) opens as a thread in your sidebar a day ahead, which {n} prepares with '
+          'what you need for it; the thread of an event you never wrote in closes after it.{g}</p>',
+          s="on" if events_on else "off", n=n,
+          g="" if a["calendar"] else " No calendar is granted to it yet, so none opens."),
+        button("event-threads", "Turn off" if events_on else "Turn on",
+               f"{'Stop opening' if events_on else 'Open'} threads for {n}'s calendar events?",
+               {"name": n, "op": "off" if events_on else "on"}, cls="small")])
+
     bat_op = "on" if a["battery_off"] else "off"
     battery = join([h('<p>The capability battery is <b>{s}</b> for {n}.</p>', s="off" if a["battery_off"] else "on",
                       n=n),
@@ -563,6 +578,7 @@ def access_page(name: str, a: dict, row: str = "") -> Html:
                 ("shortcuts", "Your Shortcuts it may run (shaft shortcuts)", shortcut_access),
                 ("claude-notes", "Notes from your Claude sessions (shaft claude-notes)", claude_access),
                 ("reminders", "Reminders (shaft reminders)", reminder_access),
+                ("event-threads", "Event threads (shaft event-threads)", event_access),
                 ("", "Google accounts", google_accounts(n, a.get("google_accounts", {}))),
                 ("battery-switch", "Capability battery", battery),
                 ("", "Its own keys (shaft secret): names only", join([keys, h(
@@ -590,7 +606,7 @@ def _shortcuts(name: str) -> dict:
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import battery, cloudllm, google, jobs, usage
-    from .core import reminders_enabled
+    from .core import event_threads_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, read_secrets, meetings_grants, shared_folders)
     from . import channel
@@ -604,7 +620,7 @@ def access(name: str) -> dict:
             "shared": [{"label": label, "path": str(p)} for label, p in shared_folders(name).items()],
             "mail": mail_grants(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
-            "reminders": reminders_enabled(name), **_shortcuts(name),
+            "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name), **_shortcuts(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},
             "battery_off": battery.off_path(name).exists(),

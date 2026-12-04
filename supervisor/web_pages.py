@@ -99,6 +99,7 @@ ICON_PATHS = {
     "waiting": '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 21l1.9-5.4A8 8 0 1 1 21 12Z"/>',
     "select": '<path d="M5 4h4M7 4v16M5 20h4M13 8h7M13 12h7M13 16h5"/>',
     "pin": '<path d="M9 3h6M10 3v6l-3 4h10l-3-4V3M12 13v8"/>',
+    "calendar": '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
 }
 _FILLED = {"more", "stop"}                     # drawn as solid shapes, not outlines
 
@@ -182,8 +183,9 @@ def _rail_controls(n: str, cid: str = "", title: str = "") -> Html:
 
 def thread_rows(n: str, threads: list[dict], from_last: str, on: str = "", from_state: str = "idle",
                 from_waiting: str | None = None) -> Html:
-    """Open topic threads as the server orders them (pinned first, then by last update). Main is the instance row."""
-    from . import web_seen
+    """Open topic threads as the server orders them (pinned first, then upcoming calendar events by start, then by last
+    update). Main is the instance row."""
+    from . import event_threads, web_seen
     unread = web_seen.unread_conversations("", n)
     rows = []
     for t in threads:
@@ -192,21 +194,36 @@ def thread_rows(n: str, threads: list[dict], from_last: str, on: str = "", from_
         pinned = bool(t.get("pinned"))
         # when it last moved (what orders the unpinned rows); an untouched thread shows no time, as before
         moved = t.get("updated") if t.get("updated") and (t.get("last") or t["updated"] != t.get("created")) else t.get("last")
+        # a calendar event's thread (event_threads): its start while it is upcoming, "cancelled" once it is
+        ev = t.get("event")
+        soon = event_threads.upcoming(ev)
+        when = _event_when(ev["start"]) if soon else ""
+        evmark = h('<span class="threadevent{x}" title="{tip}" aria-hidden="true">{i}</span>', i=icon("calendar", 11),
+                   x=" cancelled" if ev and ev.get("cancelled") else "",
+                   tip="Cancelled event" if ev and ev.get("cancelled") else "Calendar event") if ev else Html("")
+        evsay = ("cancelled event" if ev.get("cancelled") else f"event {when}" if soon else "event") if ev else ""
         rows.append(h('<div class="railrow threadrow{pin_cls}" data-order-id="{id}" data-name="{n}" data-title="{title}" '
                       'data-pinned="{pinned}">'
                       '<a href="/i/{n}/chat?id={id}" class="thread{on}" data-thread-of="{n}" data-seen-key="{id}" '
                       'data-last="{last}" data-unread="{unread}" title="{title}"{cur}>{dot}'
-                      '<span class="ttl" aria-hidden="true">{title}</span><span class="sr">{accessible}</span>{pin}'
+                      '{evmark}<span class="ttl" aria-hidden="true">{title}</span><span class="sr">{accessible}</span>{pin}'
                       '<time class="railtime" aria-hidden="true">{time}</time><span class="unread-dot" aria-hidden="true"></span></a>{controls}</div>',
-                      time=(moved or "")[11:16],
+                      time=when or (moved or "")[11:16], evmark=evmark,
                       n=n, id=t["id"], title=t["title"], last=t.get("last") or "", unread=int(news),
                       pin_cls=" pinned" if pinned else "", pinned=int(pinned),
                       pin=h('<span class="threadpin" title="Pinned" aria-hidden="true">{i}</span>', i=icon("pin", 11)) if pinned else Html(""),
                       on=" on" if on == t["id"] else "", cur=Html(' aria-current="page"') if on == t["id"] else "",
-                      dot=dot, accessible=", ".join(x for x in [t["title"], "pinned" if pinned else "", state, "unread" if news else ""] if x),
+                      dot=dot, accessible=", ".join(x for x in [t["title"], evsay, "pinned" if pinned else "", state, "unread" if news else ""] if x),
                       controls=_rail_controls(n, t["id"], t["title"])))
     return h('<div class="railthreads" id="threads-{n}" role="group" aria-label="Threads with {n}">{rows}</div>',
              n=n, rows=join(rows))
+
+
+def _event_when(start: str) -> str:
+    """An upcoming event's start as its row shows it: "14:00" today, "Fri 09:30" another day."""
+    from datetime import datetime
+    at = datetime.fromisoformat(start).astimezone()
+    return f"{at:%H:%M}" if at.date() == datetime.now().astimezone().date() else f"{at:%a %H:%M}"
 
 
 def pinned_rows(names: list[str], current: str = "", thread: str = "") -> Html:

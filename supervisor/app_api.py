@@ -450,9 +450,10 @@ def _feed(req: Request, n: str, cid: str | None = None) -> Response:
 
 
 def _threads_rev(n: str, chats: list[dict]) -> str:
-    """Refetch rows when titles, lifecycle, waiting state, pins or a thread's last update (its time and place) change."""
-    from . import web_chat
-    rows = [(c["id"], web_chat.title(c), c.get("pinned", False), c.get("updated"),
+    """Refetch rows when titles, lifecycle, waiting state, pins, a thread's last update (its time and place) or its
+    calendar event (and whether it is still upcoming, which moves it) change."""
+    from . import event_threads, web_chat
+    rows = [(c["id"], web_chat.title(c), c.get("pinned", False), c.get("updated"), c.get("event"), event_threads.upcoming(c.get("event")),
              "waiting" if c["state"] == "replying" and (c.get("reply") or {}).get("waiting") else c["state"], web_chat.failed(c)) for c in chats]
     return hashlib.sha256(json.dumps([order.thread_pins_rev(n), rows, web_chat.failed(web_chat.from_chat(n))]).encode()).hexdigest()[:16]
 
@@ -502,9 +503,17 @@ def _threads(req: Request, n: str) -> Response:
          "updated": stamp(c["updated"]),
          "state": c["state"], "waiting": (c.get("reply") or {}).get("waiting") or None,
          **preview(c["id"]), "failed": web_chat.failed(c),
-         "empty": web_chat.empty(n, c, feeds[c["id"]])} for c in chats],
+         "empty": web_chat.empty(n, c, feeds[c["id"]]), "event": _event_row(c.get("event"))} for c in chats],
         "from": {**preview("from"), "failed": web_chat.failed(web_chat.from_chat(n)), "state": (web_chat.from_chat(n) or {}).get("state") or "idle",
                  "waiting": ((web_chat.from_chat(n) or {}).get("reply") or {}).get("waiting") or None}})
+
+
+def _event_row(event: dict | None) -> dict | None:
+    """A calendar event's thread (event_threads): when it starts and ends, whether it was cancelled, its video link."""
+    if not event:
+        return None
+    return {"start": stamp(event["start"]), "end": stamp(event["end"]), "cancelled": bool(event.get("cancelled")),
+            "link": event.get("link") or None}
 
 
 def _notes(req: Request, n: str) -> Response:
@@ -1731,7 +1740,7 @@ def _setup_hello(req: Request, n: str) -> Response:
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
-                "reminders": set()}
+                "reminders": set(), "event_threads": set()}
 GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -1763,6 +1772,8 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [["claude-notes", n, "on" if action == "grant" else "off"]]
     if grant == "reminders":
         return [["reminders", n, "on" if action == "grant" else "off"]]
+    if grant == "event_threads":
+        return [["event-threads", n, "on" if action == "grant" else "off"]]
     if grant == "shortcut":
         return [["shortcuts", n, action, _text(data, "what", 200)]]
     if grant == "meetings" and "unfiled" in data:

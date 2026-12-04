@@ -1152,6 +1152,16 @@ def set_reminders_enabled(name: str, on: bool) -> None:
     _update_tool_settings(name, reminders=True if on else None)
 
 
+def event_threads_enabled(name: str) -> bool:
+    """Whether the operator has this instance's relevant calendar events opened as threads it prepares
+    (event_threads.py); off by default, and only with a calendar grant."""
+    return _tool_settings(name).get("event_threads") is True
+
+
+def set_event_threads_enabled(name: str, on: bool) -> None:
+    _update_tool_settings(name, event_threads=True if on else None)
+
+
 def remove_gchat_copies(name: str, alias: str = "") -> None:
     _remove_google_copies(name, "gchat", alias)
 
