@@ -27,6 +27,12 @@ struct MeetingPromptTests {
         #expect(MeetingPromptRules.due(events, at: Self.now, asked: ["early", "late"]) == nil)
     }
 
+    /// Review 2026-12-04: answering the 10:00 suggestion at 09:59 marked a separate 10:07 meeting as asked.
+    @Test func anAnswerCoversTheMeetingUnderWayNotALaterOne() {
+        let events = [Self.event("now", startsIn: 1), Self.event("later", startsIn: 8), Self.event("over", startsIn: -12)]
+        #expect(MeetingPromptRules.answeredWith(events, at: Self.now).map(\.key) == ["now"])
+    }
+
     @Test func suggestionsAreRememberedForTwoDays() {
         let asked = ["old": Self.now.addingTimeInterval(-2 * 86_400 - 1), "new": Self.now.addingTimeInterval(-3600)]
         #expect(Set(MeetingPromptRules.pruned(asked, at: Self.now).keys) == ["new"])
@@ -69,7 +75,10 @@ struct MeetingPromptTests {
         #expect(watch.sample([zoom], at: t) == nil)
         #expect(watch.sample([zoom], at: t.addingTimeInterval(4)) == nil)
         #expect(watch.sample([zoom], at: t.addingTimeInterval(5)) == zoom)
-        #expect(watch.sample([zoom], at: t.addingTimeInterval(60)) == nil)
+        // Sampled every 2 s in the app; every 20 s here, inside the 30 s gap.
+        for second in stride(from: 20.0, through: 60, by: 20) {
+            #expect(watch.sample([zoom], at: t.addingTimeInterval(second)) == nil)
+        }
         // A short drop (muting, switching devices) is the same call.
         #expect(watch.sample([], at: t.addingTimeInterval(70)) == nil)
         #expect(watch.sample([zoom], at: t.addingTimeInterval(80)) == nil)
@@ -91,6 +100,19 @@ struct MeetingPromptTests {
         #expect(watch.sample([chrome], at: Self.now.addingTimeInterval(22)) == nil)
         #expect(watch.sample([chrome], at: Self.now.addingTimeInterval(51)) == nil)
         #expect(watch.sample([chrome], at: Self.now.addingTimeInterval(52)) == chrome)
+    }
+
+    /// Review 2026-12-04: after a pause in sampling (the switch off for minutes), the first sample of a new call
+    /// refreshed the old call's last time before the gap was checked, and the new call was never suggested.
+    @Test func aCallAfterAPauseInSamplingIsANewOne() {
+        var watch = CallWatch()
+        let zoom = CallApp.of(bundleID: "us.zoom.xos")!
+        _ = watch.sample([zoom], at: Self.now)
+        #expect(watch.sample([zoom], at: Self.now.addingTimeInterval(5)) == zoom)
+        let later = Self.now.addingTimeInterval(600)
+        #expect(watch.sample([zoom], at: later) == nil)
+        #expect(!watch.inCall)
+        #expect(watch.sample([zoom], at: later.addingTimeInterval(5)) == zoom)
     }
 
     @Test func aCallMarkedAsHandledIsNotSuggested() {

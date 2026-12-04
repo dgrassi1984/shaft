@@ -40,7 +40,7 @@ def _moment(point: dict) -> datetime | None:
 
 
 def read(now: datetime) -> list[dict]:
-    found: dict[str, dict] = {}
+    found: dict[str, tuple[datetime, dict]] = {}
     secrets = core.secrets_env()
     for alias in sorted(google.accounts()):
         try:
@@ -53,8 +53,9 @@ def read(now: datetime) -> list[dict]:
             start, end = _moment(ev.get("start") or {}), _moment(ev.get("end") or {})
             if not (start and end and start >= now - BEFORE) or not event_threads.relevant(ev, acct.address):
                 continue
-            found.setdefault(event_threads.key(ev), {
+            found.setdefault(event_threads.key(ev), (start, {
                 "key": event_threads.key(ev), "title": " ".join((ev.get("summary") or "(no title)").split())[:200],
                 "start": start.isoformat(timespec="seconds"), "end": end.isoformat(timespec="seconds"),
-                "account": alias})
-    return sorted(found.values(), key=lambda e: e["start"])
+                "account": alias}))
+    # By the moment itself, not its text: across a change of UTC offset the strings sort out of time order.
+    return [row for _, row in sorted(found.values(), key=lambda pair: pair[0])]

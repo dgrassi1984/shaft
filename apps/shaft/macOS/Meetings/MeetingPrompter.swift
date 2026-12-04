@@ -31,6 +31,8 @@ final class MeetingPrompter {
     @ObservationIgnored private let client: @MainActor () -> APIClient?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var watch = CallWatch()
+    /// A call that became one while a calendar meeting was suggested: suggested in its turn if that one leaves unanswered.
+    @ObservationIgnored private var callAside: CallApp?
     @ObservationIgnored private var events: [UpcomingMeeting] = []
     @ObservationIgnored private var fetched: Date?
     @ObservationIgnored private var fetching = false
@@ -60,25 +62,33 @@ final class MeetingPrompter {
 
     private func check(at now: Date) {
         guard !pinned else { return }
-        if recorder.isRecording || recorder.starting {
-            // A recording started some other way answers the suggestion, and the call it records.
-            if problem == nil { hide() }
+        if recorder.isRecording {
+            // A recording, from the panel or started some other way, answers the suggestion and the call it records.
+            if shown != nil { hide() }
             watch.markInCall(at: now)
             return
         }
+        if recorder.starting { return }   // the panel's Record under way: its outcome decides what the panel shows
         if suggestsCalls {
-            // Sampled while a suggestion is shown too: the call it leads to is then not suggested again.
-            let app = watch.sample(MeetingCallDetector.appsHoldingMicrophone(), at: now)
-            if let app, shown == nil, problem == nil { show(.call(app)) }
+            // Sampled while a suggestion is shown too: the call a calendar suggestion leads to is not suggested again,
+            // unless that suggestion leaves unanswered while the call goes on.
+            if let app = watch.sample(MeetingCallDetector.appsHoldingMicrophone(), at: now) {
+                if shown == nil { show(.call(app)) } else { callAside = app }
+            }
+            if !watch.inCall { callAside = nil }
             if case .call = shown, problem == nil, !watch.inCall { hide() }
-        } else if case .call = shown {
-            hide()
+        } else {
+            watch = CallWatch()   // turned on again later, a call under way then is a new one
+            callAside = nil
+            if case .call = shown { hide() }
         }
         if suggestsCalendar {
             refreshEvents(at: now)
-            if case .calendar(let event) = shown, problem == nil, !MeetingPromptRules.stillDue(event, at: now) { hide() }
-            if shown == nil, problem == nil,
-               let event = MeetingPromptRules.due(events, at: now, asked: Set(asked(at: now).keys)) {
+            if case .calendar(let event) = shown, problem == nil, !MeetingPromptRules.stillDue(event, at: now) {
+                hide()
+                if let app = callAside { callAside = nil; show(.call(app)) }
+            }
+            if shown == nil, let event = MeetingPromptRules.due(events, at: now, asked: Set(asked(at: now).keys)) {
                 markAsked([event.key], at: now)
                 show(.calendar(event))
             }
@@ -87,7 +97,8 @@ final class MeetingPrompter {
         }
     }
 
-    /// The calendars read again every two minutes, only while the Mac is paired; a failure keeps what was read.
+    /// The calendars read again every two minutes, only while the Mac is paired; a failure keeps what was read. A
+    /// meeting shown that the calendars no longer hold (cancelled, declined, moved away) leaves the screen.
     private func refreshEvents(at now: Date) {
         guard !fetching, fetched.map({ now.timeIntervalSince($0) >= Self.calendarEvery }) ?? true,
               let client = client() else { return }
@@ -97,7 +108,15 @@ final class MeetingPrompter {
             let events = try? await client.upcomingMeetings()
             guard let self else { return }
             fetching = false
-            if let events { self.events = events }
+            guard let events else { return }
+            self.events = events
+            if case .calendar(let event) = shown, problem == nil, !pinned {
+                if let fresh = events.first(where: { $0.key == event.key }) {
+                    if fresh != event { shown = .calendar(fresh) }
+                } else {
+                    hide()
+                }
+            }
         }
     }
 
@@ -124,7 +143,8 @@ final class MeetingPrompter {
         panel.close()
     }
 
-    /// The panel's Record: an online recording, as Record Online Meeting (⇧⌘R).
+    /// The panel's Record: an online recording, as Record Online Meeting (⇧⌘R). The panel stays until it started,
+    /// or says why it did not (until OK, a recording started another way, or its switch turned off).
     func record() {
         answered()
         Task {
@@ -149,8 +169,8 @@ final class MeetingPrompter {
     private func answered() {
         let now = Date()
         watch.markInCall(at: now)
-        let soon = events.filter { $0.start.timeIntervalSince(now) < 10 * 60 && MeetingPromptRules.stillDue($0, at: now) }
-        markAsked(soon.map(\.key), at: now)
+        callAside = nil
+        markAsked(MeetingPromptRules.answeredWith(events, at: now).map(\.key), at: now)
     }
 }
 
@@ -258,7 +278,7 @@ struct MeetingPromptView: View {
         }
         .padding(14)
         .frame(width: 360, alignment: .leading)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Design.Radius.chip, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(headline)
     }

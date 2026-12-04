@@ -51,6 +51,12 @@ public enum MeetingPromptRules {
         now < min(event.end, event.start.addingTimeInterval(late))
     }
 
+    /// The calendar meetings an answer at `now` (Record or Not Now, to either suggestion) also answers: those whose
+    /// suggestion is under way or starts within five minutes, likely the meeting the call is. A later one is still asked.
+    public static func answeredWith(_ events: [UpcomingMeeting], at now: Date) -> [UpcomingMeeting] {
+        events.filter { $0.start.timeIntervalSince(now) <= 5 * 60 + lead && stillDue($0, at: now) }
+    }
+
     /// Keys asked within the last two days: what is kept of the suggestions made, so each is made once.
     public static func pruned(_ asked: [String: Date], at now: Date) -> [String: Date] {
         asked.filter { now.timeIntervalSince($0.value) < 2 * 86_400 }
@@ -120,11 +126,16 @@ public struct CallWatch: Sendable {
         let names = Set(apps.map(\.name))
         since = since.filter { names.contains($0.key) }
         for app in apps where since[app.name] == nil { since[app.name] = now }
-        if !apps.isEmpty { lastHeld = now }
-        if inCall {
-            if let lastHeld, now.timeIntervalSince(lastHeld) >= Self.gap { inCall = false; self.lastHeld = nil }
-            return nil
+        // The gap is measured from the last sample that held the microphone, before this one counts: after a long
+        // pause in sampling, a call held now is a new one.
+        if inCall, let lastHeld, now.timeIntervalSince(lastHeld) >= Self.gap {
+            inCall = false
+            self.lastHeld = nil
+            since = [:]
+            for app in apps { since[app.name] = now }
         }
+        if !apps.isEmpty { lastHeld = now }
+        if inCall { return nil }
         let ready = apps.first { app in
             guard let start = since[app.name] else { return false }
             return now.timeIntervalSince(start) >= (app.browser ? Self.browserHold : Self.appHold)

@@ -72,6 +72,17 @@ class UpcomingTest(unittest.TestCase):
             mu.upcoming(NOW)
         self.assertEqual(len(self.reads), 6)
 
+    def test_meetings_sort_by_time_across_a_change_of_offset(self):
+        """Review 2026-12-04: sorted by their text, 02:55+02:00 came after 02:05+01:00, which is ten minutes later."""
+        from datetime import timezone
+        summer, winter = timezone(timedelta(hours=2)), timezone(timedelta(hours=1))
+        first = datetime(2026, 10, 25, 2, 55, tzinfo=summer)
+        second = datetime(2026, 10, 25, 2, 5, tzinfo=winter)
+        self.calendars = {"work": [event("second", second, "me@work.com"), event("first", first, "me@work.com")]}
+        with mock.patch.object(mu, "_moment", side_effect=lambda point: datetime.fromisoformat(point["dateTime"])):
+            found = mu.read(first)
+        self.assertEqual([e["title"] for e in found], ["Sync first", "Sync second"])
+
     def test_the_route_answers_the_events(self):
         with mock.patch.object(mu, "upcoming", return_value=[{"key": "k"}]):
             response = app_api._upcoming_meetings(SimpleNamespace())
