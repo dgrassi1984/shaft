@@ -21,6 +21,25 @@ struct MacLayoutPinTests {
         #expect(source.contains("static let splitChatMinimum: CGFloat = ChatShell.chatMinimum - ChatShell.inspectorWidth"))
     }
 
+    /// Bug (2026-12-04): Meetings in a main window 780 pt wide, its sidebar open, ended the app ("more Update Constraints
+    /// in Window passes than there are views in the window"). The detail runs under the floating sidebar, so its least
+    /// as measured (Meetings' 300 pt list and more) counted the sidebar once and the split view added it again: the
+    /// sidebar hid, came back, hid. Reproduced 3 of 3 launches with "NSWindow Frame main" at 780 × 532 and the sidebar
+    /// saved open, then `place meetings`; 0 of 3 with the column's least its own.
+    @Test func theDetailColumnsLeastIsNeverWhatItShows() throws {
+        let source = try source("macOS/MacRoot.swift")
+        let zeroed = try #require(source.range(of: ".frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)"))
+        let column = try #require(source.range(of: "navigationSplitViewColumnWidth(min: MacRoot.splitChatMinimum"))
+        let stack = try #require(source.range(of: "NavigationStack(path: $state.path) {"))
+        // On the stack itself (the first modifier after its closing brace, only comments between), not on a view in
+        // it, and inside the column's own width.
+        let stackEnd = try #require(source.range(of: "\n            }\n", range: stack.upperBound..<zeroed.lowerBound))
+        let between = source[stackEnd.upperBound..<zeroed.lowerBound].split(separator: "\n")
+        #expect(between.map { $0.trimmingCharacters(in: .whitespaces) }.allSatisfy { $0.isEmpty || $0.hasPrefix("//") })
+        #expect(!source[stack.upperBound..<stackEnd.lowerBound].contains(".frame(minWidth: 0"))
+        #expect(zeroed.upperBound < column.lowerBound)
+    }
+
     /// The split views count an open inspector twice: a chat column minimum of the full 380 ran all three columns off
     /// a window under 1400 pt wide (2026-11-04). The fixed minimum is what makes the sum come out at what they take.
     @Test func openDocumentsFitTheWindow() throws {
