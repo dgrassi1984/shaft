@@ -59,8 +59,8 @@ def envelope() -> dict | None:
 
 
 def location() -> str | None:
-    """Where the operator is, as his iPhone shares it, when he lets me see it (GET /location; not a tool, so asking
-    costs no call). None when he does not, with nothing reported, or without a supervisor that serves it."""
+    """Where the operator is, as his iPhone and Mac share it, when he lets me see it (GET /location; not a tool, so
+    asking costs no call). None when he does not, with nothing reported, or without a supervisor that serves it."""
     if not available():
         return None
     try:
