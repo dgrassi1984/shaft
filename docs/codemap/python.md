@@ -95,7 +95,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/mind.py` | `MindError` | `minds_dir`, `store`, `exists`, `git`, `init`, `head`, `require`, `commit`, `at`, `files`, `archive`, `show`, `log`, `backfill`, `check`, `check_every_commit`, `cutover`, `guard_project`, `describe` |
 | `supervisor/modelcall.py` | `Answer`, `Call`, `ModelCallError`, `NoAnswerYet` | `available`, `reads_images`, `ask`, `valid`, `codex_channel` |
 | `supervisor/nightreplay.py` | `Meter` | `path`, `rows`, `night_of`, `eligible`, `due`, `picks`, `original_cost`, `hint_text`, `judge_model`, `run`, `record_failure`, `record_text`, `stats_lines` |
-| `supervisor/opconfig.py` | `Refused` | `model_choices`, `base_url_for`, `model_efforts`, `effort_choices`, `fields`, `voice_mode`, `coupled`, `set_values`, `drive`, `set_drive`, `config_command`, `drive_command` |
+| `supervisor/opconfig.py` | `Refused` | `backend_label`, `backend`, `model_choices`, `base_url_for`, `model_efforts`, `effort_choices`, `fields`, `voice_mode`, `coupled`, `set_values`, `drive`, `set_drive`, `config_command`, `drive_command` |
 | `supervisor/opsecrets.py` | — | `command` |
 | `supervisor/order.py` | `Refused`, `Missing` | `threads`, `set_thread_pin`, `instances`, `move_instance`, `thread_pins_rev`, `instance_rev`, `pins`, `pinned`, `set_pin` |
 | `supervisor/orders.py` | — | `path`, `checks_path`, `listing`, `clean`, `in_force`, `add`, `added`, `drop`, `line`, `corrections`, `case`, `check`, `log_check`, `refusal`, `shown`, `violations` |
@@ -103,7 +103,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/panel.py` | — | `cached`, `jsonl`, `judge_usd`, `codex_rate`, `claude_rate`, `costs`, `judgments`, `traits`, `template_merges`, `journal_heading`, `instance_detail`, `probation_events`, `changes`, `trials`, `trial_progress`, `battery_status`, `evals`, `surprise_summary`, `log_tail`, `services_detail`, `scheduled_runs`, `extras`, `pause_alert`, `provider_alerts`, `alerts`, `model_down_problem`, `log_alert_id`, `transcripts`, `transcript_summary`, `transcript_lines`, `dismissed`, `dismiss` |
 | `supervisor/perturbation.py` | — | `enabled_path`, `check`, `request`, `chat`, `detection`, `run`, `adapter_swap`, `scores` |
 | `supervisor/planbridge.py` | — | `relay`, `serve`, `main` |
-| `supervisor/planchannel.py` | `ChannelFailure`, `ChannelClosed`, `ChannelSecurity`, `ProviderState`, `Step`, `Channel` | `provider`, `prefix`, `serves`, `efforts`, `models`, `channel_for`, `label`, `fallback_model`, `sees_images`, `vendor`, `unprefix`, `outage`, `rate_limit`, `saved_rate`, `report_failure`, `report_success`, `save_rate` |
+| `supervisor/planchannel.py` | `ChannelFailure`, `ChannelClosed`, `ChannelSecurity`, `ProviderState`, `Step`, `Channel` | `provider`, `prefix`, `serves`, `efforts`, `models`, `channel_for`, `label`, `backend_label`, `fallback_model`, `sees_images`, `vendor`, `unprefix`, `outage`, `rate_limit`, `saved_rate`, `report_failure`, `report_success`, `save_rate` |
 | `supervisor/predictions.py` | — | `fold`, `made`, `add`, `add_built`, `report_built`, `reported`, `report`, `score`, `stats_lines`, `record_text`, `last_made` |
 | `supervisor/privileged.py` | `Unanswered` | `mind_ablated_copy`, `rows`, `item_id`, `prediction`, `outcome`, `scores`, `comparison`, `recognition_scores`, `recognition_prompt`, `run`, `report` |
 | `supervisor/projects.py` | — | `assess`, `lines`, `section`, `panel` |
@@ -289,7 +289,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_new_instance.py` | `NewInstanceCase`, `NewInstanceTest`, `FirstReplyTest` | `git` |
 | `supervisor/tests/test_night_replay.py` | `NightReplayTest` | `write_rows`, `judged` |
 | `supervisor/tests/test_no_follow.py` | `Case`, `JournalAndPersonalityTest`, `JudgesReadNoLinkTest`, `TextWriteRaceTest`, `HelpersTest`, `ReservedSpellingTest`, `BoundedReadTest` | — |
-| `supervisor/tests/test_opconfig.py` | `OpConfigTest`, `EffortChoicesTest`, `SetTest`, `CommitFailsTest`, `SecretNamesTest`, `FieldsTest`, `DriveTest`, `RaceTest`, `ThroughARealCycleTest`, `LinkedWorktreeTest`, `ModelEffortsTest` | — |
+| `supervisor/tests/test_opconfig.py` | `OpConfigTest`, `EffortChoicesTest`, `SetTest`, `CommitFailsTest`, `SecretNamesTest`, `FieldsTest`, `DriveTest`, `RaceTest`, `ThroughARealCycleTest`, `LinkedWorktreeTest`, `ModelEffortsTest`, `BackendTest` | — |
 | `supervisor/tests/test_opening.py` | `OpeningTest`, `ReadThreadTest`, `SetupNamedInstanceTest` | — |
 | `supervisor/tests/test_openrouter.py` | `FakeOpenRouter`, `OpenRouterTest`, `StreamingTest` | — |
 | `supervisor/tests/test_operator_channel.py` | `Sandbox`, `RouteTest`, `DeliverTest`, `WebAlertsTest`, `TalksFileTest`, `ChatShowsWhatItSentTest`, `AnswerQuotedTest`, `ApiChannelTest`, `CommandTest`, `NativeAppsCanAlertTest` | — |
@@ -444,7 +444,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/top_views.py` | `Overlay` | `run_now`, `run_detached`, `service_guard`, `tab_bar`, `footer`, `window`, `scroll_to`, `wrap`, `spark`, `page`, `current`, `render_instance`, `judge_line`, `judge_detail`, `render_judge`, `trial_line`, `render_trials`, `render_benchmarks`, `render_changes`, `render_costs`, `render_services`, `render_help`, `transcript_line`, `render_transcripts`, `ask`, `handle_overlay`, `render_pick`, `instance_action`, `handle_view`, `ask_guarded` |
 | `supervisor/trial.py` | `TrialError` | `load`, `save`, `all_trials`, `usage_today`, `branch`, `committed_code`, `model_of`, `live_episodes`, `start_time`, `state_of`, `mind_rev`, `reconstruct`, `link_env`, `copy_attachments`, `file_diff`, `replay_arm`, `replay_units`, `judge_case`, `state_context`, `judge_pair`, `infra_failure`, `decide`, `sign_p`, `verdict`, `create`, `request`, `gate_check`, `local_free_for`, `local_never_free`, `cloud_fallback`, `runnable`, `has_work`, `run_pair`, `conclude`, `report`, `deliver`, `sweep_scratch`, `work`, `describe`, `describe_all`, `match`, `stats_lines` |
 | `supervisor/unrecorded.py` | — | `path`, `rows`, `pending`, `run`, `missing`, `record_text` |
-| `supervisor/usage.py` | — | `buckets`, `periods`, `plan_allowance`, `openrouter_allowance`, `allowance`, `summary`, `tokens`, `dollars`, `cost`, `window_text` |
+| `supervisor/usage.py` | — | `buckets`, `periods`, `plan_allowance`, `openrouter_allowance`, `allowance`, `allowances`, `summary`, `tokens`, `dollars`, `cost`, `window_text` |
 | `supervisor/use_regrade.py` | — | `path`, `rows`, `trace`, `regraded_value`, `run` |
 | `supervisor/version.py` | — | `supervisor_commit`, `shown_commit`, `changelog`, `commit_describe`, `service_version`, `record_service`, `service`, `instance`, `describe` |
 | `supervisor/vision.py` | `VisionError` | `sees_images`, `sees_images_or_no`, `sniff`, `prepare_bytes`, `data_url`, `split_data_url`, `count`, `prepare`, `without_images` |
