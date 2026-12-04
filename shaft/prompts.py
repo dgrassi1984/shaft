@@ -463,7 +463,7 @@ VOICE_NOTE = ("\n\nThe operator is talking to you by voice and hears your reply 
               "document, and say that you made it. Use your tools as you normally would.")
 
 # The operator's location (supervisor/location.py), when he lets me see it: the supervisor writes the sentence.
-LOCATION = "{operator}'s location, from his iPhone: {text}"
+LOCATION = "{operator}'s location, as his iPhone and Mac share it: {text}"
 
 
 LOCATION_GONE = ("{operator} no longer shares his location with me: what this conversation said of it earlier is "
