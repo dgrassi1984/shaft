@@ -246,7 +246,8 @@ The response also has `threads_rev`, the same string returned in the instance ro
 rename, close, state changes including waiting, failed outcomes, pins, a thread's `updated` (so its row's time and
 place) and its calendar event (when it moves, is cancelled, or ends, which moves its row). It stays stable otherwise.
 Threads are the open conversations, pinned first (the last pinned on top), then the threads of upcoming calendar
-events by start, then by `updated`, newest first (§3.2). Each row has:
+events by start, then by `updated`, newest first, or in the operator's hand order once he moved one (§3.2). The list's
+`order` is `"hand"` then, `"updated"` otherwise (absent from a server before hand order). Each row has:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -261,6 +262,7 @@ events by start, then by `updated`, newest first (§3.2). Each row has:
 | `unread` | bool | The operator has unseen instance items in this feed |
 | `empty` | bool | Nothing is in it yet: closing it ends no conversation, so the apps close it without asking |
 | `pinned` | bool | Pinned to the top of the instance's threads, for every device (§3.2) |
+| `movable` | bool | It can be moved by hand: neither pinned nor of an upcoming event (§3.2); absent from a server before hand order |
 | `updated` | timestamp | When it last moved: its newest turn either side, message routed to it, clear or creation |
 | `event` | object or null | A calendar event's thread (event threads, [integrations](integrations.md#event-threads)): `{start, end, cancelled, link}`, timestamps, `link` the event's video link or null; null for any other thread and absent from a server before event threads. Upcoming while not cancelled and `end` is ahead |
 
@@ -292,12 +294,21 @@ Unknown instances return `404 not_found`.
 ### 3.2 Pins and order
 
 - `POST /app/v1/threads/<n>/pin`: JSON `{"id": str, "pinned": bool}` (`pinned` defaults to true).
+- `POST /app/v1/threads/<n>/move`: JSON `{"id": str, "after": str or null}`.
+- `POST /app/v1/threads/<n>/sort`: JSON `{}`.
 - `POST /app/v1/instances/move`: JSON `{"name": str, "after": str or null}`.
 
-Both require the paired bearer from §1.2. `GET /app/v1/threads/<n>` lists the pinned threads first, the last pinned
+All require the paired bearer from §1.2. `GET /app/v1/threads/<n>` lists the pinned threads first, the last pinned
 on top, then the threads of upcoming calendar events (`event`, not cancelled, not over) by start, then the others by
 `updated` (when the thread last moved: its newest turn either side, message routed to it,
-clear or creation), newest first; each row carries `pinned` and `updated`. Threads are not ordered by hand. The pins
+clear or creation), newest first; each row carries `pinned`, `movable` and `updated`. A move puts a movable thread right
+below `after` (null, or a pinned or event thread, puts it on top of the movable ones). The first move records the
+movable threads' order as shown, in `.supervisor/web/thread-order/<n>.json`; from then on threads it does not record
+(new ones, past events, ones never recorded and since unpinned) come on top by `updated` and the others keep their
+places, whatever activity follows; a thread pinned meanwhile keeps its recorded place for when it is unpinned. A move
+that changes nothing writes nothing (and so never switches the list to hand order). `sort` forgets the hand order: the
+movable threads follow `updated` again. Both answer the threads; moving a pinned or upcoming event's thread, or below
+a thread that is not open, returns `409 refused`, an unknown or closed thread `404 not_found`. The pins
 are one list per instance for every device, in `.supervisor/web/thread-pins/<n>.json` (`supervisor.order`). A pin
 answers the threads as `GET /app/v1/threads/<n>` does; pinning or unpinning twice changes nothing. Pinning an unknown
 or ended thread returns `404 not_found` (unpinning one is a no-op); `"from"` and a `pinned` that is not a boolean
