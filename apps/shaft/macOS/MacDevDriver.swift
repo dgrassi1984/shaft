@@ -51,6 +51,9 @@ import SwiftUI
 ///     shot <name>                   screenshot of the window to $SHAFT_DEV_DIR/<name>.png
 ///     statusitem <name>             the menu bar extra (Meeting) as drawn, to <name>.png
 ///     pretendrecording online|inperson|off  the recorder's state as while recording, no capture: for drawing checks
+///     suggestion calendar|call|off [| <name>]  the meeting suggestion panel with a made-up meeting or call (kept up
+///                                   until off), drawn to <name>.png when a name is given
+///     micapps                       log every process Core Audio lists (input/output running) and the call apps found
 ///     titledetails <name>           the chat title's popover for the chat shown, drawn on its own to <name>.png
 ///     close / notify <instance>     close the window / act as a click on a notification about <instance>
 ///     nofocus                       take the keyboard from whatever has it
@@ -210,6 +213,39 @@ enum MacDevDriver {
         case "pretendrecording":
             delegate.meetings.pretendRecording(online: rest == "off" ? nil : rest == "online")
             log("recording=\(delegate.meetings.isRecording) since=\(delegate.meetings.recordingStarted.map { "\($0)" } ?? "-")")
+        case "micapps":
+            log("audio processes: " + MeetingCallDetector.describeAll().joined(separator: "; "))
+            log("call apps holding the microphone: \(MeetingCallDetector.appsHoldingMicrophone().map(\.name))")
+        case "suggestion":
+            let parts = rest.components(separatedBy: " | ")
+            let prompts = delegate.meetingPrompts
+            MeetingPromptPanel.underDesktop = true
+            switch parts[0] {
+            case "calendar":
+                prompts.pinned = true
+                prompts.show(.calendar(UpcomingMeeting(key: "dev", title: "Weekly sync with Ada",
+                                                       start: Date().addingTimeInterval(60),
+                                                       end: Date().addingTimeInterval(1860), account: "work")))
+            case "call":
+                prompts.pinned = true
+                prompts.show(.call(CallApp.of(bundleID: "us.zoom.xos")!))
+            default:
+                prompts.dismiss()
+            }
+            guard parts.count == 2 else { return log("suggestion \(parts[0])") }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let panel = NSApp.windows.first(where: { $0.isVisible && $0.title == MeetingPromptPanel.title }) else {
+                return log("no suggestion panel")
+            }
+            log("suggestion \(Int(panel.frame.width))x\(Int(panel.frame.height)) at \(Int(panel.frame.minX)),\(Int(panel.frame.minY)) key=\(panel.isKeyWindow) active=\(NSApp.isActive) nonactivating=\(panel.styleMask.contains(.nonactivatingPanel))")
+            // Drawn by `screencapture -l` from the terminal running this (glass included), as `capture` does.
+            let ack = dir.appending(path: "\(parts[1]).ack")
+            try? FileManager.default.removeItem(at: ack)
+            log("CAPTURE \(parts[1]) \(panel.windowNumber)")
+            let start = Date()
+            while !FileManager.default.fileExists(atPath: ack.path), Date().timeIntervalSince(start) < 5 {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
         case "titledetails":
             // A popover is a window of its own that `shot` misses: its content drawn in an offscreen window instead.
             guard let store = state.store, let name = state.selection?.instance, let row = store.row(name) else {

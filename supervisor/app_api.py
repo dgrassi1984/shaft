@@ -1944,6 +1944,11 @@ def _decide_meeting_proposal(req: Request) -> Response:
     return _json(200, _meeting_call(meeting_proposals.decide, data.get("id"), data.get("approve")))
 
 
+def _upcoming_meetings(req: Request) -> Response:
+    from . import meeting_upcoming
+    return _json(200, {"events": meeting_upcoming.upcoming()})
+
+
 def _reprocess_meeting(req: Request, meeting_id: str) -> Response:
     return _json(200, _meeting_metadata(_meeting_call(meetings.reprocess, meeting_id)))
 
@@ -2017,6 +2022,7 @@ def _forget_speaker(req: Request, pid: str) -> Response:
 ROUTES: list[tuple[str, dict]] = [
     (r"/meetings", {"GET": _list_meetings, "POST": _create_meeting}),
     (r"/meetings/proposals", {"GET": _meeting_proposals, "POST": _decide_meeting_proposal}),
+    (r"/meetings/upcoming", {"GET": _upcoming_meetings}),
     (rf"/meetings/{MEETING_ID}", {"GET": _show_meeting, "POST": _update_meeting, "DELETE": _delete_meeting}),
     (rf"/meetings/{MEETING_ID}/audio", {"DELETE": _delete_meeting_audio}),
     (meetings.CHUNK_ROUTE, {"PUT": _meeting_chunk}),

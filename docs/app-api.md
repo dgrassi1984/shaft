@@ -1950,6 +1950,7 @@ See [meeting storage and CLI](meetings.md).
 | GET | `/meetings/<id>` | | 200, meeting metadata (§20.4) |
 | POST | `/meetings/<id>` | Meeting changes or `{"dismiss_account_suggestion": true}` | 200, updated meeting metadata (§20.4) |
 | GET | `/meetings/proposals` | | 200, `{proposals: [...]}` (§20.6) |
+| GET | `/meetings/upcoming` | | 200, `{events: [{key, title, start, end, account}]}` (§20.7) |
 | POST | `/meetings/proposals` | `{id, approve}` | 200, decided proposal (§20.6) |
 | POST | `/meetings/<id>/reprocess` | | 200, queued meeting metadata (§20.4) |
 | DELETE | `/meetings/<id>` | Optional `?forget_voices=1` | 200, `{id, deleted: true, notes_recalled, log_rows_blanked, proposals_dropped}` (§20.4) |
@@ -2076,6 +2077,15 @@ to `0`.
 `POST /meetings/proposals` takes the proposal's `id` and a boolean `approve`. Approval enrols the speaker
 voiceprint and returns state `confirmed`. Rejection returns state `rejected`. An unknown ID returns
 `404 not_found`. Confirming after reprocessing or reversing a decision returns `409 refused`.
+
+### 20.7 Upcoming meetings
+
+`GET /meetings/upcoming` lists the operator's meetings that start from 15 minutes ago to 30 minutes ahead, by start,
+for the Mac app's suggestion to record one. They come from the primary calendar of every logged-in Google account
+and are kept by the event threads' rule: timed, not cancelled or declined, at least one other person invited (not a
+room). `key` is the same for one invitation on two accounts (listed once, under the first account by alias) and
+stays the same when an occurrence of a series moves. The server reads the calendars at most once a minute; an
+account that cannot be read is logged and left out.
 
 ## 21. Reminders
 

@@ -5,7 +5,7 @@ import SwiftUI
 /// and on a wide iPad; on an iPhone, and in the iPad's sheet, the same list pushes each pane, as the system's Settings
 /// app does. Before pairing it holds General and Appearance only.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, appearance, notifications, instances, server, serverKeys, device
+    case general, appearance, notifications, meetings, instances, server, serverKeys, device
 
     var id: String { rawValue }
 
@@ -17,6 +17,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: "General"
         case .appearance: "Appearance"
         case .notifications: "Notifications"
+        case .meetings: "Meetings"
         case .instances: "Instances"
         case .server: "Server"
         case .serverKeys: "Server keys"
@@ -30,6 +31,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: String(localized: "General")
         case .appearance: String(localized: "Appearance")
         case .notifications: String(localized: "Notifications")
+        case .meetings: String(localized: "Meetings")
         case .instances: String(localized: "Instances")
         case .server: String(localized: "Server")
         case .serverKeys: String(localized: "Server keys")
@@ -42,6 +44,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: "gearshape.fill"
         case .appearance: "textformat.size"
         case .notifications: "bell.badge.fill"
+        case .meetings: "waveform"
         case .instances: "pause.circle.fill"
         case .server: "server.rack"
         case .serverKeys: "key.fill"
@@ -55,6 +58,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: .gray
         case .appearance: .blue
         case .notifications: .red
+        case .meetings: .purple
         case .instances: .orange
         case .server: .green
         case .serverKeys: .yellow
@@ -69,6 +73,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .appearance: ["theme", "dark", "light", "text", "size", "font", "typeface", "serif", "rounded", "width",
                            "column", "spacing", "compact", "roomy"]
         case .notifications: ["push", "alerts", "permission", "apns"]
+        case .meetings: ["record", "recording", "calendar", "call", "zoom", "teams", "meet", "suggest", "popup"]
         case .instances: ["paused", "resume", "hidden"]
         case .server: ["services", "restart", "api", "scheduler", "deploy", "update server", "address", "tailnet",
                        "iphone", "ipad", "phone", "tailscale", "demo"]
@@ -103,6 +108,12 @@ struct SettingsView: View {
         return SettingsPane.allCases.filter { pane in
             switch pane {
             case .instances: !session.isDemo
+            case .meetings:
+                #if os(macOS)
+                true
+                #else
+                false
+                #endif
             case .serverKeys:
                 #if os(macOS)
                 serverKeys?.reach == .here
@@ -185,6 +196,12 @@ struct SettingsView: View {
             case .general: GeneralPane(session: session)
             case .appearance: AppearancePane()
             case .notifications: if let session { NotificationsPane(session: session) }
+            case .meetings:
+                #if os(macOS)
+                MeetingsSettingsPane()
+                #else
+                EmptyView()
+                #endif
             case .instances: if let session { InstancesPane(session: session) }
             case .server: if let session { ServerPane(session: session) }
             case .serverKeys:
