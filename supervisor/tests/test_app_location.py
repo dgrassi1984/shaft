@@ -36,21 +36,22 @@ class AppLocationTest(unittest.TestCase):
         self.assertNotRegex(settings, r"#if os\(iOS\)\s*\n\s*case \.location")
         mac = (APP / "macOS" / "SHAFTApp.swift").read_text()
         self.assertEqual(mac.count(".environment(delegate.locationSharing)"), 2)  # main window and Settings window
+        self.assertIn("didBecomeActiveNotification)) { _ in\n                    delegate.locationSharing.becameActive()", mac)
 
     def test_instance_switch_shares_this_device(self):
         """The bug itself: the Access switch only changed the server's grant, so nothing ever asked the system."""
         access = (APP / "Shared" / "Settings" / "InstanceSettingsView.swift").read_text()
         row = access.split("private func locationRow(", 1)[1].split("\n    private func ", 1)[0]
         self.assertIn('AccessGrant(grant: "location"', row)
-        self.assertIn("locationSharing?.shareForInstanceAccess()", row)
+        self.assertIn("locationSharing?.shareForInstanceAccess(using: client)", row)
         self.assertIn("LocationPermissionHelp()", row)
         sharing = (APP / "Shared" / "Location" / "LocationSharing.swift").read_text()
-        ask = sharing.split("private func requestPermissionIfNeeded()", 1)[1].split("\n    }\n", 1)[0]
+        ask = sharing.split("private func requestPermissionIfNeeded(", 1)[1].split("\n    }\n", 1)[0]
         self.assertIn("authorization == .notDetermined", ask)
         self.assertIn("requestWhenInUseAuthorization()", ask)
-        for caller in ("func setEnabled(", "func becameActive()", "func refresh()", "func shareForInstanceAccess()"):
+        for caller in ("func setEnabled(", "func becameActive()", "func refresh()", "func shareForInstanceAccess("):
             body = sharing.split(caller, 1)[1].split("\n    }\n", 1)[0]
-            self.assertTrue("requestPermissionIfNeeded()" in body or "setEnabled(true)" in body, caller)
+            self.assertTrue("requestPermissionIfNeeded(" in body or "setEnabled(true)" in body, caller)
 
 
 if __name__ == "__main__":

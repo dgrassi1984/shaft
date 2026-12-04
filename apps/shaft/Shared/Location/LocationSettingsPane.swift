@@ -82,14 +82,16 @@ struct LocationSettingsPane: View {
 }
 
 /// What this device's sharing still needs from the system's location permission, with the way to its settings: the
-/// permission refused or restricted, or (on the iPhone) granted only while the app is in use. Nothing while the
-/// permission is being asked or is enough.
+/// permission not asked (a button that asks), refused or restricted, or (on the iPhone) granted only while the app is
+/// in use. Nothing once the permission is enough.
 struct LocationPermissionHelp: View {
     @Environment(LocationSharing.self) private var sharing
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        if let message {
+        if sharing.authorization == .notDetermined {
+            Button("Allow location access") { sharing.askPermission() }
+        } else if let message {
             Text(message).foregroundStyle(sharing.permissionDenied ? Color.warning : Color.textSecondary)
             Button(openTitle) { if let url = LocationSharing.settingsURL { openURL(url) } }
         }

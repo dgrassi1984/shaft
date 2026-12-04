@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -1188,7 +1189,7 @@ def cmd_location(target: str | None, action: str | None) -> int:
             show(name)
         kept = location.reports()
         print(f"{len(kept)} report(s) kept (SHAFT_LOCATION_DAYS={location.DAYS})"
-              + (f"; last: {location.text().split(' His iPhone')[0]}" if kept else
+              + (f"; last: {re.split(' His (?:iPhone|Mac) ', location.text())[0]}" if kept else
                  " — share it from the iPhone or Mac app: Settings › Location"))
         return 0
     instance_root(target)

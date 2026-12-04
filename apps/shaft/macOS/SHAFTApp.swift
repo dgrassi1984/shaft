@@ -21,6 +21,10 @@ struct SHAFTApp: App {
                 .onChange(of: (delegate.model.session?.store?.client).map(ObjectIdentifier.init), initial: true) {
                     delegate.locationSharing.updateSession()
                 }
+                // As iOS at each return to the front: a permission reset since is asked again (once per opt-in).
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    delegate.locationSharing.becameActive()
+                }
                 .modifier(MacAppearance())
         }
         .defaultSize(width: 1100, height: 760)

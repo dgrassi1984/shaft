@@ -42,6 +42,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     private var optInAt: Date?
     private var pendingReports: [PendingReport] = []
     private var retentionDays = 7
+    /// An instance's "Your location" switched on while this pairing's deletion was still pending: sharing turns on once
+    /// the deletion lands.
+    private var enableAfterDeletion = false
 
     private(set) var isEnabled = false
     private(set) var authorization: CLAuthorizationStatus = .notDetermined
@@ -71,6 +74,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         client = current
         isEnabled = false
         deletionPending = false
+        enableAfterDeletion = false
         optInAt = nil
         pendingReports = []
         lastSent = nil
@@ -130,6 +134,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         guard let client, client === pairedClient(), enabled != isEnabled else { return }
         let key = preferenceKey(client)
         if !enabled {
+            enableAfterDeletion = false
             defaults.set(true, forKey: key + ".deletionPending")
             deletionPending = true
             clearLocalSharing(key)
@@ -146,7 +151,8 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         prepareManager()
         needsInitialFix = true
         requestingAlways = authorization == .notDetermined || whenInUseOnly
-        requestPermissionIfNeeded()
+        defaults.removeObject(forKey: key + ".reasked")
+        requestPermissionIfNeeded(explicit: true)
         requestAlwaysIfReady()
         updateMonitoring()
         requestInitialFixIfReady()
@@ -154,14 +160,25 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
 
     /// An instance's "Your location" switched on: this device shares too, which asks for the system's permission if
     /// it was never asked. Sharing already on only asks again when the system has not been asked yet.
-    func shareForInstanceAccess() {
+    /// `client` is the one the grant went through: a grant that lands after the app moved to another server changes
+    /// nothing here.
+    func shareForInstanceAccess(using client: APIClient) {
         updateSession()
+        guard client === self.client, client === pairedClient() else { return }
         prepareManager()
-        if isEnabled {
-            requestPermissionIfNeeded()
+        if deletionPending {
+            enableAfterDeletion = true
+        } else if isEnabled {
+            requestPermissionIfNeeded(explicit: true)
         } else {
             setEnabled(true)
         }
+    }
+
+    /// The operator's own "Allow location access" (sharing on, the system not asked or an Allow Once expired).
+    func askPermission() {
+        prepareManager()
+        requestPermissionIfNeeded(explicit: true)
     }
 
     /// The system's location permission refused, or restricted by the device's management or Screen Time: only the
@@ -178,10 +195,16 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         #endif
     }
 
-    /// Sharing on and the system never asked (turned on before this version asked, or the permission reset in the
-    /// system's settings): ask now, while the app is in front.
-    private func requestPermissionIfNeeded() {
-        guard isEnabled, !deletionPending, authorization == .notDetermined, appIsActive else { return }
+    /// Sharing on and the system not asked (turned on before this version asked, the permission reset in the system's
+    /// settings, or an Allow Once expired): ask now, while the app is in front. The operator's own switch asks every
+    /// time (`explicit`); coming to the front asks once per opt-in, so Allow Once never brings a prompt at each return.
+    private func requestPermissionIfNeeded(explicit: Bool = false) {
+        guard isEnabled, !deletionPending, authorization == .notDetermined, appIsActive, let client else { return }
+        let reasked = preferenceKey(client) + ".reasked"
+        if !explicit {
+            guard !defaults.bool(forKey: reasked) else { return }
+            defaults.set(true, forKey: reasked)
+        }
         requestingAlways = true
         manager?.requestWhenInUseAuthorization()
     }
@@ -213,6 +236,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         defaults.removeObject(forKey: key + ".optInAt")
         defaults.removeObject(forKey: key + ".lastSent")
         defaults.removeObject(forKey: key + ".pendingReports")
+        defaults.removeObject(forKey: key + ".reasked")
         isEnabled = false
         optInAt = nil
         pendingReports = []
@@ -289,6 +313,10 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         }
         defaults.removeObject(forKey: preferenceKey(client) + ".deletionPending")
         deletionPending = false
+        if enableAfterDeletion, !isUnsupported {
+            enableAfterDeletion = false
+            setEnabled(true)
+        }
     }
 
     private func apply(_ state: LocationState, using client: APIClient) {

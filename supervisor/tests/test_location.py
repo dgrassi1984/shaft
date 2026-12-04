@@ -122,7 +122,7 @@ class LocationTest(test_app_api.AppTest):
         self.assertTrue(said.startswith("Last report: he arrived at Casa (Via Torino 1, Milano, Italy) "
                                         "[45.4642, 9.1900 ±35 m] at "), said)
         self.assertIn("(8 min ago)", said)
-        self.assertIn("Before that: left Ufficio (Milano)", said)
+        self.assertIn("Before that: he left Ufficio (Milano)", said)
         self.assertIn("there since", said)
         self.assertIn("private", said)
 
@@ -133,7 +133,7 @@ class LocationTest(test_app_api.AppTest):
         location.record(report(kind="arrived", at=iso(-timedelta(minutes=50)), place={"name": "Casa"}), "iphone")
         said = location.text()
         self.assertTrue(said.startswith("Last report: he was near Stazione"), said)
-        self.assertIn("Before that: arrived at Casa", said)
+        self.assertIn("Before that: he arrived at Casa", said)
         self.assertIn("probably still where it last said", said)
         location.record(report(kind="left", at=iso(-timedelta(minutes=1)), place={"name": "Stazione"}), "iphone")
         said = location.text()
@@ -217,25 +217,38 @@ class LocationTest(test_app_api.AppTest):
         self.assertEqual(json.loads(r.body)["forgotten"], 1)
         self.assertIsNone(self.get("/app/v1/location")["last"])
 
-    def test_a_mac_report_says_it_is_the_macs_position(self):
-        """2026-12-04: the Mac app shares its location too. A Mac can sit at home while he is out, so an instance must
-        be told a report came from it; rows from the iPhone, and rows kept from before (no source), say nothing."""
-        location.record(report(at=iso(-timedelta(hours=1))), "iphone-app")
+    def test_a_mac_report_is_the_macs_position_never_his(self):
+        """2026-12-04: the Mac app shares its location too, and a Mac can sit at home while he is out. Review finding: a
+        newer Mac fix was told as "he was near home … probably still there". The iPhone's last report leads; a newer
+        Mac report follows as the Mac's; rows kept from before (no source) are the iPhone's."""
+        location.record(report(at=iso(-timedelta(hours=1)), place={"name": "Ufficio", "locality": "Milano"}),
+                        "iphone-app")
         mac, secret = self.pair_app("mac-app", platform="macos")
-        r = self.api("/app/v1/location", "POST", report(place={"name": "Studio", "locality": "Milano"}),
+        r = self.api("/app/v1/location", "POST", report(kind="moved", place={"name": "Casa", "locality": "Milano"}),
                      bearer=f"Bearer {mac}.{secret}")
         self.assertEqual(r.status, 200, r.body)
-        rows = location.reports()
-        self.assertEqual([row["source"] for row in rows], ["iphone", "mac"])
+        self.assertEqual([row["source"] for row in location.reports()], ["iphone", "mac"])
         said = location.text()
-        self.assertTrue(said.startswith("Last report: he arrived at Studio (Milano)"), said)
-        self.assertIn("(his Mac's position)", said.split(" Before that:")[0])
-        self.assertNotIn("Mac's position", said.split(" Before that:")[1])
-        self.assertIn("his Mac only when it moves far", said)
+        self.assertTrue(said.startswith("Last report: he arrived at Ufficio (Milano)"), said)
+        self.assertIn(" Since then: his Mac was near Casa (Milano)", said)
+        self.assertNotIn("he was near Casa", said)
+        self.assertIn("probably still where it last said", said)   # the iPhone's sentence, about the office
+        self.assertIn("not where he is", said)
+        # Only the Mac reported: the text says where the Mac is, never that he is probably there.
+        location.forget()
+        location.record(report(kind="moved"), "mac-app", "macos")
+        said = location.text()
+        self.assertTrue(said.startswith("Last report: his Mac was near Casa"), said)
+        self.assertNotIn("probably still", said)
+        self.assertNotIn("He ", said.replace("His Mac", ""))
+        # A row kept from before sources existed is the iPhone's.
+        location.forget()
         location.record(report(), "iphone")
         with location._store(write=True) as kept:
             kept[-1].pop("source")
-        self.assertNotIn("(his Mac's position)", location.text().split(" Before that:")[0])
+        said = location.text()
+        self.assertTrue(said.startswith("Last report: he arrived at Casa"), said)
+        self.assertNotIn("Mac", said)
 
     def test_app_access_switch_runs_the_verb(self):
         self.assertFalse(self.get(f"/app/v1/access/{INSTANCE}")["location"])

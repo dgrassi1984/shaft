@@ -564,13 +564,19 @@ private struct InstanceAccessSection: View {
                 get: { isOn },
                 set: { on in
                     setGrant(AccessGrant(grant: "location", action: on ? "grant" : "revoke")) {
-                        if on { locationSharing?.shareForInstanceAccess() }
+                        if on { locationSharing?.shareForInstanceAccess(using: client) }
                     }
                 }
             )) { Label("Your location", systemImage: "location") }
             AccessNote("Where you are, as your iPhone and Mac share it (Settings › Location). Switching it on shares this device's location too.")
-            if isOn, let locationSharing, locationSharing.isEnabled {
-                LocationPermissionHelp().environment(locationSharing)
+            if isOn, let locationSharing {
+                if locationSharing.isEnabled {
+                    LocationPermissionHelp().environment(locationSharing)
+                } else if !saving {
+                    AccessNote(locationSharing.deletionPending
+                               ? LocalizedStringKey("This device shares its location again once its earlier history is deleted.")
+                               : LocalizedStringKey("This device does not share its location: turn it on in Settings › Location."))
+                }
             }
         }
         .disabled(saving)
