@@ -211,7 +211,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_egress.py` | `Upstream`, `PublicAddressTest`, `SummaryTest`, `ProxyTest`, `SandboxedRunTest`, `ReplayEgressTest`, `AddressFallbackTest` | `pretend_public` |
 | `supervisor/tests/test_embed_memory.py` | `EmbedCacheBoundTest` | — |
 | `supervisor/tests/test_episode_parse_once.py` | `EpisodeParseOnceTest` | — |
-| `supervisor/tests/test_event_threads.py` | `Base`, `RelevanceTest`, `SyncTest`, `TidyTest`, `OrderTest`, `MeetingTest`, `SwitchTest` | `event` |
+| `supervisor/tests/test_event_threads.py` | `Base`, `RelevanceTest`, `SyncTest`, `TidyTest`, `OrderTest`, `MeetingTest`, `SwitchTest`, `ReviewFixesTest` | `event` |
 | `supervisor/tests/test_exam_isolation.py` | `Case`, `ExamFolderTest`, `NoProcessOutlivesItsItemTest` | `alive`, `tree` |
 | `supervisor/tests/test_families.py` | `FamiliesTest` | — |
 | `supervisor/tests/test_feedback.py` | `FeedbackTest`, `FeedbackRouteTest` | — |
