@@ -180,6 +180,64 @@ class CleanWorktreesTest(unittest.TestCase):
         self.assert_kept(self.run_cleanup("--apply"), "template dirty")
         self.assertTrue(nested.is_dir())
 
+    def test_aliased_nested_template_keeps_parent_and_primary_template(self):
+        primary_template = self.primary / "template"
+        self.git(self.primary, "worktree", "add", "--detach", "template")
+        nested = self.nested("--detach")
+        admin = self.primary / ".git" / "worktrees" / "template"
+        (nested / ".git").write_text(f"gitdir: {admin}\n")
+        before = self.git(self.primary, "worktree", "list", "--porcelain")
+        self.assertIn(f"worktree {primary_template}", before.splitlines())
+        tip = self.git(self.primary, "rev-parse", "refs/heads/template")
+        self.age_index(self.thread)
+
+        output = self.run_cleanup("--apply", "--branches")
+
+        self.assertIn(f"  KEPT {self.thread} (registration mismatch)", output)
+        self.assertEqual(self.git(self.primary, "worktree", "list", "--porcelain"), before)
+        self.assertEqual(self.git(self.primary, "rev-parse", "refs/heads/template"), tip)
+        self.assertTrue(nested.is_dir())
+
+    def test_registration_changed_after_assessment_keeps_worktree(self):
+        primary_template = self.primary / "template"
+        self.git(self.primary, "worktree", "add", "--detach", primary_template)
+        admin = self.primary / ".git" / "worktrees" / "template"
+        self.age_index(self.thread)
+        run = cleanup.run
+
+        def alias_before_removal(*args, **kwargs):
+            if args[0] == "du":
+                (self.thread / ".git").write_text(f"gitdir: {admin}\n")
+            return run(*args, **kwargs)
+
+        with patch.object(cleanup, "run", side_effect=alias_before_removal):
+            output = self.run_cleanup("--apply", expected_exit=1)
+        self.assertIn(f"  KEPT {self.thread} (registration mismatch)", output)
+        self.assertTrue(self.thread.is_dir())
+        listed = self.git(self.primary, "worktree", "list", "--porcelain")
+        self.assertIn(f"worktree {primary_template}", listed.splitlines())
+
+    def test_cleanup_stops_when_protected_registration_disappears(self):
+        nested = self.nested("--detach")
+        protected = self.primary / "template"
+        self.git(self.primary, "worktree", "add", "--detach", protected)
+        self.git(self.primary, "branch", "idle")
+        self.age_index(self.thread)
+        git = cleanup.git
+
+        def remove_protected_with_nested(*args, **kwargs):
+            result = git(*args, **kwargs)
+            if args == ("worktree", "remove", "--force", str(nested)):
+                self.git(self.primary, "worktree", "remove", "--force", protected)
+            return result
+
+        with patch.object(cleanup, "git", side_effect=remove_protected_with_nested):
+            output = self.run_cleanup("--apply", "--branches", expected_exit=1)
+        self.assertIn(f"protected worktree disappeared: {protected}", output)
+        self.assertFalse(nested.exists())
+        self.assertTrue(self.thread.is_dir())
+        self.assertEqual(self.git(self.primary, "branch", "--list", "idle"), "idle")
+
     def test_unmerged_nested_template_keeps_parent(self):
         nested = self.nested("--detach")
         self.commit(nested)
@@ -252,3 +310,18 @@ class CleanWorktreesTest(unittest.TestCase):
             (self.primary / ".git" / "deleted-branches.log").read_text().splitlines(),
             [f"idle {main_tip}", f"old-pr {pr_tip}"],
         )
+
+    def test_branch_sweep_preserves_unchecked_template_ancestor(self):
+        tip = self.git(self.primary, "rev-parse", "refs/heads/template")
+        self.git(self.primary, "branch", "idle", tip)
+        self.commit(self.thread)
+        self.git(self.thread, "push", "origin", "thread:template")
+        self.assertNotEqual(self.git(self.primary, "rev-parse", "origin/template"), tip)
+        self.git(self.primary, "merge-base", "--is-ancestor", tip, "origin/template")
+        listed = self.git(self.primary, "worktree", "list", "--porcelain")
+        self.assertNotIn("branch refs/heads/template", listed.splitlines())
+
+        self.run_cleanup("--apply", "--branches")
+
+        self.assertEqual(self.git(self.primary, "rev-parse", "refs/heads/template"), tip)
+        self.assertEqual(self.git(self.primary, "branch", "--list", "idle"), "")

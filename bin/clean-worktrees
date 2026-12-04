@@ -45,6 +45,14 @@ class PRLookupError(Exception):
     pass
 
 
+class RegistrationMismatch(RuntimeError):
+    pass
+
+
+class ProtectedWorktreeError(Exception):
+    pass
+
+
 def run(*args, cwd=None, allowed=(0,), env=None):
     result = subprocess.run(args, cwd=cwd, capture_output=True, env=env)
     if result.returncode not in allowed:
@@ -102,14 +110,20 @@ def merged_prs(branch):
         raise PRLookupError("gh lookup failed") from exc
 
 
-def protection(tree, primary, cwd, keep):
-    path = tree.path
+def primary_protection(path, primary):
     if path == primary:
         return "primary checkout"
     if path.is_relative_to(primary / "instances"):
         return "instance worktree"
     if path == primary / "template":
         return "primary template"
+    return ""
+
+
+def protection(tree, primary, cwd, keep):
+    path = tree.path
+    if reason := primary_protection(path, primary):
+        return reason
     if cwd.is_relative_to(path):
         return "current dir"
     if path in keep:
@@ -121,6 +135,27 @@ def protection(tree, primary, cwd, keep):
     if (path / ".keep-worktree").is_file():
         return "keep marker"
     return ""
+
+
+def owns_registration(path, common):
+    marker = path / ".git"
+    try:
+        if not marker.is_file():
+            return False
+        prefix = b"gitdir: "
+        link = marker.read_bytes().rstrip(b"\r\n")
+        if not link.startswith(prefix):
+            return False
+        admin = (path / os.fsdecode(link.removeprefix(prefix))).resolve(strict=True)
+        if admin.parent != common / "worktrees" or not admin.is_dir():
+            return False
+        backlink = admin / "gitdir"
+        if not backlink.is_file():
+            return False
+        target = os.fsdecode(backlink.read_bytes().rstrip(b"\r\n"))
+        return (admin / target).resolve(strict=True) == marker
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def merge_decision(pr, upstream, idle_age, idle_seconds, unmerged_reason):
@@ -186,7 +221,7 @@ def main(argv=None):
 
     try:
         return clean(args, idle_seconds)
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ProtectedWorktreeError) as exc:
         print(f"Cleanup failed: {exc}", file=sys.stderr)
         return 1
 
@@ -224,6 +259,8 @@ def clean(args, idle_seconds):
         reason = protection(tree, primary, cwd, keep)
         if reason:
             return False, reason, None
+        if not owns_registration(path, common):
+            return False, "registration mismatch", None
         if path.name == "template" and path.parent in listed:
             return False, "nested template", None
 
@@ -234,8 +271,9 @@ def clean(args, idle_seconds):
             return False, "contains another worktree", None
         if nested and (reason := protection(nested, primary, cwd, keep)):
             return False, f"template: {reason}", None
-        if (nested and not marker.is_file()) or (not nested and marker.exists()):
-            return False, "template registration mismatch", None
+        if ((nested and not owns_registration(nested.path, common))
+                or (not nested and (marker.exists() or marker.is_symlink()))):
+            return False, "registration mismatch", None
 
         dirty = dirty_files(path)
         if dirty:
@@ -295,16 +333,32 @@ def clean(args, idle_seconds):
         current = worktrees()
         if current.get(path) != tree:
             raise RuntimeError(f"worktree registration changed for {path}")
+        protected.update(path for path in current if primary_protection(path, primary))
+        marker = path / "template" / ".git"
         if (any(child != path and child.is_relative_to(path) for child in current)
-                or (path / "template" / ".git").exists()):
+                or marker.exists() or marker.is_symlink()):
             raise RuntimeError(f"another worktree is still inside {path}")
         reason = protection(tree, primary, cwd, keep)
         if not reason:
+            if not owns_registration(path, common):
+                raise RegistrationMismatch(path)
             reason = "dirty" if dirty_files(path) else ignored_files_reason(path)
         if reason:
             raise RuntimeError(f"{path} changed before removal ({reason})")
-        git("worktree", "remove", "--force", str(path))
-        if path.exists() or path.is_symlink() or path in worktrees():
+        if not owns_registration(path, common):
+            raise RegistrationMismatch(path)
+        try:
+            git("worktree", "remove", "--force", str(path))
+        finally:
+            # A failed removal may still have changed the worktree list.
+            try:
+                remaining = worktrees()
+            except (OSError, RuntimeError) as exc:
+                raise ProtectedWorktreeError(f"could not verify protected worktrees: {exc}") from exc
+            if missing := protected.difference(remaining):
+                paths = ", ".join(str(path) for path in sorted(missing))
+                raise ProtectedWorktreeError(f"protected worktree disappeared: {paths}")
+        if path.exists() or path.is_symlink() or path in remaining:
             raise RuntimeError(f"removal could not be verified for {path}")
         freed_kib += kib
         removed.append(path)
@@ -312,6 +366,7 @@ def clean(args, idle_seconds):
 
     print(f"{'STATUS':<10}  {'WORKTREE':<8}  REASON")
     listed = worktrees()
+    protected = {path for path in listed if primary_protection(path, primary)}
     for path, tree in listed.items():
         if path in removed:
             continue
@@ -341,6 +396,9 @@ def clean(args, idle_seconds):
                         delete_branch(removed_tree.branch, removed_tree.head)
                     except (OSError, RuntimeError) as exc:
                         failures.append(f"{removed_tree.branch}: {exc}")
+        except RegistrationMismatch as exc:
+            failures.append(f"{exc}: registration mismatch before removal")
+            kept[path] = "registration mismatch"
         except (OSError, RuntimeError) as exc:
             failures.append(f"{path}: {exc}")
             if path not in removed:
@@ -348,11 +406,11 @@ def clean(args, idle_seconds):
 
     if args.apply:
         try:
-            git("worktree", "prune")
+            # A repository-wide prune would bypass the ownership checks.
             remaining = worktrees()
             for path in removed:
                 if path.exists() or path.is_symlink() or path in remaining:
-                    failures.append(f"{path}: removal could not be verified after prune")
+                    failures.append(f"{path}: removal could not be verified after cleanup")
             if args.branches:
                 checked_out = {tree.branch for tree in remaining.values()}
                 rows = output("for-each-ref", "--format=%(refname:lstrip=2) %(objectname) %(committerdate:unix)",
