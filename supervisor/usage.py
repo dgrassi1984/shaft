@@ -1,4 +1,4 @@
-"""What an instance's model consumed, and how much of its provider's allowance is left: the Model pane's Usage section
+"""What an instance's model consumed, and how much of its provider's allowance is left: the instance's Usage pane
 (GET /app/v1/usage/<n>) and the web settings page.
 
 Consumption comes from the instance's own rows in cloud_usage.jsonl (every call its model made through the broker,

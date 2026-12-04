@@ -270,7 +270,7 @@ def _prune_logs(home):
 
 def _limits(value: dict) -> bool:
     """Book a rate-limit report. The weekly window is the one the cap checks; every window reported (the 5-hour one
-    too) is kept in rate["windows"] for the Usage section. A report without the weekly window updates the windows it
+    too) is kept in rate["windows"] for the Usage pane. A report without the weekly window updates the windows it
     has, if a weekly one was seen before."""
     limits = (value.get("rateLimitsByLimitId") or {}).get("codex") or value.get("rateLimits") or {}
     windows = {}

@@ -1,7 +1,7 @@
 import Foundation
 
 /// What an instance's model consumed and what its provider says is left: `GET /app/v1/usage/<n>`
-/// (docs/app-api.md §15.3), shown in the Model pane's Usage section.
+/// (docs/app-api.md §15.3), shown in the instance's Usage pane.
 public struct InstanceUsage: Codable, Sendable, Equatable {
     public var instance: String
     public var model: String

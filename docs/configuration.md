@@ -598,7 +598,7 @@ supervisor cloud jobs such as judging, image descriptions, consults or recaps.
 To move an instance onto Claude Code, pick the **Claude Code plan** backend in the Model pane (or set
 `LLM_MODEL` to a `claudecode/` model). Anthropic's terms let the unmodified Claude Code binary run headless on the
 operator's own subscription and count it against the plan's limits, which assume ordinary individual use: an
-instance waking every few minutes can spend the weekly allowance, so watch the Usage section after a switch.
+instance waking every few minutes can spend the weekly allowance, so watch the Usage pane after a switch.
 
 The allowance is shared with other Claude use. The broker saves observed weekly
 usage in `.supervisor/claudecode_rate.json`; it is refreshed only by SHAFT's own Claude calls (Claude Code reports

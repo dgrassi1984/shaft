@@ -858,7 +858,7 @@ set by `SHAFT_APP_API_FIXTURES`.
   the badge counts instances with either. Push suppression uses watchers, not seen marks.
 - **Settings and restarts.** `GET` and `POST /app/v1/settings/<name>` read or save one setting with `expect`;
   `/pause` and `/resume` share the web action. `GET /app/v1/services` shows API and scheduler status and the server's version.
-  Instance settings have **General**, **Model**, **Voice**, **Access**, and **Server** panes, plus **Watches**
+  Instance settings have **General**, **Model**, **Usage**, **Voice**, **Access**, and **Server** panes, plus **Watches**
   when the server offers watch settings. The Model pane picks the **Backend** first (Codex plan, Claude Code plan,
   OpenRouter, …) and then a model of that backend; the web config page groups `LLM_MODEL`'s choices the same way.
   The **Usage** pane reads `GET /app/v1/usage/<name>` ([the contract](app-api.md#153-usage)): a card per plan (the

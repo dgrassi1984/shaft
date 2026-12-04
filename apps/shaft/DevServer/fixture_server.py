@@ -1076,7 +1076,7 @@ def seed(base: Path, web, web_chat, messages) -> None:
                    "next_cycle": "a cycle is running and read its inbox when it began: this starts the next one once it ends"},
         "wisp": {"state": "idle", "model": "qwen3.6-35b", "next_cycle": "for wisp's next cycle, which this starts now"},
         "ada": {"state": "sleeping", "since": "until 18:30", "model": "qwen3.6-35b"}}, indent=1))
-    # The Model pane's Usage section (usage.py): tundra on the cloud model, earlier on a Codex plan; ada's calls on the
+    # The Usage pane (usage.py): tundra on the cloud model, earlier on a Codex plan; ada's calls on the
     # Codex plan, and the plan's 5-hour and weekly windows as the runner saves them. Instances start on the cloud model.
     from supervisor import cloudllm
     cloud = cloudllm.CLOUD_MODELS[0]
