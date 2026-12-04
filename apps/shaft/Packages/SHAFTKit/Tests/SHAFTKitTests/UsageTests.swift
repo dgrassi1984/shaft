@@ -26,6 +26,23 @@ struct UsageTests {
         #expect(windows[0].usedPercent == 41 && !windows[0].expired && windows[1].expired)
         #expect(windows[0].resets == Date(timeIntervalSince1970: 1796313794))
         #expect(usage.cap.spentTodayUsd == 0.25)
+        #expect(usage.allowances == nil)
+        #expect(usage.allowance?.backend == nil)
+        #expect(usage.allowance?.inUse == nil)
+    }
+
+    @Test func decodesCurrentAndOtherPlanAllowances() throws {
+        let payload = usageExample.replacingOccurrences(of: #""cap":"#, with: #"""
+            "allowances":[
+                {"kind":"plan","provider":"Codex","backend":"codex","in_use":true},
+                {"kind":"plan","provider":"Claude Code","backend":"claudecode","in_use":false}
+            ],"cap":
+            """#)
+        let usage = try SHAFTJSON.decoder().decode(InstanceUsage.self, from: Data(payload.utf8))
+        let allowances = try #require(usage.allowances)
+        #expect(allowances.map(\.provider) == ["Codex", "Claude Code"])
+        #expect(allowances.map(\.backend) == ["codex", "claudecode"])
+        #expect(allowances.map(\.inUse) == [true, false])
     }
 
     @Test func decodesAnOpenRouterCreditAndNoAllowance() throws {

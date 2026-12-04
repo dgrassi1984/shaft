@@ -589,6 +589,17 @@ class MappingTest(unittest.TestCase):
         with self.assertRaises(planchannel.ChannelSecurity):
             self.dispatch({'type': 'control_request', 'request': {'subtype': 'can_use_tool'}})
 
+    def test_a_bare_name_of_a_shaft_tool_is_a_slip_not_a_native_tool(self):
+        # Regression (2026-12-04, CLI 2.1.332, Sonnet 5.5): the model called `run` without the mcp__shaft__ prefix and
+        # every Thelos replay failed as "Claude native tool forbidden: tool_use run". Claude Code answers such a call
+        # with "no such tool"; only names that are not SHAFT's own stay forbidden.
+        self.response(blocks=[{'type': 'tool_use', 'name': 'echo', 'caller': {'type': 'direct'}}])
+        for name in ('Bash', 'Echo', 'run'):
+            with self.assertRaisesRegex(planchannel.ChannelSecurity, f'tool_use {name}$'):
+                self.response(blocks=[{'type': 'tool_use', 'name': name}])
+        with self.assertRaises(planchannel.ChannelSecurity):
+            self.response(blocks=[{'type': 'server_tool_use', 'name': 'echo'}])
+
     def test_no_stderr_or_cli_error_content_in_failure(self):
         self.c._stderr.extend(b'private prompt')
         self.assertEqual(str(self.c._failure('failed')), 'failed')

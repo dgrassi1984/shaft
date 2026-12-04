@@ -446,7 +446,7 @@ struct NativeChromePinTests {
     @Test func theModelHeaderIsNotPushedIntoItsBoxByAnEmptySection() throws {
         let source = try shared("Shared/Settings/InstanceSettingsView.swift")
         let ifMessage = try #require(source.range(of: "if let message = store.saveError ?? store.notice {\n                Section {} footer: {"))
-        let model = try #require(source.range(of: #"Section("Model") {"#))
+        let model = try #require(source.range(of: "} header: {\n            Text(\"Model\")"))
         #expect(ifMessage.upperBound < model.lowerBound)
         #expect(source.components(separatedBy: "Section {} footer:").count == 2)
     }
