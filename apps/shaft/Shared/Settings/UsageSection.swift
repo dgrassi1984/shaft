@@ -425,6 +425,15 @@ private struct UsageChart: View {
             chart
                 .frame(height: 180)
                 .chartXSelection(value: $selected)
+                #if os(iOS)
+                // A tap shows a day's or an hour's numbers and keeps them (a press inside the scrolling form would
+                // drop them as the finger lifts); a second tap hides them. The Mac shows them on hover.
+                .chartGesture { proxy in
+                    SpatialTapGesture().onEnded { tap in
+                        if selected == nil { proxy.selectXValue(at: tap.location.x) } else { selected = nil }
+                    }
+                }
+                #endif
             legend
         }
         .padding(.vertical, Design.Space.s4)
@@ -487,8 +496,12 @@ private struct UsageChart: View {
             RuleMark(x: .value("Time", start, unit: unit))
                 .foregroundStyle(Color.textTertiary.opacity(0.5))
                 .zIndex(-1)
+            // The callout rides a second, invisible rule above the bars, so no bar paints over it.
+            RuleMark(x: .value("Time", start, unit: unit))
+                .foregroundStyle(.clear)
+                .zIndex(1)
                 .annotation(position: .top, spacing: 0,
-                            overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
+                            overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
                     Callout(usage: usage, bucket: b, hourly: hourly)
                 }
         }
