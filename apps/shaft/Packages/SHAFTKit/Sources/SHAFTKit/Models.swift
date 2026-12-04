@@ -36,6 +36,8 @@ public struct InstancesResponse: Codable, Sendable, Equatable {
     public var pins: [PinnedArtifact]? = nil
     /// The reminder counts for the sidebar; nil from a server before reminders.
     public var reminders: ReminderCounts? = nil
+    /// The sidebar's Meetings marks; nil from a server before them.
+    public var meetings: MeetingCounts? = nil
 }
 
 /// An artifact pinned to the sidebar (§10.9): one list for every device, as the server keeps it.

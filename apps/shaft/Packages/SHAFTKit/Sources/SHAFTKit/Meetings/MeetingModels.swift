@@ -284,3 +284,15 @@ public enum MeetingJSONValue: Codable, Sendable, Equatable {
         }
     }
 }
+
+/// The sidebar's Meetings marks, from the chat list (§3): meetings waiting for or in transcription, and transcribed
+/// meetings no account holds yet (to be filed).
+public struct MeetingCounts: Codable, Sendable, Equatable {
+    public var processing: Int
+    public var unfiled: Int
+
+    public init(processing: Int, unfiled: Int) {
+        self.processing = processing
+        self.unfiled = unfiled
+    }
+}

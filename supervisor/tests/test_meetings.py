@@ -167,6 +167,34 @@ class MeetingTest(AppTest):
         self.assertEqual(self.api(second, "DELETE").status, 200)
         self.assertEqual(self.get(MEETINGS), {"meetings": []})
 
+    def test_sidebar_counts_meetings_in_transcription_and_ready_ones_no_account_holds(self):
+        # The sidebar's Meetings marks come with the chat list: a spinner while a meeting waits for or is in
+        # transcription, a count of transcribed meetings to file. Uploading, failed and filed meetings count for neither.
+        self.assertEqual(self.get("/app/v1/instances")["meetings"], {"processing": 0, "unfiled": 0})
+        self.create()                                                     # still uploading
+        ids = []
+        for _ in range(5):
+            path, folder = self.create()
+            self.assertEqual(self.finish(path, b"", 0).status, 200)       # queued
+            ids.append(folder.name)
+        queued, processing, unfiled, filed, failed = ids
+        for meeting_id in (processing, unfiled, filed, failed):
+            meetings.set_state(meeting_id, "processing")
+        for meeting_id in (unfiled, filed):
+            meetings.set_state(meeting_id, "ready")
+        meetings.set_state(failed, "failed", error="Example error")
+        with meetings._locked(filed) as (folder, metadata):
+            meetings._save(folder, {**metadata, "account": "example"})
+        self.assertEqual(meetings.counts(), {"processing": 2, "unfiled": 1})
+        self.assertEqual(self.get("/app/v1/instances")["meetings"], {"processing": 2, "unfiled": 1})
+        (self.sup / "meetings" / queued / "meeting.json").write_text("{")  # a torn read is skipped, never a 500
+        self.assertEqual(meetings.counts(), {"processing": 1, "unfiled": 1})
+        (self.sup / "meetings" / processing / "meeting.json").write_text("null")  # valid JSON, not a meeting
+        (self.sup / "meetings" / unfiled / "meeting.json").unlink()
+        (self.sup / "meetings" / unfiled / "meeting.json").mkdir()        # unreadable
+        self.assertEqual(meetings.counts(), {"processing": 0, "unfiled": 0})
+        self.assertEqual(self.get("/app/v1/instances")["meetings"], {"processing": 0, "unfiled": 0})
+
     def test_progress_is_accepted_only_while_processing_and_served_by_the_app_api(self):
         path, folder = self.create()
         self.assertEqual(self.finish(path, b"", 0).status, 200)
