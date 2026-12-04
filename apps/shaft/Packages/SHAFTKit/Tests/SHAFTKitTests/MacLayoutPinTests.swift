@@ -30,9 +30,14 @@ struct MacLayoutPinTests {
         let source = try source("macOS/MacRoot.swift")
         let zeroed = try #require(source.range(of: ".frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)"))
         let column = try #require(source.range(of: "navigationSplitViewColumnWidth(min: MacRoot.splitChatMinimum"))
-        let stack = try #require(source.range(of: "NavigationStack(path: $state.path)"))
-        // On the stack the detail column holds, inside the column's own width.
-        #expect(stack.upperBound < zeroed.lowerBound && zeroed.upperBound < column.lowerBound)
+        let stack = try #require(source.range(of: "NavigationStack(path: $state.path) {"))
+        // On the stack itself (the first modifier after its closing brace, only comments between), not on a view in
+        // it, and inside the column's own width.
+        let stackEnd = try #require(source.range(of: "\n            }\n", range: stack.upperBound..<zeroed.lowerBound))
+        let between = source[stackEnd.upperBound..<zeroed.lowerBound].split(separator: "\n")
+        #expect(between.allSatisfy { $0.trimmingCharacters(in: .whitespaces).hasPrefix("//") })
+        #expect(!source[stack.upperBound..<stackEnd.lowerBound].contains(".frame(minWidth: 0"))
+        #expect(zeroed.upperBound < column.lowerBound)
     }
 
     /// The split views count an open inspector twice: a chat column minimum of the full 380 ran all three columns off

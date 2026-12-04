@@ -246,11 +246,11 @@ struct MacChats: View {
                             .toolbar(removing: .title)   // the header's own title is the name
                     }
             }
-            // The column's least is its own (below), never what it shows: the detail runs under the floating sidebar,
-            // so a view's least as measured counts the sidebar's width once and the split view adds it again. A least
-            // past what was left then hid the sidebar, the next measure let it back, and the window relaid itself until
-            // AppKit's constraints-pass guard ended the app (crash of 2026-12-04: Meetings in a window 780 pt wide;
-            // a chat shown there with the sidebar open hung the same way).
+            // The stack takes any width the column gives it, so the column's own least (below) is what the split view
+            // goes by. Measured, the detail counts the floating sidebar it runs under once, and the split view adds the
+            // sidebar again: Meetings' 300 pt list measured 620 pt with the sidebar shown and 341 with it hidden, so in
+            // a window 780 pt wide the sidebar hid, came back and hid until AppKit's constraints-pass guard ended the
+            // app (crash of 2026-12-04).
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .environment(state.shell)
             // A recording in sight over every chat and Reminders; Meetings holds the same controls.
