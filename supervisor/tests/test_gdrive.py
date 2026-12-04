@@ -750,7 +750,8 @@ class GrantsTest(unittest.TestCase):
                 if tag == 'input':
                     self.inputs.append(dict(attrs))
 
-        page = str(web_config.access_page('wisp', dict(ACCESS, gdrive=[{'account': 'work', 'reach': 'all'}]), 'gdrive'))
+        page = str(web_config.access_page('wisp', dict(ACCESS, gdrive=[{'account': 'work', 'reach': 'all'}]),
+                                          'gdrive', alias='work'))
         inputs = Inputs()
         inputs.feed(page)
         checkbox = [a for a in inputs.inputs if a.get('name') == 'all']
@@ -760,8 +761,8 @@ class GrantsTest(unittest.TestCase):
         self.assertIn('data-post="/action/gdrive" data-confirm=', page)
         self.assertIn('data-check="Access"', page)
         self.assertIn('name="op" value="revoke"', page)
-        self.assertIn('name="op" value="off"', page)
-        self.assertNotIn('Your calendars', page)
+        self.assertNotIn('name="op" value="off"', page)
+        self.assertNotIn('<h3>Calendar</h3>', page)
 
     def test_symlinked_alias_refused_target_untouched(self):
         target = self.project / 'target'

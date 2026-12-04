@@ -430,106 +430,185 @@ private struct InstanceAccessSection: View {
     /// The server runs on this Mac (LocalServer): Add Folder… opens the picker; nil while that is being asked.
     @State private var serverIsThisMac: Bool?
 
+    /// Accounts whose card is the other way from its default (open when it is the only account, folded otherwise),
+    /// as "instance/alias" lines: the cards stay as the operator left them.
+    @AppStorage("instanceSettings.access.toggledAccounts") private var toggledAccounts = ""
+
     var body: some View {
-        Section {
-            if let access {
-                ForEach(access.googleAccounts, id: \.alias) { account in
-                    GoogleAccountAccess(client: client, instance: instance, account: account, access: access) {
-                        setGrants($0)
-                    }
-                    .disabled(saving)
+        if let access {
+            accountsSection(access)
+            ForEach(AccessChanges.accounts(current: access), id: \.alias) { account in
+                accountCard(account, access: access)
+            }
+            personalSection(access)
+            if let folders = access.folders { foldersSection(folders) }
+            if let available = access.shortcutsAvailable { shortcutsSection(access, available: available) }
+        } else {
+            Section {
+                if let error {
+                    Text(error).foregroundStyle(Color.warning)
+                    Button("Try again") { Task { await load() } }
+                } else {
+                    ProgressView("Loading access…")
                 }
-                if access.googleAccounts.isEmpty {
+            }
+            .listRowBackground(Color.elevated)
+        }
+    }
+
+    /// Heads the account cards: the one place a change in flight or a reload's failure shows, whatever card it is in.
+    @ViewBuilder
+    private func accountsSection(_ access: AccessResponse) -> some View {
+        let empty = AccessChanges.accounts(current: access).isEmpty
+        if empty || error != nil {
+            Section {
+                if empty {
                     Text("No Google account signed in: set it up from the Mac app's setup or `shaft google login`.")
                         .foregroundStyle(Color.textSecondary)
                 }
-                Toggle("Meetings (unfiled)", isOn: Binding(
-                    get: { self.access?.meetingsUnfiled == true },
-                    set: { setGrant(.meetingsUnfiled(action: $0 ? "grant" : "revoke")) }
-                ))
-                .disabled(saving)
-                if let available = access.shortcutsAvailable {
-                    ForEach(shortcutRows(available, granted: access.shortcuts ?? []), id: \.id) { shortcut in
-                        Toggle(shortcut.gone ? "Shortcut \(shortcut.name) (no longer on the Mac)"
-                                             : "Shortcut \(shortcut.name)", isOn: Binding(
-                            get: { self.access?.shortcuts?.contains { $0.id == shortcut.id } == true },
-                            set: { setGrant(.shortcut(id: shortcut.id, action: $0 ? "grant" : "revoke")) }
-                        ))
-                        .disabled(saving)
-                    }
-                    if let problem = access.shortcutsProblem {
-                        Text("Shortcuts: \(problem)").foregroundStyle(Color.textSecondary)
-                    }
-                }
-                if access.claudeNotes != nil {
-                    Toggle("Notes from Claude", isOn: Binding(
-                        get: { self.access?.claudeNotes == true },
-                        set: { setGrant(AccessGrant(grant: "claude", action: $0 ? "grant" : "revoke")) }
-                    ))
-                    .disabled(saving)
-                }
-                if access.reminders != nil {
-                    Toggle("Reminders", isOn: Binding(
-                        get: { self.access?.reminders == true },
-                        set: { setGrant(AccessGrant(grant: "reminders", action: $0 ? "grant" : "revoke")) }
-                    ))
-                    .disabled(saving)
-                }
-                if access.eventThreads != nil {
-                    Toggle("Event threads", isOn: Binding(
-                        get: { self.access?.eventThreads == true },
-                        set: { setGrant(AccessGrant(grant: "event_threads", action: $0 ? "grant" : "revoke")) }
-                    ))
-                    .disabled(saving)
-                }
-                if access.location != nil {
-                    Toggle("Your location", isOn: Binding(
-                        get: { self.access?.location == true },
-                        set: { setGrant(AccessGrant(grant: "location", action: $0 ? "grant" : "revoke")) }
-                    ))
-                    .disabled(saving)
-                }
-                if let folders = access.folders { sharedFolders(folders) }
-                if saving { ProgressView().controlSize(.small) }
-            } else if error == nil {
-                ProgressView("Loading access…")
+                if let error { Text(error).foregroundStyle(Color.warning) }
+            } header: {
+                accountsHeader
             }
-            if let error {
-                Text(error).foregroundStyle(Color.warning)
-                if access == nil {
-                    Button("Try again") { Task { await load() } }
+            .listRowBackground(Color.elevated)
+        }
+    }
+
+    private var accountsHeader: some View {
+        HStack(spacing: Design.Space.s8) {
+            Text("Google accounts")
+            if saving { ProgressView().controlSize(.small) }
+        }
+    }
+
+    private func accountKey(_ alias: String) -> String { "\(instance)/\(alias)" }
+
+    private func isOpen(_ alias: String) -> Bool {
+        let byDefault = access.map { AccessChanges.accounts(current: $0).count == 1 } ?? false
+        let toggled = toggledAccounts.split(separator: "\n").contains { $0 == accountKey(alias) }
+        return byDefault != toggled
+    }
+
+    private func toggle(_ alias: String) {
+        let key = accountKey(alias)
+        var lines = toggledAccounts.split(separator: "\n").map(String.init)
+        if let at = lines.firstIndex(of: key) { lines.remove(at: at) } else { lines.append(key) }
+        toggledAccounts = lines.joined(separator: "\n")
+    }
+
+    /// One card per Google account: who it is and what it grants, then (open) its rows.
+    private func accountCard(_ account: AccessResponse.GoogleAccount, access: AccessResponse) -> some View {
+        let open = isOpen(account.alias)
+        let first = AccessChanges.accounts(current: access).first?.alias == account.alias
+        return Section {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { toggle(account.alias) }
+            } label: {
+                GoogleAccountHeader(account: account, parts: AccessChanges.summary(alias: account.alias, current: access),
+                                    open: open)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(open ? "Folds this account's access" : "Shows this account's access")
+            if open {
+                GoogleAccountAccess(client: client, instance: instance, account: account, access: access) {
+                    setGrants($0)
                 }
+                .disabled(saving)
             }
         } header: {
-            Text("Access")
-        } footer: {
-            VStack(alignment: .leading, spacing: Design.Space.s4) {
-                if access?.claudeNotes != nil {
-                    Text("Your Claude sessions (Claude Desktop, Claude Code) can leave notes in its inbox; it reads them at its next wake.")
-                }
-                Text("A Meetings grant lets the instance read all ready transcripts filed under that account.")
-                Text("A Meetings (unfiled) grant lets the instance read ready transcripts from meetings without an account.")
-                if access?.shortcutsAvailable != nil {
-                    Text("A Shortcut grant lets the instance run that shortcut on the server Mac, as you, whenever it chooses.")
-                }
-                if access?.eventThreads != nil {
-                    Text("Each relevant calendar event opens as a thread the instance prepares, a day ahead.")
-                }
-                if access?.location != nil {
-                    Text("Your location lets the instance see where you are, as your iPhone shares it (Settings › Location on the iPhone).")
-                }
-                if access?.folders != nil {
-                    Text("Shared folders are read-only; the instance sees each one as shared/<name>/ from its next run.")
-                }
+            if first, error == nil { accountsHeader }
+        }
+        .listRowBackground(Color.elevated)
+    }
+
+    /// What is not tied to a Google account: the operator's day, devices and Claude.
+    private func personalSection(_ access: AccessResponse) -> some View {
+        Section {
+            if access.eventThreads != nil {
+                grantToggle("Event threads", symbol: "calendar.badge.clock", grant: "event_threads",
+                            isOn: access.eventThreads == true,
+                            note: "Each relevant event on its calendars opens as a thread it prepares, a day ahead.")
             }
-            .foregroundStyle(Color.textSecondary)
+            if access.reminders != nil {
+                grantToggle("Reminders", symbol: "checklist", grant: "reminders", isOn: access.reminders == true,
+                            note: "It may set reminders that show in your Reminders.")
+            }
+            if access.location != nil {
+                grantToggle("Your location", symbol: "location", grant: "location", isOn: access.location == true,
+                            note: "Where you are, as your iPhone shares it (Settings › Location on the iPhone).")
+            }
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Toggle(isOn: Binding(
+                    get: { self.access?.meetingsUnfiled == true },
+                    set: { setGrant(.meetingsUnfiled(action: $0 ? "grant" : "revoke")) }
+                )) { Label("Meetings without an account", systemImage: "person.2") }
+                AccessNote("Ready transcripts of meetings not filed under any account.")
+            }
+            .disabled(saving)
+            if access.claudeNotes != nil {
+                grantToggle("Notes from Claude", symbol: "note.text", grant: "claude", isOn: access.claudeNotes == true,
+                            note: "Your Claude sessions (Claude Desktop, Claude Code) can leave notes in its inbox; it reads them at its next wake.")
+            }
+        } header: {
+            Text("Personal")
+        }
+        .listRowBackground(Color.elevated)
+    }
+
+    private func grantToggle(_ title: LocalizedStringKey, symbol: String, grant: String, isOn: Bool,
+                             note: LocalizedStringKey) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Toggle(isOn: Binding(
+                get: { isOn },
+                set: { setGrant(AccessGrant(grant: grant, action: $0 ? "grant" : "revoke")) }
+            )) { Label(title, systemImage: symbol) }
+            AccessNote(note)
+        }
+        .disabled(saving)
+    }
+
+    private func foldersSection(_ folders: [AccessResponse.SharedFolder]) -> some View {
+        Section {
+            sharedFolders(folders)
+        } header: {
+            Text("Shared folders")
+        } footer: {
+            Text("Read-only; it sees each one as shared/<name>/ from its next run.")
+                .foregroundStyle(Color.textSecondary)
+        }
+        .listRowBackground(Color.elevated)
+    }
+
+    private func shortcutsSection(_ access: AccessResponse, available: [AccessResponse.Shortcut]) -> some View {
+        Section {
+            let rows = shortcutRows(available, granted: access.shortcuts ?? [])
+            if rows.isEmpty, access.shortcutsProblem == nil {
+                Text("No shortcuts on the server Mac.").foregroundStyle(Color.textSecondary)
+            }
+            ForEach(rows, id: \.id) { shortcut in
+                Toggle(isOn: Binding(
+                    get: { self.access?.shortcuts?.contains { $0.id == shortcut.id } == true },
+                    set: { setGrant(.shortcut(id: shortcut.id, action: $0 ? "grant" : "revoke")) }
+                )) {
+                    Label(shortcut.gone ? "\(shortcut.name) (no longer on the Mac)" : shortcut.name,
+                          systemImage: "square.on.square")
+                }
+                .disabled(saving)
+            }
+            if let problem = access.shortcutsProblem {
+                Text("Shortcuts: \(problem)").foregroundStyle(Color.textSecondary)
+            }
+        } header: {
+            Text("Shortcuts")
+        } footer: {
+            Text("A granted shortcut runs on the server Mac, as you, whenever it chooses.")
+                .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
     }
 
     @ViewBuilder
     private func sharedFolders(_ folders: [AccessResponse.SharedFolder]) -> some View {
-        Text("Shared folders").font(.headline)
         if folders.isEmpty {
             Text("No shared folders.").foregroundStyle(Color.textSecondary)
         }
@@ -540,14 +619,18 @@ private struct InstanceAccessSection: View {
                     .buttonStyle(.borderless)
                     .disabled(saving)
             } label: {
-                VStack(alignment: .leading, spacing: Design.Space.s4) {
-                    Text(name.isEmpty ? folder.label : name)
-                    Text(folder.path)
-                        .font(.caption)
-                        .foregroundStyle(Color.textSecondary)
-                    Text("as shared/\(folder.label)/")
-                        .font(.caption)
-                        .foregroundStyle(Color.textSecondary)
+                Label {
+                    VStack(alignment: .leading, spacing: Design.Space.s4) {
+                        Text(name.isEmpty ? folder.label : name)
+                        Text(folder.path)
+                            .font(.caption)
+                            .foregroundStyle(Color.textSecondary)
+                        Text("as shared/\(folder.label)/")
+                            .font(.caption)
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                } icon: {
+                    Image(systemName: "folder")
                 }
             }
         }
@@ -651,35 +734,41 @@ private struct GoogleAccountAccess: View {
     private var driveReach: AccessChanges.DriveReach { AccessChanges.driveReach(alias: alias, current: access) }
 
     var body: some View {
-        Text("\(alias) · \(account.address)").font(.headline)
         mailRows
-        DisclosureGroup("Calendar", isExpanded: $showsCalendars) {
+        DisclosureGroup(isExpanded: $showsCalendars) {
             calendarRows
+        } label: {
+            Label("Calendar", systemImage: "calendar")
         }
         .task(id: showsCalendars) {
             if showsCalendars, calendars == nil { await loadCalendars() }
         }
         driveRow
         VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Toggle("Google Chat", isOn: Binding(
+            Toggle(isOn: Binding(
                 get: { access.chat.contains { $0.account == alias } },
                 set: { setGrants(AccessChanges.chat(alias: alias, on: $0)) }
-            ))
+            )) { Label("Google Chat", systemImage: "bubble.left.and.bubble.right") }
             footer("Revoking Google Chat deletes its downloaded copies.")
         }
-        Toggle("Meetings (\(alias))", isOn: Binding(
-            get: { access.meetings?.contains { $0.account == alias } == true },
-            set: { setGrants([.meetings(alias: alias, action: $0 ? "grant" : "revoke")]) }
-        ))
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Toggle(isOn: Binding(
+                get: { access.meetings?.contains { $0.account == alias } == true },
+                set: { setGrants([.meetings(alias: alias, action: $0 ? "grant" : "revoke")]) }
+            )) { Label("Meetings", systemImage: "person.2") }
+            footer("Every ready transcript filed under this account.")
+        }
     }
 
     @ViewBuilder
     private var mailRows: some View {
         let showsLabels = mailMode == .labels
-        Picker("Mail", selection: Binding(get: { mailMode }, set: chooseMailMode)) {
+        Picker(selection: Binding(get: { mailMode }, set: chooseMailMode)) {
             Text("Off").tag(AccessChanges.MailMode.off)
             Text("Chosen labels").tag(AccessChanges.MailMode.labels)
             Text("Whole mailbox").tag(AccessChanges.MailMode.all)
+        } label: {
+            Label("Mail", systemImage: "envelope")
         }
         .confirmationDialog("Allow whole mailbox?", isPresented: $confirmingMailbox, titleVisibility: .visible) {
             Button("Allow whole mailbox") {
@@ -705,6 +794,7 @@ private struct GoogleAccountAccess: View {
                                                           writableWhenEmpty: draftsWithoutMail))
                     }
                 ))
+                .padding(.leading, Design.Space.s24)   // under Mail: its labels, not rows of their own
             }
             if let labelsError {
                 Text(labelsError).foregroundStyle(Color.warning)
@@ -715,13 +805,13 @@ private struct GoogleAccountAccess: View {
         }
         if mailMode != .off {
             VStack(alignment: .leading, spacing: Design.Space.s4) {
-                Toggle("Drafts", isOn: Binding(
+                Toggle(isOn: Binding(
                     get: { draftsOn },
                     set: { on in
                         draftsWithoutMail = on
                         setGrants(AccessChanges.mailDrafts(alias: alias, on: on, current: access))
                     }
-                ))
+                )) { Label("Drafts", systemImage: "square.and.pencil") }
                 footer("It may leave drafts for you to send; it never sends.")
             }
         }
@@ -774,7 +864,7 @@ private struct GoogleAccountAccess: View {
 
     private var driveRow: some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Picker("Drive", selection: Binding(get: { driveReach }, set: { reach in
+            Picker(selection: Binding(get: { driveReach }, set: { reach in
                 if reach == .all, driveReach != .all {
                     confirmingDrive = true
                 } else {
@@ -784,6 +874,8 @@ private struct GoogleAccountAccess: View {
                 Text("Off").tag(AccessChanges.DriveReach.off)
                 Text("Its own files").tag(AccessChanges.DriveReach.own)
                 Text("Also files shared with it").tag(AccessChanges.DriveReach.all)
+            } label: {
+                Label("Drive", systemImage: "doc.on.doc")
             }
             .confirmationDialog("Allow shared Drive files?", isPresented: $confirmingDrive, titleVisibility: .visible) {
                 Button("Allow shared files") {
@@ -796,8 +888,8 @@ private struct GoogleAccountAccess: View {
         }
     }
 
-    private func footer(_ text: String) -> some View {
-        Text(text).font(.footnote).foregroundStyle(Color.textSecondary)
+    private func footer(_ text: LocalizedStringKey) -> some View {
+        AccessNote(text)
     }
 
     private func loadLabels() async {
@@ -818,6 +910,58 @@ private struct GoogleAccountAccess: View {
         } catch {
             if !Task.isCancelled { calendarsError = APIError.from(error)?.message }
         }
+    }
+}
+
+/// A Google account card's header: its initial in a colour of its own, its name and address, and what it grants.
+private struct GoogleAccountHeader: View {
+    let account: AccessResponse.GoogleAccount
+    let parts: [String]
+    let open: Bool
+
+    /// Fixed per alias (never `hashValue`, which changes each launch), so an account keeps its colour everywhere.
+    private var tint: Color {
+        let palette: [Color] = [.blue, .teal, .orange, .purple, .pink, .green, .indigo]
+        return palette[account.alias.unicodeScalars.reduce(0) { $0 + Int($1.value) } % palette.count]
+    }
+
+    var body: some View {
+        HStack(spacing: Design.Space.s12) {
+            Text(account.alias.first.map { String($0).uppercased() } ?? "?")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(tint.gradient, in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(account.alias).font(.headline)
+                Text(account.address.isEmpty ? "Not signed in" : account.address)
+                    .font(.subheadline)
+                    .foregroundStyle(account.address.isEmpty ? Color.warning : Color.textSecondary)
+                Text(parts.isEmpty ? "Nothing granted" : parts.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(parts.isEmpty ? Color.textSecondary : Color.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: Design.Space.s8)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.textSecondary)
+                .rotationEffect(.degrees(open ? 90 : 0))
+        }
+        .padding(.vertical, Design.Space.s4)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The line under an access row saying what it lets the instance do.
+private struct AccessNote: View {
+    let text: LocalizedStringKey
+    init(_ text: LocalizedStringKey) { self.text = text }
+
+    var body: some View {
+        Text(text).font(.footnote).foregroundStyle(Color.textSecondary)
     }
 }
 

@@ -485,7 +485,7 @@ class MeetingsAccessTest(test_app_api.AppTest):
         with mock.patch("supervisor.actions.run_now", side_effect=run_now):
             granted = self.get(path, method="POST", data={**args, "action": "grant"})
             self.assertEqual(granted["meetings"], [{"account": "work"}])
-            row = web_config.access_page(INSTANCE, web_config.access(INSTANCE), "meetings")
+            row = web_config.access_page(INSTANCE, web_config.access(INSTANCE), "meetings", alias="work")
             self.assertIn('/action/meetings', str(row))
             self.assertIn('value="work"', str(row))
             revoked = self.get(path, method="POST", data={**args, "action": "revoke"})

@@ -142,8 +142,8 @@ class SavedRowsTest(ActionsTest):
                 ("battery-switch", {"op": "off"}, "Switch the battery on", "Switch jobs"),
                 ("limit", {"limit": "cloud-cap", "value": "15"}, "$15.00", "Switch jobs"),
                 ("share", {"folder": "/Users/example/Shared"}, "Stop sharing", "Grant</button>"),
-                ("mail", {"op": "grant", "alias": "work", "what": "AssistantAccess"}, "AssistantAccess", "Your calendars"),
-                ("calendar", {"op": "grant", "alias": "home", "what": "cal"}, "operator&#x27;s Cal", "Your mail"),
+                ("mail", {"op": "grant", "alias": "work", "what": "AssistantAccess"}, "AssistantAccess", "<h3>Calendar</h3>"),
+                ("calendar", {"op": "grant", "alias": "home", "what": "cal"}, "operator&#x27;s Cal", "<h3>Mail</h3>"),
             ]:
                 with self.subTest(verb=verb, form=form):
                     r = self.post_row(verb, name="wisp", **form)
