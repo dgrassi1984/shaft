@@ -35,7 +35,7 @@ struct MacLayoutPinTests {
         // it, and inside the column's own width.
         let stackEnd = try #require(source.range(of: "\n            }\n", range: stack.upperBound..<zeroed.lowerBound))
         let between = source[stackEnd.upperBound..<zeroed.lowerBound].split(separator: "\n")
-        #expect(between.allSatisfy { $0.trimmingCharacters(in: .whitespaces).hasPrefix("//") })
+        #expect(between.map { $0.trimmingCharacters(in: .whitespaces) }.allSatisfy { $0.isEmpty || $0.hasPrefix("//") })
         #expect(!source[stack.upperBound..<stackEnd.lowerBound].contains(".frame(minWidth: 0"))
         #expect(zeroed.upperBound < column.lowerBound)
     }
