@@ -60,6 +60,7 @@ struct MeetingRecordButton: View {
 /// Above the list, only while it says something: the recording under way (what, since when, from which microphone,
 /// microphone level, computer audio level when online, Stop), the upload, a failed send, what the last recording
 /// could not keep, unreadable recordings. Idle and well, it takes no room.
+/// The timer keeps the same width when the recording reaches an hour.
 struct MeetingRecordStatus: View {
     let recorder: MeetingRecorder
     @State private var confirmDeleteDamaged = false
@@ -73,7 +74,7 @@ struct MeetingRecordStatus: View {
                         Image(systemName: "record.circle.fill").foregroundStyle(Color.danger)
                         Text(online ? "Recording the call" : "Recording in person").fontWeight(.semibold)
                         Spacer(minLength: Design.Space.s8)
-                        Text(started, style: .timer).monospacedDigit()
+                        SteadyTimerText(since: started)
                     }
                     if let from = recorder.recordingFrom {
                         Text("From \(from)").font(.caption).foregroundStyle(Color.textSecondary).lineLimit(1)

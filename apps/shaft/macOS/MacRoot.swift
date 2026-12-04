@@ -259,13 +259,6 @@ struct MacChats: View {
                             .toolbar(removing: .title)   // the header's own title is the name
                     }
             }
-            // The stack takes any width the column gives it, so the column's own least (below) is what the split view
-            // goes by. Measured, the detail counts the floating sidebar it runs under once, and the split view adds the
-            // sidebar again: Meetings' 300 pt list measured 620 pt with the sidebar shown and 341 with it hidden, so in
-            // a window 780 pt wide the sidebar hid, came back and hid until AppKit's constraints-pass guard ended the
-            // app (crash of 2026-12-04).
-            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-            .environment(state.shell)
             // A recording in sight over every chat and Reminders; Meetings holds the same controls.
             .safeAreaInset(edge: .top, spacing: 0) {
                 if case .recording(let started, let online) = recorder.phase, state.place != .meetings {
@@ -273,6 +266,13 @@ struct MacChats: View {
                                   open: { state.show(.meetings) }, stop: { Task { await recorder.stop() } })
                 }
             }
+            // The frame wraps the stack and its inset so the split view uses the column's own least. Outside the
+            // frame, the pill's timer widened at 1:00:00 of a recording and changed the detail's measured width.
+            // AppKit's constraints-pass guard ended the app (2026-12-04).
+            // The detail also counts the floating sidebar once and the split view adds it again. In a 780 pt window,
+            // Meetings made the sidebar hide, come back and hide until the same guard ended the app (2026-12-04).
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            .environment(state.shell)
             // The chat long-polls and is marked seen while this window shows it (MacPresence: visible, not hidden,
             // minimized or fully covered, in front or beside another app's window): the scene's own phase says neither.
             .environment(\.scenePhase, presence.phase == .background ? .background : .active)

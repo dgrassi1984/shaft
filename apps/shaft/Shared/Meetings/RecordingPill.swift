@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// A compact capsule centered below the header, with a red mark and elapsed time (amber when paused) and a Stop button.
-/// Tapping the status opens Meetings, which has its own recording controls. SwiftUI's timer text updates on its own,
-/// so the pill needs no timer or animation.
+/// Tapping the status opens Meetings, which has its own recording controls. The timer updates on its own and keeps
+/// the same width when the recording reaches an hour.
 struct RecordingPill: View {
     let title: String
     let since: Date
@@ -29,8 +29,7 @@ struct RecordingPill: View {
                     Text(paused ? "Paused" : "Recording")
                         .fontWeight(.medium)
                         .foregroundStyle(Color.textPrimary)
-                    Text(since, style: .timer)
-                        .monospacedDigit()
+                    SteadyTimerText(since: since)
                         .foregroundStyle(paused ? Color.warning : Color.danger)
                         .fixedSize(horizontal: true, vertical: false)
                 }
