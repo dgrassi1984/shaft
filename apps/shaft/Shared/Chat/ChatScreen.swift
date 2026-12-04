@@ -236,6 +236,7 @@ struct ChatScreen: View {
                 screen.focusComposerOnOpen = true
             }
             screen.documentsCover = covers
+            screen.leaveEnded = openMain
             // Documents and Cycles stay open across chats. Artifacts reopen from this chat's saved selection.
             if let shell, shell.screen !== screen {
                 let open = shell.screen?.showDocuments ?? false
@@ -261,6 +262,7 @@ struct ChatScreen: View {
             ThreadArtifacts.shared.remember(chat.instance, chat.ref, slug: slug)
         }
         .onDisappear {
+            screen.leaveEnded = nil
             screen.stopReadAloud()
             visible = false
             follow()
@@ -521,7 +523,7 @@ struct ChatScreen: View {
         .help("More")
         .confirmationDialog("End the conversation with \(chat.instance)?",
                             isPresented: Bindable(screen).confirmingEnd, titleVisibility: .visible) {
-            Button("End it", role: .destructive) { Task { await chat.end() } }
+            Button("End it", role: .destructive) { Task { await screen.endConfirmed() } }
         } message: {
             hasThreads ? Text("It writes up its journal. Its other threads stay open.")
                        : Text("It writes up its journal. Your next message starts a new conversation.")
