@@ -53,7 +53,7 @@ import SwiftUI
 ///     shot <name>                   screenshot of the window to $SHAFT_DEV_DIR/<name>.png
 ///     statusitem <name>             the menu bar extra (Meeting) as drawn, to <name>.png
 ///     pretendrecording online|inperson|off  the recorder's state as while recording, no capture: for drawing checks
-///     suggestion calendar|call|off [| <name>]  the meeting suggestion panel with a made-up meeting or call (kept up
+///     suggestion calendar|calendarjoin|call|off [| <name>]  the meeting suggestion panel with a made-up meeting (calendarjoin: with a Meet link) or call (kept up
 ///                                   until off), drawn to <name>.png when a name is given
 ///     micapps                       log every process Core Audio lists (input/output running) and the call apps found
 ///     titledetails <name>           the chat title's popover for the chat shown, drawn on its own to <name>.png
@@ -239,11 +239,13 @@ enum MacDevDriver {
             let prompts = delegate.meetingPrompts
             MeetingPromptPanel.underDesktop = true
             switch parts[0] {
-            case "calendar":
+            case "calendar", "calendarjoin":
                 prompts.pinned = true
                 prompts.show(.calendar(UpcomingMeeting(key: "dev", title: "Weekly sync with Ada",
                                                        start: Date().addingTimeInterval(60),
-                                                       end: Date().addingTimeInterval(1860), account: "work")))
+                                                       end: Date().addingTimeInterval(1860), account: "work",
+                                                       joinUrl: parts[0] == "calendarjoin"
+                                                           ? "https://meet.google.com/abc-defg-hij" : nil)))
             case "call":
                 prompts.pinned = true
                 prompts.show(.call(CallApp.of(bundleID: "us.zoom.xos")!))

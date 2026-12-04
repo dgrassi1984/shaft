@@ -10,14 +10,24 @@ public struct UpcomingMeeting: Decodable, Sendable, Equatable, Identifiable {
     public let end: Date
     /// The Google account whose calendar holds it.
     public let account: String
+    /// The link to join it (Meet, Zoom, Teams, Webex) as the server found it on the event, `join_url`; nil for none.
+    public let joinUrl: String?
     public var id: String { key }
 
-    public init(key: String, title: String, start: Date, end: Date, account: String) {
+    public init(key: String, title: String, start: Date, end: Date, account: String, joinUrl: String? = nil) {
         self.key = key
         self.title = title
         self.start = start
         self.end = end
         self.account = account
+        self.joinUrl = joinUrl
+    }
+
+    /// The join link when it is a well-formed https URL with a host, the only kind the panel opens.
+    public var joinURL: URL? {
+        guard let joinUrl, let url = URL(string: joinUrl), url.scheme?.lowercased() == "https",
+              let host = url.host(), !host.isEmpty else { return nil }
+        return url
     }
 }
 
