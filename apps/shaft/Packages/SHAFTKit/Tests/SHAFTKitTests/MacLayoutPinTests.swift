@@ -66,6 +66,9 @@ struct MacLayoutPinTests {
             }
             #expect(view.range(of: timer, options: .regularExpression) == nil, "\(path)")
         }
+        // The shared view is what keeps the width: its hidden h:mm:ss placeholder under the timer.
+        let steady = try source("Shared/Meetings/SteadyTimerText.swift")
+        #expect(steady.contains(#"Text(verbatim: "0:00:00").monospacedDigit().hidden()"#))
     }
 
     /// The split views count an open inspector twice: a chat column minimum of the full 380 ran all three columns off

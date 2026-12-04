@@ -6,7 +6,7 @@ struct SteadyTimerText: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            Text("0:00:00").monospacedDigit().hidden()
+            Text(verbatim: "0:00:00").monospacedDigit().hidden()
             Text(since, style: .timer).monospacedDigit()
         }
     }

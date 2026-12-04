@@ -275,7 +275,7 @@ enum MacDevDriver {
             let words = rest.split(separator: " ")
             let mode = words.first.map(String.init) ?? "off"
             delegate.meetings.pretendRecording(online: mode == "off" ? nil : mode == "online",
-                                               elapsed: words.dropFirst().first.flatMap { TimeInterval($0) } ?? 0)
+                                               elapsed: min(max(words.dropFirst().first.flatMap { TimeInterval($0) } ?? 0, 0), 86_400))
             log("recording=\(delegate.meetings.isRecording) since=\(delegate.meetings.recordingStarted.map { "\($0)" } ?? "-")")
         case "micapps":
             log("audio processes: " + MeetingCallDetector.describeAll().joined(separator: "; "))
