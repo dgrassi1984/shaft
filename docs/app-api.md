@@ -1868,7 +1868,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `claude_notes` | bool | its inbox takes notes from the operator's Claude sessions (`shaft claude-notes`, integrations.md "Notes from your Claude sessions") |
 | `reminders` | bool | the instance may make and manage its reminders |
 | `event_threads` | bool | its relevant calendar events open as threads it prepares (needs a calendar grant) |
-| `location` | bool | the instance sees the operator's location as the iPhone app shares it (§22) |
+| `location` | bool | the instance sees the operator's location as the iPhone and Mac apps share it (§22) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
 | `shortcuts_problem` | str or null | why they could not be listed (no Shortcuts on this computer, or `shortcuts list` failed) |
@@ -2197,8 +2197,10 @@ A stale revision or a store refusal returns `409 refused`. Including `notify_ope
 
 ## 22. Location
 
-The iPhone app's **Settings › Location** shares the operator's location with the server: the places he arrives at
-and leaves (iOS visits) and larger moves (the significant-change service), reverse-geocoded on the phone. The server
+The iPhone and Mac apps' **Settings › Location** share the operator's location with the server: the iPhone the
+places he arrives at and leaves (iOS visits) and larger moves (the significant-change service), the Mac its larger moves
+only, reverse-geocoded on the device. Switching it on, there or with an instance's **Your location** in Access, asks the
+system for location permission if it was never asked; a refused permission shows with a link to the system's settings. The server
 keeps the reports `SHAFT_LOCATION_DAYS` (default 7) in `.supervisor/location/history.json` and shows them only to the
 instances whose `location` access is on ([Location](integrations.md#the-operators-location-shaft-location)).
 
@@ -2218,9 +2220,10 @@ One report. Any other field returns `400 bad_request` naming it.
 | `at` | ISO-8601 with offset | when it was observed; at most 5 minutes ahead, not older than the days kept |
 | `kind` | `arrived`, `left` or `moved` | a visit's arrival or departure, or a significant change |
 | `arrived_at` | ISO-8601 with offset (optional) | with `left` only: when the visit began |
-| `place` | {`name`, `address`, `locality`, `country`} (optional, each optional) | the phone's reverse geocoding |
+| `place` | {`name`, `address`, `locality`, `country`} (optional, each optional) | the device's reverse geocoding |
 
-Returns `200` with the `GET` object; the stored row adds `received_at` and `device` (the paired device's name).
+Returns `200` with the `GET` object; the stored row adds `received_at`, `device` (the paired device's name) and
+`source` (`iphone`, or `mac` for a device paired as the Mac app). An instance is told when a report is the Mac's.
 
 ### `DELETE /app/v1/location`
 

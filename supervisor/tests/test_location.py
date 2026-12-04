@@ -217,6 +217,26 @@ class LocationTest(test_app_api.AppTest):
         self.assertEqual(json.loads(r.body)["forgotten"], 1)
         self.assertIsNone(self.get("/app/v1/location")["last"])
 
+    def test_a_mac_report_says_it_is_the_macs_position(self):
+        """2026-12-04: the Mac app shares its location too. A Mac can sit at home while he is out, so an instance must
+        be told a report came from it; rows from the iPhone, and rows kept from before (no source), say nothing."""
+        location.record(report(at=iso(-timedelta(hours=1))), "iphone-app")
+        mac, secret = self.pair_app("mac-app", platform="macos")
+        r = self.api("/app/v1/location", "POST", report(place={"name": "Studio", "locality": "Milano"}),
+                     bearer=f"Bearer {mac}.{secret}")
+        self.assertEqual(r.status, 200, r.body)
+        rows = location.reports()
+        self.assertEqual([row["source"] for row in rows], ["iphone", "mac"])
+        said = location.text()
+        self.assertTrue(said.startswith("Last report: he arrived at Studio (Milano)"), said)
+        self.assertIn("(his Mac's position)", said.split(" Before that:")[0])
+        self.assertNotIn("Mac's position", said.split(" Before that:")[1])
+        self.assertIn("his Mac only when it moves far", said)
+        location.record(report(), "iphone")
+        with location._store(write=True) as kept:
+            kept[-1].pop("source")
+        self.assertNotIn("(his Mac's position)", location.text().split(" Before that:")[0])
+
     def test_app_access_switch_runs_the_verb(self):
         self.assertFalse(self.get(f"/app/v1/access/{INSTANCE}")["location"])
         with mock.patch("supervisor.actions.run_now", side_effect=lambda args, *a, **k: (
@@ -250,14 +270,15 @@ class TemplateLocationTest(unittest.TestCase):
 
     def test_now_section_line(self):
         with mock.patch.object(agent_broker, "location", return_value="Last report: he arrived at Casa."):
-            self.assertEqual(prompts.location_line("Dana"), "Dana's location, from his iPhone: Last report: he "
-                                                            "arrived at Casa.")
+            self.assertEqual(prompts.location_line("Dana"), "Dana's location, as his iPhone and Mac share it: Last "
+                                                            "report: he arrived at Casa.")
         with mock.patch.object(agent_broker, "location", return_value=None):
             self.assertEqual(prompts.location_line("Dana"), "")
 
 
     def test_location_key_drops_only_the_ages(self):
-        line = "Dana's location, from his iPhone: Last report: he arrived at Casa [1, 2 ±3 m] at 09:00 (8 min ago)."
+        line = ("Dana's location, as his iPhone and Mac share it: Last report: he arrived at Casa [1, 2 ±3 m] at 09:00 "
+                "(8 min ago).")
         later = line.replace("(8 min ago)", "(1 h 02 min ago)")
         self.assertEqual(prompts.location_key(line), prompts.location_key(later))
         self.assertIn("Casa [1, 2 ±3 m] at 09:00.", prompts.location_key(line))
@@ -275,7 +296,7 @@ class TemplateLocationTest(unittest.TestCase):
         with mock.patch.object(agent_broker, "location", side_effect=lambda: where[0]):
             bodies, _ = voice.two_turns({}, older)
         self.assertNotIn("CASA-MARK", bodies[0]["messages"][0]["content"])   # the kept prompt
-        self.assertIn("'s location, from his iPhone: Last report: he arrived at CASA-MARK",
+        self.assertIn("'s location, as his iPhone and Mac share it: Last report: he arrived at CASA-MARK",
                       bodies[0]["messages"][-1]["content"])
         self.assertNotIn("CASA-MARK", bodies[1]["messages"][-1]["content"])   # same report: not said again
 

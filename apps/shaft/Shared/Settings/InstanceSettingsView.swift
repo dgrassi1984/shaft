@@ -426,6 +426,9 @@ private struct InstanceAccessSection: View {
     @Binding var changeError: String?
     let load: () async -> Void
     @Environment(InstancesStore.self) private var instances
+    /// This device's location sharing: switching an instance's "Your location" on turns it on here, which asks for
+    /// the system's location permission. Absent where the app gives none (the demo).
+    @Environment(LocationSharing.self) private var locationSharing: LocationSharing?
     @State private var folderPath = ""
     /// The server runs on this Mac (LocalServer): Add Folder… opens the picker; nil while that is being asked.
     @State private var serverIsThisMac: Bool?
@@ -533,10 +536,7 @@ private struct InstanceAccessSection: View {
                 grantToggle("Reminders", symbol: "checklist", grant: "reminders", isOn: access.reminders == true,
                             note: "It may set reminders that show in your Reminders.")
             }
-            if access.location != nil {
-                grantToggle("Your location", symbol: "location", grant: "location", isOn: access.location == true,
-                            note: "Where you are, as your iPhone shares it (Settings › Location on the iPhone).")
-            }
+            if access.location != nil { locationRow(isOn: access.location == true) }
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 Toggle(isOn: Binding(
                     get: { self.access?.meetingsUnfiled == true },
@@ -553,6 +553,27 @@ private struct InstanceAccessSection: View {
             Text("Personal")
         }
         .listRowBackground(Color.elevated)
+    }
+
+    /// "Your location": switching it on also shares this device's location (Settings › Location), so the system asks
+    /// for its permission at once instead of the instance never seeing anything; a refused permission shows here with
+    /// the way to the system's settings.
+    private func locationRow(isOn: Bool) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Toggle(isOn: Binding(
+                get: { isOn },
+                set: { on in
+                    setGrant(AccessGrant(grant: "location", action: on ? "grant" : "revoke")) {
+                        if on { locationSharing?.shareForInstanceAccess() }
+                    }
+                }
+            )) { Label("Your location", systemImage: "location") }
+            AccessNote("Where you are, as your iPhone and Mac share it (Settings › Location). Switching it on shares this device's location too.")
+            if isOn, let locationSharing, locationSharing.isEnabled {
+                LocationPermissionHelp().environment(locationSharing)
+            }
+        }
+        .disabled(saving)
     }
 
     private func grantToggle(_ title: LocalizedStringKey, symbol: String, grant: String, isOn: Bool,

@@ -183,7 +183,7 @@ can complete or cancel reminders they created. See [Reminders](integrations.md#r
 
 ### Location
 
-`shaft location` lets an instance see the operator's location as his iPhone shares it. The grant starts off and is
+`shaft location` lets an instance see the operator's location as his iPhone and Mac share it. The grant starts off and is
 read on every prompt and every conversation reply, so turning it off hides the location from the next one; a
 conversation's kept prompt never holds it, and the next reply says it is no longer shared. The instance gets text from the
 supervisor, never the store; it is told the location is private. The supervisor never logs a place or a coordinate,

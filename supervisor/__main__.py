@@ -539,7 +539,7 @@ def cmd_status(names: list[str]) -> int:
             print(f"  events      prepares a thread for each relevant calendar event (shaft event-threads {name} off)")
         from .core import location_enabled
         if location_enabled(name):
-            print(f"  location    sees where you are, as your iPhone shares it (shaft location {name} off)")
+            print(f"  location    sees where you are, as your iPhone and Mac share it (shaft location {name} off)")
         if entries:
             lines = entries[-1].splitlines()
             print("  latest:     " + lines[0].lstrip("# "))
@@ -1189,7 +1189,7 @@ def cmd_location(target: str | None, action: str | None) -> int:
         kept = location.reports()
         print(f"{len(kept)} report(s) kept (SHAFT_LOCATION_DAYS={location.DAYS})"
               + (f"; last: {location.text().split(' His iPhone')[0]}" if kept else
-                 " — share it from the iPhone app: Settings › Location"))
+                 " — share it from the iPhone or Mac app: Settings › Location"))
         return 0
     instance_root(target)
     if action:
@@ -2282,7 +2282,7 @@ def main(argv: list[str]) -> int:
                                              "prepares, in your sidebar: '<name> on|off'; alone lists the switches")
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("on", "off"))
-    p = sub.add_parser("location", help="whether an instance sees where you are, as the iPhone app shares it: "
+    p = sub.add_parser("location", help="whether an instance sees where you are, as the iPhone and Mac apps share it: "
                                         "'<name> on|off'; 'forget' deletes every report kept; alone lists the "
                                         "switches and the last report")
     p.add_argument("target", nargs="?", help="an instance, or forget")
