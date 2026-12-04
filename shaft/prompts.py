@@ -462,20 +462,31 @@ VOICE_NOTE = ("\n\nThe operator is talking to you by voice and hears your reply 
               "spoken sentences, and ask at most one question at a time. Keep tables, code and long material for a "
               "document, and say that you made it. Use your tools as you normally would.")
 
-# A voice session (PLAN-voice §7: one process kept for the whole conversation) builds its system prompt once, so the
-# model's session is kept from one turn to the next; what changes between turns comes with each message instead, in
-# this block before the operator's words (talk.answer, `held`).
 # The operator's location (supervisor/location.py), when he lets me see it: the supervisor writes the sentence.
 LOCATION = "{operator}'s location, from his iPhone: {text}"
 
 
+LOCATION_GONE = ("{operator} no longer shares his location with me: what this conversation said of it earlier is "
+                 "out of date, and I do not use or repeat it.")
+
+
 def location_line(operator: str) -> str:
-    """The "Now" section's location paragraph, or "" when the supervisor gives none (switched off, nothing reported)."""
+    """The location paragraph of a one-reply prompt's "Now" section and of a voice reply's context, or "" when the
+    supervisor gives none (switched off, nothing reported). Never in a voice session's kept prompt: switched off
+    mid-conversation, a kept prompt would go on showing it (talk._turn_context says it, and says when it is gone)."""
     from . import broker
     text = broker.location()
     return LOCATION.format(operator=operator, text=text) if text else ""
 
 
+def location_key(line: str) -> str:
+    """`line` without its ages ("(8 min ago)"), which change every minute: what tells a new report from the same one."""
+    return re.sub(r"\s*\([^()]*\bago\)", "", line)
+
+
+# A voice session (PLAN-voice §7: one process kept for the whole conversation) builds its system prompt once, so the
+# model's session is kept from one turn to the next; what changes between turns comes with each message instead, in
+# this block before the operator's words (talk.answer, `held`).
 TURN_CONTEXT = ("[SHAFT, about this moment of the conversation — not {operator}'s words]\n\n{context}\n\n"
                 "[{operator}]\n\n")
 
@@ -723,7 +734,7 @@ def context_sections(state, cfg, at: datetime | None = None) -> dict:
         caps = allot(wanted, full, max(0, total - len(queue)))
         if caps != wanted:
             out = _render(state, cfg, raw, caps, at)
-    where = location_line(cfg.OPERATOR_NAME)
+    where = "" if kept else location_line(cfg.OPERATOR_NAME)   # a kept prompt: each reply's context says it
     return {**out, "surprises": queue,
             "now": f"{at:%A %Y-%m-%d %H:%M}" + (KEPT_NOW if kept else "") + (f"\n\n{where}" if where else "")}
 
@@ -738,7 +749,7 @@ def _sources(state, cfg, at: datetime) -> dict:
     change by themselves): talk.answer writes the prompt again when any of it changed — the drive, self-model,
     personality, skills, facts, digests, goals, improvement plan, last sleep, projects, corrections, open surprises
     and commitments, whoever changed them (a cycle in a pause, a sleep, the operator). Left out, as each message brings
-    them (talk._turn_context): the journal and the time. Left out as noise: self/stats.md, which the supervisor
+    them (talk._turn_context): the journal, the time and the operator's location. Left out as noise: self/stats.md, which the supervisor
     writes after every cycle — keyed on it, a voice conversation would lose its model session after almost every
     pause with a cycle in it, for numbers no reply depends on."""
     raw = _raw(state, at)

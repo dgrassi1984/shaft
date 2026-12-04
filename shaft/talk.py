@@ -384,8 +384,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             else:
                 if "journal" in held:   # written again mid-conversation: its journal section shows what came till now
                     held["journal"] = len(state.journal_entries())
-                # the location the kept prompt's "Now" shows: the per-reply context repeats it only once it changed
-                held.update(at=at, kept=made_of(at), system=system, location=prompts.location_line(cfg.OPERATOR_NAME))
+                held.update(at=at, kept=made_of(at), system=system)
         dialogue = [{"role": m["role"], "content": _text(m.get("content"))}
                     for m in request.get("messages", []) if m.get("role") in ("user", "assistant")]
         if not dialogue or dialogue[-1]["role"] != "user":
@@ -423,7 +422,8 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict) -> str:
     """What a voice session's kept system prompt cannot say (answer, `held`), read again at every reply: the time; at
     the first reply what I did since my last conversation (as a one-reply prompt says it); later, the journal entries
     and inbox messages that came while the session was quiet (a cycle runs in the pauses), and the unwritten
-    conversations whenever they changed. Each is said once, at the reply it is new for."""
+    conversations whenever they changed; the operator's location when he shares it. Each is said once, at the reply
+    it is new for."""
     parts = [f"It is now {clock.now():%A %Y-%m-%d %H:%M}."]
     entries, inbox = state.journal_entries(), _inbox_names(state)
     if "journal" not in held:
@@ -441,10 +441,15 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict) -> str:
     if unwritten and unwritten != held.get("unwritten"):
         parts.append("## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten)
     held["unwritten"] = unwritten
-    where = prompts.location_line(cfg.OPERATOR_NAME)   # said again only when it changed (the kept prompt has the first)
-    if where and where != held.get("location"):
+    # The operator's location, never in the kept prompt (prompts.location_line): said at the first reply, again only
+    # when a new report came, and withdrawn when he stops sharing it.
+    where = prompts.location_line(cfg.OPERATOR_NAME)
+    key = prompts.location_key(where)
+    if key and key != held.get("location"):
         parts.append(where)
-    held["location"] = where
+    elif not key and held.get("location"):
+        parts.append(prompts.LOCATION_GONE.format(operator=cfg.OPERATOR_NAME))
+    held["location"] = key
     return prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context="\n\n".join(parts))
 
 
