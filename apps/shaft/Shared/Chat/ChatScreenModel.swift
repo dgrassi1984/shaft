@@ -118,7 +118,9 @@ final class ChatScreenModel {
     var archived: Bool { chat.isEarlier || chat.content?.archived == true }
 
     /// Where the screen goes once the operator ended the thread it shows: the instance's Main (the screen's own
-    /// `openMain`). Nil on Main, a chat before threads and an earlier chat, which stay on screen.
+    /// `openMain`). Nil on Main, a chat before threads and an earlier chat, which stay on screen; nil again once the
+    /// screen went (it holds the view's navigation, and an end that came back late must not take the operator from the
+    /// chat they chose meanwhile).
     var leaveEnded: (() -> Void)?
 
     /// End it (§7.3), confirmed in the chat's own menu. An ended thread is no longer open: the screen moves to Main, as

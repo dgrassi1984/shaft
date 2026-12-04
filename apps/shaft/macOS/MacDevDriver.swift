@@ -158,9 +158,8 @@ enum MacDevDriver {
                   ids.indices.contains(index - 1) else {
                 return log("no thread \(rest) for the instance shown")
             }
-            if let next = await store.end(ChatSelection(name, .thread(ids[index - 1])), shown: state.selection) {
-                state.open(next)
-            }
+            let ended = ChatSelection(name, .thread(ids[index - 1]))
+            if let next = await store.end(ended), state.selection == ended { state.open(next) }
         case "wait":
             try? await Task.sleep(for: .seconds(Double(rest) ?? 1))
         case "key":

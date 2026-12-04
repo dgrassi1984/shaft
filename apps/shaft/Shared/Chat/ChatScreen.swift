@@ -262,6 +262,7 @@ struct ChatScreen: View {
             ThreadArtifacts.shared.remember(chat.instance, chat.ref, slug: slug)
         }
         .onDisappear {
+            screen.leaveEnded = nil
             screen.stopReadAloud()
             visible = false
             follow()
