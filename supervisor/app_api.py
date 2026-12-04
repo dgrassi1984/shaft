@@ -454,9 +454,9 @@ def _threads_rev(n: str, chats: list[dict]) -> str:
     """Refetch rows when titles, lifecycle, waiting state, pins, a thread's last update (its time and place) or its
     calendar event (and whether it is still upcoming, which moves it) change."""
     from . import event_threads, web_chat
-    rows = [(c["id"], web_chat.title(c), c.get("pinned", False), c.get("updated"), c.get("event"), event_threads.upcoming(c.get("event")),
+    rows = [(c["id"], web_chat.title(c), c.get("pinned", False), c.get("movable", False), c.get("updated"), c.get("event"), event_threads.upcoming(c.get("event")),
              "waiting" if c["state"] == "replying" and (c.get("reply") or {}).get("waiting") else c["state"], web_chat.failed(c)) for c in chats]
-    return hashlib.sha256(json.dumps([order.thread_pins_rev(n), rows, web_chat.failed(web_chat.from_chat(n))]).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([order.thread_pins_rev(n), order.thread_order_rev(n), rows, web_chat.failed(web_chat.from_chat(n))]).encode()).hexdigest()[:16]
 
 
 def _move(req: Request) -> Response:
@@ -485,6 +485,27 @@ def _thread_pin(req: Request, n: str) -> Response:
     return _threads(req, n)
 
 
+def _thread_move(req: Request, n: str) -> Response:
+    """§3.1: move one unpinned thread right below `after` (null: to the top of the unpinned ones), for every device; the
+    answer is the instance's threads as `GET /app/v1/threads/<n>` lists them."""
+    data = _body(req)
+    after = None if data.get("after") is None else _str(data, "after")
+    try:
+        order.move_thread(n, _str(data, "id"), after)
+    except order.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except order.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return _threads(req, n)
+
+
+def _thread_sort(req: Request, n: str) -> Response:
+    """§3.1: forget the hand order, the unpinned threads by last update again; the answer is the threads."""
+    _body(req)
+    order.sort_threads_by_update(n)
+    return _threads(req, n)
+
+
 def _threads(req: Request, n: str) -> Response:
     from . import web_chat, web_seen
     from .web_md import first_line
@@ -499,8 +520,10 @@ def _threads(req: Request, n: str) -> Response:
         return {"line": first_line(item.get("text", item.get("content", "")))[:80], "last": stamp(model["last"]),
                 "unread": unread[cid]}
 
-    return _json(200, {"threads_rev": _threads_rev(n, chats), "threads": [
+    return _json(200, {"threads_rev": _threads_rev(n, chats), "order": "hand" if order.hand_ordered(n) else "updated",
+                       "threads": [
         {"id": c["id"], "title": web_chat.title(c), "created": stamp(c.get("created")), "pinned": c["pinned"],
+         "movable": c["movable"],
          "updated": stamp(c["updated"]),
          "state": c["state"], "waiting": (c.get("reply") or {}).get("waiting") or None,
          **preview(c["id"]), "failed": web_chat.failed(c),
@@ -2162,6 +2185,8 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/threads/{N}", {"GET": _threads}),
     (rf"/notes/{N}", {"GET": _notes}),
     (rf"/threads/{N}/pin", {"POST": _thread_pin}),
+    (rf"/threads/{N}/move", {"POST": _thread_move}),
+    (rf"/threads/{N}/sort", {"POST": _thread_sort}),
     (rf"/from/{N}", {"GET": _from}),
     (rf"/file/chat/{CID}/(?P<k>\d+)/(?P<j>\d+)", {"GET": _chat_file}),
     (r"/file/message/(?P<file>[^/]+)/(?P<j>\d+)", {"GET": _message_file}),

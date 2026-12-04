@@ -644,9 +644,17 @@ struct InstancesList: View {
     }
 
     private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
-        // The server orders pins, upcoming events by start, then other threads by last update.
+        // The server orders pins, upcoming events by start, then the other threads by last update, or as the operator
+        // dragged them once he moved one (new ones on top): only those are dragged.
         ForEach(threads.threads) { thread in
             threadRow(name, thread, last: thread.id == threads.threads.last?.id)
+                .moveDisabled(thread.movable != true || store.moving.contains(name))
+        }
+        .onMove { source, destination in
+            guard source.count == 1, let index = source.first,
+                  let move = threads.drop(from: index, to: destination) else { return }
+            Task { await store.moveThread(name, id: move.id, after: move.after) }
+            selectionHaptic()
         }
     }
 
@@ -661,12 +669,14 @@ struct InstancesList: View {
             .contextMenu {
                 Text(thread.title)
                 pinButton(name, thread)
+                moveThreadMenu(name, thread)
                 Button("Rename…") { newTitle = thread.title; renaming = tag }
                 Button("Close Thread", role: .destructive) { closeThread(name, thread.id) }
             } preview: {
                 Text(thread.title).padding().fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityAction(named: thread.isPinned ? "Unpin" : "Pin to Top") { setPin(name, thread) }
+            .accessibilityActions { moveThreadMenu(name, thread) }
             .accessibilityAction(named: "Rename") { newTitle = thread.title; renaming = tag }
             .accessibilityAction(named: "Close Thread") { closeThread(name, thread.id) }
             #if os(iOS)
@@ -691,6 +701,27 @@ struct InstancesList: View {
 
     private func setPin(_ name: String, _ thread: ThreadRow) {
         Task { await store.setThreadPin(name, id: thread.id, pinned: !thread.isPinned) }
+        selectionHaptic()
+    }
+
+    /// Move to Top / Up / Down for an unpinned thread (not one of an upcoming event), and Sort by Last Update once the
+    /// threads are in hand order.
+    @ViewBuilder private func moveThreadMenu(_ name: String, _ thread: ThreadRow) -> some View {
+        if let list = store.threads(name), !store.moving.contains(name) {
+            if list.move(thread.id, by: -1) != nil {
+                Button("Move to Top") { moveThread(name, list.move(thread.id, by: nil)) }
+                Button("Move Up") { moveThread(name, list.move(thread.id, by: -1)) }
+            }
+            if list.move(thread.id, by: 1) != nil { Button("Move Down") { moveThread(name, list.move(thread.id, by: 1)) } }
+            if list.isHandOrdered {
+                Button("Sort by Last Update") { Task { await store.sortThreadsByUpdate(name) } }
+            }
+        }
+    }
+
+    private func moveThread(_ name: String, _ move: ThreadsResponse.Move?) {
+        guard let move else { return }
+        Task { await store.moveThread(name, id: move.id, after: move.after) }
         selectionHaptic()
     }
 
