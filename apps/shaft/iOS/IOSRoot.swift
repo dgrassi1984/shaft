@@ -281,7 +281,7 @@ struct ChatsLayout: View {
     }
 
     private var remindersScreen: some View {
-        RemindersScreen(client: store.client, focus: model.openReminder)
+        RemindersScreen(client: store.client, focus: model.openReminder, openThread: { open($0) })
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }

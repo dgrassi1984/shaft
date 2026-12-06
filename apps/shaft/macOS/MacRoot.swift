@@ -326,7 +326,7 @@ struct MacChats: View {
             MeetingsWindow(client: store.client, recorder: recorder, model: model, layout: .pane)
                 .id(ObjectIdentifier(store.client))
         case .reminders:
-            RemindersScreen(client: store.client, focus: model.openReminder)
+            RemindersScreen(client: store.client, focus: model.openReminder, openThread: { state.open($0) })
                 .environment(store)
         }
     }

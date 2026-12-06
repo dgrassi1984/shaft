@@ -15,11 +15,19 @@ struct RemindersTests {
     """#
 
     @Test func theListDecodesWithItsCounts() throws {
-        let json = #"{"reminders": [\#(Self.row)], "due": 1, "open": 1, "enabled": ["wisp"]}"#
+        let threadedRow = Self.row.replacingOccurrences(of: #""rev": 1"#,
+            with: #""rev": 1, "thread_id": "web-3f9a1c0d7e2b4a65""#)
+        let json = #"{"reminders": [\#(threadedRow)], "due": 1, "open": 1, "enabled": ["wisp"]}"#
         let answer = try SHAFTJSON.decoder().decode(RemindersResponse.self, from: Data(json.utf8))
         let reminder = try #require(answer.reminders.first)
         #expect(reminder.active && reminder.due && reminder.notifyOperator)
+        #expect(reminder.threadId == "web-3f9a1c0d7e2b4a65")
         #expect((answer.due, answer.open, answer.enabled) == (1, 1, ["wisp"]))
+    }
+
+    @Test func aRowWithoutAThreadIdDecodesAsNil() throws {
+        let reminder = try SHAFTJSON.decoder().decode(Reminder.self, from: Data(Self.row.utf8))
+        #expect(reminder.threadId == nil)
     }
 
     @Test func theSidebarRowShowsOnlyWhenSomeInstanceMaySetThemOrOneIsActive() {

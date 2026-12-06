@@ -764,8 +764,12 @@ is kept (finished ones stay 30 days). The badge counts due reminders.
 On `/reminders`, **Due now** lists reminders whose fire time has passed, and **Upcoming** lists later ones.
 **Done/Cancelled** holds the last 30 days of finished reminders and starts collapsed. Use **New reminder**
 to set a date and time in the server Mac's local zone. Choose an instance if it should receive a note when the
-reminder falls due. Use **Done**, **Cancel**, or **Snooze** on an active reminder, and **Reopen** on a finished one.
-A notification opens the page at its reminder.
+reminder falls due. When the reminder has an open thread, follow **Open thread** to read the instance's report.
+Use **Done**, **Cancel**, or **Snooze** on an active reminder, and **Reopen** on a finished one.
+The instance tells the operator in the thread. Its web or app notification opens the thread. If the instance sends
+no message within the grace period (ten minutes by default), SHAFT pushes the active reminder. When SHAFT sends
+an inbox note as a fallback, it pushes the reminder at the same time. A push from SHAFT opens the Reminders page
+at the reminder.
 
 ### Reply feedback
 

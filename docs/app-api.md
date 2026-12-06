@@ -1261,6 +1261,8 @@ meeting's events. It must have the form `m-YYYYMMDD-HHMM-<4 lowercase hex digits
 | `badge` | int | as §12 |
 
 Reminder events use `/reminders?reminder=<id>` as their URL. Their APNs payload carries a top-level `reminder` ID.
+SHAFT sends these events when an unassigned reminder falls due or when an assigned reminder needs a fallback push.
+The instance's own notification uses the standard message event. Its URL opens the thread.
 
 ```json
 {"events": [{"title": "example replied", "body": "October's report is ready: 214 accounts reconciled.",
@@ -2155,8 +2157,10 @@ account that cannot be read is logged and left out.
 
 ### `GET /app/v1/reminders`
 
-Reminders are for the operator. New reminders notify the operator when they fall due. If a reminder has an
-associated instance, the instance receives an inbox note and a wake request.
+Reminders are for the operator. SHAFT pushes an unassigned reminder when it falls due. For an assigned reminder,
+the web server opens or reuses a thread and asks the instance to notify the operator there. SHAFT pushes the
+reminder if it sends an inbox note instead or if the reminder is still active and the instance has sent no message
+in the thread within the grace period (600 seconds by default).
 
 Returns an ETagged `{reminders, due, open, kept, enabled}` object (`kept`: every reminder still kept, as in the instances list). `due` counts active reminders at or past their
 fire time. `open` counts all active reminders, including snoozed ones. `enabled` lists instances with the
@@ -2174,6 +2178,7 @@ Active rows are ordered by fire time, followed by finished rows newest first.
 | `created_by`, `created_at`, `updated_at` | Creator type (`operator` or `instance`) and timestamps. |
 | `completed_by`, `completed_at`, `note` | Who finished it, when, and any reason. These fields may be null. |
 | `source`, `rev`, `fired_for` | Optional creation metadata, integer revision, and the last fire time claimed by the scheduler, if any. |
+| `thread_id` | ID of the associated open thread, or null. |
 
 ### `POST /app/v1/reminders`
 

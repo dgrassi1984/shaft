@@ -10,13 +10,15 @@ struct RemindersScreen: View {
     let client: APIClient
     /// The reminder a notification tap named: shown highlighted.
     var focus: String? = nil
+    let openThread: (ChatSelection) -> Void
+    @Environment(InstancesStore.self) private var instances
     @State private var store: RemindersStore?
     @State private var composing = false
 
     var body: some View {
         Group {
             if let store {
-                RemindersList(store: store, focus: focus) { composing = true }
+                RemindersList(store: store, focus: focus, openThread: showThread) { composing = true }
             } else {
                 ProgressView()
             }
@@ -57,6 +59,18 @@ struct RemindersScreen: View {
         }
     }
 
+    private func showThread(_ selection: ChatSelection) {
+        if instances.resolve(selection).isEarlier {
+            // A reminder may have opened a thread since the sidebar's list was read.
+            Task {
+                await instances.refreshThreads(selection.instance)
+                openThread(selection)
+            }
+        } else {
+            openThread(selection)
+        }
+    }
+
     #if os(macOS)
     private var subtitle: String {
         guard let store, store.loaded else { return "" }
@@ -71,6 +85,7 @@ struct RemindersScreen: View {
 private struct RemindersList: View {
     let store: RemindersStore
     let focus: String?
+    let openThread: (ChatSelection) -> Void
     let newReminder: () -> Void
 
     var body: some View {
@@ -180,7 +195,7 @@ private struct RemindersList: View {
     #endif
 
     private func row(_ reminder: Reminder) -> some View {
-        ReminderRow(reminder: reminder, store: store, focused: reminder.id == focus)
+        ReminderRow(reminder: reminder, store: store, focused: reminder.id == focus, openThread: openThread)
     }
 }
 
@@ -188,6 +203,7 @@ private struct ReminderRow: View {
     let reminder: Reminder
     let store: RemindersStore
     let focused: Bool
+    let openThread: (ChatSelection) -> Void
     #if os(macOS)
     @State private var hovering = false
     @State private var hoveringCheck = false
@@ -209,6 +225,11 @@ private struct ReminderRow: View {
                     Text(body).font(.callout).foregroundStyle(Color.textSecondary).lineLimit(4)
                 }
                 metadata
+                #if os(iOS)
+                openThreadButton
+                    .buttonStyle(.borderless)
+                    .disabled(busy)
+                #endif
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -237,6 +258,7 @@ private struct ReminderRow: View {
         .onHover { hovering = $0 }
         #else
         .swipeActions(allowsFullSwipe: false) {
+            if !busy { openThreadButton.tint(Color.brand) }
             if !busy && reminder.active {
                 cancelButton
                 Button {
@@ -255,6 +277,7 @@ private struct ReminderRow: View {
         .accessibilityElement(children: .contain)
         .accessibilityActions {
             if !busy {
+                openThreadButton
                 if reminder.active {
                     snoozePresets(prefix: "Snooze: ")
                     cancelButton
@@ -342,6 +365,7 @@ private struct ReminderRow: View {
     #if os(macOS)
     private var trailingActions: some View {
         HStack(spacing: Design.Space.s8) {
+            openThreadButton.buttonStyle(.bordered).fixedSize()
             if reminder.active {
                 snoozeMenu.labelStyle(.iconOnly)
                     .menuStyle(.borderlessButton)
@@ -360,6 +384,7 @@ private struct ReminderRow: View {
 
     @ViewBuilder
     private var rowActions: some View {
+        openThreadButton
         if reminder.active {
             Button("Done", systemImage: "checkmark") { act(.complete) }
             snoozeMenu
@@ -367,6 +392,15 @@ private struct ReminderRow: View {
             cancelButton
         } else {
             reopenButton
+        }
+    }
+
+    @ViewBuilder
+    private var openThreadButton: some View {
+        if let instance = reminder.instance, let threadId = reminder.threadId {
+            Button("Open Thread", systemImage: "bubble.left") {
+                openThread(ChatSelection(instance, .thread(threadId)))
+            }
         }
     }
 

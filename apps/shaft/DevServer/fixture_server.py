@@ -984,7 +984,7 @@ def _seed_cycles(base: Path, now: datetime) -> None:
 
 
 def seed(base: Path, web, web_chat, messages) -> None:
-    from supervisor import core, doc_comments, event_threads, feedback
+    from supervisor import core, doc_comments, event_threads, feedback, reminder_threads, reminders
     if (base / "seeded").exists():
         return
     inst = base / "instances"
@@ -1053,6 +1053,13 @@ def seed(base: Path, web, web_chat, messages) -> None:
     ]
     web_chat.save({"id": cid, "instance": "tundra", "login": ME, "created": ts(60 * 24), "state": "idle",
                    "reply": None, "turns": turns})
+    due = now.astimezone().isoformat()
+    reminder = reminders.create("tundra", "Recheck the reconciliation summary",
+                                (now.astimezone() + timedelta(minutes=5)).isoformat(), by="tundra")
+    with reminders._store(write=True) as rows:
+        rows[reminder["id"]].update(due_at=due, fired_for=due, told_for=due)
+    with reminder_threads._locked("tundra") as entries:
+        entries[reminder["id"]] = {"cid": cid, "title": reminder["title"], "opened": due, "fired": [due]}
     msg(ts(15), "seed-from-tundra-q.md", "Should the nightly report keep the **per-account** lines?", "tundra",
         "operator", False, kind="question",
         choices={"options": [{"label": "Keep them", "detail": "Show each account in the report"},

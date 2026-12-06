@@ -1,0 +1,357 @@
+"""Scheduler claims, web threads, and inbox delivery for due reminders."""
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+from supervisor import autonomy, core, messages, order, reminder_threads, reminders, web_alerts, web_chat, webpush
+
+NAME = "example"
+NOW = datetime(2026, 12, 4, 9, tzinfo=timezone.utc)
+DUE = NOW + timedelta(minutes=1)
+GRACE = timedelta(seconds=reminder_threads.GRACE_S)
+
+
+class ReminderThreadsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.sup = Path(tmp) / "state"
+        agents = Path(tmp) / "agents"
+        self.root = agents / NAME
+        (self.root / "shaft").mkdir(parents=True)
+        (self.root / ".git").touch()
+        for module in (core, web_chat, messages):
+            self.enterContext(mock.patch.object(module, "SUP_DIR", self.sup))
+        for module in (core, messages):
+            self.enterContext(mock.patch.object(module, "INSTANCES", agents))
+        self.clock = self.enterContext(mock.patch.object(reminders, "_now", return_value=NOW))
+        self.enterContext(mock.patch.object(web_chat, "_post", return_value=(404, {"error": {"type": "not_found"}})))
+        self.wake = self.enterContext(mock.patch.object(autonomy, "event_wake"))
+        self.push = self.enterContext(mock.patch.object(webpush, "notify"))
+
+    def make(self, name=NAME):
+        return reminders.create(name, "Check the slides", DUE.isoformat(), by="operator", body="Read the draft.")
+
+    def opened(self):
+        row = self.make()
+        self.fire_and_pass(DUE)
+        return row["id"], reminders.get(row["id"])["thread_id"]
+
+    def fire_and_pass(self, at):
+        self.clock.return_value = at
+        reminders.fire_due(at)
+        reminder_threads.run_pass(at)
+
+    def snooze(self, rid):
+        later = DUE + timedelta(hours=1)
+        reminders.snooze(rid, by="operator", until=later.isoformat())
+        self.fire_and_pass(later)
+        return later
+
+    def test_due_reminder_opens_one_thread_and_tells_the_instance_there(self):
+        row = self.make()
+        self.assertIsNone(row["thread_id"])
+        self.fire_and_pass(DUE)
+        chat, = web_chat.threads(NAME)
+        cid = chat["id"]
+        self.assertEqual(chat["title"], "⏰ Check the slides")
+        note, = messages.history()
+        self.assertEqual((note["thread"], note["settled"]), (cid, True))
+        self.assertEqual(note["shown"], f"⏰ Check the slides · due {DUE.astimezone():%H:%M} — {NAME} looks at it here")
+        self.assertIn("Read the draft.", note["text"])
+        self.assertIn(f"read_thread(id='{cid}')", note["text"])
+        self.assertIn(f"send_message(to='operator', conversation='{cid}')", note["text"])
+        self.assertIn("The operator has NOT been notified: you tell them.", note["text"])
+        self.assertIn("Always send it", note["text"])
+        self.assertNotIn("The operator was notified on his devices.", note["text"])
+        self.wake.assert_called_once_with(NAME, "message from the operator")
+        with reminders._store() as rows:
+            self.assertEqual(rows[row["id"]]["told_for"], DUE.isoformat())
+            self.assertEqual(rows[row["id"]]["delivered_for"], DUE.isoformat())
+        self.assertEqual(reminders.get(row["id"])["thread_id"], cid)
+        self.push.assert_not_called()
+
+        reminder_threads.run_pass(DUE)
+        self.assertEqual(web_chat.threads(NAME), [chat])
+        self.assertEqual(messages.history(), [note])
+        self.push.assert_not_called()
+
+    def reply(self, cid, at):
+        messages.record(self.sup, self.sup / "reply.md", NAME, "operator", "note", at, "The slides are ready.",
+                        alert=("web", "test"), thread=cid)
+
+    def test_thread_reply_within_grace_accounts_for_the_operator_notification(self):
+        rid, cid = self.opened()
+        self.reply(cid, DUE + GRACE / 2)
+        reply = next(m for m in messages.history() if m["from"] == NAME)
+        self.assertEqual(web_alerts.event(reply)["url"], f"/i/{NAME}/chat?id={cid}")
+        self.fire_and_pass(DUE + GRACE)
+        self.fire_and_pass(DUE + GRACE + timedelta(minutes=1))
+        self.push.assert_not_called()
+        with reminders._store() as rows:
+            self.assertEqual(rows[rid]["pushed_for"], DUE.isoformat())
+
+    def test_reply_at_deadline_after_the_history_snapshot_gets_the_next_pass(self):
+        rid, cid = self.opened()
+        deadline = DUE + GRACE
+        self.clock.return_value = deadline - timedelta(seconds=1)
+        history = messages.history
+
+        def snapshot():
+            rows = history()
+            self.clock.return_value = deadline
+            self.reply(cid, deadline)
+            return rows
+
+        with mock.patch.object(messages, "history", side_effect=snapshot):
+            reminder_threads.run_pass()
+        reminder_threads.run_pass()
+        self.push.assert_not_called()
+        with reminders._store() as rows:
+            self.assertEqual(rows[rid]["pushed_for"], DUE.isoformat())
+
+    def test_no_reply_pushes_once_after_grace_from_the_thread_note(self):
+        row = self.make()
+        reminders.fire_due(DUE)
+        told = DUE + timedelta(minutes=2)
+        reminder_threads.run_pass(told)
+        self.reply("web-other", told + GRACE / 2)
+        reminder_threads.run_pass(told + GRACE - timedelta(seconds=1))
+        self.push.assert_not_called()
+        reminder_threads.run_pass(told + GRACE)
+        self.fire_and_pass(told + GRACE + timedelta(minutes=1))
+        self.push.assert_called_once_with({"title": f"{NAME}: Check the slides", "body": "Read the draft.",
+                                           "url": f"/reminders?reminder={row['id']}", "tag": "reminder-" + row["id"],
+                                           "reminder_at": DUE.isoformat()})
+
+    def test_previous_firings_reply_does_not_cover_a_snooze(self):
+        rid, cid = self.opened()
+        self.reply(cid, DUE + GRACE / 2)
+        reminder_threads.run_pass(DUE + GRACE)
+        self.push.assert_not_called()
+        later = self.snooze(rid)
+        self.fire_and_pass(later + GRACE)
+        self.push.assert_called_once()
+        self.assertEqual(self.push.call_args.args[0]["reminder_at"], later.isoformat())
+
+    def test_finished_reminder_does_not_push_after_grace(self):
+        for status in ("done", "cancelled"):
+            self.clock.return_value = NOW
+            rid, _ = self.opened()
+            reminders.finish(rid, status, by="operator")
+        self.fire_and_pass(DUE + GRACE)
+        self.push.assert_not_called()
+
+    def test_regression_missing_pushed_for_does_not_push_existing_firing_on_deploy(self):
+        rid, _ = self.opened()
+        with reminders._store(True) as rows:
+            del rows[rid]["pushed_for"]
+        self.fire_and_pass(DUE + GRACE)
+        self.push.assert_not_called()
+        later = self.snooze(rid)
+        self.fire_and_pass(later + GRACE)
+        self.push.assert_called_once()
+
+    def test_snooze_and_refire_tells_in_the_same_thread(self):
+        rid, cid = self.opened()
+        self.clock.return_value = DUE + timedelta(minutes=5)
+        later = DUE + timedelta(hours=1)
+        reminders.snooze(rid, by="operator", until=later.isoformat())
+        self.fire_and_pass(DUE + timedelta(minutes=10))
+        self.push.assert_not_called()
+        self.fire_and_pass(later)
+        self.assertEqual([m["thread"] for m in messages.history()], [cid, cid])
+        entry = reminder_threads._read(reminder_threads._path(NAME))["reminders"][rid]
+        self.assertEqual(entry["fired"], [DUE.isoformat(), later.isoformat()])
+
+    def test_reopen_and_edit_due_time_each_deliver_a_new_firing(self):
+        rid, cid = self.opened()
+        reminders.finish(rid, "done", by="operator")
+        reminders.reopen(rid, by="operator")
+        self.fire_and_pass(DUE)
+        later = DUE + timedelta(hours=1)
+        reminders.update(rid, by="operator", due_at=later.isoformat())
+        self.fire_and_pass(later)
+        self.assertEqual([m["thread"] for m in messages.history()], [cid, cid, cid])
+
+    def test_operator_ended_thread_is_replaced_on_refire(self):
+        rid, cid = self.opened()
+        web_chat.end(cid)
+        self.assertIsNone(reminders.get(rid)["thread_id"])
+        self.snooze(rid)
+        fresh, = web_chat.threads(NAME)
+        self.assertNotEqual(fresh["id"], cid)
+        self.assertEqual(reminders.get(rid)["thread_id"], fresh["id"])
+        self.assertEqual([m["thread"] for m in messages.history()], [cid, fresh["id"]])
+
+    def test_paused_instance_still_gets_an_unread_note(self):
+        core.set_paused(NAME, True, note=False)
+        with mock.patch.object(autonomy, "event_wake", wraps=autonomy.event_wake):
+            _, cid = self.opened()
+        note, = messages.history()
+        self.assertEqual((note["thread"], note["read"]), (cid, False))
+
+    def test_operator_reminder_without_instance_opens_no_thread(self):
+        row = self.make(None)
+        self.fire_and_pass(DUE)
+        self.assertIsNone(reminders.get(row["id"])["thread_id"])
+        self.assertEqual(web_chat.threads(NAME), [])
+        self.assertEqual(messages.history(), [])
+        self.push.assert_called_once()
+        self.assertEqual(reminders.reminder_of(self.push.call_args.args[0]), row["id"])
+
+    def test_done_before_the_web_pass_skips_delivery(self):
+        row = self.make()
+        reminders.fire_due(DUE)
+        reminders.finish(row["id"], "done", by="operator")
+        reminder_threads.run_pass(DUE)
+        self.assertEqual(web_chat.threads(NAME), [])
+        self.assertEqual(messages.history(), [])
+
+    def test_snooze_after_web_claim_skips_delivery_until_the_new_firing(self):
+        rid = self.make()["id"]
+        reminders.fire_due(DUE)
+        deliver = reminder_threads._deliver
+        later = DUE + timedelta(hours=1)
+
+        def snooze_then_deliver(row, now):
+            reminders.snooze(rid, by="operator", until=later.isoformat())
+            deliver(row, now)
+
+        with mock.patch.object(reminder_threads, "_deliver", side_effect=snooze_then_deliver):
+            reminder_threads.run_pass(DUE)
+        self.fire_and_pass(DUE + timedelta(minutes=11))
+        self.assertEqual(web_chat.threads(NAME), [])
+        self.assertEqual(messages.history(), [])
+        self.push.assert_not_called()
+        self.fire_and_pass(later)
+        chat, = web_chat.threads(NAME)
+        note, = messages.history()
+        self.assertEqual(note["thread"], chat["id"])
+
+    def test_regression_double_tell_race_scheduler_fallback_claim_preempts_web_delivery(self):
+        row = self.make()
+        fired = DUE + timedelta(hours=1)
+        reminders.fire_due(fired)
+        reminders.fire_due(fired + timedelta(minutes=9, seconds=59))
+        self.assertEqual(messages.history(), [])
+        self.push.assert_not_called()
+        self.fire_and_pass(fired + timedelta(minutes=10))
+        self.fire_and_pass(fired + timedelta(minutes=11))
+        note, = messages.history()
+        self.assertEqual((note["from"], note["text"]), ("supervisor (reminders)", reminders._instance_note(row)))
+        self.assertEqual(web_chat.threads(NAME), [])
+        self.wake.assert_called_once_with(NAME, f"reminder {row['id']} due")
+        self.push.assert_called_once()
+        self.assertEqual(self.push.call_args.args[0]["reminder_at"], DUE.isoformat())
+
+    def test_scheduler_recovers_a_web_claim_that_never_delivered(self):
+        rid = self.make()["id"]
+        reminders.fire_due(DUE)
+        claimed_at = DUE + timedelta(minutes=2)
+        with mock.patch.object(reminder_threads, "_deliver") as deliver:
+            reminder_threads.run_pass(claimed_at)
+        claimed, _ = deliver.call_args.args
+        reminders.fire_due(DUE + timedelta(minutes=11))
+        self.assertEqual(messages.history(), [])
+        self.push.assert_not_called()
+        fallback_at = claimed_at + timedelta(minutes=10, seconds=1)
+        reminders.fire_due(fallback_at)
+        note, = messages.history()
+        self.assertEqual(note["from"], "supervisor (reminders)")
+        self.assertIn(f"{rid} is due now: Check the slides", note["text"])
+        reminders.fire_due(fallback_at + timedelta(minutes=1))
+        reminder_threads._deliver(claimed, fallback_at)
+        self.assertEqual(messages.history(), [note])
+        self.assertEqual(web_chat.threads(NAME), [])
+        self.push.assert_called_once()
+        self.assertEqual(self.push.call_args.args[0]["reminder_at"], DUE.isoformat())
+
+    def test_legacy_web_claim_without_delivered_for_counts_as_handled(self):
+        rid, cid = self.opened()
+        with reminders._store(True) as rows:
+            rows[rid].pop("delivered_for", None)
+        self.fire_and_pass(DUE + timedelta(minutes=11))
+        note, = messages.history()
+        self.assertEqual(note["thread"], cid)
+
+    def test_loop_runs_another_pass_after_pass_and_logging_failures(self):
+        with mock.patch.object(reminder_threads.threading, "Thread") as thread:
+            stop = reminder_threads.start()
+        loop = thread.call_args.kwargs["target"]
+        failures = iter((OSError("pass failed"), SystemExit(1)))
+
+        def pass_once():
+            if (failure := next(failures, None)) is not None:
+                raise failure
+            stop.set()
+
+        with mock.patch.object(reminder_threads, "EVERY_S", 0), \
+                mock.patch.object(core, "log", side_effect=OSError("log failed")), \
+                mock.patch.object(reminder_threads, "run_pass", side_effect=pass_once) as run_pass:
+            loop()
+        self.assertTrue(stop.is_set())
+        self.assertEqual(run_pass.call_count, 3)
+
+    def test_regression_fired_legacy_row_without_told_for_is_not_delivered_on_deploy(self):
+        row = self.make()
+        reminders.fire_due(DUE)
+        with reminders._store(True) as rows:
+            del rows[row["id"]]["told_for"]
+        self.fire_and_pass(DUE + timedelta(minutes=20))
+        self.assertEqual(web_chat.threads(NAME), [])
+        self.assertEqual(messages.history(), [])
+        self.snooze(row["id"])
+        note, = messages.history()
+        self.assertEqual(note["thread"], reminders.get(row["id"])["thread_id"])
+
+    def test_open_or_delivery_failure_falls_back_to_inbox(self):
+        for target, attr in ((web_chat, "new_thread"), (messages, "deliver_background")):
+            with self.subTest(step=attr):
+                row = self.make()
+                with mock.patch.object(target, attr, side_effect=OSError("test failure")):
+                    self.fire_and_pass(DUE)
+                self.clock.return_value = NOW
+                notes = [m for m in messages.history() if row["id"] in m["text"]]
+                self.assertEqual([m["from"] for m in notes], ["supervisor (reminders)"])
+                self.assertEqual(reminders.reminder_of(self.push.call_args.args[0]), row["id"])
+
+    def test_tidy_closes_untouched_thread_at_keep_hours_and_forgets_it_after_30_days(self):
+        rid, cid = self.opened()
+        reminders.finish(rid, "done", by="operator")
+        close_at = DUE + timedelta(hours=reminder_threads.KEEP_H)
+        reminder_threads.run_pass(close_at - timedelta(seconds=1))
+        self.assertEqual(reminders.get(rid)["thread_id"], cid)
+        reminder_threads.run_pass(close_at)
+        self.assertEqual(web_chat.load(cid)["state"], "ended")
+        self.assertIsNone(reminders.get(rid)["thread_id"])
+        reminder_threads.run_pass(close_at + timedelta(days=30))
+        self.assertEqual(reminder_threads._read(reminder_threads._path(NAME)), {"reminders": {}})
+
+    def test_tidy_waits_keep_hours_after_it_first_finds_the_reminder_missing(self):
+        rid, cid = self.opened()
+        with reminders._store(True) as rows:
+            del rows[rid]
+        missing_at = DUE + timedelta(days=2)
+        reminder_threads.run_pass(missing_at)
+        self.assertEqual(web_chat.load(cid)["state"], "idle")
+        reminder_threads.run_pass(missing_at + timedelta(hours=reminder_threads.KEEP_H))
+        self.assertEqual(web_chat.load(cid)["state"], "ended")
+
+    def test_tidy_keeps_threads_with_operator_turns_notes_or_pins(self):
+        for safeguard in ("turn", "note", "pin"):
+            with self.subTest(safeguard=safeguard):
+                self.clock.return_value = NOW
+                rid, cid = self.opened()
+                if safeguard == "turn":
+                    chat = web_chat.load(cid)
+                    chat["turns"] = [{"role": "user", "content": "My notes", "ts": DUE.isoformat()}]
+                    web_chat.save(chat)
+                elif safeguard == "note":
+                    messages.deliver_background(NAME, "My notes", shown="My notes", thread=(cid, "Check the slides"))
+                else:
+                    order.set_thread_pin(NAME, cid, True)
+                reminders.finish(rid, "done", by="operator")
+        reminder_threads.run_pass(DUE + timedelta(hours=reminder_threads.KEEP_H + 1))
+        self.assertEqual(len(web_chat.threads(NAME)), 3)

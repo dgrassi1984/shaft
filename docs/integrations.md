@@ -716,8 +716,21 @@ in the instance's web **Access** page, in **Settings → Access** in the Mac, iP
 `shaft reminders <name> on`. The switch starts off. It enables `reminder_create`, `reminder_list`,
 `reminder_update`, `reminder_complete`, and `reminder_cancel`. An instance can create up to 5 reminders per run
 and keep up to 50 active.
-When a new reminder falls due, SHAFT notifies the operator. An associated instance receives an inbox note and a
-wake request.
+SHAFT pushes an unassigned reminder as soon as it falls due. For an assigned reminder, the web server opens
+a thread in the instance's sidebar. The instance uses its tools to do what it can, then tells the operator
+in the thread what it found and what only the operator can do. Its message uses the normal notification channel.
+An instance that is paused reads the note after it resumes.
+
+If the instance sends no message in the thread within `SHAFT_REMINDER_THREADS_GRACE_S` seconds of receiving the
+note (600 by default), SHAFT pushes the reminder while it is still active. If thread delivery fails or the web
+server leaves delivery unclaimed for ten minutes, SHAFT pushes the reminder when it sends the inbox note.
+Older reminders can retain their opt-out from operator notifications.
+
+The web server checks for due reminders every `SHAFT_REMINDER_THREADS_EVERY_S` seconds (30 by default). A snoozed
+reminder uses the same open thread when it fires again. If the thread has ended, the next firing opens a new one.
+After a reminder is done or cancelled, SHAFT leaves the thread open for `SHAFT_REMINDER_THREADS_KEEP_H` hours
+(12 by default). It then closes the thread if the operator has never written in it and it is idle, unpinned, and
+has no queued messages.
 Turning the switch off leaves existing reminders due at their scheduled times.
 
 Instances keep their own follow-ups in goals or notes, or record promised work with `commit_to`.

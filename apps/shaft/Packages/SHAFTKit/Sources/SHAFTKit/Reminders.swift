@@ -8,6 +8,8 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
     /// The instance it belongs to (told when it falls due); nil for the operator's own reminder for himself.
     public var instance: String?
+    /// The reminder's open thread, if it has one.
+    public var threadId: String?
     public var title: String
     public var body: String?
     public var dueAt: Date
@@ -29,9 +31,11 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
 
     public init(id: String, instance: String?, title: String, body: String? = nil, dueAt: Date, fireAt: Date,
                 due: Bool, status: String, snoozedUntil: Date? = nil, notifyOperator: Bool, createdBy: String,
-                completedBy: String? = nil, completedAt: Date? = nil, note: String? = nil, rev: Int) {
+                completedBy: String? = nil, completedAt: Date? = nil, note: String? = nil, rev: Int,
+                threadId: String? = nil) {
         self.id = id
         self.instance = instance
+        self.threadId = threadId
         self.title = title
         self.body = body
         self.dueAt = dueAt
