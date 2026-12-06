@@ -96,6 +96,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        #if os(iOS)
+        ScreenAwake.shared.apply = { UIApplication.shared.isIdleTimerDisabled = $0 }
+        #endif
         HitchMonitor.start()
         #if DEBUG
         FrameMeter.startIfAsked()
