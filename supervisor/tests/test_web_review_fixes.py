@@ -141,7 +141,7 @@ class RailTest(ChatRoutesTest):
     def test_w8_a_message_it_sent_lights_the_rail(self):
         """W8: summary()'s `last` was the last reply only, so a send_message card in the chat never marked it unread."""
         chat = self.replying([])
-        chat.update(state="idle", reply=None, kind="from")
+        chat.update(state="idle", reply=None, kind="from", login="operator@example.com")   # a chat that replied has a login
         chat["turns"].append({"role": "assistant", "content": "done", "ts": "2026-10-24T10:01:00"})
         web_chat.save(chat)
         sent = {"ts": "2026-10-24T11:00:00", "from": "wisp", "to": "operator", "file": "m.md", "text": "A question?\nmore",

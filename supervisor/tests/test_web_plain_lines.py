@@ -39,7 +39,8 @@ class SummariesTest(unittest.TestCase):
 
     def chat(self, content: str) -> dict:
         """Since 2026-11-11 the instance row summarizes Main, so seed its own conversation."""
-        chat = {"id": "web-0123456789abcdef", "instance": "wisp", "kind": "from", "created": "2026-10-25T10:00:00", "state": "idle",
+        chat = {"id": "web-0123456789abcdef", "instance": "wisp", "kind": "from", "login": "operator@example.com",   # replied: a login
+                "created": "2026-10-25T10:00:00", "state": "idle",
                 "turns": [{"role": "user", "content": "q", "ts": "2026-10-25T10:00:00"},
                           {"role": "assistant", "content": content, "ts": "2026-10-25T10:00:05"}], "reply": None}
         web_chat.save(chat)
