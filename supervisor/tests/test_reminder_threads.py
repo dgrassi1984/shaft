@@ -68,6 +68,7 @@ class ReminderThreadsTest(unittest.TestCase):
         self.wake.assert_called_once_with(NAME, "message from the operator")
         with reminders._store() as rows:
             self.assertEqual(rows[row["id"]]["told_for"], DUE.isoformat())
+            self.assertEqual(rows[row["id"]]["delivered_for"], DUE.isoformat())
         self.assertEqual(reminders.get(row["id"])["thread_id"], cid)
         self.push.assert_not_called()
 
@@ -87,6 +88,25 @@ class ReminderThreadsTest(unittest.TestCase):
         self.assertEqual(web_alerts.event(reply)["url"], f"/i/{NAME}/chat?id={cid}")
         self.fire_and_pass(DUE + GRACE)
         self.fire_and_pass(DUE + GRACE + timedelta(minutes=1))
+        self.push.assert_not_called()
+        with reminders._store() as rows:
+            self.assertEqual(rows[rid]["pushed_for"], DUE.isoformat())
+
+    def test_reply_at_deadline_after_the_history_snapshot_gets_the_next_pass(self):
+        rid, cid = self.opened()
+        deadline = DUE + GRACE
+        self.clock.return_value = deadline - timedelta(seconds=1)
+        history = messages.history
+
+        def snapshot():
+            rows = history()
+            self.clock.return_value = deadline
+            self.reply(cid, deadline)
+            return rows
+
+        with mock.patch.object(messages, "history", side_effect=snapshot):
+            reminder_threads.run_pass()
+        reminder_threads.run_pass()
         self.push.assert_not_called()
         with reminders._store() as rows:
             self.assertEqual(rows[rid]["pushed_for"], DUE.isoformat())
@@ -135,7 +155,12 @@ class ReminderThreadsTest(unittest.TestCase):
 
     def test_snooze_and_refire_tells_in_the_same_thread(self):
         rid, cid = self.opened()
-        later = self.snooze(rid)
+        self.clock.return_value = DUE + timedelta(minutes=5)
+        later = DUE + timedelta(hours=1)
+        reminders.snooze(rid, by="operator", until=later.isoformat())
+        self.fire_and_pass(DUE + timedelta(minutes=10))
+        self.push.assert_not_called()
+        self.fire_and_pass(later)
         self.assertEqual([m["thread"] for m in messages.history()], [cid, cid])
         entry = reminder_threads._read(reminder_threads._path(NAME))["reminders"][rid]
         self.assertEqual(entry["fired"], [DUE.isoformat(), later.isoformat()])
@@ -184,6 +209,27 @@ class ReminderThreadsTest(unittest.TestCase):
         self.assertEqual(web_chat.threads(NAME), [])
         self.assertEqual(messages.history(), [])
 
+    def test_snooze_after_web_claim_skips_delivery_until_the_new_firing(self):
+        rid = self.make()["id"]
+        reminders.fire_due(DUE)
+        deliver = reminder_threads._deliver
+        later = DUE + timedelta(hours=1)
+
+        def snooze_then_deliver(row, now):
+            reminders.snooze(rid, by="operator", until=later.isoformat())
+            deliver(row, now)
+
+        with mock.patch.object(reminder_threads, "_deliver", side_effect=snooze_then_deliver):
+            reminder_threads.run_pass(DUE)
+        self.fire_and_pass(DUE + timedelta(minutes=11))
+        self.assertEqual(web_chat.threads(NAME), [])
+        self.assertEqual(messages.history(), [])
+        self.push.assert_not_called()
+        self.fire_and_pass(later)
+        chat, = web_chat.threads(NAME)
+        note, = messages.history()
+        self.assertEqual(note["thread"], chat["id"])
+
     def test_regression_double_tell_race_scheduler_fallback_claim_preempts_web_delivery(self):
         row = self.make()
         fired = DUE + timedelta(hours=1)
@@ -199,6 +245,54 @@ class ReminderThreadsTest(unittest.TestCase):
         self.wake.assert_called_once_with(NAME, f"reminder {row['id']} due")
         self.push.assert_called_once()
         self.assertEqual(self.push.call_args.args[0]["reminder_at"], DUE.isoformat())
+
+    def test_scheduler_recovers_a_web_claim_that_never_delivered(self):
+        rid = self.make()["id"]
+        reminders.fire_due(DUE)
+        claimed_at = DUE + timedelta(minutes=2)
+        with mock.patch.object(reminder_threads, "_deliver") as deliver:
+            reminder_threads.run_pass(claimed_at)
+        claimed, _ = deliver.call_args.args
+        reminders.fire_due(DUE + timedelta(minutes=11))
+        self.assertEqual(messages.history(), [])
+        self.push.assert_not_called()
+        fallback_at = claimed_at + timedelta(minutes=10, seconds=1)
+        reminders.fire_due(fallback_at)
+        note, = messages.history()
+        self.assertEqual(note["from"], "supervisor (reminders)")
+        self.assertIn(f"{rid} is due now: Check the slides", note["text"])
+        reminders.fire_due(fallback_at + timedelta(minutes=1))
+        reminder_threads._deliver(claimed, fallback_at)
+        self.assertEqual(messages.history(), [note])
+        self.assertEqual(web_chat.threads(NAME), [])
+        self.push.assert_called_once()
+        self.assertEqual(self.push.call_args.args[0]["reminder_at"], DUE.isoformat())
+
+    def test_legacy_web_claim_without_delivered_for_counts_as_handled(self):
+        rid, cid = self.opened()
+        with reminders._store(True) as rows:
+            rows[rid].pop("delivered_for", None)
+        self.fire_and_pass(DUE + timedelta(minutes=11))
+        note, = messages.history()
+        self.assertEqual(note["thread"], cid)
+
+    def test_loop_runs_another_pass_after_pass_and_logging_failures(self):
+        with mock.patch.object(reminder_threads.threading, "Thread") as thread:
+            stop = reminder_threads.start()
+        loop = thread.call_args.kwargs["target"]
+        failures = iter((OSError("pass failed"), SystemExit(1)))
+
+        def pass_once():
+            if (failure := next(failures, None)) is not None:
+                raise failure
+            stop.set()
+
+        with mock.patch.object(reminder_threads, "EVERY_S", 0), \
+                mock.patch.object(core, "log", side_effect=OSError("log failed")), \
+                mock.patch.object(reminder_threads, "run_pass", side_effect=pass_once) as run_pass:
+            loop()
+        self.assertTrue(stop.is_set())
+        self.assertEqual(run_pass.call_count, 3)
 
     def test_regression_fired_legacy_row_without_told_for_is_not_delivered_on_deploy(self):
         row = self.make()

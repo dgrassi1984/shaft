@@ -89,8 +89,9 @@ def _deliver(row: dict, now: datetime) -> None:
         if not (core.INSTANCES / name).is_dir():
             core.log(f"reminder threads: {rid} not told to {name}: no such instance")
             return
-        with _locked(name) as entries, web_chat._inst_lock(name):
-            if not reminders._is_active(rid):
+        with _locked(name) as entries, web_chat._inst_lock(name), reminders._store() as rows:
+            current = rows.get(rid, {})
+            if not reminders._can_deliver(current, row):
                 return
             entry = entries.get(rid)
             chat = web_chat.load(entry["cid"]) if entry and not entry.get("closed") else None
@@ -98,6 +99,8 @@ def _deliver(row: dict, now: datetime) -> None:
                 entry = entries[rid] = _open(name, row["title"], now)
             _tell(name, row, entry["cid"])
             delivered = True
+            current["delivered_for"] = row["fired_for"]
+            reminders._save(rows)
             entry["fired"].append(row["fired_for"])
             entry.update(told_at=now.isoformat(timespec="seconds"), fired_at=row.get("fired_at"))
     except (Exception, SystemExit) as e:
@@ -175,8 +178,8 @@ def run_pass(now: datetime | None = None) -> None:
             return
         with reminders._store() as rows:
             pass
-        history = messages.history() if any(r.get("instance") and reminders._needs_push(r) for r in rows.values()) else []
         now = clock()
+        history = messages.history() if any(r.get("instance") and reminders._needs_push(r) for r in rows.values()) else []
     except (Exception, SystemExit) as e:
         core.log(f"reminder threads: pass failed: {type(e).__name__}: {e}")
         return
@@ -201,7 +204,13 @@ def start() -> threading.Event:
 
     def loop():
         while not stop.is_set():
-            run_pass()
+            try:
+                run_pass()
+            except (Exception, SystemExit) as e:
+                try:
+                    core.log(f"reminder threads: pass failed: {type(e).__name__}: {e}")
+                except (Exception, SystemExit):
+                    pass
             stop.wait(EVERY_S)
 
     threading.Thread(target=loop, daemon=True, name="reminder-threads").start()

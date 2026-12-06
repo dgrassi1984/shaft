@@ -6,11 +6,10 @@ side lock file + atomic replace), since the broker of each run, the web/app API 
 change also appends one line to audit.jsonl.
 
 When a reminder falls due, `fire_due` claims its fire time in `fired_for` and pushes immediately for the operator's
-own reminders. The web server claims instance delivery in `told_for` and asks the instance to notify the operator
-in a thread (reminder_threads). The supervisor claims `pushed_for` when the instance replies or a fallback push is
-due. The scheduler falls back to a push and an inbox note if the web pass leaves delivery unclaimed for ten minutes.
-Older reminders can opt out of notifications through their stored `notify_operator` value. A crash after a claim
-can lose its notice.
+own reminders. The web server claims instance delivery in `told_for` and `told_at`, then records `delivered_for`
+after sending the note. The scheduler claims the inbox fallback in `delivered_for` if the firing has been unclaimed
+for ten minutes or the web claim is ten minutes old and still undelivered. The supervisor claims `pushed_for` when
+the instance replies or a fallback push is due. Older reminders can opt out through `notify_operator`.
 Instances keep their own follow-ups in goals or notes, or use `commit_to` for promised work.
 
 Instances use reminders only when the operator switched them on for that instance (core.reminders_enabled); switched
@@ -180,7 +179,7 @@ def create(instance: str | None, title, due_at, *, body="", tz: str | None = Non
            "created_by": "operator" if by == "operator" else "instance", "source": source or None,
            "created_at": now.isoformat(timespec="seconds"), "updated_at": now.isoformat(timespec="seconds"),
            "completed_at": None, "completed_by": None, "rev": 1, "fired_for": None, "told_for": None,
-           "pushed_for": None}
+           "delivered_for": None, "pushed_for": None}
     with _store(True) as rows:
         if instance is not None and sum(r["instance"] == instance and r["status"] in ACTIVE
                                         for r in rows.values()) >= ACTIVE_PER_INSTANCE:
@@ -207,9 +206,19 @@ def get(rid: str) -> dict | None:
     return public(row) if row else None
 
 
-def _is_active(rid: str) -> bool:
-    with _store() as rows:
-        return rows.get(rid, {}).get("status") in ACTIVE
+def _is_active(row: dict, fired_for: str) -> bool:
+    try:
+        return row.get("status") in ACTIVE and fire_at(row) == fired_for
+    except KeyError:
+        return False
+
+
+def _can_deliver(current: dict, claimed: dict) -> bool:
+    fired = claimed["fired_for"]
+    # A scheduler takeover changes delivered_for under the same lock used to send the note.
+    return (current.get("fired_for") == fired and current.get("fired_at") == claimed.get("fired_at")
+            and _is_active(current, fired)
+            and current.get("delivered_for", fired) == claimed.get("delivered_for", fired))
 
 
 def listing(instance: str | None = None, status: str = "active", limit: int = 200) -> list[dict]:
@@ -331,7 +340,7 @@ def reopen(rid: str, *, by: str, expect_rev: int | None = None) -> dict:
             raise Refused(f"reminder {row['id']} is {row['status']} already")
         # fired_for too: one past its time fires again at once, as this promises
         row.update(status="open", snoozed_until=None, completed_at=None, completed_by=None, note=None,
-                   fired_for=None, told_for=None, pushed_for=None)
+                   fired_for=None, told_for=None, delivered_for=None, pushed_for=None)
     return _change(rid, by, None, expect_rev, "reopen", "", apply)
 
 
@@ -345,6 +354,7 @@ def _claim_due(now: datetime) -> list[dict]:
                 if row["status"] in ACTIVE and (at := fire_at(row)) != row.get("fired_for") and _parse(at) <= now:
                     # A legacy row's previous firing was already handled. Its next firing can be claimed.
                     row.setdefault("told_for", row.get("fired_for"))
+                    row.setdefault("delivered_for", row.get("fired_for"))
                     row.setdefault("pushed_for", row.get("fired_for"))
                     row.update(fired_for=at, fired_at=now.isoformat())
                     due.append(dict(row))
@@ -355,16 +365,27 @@ def _claim_due(now: datetime) -> list[dict]:
 
 
 def claim_untold(now: datetime, *, older_than: timedelta | None = None) -> list[dict]:
-    """Claim instance delivery once per firing, shared by the web pass and scheduler fallback."""
+    """Claim new firings for the web pass or stale, undelivered firings for the scheduler."""
     claimed = []
     with _store() as rows:
         for rid, row in rows.items():
             fired = row.get("fired_for")
-            if not row.get("instance") or not fired or row.get("told_for", fired) == fired:
+            if not row.get("instance") or not fired or "told_for" not in row:
                 continue
+            told = row["told_for"] == fired
             try:
-                if older_than is not None and now - _parse(row.get("fired_at") or fired) < older_than:
-                    continue
+                if older_than is None:
+                    if told:
+                        continue
+                    row.setdefault("delivered_for", row["told_for"])
+                    row["told_at"] = now.isoformat()
+                else:
+                    if told and row.get("delivered_for", fired) == fired:
+                        continue
+                    since = row.get("told_at") if told else row.get("fired_at") or fired
+                    if not since or now - _parse(since) < older_than:
+                        continue
+                    row["delivered_for"] = fired
             except (TypeError, ValueError) as e:
                 core.log(f"reminders: {rid} skipped, malformed firing time: {e}")
                 continue
@@ -378,7 +399,7 @@ def claim_untold(now: datetime, *, older_than: timedelta | None = None) -> list[
 def _needs_push(row: dict) -> bool:
     fired = row.get("fired_for")
     return bool(fired and row.get("pushed_for", fired) != fired and row.get("notify_operator")
-                and row.get("status") in ACTIVE)
+                and _is_active(row, fired))
 
 
 def _notify_firing(row: dict, *, replied: bool = False) -> None:
@@ -436,9 +457,14 @@ def _tell_inbox(row: dict) -> None:
         if not (core.INSTANCES / name).is_dir():
             core.log(f"reminders: {rid} not told to {name}: no such instance")
             return
-        if not _is_active(rid):
-            return
-        _to_inbox(name, _instance_note(row))
+        with _store() as rows:
+            current = rows.get(rid, {})
+            if not _can_deliver(current, row):
+                return
+            _to_inbox(name, _instance_note(row))
+            if current.get("delivered_for") != row["fired_for"]:
+                current["delivered_for"] = row["fired_for"]
+                _save(rows)
         event_wake(name, f"reminder {rid} due")
         core.log(f"reminders: {rid} told to {name} via inbox fallback")
     except (Exception, SystemExit) as e:
@@ -446,7 +472,7 @@ def _tell_inbox(row: dict) -> None:
 
 
 def fire_due(now: datetime | None = None) -> int:
-    """Push unassigned reminders and handle instance firings the web pass left unclaimed for ten minutes."""
+    """Push unassigned reminders and handle stale, undelivered instance firings."""
     now = now or _now()
     try:
         due = _claim_due(now)
