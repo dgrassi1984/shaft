@@ -1954,8 +1954,9 @@ def serve() -> int:
     record_service("web", {"port": PORT, "https_port": HTTPS_PORT})
     from . import web_alerts
     web_alerts.start()                           # the instances' messages routed to the web: pushed (channel.py)
-    from . import event_threads
+    from . import event_threads, reminder_threads
     event_threads.start()                        # threads for upcoming calendar events, where chat files are written
+    reminder_threads.start()                     # threads for due reminders
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     server.daemon_threads = True
     if not allowed_hosts() and LOCAL:        # local only (shaft web on --local): the pages wait for a tailnet name

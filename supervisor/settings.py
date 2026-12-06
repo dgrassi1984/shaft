@@ -26,7 +26,7 @@ from .core import KNOB_GROUPS, KNOBS, SERVICE_NAMES, config_lock, log, resolve
 # Every module that calls knob() at import (test_settings greps the code for knob(" calls and checks each is here).
 MODULES = ("core", "actions", "api", "apns", "autonomy", "battery", "broker", "calendar_proposals", "event_threads", "cloudllm", "effortcatalog", "codexcli", "grokcli", "claudecli", "agycli", "coder", "consult",
            "finetune", "gate", "jobs", "judge", "listen_worker", "localmodel", "location", "metrics", "orders", "panel", "planchannel", "pushes", "recap", "selfhosted", "speakers", "telegram", "trial",
-           "vision", "watch", "web")
+           "reminder_threads", "vision", "watch", "web")
 VALUE_MAX = 4000
 HEADER = ("# SHAFT's supervisor settings — written by `shaft settings set|unset` (and the web UI's Settings page).\n"
           "# KEY=value, the value verbatim to the end of its line (no quotes, no comments after it).\n"

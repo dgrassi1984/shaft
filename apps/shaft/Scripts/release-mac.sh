@@ -578,8 +578,9 @@ if [ "$dry" -eq 1 ]; then
     echo "[dry-run] would run: plist_value $app/Contents/Info.plist $key (required non-empty)"
   done
   echo "[dry-run] would run: LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000'"
-  printf '[dry-run] would write: appcast_xml %q <build> <minimum macOS> %q <length> <signature> %q %q <pubdate> > %q\n' \
-    "$version" "$enclosure_url" "$notes_url" "$release_notes_html" "$appcast"
+  # The notes as a byte count: bash 3.2's %q splits a multibyte character (a "›" in the notes) into invalid UTF-8.
+  printf '[dry-run] would write: appcast_xml %q <build> <minimum macOS> %q <length> <signature> %q <notes, %s bytes> <pubdate> > %q\n' \
+    "$version" "$enclosure_url" "$notes_url" "$(printf %s "$release_notes_html" | LC_ALL=C wc -c | tr -d ' ')" "$appcast"
 else
   sig_line=$("$sparkle_bin/sign_update" "$dmg")
   parsed=$(parse_sign_output "$sig_line") || die "Cannot parse DMG signature (see message above)."

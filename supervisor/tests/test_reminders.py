@@ -150,22 +150,25 @@ class RemindersTest(test_app_api.AppTest):
     def inbox(self) -> list[str]:
         return [p.read_text() for p in sorted((self.inst / INSTANCE / "inbox").glob("*.md"))]
 
-    def test_falling_due_notifies_the_operator_and_wakes_the_instance(self):
+    def test_falling_due_defers_instance_delivery_and_the_operator_push(self):
         row = self.due_now()
         fired, wakes, notify = self.fire()
-        self.assertEqual((fired, wakes), (1, [(INSTANCE, f"reminder {row['id']} due")]))
-        notify.assert_called_once()
-        event = notify.call_args.args[0]
-        self.assertEqual((event["title"], reminders.reminder_of(event)), (f"{INSTANCE}: Call back", row["id"]))
-        self.assertIn("The operator was notified on his devices.", self.inbox()[0])
+        self.assertEqual((fired, wakes), (1, []))
+        notify.assert_not_called()
+        self.assertEqual(self.inbox(), [])
+        claimed, = reminders.claim_untold(datetime.now().astimezone() + timedelta(minutes=6))
+        self.assertEqual((claimed["id"], claimed["told_for"]), (row["id"], row["due_at"]))
 
-    def test_legacy_silent_reminder_only_wakes_the_instance(self):
+    def test_legacy_silent_reminder_uses_inbox_fallback_without_push(self):
         quiet = self.due_now()
         with reminders._store(True) as rows:
             rows[quiet["id"]]["notify_operator"] = False
         reminders.update(quiet["id"], by=INSTANCE, body="Updated body")
         fired, wakes, notify = self.fire()
-        self.assertEqual(fired, 1)
+        self.assertEqual((fired, wakes), (1, []))
+        notify.assert_not_called()
+        fired, wakes, notify = self.fire(timedelta(minutes=17))
+        self.assertEqual(fired, 0)
         self.assertEqual(wakes, [(INSTANCE, f"reminder {quiet['id']} due")])
         notify.assert_not_called()
         note = next(t for t in self.inbox() if quiet["id"] in t)
@@ -205,7 +208,9 @@ class RemindersTest(test_app_api.AppTest):
         row = reminders.create(None, "Dentist", iso(timedelta(minutes=5)), by="operator")
         fired, wakes, notify = self.fire()
         self.assertEqual((fired, wakes), (1, []))
+        notify.assert_called_once()
         self.assertEqual(reminders.reminder_of(notify.call_args.args[0]), row["id"])
+        self.fire(timedelta(minutes=7))[2].assert_not_called()
 
     def test_done_and_cancelled_never_fire(self):
         a, b = self.due_now(), self.due_now()
@@ -243,7 +248,9 @@ class RemindersTest(test_app_api.AppTest):
         data["reminders"]["r-20261130-0000bad2"] = {"id": "r-20261130-0000bad2", "status": "open"}
         path.write_text(json.dumps(data))
         fired, wakes, _ = self.fire()
-        self.assertIn((INSTANCE, f"reminder {good['id']} due"), wakes)
+        self.assertEqual((fired, wakes), (1, []))
+        claimed, = reminders.claim_untold(datetime.now().astimezone() + timedelta(minutes=6))
+        self.assertEqual(claimed["id"], good["id"])
 
     def test_regression_tomorrow_keeps_nine_oclock_across_a_dst_change(self):
         """Bug: the Tomorrow preset carried today's UTC offset, so the night before DST it fired at 10:00."""
@@ -281,6 +288,9 @@ class RemindersTest(test_app_api.AppTest):
     def test_regression_a_deleted_instance_is_never_recreated_by_its_reminder(self):
         row = reminders.create("gone", "x", iso(timedelta(minutes=5)), by="operator")
         self.assertEqual(self.fire()[0], 1)
+        fired, wakes, notify = self.fire(timedelta(minutes=17))
+        self.assertEqual((fired, wakes), (0, []))
+        self.assertEqual(reminders.reminder_of(notify.call_args.args[0]), row["id"])
         self.assertFalse((self.inst / "gone").exists())
 
     # -- trial replays -------------------------------------------------------------------------------------------------

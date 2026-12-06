@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 from unittest import mock
 
-from supervisor import core, reminders, web
+from supervisor import core, messages, reminder_threads, reminders, web, web_chat, webpush
 from supervisor.tests import test_web
 
 
@@ -117,6 +117,20 @@ class WebRemindersTest(test_web.WebTest):
                 row = reminders.get(rid)
                 self.assertEqual(row["status"], status)
         self.assertIn("Follow up", self.get("/fragment/reminders"))
+
+    def test_reminders_page_links_to_the_open_thread(self):
+        agents = self.sup / "agents"
+        (agents / "example").mkdir(parents=True)
+        row = self.make("Check the draft", instance="example")
+        self.assertNotIn("Open thread", self.get("/reminders"))
+        with mock.patch.object(core, "INSTANCES", agents), mock.patch.object(web_chat, "SUP_DIR", self.sup), \
+                mock.patch.object(webpush, "notify"), mock.patch.object(messages, "deliver_background"):
+            fired = datetime.fromisoformat(row["due_at"])
+            self.clock.return_value = fired
+            reminders.fire_due(fired)
+            reminder_threads.run_pass(fired)
+            chat, = web_chat.threads("example")
+            self.assertIn(f'<a href="/i/example/chat?id={chat["id"]}">Open thread</a>', self.get("/fragment/reminders"))
 
     def test_past_time_is_refused_and_post_requires_csrf(self):
         past = (self.now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")

@@ -2285,16 +2285,18 @@ def reminders_body(rows: list[dict], selected: str) -> Html:
             acts = [button("reminder-reopen", "Reopen", fields=fields)]
         body = h('<p class="wrap">{body}</p>', body=row["body"]) if row["body"] else Html("")
         fire = datetime.fromisoformat(row["fire_at"]).astimezone()
+        thread = (h(' · <a href="/i/{n}/chat?id={cid}">Open thread</a>', n=q(row["instance"]), cid=q(row["thread_id"]))
+                  if row["thread_id"] else Html(""))
         return h('<article class="panel reminder" id="{id}"{target}><h3 class="wrap">{title}</h3>'
                  '<p>{instance} · <time datetime="{at}">{local}</time>{status}</p>{body}'
-                 '<p class="dim">Made by {creator} · Operator notification {notify}</p>'
+                 '<p class="dim">Made by {creator} · Operator notification {notify}{thread}</p>'
                  '<div class="actions">{actions}</div></article>',
                  id=row["id"], target=Html(" data-reminder-target") if row["id"] == selected else "",
                  title=row["title"], instance=row["instance"] or "you", at=row["fire_at"],
                  local=fire.strftime("%Y-%m-%d %H:%M %Z"),
                  status=f" · {row['status'].capitalize()}" if not active else "", body=body,
                  creator="you" if row["created_by"] == "operator" else row["instance"],
-                 notify="on" if row["notify_operator"] else "off", actions=join(acts))
+                 notify="on" if row["notify_operator"] else "off", thread=thread, actions=join(acts))
 
     due, upcoming, finished = [], [], []
     cutoff = datetime.now().astimezone() - reminders.DONE_KEPT
