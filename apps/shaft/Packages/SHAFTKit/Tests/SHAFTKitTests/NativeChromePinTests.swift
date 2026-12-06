@@ -55,6 +55,12 @@ struct NativeChromePinTests {
         #expect(source.contains("public static func report() async -> [VoicesResponse.AvailableVoice]"))
     }
 
+    /// Bug 2026-12-06: the iPhone locked itself while dictating.
+    @Test func dictationKeepsTheIPhoneAwake() throws {
+        #expect(try shared("Shared/Composer/ComposerView.swift").contains(#"ScreenAwake.shared.hold("dictation")"#))
+        #expect(try shared("iOS/SHAFTApp.swift").contains("isIdleTimerDisabled"))
+    }
+
     @Test func cycleConfidenceRemovesOnlyTheWholeNumbersDecimalSuffix() throws {
         let source = try shared("Shared/Cycles/CycleDetailView.swift")
         let format = ##"String($0).replacingOccurrences(of: #"\.0$"#, with: "", options: .regularExpression)"##
@@ -232,7 +238,7 @@ struct NativeChromePinTests {
         #expect(source.contains("field($chat.draft.text)\n                    dictateButton.padding(.bottom, controlLift)\n                    if !chat.draft.isEmpty {"))
         #expect(source.contains("await dictation.stop()\n            await chat.send(mode: mode)"))
         #expect(source.contains(".onChange(of: scenePhase)"))
-        #expect(source.contains(".onDisappear { Task { await dictation.stop() } }"))
+        #expect(source.contains(".onDisappear {\n            ScreenAwake.shared.release(\"dictation\")\n            Task { await dictation.stop() }\n        }"))
     }
 
     /// Bug: Queue after reply and Next cycle were hidden behind a long press on Send and the + menu.

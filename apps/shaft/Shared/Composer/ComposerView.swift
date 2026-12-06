@@ -159,6 +159,9 @@ struct ComposerView: View {
         }
         .onChange(of: chat.draft.text) { _, text in dictation.draftChanged(to: text) }
         .onChange(of: screen.dictateRequest) { toggleDictation() }
+        .onChange(of: dictation.isActive, initial: false) { _, active in
+            active ? ScreenAwake.shared.hold("dictation") : ScreenAwake.shared.release("dictation")
+        }
         #if DEBUG
         .onAppear { ComposerDictation.shown = dictation }
         #endif
@@ -167,7 +170,10 @@ struct ComposerView: View {
             if phase == .background { Task { await dictation.stop() } }
         }
         .onChange(of: ObjectIdentifier(chat)) { Task { await dictation.stop() } }
-        .onDisappear { Task { await dictation.stop() } }
+        .onDisappear {
+            ScreenAwake.shared.release("dictation")
+            Task { await dictation.stop() }
+        }
         .alert("Dictation", isPresented: problemShown, presenting: dictation.problem) { problem in
             switch problem.fix {
             case .openSettings:
