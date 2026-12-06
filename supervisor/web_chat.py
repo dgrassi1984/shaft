@@ -2112,6 +2112,13 @@ def end(cid: str, if_empty: bool = False) -> str:
         return _end(cid, if_empty)
 
 
+def _end_at_api(chat: dict) -> tuple[int, dict]:
+    # A thread without a login has never opened a conversation at the API.
+    if not chat.get("login"):
+        return 404, {"error": {"type": "not_found"}}
+    return _post(chat, "end", {"model": chat["instance"]})
+
+
 def _end(cid: str, if_empty: bool = False) -> str:
     chat = load(cid)                                # again, under the lock: a message may have come meanwhile
     if not chat or chat.get("state") == "ended":
@@ -2120,7 +2127,7 @@ def _end(cid: str, if_empty: bool = False) -> str:
         raise NotEmpty("this thread has messages now: close it again to confirm")
     if replying(cid) or chat.get("state") == "replying":
         raise Refused("it is still replying: stop the reply first")
-    status, body = _post(chat, "end", {"model": chat["instance"]})
+    status, body = _end_at_api(chat)
     err = body.get("error") or {}
     if status == 404 and err.get("type") != "not_found":   # "no route": an API older than the web UI
         raise Refused("the running API is older than the web UI and cannot end a conversation: restart it "
@@ -2153,7 +2160,7 @@ def clear(name: str, cid: str) -> str:
         model = build(name, chat, sent_during(name, chat), whole=True)
         if not _clearable(model["items"], chat):
             raise Refused("there is nothing to clear")
-        status, body = _post(chat, "end", {"model": name})
+        status, body = _end_at_api(chat)
         err = body.get("error") or {}
         if status == 404 and err.get("type") != "not_found":   # "no route": an API older than the web UI
             raise Refused("the running API is older than the web UI and cannot end a conversation: restart it "
