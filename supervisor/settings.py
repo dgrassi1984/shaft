@@ -77,7 +77,9 @@ def check(name: str, value: str, from_web: bool = False) -> None:
                       "the web UI off or break a service")
     if value is None:
         return
-    if len(value) > VALUE_MAX or any(c in value for c in "\n\r\0"):
+    # one line as the file's readers split it (str.splitlines: also U+2028, \x1c, \x85 …), or a value would become
+    # several records the reader takes for other settings, never checked by their own parsers
+    if len(value) > VALUE_MAX or "\0" in value or value.splitlines() not in ([], [value]):
         raise Refused(f"{name}: a value is one line of at most {VALUE_MAX} characters")
     try:
         k.parse(value)
@@ -211,7 +213,9 @@ def listing() -> list[dict]:
 
 # -- `shaft settings` -----------------------------------------------------------------------------------------------
 def _restart_text(services: list[str]) -> str:
-    return ", ".join(f"{s} ({RESTART[s]})" for s in services)
+    """The services to restart, with their terminal commands; in an app's words (core.say), the apps' own place."""
+    return core.say(", ".join(f"{s} ({RESTART[s]})" for s in services),
+                    ", ".join(services) + " (the app's Settings › Server restarts api and the scheduler)")
 
 
 def command(action: str | None, items: list[str], expect: list[str], expect_unset: list[str], as_json: bool = False,

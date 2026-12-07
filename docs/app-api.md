@@ -1355,7 +1355,7 @@ Every piece `web_views.chat_feed` and `live_activity` draw, and where it is in t
 
 These routes use the same tailnet, host and device checks as the chat routes (§1.2). Writes log the paired
 device's name. Settings contain only the fields below. They never include secrets, base URLs, tool switches,
-plugin grants or global settings.
+plugin grants or global settings (those are §15.4's).
 
 | Method | Route under `/app/v1` | Success |
 |---|---|---|
@@ -1372,6 +1372,8 @@ plugin grants or global settings.
 | POST | `/services/api/restart` | 200, `{"services": [<api>, <scheduler>], "version": str}` |
 | POST | `/services/scheduler/restart` | 200, `{"services": [<api>, <scheduler>], "version": str}` |
 | POST | `/services/scheduler/cancel` | 200, `{"services": [<api>, <scheduler>], "version": str}` |
+| GET | `/supervisor/settings` | 200, `{"settings": [<setting>], "file": str}` (§15.4) |
+| POST | `/supervisor/settings` | 200, `{"said": str, "settings": [<setting>], "file": str}` (§15.4) |
 
 ### 15.1 Settings
 
@@ -1500,6 +1502,26 @@ reset with no report since. Other plans have no windows and a `note`. A credit (
 /api/v1/key`, asked at most every 5 minutes) has `limit_usd` (null: no limit), `remaining_usd`, `used_usd`,
 `used_today_usd`, `used_week_usd`, `used_month_usd`, `limit_reset` and `as_of`; the key is shared by every instance
 using it. Either kind may carry `error` instead, saying what could not be read.
+
+### 15.4 Supervisor settings
+
+The supervisor's own settings (`shaft settings`, docs/configuration.md), as the web UI's Settings page shows them.
+`GET /supervisor/settings` is `shaft settings --json` run as its own process (listing every setting imports every
+module that declares one, which the API service must not do): each `<setting>` has `name`, `value` (the text in
+effect for a fresh process), `source` (`env`, `file` or `default`), `default`, `help`, `group`, `services` (the
+long-running services holding it, plus `runs`), `web` (false: set from a terminal only — ports, paths, endpoints),
+`in_file` (its value in the settings file, or null), `not_live` (running services still holding another value),
+`env` (its value in the API's own environment, or null), `kind` (`text`, `int`, `model`, `models`) and `choices`
+(models to offer). It holds no secret: those are `.env` keys, never settings. A listing that fails is
+`503 unavailable` with what the command said.
+
+`POST /supervisor/settings` takes exactly `{"key", "value", "saw"}`: `key` a `SHAFT_…` setting, `value` one line of
+at most 4,000 characters or null (back to the default: removed from the file), `saw` its `in_file` as the app showed
+it (null: not in the file). It runs `shaft settings set KEY=VALUE` (or `unset KEY`) `--from-web` with `--expect
+KEY=<saw>` (or `--expect-unset KEY`), so a terminal-only setting, a value its parser refuses and a value changed
+since the app looked are refused (`409 refused` with the verb's reason and the fresh `settings` and `file` inside the
+error), never overwritten. `said` is the verb's line: what was saved and which services must restart for it to be
+live. The app restarts `api` and `scheduler` through §15.2; the others name their terminal command.
 
 ## 16. Cycles
 
@@ -1874,6 +1896,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
 | `shortcuts_problem` | str or null | why they could not be listed (no Shortcuts on this computer, or `shortcuts list` failed) |
+| `tailnet` | {`hosts`: [{`host`, `port`, `keys`: [str]}], `not_live`: [str], `problem`: str or null, `editable`: bool} | the tailnet host:port pairs it may call through `http_request` with one of its keys (`SHAFT_TAILNET_GRANTS`, `shaft tailnet`); `keys`: the names (never the values) of its keys that may be sent to that host, empty when none does (its requests there are then refused); `not_live`: the running services (`api`, `web`) still holding other grants until they restart (cycles read them when they start); `problem`: the setting's value is unusable (it reads as no grant); `editable` false: the environment sets it, which wins over the settings file |
 | `google_accounts` | [{`alias`, `address`, `scopes`: [str]}] | the operator's Google logins, with the scopes they granted (`gmail.readonly`, `calendar.readonly`, …) |
 
 `POST /access/<n>` takes `{"grant", "action": "grant"|"revoke", …}` and runs the verb, then answers the fresh access
@@ -1893,6 +1916,7 @@ object:
 | `reminders` | None | `reminders <n> on` for grant and `reminders <n> off` for revoke |
 | `event_threads` | None | `event-threads <n> on` for grant and `event-threads <n> off` for revoke |
 | `location` | None | `location <n> on` for grant and `location <n> off` for revoke |
+| `tailnet` | `what` (`host:port`; revoke: optional) | `tailnet <n> grant|revoke <what>`, edited in the settings file with compare-and-set on what the verb read; revoke without `what`: `tailnet <n> off`. A `what` that is not `host:port`: `400 bad_request` |
 
 A folder grant adds `granted` to the fresh access object. It is the server-resolved `{label, path}`, or `null`
 if the path is no longer in the grants. Use the label as `shared/<label>/`.

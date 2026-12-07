@@ -505,6 +505,16 @@ public final class APIClient: Sendable {
         try await get("/app/v1/services")
     }
 
+    public func supervisorSettings() async throws -> SupervisorSettingsResponse {
+        try await get("/app/v1/supervisor/settings")
+    }
+
+    public func setSupervisorSetting(key: String, value: String?, saw: String?) async throws -> SupervisorSettingSaved {
+        // Dictionary values encode nil as null: both fields must be present even when the file has no value.
+        let body: [String: String?] = ["key": key, "value": value, "saw": saw]
+        return try await post("/app/v1/supervisor/settings", json: body, timeout: 70)
+    }
+
     /// What's new: the server's release notes, newest first (§19). A server older than the route answers `404 not_found`.
     public func changelog() async throws -> ChangelogResponse {
         try await get("/app/v1/changelog")

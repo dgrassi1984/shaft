@@ -18,8 +18,8 @@ def access(name: str) -> dict:
     claude_notes, reminders, event_threads, shortcuts, shortcuts_available, shortcuts_problem, google_accounts}: meetings lists granted filed accounts
     when present; claude_notes is whether its inbox takes notes from the operator's Claude sessions; shortcuts are the
     granted Shortcuts ({id, name, present}), shortcuts_available this Mac's ({id, name}) and shortcuts_problem why
-    they could not be listed, or null (§18.6)."""
-    from . import browser, google, telegram, web_config
+    they could not be listed, or null; tailnet {hosts: [{host, port, keys}], not_live, problem, editable} (§18.6)."""
+    from . import browser, google, tailnet, telegram, web_config
     a = web_config.access(name)
     filed = [g for g in a["meetings"] if g["account"] is not None]
     env = core.secrets_env()
@@ -41,6 +41,8 @@ def access(name: str) -> dict:
             "location": a["location"],
             "shortcuts": a["shortcuts"], "shortcuts_available": a["shortcuts_available"],
             "shortcuts_problem": a["shortcuts_problem"],
+            # tailnet host:port it may call with one of its keys (tailnet.py): key names only, never a value
+            "tailnet": tailnet.access(name),
             "google_accounts": [{"alias": alias, "address": data.get("address") or "",
                                  "scopes": [google.SCOPE_NAMES[s] for s in google.SCOPES
                                             if s in google.scopes({"scope": data.get("scope")})]}

@@ -315,6 +315,26 @@ def setup(base: Path, port: int):
                 code = opconfig.drive_command(args[1], "set", args[args.index("--file") + 1],
                                               args[args.index("--expect-sha") + 1])
             return code == 0, out[-1] if out else ""
+        if verb in ("tailnet", "settings"):              # the real verbs, on this folder's settings file
+            from supervisor import settings as settings_mod, tailnet as tailnet_mod
+            out = []
+            with mock.patch("builtins.print", side_effect=lambda *a, **k: out.append(" ".join(map(str, a)))):
+                if verb == "tailnet":
+                    code = tailnet_mod.command(*(args[1:4] + [None] * (4 - len(args))))
+                else:
+                    items, expect, unset, rest = [], [], [], list(args[2:])
+                    from_web = "--from-web" in rest
+                    rest = [a for a in rest if a != "--from-web"]
+                    while rest:
+                        a = rest.pop(0)
+                        if a == "--expect":
+                            expect.append(rest.pop(0))
+                        elif a == "--expect-unset":
+                            unset.append(rest.pop(0))
+                        else:
+                            items.append(a)
+                    code = settings_mod.command(args[1], items, expect, unset, from_web=from_web)
+            return code == 0 and not (out and out[-1].startswith("refused")), out[-1] if out else ""
         if verb == "share" and len(args) in (3, 4):        # the real check and setting, on this folder
             name = args[1]
             if name not in names():
@@ -509,6 +529,16 @@ def setup(base: Path, port: int):
         return {**real_access(name), "web_search": "SCRAPEBADGER_API_KEY" in state.get("secrets", []),
                 "telegram": name in state.get("telegram", [])}
 
+    def supervisor_settings():
+        # `shaft settings --json` in this process, on this folder's settings file: never a subprocess, never the
+        # model CLIs' own listings (their menus come from no provider here)
+        from supervisor import agycli, codexcli, grokcli, settings as settings_mod
+        with mock.patch.object(codexcli, "_effort_listing", return_value={}), \
+                mock.patch.object(grokcli, "_model_listing", return_value={}), \
+                mock.patch.object(agycli, "_model_listing", return_value={}), \
+                mock.patch.object(cloudllm, "_effort_listing", return_value={}):
+            return {"settings": settings_mod.listing(), "file": str(core.SETTINGS_FILE)}
+
     for fake in (run_now, run_json):
         try:
             fake(["unknown-fixture-verb"])
@@ -529,6 +559,7 @@ def setup(base: Path, port: int):
               # never the Mac's own Playwright cache: the version `browser install` recorded here
               mock.patch("supervisor.browser.version", side_effect=lambda: _read_json(setup_state).get("browser")),
               mock.patch.object(setup_access, "access", side_effect=access),
+              mock.patch.object(app_api, "_settings_listing", side_effect=supervisor_settings),
               mock.patch.object(shortcuts_mod, "available", return_value=[]),
               # the pickers' lists (§18.7) and a writable calendar's id: this fixture's, never Google's
               mock.patch.object(mail_mod, "labels",
@@ -1003,6 +1034,10 @@ def seed(base: Path, web, web_chat, messages) -> None:
             (box / file).write_text(text)
 
     _seed_cycles(base, now)
+    # a tailnet grant with a key that names its host, and one with none (Access › Tailnet hosts)
+    core.store_secret(inst / "tundra", "lab-readonly", "fixture-not-a-secret", ["lab.tail-net.ts.net"])
+    (base / "sup" / "settings.env").write_text(
+        'SHAFT_TAILNET_GRANTS={"tundra": ["lab.tail-net.ts.net:443", "nas.tail-net.ts.net:8443"]}\n')
 
     size = _png(inst / "tundra" / "attachments" / "ci-run.png")
     (inst / "tundra" / "attachments" / "totals.csv").write_text("account,total\noperating,12401.19\nreserve,3050.00\n")
