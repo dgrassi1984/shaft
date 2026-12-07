@@ -282,52 +282,147 @@ struct CommentComposer: View {
         }
     }
 
+    private var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     var body: some View {
+        #if os(macOS)
+        // A compact sheet sized to what it holds (no scroll view, no minimum height): its title in line with the
+        // fields, the field growing as it is written, the actions at its foot. Return writes a new line; ⌘↩ sends.
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Color.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, Design.Space.s16)
+                .padding(.bottom, Design.Space.s12)
+            fields
+            SheetFooter {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                sendButton.compactPrimary()
+            }
+            .padding(.horizontal, -Design.Space.gutter)
+            .padding(.top, Design.Space.s4)
+        }
+        .padding(.horizontal, Design.Space.gutter)
+        .frame(width: 540)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Color.canvas)
+        .onAppear(perform: start)
+        #else
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Design.Space.s16) {
-                    if let anchor = draft.anchor { QuotedPassage(text: anchor.exact) }
-                    if draft.onArtifact && draft.anchor == nil {
-                        Text("On the whole artifact: say which part you mean, or select it in the page first.")
-                            .font(.footnote).foregroundStyle(Color.textSecondary)
-                    }
-                    TextField("Your comment", text: $text, axis: .vertical)
-                        .lineLimit(3...12)
-                        .focused($focused)
-                        .padding(Design.Space.s12)
-                        .elevatedBlock()
-                    if draft.editing == nil {
-                        VStack(alignment: .leading, spacing: Design.Space.s8) {
-                            Text("Send to \(screen.instance)")
-                                .font(Design.Text.pill)
-                                .foregroundStyle(Color.textSecondary)
-                            delivery
-                        }
-                    }
-                    if let problem { Text(problem).font(.footnote).foregroundStyle(Color.danger) }
-                }
-                .readingColumn()
-                .padding(.vertical, Design.Space.s8)
+                fields
+                    .readingColumn()
+                    .padding(.vertical, Design.Space.s8)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .background(Color.canvas.ignoresSafeArea())
             .navigationTitle(title)
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(action) { submit() }
-                        .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                ToolbarItem(placement: .confirmationAction) { sendButton }
+            }
+            .onAppear(perform: start)
+        }
+        .presentationDetents([.medium, .large])
+        #endif
+    }
+
+    /// The passage, the field, where it goes and any problem: the same on every platform.
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s16) {
+            if let anchor = draft.anchor { QuotedPassage(text: anchor.exact) }
+            if draft.onArtifact && draft.anchor == nil {
+                Text("On the whole artifact: say which part you mean, or select it in the page first.")
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
+            }
+            field
+                .padding(Design.Space.s12)
+                .elevatedBlock()
+                .overlay {
+                    // One ring of its own, in the accent while it has the focus (the Mac's bezel drew a second
+                    // frame inside the block).
+                    RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
+                        .strokeBorder(focused ? Color.brand.opacity(0.8) : Color.hairline, lineWidth: focused ? 1.5 : 1)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { focused = true }
+            if draft.editing == nil {
+                #if os(macOS)
+                // One row, as a Mac form lays a labelled control out: the Mac's segments keep their own width.
+                HStack(spacing: Design.Space.s12) {
+                    sendLabel
+                    delivery.fixedSize()
+                    Spacer(minLength: 0)
+                }
+                #else
+                VStack(alignment: .leading, spacing: Design.Space.s8) {
+                    sendLabel
+                    delivery
+                }
+                #endif
+            }
+            if let problem { Text(problem).font(.footnote).foregroundStyle(Color.danger) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The comment's text, 5 lines tall at first and growing to 12 as it is written. On the Mac a text view, where
+    /// Return writes a new line (a text field's Return ended the editing and the next key replaced the whole text).
+    @ViewBuilder
+    private var field: some View {
+        #if os(macOS)
+        // The text, hidden, sizes the box the editor fills: a text view has no height of its own.
+        Text(text + "\n")
+            .font(.body)
+            .padding(.horizontal, 5)                                  // the text view's line fragment padding
+            .hidden()
+            .frame(maxWidth: .infinity, minHeight: 92, maxHeight: 216, alignment: .topLeading)
+            .overlay {
+                TextEditor(text: $text)
+                    .font(.body)
+                    .foregroundStyle(Color.textPrimary)
+                    .scrollContentBackground(.hidden)
+                    .focused($focused)
+                    .accessibilityLabel("Your comment")
+            }
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text("Your comment")
+                        .font(.body)
+                        .foregroundStyle(Color.textTertiary)
+                        .padding(.horizontal, 5)
+                        .allowsHitTesting(false)
                 }
             }
-            .onAppear {
-                text = draft.editing?.text ?? ""
-                focused = true
-            }
-        }
-        .sheetFrame()
-        .presentationDetents([.medium, .large])
+        #else
+        TextField("Your comment", text: $text, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(.body)
+            .foregroundStyle(Color.textPrimary)
+            .lineLimit(5...12)
+            .focused($focused)
+        #endif
+    }
+
+    private var sendLabel: some View {
+        Text("Send to \(screen.instance)")
+            .font(Design.Text.pill)
+            .foregroundStyle(Color.textSecondary)
+    }
+
+    /// Sends (or saves) the comment; ⌘↩ from the field, on the Mac and with a keyboard on iPad.
+    private var sendButton: some View {
+        Button(action) { submit() }
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(busy || empty)
+            .help(String(localized: "\(action) (⌘↩)"))
+    }
+
+    private func start() {
+        text = draft.editing?.text ?? ""
+        focused = true
     }
 
     /// The three ways it can go, side by side; a menu at accessibility sizes, where the segments would cut their words.
