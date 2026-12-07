@@ -66,7 +66,9 @@ battery exams get a proxy that refuses everything.
 It permits only the granted host:port pairs for that instance, with one of the instance's
 host-bound keys supplied through `auth`. The egress proxy and `fetch_page` still refuse
 private destinations. Redirects do not carry this grant or forward the key.
-See `supervisor/broker.py`, `Broker._http_request` and `Broker._send`.
+See `supervisor/broker.py`, `Broker._http_request` and `Broker._send`. The grants are edited with `shaft tailnet`
+(`supervisor/tailnet.py`) or in an instance's Access in the apps and the web UI, which list each granted host with
+the names of the keys that may go there.
 
 ## Its own Python
 

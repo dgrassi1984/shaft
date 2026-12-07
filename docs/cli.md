@@ -299,6 +299,16 @@ changes it. It needs a calendar grant (`shaft calendar`). See [Event threads](in
 Without arguments, it shows all instances' switches and the last report kept. `shaft location forget` deletes every
 report kept. See [Location](integrations.md#the-operators-location-shaft-location).
 
+### Tailnet hosts
+
+`shaft tailnet [<name> [grant|revoke HOST:PORT | off]]` edits `SHAFT_TAILNET_GRANTS`: the hosts of your tailnet an
+instance may call through `http_request`, and only with one of its keys that names the host (`shaft secret <name>
+set <key> --hosts <host>`). Without arguments it lists every grant; with a name alone, that instance's hosts and the
+keys that go to each. A change rewrites the settings file with compare-and-set on what it read (another instance's
+grants are kept, a value changed meanwhile is refused) and says which running services must restart for it to be
+live; cycles read it when they start. The apps show and change it in an instance's Access. See
+[Safety](safety.md#internet).
+
 ### Meetings and speakers
 
 ```text

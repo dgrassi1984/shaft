@@ -165,6 +165,12 @@ private struct DemoResponse {
 
 /// Mutable wire data belongs to one run; URLProtocol requests serialize access through this lock.
 private final class DemoState: @unchecked Sendable {
+    private struct TailnetHost: Hashable {
+        let host: String
+        let port: Int
+    }
+
+    private static let sampleTailnetHost = TailnetHost(host: "box.tail-net.ts.net", port: 443)
     private let lock = NSRecursiveLock()
     private let now = Date()
     private let names = ["tundra", "wisp", "ada"]
@@ -172,6 +178,7 @@ private final class DemoState: @unchecked Sendable {
     private var eventStart: Date { now.addingTimeInterval(2 * 3600) }
     private var eventEnd: Date { eventStart.addingTimeInterval(3600) }
     private var eventThreadsEnabled: Set<String> = ["ada"]
+    private var tailnetHosts: [String: Set<TailnetHost>] = [:]
     private var feeds: [String: [String: Any]] = [:]
     private var order: [String: [String]] = [:]
     private var unread: Set<String> = ["wisp", "ada"]
@@ -249,9 +256,27 @@ private final class DemoState: @unchecked Sendable {
     }
 
     private func accessJSON(_ name: String) -> [String: Any] {
-        ["instance": name, "browser": ["run": false], "web_search": false, "telegram": false,
-         "mail": [], "calendar": [], "drive": [], "chat": [], "google_accounts": [],
-         "event_threads": eventThreadsEnabled.contains(name)]
+        let hosts = tailnetHosts[name, default: [Self.sampleTailnetHost]]
+            .sorted { ($0.host, $0.port) < ($1.host, $1.port) }
+            .map { host -> [String: Any] in
+                ["host": host.host, "port": host.port, "keys": host.host == Self.sampleTailnetHost.host ? ["box-ro"] : []]
+            }
+        return ["instance": name, "browser": ["run": false], "web_search": false, "telegram": false,
+                "mail": [], "calendar": [], "drive": [], "chat": [], "google_accounts": [],
+                "event_threads": eventThreadsEnabled.contains(name),
+                "tailnet": ["hosts": hosts, "not_live": [], "problem": NSNull(), "editable": true]]
+    }
+
+    private func supervisorSettingsJSON() -> [String: Any] {
+        let settings: [[String: Any]] = [
+            ["name": "SHAFT_JUDGE_MODELS", "value": "example", "source": "default", "default": "example",
+             "help": "Models that judge runs.", "group": "Judging", "services": ["runs"], "web": true,
+             "in_file": NSNull(), "not_live": [], "env": NSNull(), "kind": "models", "choices": ["example"]],
+            ["name": "SHAFT_TAILNET_GRANTS", "value": "{}", "source": "default", "default": "{}",
+             "help": "Tailnet hosts instances may call.", "group": "Broker", "services": ["api", "web", "runs"],
+             "web": true, "in_file": NSNull(), "not_live": [], "env": NSNull(), "kind": "text", "choices": []]
+        ]
+        return ["settings": settings, "file": "settings.env"]
     }
 
     private func touch(_ cid: String) {
@@ -336,6 +361,9 @@ private final class DemoState: @unchecked Sendable {
             if parts == ["push", "status"], method == "GET" {
                 return .json(["on": false, "reason": "Not used in the demo"])
             }
+            if parts == ["supervisor", "settings"], method == "GET" {
+                return .json(supervisorSettingsJSON())
+            }
             if parts == ["voices", "report"], method == "POST" {
                 if let platform = json["platform"] as? String { available[platform] = json["voices"] ?? [] }
                 return .json(["available": available])
@@ -352,6 +380,23 @@ private final class DemoState: @unchecked Sendable {
                 case "grant": eventThreadsEnabled.insert(name)
                 case "revoke": eventThreadsEnabled.remove(name)
                 default: return .unavailable
+                }
+                return .json(accessJSON(name))
+            case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "tailnet":
+                let action = json["action"] as? String
+                if action == "revoke", json["what"] == nil {
+                    tailnetHosts[name] = []
+                } else {
+                    let parts = (json["what"] as? String ?? "").lowercased().components(separatedBy: ":")
+                    guard parts.count == 2, !parts[0].isEmpty, let port = Int(parts[1]), (1...65535).contains(port) else {
+                        return .error(400, code: "bad_request", message: "Enter a host and port.")
+                    }
+                    let host = TailnetHost(host: parts[0], port: port)
+                    switch action {
+                    case "grant": tailnetHosts[name, default: [Self.sampleTailnetHost]].insert(host)
+                    case "revoke": tailnetHosts[name, default: [Self.sampleTailnetHost]].remove(host)
+                    default: return .unavailable
+                    }
                 }
                 return .json(accessJSON(name))
             case ("GET", "threads") where parts.count == 2:

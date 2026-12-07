@@ -2295,6 +2295,12 @@ def main(argv: list[str]) -> int:
     p.add_argument("--available", action="store_true", help="list this Mac's shortcuts with their identifiers")
     p.add_argument("action", nargs="?", choices=("grant", "revoke", "off"))
     p.add_argument("shortcut", nargs="?", help="its name or identifier (shaft shortcuts available)")
+    p = sub.add_parser("tailnet", help="which tailnet host:port an instance may call (http_request, with one of its "
+                                       "keys only): '<name> grant|revoke HOST:PORT', '<name> off'; '<name>' shows "
+                                       "its hosts and the keys that go there; alone lists every grant")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("grant", "revoke", "off"))
+    p.add_argument("what", nargs="?", help="HOST:PORT, e.g. box.tailnet-name.ts.net:443")
     p = sub.add_parser("mcp", help="SHAFT's MCP server for your own Claude (Desktop, Code): 'install' registers it with "
                                    "both, 'uninstall' removes it, 'serve' is what they start; alone shows its state")
     p.add_argument("action", nargs="?", choices=("serve", "install", "uninstall", "status"), default="status")
@@ -2543,6 +2549,9 @@ def _dispatch(args, parser) -> int:
         return cmd_event_threads(args.target, args.action)
     if args.cmd == "location":
         return cmd_location(args.target, args.action)
+    if args.cmd == "tailnet":
+        from . import tailnet
+        return tailnet.command(args.target, args.action, args.what)
     if args.cmd == "mcp":
         from . import mcp_server
         return mcp_server.command(args.action)

@@ -117,6 +117,13 @@ class SetupTest(LocalTest):
                                               args[args.index("--expect-sha") + 1])
             lines = out.getvalue().strip().splitlines()
             return code == 0, lines[-1] if lines else ""
+        if args[0] == "tailnet":     # the real verb, in this process: it edits this test's settings file
+            from supervisor import tailnet
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), mock.patch("supervisor.settings.log"):
+                code = tailnet.command(args[1], args[2], args[3] if len(args) > 3 else None)
+            lines = out.getvalue().strip().splitlines()
+            return code == 0, lines[-1] if lines else ""
         if args[0] == "share":
             if args[2] == "off":
                 core.remove_shared_folder(args[1], args[3] if len(args) == 4 else None)
@@ -637,7 +644,37 @@ class AccessTest(SetupTest):
                                "web_search": False, "telegram": False, "mail": [], "calendar": [], "drive": [],
                                "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False, "event_threads": False, "location": False, "shortcuts": [], "shortcuts_available": [],
                                "shortcuts_problem": "Shortcuts is not on this computer (macOS only)",
+                               "tailnet": {"hosts": [], "not_live": [], "problem": None, "editable": True},
                                "google_accounts": []})
+
+    def test_tailnet_hosts_are_granted_and_revoked_through_the_settings_file(self):
+        """A tailnet grant (SHAFT_TAILNET_GRANTS) from the apps: the `tailnet` verb edits the settings file, the
+        access answer lists each host with the names (never the values) of the keys that may go there."""
+        core.store_secret(self.inst / "wisp", "box-ro", "never-in-an-answer-5b1f", ["box.tail-net.ts.net"])
+        core.SETTINGS_FILE.write_text('SHAFT_TAILNET_GRANTS={"other": ["x.ts.net:443"], "wisp": ["box.tail-net.ts.net:443"]}\n')
+        r = self.grant(grant="tailnet", action="grant", what="Box.Tail-Net.ts.net:8443")
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(self.verbs(), [["tailnet", "wisp", "grant", "Box.Tail-Net.ts.net:8443"]])
+        self.assertNotIn("never-in-an-answer", r.body.decode())
+        self.assertEqual(json.loads(r.body)["tailnet"]["hosts"],
+                         [{"host": "box.tail-net.ts.net", "port": 443, "keys": ["box-ro"]},
+                          {"host": "box.tail-net.ts.net", "port": 8443, "keys": ["box-ro"]}])
+        self.assertIn('"other": ["x.ts.net:443"]', core.SETTINGS_FILE.read_text(), "another instance's grant is kept")
+        self.grant(grant="tailnet", action="revoke", what="box.tail-net.ts.net:443")
+        self.assertEqual([(h["host"], h["port"]) for h in self.get("/app/v1/access/wisp")["tailnet"]["hosts"]],
+                         [("box.tail-net.ts.net", 8443)])
+        self.calls.clear()
+        r = self.grant(grant="tailnet", action="revoke")
+        self.assertEqual(self.verbs(), [["tailnet", "wisp", "off"]])
+        self.assertEqual(json.loads(r.body)["tailnet"]["hosts"], [])
+        self.assertNotIn('"wisp"', core.SETTINGS_FILE.read_text())
+
+    def test_bad_tailnet_bodies_run_nothing(self):
+        for what in ("box.ts.net", "box.ts.net:0", "box.ts.net:99999", "-x:443", "http://box.ts.net:443", "a b:1"):
+            with self.subTest(what=what):
+                self.error(self.grant(grant="tailnet", action="grant", what=what), 400, "bad_request")
+        self.error(self.grant(grant="tailnet", action="grant"), 400, "bad_request")
+        self.assertEqual(self.calls, [])
 
     def test_each_grant_runs_its_verb(self):
         folder = tempfile.mkdtemp(prefix="shaft-share-")
@@ -998,6 +1035,8 @@ class SetupFixturesTest(SetupTest):
         core.set_claude_notes("wisp", True)
         reminder = {"id": "AAAAAAAA-0000-4000-8000-000000000001", "name": "Make reminder"}
         core.set_shortcut_grants("wisp", [reminder])
+        core.store_secret(self.inst / "wisp", "box-ro", "fixture-secret", ["box.tail-net.ts.net"])
+        core.SETTINGS_FILE.write_text('SHAFT_TAILNET_GRANTS={"wisp": ["box.tail-net.ts.net:443", "lab.tail-net.ts.net:8443"]}\n')
         lights = {"id": "BBBBBBBB-0000-4000-8000-000000000002", "name": "Lights"}
         with mock.patch.object(shortcuts, "available", return_value=[reminder, lights]):
             out["access"] = self.get("/app/v1/access/wisp")

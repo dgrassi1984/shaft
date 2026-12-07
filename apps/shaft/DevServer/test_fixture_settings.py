@@ -110,6 +110,29 @@ class FixtureSettingsTest(unittest.TestCase):
                 self.assertEqual(request("/app/v1/version")[0], 401)   # still the device check first
                 fixture.act(base, web, chat, messages, push, "version", [])
                 self.assertEqual(api("/app/v1/version")["api"], app_api.API_VERSION)
+                # Access › Tailnet hosts and the Supervisor pane: the real verbs on this folder's settings file
+                core.store_secret(core.INSTANCES / "tundra", "lab-readonly", "fixture-not-a-secret", ["lab.tail-net.ts.net"])
+                core.SETTINGS_FILE.write_text(
+                    'SHAFT_TAILNET_GRANTS={"tundra": ["lab.tail-net.ts.net:443", "nas.tail-net.ts.net:8443"]}\n')
+                tailnet = api("/app/v1/access/tundra")["tailnet"]
+                self.assertEqual(tailnet["hosts"], [{"host": "lab.tail-net.ts.net", "port": 443, "keys": ["lab-readonly"]},
+                                                    {"host": "nas.tail-net.ts.net", "port": 8443, "keys": []}])
+                granted = api("/app/v1/access/tundra", "POST", {"grant": "tailnet", "action": "grant",
+                                                                 "what": "lab.tail-net.ts.net:8443"})
+                self.assertIn({"host": "lab.tail-net.ts.net", "port": 8443, "keys": ["lab-readonly"]},
+                              granted["tailnet"]["hosts"])
+                listing = api("/app/v1/supervisor/settings")
+                row = next(r for r in listing["settings"] if r["name"] == "SHAFT_TAILNET_GRANTS")
+                self.assertEqual(row["source"], "file")
+                self.assertEqual(listing["file"], str(base / "sup" / "settings.env"))
+                saved = api("/app/v1/supervisor/settings", "POST", {"key": "SHAFT_OPERATOR_PER_DAY", "value": "5",
+                                                                    "saw": None})
+                self.assertIn("saved SHAFT_OPERATOR_PER_DAY", saved["said"])
+                stale = api("/app/v1/supervisor/settings", "POST", {"key": "SHAFT_OPERATOR_PER_DAY", "value": "6",
+                                                                    "saw": None}, expected=409)
+                self.assertIn("changed since you looked", stale["error"]["message"])
+                api("/app/v1/supervisor/settings", "POST", {"key": "SHAFT_WEB_PORT", "value": "1", "saw": None},
+                    expected=409)                        # terminal-only: never from an app
                 with self.assertRaises(ValueError):
                     actions.run_now(["unknown-fixture-verb"])
                 with self.assertRaises(ValueError):        # a JSON verb with no fake never reaches the real runner

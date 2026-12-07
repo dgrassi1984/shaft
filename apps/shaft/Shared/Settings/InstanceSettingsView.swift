@@ -430,6 +430,7 @@ private struct InstanceAccessSection: View {
     /// the system's location permission. Absent where the app gives none (the demo).
     @Environment(LocationSharing.self) private var locationSharing: LocationSharing?
     @State private var folderPath = ""
+    @State private var tailnetHost = ""
     /// The server runs on this Mac (LocalServer): Add Folder… opens the picker; nil while that is being asked.
     @State private var serverIsThisMac: Bool?
 
@@ -446,6 +447,7 @@ private struct InstanceAccessSection: View {
             personalSection(access)
             if let folders = access.folders { foldersSection(folders) }
             if let available = access.shortcutsAvailable { shortcutsSection(access, available: available) }
+            if let tailnet = access.tailnet { tailnetSection(tailnet) }
         } else {
             Section {
                 if let error {
@@ -629,6 +631,66 @@ private struct InstanceAccessSection: View {
             Text("Shortcuts")
         } footer: {
             Text("A granted shortcut runs on the server Mac, as you, whenever it chooses.")
+                .foregroundStyle(Color.textSecondary)
+        }
+        .listRowBackground(Color.elevated)
+    }
+
+    private func tailnetSection(_ tailnet: AccessResponse.Tailnet) -> some View {
+        Section {
+            ForEach(tailnet.hosts.indices, id: \.self) { index in
+                let host = tailnet.hosts[index]
+                let hostPort = "\(host.host):\(host.port)"
+                HStack(spacing: Design.Space.s8) {
+                    VStack(alignment: .leading, spacing: Design.Space.s4) {
+                        Text(hostPort)
+                        if host.keys.isEmpty {
+                            Text("No key names this host: its requests are refused until one does.")
+                                .font(.caption)
+                                .foregroundStyle(Color.warning)
+                        } else {
+                            Text("Keys: \(host.keys.joined(separator: ", "))")
+                                .font(.caption)
+                                .foregroundStyle(Color.textSecondary)
+                        }
+                    }
+                    if tailnet.editable {
+                        Spacer()
+                        Button("Revoke", role: .destructive) { setGrant(.tailnet(hostPort, action: "revoke")) }
+                            .buttonStyle(.borderless)
+                            .disabled(saving)
+                    }
+                }
+            }
+            if tailnet.editable {
+                let hostPort = tailnetHost.trimmingCharacters(in: .whitespacesAndNewlines)
+                HStack(spacing: Design.Space.s8) {
+                    TextField("host:port", text: $tailnetHost, prompt: Text("box.tailnet-name.ts.net:443"))
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                    Button("Grant") { setGrant(.tailnet(hostPort)) { tailnetHost = "" } }
+                        .buttonStyle(.borderless)
+                        .disabled(hostPort.isEmpty)
+                }
+                .disabled(saving)
+            } else {
+                Text("Set in the server's environment, which wins over the settings file: change it there.")
+                    .foregroundStyle(Color.textSecondary)
+            }
+            if let problem = tailnet.problem {
+                Text(problem).foregroundStyle(Color.warning)
+            }
+            if !tailnet.notLive.isEmpty {
+                let services = tailnet.notLive.joined(separator: ", ")
+                Text("Saved, not live yet in \(services): restart them (Settings › Server) for conversations; cycles pick it up at their next start.")
+                    .foregroundStyle(Color.textSecondary)
+            }
+        } header: {
+            Text("Tailnet hosts")
+        } footer: {
+            Text("It may call these hosts of your tailnet only through http_request, with one of its keys that names the host; its sandbox never reaches them.")
                 .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)

@@ -5,7 +5,7 @@ import SwiftUI
 /// and on a wide iPad; on an iPhone, and in the iPad's sheet, the same list pushes each pane, as the system's Settings
 /// app does. Before pairing it holds General and Appearance only.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, appearance, notifications, meetings, instances, server, serverKeys, device, location
+    case general, appearance, notifications, meetings, instances, server, supervisor, serverKeys, device, location
 
     var id: String { rawValue }
 
@@ -20,6 +20,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .meetings: "Meetings"
         case .instances: "Instances"
         case .server: "Server"
+        case .supervisor: "Supervisor"
         case .serverKeys: "Server keys"
         case .device: "This device"
         case .location: "Location"
@@ -35,6 +36,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .meetings: String(localized: "Meetings")
         case .instances: String(localized: "Instances")
         case .server: String(localized: "Server")
+        case .supervisor: String(localized: "Supervisor")
         case .serverKeys: String(localized: "Server keys")
         case .device: String(localized: "This device")
         case .location: String(localized: "Location")
@@ -49,6 +51,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .meetings: "waveform"
         case .instances: "square.stack.3d.up.fill"
         case .server: "server.rack"
+        case .supervisor: "slider.horizontal.3"
         case .serverKeys: "key.fill"
         case .device: "laptopcomputer.and.iphone"
         case .location: "location.fill"
@@ -64,6 +67,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .meetings: .purple
         case .instances: .orange
         case .server: .green
+        case .supervisor: .teal
         case .serverKeys: .yellow
         case .device: .indigo
         case .location: .blue
@@ -82,6 +86,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
                           "model"]
         case .server: ["services", "restart", "api", "scheduler", "deploy", "update server", "address", "tailnet",
                        "iphone", "ipad", "phone", "tailscale", "demo"]
+        case .supervisor: ["settings", "tailnet", "grants", "judge", "models", "knobs", "env"]
         case .serverKeys: ["keys", "token", "env", "api key", "secret"]
         case .device: ["pairing", "unpair", "forget", "name", "demo", "leave"]
         case .location: ["share", "permission", "places", "gps"]
@@ -113,7 +118,7 @@ struct SettingsView: View {
         guard let session, session.isPaired else { return [.general, .appearance] }
         return SettingsPane.allCases.filter { pane in
             switch pane {
-            case .instances: !session.isDemo
+            case .instances, .supervisor: !session.isDemo
             case .meetings:
                 #if os(macOS)
                 true
@@ -211,6 +216,10 @@ struct SettingsView: View {
                 #endif
             case .instances: if let session { InstancesPane(session: session) }
             case .server: if let session { ServerPane(session: session) }
+            case .supervisor:
+                if let session, session.isPaired, !session.isDemo, let store = session.store {
+                    SupervisorSettingsPane(client: store.client).id(ObjectIdentifier(store))
+                }
             case .serverKeys:
                 #if os(macOS)
                 if let serverKeys { ServerKeysSection(keys: serverKeys).settingsForm().id(ObjectIdentifier(serverKeys)) }

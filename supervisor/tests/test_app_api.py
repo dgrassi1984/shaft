@@ -89,6 +89,10 @@ class AppTest(WebTest):
                   mock.patch.object(web, "_next_cycle", return_value=NEXT),
                   mock.patch.object(web_chat, "SUP_DIR", self.sup), mock.patch.object(core, "SUP_DIR", self.sup),
                   mock.patch.object(core, "INSTANCES", self.inst),
+                  # the supervisor settings and the services' records (tailnet grants, what is live): this test's own
+                  mock.patch.object(core, "SETTINGS_FILE", self.sup / "settings.env"),
+                  mock.patch("supervisor.version.SERVICES", self.sup / "services"),
+                  mock.patch.dict(core._file_cache, {"stamp": None, "values": {}}),
                   mock.patch.object(metrics, "INSTANCES", self.inst),
                   mock.patch.object(messages, "SUP_DIR", self.sup), mock.patch.object(messages, "INSTANCES", self.inst),
                   mock.patch.object(messages, "OPERATOR_INBOX", self.sup / "operator-inbox"),

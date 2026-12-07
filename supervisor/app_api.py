@@ -1511,6 +1511,69 @@ def _service_action(req: Request, service: str, act: str) -> Response:
     return _services_response()
 
 
+# -- supervisor settings --------------------------------------------------------------------------------------------
+# The web UI's Settings page, for the apps: the listing is `shaft settings --json` run as its own process (importing
+# every module that declares a knob into this service would make its own record name them all: web_settings.py), and
+# a save is `shaft settings set|unset --from-web` with compare-and-set on the value the app showed, so ports, paths
+# and endpoints stay terminal-only and a value changed meanwhile is refused, never overwritten.
+SETTING_VALUE_MAX = 4000
+
+
+def _settings_listing() -> dict:
+    import subprocess
+    from . import actions
+    from .core import PROJECT
+    try:
+        r = subprocess.run(actions._cli(["settings", "--json"]), cwd=PROJECT, capture_output=True, text=True,
+                           timeout=actions.RUN_NOW_S)
+        listing = json.loads(r.stdout) if r.returncode == 0 else None
+    except (subprocess.TimeoutExpired, ValueError):
+        listing, r = None, None
+    if not isinstance(listing, dict) or "settings" not in listing:
+        said = ((r.stderr or r.stdout).strip()[-300:] if r else "") or "no answer"
+        raise Refusal(503, "unavailable", f"The supervisor's settings could not be listed: {said}")
+    return {"settings": listing["settings"], "file": listing["file"]}
+
+
+def _get_supervisor_settings(req: Request) -> Response:
+    return _json(200, _settings_listing())
+
+
+def _set_supervisor_setting(req: Request) -> Response:
+    """{key, value (null: back to the default, removed from the file), saw (its value in the file as the app showed
+    it; null: not in the file)} -> the verb's line and the fresh listing."""
+    from . import actions
+    data = _body(req)
+    if set(data) != {"key", "value", "saw"}:
+        raise Refusal(400, "bad_request", "Send key, value (null to unset) and saw (null when not in the file).")
+    key, value, saw = data["key"], data["value"], data["saw"]
+    from .core import SETTING_KEY
+    if not isinstance(key, str) or not SETTING_KEY.match(key):
+        raise Refusal(400, "bad_request", "key is a SHAFT_… setting name.")
+    for field, v in (("value", value), ("saw", saw)):
+        if v is not None and (not isinstance(v, str) or len(v) > SETTING_VALUE_MAX or "\0" in v or v.splitlines() not in ([], [v])):
+            raise Refusal(400, "bad_request", f"{field} is one line of at most {SETTING_VALUE_MAX} characters, or null.")
+    # a known setting the apps may set, before its value goes on a command line (whose argv is logged): a secret
+    # pasted under a wrong name (an .env key) is refused here, never written to a log
+    listing = _settings_listing()
+    row = next((r for r in listing["settings"] if r["name"] == key), None)
+    if row is None:
+        raise Refusal(400, "bad_request", f"{key} is not a supervisor setting.")
+    if not row["web"]:
+        raise Refusal(409, "refused", f"{key} is set on the server Mac's terminal only.", **listing)
+    expect = ["--expect", f"{key}={saw}"] if saw is not None else ["--expect-unset", key]
+    args = ["settings", "set", f"{key}={value.strip()}"] if value is not None else ["settings", "unset", key]
+    log(f"{_who(req)}: operator {'set' if value is not None else 'unset'} {key}")
+    ok, said = actions.run_now([*args, "--from-web", *expect], who=_who(req))
+    try:
+        listing = _settings_listing()
+    except Refusal:
+        pass                                     # the listing before the change: the verb's line says what it did
+    if not ok or said.startswith("refused"):
+        raise Refusal(409, "refused", said.removeprefix("refused: "), **listing)
+    return _json(200, {"said": said, **listing})
+
+
 # -- setup (§18) ------------------------------------------------------------------------------------------------------
 # The Mac app's setup wizard. Each state change runs the CLI verb an operator would type, as the paired device (_who):
 # JSON verbs through actions.run_json, the others through actions.run_now. A secret goes on the verb's stdin (input=),
@@ -1851,7 +1914,7 @@ def _setup_hello(req: Request, n: str) -> Response:
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
-                "reminders": set(), "event_threads": set(), "location": set()}
+                "reminders": set(), "event_threads": set(), "location": set(), "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -1889,6 +1952,16 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [["location", n, "on" if action == "grant" else "off"]]
     if grant == "shortcut":
         return [["shortcuts", n, action, _text(data, "what", 200)]]
+    if grant == "tailnet":   # one host:port (what), or on revoke without what every one
+        if action == "revoke" and "what" not in data:
+            return [["tailnet", n, "off"]]
+        from . import tailnet
+        what = _text(data, "what", 300)
+        try:
+            tailnet.host_port(what)
+        except ValueError as e:
+            raise Refusal(400, "bad_request", str(e)) from None
+        return [["tailnet", n, action, what.strip()]]
     if grant == "meetings" and "unfiled" in data:
         if data["unfiled"] is not True or "alias" in data:
             raise Refusal(400, "bad_request", "Supply either alias or unfiled: true.")
@@ -2175,6 +2248,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/version", {"GET": _version}),
     (r"/changelog", {"GET": _changelog}),
     (r"/services", {"GET": _get_services}),
+    (r"/supervisor/settings", {"GET": _get_supervisor_settings, "POST": _set_supervisor_setting}),
     (r"/services/(?P<service>api|scheduler)/(?P<act>restart)", {"POST": _service_action}),
     (r"/services/(?P<service>scheduler)/(?P<act>cancel)", {"POST": _service_action}),
     (rf"/chat/{N}", {"GET": _feed}),

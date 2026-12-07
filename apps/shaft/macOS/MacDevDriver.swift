@@ -72,7 +72,7 @@ import SwiftUI
 ///     pref <key> <value>            a preference (an @AppStorage key, such as appearance.font serif) for this run only:
 ///                                   in memory, never written to the app's saved preferences
 ///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, instances,
-///                                   server, serverKeys, device), drawn off screen at 760×560 to <name>.png
+///                                   server, supervisor, serverKeys, device), drawn off screen at 760×560 to <name>.png
 ///                                   (SHAFT_DEV_SETTINGS_HEIGHT sets a taller window); instancesettingsshot <instance>
 ///                                   <pane> | <name> the same for an instance's settings
 ///     blocks                        log each code block and table: its frame and how wide its text is

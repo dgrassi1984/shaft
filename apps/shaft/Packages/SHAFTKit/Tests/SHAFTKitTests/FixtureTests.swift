@@ -226,6 +226,52 @@ struct FixtureTests {
         #expect(AccessGrant.shortcut(id: "A", action: "revoke") == AccessGrant(grant: "shortcut", action: "revoke", what: "A"))
     }
 
+    @Test func tailnetDecodesFromAccessAndIsOptionalForOlderServers() throws {
+        let data = try DecodingTests.fixture("access")
+        let decoder = SHAFTJSON.decoder()
+        let current = try decoder.decode(AccessResponse.self, from: data)
+        let tailnet = try #require(current.tailnet)
+        #expect(tailnet.hosts.map(\.host) == ["box.tail-net.ts.net", "lab.tail-net.ts.net"])
+        #expect(tailnet.hosts.map(\.port) == [443, 8443])
+        #expect(tailnet.hosts.map(\.keys) == [["box-ro"], []])
+        #expect(tailnet.notLive.isEmpty)
+        #expect(tailnet.problem == nil)
+        #expect(tailnet.editable)
+
+        var access = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        access.removeValue(forKey: "tailnet")
+        let old = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
+        #expect(old.tailnet == nil)
+    }
+
+    @Test func supervisorSettingsDecodeFromTheWire() throws {
+        let data = Data(#"""
+        {"settings":[{"name":"SHAFT_JUDGE_MODELS","value":"example","source":"default","default":"example",
+        "help":"Models that judge runs.","group":"Judging","services":["api","runs"],"web":true,
+        "in_file":null,"not_live":["api"],"env":null,"kind":"models","choices":["example"]}],"file":"settings.env"}
+        """#.utf8)
+        let response = try SHAFTJSON.decoder().decode(SupervisorSettingsResponse.self, from: data)
+        #expect(response.file == "settings.env")
+        #expect(response.settings == [SupervisorSetting(
+            name: "SHAFT_JUDGE_MODELS", value: "example", source: "default", default: "example",
+            help: "Models that judge runs.", group: "Judging", services: ["api", "runs"], web: true,
+            inFile: nil, notLive: ["api"], env: nil, kind: "models", choices: ["example"])])
+    }
+
+    @Test func supervisorSettingWriteSendsNullForBothMissingValues() async throws {
+        let server = StubServer { _ in .json(200, #"{"said":"saved","settings":[],"file":"settings.env"}"#) }
+        let saved = try await server.client.setSupervisorSetting(key: "SHAFT_JUDGE_MODELS", value: nil, saw: nil)
+        #expect(saved.said == "saved")
+        let request = try #require(server.requests.first)
+        #expect(request.method == "POST")
+        #expect(request.path == "/app/v1/supervisor/settings")
+        let body = try #require(request.json)
+        #expect(Set(body.keys) == ["key", "value", "saw"])
+        #expect(body["key"] as? String == "SHAFT_JUDGE_MODELS")
+        #expect(body["value"] is NSNull)
+        #expect(body["saw"] is NSNull)
+    }
+
     @Test func cycleFieldsKeepTheirWireMeaning() throws {
         let planData = try DecodingTests.fixture("plan")
         var object = try #require(JSONSerialization.jsonObject(with: planData) as? [String: Any])
