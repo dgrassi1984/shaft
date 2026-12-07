@@ -58,6 +58,7 @@ struct SHAFTApp: App {
             }
         }
         .defaultSize(width: 1000, height: 760)
+        .restorationBehavior(.disabled)
 
         // A separate window for a document opened from the inspector.
         WindowGroup("Document", id: DocumentWindowRef.windowID, for: DocumentWindowRef.self) { $ref in

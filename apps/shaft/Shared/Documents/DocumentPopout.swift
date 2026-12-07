@@ -1,12 +1,13 @@
 import SHAFTKit
 import SwiftUI
 
-/// A document popped out of the documents panel — the Mac's window (DocumentWindow), the iPhone's and iPad's sheet
-/// (DocumentPopout): read only, with Download (its bytes as they are on disk, §10.3) and Copy Markdown, following the
-/// instance's writes every 3 s. Editing and comments stay on the panel's page.
+/// A read-only document in a Mac window or an iPhone or iPad sheet, with Download and Copy Markdown.
+/// The pop out polls one path in its own store every 3 s. A deleted document shows "Could not open it".
+/// After any other failure, it retries on the next tick.
 struct DocumentPopoutPage: View {
     let path: String
     let docs: DocumentsStore
+    var follows = true
     @State private var saver = DocumentSaver()
     @State private var retries = 0
 
@@ -58,17 +59,17 @@ struct DocumentPopoutPage: View {
         }
         .documentSaver(saver)
         .task(id: path) {
-            if doc == nil { await docs.load(path) }
+            guard follows else { return }
             while !Task.isCancelled {
+                await docs.followDocument(path)
                 do {
                     try await Task.sleep(for: .seconds(3))
                 } catch {
                     break
                 }
-                if doc != nil { await docs.follow() }
             }
         }
-        .task(id: retries) { if retries > 0 { await docs.load(path) } }
+        .task(id: retries) { if retries > 0 { await docs.followDocument(path) } }
     }
 }
 
@@ -92,16 +93,21 @@ struct ArtifactDownloadButton: View {
 }
 
 #if os(iOS)
-/// The iPhone's and iPad's pop out of a document: a page sheet sharing the panel's live store, with Full Screen.
+/// The iPhone's and iPad's pop out of a document: a page sheet with a store of its own, with Full Screen.
 struct DocumentPopout: View {
     let path: String
-    let docs: DocumentsStore
     @Environment(\.dismiss) private var dismiss
     @State private var fullScreen = false
+    @State private var store: DocumentsStore
+
+    init(path: String, docs: DocumentsStore) {
+        self.path = path
+        _store = State(initialValue: docs.sibling())
+    }
 
     var body: some View {
         NavigationStack {
-            page.toolbar {
+            page(follows: true).toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
                     Button { fullScreen = true } label: {
@@ -112,7 +118,7 @@ struct DocumentPopout: View {
         }
         .fullScreenCover(isPresented: $fullScreen) {
             NavigationStack {
-                page.toolbar {
+                page(follows: false).toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button { fullScreen = false } label: {
                             Label("Close full screen", systemImage: "arrow.down.right.and.arrow.up.left")
@@ -123,8 +129,8 @@ struct DocumentPopout: View {
         }
     }
 
-    private var page: some View {
-        DocumentPopoutPage(path: path, docs: docs)
+    private func page(follows: Bool) -> some View {
+        DocumentPopoutPage(path: path, docs: store, follows: follows)
             .navigationTitle((path as NSString).lastPathComponent)
             .navigationBarTitleDisplayMode(.inline)
     }
