@@ -170,6 +170,59 @@ struct CommentRoutingTests {
 
 @MainActor
 struct DocumentsStoreTests {
+    @Test func aPopoutNoticesWhenItsDocumentIsDeleted() async {
+        let server = StubServer { _ in
+            .json(200, fixtureText(try DecodingTests.fixture("doc-comments")))
+        }
+        let store = DocumentsStore(client: server.client, instance: "tundra")
+        await store.followDocument("ledger.md")
+        #expect(store.open?.path == "ledger.md")
+
+        server.setAnswer { _ in
+            .json(404, #"{"error": {"code": "not_found", "message": "Document deleted."}}"#)
+        }
+        await store.followDocument("ledger.md")
+        #expect(store.open == nil)
+        #expect(store.error?.code == "not_found")
+    }
+
+    @Test func aPopoutShowsAnInitialReadFailureAndKeepsItsTextThroughALaterFailure() async throws {
+        let failure = StubServer.Response.json(500, #"{"error": {"code": "unavailable", "message": "Try again."}}"#)
+        let server = StubServer { _ in failure }
+        let store = DocumentsStore(client: server.client, instance: "tundra")
+        await store.followDocument("ledger.md")
+        #expect(store.open == nil)
+        #expect(store.error?.status == 500)
+
+        server.setAnswer { _ in
+            .json(200, fixtureText(try DecodingTests.fixture("doc-comments")))
+        }
+        await store.followDocument("ledger.md")
+        let detail = try #require(store.open)
+        #expect(store.error == nil)
+
+        server.setAnswer { _ in failure }
+        await store.followDocument("ledger.md")
+        #expect(store.open == detail)
+        #expect(store.error == nil)
+    }
+
+    @Test func aPopoutDoesNotWriteThePanelsStore() async {
+        let server = StubServer { request in
+            let detail = fixtureText(try DecodingTests.fixture("doc-comments"))
+            if request.query("path") == "other.md" {
+                return .json(200, detail.replacingOccurrences(of: "ledger.md", with: "other.md"))
+            }
+            return .json(200, detail)
+        }
+        let panel = DocumentsStore(client: server.client, instance: "tundra")
+        await panel.load("ledger.md")
+        let popout = panel.sibling()
+        await popout.followDocument("other.md")
+        #expect(popout.open?.path == "other.md")
+        #expect(panel.open?.path == "ledger.md")
+    }
+
     @Test func aStaleSaveComesBackWithTheDiffAndSavingAgainWithItsShaReplacesIt() async throws {
         let server = StubServer { request in
             switch (request.path, request.json?["sha"] as? String) {

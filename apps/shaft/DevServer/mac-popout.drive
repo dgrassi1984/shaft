@@ -1,0 +1,33 @@
+# Pop out a document and an artifact into windows of their own, and Download from each (the save panel opens; Esc
+# closes it). Runs behind other apps' windows (no activate, no float). Needs an artifact `chart` in the fixture's
+# tundra (notes/artifacts/chart/index.html).
+wait 5
+open tundra
+wait 3
+doc ledger.md
+wait 3
+tooltips
+button Open in New Window
+wait 3
+windows
+in ledger.md
+shot doc-window
+button Download
+wait 3
+shot doc-download
+key escape
+wait 1
+in main
+artifact chart
+wait 3
+button Open in New Window
+wait 4
+windows
+in Totals chart
+shot artifact-window
+button Download
+wait 3
+shot artifact-download
+key escape
+wait 1
+quit

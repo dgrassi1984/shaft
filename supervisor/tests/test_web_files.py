@@ -1,10 +1,11 @@
 """#57: browse and download current instance files through the paired web routes."""
 import html
 import os
+import re
 from urllib.parse import quote
 from unittest import mock
 
-from supervisor import core, web, web_views
+from supervisor import core, docs, web, web_views
 from supervisor.tests.test_web import WebTest
 
 
@@ -14,7 +15,8 @@ class FilesTest(WebTest):
         self.root = self.sup / "files-fixture"
         self.root.mkdir()
         for patch in (mock.patch.object(web, "_names", return_value=["wisp"]),
-                      mock.patch.object(core, "instance_root", return_value=self.root)):
+                      mock.patch.object(core, "instance_root", return_value=self.root),
+                      mock.patch.object(docs, "instance_root", return_value=self.root)):
             patch.start()
             self.addCleanup(patch.stop)
         self.cookie = self.paired()
@@ -117,6 +119,73 @@ class FilesTest(WebTest):
             self.assertIn('href="/i/wisp/file?path=notes%2Fdocs%2Ffolder%2Fa%20b.md"', text)
             self.assertIn('title="Download" aria-label="Download"><svg', text)
 
+    def test_document_drawer_offers_popout_when_text_is_open(self):
+        link = ('<a class="small" href="/i/wisp/doc?path=folder%2Fa%20b.md" target="_blank" rel="noopener" '
+                'data-popout="shaft-doc-wisp/folder/a b.md">Pop out</a>')
+        for archived in (False, True):
+            for path, text in (("folder/a b.md", ""), ("folder/a b.md", None), ("", None)):
+                with self.subTest(archived=archived, path=path, text=text):
+                    panel = web_views.docs_panel("wisp", [], path, text, "abc", set(), archived=archived)
+                    if text is not None:
+                        self.assertIn(link, panel)
+                        self.assertIn("data-fullscreen-doc", panel)
+                    else:
+                        self.assertNotIn("data-popout", panel)
+
+    def test_document_popout_renders_downloads_and_follows_the_file(self):
+        doc = self.root / "notes/docs/folder/a b.md"
+        doc.parent.mkdir(parents=True)
+        doc.write_bytes(b"\n**Current**\n")
+        page = self.get("doc", "folder/a b.md")
+        self.assertEqual(page.status, 200, page.body)
+        self.assertIn(b"<title>a b.md \xc2\xb7 SHAFT</title>", page.body)
+        self.assertIn(b'<meta name="csrf"', page.body)
+        self.assertNotIn(b"<nav", page.body)
+        self.assertIn(b'<b>Current</b>', page.body)
+        self.assertIn(b'Copy Markdown', page.body)
+        self.assertNotIn(b'data-edit-doc', page.body)
+        self.assertNotIn(b'data-comment-doc', page.body)
+        [download] = re.findall(rb'href="([^"]+)" download>Download', page.body)
+        self.assertEqual(download, b"/i/wisp/file?path=notes%2Fdocs%2Ffolder%2Fa%20b.md")
+        self.assertEqual(self.req(download.decode(), cookie=self.cookie).body, b"\n**Current**\n")
+        [(url, tag)] = re.findall(rb'data-poll="([^"]+)" data-every="3000" data-etag="([^"]+)"', page.body)
+        self.assertEqual(url, b"/fragment/doc/wisp?path=folder%2Fa%20b.md")
+        url = url.decode()
+        headers = {"if-none-match": html.unescape(tag.decode())}
+        self.assertEqual(self.req(url, cookie=self.cookie, headers=headers).status, 304)
+        doc.write_text("**Updated**")
+        fragment = self.req(url, cookie=self.cookie, headers=headers)
+        self.assertEqual(fragment.status, 200, fragment.body)
+        self.assertTrue(fragment.body.startswith(b'<section class="docview docpopout">'), fragment.body)
+        self.assertIn(b"<b>Updated</b>", fragment.body)
+        self.assertNotIn(b"data-poll", fragment.body)
+        doc.unlink()
+        for response in (self.req(url, cookie=self.cookie), self.get("doc", "folder/a b.md")):
+            self.assertEqual(response.status, 200, response.body)
+            self.assertIn(b"folder/a b.md is not there (any more).", response.body)
+
+    def test_document_popout_refuses_paths_outside_the_documents_folder(self):
+        outside = self.root / "outside.md"
+        outside.write_text("outside document contents")
+        for route in ("/i/wisp/doc", "/fragment/doc/wisp"):
+            for path in ("../../outside.md", str(outside)):
+                with self.subTest(route=route, path=path):
+                    response = self.req(f"{route}?path={quote(path, safe='')}", cookie=self.cookie)
+                    self.assertEqual(response.status, 400, response.body)
+                    self.assertNotIn(b"outside document contents", response.body)
+                    self.assertNotIn(b"download>Download", response.body)
+        for route in ("/i/unknown/doc", "/fragment/doc/unknown"):
+            self.assertEqual(self.req(f"{route}?path=outside.md", cookie=self.cookie).status, 404)
+
+    def test_document_popout_offers_download_of_a_document_too_big_to_show(self):
+        doc = self.root / "notes/docs/large.md"
+        doc.parent.mkdir(parents=True)
+        doc.write_bytes(b"x" * (docs.MAX_BYTES + 1))
+        page = self.get("doc", "large.md")
+        self.assertEqual(page.status, 200, page.body)
+        self.assertIn(b"too big to show", page.body)
+        self.assertIn(b'/i/wisp/file?path=notes%2Fdocs%2Flarge.md" download>Download', page.body)
+        self.assertNotIn(b"Copy Markdown", page.body)
 
     # -- added after browser verification --
     def test_issue_57_a_file_over_the_cap_is_refused_in_words_not_read(self):

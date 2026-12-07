@@ -259,12 +259,13 @@ private struct ArtifactDetail: View {
 }
 
 #if os(iOS)
-/// The popout and its full-screen cover share the side panel's live artifact store.
+/// The popout and its full-screen cover share the side panel's live artifact store. Download saves the page shown.
 private struct ArtifactPopout: View {
     let slug: String
     let artifacts: ArtifactsStore
     @Environment(\.dismiss) private var dismiss
     @State private var fullScreen = false
+    @State private var saver = DocumentSaver()
 
     var body: some View {
         NavigationStack {
@@ -273,12 +274,16 @@ private struct ArtifactPopout: View {
                     Button("Done") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
+                    ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
+                }
+                ToolbarItem(placement: .primaryAction) {
                     Button { fullScreen = true } label: {
                         Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                 }
             }
         }
+        .documentSaver(saver)
         .fullScreenCover(isPresented: $fullScreen) {
             NavigationStack {
                 page.toolbar {

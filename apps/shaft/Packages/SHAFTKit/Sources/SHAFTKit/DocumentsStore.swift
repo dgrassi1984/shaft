@@ -43,6 +43,11 @@ public final class DocumentsStore: CommentWriting {
         self.cid = cid
     }
 
+    /// A pop out's own store, with the same instance and chat as the panel.
+    public func sibling() -> DocumentsStore {
+        DocumentsStore(client: client, instance: instance, cid: cid)
+    }
+
     // MARK: Reading
 
     public func refresh() async {
@@ -53,6 +58,23 @@ public final class DocumentsStore: CommentWriting {
     /// offers its download.
     public func load(_ path: String) async {
         await run { [self] in open = try await client.doc(instance, path: path, cid: cid) }
+    }
+
+    /// Read one document without a spinner. A deletion clears it, and other failures leave any shown text open.
+    public func followDocument(_ path: String) async {
+        do {
+            let detail = try await client.doc(instance, path: path, cid: cid)
+            if detail != open { open = detail }
+            error = nil
+        } catch {
+            guard let apiError = APIError.from(error) else { return }
+            if apiError.code == "not_found" {
+                open = nil
+                self.error = apiError
+            } else if open == nil {
+                self.error = apiError
+            }
+        }
     }
 
     public func close() {

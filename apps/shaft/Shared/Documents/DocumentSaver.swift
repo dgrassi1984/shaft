@@ -2,8 +2,9 @@ import SHAFTKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Download on a document, from its row in the list or from its page: the document's bytes (§10.3, whatever its size)
-/// saved where the operator picks, under its own name — the save panel on a Mac, Files on an iPhone or iPad.
+/// Download on a document, from its row in the list, its page or its pop out: the document's bytes (§10.3, whatever its
+/// size) saved where the operator picks, under its own name — the save panel on a Mac, Files on an iPhone or iPad. An
+/// artifact's pop out saves the page it shows the same way (`save`).
 @MainActor
 @Observable
 final class DocumentSaver {
@@ -27,6 +28,11 @@ final class DocumentSaver {
                 problem = "Could not download \((path as NSString).lastPathComponent): \(failure.message)"
             }
         }
+    }
+
+    /// Bytes already here (an artifact's page as shown, one self-contained HTML file) saved under `name`.
+    func save(_ data: Data, name: String) {
+        file = SavedDocument(data: data, name: SavedDocument.name(name, path: name))
     }
 }
 

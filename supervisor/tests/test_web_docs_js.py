@@ -93,6 +93,10 @@ const click = async (selector, button) => {
   const edit = { value: "unsaved" }, raw = { value: "saved" }, md = {}, form = {dataset: {}};
   const view = { querySelector: q => ({ "form.docedit textarea": edit, "textarea.raw": raw,
       ".docmd": md, "form.docedit": form })[q], classList: { toggle(k, on) { assert.equal(on, false); } } };
+  const copyIcon = {}, popout = { querySelector: q => q === "textarea.raw" ? { value: "\n**saved**" } : null };
+  await click("[data-copy-doc]", { closest: () => popout, querySelector: () => copyIcon });
+  assert.equal(copied, "\n**saved**");
+  assert.match(copyIcon.innerHTML, /m5 12 4 4L19 6/);
   const panel = { dataset: { poll: "/fragment/docs/wisp?doc=sub%2Fp.md&thread=c1&id=archive", etag: "old" },
     querySelector: () => view, _tick() { ticks++; } };
   elements.docs = panel;

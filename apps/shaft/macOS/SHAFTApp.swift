@@ -60,6 +60,20 @@ struct SHAFTApp: App {
         .defaultSize(width: 1000, height: 760)
         .restorationBehavior(.disabled)
 
+        // A separate window for a document opened from the inspector.
+        WindowGroup("Document", id: DocumentWindowRef.windowID, for: DocumentWindowRef.self) { $ref in
+            if let ref, let client = delegate.model.session?.store?.client {
+                DocumentWindow(client: client, ref: ref)
+                    .id(ObjectIdentifier(client))
+                    .modifier(MacAppearance())
+            } else {
+                MarkMessage("Document unavailable", message: Text("Pair this Mac in the SHAFT window first."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .defaultSize(width: 900, height: 760)
+        .restorationBehavior(.disabled)
+
         // Meeting recording from the menu bar, also with the window closed (docs/meetings.md).
         MenuBarExtra {
             meetingItems

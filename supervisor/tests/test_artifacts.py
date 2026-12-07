@@ -270,6 +270,19 @@ class RoutesTest(test_app_api.AppTest):
         empty.rmdir()
         self.assertNotIn("data-fullscreen", self.req("/i/wisp/artifacts", cookie=self.cookie).body.decode())
 
+    def test_the_artifact_popout_downloads_the_assembled_page_with_its_policy(self):
+        page = self.req("/i/wisp/artifacts?a=board", cookie=self.cookie)
+        self.assertIn(b'href="/i/wisp/artifact?a=board&amp;download=1" download="board.html">Download</a>', page.body)
+        download = self.req("/i/wisp/artifact?a=board&download=1", cookie=self.cookie,
+                            headers={"sec-fetch-dest": "document"})
+        self.assertEqual(download.status, 200, download.body)
+        self.assertEqual(download.headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(download.headers["Content-Disposition"], "attachment; filename*=UTF-8''board.html")
+        self.assertEqual(download.headers["Content-Security-Policy"], artifacts.HEADER_POLICY)
+        meta = f'<!doctype html><meta http-equiv="Content-Security-Policy" content="{artifacts.POLICY}">'.encode()
+        self.assertTrue(download.body.startswith(meta), download.body)
+        self.assertIn(b'window.SHAFT_DATA={"n":7}', download.body)
+
     def test_the_tabs_first_refresh_is_a_304_so_the_frame_loads_once(self):
         page = self.req("/i/wisp/artifacts", cookie=self.cookie).body.decode()
         found = re.findall(r'data-poll="([^"]+)" data-every="2000" data-etag="([^"]+)" data-etag-url="\1"', page)
@@ -393,9 +406,8 @@ const location = { href: "https://shaft.test/i/a/chat" };
 let open;
 const window = { addEventListener() {}, open(...args) { return open(...args); } };
 vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), { document, window, location, URL, setInterval() {} });
-async function click(instance, slug, blocked = false) {
-  const href = `https://shaft.test/i/${instance}/artifacts?a=${slug}`;
-  const link = { href };
+async function click(href, popout = "", blocked = false) {
+  const link = { href, dataset: { popout } };
   const calls = [];
   let prevented = false, focused = false;
   open = (...args) => {
@@ -407,14 +419,18 @@ async function click(instance, slug, blocked = false) {
   return { calls, prevented, focused };
 }
 (async () => {
-  assert.deepEqual([await click("a", "board"), await click("b", "board"), await click("a", "board", true)], [
-    { calls: [["https://shaft.test/i/a/artifacts?a=board", "shaft-artifact-a/board", "popup,width=1000,height=760"]],
-      prevented: true, focused: true },
-    { calls: [["https://shaft.test/i/b/artifacts?a=board", "shaft-artifact-b/board", "popup,width=1000,height=760"]],
-      prevented: true, focused: true },
-    { calls: [["https://shaft.test/i/a/artifacts?a=board", "shaft-artifact-a/board", "popup,width=1000,height=760"]],
-      prevented: false, focused: false },
-  ]);
+  for (const [path, popout, name] of [
+    ["/i/a/artifacts?a=board", "", "shaft-artifact-a/board"],
+    ["/i/b/artifacts?a=board", "", "shaft-artifact-b/board"],
+    ["/i/a/doc?path=sub%2Fa%20b.md", "shaft-doc-a/sub/a b.md", "shaft-doc-a/sub/a b.md"],
+  ]) {
+    const href = "https://shaft.test" + path;
+    for (const blocked of [false, true]) {
+      assert.deepEqual(await click(href, popout, blocked), {
+        calls: [[href, name, "popup,width=1000,height=760"]], prevented: !blocked, focused: !blocked,
+      });
+    }
+  }
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """
         result = subprocess.run(["node", "-e", script, str(js)], text=True, capture_output=True, timeout=5)
