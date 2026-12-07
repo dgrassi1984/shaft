@@ -137,8 +137,13 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         op, what = form.get("op", ""), form.get("what", "").strip()
         if op == "off":
             return _ran(["tailnet", name, "off"])
-        if op not in ("grant", "revoke") or not what or what.startswith("-"):
-            raise Refused("tailnet grant or revoke needs a host:port")
+        from . import tailnet
+        try:
+            tailnet.host_port(what)
+        except ValueError as e:
+            raise Refused(str(e)) from None
+        if op not in ("grant", "revoke"):
+            raise Refused("tailnet grant or revoke?")
         return _ran(["tailnet", name, op, what])
     if verb == "claude-notes":
         if form.get("op") not in ("on", "off"):

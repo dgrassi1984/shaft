@@ -548,9 +548,33 @@ class SupervisorSettingsTest(AppTest):
         self.assertEqual((body["code"], body["message"]), ("refused", "SHAFT_TAILNET_GRANTS changed since you looked"))
         self.assertEqual(body["settings"], self.LISTING["settings"])
 
+    def test_unknown_and_terminal_only_keys_never_reach_a_command_line(self):
+        """2026-12-07 review: a secret posted under an .env key's name went into the verb's argv, which is logged."""
+        r = self.post({"key": "SHAFT_CUSTOM_API_KEY", "value": "sk-never-in-a-log", "saw": None})
+        self.assertEqual(r.status, 400)
+        listing = json.loads(json.dumps(self.LISTING))
+        listing["settings"][0]["web"] = False
+        with mock.patch.object(app_api, "_settings_listing", return_value=listing):
+            self.assertEqual(self.post({"key": "SHAFT_TAILNET_GRANTS", "value": "{}", "saw": None}).status, 409)
+        self.assertEqual(self.ran, [])
+
+    def test_a_listing_failing_after_the_save_still_answers_what_was_saved(self):
+        calls = []
+
+        def listing():
+            calls.append(1)
+            if len(calls) > 1:
+                raise app_api.Refusal(503, "unavailable", "shaft settings --json failed: timeout")
+            return self.LISTING
+        with mock.patch.object(app_api, "_settings_listing", side_effect=listing):
+            r = self.post({"key": "SHAFT_TAILNET_GRANTS", "value": "{}", "saw": None})
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(json.loads(r.body)["said"], self.answer[1])
+
     def test_bad_bodies_run_nothing(self):
         for body in ({}, {"key": "SHAFT_X", "value": "1"}, {"key": "PATH", "value": "1", "saw": None},
                      {"key": "SHAFT_X", "value": 1, "saw": None}, {"key": "SHAFT_X", "value": "a\nb", "saw": None},
+                     {"key": "SHAFT_TAILNET_GRANTS", "value": "{}\u2028SHAFT_X=1", "saw": None},
                      {"key": "SHAFT_X", "value": "1", "saw": None, "extra": 1}):
             with self.subTest(body=body):
                 self.assertEqual(self.post(body).status, 400)

@@ -1551,15 +1551,27 @@ def _set_supervisor_setting(req: Request) -> Response:
     if not isinstance(key, str) or not SETTING_KEY.match(key):
         raise Refusal(400, "bad_request", "key is a SHAFT_… setting name.")
     for field, v in (("value", value), ("saw", saw)):
-        if v is not None and (not isinstance(v, str) or len(v) > SETTING_VALUE_MAX or any(c in v for c in "\n\r\0")):
+        if v is not None and (not isinstance(v, str) or len(v) > SETTING_VALUE_MAX or "\0" in v or v.splitlines() not in ([], [v])):
             raise Refusal(400, "bad_request", f"{field} is one line of at most {SETTING_VALUE_MAX} characters, or null.")
+    # a known setting the apps may set, before its value goes on a command line (whose argv is logged): a secret
+    # pasted under a wrong name (an .env key) is refused here, never written to a log
+    listing = _settings_listing()
+    row = next((r for r in listing["settings"] if r["name"] == key), None)
+    if row is None:
+        raise Refusal(400, "bad_request", f"{key} is not a supervisor setting.")
+    if not row["web"]:
+        raise Refusal(409, "refused", f"{key} is set from a terminal only (shaft settings set {key}=…).", **listing)
     expect = ["--expect", f"{key}={saw}"] if saw is not None else ["--expect-unset", key]
     args = ["settings", "set", f"{key}={value.strip()}"] if value is not None else ["settings", "unset", key]
     log(f"{_who(req)}: operator {'set' if value is not None else 'unset'} {key}")
     ok, said = actions.run_now([*args, "--from-web", *expect], who=_who(req))
+    try:
+        listing = _settings_listing()
+    except Refusal:
+        pass                                     # the listing before the change: the verb's line says what it did
     if not ok or said.startswith("refused"):
-        raise Refusal(409, "refused", said.removeprefix("refused: "), **_settings_listing())
-    return _json(200, {"said": said, **_settings_listing()})
+        raise Refusal(409, "refused", said.removeprefix("refused: "), **listing)
+    return _json(200, {"said": said, **listing})
 
 
 # -- setup (§18) ------------------------------------------------------------------------------------------------------

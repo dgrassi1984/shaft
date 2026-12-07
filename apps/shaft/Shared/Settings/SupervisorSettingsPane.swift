@@ -209,7 +209,11 @@ struct SupervisorSettingsPane: View {
             } catch {
                 let failure = APIError.from(error)
                 changeError = failure?.message ?? error.localizedDescription
-                if failure?.status == 409 { await load() }
+                if failure?.status == 409 {
+                    // the setting as it is now: Save compares with this, and the value typed stays to save again
+                    await load()
+                    if let fresh = settings?.first(where: { $0.name == setting.name }) { editing = Edit(setting: fresh) }
+                }
             }
         }
     }

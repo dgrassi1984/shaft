@@ -37,7 +37,7 @@ def host_port(h) -> tuple[str, int]:
     """One "<host>:<port>" as (host, port): the host lowercased, without a trailing dot. ValueError otherwise."""
     if not isinstance(h, str):
         raise ValueError(f"{h!r} is not host:port (e.g. box.tailnet-name.ts.net:443)")
-    host, _, port = h.strip().rpartition(":")
+    host, _, port = h.rpartition(":")          # verbatim, as the broker always parsed it: " box:443 " is refused
     host = host.removesuffix(".").lower()
     if not HOST_RE.fullmatch(host) or not port.isdigit() or not 0 < int(port) < 65536:
         raise ValueError(f"{h!r} is not host:port (e.g. box.tailnet-name.ts.net:443)")
@@ -52,14 +52,16 @@ def _text(grants: dict[str, frozenset[tuple[str, int]]]) -> str:
 def now() -> tuple[dict[str, frozenset[tuple[str, int]]], str, str | None]:
     """(the grants as a fresh process would read them, where they come from — env / file / default —, why the value
     there is unusable, or None). An unusable value reads as no grant, as the broker's knob does."""
+    problems = []
     for source, raw in (("env", os.environ.get(KEY)), ("file", core.settings_file().get(KEY))):
         if raw is None:
             continue
         try:
-            return parse(raw), source, None
-        except (ValueError, TypeError) as e:
-            return {}, source, f"{KEY} in the {'environment' if source == 'env' else 'settings file'} is invalid: {e}"
-    return {}, "default", None
+            return parse(raw), source, "; ".join(problems) or None
+        except (ValueError, TypeError) as e:    # as core.resolve: warned about, and the next layer used
+            problems.append(f"{KEY} in the {'environment' if source == 'env' else 'settings file'} is invalid "
+                            f"({e}), so it is not used")
+    return {}, "default", "; ".join(problems) or None
 
 
 def not_live() -> list[str]:
@@ -93,7 +95,7 @@ def access(name: str) -> dict:
     """{hosts: [{host, port, keys}], not_live, problem, editable}: what the apps' Access shows for `name`."""
     grants, source, problem = now()
     hosts = [{"host": h, "port": p, "keys": keys_for(name, h)} for h, p in sorted(grants.get(name, ()))]
-    return {"hosts": hosts, "not_live": not_live(), "problem": problem, "editable": source != "env"}
+    return {"hosts": hosts, "not_live": not_live(), "problem": problem, "editable": KEY not in os.environ}
 
 
 def change(name: str, action: str, what: str = "", who: str = "operator") -> str:
@@ -113,7 +115,7 @@ def change(name: str, action: str, what: str = "", who: str = "operator") -> str
     if action == "off":
         target, said = set(), f"{name}: every tailnet host revoked"
     else:
-        pair = host_port(what)
+        pair = host_port(what.strip())
         shown = f"{pair[0]}:{pair[1]}"
         if action == "grant":
             target, said = held | {pair}, f"{name} may call {shown} (with one of its keys)"

@@ -142,5 +142,28 @@ class TailnetTest(unittest.TestCase):
                 web_config.run("tailnet", "wisp", form)
 
 
+    def test_review_findings_stay_fixed(self):
+        """2026-12-07 review: (1) a U+2028 in a value split it into several settings-file records; (2) an invalid
+        environment value hid the file's grants the broker still honours; (3) " box:443 " was a grant here but not in
+        the broker's parser before the move; (5) a newline in the web form's host reached the action log."""
+        with self.assertRaises(settings.Refused):
+            settings.check(KEY, '{"wisp": ["box.ts.net:443"]}\u2028SHAFT_OTHER=1')
+        with self.assertRaises(settings.Refused):
+            settings.check(KEY, '{"wisp": []}\n')
+        self.file.write_text(f'{KEY}={{"wisp": ["box.ts.net:443"]}}\n')
+        with mock.patch.dict(os.environ, {KEY: "oops"}):
+            grants, source, problem = tailnet.now()
+            self.assertEqual((grants, source), ({"wisp": frozenset({("box.ts.net", 443)})}, "file"))
+            self.assertIn("environment is invalid", problem)
+            self.assertEqual([h["port"] for h in tailnet.access("wisp")["hosts"]], [443])
+        with self.assertRaises(ValueError):
+            tailnet.parse('{"wisp": [" box.ts.net:443 "]}')
+        from supervisor import web_config
+        from supervisor.web_actions import Refused
+        with mock.patch.object(web_config, "_ran") as ran, self.assertRaises(Refused):
+            web_config.run("tailnet", "wisp", {"op": "grant", "what": "box.ts.net\nx:443"})
+        ran.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
