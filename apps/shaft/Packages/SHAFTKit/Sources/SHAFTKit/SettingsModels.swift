@@ -1,5 +1,34 @@
 import Foundation
 
+/// `GET /supervisor/settings` (§15.4): what a fresh supervisor process reads.
+public struct SupervisorSettingsResponse: Codable, Sendable, Equatable {
+    public var settings: [SupervisorSetting]
+    public var file: String
+}
+
+public struct SupervisorSetting: Codable, Sendable, Equatable {
+    public var name: String
+    public var value: String
+    public var source: String
+    public var `default`: String
+    public var help: String
+    public var group: String
+    public var services: [String]
+    public var web: Bool
+    public var inFile: String?
+    public var notLive: [String]
+    public var env: String?
+    public var kind: String
+    public var choices: [String]
+}
+
+/// `POST /supervisor/settings`: the CLI's answer and the fresh listing.
+public struct SupervisorSettingSaved: Codable, Sendable, Equatable {
+    public var said: String
+    public var settings: [SupervisorSetting]
+    public var file: String
+}
+
 public struct InstanceSettings: Codable, Sendable, Equatable {
     public var instance: String
     public var paused: Bool

@@ -133,6 +133,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var shortcutsAvailable: [Shortcut]?
     /// Why the server Mac's shortcuts could not be listed, nil when they were.
     public var shortcutsProblem: String?
+    /// Tailnet hosts it may call through http_request, nil on older servers.
+    public var tailnet: Tailnet?
     public var googleAccounts: [GoogleAccount]
 
     public struct SharedFolder: Codable, Sendable, Equatable {
@@ -188,6 +190,19 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public struct Shortcut: Codable, Sendable, Equatable {
         public var id: String
         public var name: String
+    }
+
+    public struct Tailnet: Codable, Sendable, Equatable {
+        public var hosts: [Host]
+        public var notLive: [String]
+        public var problem: String?
+        public var editable: Bool
+
+        public struct Host: Codable, Sendable, Equatable {
+            public var host: String
+            public var port: Int
+            public var keys: [String]
+        }
     }
 
     public struct GoogleAccount: Codable, Sendable, Equatable {
@@ -260,6 +275,12 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     public static func shortcut(id: String, action: String = "grant") -> AccessGrant {
         AccessGrant(grant: "shortcut", action: action, what: id)
     }
+
+    public static func tailnet(_ hostPort: String, action: String = "grant") -> AccessGrant {
+        AccessGrant(grant: "tailnet", action: action, what: hostPort)
+    }
+
+    public static let tailnetOff = AccessGrant(grant: "tailnet", action: "revoke")
 
     /// `meetings grant|revoke <n> <alias>`.
     public static func meetings(alias: String, action: String = "grant") -> AccessGrant {
