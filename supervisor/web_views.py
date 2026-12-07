@@ -200,7 +200,9 @@ def _artifact_stage(name: str, frame: Html, chosen: str, drawer: bool = False) -
                    n=q(name), s=q(chosen))
     else:
         # Full screen acts on the stage, so the frame keeps its sandbox and can refresh in place.
-        button = Html('<button type="button" data-fullscreen="artstage" aria-pressed="false">Full screen</button>')
+        button = h('<button type="button" data-fullscreen="artstage" aria-pressed="false">Full screen</button>'
+                   '<a class="button" href="/i/{n}/artifact?a={s}&amp;download=1" download="{s}.html">Download</a>',
+                   n=q(name), s=q(chosen))
     return h('<div class="artstage" id="artstage"{attrs}><div class="artbar">{button}</div>{frame}</div>',
              attrs=attrs, button=button, frame=frame)
 
@@ -1646,10 +1648,13 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
     empty = (h('<p class="dim">No documents in {f}/ (any more).</p>', f=folder) if folder else
              h('<p class="dim">No current files.</p>') if archived else
              h('<p class="dim">none yet: ask {n} for one, it appears here as it writes it.</p>', n=name))
-    expand = FULLSCREEN if open_path and text is not None and not problem else Html("")
-    head = h('<div class="docshead">{title}{new}{expand}<button type="button" '
+    controls = (h('{expand}<a class="small" href="/i/{n}/doc?path={p}" target="_blank" rel="noopener" '
+                  'data-popout="shaft-doc-{name}/{rel}">Pop out</a>',
+                  expand=FULLSCREEN, n=q(name), p=q(open_path), name=name, rel=open_path)
+                if open_path and text is not None and not problem else Html(""))
+    head = h('<div class="docshead">{title}{new}{controls}<button type="button" '
              'class="small closedocs" data-close-docs aria-label="Close the documents">{x}</button></div>{list}',
-             x=_CLOSE, title=title, expand=expand, new="" if open_path or archived else new,
+             x=_CLOSE, title=title, controls=controls, new="" if open_path or archived else new,
              list="" if open_path else h('{s}<div class="doclist">{i}</div>', i=join(entries) if entries else empty,
                                                     s=_sort_bar(doc_sort(sort), folder, chat_id) if len(entries) > 1 else ""))
     download = (download_icon(f"/i/{q(name)}/file?path={q(DIR + '/' + open_path)}")
@@ -1711,6 +1716,29 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
     else:
         view = Html("")
     return join([head, view])
+
+
+def document_popout(name: str, rel: str, text: str | None, problem: str) -> Html:
+    """A document's pop out (/i/<n>/doc): its name, Download, Copy Markdown and its rendered Markdown, read only;
+    `problem` (too big to show) keeps Download."""
+    from .docs import DIR
+    download = Html("")
+    copy = Html("")
+    if text is not None or problem:
+        download = h('<a class="button" href="/i/{n}/file?path={p}" download>Download</a>',
+                     n=q(name), p=q(f"{DIR}/{rel}"))
+    if problem:
+        body = h('<p class="bad">{p}</p>', p=problem)
+    elif text is None:
+        body = h('<p class="dim">{p} is not there (any more).</p>', p=rel)
+    else:
+        copy = h('<button type="button" data-copy-doc data-focus="copy-document">Copy Markdown '
+                 '<span data-copy-icon aria-hidden="true">{icon}</span></button>', icon=ICONS["copy"])
+        body = h('<div class="docmd">{md}</div><textarea class="raw" hidden readonly>\n{raw}</textarea>',
+                 md=markdown(text) if text.strip() else Html('<p class="dim">(empty)</p>'), raw=text)
+    return h('<section class="docview docpopout"><header class="doctitle"><b>{file}</b><span class="dim">{n}</span>'
+             '{download}{copy}</header>{body}</section>',
+             file=rel.rpartition("/")[2], n=name, download=download, copy=copy, body=body)
 
 
 def attachment_panel(name: str, file_name: str, url: str, text: str | None, problem: str = "") -> Html:

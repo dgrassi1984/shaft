@@ -3176,7 +3176,7 @@
     const b = ev.target.closest && ev.target.closest("[data-copy-doc]");
     if (!b) return;
     const raw = b.closest(".docview").querySelector("textarea.raw");
-    copyText(raw ? raw.value : "", b);
+    copyText(raw ? raw.value : "", b.querySelector("[data-copy-icon]") || b);
   });
 
   // On a phone the chat is the whole screen: the rail is a sheet behind ☰, the documents a sheet over
@@ -3302,10 +3302,14 @@
   document.addEventListener("click", (ev) => {
     const link = ev.target.closest?.("[data-popout]");
     if (!link || ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
-    const url = new URL(link.href);
-    const instance = url.pathname.split("/")[2];
-    const slug = url.searchParams.get("a");
-    const popup = window.open(link.href, `shaft-artifact-${instance}/${slug}`, "popup,width=1000,height=760");
+    let name = link.dataset.popout;
+    if (!name) {
+      const url = new URL(link.href);
+      const instance = url.pathname.split("/")[2];
+      const slug = url.searchParams.get("a");
+      name = `shaft-artifact-${instance}/${slug}`;
+    }
+    const popup = window.open(link.href, name, "popup,width=1000,height=760");
     if (!popup) return;
     ev.preventDefault();
     popup.focus();

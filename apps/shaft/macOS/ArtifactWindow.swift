@@ -9,13 +9,12 @@ struct ArtifactWindowRef: Codable, Hashable {
     let slug: String
 }
 
-/// A resizable window for an artifact from the inspector. It can enter and leave full screen and follows the
-/// instance's changes every 3 s.
+/// A resizable window for an artifact from the inspector. It can enter and leave full screen, saves the page it shows
+/// (Download: one self-contained HTML file) and follows the instance's changes every 3 s.
 struct ArtifactWindow: View {
     let ref: ArtifactWindowRef
     @State private var artifacts: ArtifactsStore
-    @State private var window: NSWindow?
-    @State private var fullScreen = false
+    @State private var saver = DocumentSaver()
 
     init(client: APIClient, ref: ArtifactWindowRef) {
         self.ref = ref
@@ -25,31 +24,13 @@ struct ArtifactWindow: View {
     var body: some View {
         ArtifactPageView(slug: ref.slug, artifacts: artifacts)
             .navigationTitle("\(ArtifactPageView.title(of: ref.slug, in: artifacts)) · \(ref.instance)")
-            .background(WindowReader { found in
-                guard let found, window !== found else { return }
-                window = found
-                fullScreen = found.styleMask.contains(.fullScreen)
-            })
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        window?.toggleFullScreen(nil)
-                    } label: {
-                        Label(fullScreen ? "Exit Full Screen" : "Enter Full Screen",
-                              systemImage: fullScreen ? "arrow.down.right.and.arrow.up.left"
-                                                      : "arrow.up.left.and.arrow.down.right")
-                    }
+                    ArtifactDownloadButton(slug: ref.slug, artifacts: artifacts, saver: saver)
                 }
             }
-            .onExitCommand {
-                if let window, window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
-                if let window, note.object as? NSWindow === window { fullScreen = true }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
-                if let window, note.object as? NSWindow === window { fullScreen = false }
-            }
+            .popoutFullScreen()
+            .documentSaver(saver)
             .task {
                 await artifacts.refresh()
                 await artifacts.load(ref.slug)

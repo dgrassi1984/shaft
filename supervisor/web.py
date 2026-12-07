@@ -1007,6 +1007,10 @@ def _get(req: Request, csrf: str) -> Response | None:
         if m[1] not in names:
             return None
         return _html(200, _artifacts_part(m[1], qs.get("a", ""), "list" if qs.get("part") == "list" else "frame"))
+    if m := re.match(r"^/fragment/doc/([A-Za-z0-9_-]+)$", path):
+        if m[1] not in names:
+            return None
+        return _document(m[1], qs.get("path", ""), fragment=True)
     if m := re.match(r"^/fragment/docs/([A-Za-z0-9_-]+)$", path):
         if m[1] not in names:
             return None
@@ -1404,21 +1408,51 @@ def _drawer_panel(name: str, chat: dict | None, qs: dict, sort: str, archived: b
     return "", v.artifact_drawer(name, listing, chosen, shown, threads, qs.get("thread", ""), archived, problem)
 
 
-def _artifact(name: str, slug: str, dest: str) -> Response:
+def _document(name: str, path: str, csrf: str = "", *, fragment: bool = False) -> Response:
+    """A document popped out of the documents drawer (/i/<n>/doc?path=): read only, with Download and Copy Markdown,
+    its live part polled from /fragment/doc/<n> so it follows the instance's writes. A missing document answers 200, so
+    an open pop out says it is gone and keeps polling; a path outside notes/docs/ is a 400."""
+    from . import docs, web_views as v
+    try:
+        rel = docs._rel(path)
+    except docs.Refused as e:
+        return _html(400, web_pages.message_page("Invalid document path", str(e)))
+    problem = ""
+    try:
+        text, _ = docs.read(name, path)
+    except docs.Refused as e:
+        text, problem = None, str(e)
+    except OSError as e:
+        log(f"web: {name}'s document {rel}: {type(e).__name__}: {e}")
+        return _html(500, web_pages.message_page("Could not read the document", str(e)))
+    live = v.document_popout(name, rel, text, problem)
+    if fragment:
+        return _html(200, live)
+    url = f"/fragment/doc/{v.q(name)}?path={v.q(path)}"
+    body = v.h('<div data-poll="{u}" data-every="3000" data-etag="{tag}" data-etag-url="{u}">{live}</div>',
+               u=url, tag=web_pages.etag(live.encode()), live=live)
+    return _html(200, web_pages.page(Path(rel).name, body, csrf=csrf))
+
+
+def _artifact(name: str, qs: dict, dest: str) -> Response:
     """An artifact's page, for the sandboxed frame of the artifacts tab: the instance's code, so it carries its own
     policy (artifacts.HEADER_POLICY, kept by _secured) — an opaque origin that loads and sends nothing. Only as a frame
     (Sec-Fetch-Dest): opened as a tab of its own it could navigate that tab anywhere; in the tab's frame, without
-    allow-top-navigation, it cannot reach the page around it."""
+    allow-top-navigation, it cannot reach the page around it. A download is an attachment that the browser saves
+    instead of rendering, so it can be requested with any destination."""
     from . import artifacts
-    if dest != "iframe":
+    download = qs.get("download") == "1"
+    if not download and dest != "iframe":
         return Response(403, b"An artifact opens in the Artifacts tab of its instance, never on its own.",
                         {"Content-Type": "text/plain; charset=utf-8"})
     try:
-        page = artifacts.page(name, slug)
+        page = artifacts.page(name, qs.get("a", ""))
     except artifacts.Refused as e:
         return Response(404, str(e).encode(), {"Content-Type": "text/plain; charset=utf-8"})
-    return Response(200, page["html"].encode(), {"Content-Type": "text/html; charset=utf-8",
-                                                 "Content-Security-Policy": ARTIFACT_CSP})
+    headers = {"Content-Security-Policy": ARTIFACT_CSP}
+    if download:
+        headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + urllib.parse.quote(page["slug"] + ".html", safe="")
+    return _html(200, page["html"], headers)
 
 
 def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
@@ -1427,6 +1461,8 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
     from .core import instance_root, journal_entries
     if tab in ("files", "file"):
         return _instance_files(name, tab, qs, names, csrf)
+    if tab == "doc":
+        return _document(name, qs.get("path", ""), csrf)
     if tab == "artifacts":
         listing, problem = _artifact_listing(name)
         chosen = qs.get("a") or (listing[0]["slug"] if listing else "")
@@ -1435,7 +1471,7 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
                  "frame": problem or v.artifact_frame(name, shown, chosen)}
         return _html(200, v.artifacts_page(name, parts, chosen, names, csrf))
     if tab == "artifact":
-        return _artifact(name, qs.get("a", ""), req_dest)
+        return _artifact(name, qs, req_dest)
     if tab == "":
         return _html(200, v.instance_summary(name, panel.instance_detail(name), _live(name), names, csrf))
     if tab == "judge":

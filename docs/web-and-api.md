@@ -504,6 +504,11 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   entry or chip opens the panel again.
   **Download** saves the open document's current file from disk, including in earlier chats. Unsaved edits are
   not included.
+  **Pop out** opens the rendered document in a read-only window that follows changes to the saved file.
+  **Download** saves the Markdown file, and **Copy Markdown** copies its text. If the browser blocks the popup,
+  the page opens in a new tab. Edit and comment in the drawer. In the apps, a document's page has the same: the
+  Mac's **Open in New Window** opens a window per document (with Enter Full Screen), the iPhone/iPad's **Pop Out** a
+  sheet (with Full Screen); both read only, following the instance's writes, with **Download** and **Copy Markdown**.
   Switching documents offers Save, Discard, or Stay before changing the address. If you type during Save,
   the editor keeps the newer text, based on the revision just saved.
   A text file an instance sends you (`send_message` with an attachment: `.md`, `.markdown`, `.txt`, `.csv`, `.json` and
@@ -606,10 +611,11 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   the address. In the web drawer, **Pop out** opens `/i/<name>/artifacts?a=<slug>` in a popup window for that instance
   and artifact. **Pop out** again brings that popup forward. If the browser blocks the popup, the link opens the page in a new tab. On that page, **Full screen**
   puts the preview on the whole screen or over the window if the browser lacks full-screen support. Esc or the
-  button leaves full screen. The Mac app's Open in New Window opens an
+  button leaves full screen. **Download** saves the assembled artifact as an HTML file with its content security
+  policy. The Mac app's Open in New Window opens an
   ordinary window per artifact, which enters and leaves full screen from its toolbar button, the green button or
   ⌃⌘F and stays open when it leaves it. The iPhone/iPad app's Pop Out opens a sheet over the app, whose Full Screen
-  opens a full-screen cover. Each is the same sandboxed page made the same way, following the instance's changes as
+  opens a full-screen cover. Both have **Download**, which saves the page shown as `<slug>.html`, its policy first. Each is the same sandboxed page made the same way, following the instance's changes as
   the panel does: the page around the frame asks for the screen, the page itself gains nothing. Each chat (Main and
   every thread) remembers, on the device, the artifact its apps' panel last showed: opening that chat again on a Mac
   or a wide iPad opens the panel on it, and on a phone the panel's Artifacts shows it; going back to the list, or

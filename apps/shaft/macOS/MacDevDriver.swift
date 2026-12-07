@@ -28,6 +28,8 @@ import SwiftUI
 ///     pastefile <path>              paste that file into the composer, as a file copied in Finder
 ///     archived <cid>                open that earlier chat of the chat shown
 ///     windows / shotwindow <title>  log the visible windows / draw the one with that title
+///     in <title> / in main          act on the visible window whose title starts so (a pop out) from here on: button,
+///                                   toolbarmenu, shot; or on the main window again
 ///     menus                         log the menu bar's titles, in order
 ///     tooltips                      log each titlebar/toolbar control's accessibility label and tooltip
 ///     docs                          show or hide the documents, without animation
@@ -132,13 +134,27 @@ enum MacDevDriver {
     }
 
     private static var window: NSWindow? {
-        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(MacRoot.windowID) == true && $0.isVisible }
+        if let target, target.isVisible { return target }
+        return NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(MacRoot.windowID) == true && $0.isVisible }
     }
+
+    /// The window `in <title>` chose, instead of the main one.
+    private static weak var target: NSWindow?
 
     // swiftlint:disable:next cyclomatic_complexity function_body_length
     private static func run(_ verb: String, _ rest: String, state: MacState, model: AppModel, delegate: AppDelegate,
                             dir: URL) async {
         switch verb {
+        case "in":
+            if rest == "main" {
+                target = nil
+                return log("in the main window")
+            }
+            guard let other = NSApp.windows.first(where: { $0.isVisible && $0.title.hasPrefix(rest) }) else {
+                return log("no window \"\(rest)\"")
+            }
+            target = other
+            log("in window \"\(other.title)\"")
         case "activate":
             NSApp.activate(ignoringOtherApps: true)
             window?.makeKeyAndOrderFront(nil)

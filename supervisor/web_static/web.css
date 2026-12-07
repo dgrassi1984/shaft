@@ -413,9 +413,10 @@ form.composer textarea { resize: none; min-height: 2.6rem; max-height: calc(var(
 .newbelow[hidden] { display: none; }
 .icon { display: inline-flex; align-items: center; justify-content: center; opacity: .55; }
 .icon:hover, .icon:focus-visible { opacity: 1; }
-a.icon.small { padding: .15rem .5rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
-              color: var(--text); font-size: .78rem; }   /* a link drawn as button.small icon */
-a.icon.small:hover { border-color: var(--accent); }
+a.icon.small, .docshead > a.small {
+              padding: .15rem .5rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+              color: var(--text); font-size: .78rem; }   /* links drawn as small buttons */
+a.icon.small:hover, .docshead > a.small:hover { border-color: var(--accent); }
 [data-fullscreen-doc][aria-pressed="false"] > svg:last-child,
 [data-fullscreen-doc][aria-pressed="true"] > svg:first-child { display: none; }
 .turn .who { display: flow-root; }           /* its icons stay in the header, not in the message's text */
@@ -452,6 +453,9 @@ aside.docs { min-height: 0; overflow-y: auto; background: var(--panel); border: 
 .doclist .mark { color: var(--accent); font-size: .7rem; }
 .docshead .crumbs { min-width: 0; overflow-wrap: anywhere; }
 .docview { border-top: 1px solid var(--line); padding-top: .4rem; }
+/* A document popped out on a page of its own (web_views.document_popout): the reading column, no drawer rule above */
+.docview.docpopout { border-top: 0; max-width: 75ch; margin: 0 auto; padding: 1rem; }
+.docpopout .doctitle [data-copy-doc] { display: inline-flex; align-items: center; gap: .35rem; white-space: nowrap; }
 .doctitle { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .2rem; }
 .doctitle > b { min-width: 0; overflow-wrap: anywhere; }
 .doctitle > button, .doctitle > form { flex-shrink: 0; }
@@ -517,7 +521,7 @@ form.clearbtn { display: inline; margin: 0; }
      form.drive textarea is listed: its own .82rem rule outranks a bare textarea. */
   input, select, textarea, form.composer textarea, form.docedit textarea, .newdoc input, form.drive textarea { font-size: 16px; }
   /* Fingers: 44 pt targets (Apple's guideline). */
-  button, button.small, button.act, a.icon.small, details.menu > summary, label.pick, .newdoc > summary {
+  button, button.small, button.act, a.icon.small, .docshead > a.small, details.menu > summary, label.pick, .newdoc > summary {
     min-height: 44px; min-width: 44px; padding-top: .45rem; padding-bottom: .45rem; }
   .doclist a, .doccard, .menupages a, .editchip, .tabs a, .docsort a {
     min-height: 44px; display: inline-flex; align-items: center; }
@@ -1252,7 +1256,7 @@ iframe.artifact { display: block; width: 100%; height: calc(100dvh - 12rem); min
   .artpicker select { min-height: 44px; }
 }
 /* Full screen (web.js data-fullscreen): the browser's, or the stage over the window where there is none (iPhone) */
-.artbar { display: flex; justify-content: flex-end; margin-top: .5rem; }
+.artbar { display: flex; justify-content: flex-end; gap: .4rem; margin-top: .5rem; }
 .artstage.is-full { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column;
   padding: max(.5rem, env(safe-area-inset-top)) max(.5rem, env(safe-area-inset-right))
            max(.5rem, env(safe-area-inset-bottom)) max(.5rem, env(safe-area-inset-left)); background: var(--bg); }

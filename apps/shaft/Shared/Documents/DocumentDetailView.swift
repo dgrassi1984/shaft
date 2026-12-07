@@ -3,8 +3,8 @@ import SwiftUI
 
 /// One document: rendered, with its comment threads (open first, resolved folded), what a later write dropped of the
 /// operator's (Restore yours), and its actions: Edit, Select text (↩ Reply into the composer, 💬 Comment on the
-/// selection; on the Mac the page's own text selects in place too), 💬 on the whole document, Download, Delete. In an
-/// earlier chat it only reads.
+/// selection; on the Mac the page's own text selects in place too), 💬 on the whole document, Pop out (a window of its
+/// own on the Mac, a sheet on an iPhone or iPad, with Download), Download, Delete. In an earlier chat it only reads.
 struct DocumentDetailView: View {
     let path: String
     @Environment(DocumentsStore.self) private var docs
@@ -25,6 +25,9 @@ struct DocumentDetailView: View {
     @State private var rendered = ""
     #if os(macOS)
     @State private var pageWidth: CGFloat = 0
+    @Environment(\.openWindow) private var openWindow
+    #else
+    @State private var poppedOut = false
     #endif
 
     private var doc: DocumentDetail? { docs.open?.path == path ? docs.open : nil }
@@ -101,6 +104,13 @@ struct DocumentDetailView: View {
             rendered = RenderedText.plain(text ?? "")
         }
         .refreshable { await docs.load(path) }
+        #if os(iOS)
+        .sheet(isPresented: $poppedOut) {
+            DocumentPopout(path: path, docs: docs)
+                .presentationSizing(.page)
+                .presentationDetents([.large])
+        }
+        #endif
         .sheet(isPresented: $editing) {
             if let doc { DocumentEditor(path: path, text: doc.text, sha: doc.sha).environment(docs) }
         }
@@ -151,7 +161,7 @@ struct DocumentDetailView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         #if os(macOS)
-        InspectorHeader(title: (path as NSString).lastPathComponent, width: pageWidth, buttons: canEdit ? 1 : 0,
+        InspectorHeader(title: (path as NSString).lastPathComponent, width: pageWidth, buttons: canEdit ? 2 : 1,
                         menus: 1, symbol: "chevron.left", label: "Back", action: { dismiss() }) { toolbarActions }
         #else
         ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
@@ -164,6 +174,15 @@ struct DocumentDetailView: View {
             Button { editing = true } label: { Image(systemName: "pencil") }
                 .accessibilityLabel("Edit")
         }
+        #if os(macOS)
+        Button {
+            openWindow(id: DocumentWindowRef.windowID, value: DocumentWindowRef(instance: docs.instance, path: path))
+        } label: { Image(systemName: "macwindow.badge.plus") }
+            .accessibilityLabel("Open in New Window")
+            .help("Open in New Window")
+        #else
+        Button { poppedOut = true } label: { Label("Pop Out", systemImage: "arrow.up.forward.app") }
+        #endif
         Menu {
             if let doc {
                 Button { selecting = true } label: { Label("Select text", systemImage: "selection.pin.in.out") }

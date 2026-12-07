@@ -19,4 +19,15 @@ struct DocumentSaverTests {
         let wrapper = FileWrapper(regularFileWithContents: SavedDocument(data: bytes, name: "plan.md").data)
         #expect(wrapper.regularFileContents == bytes)
     }
+
+    /// An artifact's pop out saves the page it shows: the bytes it holds, under `<slug>.html`, waiting for the panel.
+    @MainActor @Test func anArtifactsPageIsSavedAsItsSlugDotHTML() {
+        let saver = DocumentSaver()
+        let page = Data("<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">".utf8)
+        saver.save(page, name: "chart.html")
+        #expect(saver.file?.name == "chart.html")
+        #expect(saver.file?.data == page)
+        saver.save(page, name: "a/b.html")
+        #expect(saver.file?.name == "a_b.html")
+    }
 }
