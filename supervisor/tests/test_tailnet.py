@@ -127,5 +127,20 @@ class TailnetTest(unittest.TestCase):
         self.assertEqual(tailnet.access("wisp")["not_live"], ["api"])
 
 
+    def test_the_web_access_page_runs_the_verb(self):
+        from supervisor import web_config
+        from supervisor.web_actions import Refused
+        with mock.patch.object(web_config, "_ran", return_value=(200, "ok")) as ran:
+            web_config.run("tailnet", "wisp", {"op": "grant", "what": " box.ts.net:443 "})
+            web_config.run("tailnet", "wisp", {"op": "revoke", "what": "box.ts.net:443"})
+            web_config.run("tailnet", "wisp", {"op": "off"})
+        self.assertEqual([c.args[0] for c in ran.call_args_list],
+                         [["tailnet", "wisp", "grant", "box.ts.net:443"], ["tailnet", "wisp", "revoke", "box.ts.net:443"],
+                          ["tailnet", "wisp", "off"]])
+        for form in ({"op": "grant"}, {"op": "maybe", "what": "a:1"}, {"op": "grant", "what": "--all"}):
+            with self.assertRaises(Refused):
+                web_config.run("tailnet", "wisp", form)
+
+
 if __name__ == "__main__":
     unittest.main()
