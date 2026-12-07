@@ -8,7 +8,7 @@ struct CommentDraft: Identifiable, Equatable {
     var anchor: CommentAnchor?
     var thread: String?
     var editing: CommentPost?
-    /// A new thread on an artifact (always on the whole of it).
+    /// A new thread on an artifact: on the whole of it, or on text selected in its page (`anchor`).
     var onArtifact = false
 
     init(anchor: CommentAnchor?) { self.anchor = anchor }
@@ -269,7 +269,7 @@ struct CommentComposer: View {
     private var title: String {
         if draft.editing != nil { return String(localized: "Edit comment") }
         if draft.thread != nil { return String(localized: "Reply") }
-        if draft.onArtifact { return String(localized: "Comment") }      // the sheet says it is on the whole artifact
+        if draft.onArtifact { return String(localized: "Comment") }      // its quote, or a line saying it is on all of it
         return draft.anchor == nil ? String(localized: "Comment on the document") : String(localized: "Comment")
     }
 
@@ -300,6 +300,7 @@ struct CommentComposer: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 sendButton.compactPrimary()
             }
+            .background { sendShortcut }
             .padding(.horizontal, -Design.Space.gutter)
             .padding(.top, Design.Space.s4)
         }
@@ -323,6 +324,7 @@ struct CommentComposer: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { sendButton }
             }
+            .background { sendShortcut }
             .onAppear(perform: start)
         }
         .presentationDetents([.medium, .large])
@@ -394,6 +396,7 @@ struct CommentComposer: View {
                         .foregroundStyle(Color.textTertiary)
                         .padding(.horizontal, 5)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)                  // the editor's own label says it
                 }
             }
         #else
@@ -412,12 +415,21 @@ struct CommentComposer: View {
             .foregroundStyle(Color.textSecondary)
     }
 
-    /// Sends (or saves) the comment; ⌘↩ from the field, on the Mac and with a keyboard on iPad.
+    /// Sends (or saves) the comment.
     private var sendButton: some View {
         Button(action) { submit() }
-            .keyboardShortcut(.return, modifiers: .command)
             .disabled(busy || empty)
             .help(String(localized: "\(action) (⌘↩)"))
+    }
+
+    /// ⌘↩, on the Mac and with a keyboard on iPad: sends as the button does, and takes the key even while there is
+    /// nothing to send. A disabled button lets it through to the menu bar, where Chat → Send sent the chat's own draft.
+    private var sendShortcut: some View {
+        Button("") { if !busy && !empty { submit() } }
+            .keyboardShortcut(.return, modifiers: .command)
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
     }
 
     private func start() {
