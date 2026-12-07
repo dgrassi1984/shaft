@@ -30,7 +30,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/battery.py` | `Interrupted`, `ExamBroker` | `base`, `items_dir`, `off_path`, `is_off`, `results_path`, `load_items`, `checksum`, `backup`, `exam_dir`, `make_exam_copy`, `make_control`, `run_hidden_tests`, `grade`, `headline`, `truth`, `recall_candidates`, `recall_refresh_why`, `pick_recall`, `make_recall`, `results`, `era`, `order`, `run`, `schedule_lock`, `window`, `due`, `stats_lines`, `recall_by_age`, `report` |
 | `supervisor/bonsai_lora.py` | — | `load_text_model`, `load`, `logits_of`, `make_cache`, `render`, `make_lora_class`, `attach_lora`, `spike`, `train`, `load_adapter`, `generate`, `answers` |
 | `supervisor/bonsai_server.py` | `ThinkingBudget`, `Activity` | `tool_progress_handler`, `exit_if_generation_dies`, `exit_when_idle`, `bound_cache_graphs`, `request_budget`, `main` |
-| `supervisor/broker.py` | `ChatMarked`, `BlockedAddress`, `Broker`, `ReplayBroker` | `tailnet_grants`, `judgment_text`, `judgments_text`, `notify`, `resolve_public`, `check_public`, `html_to_text` |
+| `supervisor/broker.py` | `ChatMarked`, `BlockedAddress`, `Broker`, `ReplayBroker` | `judgment_text`, `judgments_text`, `notify`, `resolve_public`, `check_public`, `html_to_text` |
 | `supervisor/browser.py` | — | `version`, `profile`, `env`, `install`, `describe_install`, `describe`, `startup_note`, `sweep` |
 | `supervisor/calendar.py` | `NotVisible`, `SyncExpired` | `cal_hash`, `handle`, `calendars`, `resolve`, `grant_id`, `parse_when`, `window`, `start_key`, `all_day`, `span`, `events`, `event`, `series`, `sync_now`, `changes`, `by_operator`, `own_response`, `written_by`, `recurrence_text`, `render_row`, `render_event`, `write_times`, `direct_only` |
 | `supervisor/calendar_proposals.py` | — | `create`, `listing`, `expire`, `decide`, `reject` |
@@ -87,7 +87,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/mail.py` | `NotVisible`, `HistoryExpired` | `labels`, `label_id`, `visible`, `get_thread`, `row`, `search`, `history_now`, `history`, `header`, `attachments`, `body_text`, `sender_line`, `render`, `pick_attachment`, `attachment_bytes`, `reply_defaults`, `build_message`, `create_draft`, `update_draft`, `label_message`, `draft_message_id` |
 | `supervisor/mcp_server.py` | — | `handle`, `serve`, `install`, `uninstall`, `command` |
 | `supervisor/meeting_proposals.py` | — | `create`, `drop`, `pending`, `decide` |
-| `supervisor/meeting_upcoming.py` | — | `upcoming`, `read` |
+| `supervisor/meeting_upcoming.py` | — | `upcoming`, `join_url`, `read` |
 | `supervisor/meetings.py` | `Error`, `Invalid`, `Missing`, `Conflict`, `TooLarge` | `create`, `get`, `list_meetings`, `counts`, `update`, `change_grant`, `delete`, `delete_audio`, `upload_status`, `put_chunk`, `finish`, `name_from_calendar`, `link_event`, `file_from_calendar`, `set_progress`, `set_state`, `tell_operator`, `reprocess`, `requeue_waiting`, `recover_processing`, `complete_processing`, `deliver_owed`, `is_published`, `has_transcript`, `detail`, `markdown_document`, `import_audio`, `command` |
 | `supervisor/meetings_access.py` | `NotVisible` | `visible`, `search`, `render_page` |
 | `supervisor/meetings_delete.py` | — | `delete` |
@@ -100,7 +100,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/nightreplay.py` | `Meter` | `path`, `rows`, `night_of`, `eligible`, `due`, `picks`, `original_cost`, `hint_text`, `judge_model`, `run`, `record_failure`, `record_text`, `stats_lines` |
 | `supervisor/opconfig.py` | `Refused` | `backend_label`, `backend`, `model_choices`, `base_url_for`, `model_efforts`, `effort_choices`, `fields`, `voice_mode`, `coupled`, `set_values`, `drive`, `set_drive`, `config_command`, `drive_command` |
 | `supervisor/opsecrets.py` | — | `command` |
-| `supervisor/order.py` | `Refused`, `Missing` | `threads`, `set_thread_pin`, `instances`, `move_instance`, `pinned_threads`, `thread_pins_rev`, `instance_rev`, `pins`, `pinned`, `set_pin` |
+| `supervisor/order.py` | `Refused`, `Missing` | `threads`, `hand_ordered`, `move_thread`, `sort_threads_by_update`, `thread_order_rev`, `set_thread_pin`, `instances`, `move_instance`, `pinned_threads`, `thread_pins_rev`, `instance_rev`, `pins`, `pinned`, `set_pin` |
 | `supervisor/orders.py` | — | `path`, `checks_path`, `listing`, `clean`, `in_force`, `add`, `added`, `drop`, `line`, `corrections`, `case`, `check`, `log_check`, `refusal`, `shown`, `violations` |
 | `supervisor/outcomes.py` | — | `records`, `draft_records`, `delivery_lines`, `record_text`, `lines`, `offer_lines` |
 | `supervisor/panel.py` | — | `cached`, `jsonl`, `judge_usd`, `codex_rate`, `claude_rate`, `costs`, `judgments`, `traits`, `template_merges`, `journal_heading`, `instance_detail`, `probation_events`, `changes`, `trials`, `trial_progress`, `battery_status`, `evals`, `surprise_summary`, `log_tail`, `services_detail`, `scheduled_runs`, `extras`, `pause_alert`, `provider_alerts`, `alerts`, `model_down_problem`, `log_alert_id`, `transcripts`, `transcript_summary`, `transcript_lines`, `dismissed`, `dismiss` |
@@ -119,7 +119,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/questions.py` | — | `validate_choices`, `validate_answer`, `reply_text`, `answers`, `save_answers` |
 | `supervisor/recap.py` | `RecapError` | `redact`, `context`, `ask`, `load`, `write`, `start`, `running`, `command` |
 | `supervisor/redact.py` | — | `instance_values`, `secret_values`, `scrub`, `marks`, `scrub_mind` |
-| `supervisor/reminders.py` | `Refused` | `store_lock`, `parse_time`, `fire_at`, `public`, `create`, `get`, `listing`, `counts`, `update`, `snooze`, `finish`, `reopen`, `fire_due`, `reminder_url`, `reminder_of` |
+| `supervisor/reminder_threads.py` | — | `run_pass`, `start`, `thread_id` |
+| `supervisor/reminders.py` | `Refused` | `store_lock`, `parse_time`, `fire_at`, `public`, `create`, `get`, `listing`, `counts`, `update`, `snooze`, `finish`, `reopen`, `claim_untold`, `fire_due`, `reminder_url`, `reminder_of` |
 | `supervisor/reply_links.py` | — | `records`, `record` |
 | `supervisor/runner.py` | `Busy`, `Presence`, `RunRefused`, `Turn`, `Warm` | `run_lock`, `busy_with`, `judge_ok`, `spawn_recover`, `model_server`, `sharing_model`, `request_yield`, `replying`, `Reply`, `open_conversations`, `is_busy`, `enforce_journal`, `enforce_core`, `run_agent`, `rebuild_env`, `agent_command`, `stage_docs`, `end_all_runs`, `stop_runs_on_signal`, `regate_held`, `regate_all`, `run_conversation`, `warm_pids`, `end_warm` |
 | `supervisor/sandbox.py` | — | `user_folder`, `profile`, `protected_code`, `run_profile`, `job_profile`, `agent_env`, `wrap` |
@@ -130,6 +131,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/shortcuts.py` | `ShortcutError` | `present`, `parse`, `available`, `resolve`, `run`, `as_text`, `extension` |
 | `supervisor/speakers.py` | — | `known_names`, `complete_processing`, `name_label`, `merge_labels`, `clip`, `list_people`, `rename`, `forget`, `delete_meeting`, `command` |
 | `supervisor/surprise.py` | — | `flag`, `kind_of`, `episodes`, `events`, `recurrence`, `cycles`, `baseline`, `report`, `command`, `inward`, `fold`, `ledger`, `disposition`, `disposition_text`, `p2_class`, `stats_lines`, `write_ledger`, `coin_comparison`, `m5_report`, `m5_command` |
+| `supervisor/tailnet.py` | — | `parse`, `host_port`, `now`, `not_live`, `keys_for`, `access`, `change`, `command` |
 | `supervisor/talk_input.py` | `Draft` | `enter_sequences`, `other_modified_keys` |
 | `supervisor/talk_stats.py` | `Stats` | — |
 | `supervisor/talk_ui.py` | `Client` | `main` |
@@ -146,9 +148,10 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_app_api.py` | `StubApns`, `AppTest`, `ChoiceAnswerTest`, `CyclesTest`, `AuthTest`, `PairingTest`, `FeedTest`, `LongPollTest`, `SendTest`, `SeenTest`, `FeedbackTest`, `DocsTest`, `PushTest`, `FixturesTest` | `turn`, `html_keys`, `json_keys`, `write_or_check_fixtures` |
 | `supervisor/tests/test_app_api_delete.py` | `DeleteInstanceTest`, `SetupModelsTest` | — |
 | `supervisor/tests/test_app_api_live_state.py` | `LiveStateTest`, `PausedSidebarTest` | — |
-| `supervisor/tests/test_app_api_settings.py` | `SettingsTest` | — |
+| `supervisor/tests/test_app_api_settings.py` | `SettingsTest`, `SupervisorSettingsTest` | — |
 | `supervisor/tests/test_app_api_setup.py` | `SetupTest`, `CreateTest`, `DrivesTest`, `SecretTest`, `TelegramTest`, `ProviderTest`, `AutonomyTest`, `AccessTest`, `HelloTest`, `BearerTest`, `LocalOnlyTest`, `UnpairedMeanwhileTest`, `SetupFixturesTest` | — |
 | `supervisor/tests/test_app_icons.py` | `AppIconsTest` | — |
+| `supervisor/tests/test_app_location.py` | `AppLocationTest` | — |
 | `supervisor/tests/test_app_updates.py` | `AppUpdatesTest` | — |
 | `supervisor/tests/test_app_version.py` | `AppVersionTest` | — |
 | `supervisor/tests/test_app_wording.py` | `AppWordingTest` | `offenders` |
@@ -175,6 +178,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_carplay_handlers.py` | `CarPlayHandlersTest` | — |
 | `supervisor/tests/test_change_outcomes.py` | `ChangeOutcomesTest` | — |
 | `supervisor/tests/test_channel_stream.py` | `ChannelStreamTest` | `chunks` |
+| `supervisor/tests/test_chat_tailnet_user_none.py` | `TailnetUserNoneTest` | — |
 | `supervisor/tests/test_chat_threads.py` | `ThreadsTest` | — |
 | `supervisor/tests/test_chat_threads_appapi.py` | `ThreadsAppTest` | — |
 | `supervisor/tests/test_chat_threads_server.py` | `ServerThreadsTest` | — |
@@ -330,6 +334,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_recap.py` | `RecapCase`, `Context`, `Ask`, `Store`, `Costs`, `Panel` | — |
 | `supervisor/tests/test_record_ledgers.py` | `RecordLedgersTest` | — |
 | `supervisor/tests/test_redact.py` | `RedactTest`, `RunnerHookTest`, `RedactVerbTest`, `IdentitiesAreNotSecretsTest` | — |
+| `supervisor/tests/test_reminder_threads.py` | `ReminderThreadsTest` | — |
 | `supervisor/tests/test_reminders.py` | `RemindersTest` | `iso` |
 | `supervisor/tests/test_reply_target.py` | `ReplyTargetTest` | — |
 | `supervisor/tests/test_respace_template.py` | `RespaceTest` | — |
@@ -361,6 +366,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_surprise_judge.py` | `SurpriseJudgeTest` | — |
 | `supervisor/tests/test_surprise_ledger.py` | `LedgerTest` | — |
 | `supervisor/tests/test_surprise_rules.py` | `FlagTest`, `BaselineTest` | — |
+| `supervisor/tests/test_tailnet.py` | `TailnetTest` | — |
 | `supervisor/tests/test_talk_input.py` | `DraftKeys`, `PromptKeys`, `QueuedMessages` | `fed` |
 | `supervisor/tests/test_talk_status.py` | `StatusLineTest`, `UsageEventTest` | — |
 | `supervisor/tests/test_telegram.py` | `FakeBotAPI`, `PlannedStatusTest`, `TelegramTest`, `ReplyIdentityTest`, `MarkdownTest`, `ToldTheyCanReachOperatorTest` | — |

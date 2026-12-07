@@ -501,3 +501,57 @@ class SettingsTest(AppTest):
 
 
 ORIGINAL_GUARD = actions.service_guard
+
+
+class SupervisorSettingsTest(AppTest):
+    """/app/v1/supervisor/settings: the web UI's Settings page for the apps. The listing is `shaft settings --json` in
+    its own process; a save is `shaft settings set|unset --from-web` with compare-and-set on what the app showed."""
+    LISTING = {"settings": [{"name": "SHAFT_TAILNET_GRANTS", "value": "{}", "source": "default", "default": "{}",
+                             "help": "tailnet hosts", "group": "Runs and conversations",
+                             "services": ["runs", "api", "web"], "web": True, "in_file": None, "not_live": [],
+                             "env": None, "kind": "text", "choices": []}],
+               "file": "/x/.supervisor/settings.env"}
+
+    def setUp(self):
+        super().setUp()
+        self.ran: list[list[str]] = []
+        self.answer = (True, "saved SHAFT_TAILNET_GRANTS in settings.env · not live yet: restart api (shaft api restart)")
+        done = mock.Mock(returncode=0, stdout=json.dumps(self.LISTING), stderr="")
+        for p in (mock.patch("subprocess.run", return_value=done),
+                  mock.patch.object(actions, "run_now", side_effect=lambda args, *a, **k: (self.ran.append(args),
+                                                                                            self.answer)[1])):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def post(self, body):
+        return self.api("/app/v1/supervisor/settings", "POST", body)
+
+    def test_listing(self):
+        self.assertEqual(self.get("/app/v1/supervisor/settings"), self.LISTING)
+
+    def test_set_and_unset_run_the_verb_from_the_web_with_what_the_app_saw(self):
+        value = '{"wisp": ["box.ts.net:443"]}'
+        r = self.post({"key": "SHAFT_TAILNET_GRANTS", "value": value, "saw": None})
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(json.loads(r.body)["said"], self.answer[1])
+        self.assertEqual(self.ran[-1], ["settings", "set", f"SHAFT_TAILNET_GRANTS={value}", "--from-web",
+                                        "--expect-unset", "SHAFT_TAILNET_GRANTS"])
+        self.post({"key": "SHAFT_TAILNET_GRANTS", "value": None, "saw": value})
+        self.assertEqual(self.ran[-1], ["settings", "unset", "SHAFT_TAILNET_GRANTS", "--from-web", "--expect",
+                                        f"SHAFT_TAILNET_GRANTS={value}"])
+
+    def test_a_refused_save_is_409_with_the_fresh_listing(self):
+        self.answer = (False, "refused: SHAFT_TAILNET_GRANTS changed since you looked")
+        r = self.post({"key": "SHAFT_TAILNET_GRANTS", "value": "{}", "saw": None})
+        self.assertEqual(r.status, 409)
+        body = json.loads(r.body)["error"]
+        self.assertEqual((body["code"], body["message"]), ("refused", "SHAFT_TAILNET_GRANTS changed since you looked"))
+        self.assertEqual(body["settings"], self.LISTING["settings"])
+
+    def test_bad_bodies_run_nothing(self):
+        for body in ({}, {"key": "SHAFT_X", "value": "1"}, {"key": "PATH", "value": "1", "saw": None},
+                     {"key": "SHAFT_X", "value": 1, "saw": None}, {"key": "SHAFT_X", "value": "a\nb", "saw": None},
+                     {"key": "SHAFT_X", "value": "1", "saw": None, "extra": 1}):
+            with self.subTest(body=body):
+                self.assertEqual(self.post(body).status, 400)
+        self.assertEqual(self.ran, [])

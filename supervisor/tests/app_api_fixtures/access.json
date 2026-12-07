@@ -58,6 +58,25 @@
     }
   ],
   "shortcuts_problem": null,
+  "tailnet": {
+    "hosts": [
+      {
+        "host": "box.tail-net.ts.net",
+        "port": 443,
+        "keys": [
+          "box-ro"
+        ]
+      },
+      {
+        "host": "lab.tail-net.ts.net",
+        "port": 8443,
+        "keys": []
+      }
+    ],
+    "not_live": [],
+    "problem": null,
+    "editable": true
+  },
   "google_accounts": [
     {
       "alias": "work",

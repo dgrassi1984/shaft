@@ -33,7 +33,7 @@ from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import judge, redact
+from . import judge, redact, tailnet
 from .core import NETWORK_ERRORS, NO_FALLBACK, any_model, fallback_model, jsonl_lines, knob, whole
 
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36"
@@ -60,27 +60,7 @@ OPERATOR_DAILY_LIMIT, _ = knob(
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 
 
-def tailnet_grants(s: str) -> dict[str, frozenset[tuple[str, int]]]:
-    """SHAFT_TAILNET_GRANTS: {"<instance>": ["<host>:<port>", …]} -> {instance: {(host, port), …}}."""
-    grants = json.loads(s)
-    if not isinstance(grants, dict):
-        raise ValueError('must be a JSON object: {"<instance>": ["<host>:<port>", …]}')
-    out = {}
-    for name, hosts in grants.items():
-        if not NAME_RE.match(str(name)) or not isinstance(hosts, list):
-            raise ValueError(f'must be {{"<instance>": ["<host>:<port>", …]}}, not {name!r}: {hosts!r}')
-        pairs = set()
-        for h in hosts:
-            if not isinstance(h, str):
-                raise ValueError(f"{h!r} is not host:port (e.g. box.tailnet-name.ts.net:443)")
-            host, _, port = h.rpartition(":")
-            host = host.removesuffix(".").lower()
-            if (not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*", host)
-                    or not port.isdigit() or not 0 < int(port) < 65536):
-                raise ValueError(f"{h!r} is not host:port (e.g. box.tailnet-name.ts.net:443)")
-            pairs.add((host, int(port)))
-        out[name] = frozenset(pairs)
-    return out
+tailnet_grants = tailnet.parse   # SHAFT_TAILNET_GRANTS's parser (tailnet.py, which `shaft tailnet` edits)
 
 
 # The one exception to "nothing of the operator's is reachable": a tailnet host:port the operator grants one instance,

@@ -23,7 +23,7 @@ from .web_pages import Html, h, join
 
 WHO = "web"
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat",
-         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "location", "battery-switch", "channel", "orders-add", "orders-drop")
+         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "location", "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
 
 
@@ -133,6 +133,13 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if form.get("op") not in ("on", "off"):
             raise Refused("location on or off?")
         return _ran(["location", name, form["op"]])
+    if verb == "tailnet":
+        op, what = form.get("op", ""), form.get("what", "").strip()
+        if op == "off":
+            return _ran(["tailnet", name, "off"])
+        if op not in ("grant", "revoke") or not what or what.startswith("-"):
+            raise Refused("tailnet grant or revoke needs a host:port")
+        return _ran(["tailnet", name, op, what])
     if verb == "claude-notes":
         if form.get("op") not in ("on", "off"):
             raise Refused("notes from Claude on or off?")
@@ -866,6 +873,29 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
                f"{'Stop' if location_on else 'Let'} {n} {'seeing' if location_on else 'see'} where you are?",
                {"name": n, "op": "off" if location_on else "on"}, cls="small")])
 
+    tn = a.get("tailnet") or {"hosts": [], "not_live": [], "problem": None, "editable": True}
+    tailnet_rows = [h('<li>{hp} <span class="dim">· {k}</span> {b}</li>', hp=f"{r['host']}:{r['port']}",
+                      k=f"keys: {', '.join(r['keys'])}" if r["keys"] else "no key names this host: its requests are "
+                                                                            "refused until one does",
+                      b=button("tailnet", "Revoke", f"Stop {n} calling {r['host']}:{r['port']}?",
+                               {"name": n, "op": "revoke", "what": f"{r['host']}:{r['port']}"}, cls="small")
+                      if tn["editable"] else "")
+                    for r in tn["hosts"]]
+    tailnet_access = join([
+        h('<p>{n} may call these hosts of your tailnet through http_request, and only with one of its keys that names '
+          'the host; its sandbox never reaches them.</p>', n=n),
+        h('<ul class="lines">{r}</ul>', r=join(tailnet_rows)) if tailnet_rows else h('<p class="dim">none</p>'),
+        h('<form class="act" data-post="/action/tailnet" data-confirm="Let {n} call this host of your tailnet (with '
+          'one of its keys)?"{a}><input type="hidden" name="name" value="{n}"><input type="hidden" name="op" '
+          'value="grant"><input name="what" placeholder="box.tailnet-name.ts.net:443" aria-label="host:port" '
+          'required size="40"><button type="submit" class="small">Grant</button></form>', n=n,
+          a=post_attrs("Access", actions.RUN_NOW_S)) if tn["editable"] else
+        h('<p class="dim">SHAFT_TAILNET_GRANTS is set in the environment, which wins over the settings file: change '
+          'it there.</p>'),
+        h('<p class="warn">{p}</p>', p=tn["problem"]) if tn["problem"] else Html(""),
+        h('<p class="dim">Saved, not live yet in {s}: restart it (Services) for conversations; cycles read it when '
+          'they start.</p>', s=", ".join(tn["not_live"])) if tn["not_live"] else Html("")])
+
     unfiled_op = "revoke" if {"account": None} in a.get("meetings", []) else "grant"
     unfiled = h('<ul class="lines"><li>Unfiled meetings {b}</li></ul>',
                 b=button("meetings", unfiled_op.title(), f"{unfiled_op.title()} access to unfiled meetings for {n}?",
@@ -911,6 +941,7 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
                     ("jobs", "Scheduled jobs (shaft jobs)", jobs)])
     last = panels([("share", "Shared folders (shaft share)", share),
                    ("shortcuts", "Your Shortcuts it may run (shaft shortcuts)", shortcut_access),
+                   ("tailnet", "Your tailnet hosts it may call (shaft tailnet)", tailnet_access),
                    ("battery-switch", "Capability battery", battery),
                    ("", "Its own keys (shaft secret): names only", join([keys, h(
                        '<p class="dim">Set or delete a key in your terminal: <code>shaft secret {n} set &lt;key&gt; '
@@ -943,7 +974,7 @@ def access(name: str) -> dict:
     from .core import event_threads_enabled, location_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, read_secrets, meetings_grants, shared_folders)
-    from . import channel
+    from . import channel, tailnet
     cap = cloudllm.daily_cap(name)
     now, why = channel.route(name)
     accounts = google.accounts()
@@ -955,7 +986,7 @@ def access(name: str) -> dict:
             "mail": mail_grants(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
-            "location": location_enabled(name), **_shortcuts(name),
+            "location": location_enabled(name), **_shortcuts(name), "tailnet": tailnet.access(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},
             "battery_off": battery.off_path(name).exists(),
