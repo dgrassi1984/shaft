@@ -1531,7 +1531,7 @@ def _settings_listing() -> dict:
         listing, r = None, None
     if not isinstance(listing, dict) or "settings" not in listing:
         said = ((r.stderr or r.stdout).strip()[-300:] if r else "") or "no answer"
-        raise Refusal(503, "unavailable", f"shaft settings --json failed: {said}")
+        raise Refusal(503, "unavailable", f"The supervisor's settings could not be listed: {said}")
     return {"settings": listing["settings"], "file": listing["file"]}
 
 
@@ -1560,7 +1560,7 @@ def _set_supervisor_setting(req: Request) -> Response:
     if row is None:
         raise Refusal(400, "bad_request", f"{key} is not a supervisor setting.")
     if not row["web"]:
-        raise Refusal(409, "refused", f"{key} is set from a terminal only (shaft settings set {key}=…).", **listing)
+        raise Refusal(409, "refused", f"{key} is set on the server Mac's terminal only.", **listing)
     expect = ["--expect", f"{key}={saw}"] if saw is not None else ["--expect-unset", key]
     args = ["settings", "set", f"{key}={value.strip()}"] if value is not None else ["settings", "unset", key]
     log(f"{_who(req)}: operator {'set' if value is not None else 'unset'} {key}")

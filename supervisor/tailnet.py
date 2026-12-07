@@ -129,8 +129,8 @@ def change(name: str, action: str, what: str = "", who: str = "operator") -> str
     text = _text(grants)
     settings.set_values({KEY: None if text == "{}" else text}, expect={KEY: raw}, who=who)
     late = not_live()
-    return said + (f" · not live yet in {', '.join(late)}: restart "
-                   + ", ".join(settings.RESTART[s] for s in late) + "; cycles read it when they start" if late else "")
+    return said + (f" · not live yet in {', '.join(late)}: restart " + settings._restart_text(late)
+                   + "; cycles read it when they start" if late else "")
 
 
 def command(target: str | None = None, action: str | None = None, what: str | None = None) -> int:

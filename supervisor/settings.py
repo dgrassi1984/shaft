@@ -213,7 +213,9 @@ def listing() -> list[dict]:
 
 # -- `shaft settings` -----------------------------------------------------------------------------------------------
 def _restart_text(services: list[str]) -> str:
-    return ", ".join(f"{s} ({RESTART[s]})" for s in services)
+    """The services to restart, with their terminal commands; in an app's words (core.say), the apps' own place."""
+    return core.say(", ".join(f"{s} ({RESTART[s]})" for s in services),
+                    ", ".join(services) + " (the app's Settings › Server restarts api and the scheduler)")
 
 
 def command(action: str | None, items: list[str], expect: list[str], expect_unset: list[str], as_json: bool = False,
