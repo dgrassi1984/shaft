@@ -663,3 +663,18 @@ async function click(href, popout = "", blocked = false) {
         self.assertEqual(doc_comments._rel("notes/artifacts/board"), "notes/artifacts/board/")
         self.assertEqual(doc_comments.copy_path("plan.md"), "notes/comments/plan.md")
 
+
+    def test_the_apps_side_panel_loads_each_artifact_it_is_switched_to(self):
+        """Bug 2026-12-08: with an artifact open in the apps' side panel, opening another (a pinned one in the sidebar)
+        span forever. The panel replaces its path [A] with [B] and NavigationStack keeps the destination's view, so a
+        load that ran once per view never asked for B. Each artifact is its own view (`.id(slug)`) and loads on its slug
+        (`.task(id: slug)`); the web view reloads on slug and version. Seen live with DevServer/mac-artifact-switch.drive."""
+        apps = Path(__file__).resolve().parents[2] / "apps/shaft/Shared/Artifacts"
+        panel = (apps / "ArtifactsPanel.swift").read_text()
+        destination = re.search(r"\.navigationDestination\(for: String\.self\) \{ slug in(.*?)\n            \}", panel, re.S)
+        self.assertIsNotNone(destination)
+        self.assertIn(".id(slug)", destination.group(1))
+        self.assertIn(".task(id: slug) { await artifacts.load(slug) }", panel)
+        self.assertNotRegex(panel, r"\.task \{ await artifacts\.load\(slug\) \}")
+        web = (apps / "ArtifactWebView.swift").read_text()
+        self.assertIn("page.slug", web.split("func load(_ page: ArtifactPage")[1].split("}")[0])
