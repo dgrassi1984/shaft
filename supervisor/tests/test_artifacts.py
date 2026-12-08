@@ -677,4 +677,6 @@ async function click(href, popout = "", blocked = false) {
         self.assertIn(".task(id: slug) { await artifacts.load(slug) }", panel)
         self.assertNotRegex(panel, r"\.task \{ await artifacts\.load\(slug\) \}")
         web = (apps / "ArtifactWebView.swift").read_text()
-        self.assertIn("page.slug", web.split("func load(_ page: ArtifactPage")[1].split("}")[0])
+        reload = web.split("func load(_ page: ArtifactPage")[1].split("}")[0]
+        self.assertIn("page.slug", reload)
+        self.assertIn("page.version", reload)
