@@ -78,4 +78,26 @@ struct ArtifactsStoreTests {
         #expect(store.error == nil)
         #expect(store.stale?.hasPrefix("Not refreshed") == true)
     }
+
+    /// Review of the side panel's artifact switch (2026-12-08): opening another artifact kept the warning said of the
+    /// one before ("not there any more"), shown over the new page until the next poll.
+    @Test func anotherArtifactDropsTheWarningOfTheOneBefore() async throws {
+        let pageUp = Atomic<Bool>(false)
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/artifacts/wisp": return .json(200, Self.list)
+            default:
+                return pageUp.load(ordering: .relaxed) ? .json(200, Self.page) : .json(404, #"{"error":"not_found","message":"no"}"#)
+            }
+        }
+        let store = ArtifactsStore(client: server.client, instance: "wisp")
+        await store.refresh()
+        await store.load("gone")
+        await store.follow()
+        #expect(store.stale != nil)
+        pageUp.store(true, ordering: .relaxed)
+        await store.load("board")
+        #expect(store.open?.slug == "board")
+        #expect(store.stale == nil)
+    }
 }

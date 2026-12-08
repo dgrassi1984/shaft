@@ -17,6 +17,8 @@ public final class ArtifactsStore: CommentWriting {
     /// The page being fetched, so a poll never asks for it again while an answer is on its way (two answers could
     /// land out of order: a late failure over a page already shown).
     @ObservationIgnored private var loading: String?
+    /// Which fetch set `loading`: a cancelled fetch of the same slug (A → B → A) ending late never clears a newer one's.
+    @ObservationIgnored private var loadingTurn = 0
 
     public init(client: APIClient, instance: String, cid: String? = nil) {
         self.client = client
@@ -38,14 +40,18 @@ public final class ArtifactsStore: CommentWriting {
             requestedSlug = slug
             open = nil
             error = nil
+            stale = nil             // what was said of the artifact before (gone, not refreshed) is not this one's
         }
+        loadingTurn += 1
+        let turn = loadingTurn
         loading = slug
-        defer { if loading == slug { loading = nil } }
+        defer { if loadingTurn == turn { loading = nil } }
         do {
             let page = try await client.artifactPage(instance, slug: slug)
             guard requestedSlug == slug, !Task.isCancelled else { return }
             open = page
             error = nil
+            stale = nil
         } catch {
             guard requestedSlug == slug, !Task.isCancelled, let apiError = APIError.from(error) else { return }
             if open?.slug == slug {

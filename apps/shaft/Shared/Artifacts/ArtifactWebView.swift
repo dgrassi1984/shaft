@@ -53,7 +53,7 @@ struct ArtifactWebView {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-        private var loadedVersion: String?
+        private var loadedPageKey: String?
         private var awaitingInitialLoad = false
         private let openLink: (URL) -> Void
         var onSelection: ((CommentAnchor?) -> Void)?
@@ -76,8 +76,9 @@ struct ArtifactWebView {
         }
 
         func load(_ page: ArtifactPage, in view: WKWebView) {
-            guard loadedVersion != page.version else { return }
-            loadedVersion = page.version
+            let pageKey = "\(page.slug)\n\(page.version)"
+            guard loadedPageKey != pageKey else { return }
+            loadedPageKey = pageKey
             awaitingInitialLoad = true
             view.loadHTMLString(page.html, baseURL: nil)
         }

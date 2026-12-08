@@ -1,0 +1,14 @@
+# Open artifact chart in the side panel, then table, as a click on a pinned artifact does with one already open:
+# `second` must show the table page, not a spinner (it span forever when the panel kept the first one's view).
+# Runs behind other apps' windows. Needs artifacts `chart` and `table` in the fixture's tundra
+# (notes/artifacts/<slug>/index.html).
+wait 5
+open tundra
+wait 3
+artifact chart
+wait 4
+shot first
+artifact table
+wait 6
+shot second
+quit

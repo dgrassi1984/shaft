@@ -49,6 +49,8 @@ struct ArtifactsPanel: View {
             .navigationTitle("Artifacts")
             .navigationDestination(for: String.self) { slug in
                 ArtifactDetail(slug: slug, artifacts: artifacts)
+                    // NavigationStack reuses the destination when [A] becomes [B]. A new view starts the load, selection, and comments fresh.
+                    .id(slug)
             }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -246,7 +248,7 @@ private struct ArtifactDetail: View {
                     .presentationDetents([.large])
             }
             #endif
-            .task { await artifacts.load(slug) }
+            .task(id: slug) { await artifacts.load(slug) }
             // Shown at this version: no longer "changed" on this device (ArtifactsSeen). A new version drops the
             // selection the old one reported: its quote may not be on the page any more.
             .onChange(of: artifacts.open?.version) { selection = nil }
