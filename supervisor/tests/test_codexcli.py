@@ -242,10 +242,11 @@ for line in sys.stdin:
             f.write(json.dumps(dict(environment=dict(os.environ), argv=sys.argv))+'\n')
     elif method == 'account/rateLimits/read':
         # As Codex reports them: primary the 5-hour window, secondary the weekly one.
+        rate = json.loads(Path(__file__).with_suffix('.json').read_text())
         send(dict(id=value['id'], result=dict(rateLimits=dict(
             primary=dict(usedPercent=40, windowDurationMins=300, resetsAt=111),
-            secondary=dict(usedPercent=scenario.get('weekly', 6), windowDurationMins=scenario.get('window', 10080),
-                           resetsAt=12345)))))
+            secondary=dict(usedPercent=rate.get('weekly', 6), windowDurationMins=rate.get('window', 10080),
+                           resetsAt=rate.get('resets_at', int(time.time()) + 3600))))))
     elif method == 'thread/start':
         threads += 1
         thread = 'thread-'+str(threads)
@@ -863,14 +864,45 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual((self.home / "config.toml").read_text(), "")
 
     def test_weekly_cap(self):
-        self.use(weekly=85)
-        with self.assertRaisesRegex(codex.CodexFailure, "weekly cap"):
+        reset = int(time.time()) + 3600
+        self.use(weekly=85.2, resets_at=reset)
+        with self.assertRaisesRegex(codex.CodexFailure, "^weekly cap") as caught:
             self.channel.complete(body())
-        weekly = {"used_percent": 85, "window_mins": 10080, "resets_at": 12345}
+        reason = caught.exception.reason
+        self.assertIn("85% of the ChatGPT plan's weekly allowance", reason)
+        self.assertIn("SHAFT stops calls at 85%", reason)
+        # The tester's "weekly cap" with 15% left read as ChatGPT's own limit: the reason names SHAFT's stop and
+        # both ways to raise it, since the app shows the runs service's wording.
+        self.assertIn("shaft settings set SHAFT_CODEX_WEEKLY_PCT=100", reason)
+        self.assertIn("Settings → Supervisor → Codex", reason)
+        self.assertIn("resets " + time.strftime("%a %d %b %H:%M", time.localtime(reset)), reason)
+        weekly = {"used_percent": 85.2, "window_mins": 10080, "resets_at": reset}
         # The cap reads the weekly window; the 5-hour one is kept beside it for the Usage pane.
         self.assertEqual(codex.rate_limit(), {**weekly, "windows": [
             {"used_percent": 40, "window_mins": 300, "resets_at": 111}, weekly]})
         self.assertFalse(self.requests("thread/start"))
+
+    def test_expired_cached_weekly_cap_refreshes_before_next_turn(self):
+        first = body()
+        reply = self.channel.complete(first)
+        next_turn = self.extend(first, reply, users=["next"])
+        expired = {"used_percent": 90, "window_mins": 10080, "resets_at": time.time() - 60}
+        for count, options, failure in (
+                (2, {"weekly": 10}, None),
+                (3, {"weekly": 90}, "^weekly cap"),
+                (4, {"window": 300}, "^Codex weekly rate limit unavailable$")):
+            with self.subTest(options=options):
+                codex.STATE.rate = expired
+                self.use(**options)
+                if failure is None:
+                    reply = self.channel.complete(next_turn)
+                    self.assertEqual(assistant(reply)["content"], "done")
+                    next_turn = self.extend(next_turn, reply, users=["again"])
+                else:
+                    with self.assertRaisesRegex(codex.CodexFailure, failure):
+                        self.channel.complete(next_turn)
+                self.assertEqual(len(self.requests("account/rateLimits/read")), count)
+        self.assertEqual(len(self.requests("turn/start")), 2)
 
     def test_missing_weekly_window_fails_closed(self):
         self.use(window=300)

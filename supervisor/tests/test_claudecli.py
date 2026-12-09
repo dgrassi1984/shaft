@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from supervisor import claudecli as claude, planchannel
+from supervisor import claudecli as claude, core, planchannel
 from supervisor.tests.test_grokcli import assistant, png_image
 from supervisor.tests.test_planbridge import require_sockets
 
@@ -285,8 +285,13 @@ class ChannelTest(unittest.TestCase):
         with mock.patch.object(planchannel, 'SUP_DIR', self.root):
             planchannel.save_rate(None, 'claudecode')
             self.assertEqual(json.loads((self.root / 'claudecode_rate.json').read_text()), expected)
-        with self.assertRaisesRegex(planchannel.ChannelFailure, 'weekly cap'):
+        with self.assertRaisesRegex(planchannel.ChannelFailure, '^weekly cap') as caught:
             self.channel.complete(body(body()['messages'] + [assistant(reply), {'role': 'user', 'content': 'next'}]))
+        reason = caught.exception.reason
+        self.assertIn("87% of the Claude plan's weekly allowance", reason)
+        self.assertIn('SHAFT stops calls at 85%', reason)
+        self.assertIn('shaft settings set SHAFT_CLAUDE_WEEKLY_PCT=100', reason)
+        self.assertIn('resets ' + time.strftime('%a %d %b %H:%M', time.localtime(weekly['resets_at'])), reason)
         self.assertEqual(len([r for r in self.wire() if r.get('type') == 'user']), 1)
 
     def test_weekly_cap_past_its_reset_no_longer_blocks(self):
@@ -294,9 +299,24 @@ class ChannelTest(unittest.TestCase):
         # new session can observe the new window.
         claude.STATE.rate = {'used_percent': 90, 'window_mins': 10080, 'resets_at': time.time() - 60}
         self.assertEqual(assistant(self.channel.complete(body()))['content'], 'hello')
-        claude.STATE.rate = {'used_percent': 90, 'window_mins': 10080, 'resets_at': time.time() + 3600}
-        with self.assertRaisesRegex(planchannel.ChannelFailure, 'weekly cap'):
+        reset = time.time() + 3600
+        claude.STATE.rate = {'used_percent': 90, 'window_mins': 10080, 'resets_at': reset}
+        with core.app_wording(), self.assertRaisesRegex(planchannel.ChannelFailure, '^weekly cap') as caught:
             claude.Channel('example', 'example', mock.Mock()).complete(body())
+        reason = caught.exception.reason
+        self.assertIn("90% of the Claude plan's weekly allowance", reason)
+        self.assertIn('SHAFT_CLAUDE_WEEKLY_PCT', reason)
+        self.assertIn('Settings → Supervisor → Claude', reason)
+        self.assertIn('resets ' + time.strftime('%a %d %b %H:%M', time.localtime(reset)), reason)
+
+    def test_weekly_cap_without_numeric_reset(self):
+        for fields in ({}, {'resets_at': 'unknown'}):
+            with self.subTest(fields=fields):
+                claude.STATE.rate = {'used_percent': 90, 'window_mins': 10080, **fields}
+                with self.assertRaisesRegex(planchannel.ChannelFailure, '^weekly cap') as caught:
+                    self.channel.complete(body())
+                self.assertIn('SHAFT_CLAUDE_WEEKLY_PCT', caught.exception.reason)
+                self.assertNotIn('resets', caught.exception.reason)
 
     def test_retired_bridge_never_fails_its_replacement(self):
         # Review finding: a late callback on a closed bridge called _fail on the channel and killed the new process.
