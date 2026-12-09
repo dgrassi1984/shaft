@@ -227,6 +227,7 @@ enum MacDevDriver {
             if button is NSButton { button.accessibilityPerformPress(); return }
             // A SwiftUI toolbar item has no action AppKit can press: a click at its centre, as a person makes it.
             let centre = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            logNextMenu("menu of \"\(rest)\"")                 // a toolbar Menu opens one
             mouse(.leftMouseDown, at: centre)
             mouse(.leftMouseUp, at: centre)
         case "clickat":
@@ -963,18 +964,27 @@ enum MacDevDriver {
 
     private static var menuObserver: NSObjectProtocol?
 
-    private static func rightClick(_ view: NSTextView, _ range: NSRange) {
+    /// Logs the next menu that opens (its titles, an item that is off in brackets) and closes it 1.5 s later, so a
+    /// click that opens one never leaves the driver stuck in its tracking loop.
+    private static func logNextMenu(_ what: String) {
+        // A click that opened no menu left its observer armed: the next one replaces it, never stacks on it.
+        if let observer = menuObserver { NotificationCenter.default.removeObserver(observer) }
         menuObserver = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil,
                                                               queue: .main) { note in
             nonisolated(unsafe) let tracked = note.object as? NSMenu
             MainActor.assumeIsolated {
                 guard let menu = tracked else { return }
-                log("context menu: " + menu.items.map { $0.isSeparatorItem ? "|" : $0.title }.joined(separator: " · "))
+                log("\(what): " + menu.items.map { $0.isSeparatorItem ? "|" : $0.isEnabled ? $0.title : "[\($0.title)]" }
+                    .joined(separator: " · "))
                 if let observer = menuObserver { NotificationCenter.default.removeObserver(observer) }
                 menuObserver = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { menu.cancelTracking() }
             }
         }
+    }
+
+    private static func rightClick(_ view: NSTextView, _ range: NSRange) {
+        logNextMenu("context menu")
         let at = point(view, range.location + range.length / 2)
         mouse(.rightMouseDown, at: at)
         mouse(.rightMouseUp, at: at)

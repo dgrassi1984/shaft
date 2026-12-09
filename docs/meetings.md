@@ -210,7 +210,7 @@ The apps delete one meeting or several at once. Choose them in the list (Command
 **Select** on iPhone and iPad), then press Delete, choose **Delete…** in the list's menu, or swipe a row. One
 confirmation names how many and offers **Audio only** (the default: the transcript stays) or **Whole meeting**.
 **Delete Old Meetings** (the trash menu beside Refresh on the Mac, the toolbar's ⋯ menu on iPhone and iPad) picks every
-ready or failed meeting older than a month, 3 months, 6 months or a year, each with its count, and opens the same
+ready or failed meeting older than a week, a month, 3 months, 6 months or a year, each with its count, and opens the same
 confirmation set to **Whole meeting** with the voices learned in them forgotten.
 
 ## Instance access
