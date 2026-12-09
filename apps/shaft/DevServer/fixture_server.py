@@ -62,6 +62,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1323,8 +1324,8 @@ def _act_meeting(base: Path, args: list[str]) -> None:
     days = 0
     if kind == "old":
         age = args[1] if len(args) > 1 else ""
-        if not (age.isdigit() or (age[:-1].isdigit() and age.endswith("d"))):
-            raise SystemExit("meeting old needs <months>|<days>d [title]")
+        if not re.fullmatch(r"[0-9]{1,4}d?", age):
+            raise SystemExit("meeting old needs <months>|<days>d [title] (at most 4 digits)")
         days = int(age[:-1]) if age.endswith("d") else 31 * int(age)
         kind, args = "ready", ["ready", *(args[2:] or ["Old planning"])]
     source = base / "meeting.wav"
