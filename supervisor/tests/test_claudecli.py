@@ -67,10 +67,10 @@ def prompt(number):
  send({'type':'system','subtype':'init','tools':names + (['Bash'] if mode == 'mismatch' else []),
        'permissionMode':'dontAsk','apiKeySource':'none','mcp_servers':[{'name':'shaft','status':'connected'}]})
  if mode == 'hang': return
- if mode in ('rate','rejected','warning'):
+ if mode in ('rate','rejected','warning','nearly'):
   send({'type':'rate_limit_event','rate_limit_info':{'status':{'rejected':'rejected','warning':'allowed_warning'}.get(mode,'allowed'),
         'unifiedWindows':{'five_hour':{'utilization':.25,'resetsAt':int(time.time())+3600},
-                          'seven_day':{'utilization':.5 if mode=='warning' else .87,'resetsAt':int(time.time())+86400}}}})
+                          'seven_day':{'utilization':.5 if mode=='warning' else .996 if mode=='nearly' else .87,'resetsAt':int(time.time())+86400}}}})
  if mode == 'limit': finish(True,'Claude AI usage limit reached|1795032000 private prompt'); return
  if mode == 'native': assistant([{'type':'tool_use','name':'Bash','input':{'command':'private prompt'}}],'a'); return
  if mode == 'error': finish(True,'private prompt'); return
@@ -271,6 +271,17 @@ class ChannelTest(unittest.TestCase):
                 finally:
                     c.close()
 
+    def test_a_reply_at_99_6_percent_is_not_rounded_into_the_cap(self):
+        # Review finding: the weekly share was rounded to a whole number, so 99.6% read as 100% and stopped a reply
+        # the plan still allowed.
+        self.scenario(mode='nearly')
+        self.channel.replies_to_operator = True
+        first = body()
+        reply = self.channel.complete(first)
+        self.assertEqual(claude.STATE.rate['used_percent'], 99.6)
+        self.assertEqual(assistant(self.channel.complete(
+            body(first['messages'] + [assistant(reply), {'role': 'user', 'content': 'next'}])))['content'], 'hello')
+
     def test_weekly_cap_and_generic_persistence(self):
         self.scenario(mode='rate')
         reply = self.channel.complete(body())
@@ -293,6 +304,25 @@ class ChannelTest(unittest.TestCase):
         self.assertIn('shaft settings set SHAFT_CLAUDE_WEEKLY_PCT=100', reason)
         self.assertIn('resets ' + time.strftime('%a %d %b %H:%M', time.localtime(weekly['resets_at'])), reason)
         self.assertEqual(len([r for r in self.wire() if r.get('type') == 'user']), 1)
+
+    def test_weekly_cap_preserves_reserve_for_operator_replies(self):
+        claude.STATE.rate = {'used_percent': 90, 'window_mins': 10080, 'resets_at': time.time() + 3600}
+        with self.assertRaisesRegex(planchannel.ChannelFailure, '^weekly cap') as caught:
+            self.channel.complete(body())
+        self.assertIn('Replies to the operator in a conversation can continue up to 100%.', caught.exception.reason)
+
+        channel = claude.Channel('example', 'example', mock.Mock())
+        self.addCleanup(channel.close)
+        channel.replies_to_operator = True
+        first = body()
+        reply = channel.complete(first)
+        self.assertEqual(assistant(reply)['content'], 'hello')
+
+        claude.STATE.rate = {**claude.STATE.rate, 'used_percent': 100}
+        with self.assertRaisesRegex(planchannel.ChannelFailure, '^weekly cap') as caught:
+            channel.complete(body(first['messages'] + [assistant(reply), {'role': 'user', 'content': 'next'}]))
+        self.assertIn('Wait for the weekly allowance to reset.', caught.exception.reason)
+        self.assertNotIn('can continue', caught.exception.reason)
 
     def test_weekly_cap_past_its_reset_no_longer_blocks(self):
         # Review finding: an above-cap window whose reset had passed kept refusing every new session, and only a

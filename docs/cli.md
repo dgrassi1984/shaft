@@ -183,7 +183,8 @@ changes check for active work before proceeding. Bypassing the guard with `--for
 For a Codex plan model, run `shaft codex login`, then `shaft config <name> set LLM_MODEL=codex/gpt-6-astra`
 (this also selects the broker). `shaft trial replay <name> <episode-ts> --model codex/gpt-6-astra` and `shaft
 trial models <name> --arm codex/gpt-6-astra --arm <other-model>` accept Codex models. Trials never fall back
-if Codex fails. See [the Codex settings](configuration.md) for the weekly ceiling, private home, executable,
+if Codex fails. The weekly cap reserves part of the allowance for replies to the operator in a conversation,
+which can use the plan up to 100%. See [the Codex settings](configuration.md) for the cap, private home, executable,
 model list, timeout and live-run fallback.
 
 For a Grok plan model, run `shaft grok login`, then `shaft config <name> set LLM_MODEL=grok/grok-4.7`. Trial

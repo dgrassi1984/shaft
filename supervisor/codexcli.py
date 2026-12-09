@@ -46,7 +46,7 @@ BIN_SETTING, _ = knob("SHAFT_CODEX_BIN", "", str,
 MODELS, _ = knob("SHAFT_CODEX_MODELS", "", _models,
     "only these of the models Codex lists, comma separated; empty: every model Codex lists", group="Codex", services=("runs", "api"))
 WEEKLY_PCT, _ = knob("SHAFT_CODEX_WEEKLY_PCT", "85", _percent,
-    "stop Codex calls at this percentage of the weekly allowance", group="Codex", services=("runs", "api"))
+    "stop Codex calls at this percentage of the weekly allowance, except replies to the operator (up to 100%)", group="Codex", services=("runs", "api"))
 FALLBACK_MODEL, _ = knob("SHAFT_CODEX_FALLBACK_MODEL", "openrouter/deepseek/deepseek-v4.1-flash", channel_fallback,
     "cloud model used for the run after a Codex failure (claude-…, openrouter/… or a priced custom/…), or none: the "
     "failure ends the run", group="Codex", services=("runs", "api"))
@@ -351,8 +351,9 @@ class Channel(planchannel.Channel):
         if type(reset) in (int, float) and time.time() >= reset:
             self._read_weekly_rate()
             rate = STATE.rate
-        if rate is not None and rate["used_percent"] >= WEEKLY_PCT:
-            raise CodexFailure(planchannel.weekly_cap_reason(rate, WEEKLY_PCT, "ChatGPT", "SHAFT_CODEX_WEEKLY_PCT"))
+        cap = self._weekly_cap(WEEKLY_PCT)
+        if rate is not None and rate["used_percent"] >= cap:
+            raise CodexFailure(planchannel.weekly_cap_reason(rate, cap, "ChatGPT", "SHAFT_CODEX_WEEKLY_PCT"))
 
     def _start(self, model, effort):
         self._start_server()

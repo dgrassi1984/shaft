@@ -114,14 +114,17 @@ def rate_limit(provider_name="codex") -> dict | None:
 
 
 def weekly_cap_reason(rate: dict, cap: int, plan: str, knob: str) -> str:
-    reason = (f"weekly cap: {rate['used_percent']:.0f}% of the {plan} plan's weekly allowance is used. "
-              f"SHAFT stops calls at {cap}% ({knob}).")
+    reason = f"weekly cap: {int(rate['used_percent'])}% of the {plan} plan's weekly allowance is used."
+    spent = rate["used_percent"] >= 100   # nothing left for anyone: only the reset helps
+    if cap < 100 and not spent:
+        reason += f" SHAFT stops calls at {cap}% ({knob})."
     reset = rate.get("resets_at")
     if type(reset) in (int, float):
         with contextlib.suppress(OverflowError, OSError, ValueError):
             reason += " The allowance resets " + time.strftime("%a %d %b %H:%M", time.localtime(reset)) + "."
-    if cap == 100:
+    if cap == 100 or spent:
         return reason + " Wait for the weekly allowance to reset."
+    reason += " Replies to the operator in a conversation can continue up to 100%."
     # Said by the runs service and shown in the app's failed reply as well as a terminal: both ways to raise it.
     return reason + (f" Raise it up to 100 in Settings → Supervisor → {core.KNOBS[knob].group}, or with "
                      f"`shaft settings set {knob}=100`, to use more of the allowance.")
@@ -302,6 +305,10 @@ class Channel:
     closed_error = ChannelClosed
     effort_in_session = True
     calls_need_turn = False
+    replies_to_operator = False  # Only conversation replies can use the operator's weekly reserve.
+
+    def _weekly_cap(self, configured_cap: int) -> int:
+        return 100 if self.replies_to_operator else configured_cap
 
     def __init__(self, broker_name: str, usage_name: str, log: Callable[[str], None]):
         self.broker_name, self.usage_name, self.log = broker_name, usage_name, log
