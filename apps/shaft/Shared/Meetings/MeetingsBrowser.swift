@@ -293,14 +293,15 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         #endif
         ToolbarItem(placement: oldPlacement) {
             Menu {
-                ForEach(MeetingPresentation.deleteAges, id: \.months) { age in
-                    let old = MeetingPresentation.olderThan(age.months, store.meetings)
+                ForEach(MeetingPresentation.deleteAges, id: \.label) { age in
+                    let old = MeetingPresentation.olderThan(age, store.meetings)
                     Button("\(age.label)… (\(old.count))", role: .destructive) { askDelete(old.map(\.id), whole: true) }
                         .disabled(old.isEmpty)
                 }
             } label: {
                 Label("Delete Old Meetings", systemImage: "trash")
             }
+            .menuOrder(.fixed)
             .help("Delete Old Meetings")
             .disabled(store.meetings.isEmpty || store.mutating)
         }

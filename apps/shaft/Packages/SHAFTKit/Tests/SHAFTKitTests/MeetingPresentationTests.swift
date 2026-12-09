@@ -64,19 +64,29 @@ struct MeetingPresentationTests {
     @Test func olderThanSweepsOnlyFinishedMeetingsPastTheCutoff() throws {
         let now = try #require(SHAFTJSON.parseStamp("2026-12-03T12:00:00+01:00"))
         let meetings = try [
+            Self.meeting("fiveDaysOld", "2026-11-28T12:00:00+01:00"),
+            Self.meeting("eightDaysOld", "2026-11-25T12:00:00+01:00"),
             Self.meeting("recent", "2026-11-20T10:00:00+01:00"),
             Self.meeting("old", "2026-08-01T10:00:00+02:00"),
             Self.meeting("oldFailed", "2026-07-01T10:00:00+02:00", state: "failed"),
             Self.meeting("oldQueued", "2026-07-01T10:00:00+02:00", state: "queued"),
             Self.meeting("ancient", "2025-10-01T10:00:00+02:00"),
         ]
-        func ids(_ months: Int) -> [String] {
-            MeetingPresentation.olderThan(months, meetings, now: now, calendar: Self.calendar).map(\.id)
+        func ids(_ age: MeetingPresentation.DeleteAge) -> [String] {
+            MeetingPresentation.olderThan(age, meetings, now: now, calendar: Self.calendar).map(\.id)
         }
-        #expect(ids(1) == ["old", "oldFailed", "ancient"])
-        #expect(ids(6) == ["ancient"])
-        #expect(ids(12) == ["ancient"])
-        #expect(MeetingPresentation.deleteAges.map(\.months) == [1, 3, 6, 12])
+        let ages = MeetingPresentation.deleteAges
+        #expect(ages.map(\.label) == [
+            "Older Than a Week", "Older Than a Month", "Older Than 3 Months",
+            "Older Than 6 Months", "Older Than a Year",
+        ])
+        #expect(ages.map(ids) == [
+            ["eightDaysOld", "recent", "old", "oldFailed", "ancient"],
+            ["old", "oldFailed", "ancient"],
+            ["old", "oldFailed", "ancient"],
+            ["ancient"],
+            ["ancient"],
+        ])
     }
 
     private static func segment(_ speaker: String, _ start: Double, _ end: Double, _ text: String) -> MeetingTranscript.Segment {

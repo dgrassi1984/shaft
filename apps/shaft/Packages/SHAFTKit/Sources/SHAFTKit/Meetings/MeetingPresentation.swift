@@ -32,16 +32,27 @@ public enum MeetingPresentation {
         }
     }
 
-    /// The ages the list offers to delete meetings older than, in months, with their label ("Older Than 3 Months").
-    public static let deleteAges: [(months: Int, label: String)] = [
-        (1, "Older Than a Month"), (3, "Older Than 3 Months"), (6, "Older Than 6 Months"), (12, "Older Than a Year"),
+    /// An age the list offers to delete meetings older than: `value` units of `component` ("Older Than 3 Months").
+    public struct DeleteAge: Sendable, Hashable {
+        public let component: Calendar.Component
+        public let value: Int
+        public let label: String
+    }
+
+    /// The age options in the Delete Old Meetings menu, in display order.
+    public static let deleteAges: [DeleteAge] = [
+        .init(component: .weekOfYear, value: 1, label: "Older Than a Week"),
+        .init(component: .month, value: 1, label: "Older Than a Month"),
+        .init(component: .month, value: 3, label: "Older Than 3 Months"),
+        .init(component: .month, value: 6, label: "Older Than 6 Months"),
+        .init(component: .month, value: 12, label: "Older Than a Year"),
     ]
 
-    /// The meetings started more than `months` months before `now` that are done (ready or failed): one still
-    /// recording, uploading or being transcribed is never swept up with the old ones.
-    public static func olderThan(_ months: Int, _ meetings: [Meeting], now: Date = .now,
+    /// The meetings started more than `age` before `now` that are done (ready or failed): one still recording,
+    /// uploading or being transcribed is never swept up with the old ones.
+    public static func olderThan(_ age: DeleteAge, _ meetings: [Meeting], now: Date = .now,
                                  calendar: Calendar = .current) -> [Meeting] {
-        guard let cutoff = calendar.date(byAdding: .month, value: -months, to: now) else { return [] }
+        guard let cutoff = calendar.date(byAdding: age.component, value: -age.value, to: now) else { return [] }
         return meetings.filter { $0.started < cutoff && ["ready", "failed"].contains($0.state) }
     }
 
