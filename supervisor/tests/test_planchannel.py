@@ -27,6 +27,22 @@ class MessageTest(unittest.TestCase):
         self.assertNotEqual(planchannel._anchor(messages), anchor)
 
 
+class WeeklyCapReasonTest(unittest.TestCase):
+    def test_a_spent_allowance_only_says_wait_even_under_a_lower_cap(self):
+        # Review finding: a cycle that saw 100% used was told replies go on and to raise the cap; neither helps.
+        from supervisor import codexcli  # noqa: F401  (registers the knob the advice names)
+        reason = planchannel.weekly_cap_reason({"used_percent": 100}, 85, "ChatGPT", "SHAFT_CODEX_WEEKLY_PCT")
+        self.assertTrue(reason.endswith("Wait for the weekly allowance to reset."), reason)
+        self.assertNotIn("can continue", reason)
+        self.assertNotIn("Raise", reason)
+
+    def test_a_share_just_under_100_is_not_shown_as_100(self):
+        from supervisor import codexcli  # noqa: F401
+        reason = planchannel.weekly_cap_reason({"used_percent": 99.6}, 85, "ChatGPT", "SHAFT_CODEX_WEEKLY_PCT")
+        self.assertIn("99% of the ChatGPT plan's", reason)
+        self.assertIn("Replies to the operator in a conversation can continue up to 100%.", reason)
+
+
 class OutageTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

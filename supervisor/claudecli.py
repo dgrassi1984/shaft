@@ -439,7 +439,8 @@ class Channel(planchannel.Channel):
                 utilization = weekly['utilization']
                 if not isinstance(utilization, (int, float)) or not 0 <= utilization <= 1:
                     raise self.failure('malformed Claude weekly rate')
-                STATE.rate = {'used_percent': round(utilization * 100), 'window_mins': 10080,
+                # One decimal: a whole-number round put 99.6% at 100 and stopped a reply the plan still allowed.
+                STATE.rate = {'used_percent': round(utilization * 100, 1), 'window_mins': 10080,
                               'resets_at': weekly.get('resetsAt', info.get('resetsAt'))}
             if STATE.rate is not None:
                 # Every window the plan reports (five_hour beside seven_day), for the Usage pane; the cap reads

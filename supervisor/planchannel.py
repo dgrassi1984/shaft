@@ -114,14 +114,15 @@ def rate_limit(provider_name="codex") -> dict | None:
 
 
 def weekly_cap_reason(rate: dict, cap: int, plan: str, knob: str) -> str:
-    reason = f"weekly cap: {rate['used_percent']:.0f}% of the {plan} plan's weekly allowance is used."
-    if cap < 100:
+    reason = f"weekly cap: {int(rate['used_percent'])}% of the {plan} plan's weekly allowance is used."
+    spent = rate["used_percent"] >= 100   # nothing left for anyone: only the reset helps
+    if cap < 100 and not spent:
         reason += f" SHAFT stops calls at {cap}% ({knob})."
     reset = rate.get("resets_at")
     if type(reset) in (int, float):
         with contextlib.suppress(OverflowError, OSError, ValueError):
             reason += " The allowance resets " + time.strftime("%a %d %b %H:%M", time.localtime(reset)) + "."
-    if cap == 100:
+    if cap == 100 or spent:
         return reason + " Wait for the weekly allowance to reset."
     reason += " Replies to the operator in a conversation can continue up to 100%."
     # Said by the runs service and shown in the app's failed reply as well as a terminal: both ways to raise it.

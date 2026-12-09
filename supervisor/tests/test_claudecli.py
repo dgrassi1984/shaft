@@ -67,10 +67,10 @@ def prompt(number):
  send({'type':'system','subtype':'init','tools':names + (['Bash'] if mode == 'mismatch' else []),
        'permissionMode':'dontAsk','apiKeySource':'none','mcp_servers':[{'name':'shaft','status':'connected'}]})
  if mode == 'hang': return
- if mode in ('rate','rejected','warning'):
+ if mode in ('rate','rejected','warning','nearly'):
   send({'type':'rate_limit_event','rate_limit_info':{'status':{'rejected':'rejected','warning':'allowed_warning'}.get(mode,'allowed'),
         'unifiedWindows':{'five_hour':{'utilization':.25,'resetsAt':int(time.time())+3600},
-                          'seven_day':{'utilization':.5 if mode=='warning' else .87,'resetsAt':int(time.time())+86400}}}})
+                          'seven_day':{'utilization':.5 if mode=='warning' else .996 if mode=='nearly' else .87,'resetsAt':int(time.time())+86400}}}})
  if mode == 'limit': finish(True,'Claude AI usage limit reached|1795032000 private prompt'); return
  if mode == 'native': assistant([{'type':'tool_use','name':'Bash','input':{'command':'private prompt'}}],'a'); return
  if mode == 'error': finish(True,'private prompt'); return
@@ -270,6 +270,17 @@ class ChannelTest(unittest.TestCase):
                     self.assertNotIn('private prompt', str(c.log.call_args_list))
                 finally:
                     c.close()
+
+    def test_a_reply_at_99_6_percent_is_not_rounded_into_the_cap(self):
+        # Review finding: the weekly share was rounded to a whole number, so 99.6% read as 100% and stopped a reply
+        # the plan still allowed.
+        self.scenario(mode='nearly')
+        self.channel.replies_to_operator = True
+        first = body()
+        reply = self.channel.complete(first)
+        self.assertEqual(claude.STATE.rate['used_percent'], 99.6)
+        self.assertEqual(assistant(self.channel.complete(
+            body(first['messages'] + [assistant(reply), {'role': 'user', 'content': 'next'}])))['content'], 'hello')
 
     def test_weekly_cap_and_generic_persistence(self):
         self.scenario(mode='rate')
