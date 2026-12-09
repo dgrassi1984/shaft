@@ -112,7 +112,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_CODEX_HOME` | `.supervisor/codex-home` | private Codex login and configuration directory, mode 700 | [codexcli.py](../supervisor/codexcli.py) |
 | `SHAFT_CODEX_BIN` | empty | Codex CLI executable override (empty: find automatically) | [codexcli.py](../supervisor/codexcli.py) |
 | `SHAFT_CODEX_MODELS` | empty | Only these of the models Codex lists, comma separated; empty: every model Codex lists | [codexcli.py](../supervisor/codexcli.py) |
-| `SHAFT_CODEX_WEEKLY_PCT` | `85` | stop Codex calls at this percentage of the weekly allowance | [codexcli.py](../supervisor/codexcli.py) |
+| `SHAFT_CODEX_WEEKLY_PCT` | `85` | stop Codex calls at this percentage of the weekly allowance, except replies to the operator (up to 100%) | [codexcli.py](../supervisor/codexcli.py) |
 | `SHAFT_CODEX_FALLBACK_MODEL` | `openrouter/deepseek/deepseek-v4.1-flash` | cloud model used for the rest of a run after a Codex failure (claude-…, openrouter/… or a priced custom/…), or `none`: the failure ends the run | [codexcli.py](../supervisor/codexcli.py) |
 | `SHAFT_CODEX_TIMEOUT_S` | `300` | seconds allowed for a Codex model step, then the step is asked once more on a new session; held tool calls are exempt | [codexcli.py](../supervisor/codexcli.py) |
 | `SHAFT_CODEX_LOG_HOURS` | `24` | positive integer hours of Codex's own SQLite logs to keep; read by runs and api | [codexcli.py](../supervisor/codexcli.py) |
@@ -125,7 +125,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_CLAUDE_HOME` | `.supervisor/claude-home` | Private Claude Code configuration directory, mode 700 | [claudecli.py](../supervisor/claudecli.py) |
 | `SHAFT_CLAUDE_BIN` | `~/.local/bin/claude` | Claude Code CLI executable | [claudecli.py](../supervisor/claudecli.py) |
 | `SHAFT_CLAUDE_MODELS` | `claudecode/claude-opus-5-5,claudecode/claude-sonnet-5-5` | Offered instance models, comma separated | [claudecli.py](../supervisor/claudecli.py) |
-| `SHAFT_CLAUDE_WEEKLY_PCT` | `85` | Stop calls at this percentage of the weekly allowance | [claudecli.py](../supervisor/claudecli.py) |
+| `SHAFT_CLAUDE_WEEKLY_PCT` | `85` | stop Claude plan calls at this percentage of the weekly allowance, except replies to the operator (up to 100%) | [claudecli.py](../supervisor/claudecli.py) |
 | `SHAFT_CLAUDE_FALLBACK_MODEL` | `openrouter/deepseek/deepseek-v4.1-flash` | Cloud fallback for the remainder of a live run | [claudecli.py](../supervisor/claudecli.py) |
 | `SHAFT_CLAUDE_TIMEOUT_S` | `300` | Model step timeout, then one retry on a new session; held calls are exempt | [claudecli.py](../supervisor/claudecli.py) |
 | `SHAFT_ANTIGRAVITY_HOME` | `.supervisor/agy-home` | Private Antigravity home, mode 700 | [agycli.py](../supervisor/agycli.py) |
@@ -534,7 +534,9 @@ Codex plan routing also uses `LLM_BASE_URL="broker"`, with `LLM_MODEL="codex/gpt
 or another model Codex lists, restricted by nonempty `SHAFT_CODEX_MODELS`. See the
 [Codex executable search order](local-model.md#codex-plan-routing). Run `shaft codex login` first; `shaft codex status`
 shows whether login is present, the last observed weekly usage, offered models and any outage.
-The allowance is shared with other Codex use. Calls use no API dollars; after a failure,
+The allowance is shared with other Codex use. Replies to the operator in a conversation can use the plan up to
+100% of the weekly allowance. All other calls stop at `SHAFT_CODEX_WEEKLY_PCT` (85% by default).
+Calls use no API dollars; after a failure,
 the run uses `SHAFT_CODEX_FALLBACK_MODEL`, charged as usual and labelled
 `codex/x (fallback y)`; with `SHAFT_CODEX_FALLBACK_MODEL=none` the failure is the run's error instead.
 Trial replays and bake-offs fail instead of falling back.
@@ -597,7 +599,7 @@ supervisor cloud jobs such as judging, image descriptions, consults or recaps.
 | `SHAFT_CLAUDE_HOME` | `.supervisor/claude-home` | Private Claude Code configuration directory, mode 700 |
 | `SHAFT_CLAUDE_BIN` | `~/.local/bin/claude` | Claude Code CLI executable |
 | `SHAFT_CLAUDE_MODELS` | `claudecode/claude-opus-5-5,claudecode/claude-sonnet-5-5` | Offered instance models, comma separated |
-| `SHAFT_CLAUDE_WEEKLY_PCT` | `85` | Stop calls at this percentage of the weekly allowance |
+| `SHAFT_CLAUDE_WEEKLY_PCT` | `85` | stop Claude plan calls at this percentage of the weekly allowance, except replies to the operator (up to 100%) |
 | `SHAFT_CLAUDE_FALLBACK_MODEL` | `openrouter/deepseek/deepseek-v4.1-flash` | Cloud fallback for the remainder of a live run |
 | `SHAFT_CLAUDE_TIMEOUT_S` | `300` | Model step timeout, then one retry on a new session; held calls are exempt |
 
@@ -608,8 +610,10 @@ instance waking every few minutes can spend the weekly allowance, so watch the U
 
 The allowance is shared with other Claude use. The broker saves observed weekly
 usage in `.supervisor/claudecode_rate.json`; it is refreshed only by SHAFT's own Claude calls (Claude Code reports
-its windows only with a model reply), so the apps show it with the time of the last report. At the ceiling, or after a channel
-failure, a live run uses the configured cloud fallback. Trials and bake-offs fail
+its windows only with a model reply), so the apps show it with the time of the last report.
+Replies to the operator in a conversation can use the plan up to 100% of the weekly allowance.
+All other calls stop at `SHAFT_CLAUDE_WEEKLY_PCT` (85% by default).
+At the applicable cap or after a channel failure, a live run uses the configured cloud fallback. Trials and bake-offs fail
 without fallback. Outages persist in `.supervisor/claudecode_outage.json`.
 Usage rows keep token counts and API equivalent cost with `usd=null`; costs views
 show the equivalent separately from money spent. Fallback calls are charged normally.

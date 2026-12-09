@@ -882,6 +882,26 @@ class ChannelTest(unittest.TestCase):
             {"used_percent": 40, "window_mins": 300, "resets_at": 111}, weekly]})
         self.assertFalse(self.requests("thread/start"))
 
+    def test_weekly_cap_preserves_reserve_for_operator_replies(self):
+        self.enterContext(mock.patch.object(codex, "WEEKLY_PCT", 85))
+        self.use(weekly=90, resets_at=int(time.time()) + 3600)
+        with self.assertRaisesRegex(codex.CodexFailure, "^weekly cap") as caught:
+            self.channel.complete(body())
+        self.assertIn("Replies to the operator in a conversation can continue up to 100%.", caught.exception.reason)
+
+        channel = codex.Channel("broker", "usage-label", self.logs.append)
+        self.addCleanup(channel.close)
+        channel.replies_to_operator = True
+        first = body()
+        reply = channel.complete(first)
+        self.assertEqual(assistant(reply)["content"], "hello")
+
+        codex.STATE.rate = {**codex.STATE.rate, "used_percent": 100}
+        with self.assertRaisesRegex(codex.CodexFailure, "^weekly cap") as caught:
+            channel.complete(self.extend(first, reply, users=["next"]))
+        self.assertIn("Wait for the weekly allowance to reset.", caught.exception.reason)
+        self.assertNotIn("can continue", caught.exception.reason)
+
     def test_expired_cached_weekly_cap_refreshes_before_next_turn(self):
         first = body()
         reply = self.channel.complete(first)

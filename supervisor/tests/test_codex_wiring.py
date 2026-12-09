@@ -67,6 +67,7 @@ class BrokerTest(Case):
         # Capture the nested production Handler without binding any socket or reading instance configuration.
         self.b = broker.Broker.__new__(broker.Broker)
         self.b.name, self.b.usage_name = "bird", "bird@trial:test"
+        self.b.talk_id, self.b.run_kind = None, None
         self.b.channel, self.b.channel_down, self.b._channel_rate = None, None, None
         self.b._channel_lock = threading.Lock()
         self.b.root, self.b.egress = self.root, mock.Mock()
@@ -145,6 +146,16 @@ class BrokerTest(Case):
         self.assertEqual(self.b.channel_down, "Codex agent text disagrees with deltas")
         fallback.assert_not_called()
 
+    def test_a_reply_to_the_operator_may_use_the_weekly_reserve(self):
+        """A reply failed with "weekly cap" at 85% used (SHAFT's reserve): replies to the operator now run to 100%.
+        A terminal talk has no talk id, only its kind; a cycle has neither."""
+        for talk_id, kind, expected in ((None, "talk", True), (None, "api", True), ("web-1", "api", True),
+                                        (None, "wake", False)):
+            with self.subTest(talk_id=talk_id, kind=kind):
+                self.b.channel, self.b.talk_id, self.b.run_kind = None, talk_id, kind
+                self.call()
+                self.assertIs(self.channel.replies_to_operator, expected)
+
     def test_lazy_one_channel_success_and_close_before_shutdown(self):
         self.assertIsNone(self.b.channel)
         (self.root / "codex_outage.json").write_text('{"reason":"offline","security":false}')
@@ -152,6 +163,7 @@ class BrokerTest(Case):
         self.call()
         self.assertEqual(json.loads(h.wfile.getvalue())["model"], MODEL)
         self.channel_class.assert_called_once_with(self.b.name, self.b.usage_name, self.b._log)
+        self.assertIs(self.channel.replies_to_operator, False)
         self.channel.complete.assert_called_with(body)
         self.assertIsNone(codexcli.outage())
         self.desktop.assert_called_once_with("Codex recovered", "Codex calls are succeeding again.")
@@ -361,6 +373,7 @@ class BrokerTest(Case):
         once more on a new one: the instance gets the plan model's answer, and nobody is alerted (one hang the retry
         answers is not an outage). Reverting the retry fails this: the first session's failure goes to the fallback."""
         self.b.local_fallback = True
+        self.b.talk_id = "example"
         for streaming in (False, True):
             with self.subTest(stream=streaming):
                 self.b.channel, self.b.channel_down = None, None
@@ -376,6 +389,7 @@ class BrokerTest(Case):
                 self.assertIn(b"hello", answer)
                 self.assertNotIn(b"fallback", answer)
                 self.assertEqual(len(made), 2)
+                self.assertEqual([channel.replies_to_operator for channel in made], [True, True])
                 made[0].close.assert_called_once()        # the hung session is closed, not reused
                 self.assertIs(self.b.channel, made[1])
                 self.assertIsNone(self.b.channel_down)

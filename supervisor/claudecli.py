@@ -54,7 +54,7 @@ BIN, _ = knob("SHAFT_CLAUDE_BIN", str(Path.home() / '.local/bin/claude'), str,
 MODELS, _ = knob("SHAFT_CLAUDE_MODELS", 'claudecode/claude-opus-5-5,claudecode/claude-sonnet-5-5', _models,
     'Claude models offered to instances through the Claude plan, comma separated', group='Claude', services=('runs', 'api'))
 WEEKLY_PCT, _ = knob("SHAFT_CLAUDE_WEEKLY_PCT", '85', _percent,
-    'stop Claude plan calls at this percentage of the weekly allowance', group='Claude', services=('runs', 'api'))
+    'stop Claude plan calls at this percentage of the weekly allowance, except replies to the operator (up to 100%)', group='Claude', services=('runs', 'api'))
 # The plan's rate windows (rate_limit_info.unifiedWindows, as Claude Code names them) and their length in minutes.
 CLAUDE_WINDOWS = {'five_hour': 300, 'seven_day': 10080}
 FALLBACK_MODEL, _ = knob("SHAFT_CLAUDE_FALLBACK_MODEL", 'openrouter/deepseek/deepseek-v4.1-flash', cloud_model,
@@ -240,14 +240,15 @@ class Channel(planchannel.Channel):
 
     def _check_rate(self):
         rate = STATE.rate
-        if rate is None or rate['used_percent'] < WEEKLY_PCT:
+        cap = self._weekly_cap(WEEKLY_PCT)
+        if rate is None or rate['used_percent'] < cap:
             return
         reset = rate.get('resets_at')
         # A window past its reset says nothing about now; only a new session can observe the new one.
         if type(reset) in (int, float) and time.time() >= reset:
             STATE.rate = None
             return
-        raise self.failure(planchannel.weekly_cap_reason(rate, WEEKLY_PCT, 'Claude', 'SHAFT_CLAUDE_WEEKLY_PCT'))
+        raise self.failure(planchannel.weekly_cap_reason(rate, cap, 'Claude', 'SHAFT_CLAUDE_WEEKLY_PCT'))
 
     def _prepare(self, model, effort):
         if self._process is not None and self._launch != (model, effort):

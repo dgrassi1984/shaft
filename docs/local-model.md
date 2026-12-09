@@ -128,7 +128,9 @@ Antigravity offers only Gemini bases with low, medium and high variants.
 The costs views show the percentage too. The broker saves it in `.supervisor/codex_rate.json`
 so the panel can read it from another process.
 
-At the weekly ceiling (85% by default), or after another Codex failure, a live run
+Replies to the operator in a conversation can use the plan up to 100% of the weekly allowance.
+All other calls stop at `SHAFT_CODEX_WEEKLY_PCT` (85% by default).
+At the applicable cap or after another Codex failure, a live run
 uses the configured cloud fallback for the rest of that run. Fallback calls cost API dollars.
 If the fallback cannot see images, it receives text placeholders and a note that the images could not be shown.
 The operator gets a desktop and phone notification on outage and recovery; security events
@@ -214,7 +216,9 @@ operator's real `HOME` to find its login. SHAFT does not open the keychain file.
 The child can write its run folder and configuration directory. Its run folder has
 an empty `.git` directory to stop upward project instruction discovery.
 
-At the weekly ceiling, 85% by default, or after a channel failure, a live run uses
+Replies to the operator in a conversation can use the plan up to 100% of the weekly allowance.
+All other calls stop at `SHAFT_CLAUDE_WEEKLY_PCT` (85% by default).
+At the applicable cap or after a channel failure, a live run uses
 `SHAFT_CLAUDE_FALLBACK_MODEL` for the rest of the run. Trials and bake-offs fail
 without fallback. Plan rows record `usd=null`; costs views show Claude's reported
 `total_cost_usd` as API equivalent, not money spent. Fallback calls cost API dollars.

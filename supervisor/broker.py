@@ -1285,6 +1285,8 @@ class Broker:
                                 with broker._channel_lock:
                                     if broker.channel is None:
                                         broker.channel = planchannel.channel_for(original, broker.name, broker.usage_name, broker._log)
+                                        # A reply to the operator (app/web chat or a terminal talk) may use the weekly reserve; nothing else may.
+                                        broker.channel.replies_to_operator = bool(broker.talk_id) or broker.run_kind in ("talk", "api")
                                     channel = broker.channel   # this request's, whatever a concurrent retry does
                                 if body.get("stream"):
                                     def channel_lines(channel=channel):

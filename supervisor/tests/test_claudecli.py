@@ -294,6 +294,25 @@ class ChannelTest(unittest.TestCase):
         self.assertIn('resets ' + time.strftime('%a %d %b %H:%M', time.localtime(weekly['resets_at'])), reason)
         self.assertEqual(len([r for r in self.wire() if r.get('type') == 'user']), 1)
 
+    def test_weekly_cap_preserves_reserve_for_operator_replies(self):
+        claude.STATE.rate = {'used_percent': 90, 'window_mins': 10080, 'resets_at': time.time() + 3600}
+        with self.assertRaisesRegex(planchannel.ChannelFailure, '^weekly cap') as caught:
+            self.channel.complete(body())
+        self.assertIn('Replies to the operator in a conversation can continue up to 100%.', caught.exception.reason)
+
+        channel = claude.Channel('example', 'example', mock.Mock())
+        self.addCleanup(channel.close)
+        channel.replies_to_operator = True
+        first = body()
+        reply = channel.complete(first)
+        self.assertEqual(assistant(reply)['content'], 'hello')
+
+        claude.STATE.rate = {**claude.STATE.rate, 'used_percent': 100}
+        with self.assertRaisesRegex(planchannel.ChannelFailure, '^weekly cap') as caught:
+            channel.complete(body(first['messages'] + [assistant(reply), {'role': 'user', 'content': 'next'}]))
+        self.assertIn('Wait for the weekly allowance to reset.', caught.exception.reason)
+        self.assertNotIn('can continue', caught.exception.reason)
+
     def test_weekly_cap_past_its_reset_no_longer_blocks(self):
         # Review finding: an above-cap window whose reset had passed kept refusing every new session, and only a
         # new session can observe the new window.
