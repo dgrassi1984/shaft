@@ -244,10 +244,10 @@ class Channel(planchannel.Channel):
             return
         reset = rate.get('resets_at')
         # A window past its reset says nothing about now; only a new session can observe the new one.
-        if isinstance(reset, (int, float)) and time.time() >= reset:
+        if type(reset) in (int, float) and time.time() >= reset:
             STATE.rate = None
             return
-        raise self.failure('weekly cap')
+        raise self.failure(planchannel.weekly_cap_reason(rate, WEEKLY_PCT, 'Claude', 'SHAFT_CLAUDE_WEEKLY_PCT'))
 
     def _prepare(self, model, effort):
         if self._process is not None and self._launch != (model, effort):

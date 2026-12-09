@@ -347,11 +347,18 @@ class Channel(planchannel.Channel):
 
     def _check_rate(self):
         rate = STATE.rate
+        reset = rate.get("resets_at") if rate is not None else None
+        if type(reset) in (int, float) and time.time() >= reset:
+            self._read_weekly_rate()
+            rate = STATE.rate
         if rate is not None and rate["used_percent"] >= WEEKLY_PCT:
-            raise CodexFailure("weekly cap")
+            raise CodexFailure(planchannel.weekly_cap_reason(rate, WEEKLY_PCT, "ChatGPT", "SHAFT_CODEX_WEEKLY_PCT"))
 
     def _start(self, model, effort):
         self._start_server()
+        self._read_weekly_rate()
+
+    def _read_weekly_rate(self):
         if not _limits(self._request("account/rateLimits/read", {})):
             raise CodexFailure("Codex weekly rate limit unavailable")
 

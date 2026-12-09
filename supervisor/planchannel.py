@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import cloudllm
+from . import cloudllm, core
 from .core import SUP_DIR
 
 
@@ -111,6 +111,20 @@ def outage(provider_name="codex") -> dict | None:
 
 def rate_limit(provider_name="codex") -> dict | None:
     return provider(provider_name).STATE.rate_limit()
+
+
+def weekly_cap_reason(rate: dict, cap: int, plan: str, knob: str) -> str:
+    reason = (f"weekly cap: {rate['used_percent']:.0f}% of the {plan} plan's weekly allowance is used. "
+              f"SHAFT stops calls at {cap}% ({knob}).")
+    reset = rate.get("resets_at")
+    if type(reset) in (int, float):
+        with contextlib.suppress(OverflowError, OSError, ValueError):
+            reason += " The allowance resets " + time.strftime("%a %d %b %H:%M", time.localtime(reset)) + "."
+    if cap == 100:
+        return reason + " Wait for the weekly allowance to reset."
+    # Said by the runs service and shown in the app's failed reply as well as a terminal: both ways to raise it.
+    return reason + (f" Raise it up to 100 in Settings → Supervisor → {core.KNOBS[knob].group}, or with "
+                     f"`shaft settings set {knob}=100`, to use more of the allowance.")
 
 
 def saved_rate(provider_name="codex") -> dict | None:
