@@ -100,17 +100,19 @@ class PinnedCardsTest(unittest.TestCase):
         self.assertEqual([t["content"] for t in web_chat.load(self.cid)["turns"]],
                          ["First question", "First answer", "Second question"])
 
-    def test_a_card_closed_while_the_last_answer_was_written_is_said_once_answered(self):
-        """Counted from the answer's own time, a close during the reply was never said."""
-        chat = self.chat(turns=[{**self.turn("user", "First"), "ts": "2026-01-02T03:04:00"},
-                                {**self.turn("assistant", "Answer"), "ts": "2026-01-02T03:06:00"},
-                                {**self.turn("user", "Second"), "ts": "2026-01-02T03:07:00"}])
+    def test_a_card_the_operator_closed_is_said_in_every_reply_until_a_clear(self):
+        """Said once, the instance answered one reply later that the card was "there waiting" (2026-12-10)."""
+        chat = self.chat(turns=[self.turn("user", "First")])
         pinned_cards.pin(self.name, self.cid, "result", "Result", "Draft")
-        pinned_cards.close(self.name, self.cid, "result", "operator")             # at 03:04:05
-        self.assertIn("The operator closed card result", web_chat._api_messages(chat)[0]["content"])
-        chat["turns"] += [{**self.turn("assistant", "Answer 2"), "ts": "2026-01-02T03:08:00"},
-                          {**self.turn("user", "Third"), "ts": "2026-01-02T03:09:00"}]
-        self.assertEqual(web_chat._api_messages(chat)[0]["role"], "user")
+        pinned_cards.close(self.name, self.cid, "result", "operator")
+        for _ in range(3):
+            note = web_chat._api_messages(chat)[0]["content"]
+            self.assertIn("No card is shown now", note)
+            self.assertIn("the operator closed card result", note)
+            self.assertNotIn("Draft", note)
+            chat["turns"] += [self.turn("assistant", "Answer"), self.turn("user", "Next")]
+        chat["clears"] = [{"at": "2026-01-02T03:04:06", "turn": 0}]
+        self.assertNotIn("closed card", str(web_chat._api_messages(chat)))
 
     def test_an_unreadable_store_is_logged_and_the_chat_still_opens_and_replies(self):
         chat = self.chat(turns=[self.turn("user", "First question")])
@@ -167,7 +169,7 @@ class PinnedCardsTest(unittest.TestCase):
         chat["state"] = "ended"
         web_chat.save(chat)
         read = b.call("read_thread", {"id": self.cid})["result"]
-        self.assertTrue(read.endswith('Body "Draft"\n]'))
+        self.assertIn('Body "Draft"\n', read[-200:])
         self.assertGreater(len(read), broker.READ_THREAD_CHARS)
         self.assertIn("ended", b.call("card_close", {"id": "result", "conversation": self.cid})["error"])
         self.assertTrue(b.call("card_list", {"conversation": self.cid})["ok"])

@@ -1461,7 +1461,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         chat = web_chat.from_chat(name, ME, create=True)
         card = args[1] if len(args) > 1 else "books"
         row = pinned_cards.pin(name, chat["id"], card, (args[2] if len(args) > 2 else "Books found"),
-                               (args[3] if len(args) > 3 else _CARD_BODY).replace("\\n", "\n"))
+                               (args[3] if len(args) > 3 else _CARD_BODY).replace("\\n", "\n"), reopen=True)
         print(f"card {row['id']} rev {row['rev']} is pinned in {chat['id']}")
     elif what == "messenger":
         if len(args) != 2 or name not in MESSENGER_NAMES or text not in MESSENGER_PROBLEMS:

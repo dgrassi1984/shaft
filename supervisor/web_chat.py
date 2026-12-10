@@ -1121,14 +1121,12 @@ def _pinned(chat: dict | None) -> list[dict]:
 
 
 def _pinned_note(chat: dict) -> str:
-    """The chat's active cards in full, and those the operator closed since the message the last answer was for: what
-    makes "the second one" clear to the instance in every reply. A system message, never part of the operator's: that
-    would keep an old copy of each card in every episode, and recall and corrections would match the cards instead of
-    his words. A voice session builds its prompt again when a card changed."""
+    """The chat's active cards in full, and the last ones the operator closed since its last clear: what makes "the
+    second one" clear to the instance in every reply. A system message, never part of the operator's: that would keep
+    an old copy of each card in every episode, and recall and corrections would match the cards instead of his words.
+    A voice session builds its prompt again when a card changed."""
     from . import pinned_cards
-    turns = [t for t in chat["turns"] if not t.get("retried")]
-    last = max((k for k, t in enumerate(turns) if t["role"] == "assistant" and t.get("content")), default=-1)
-    since = next((t.get("ts", "") for t in reversed(turns[:last + 1]) if t["role"] == "user"), "")
+    since = (_last_clear(chat) or {}).get("at", "")
     try:
         return pinned_cards.prompt_block(chat["instance"], chat["id"], since)
     except (OSError, ValueError) as e:

@@ -30,6 +30,7 @@ struct PinnedCardsBar: View {
             }
         }
         .padding(.vertical, Design.Space.s4)
+        .readingColumn()                    // the feed's own column, on a wide window
         .background(Color.canvas)
     }
 

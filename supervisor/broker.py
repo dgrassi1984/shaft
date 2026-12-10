@@ -846,12 +846,21 @@ REMINDER_CREATES_PER_RUN = 5
 REMINDER_TOOLS = ("reminder_create", "reminder_list", "reminder_update", "reminder_complete", "reminder_cancel")
 
 SPECS["card_pin"] = _spec(
-    "card_pin", "Pin a short Markdown card in this web or app chat for a result the operator will refer to again, "
-    "such as a shortlist, a plan or a running tally. Do this selectively. Keep your answer complete on its own "
-    "because Telegram, the watch and older apps do not show these cards. The same id replaces the whole card. "
-    "If the operator closed it, use reopen only when he asks for it back. To pin in another thread, read it first "
-    "and pass its id as conversation.",
-    {"id": S, "title": S, "body": S, "open": S, "conversation": S, "reopen": {"type": "boolean"}},
+    "card_pin", "Pin a short Markdown card at the top of this web or app chat, where the operator keeps seeing it "
+    "while you talk. Use it when your answer is a result the conversation will come back to: a shortlist or a "
+    "comparison you found, options to choose from, a plan, a running tally. Pin it in the reply that first gives the "
+    "result, and keep it current: when the result changes, pin the same id again with the whole new text. Not for a "
+    "one-off answer. A table with links reads well; pictures are not shown. At most 4 cards are active in a chat. "
+    "Your answer must still say the result itself: Telegram, the watch and older apps do not show cards. The "
+    "operator may close a card: pass reopen=true only when he asks for it back. Outside a chat, read the thread "
+    "first (read_thread) and pass its id as conversation.",
+    {"id": {"type": "string", "description": "your short name for the card: lowercase letters, digits, hyphens"},
+     "title": {"type": "string", "description": "one line, at most 80 characters"},
+     "body": {"type": "string", "description": "the whole card in Markdown, at most 4000 characters"},
+     "open": {"type": "string", "description": "notes/artifacts/<slug> or notes/docs/<file>.md the card opens "
+                                               "(optional)"},
+     "conversation": {"type": "string", "description": "another thread's id (default: this chat)"},
+     "reopen": {"type": "boolean", "description": "show again a card the operator closed, when he asks for it"}},
     ["id", "title", "body"])
 SPECS["card_close"] = _spec(
     "card_close", "Close a pinned card in this chat or a web thread you have read.", {"id": S, "conversation": S},
@@ -2107,7 +2116,7 @@ class Broker:
             out = "\n\n".join(lines)
             said = [k for k, (_, _, _, who) in enumerate(items) if who["kind"] == web_chat.OPERATOR]
             keep = len("\n\n".join(lines[said[-1]:])) if said else 0
-            block = pinned_cards.prompt_block(self.name, chat["id"], since=None)
+            block = pinned_cards.prompt_block(self.name, chat["id"])
             self.thread_reads[chat["id"]] = web_chat.thread_mark(chat, history)
             return out[-max(READ_THREAD_CHARS, keep):] + ("\n\n" + block if out and block else block)
         ended = sorted((c for c in web_chat.chats(self.name) if c.get("state") == "ended"),
