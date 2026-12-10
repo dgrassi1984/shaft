@@ -30,6 +30,7 @@ import SwiftUI
 ///     windows / shotwindow <title>  log the visible windows / draw the one with that title
 ///     in <title> / in main          act on the visible window whose title starts so (a pop out) from here on: button,
 ///                                   toolbarmenu, shot; or on the main window again
+///     in sheet                      the same on that window's sheet (again: the confirmation on the sheet)
 ///     menus                         log the menu bar's titles, in order
 ///     tooltips                      log each titlebar/toolbar control's accessibility label and tooltip
 ///     docs                          show or hide the documents, without animation
@@ -150,6 +151,11 @@ enum MacDevDriver {
             if rest == "main" {
                 target = nil
                 return log("in the main window")
+            }
+            if rest == "sheet" {            // the sheet on that window; again, the dialog on the sheet
+                guard let sheet = window?.attachedSheet else { return log("no sheet") }
+                target = sheet
+                return log("in the sheet")
             }
             guard let other = NSApp.windows.first(where: { $0.isVisible && $0.title.hasPrefix(rest) }) else {
                 return log("no window \"\(rest)\"")

@@ -130,6 +130,7 @@ struct WhatsNewSheet: View {
                             .disabled(restarter?.phase == .running)
                         if let restarter { ServerRestartButton(restarter: restarter) }
                     }
+                    .fixedSize()            // the actions' width cut "Restart Server" short
                     #if os(macOS)
                     .disabled(updater?.phase == .running)
                     #endif
