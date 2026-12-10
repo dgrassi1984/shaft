@@ -19,7 +19,13 @@ final class ContactsStore {
         self.client = client
     }
 
-    var pollInterval: Duration? {
+    var hasConversations: Bool {
+        response?.contacts.contains { $0.level != nil && $0.waiting != nil } == true
+    }
+
+    var waiting: Int { response?.contacts.reduce(0) { $0 + ($1.waiting ?? 0) } ?? 0 }
+
+    var pollInterval: Duration {
         if response?.contacts.contains(where: { $0.state.isPairing }) == true { return .seconds(3) }
         if response?.settingUp == true { return .seconds(1) }
         return .seconds(30)

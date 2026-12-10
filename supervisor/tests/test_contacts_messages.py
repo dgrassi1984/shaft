@@ -1,6 +1,7 @@
 """Contacts messages through the app router and in-process encrypted mailbox."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -315,6 +316,63 @@ class Messages(MailboxCase):
             {"from": "them", "text": "First peer text"},
             {"from": "them", "text": "Second peer text"},
             {"from": "them", "text": "Third peer text"}])
+
+    def test_dismissed_and_over_limit_texts_stay_out_of_later_calls(self):
+        self.connected()
+        self.incoming("Set aside")
+        self.background()
+        self.message_action(self.rows()[0], "dismiss")
+        with patch.object(store, "PER_DAY", 1):
+            self.incoming("Over the limit")
+            self.background()
+        self.assertEqual(self.rows()[-1]["why"], store.IN_LIMIT)
+        self.incoming("Current")
+        self.background()
+        prompt = json.loads(self.model.call_args.args[2][0]["content"])
+        self.assertEqual(prompt["messages"], [{"from": "them", "text": "Current"}])
+
+    def test_card_edited_during_the_call_waits_for_the_operator(self):
+        self.connected(level="card")
+        self.incoming("Unit test")
+
+        def edit(*args, **kwargs):
+            self.request_json(f"/{self.ident}/edit", {"card": "Another card"})
+            return self.answer(*args, **kwargs)
+
+        with patch.object(modelcall, "ask", side_effect=edit):
+            self.background()
+        self.assertEqual(self.rows()[-1]["state"], "waiting")
+
+    def test_sealing_holds_no_operator_lock(self):
+        self.connected()
+        self.send("Unit test")
+        seal, seen = ContactsLink._queue_text, []
+
+        def watched(link, *args, **kwargs):
+            with open(self.sup / "contacts" / "operator.lock") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with store._db() as db:
+                db.execute("BEGIN IMMEDIATE")
+            seen.append(True)
+            return seal(link, *args, **kwargs)
+
+        with patch.object(ContactsLink, "_queue_text", watched):
+            self.background()
+        self.assertEqual(seen, [True])
+        self.assertIn(self.rows()[0]["state"], ("sent", "received"))
+
+    def test_free_model_calls_are_counted_and_a_push_opens_contacts(self):
+        self.connected()
+        self.cost = 0.0
+        with patch.object(contacts_reader, "MAX_CALLS", 1):
+            self.incoming("First")
+            self.background()
+            self.incoming("Second")
+            self.background()
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual(self.rows()[-1]["why"], store.SPEND_LIMIT)
+        event = self.push.call_args.args[0]
+        self.assertEqual(webpush.apns_payload(event, 0)["url"], "/overview?contacts=1")
 
     def test_signed_gap_ages_to_unconfirmed_and_late_receipt_closes_it(self):
         self.connected()

@@ -12,7 +12,7 @@ struct ContactsTests {
            "created_at": "2026-12-10T10:00:00+01:00"}]}
         """
 
-    @Test func section24ListDecodes() throws {
+    @Test func section25ListDecodes() throws {
         let response = try SHAFTJSON.decoder().decode(ContactsResponse.self, from: Data(Self.example.utf8))
         #expect(response.ready)
         #expect(!response.settingUp)
@@ -42,8 +42,99 @@ struct ContactsTests {
         let url = FixtureTests.fixtureDirectory.appending(path: "contacts.json")
         try #require(FileManager.default.fileExists(atPath: url.path),
                      "Missing server-generated contacts.json at \(url.path). The §25 example is tested separately.")
-        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
-        #expect(try FixtureShape.check(json, name: "contacts.json") > 0)
+        let answer = try SHAFTJSON.decoder().decode(ContactsResponse.self, from: Data(contentsOf: url))
+        let active = try #require(answer.contacts.first { $0.state == .active })
+        #expect(active.level == .approve)
+        #expect(active.waiting == 0)
+        #expect(active.lastAt == nil)
+    }
+
+    @Test func conversationFixtureDecodes() throws {
+        let data = try Data(contentsOf: FixtureTests.fixtureDirectory.appending(path: "contacts-messages.json"))
+        let answer = try SHAFTJSON.decoder().decode(ContactMessagesResponse.self, from: data)
+        #expect(answer.contact.waiting == 4)
+        #expect(answer.contact.lastAt == SHAFTJSON.parseStamp("2026-12-10T09:00:12Z"))
+        #expect(answer.messages.map(\.state) == [
+            .new, .drafted, .held, .answered, .dismissed, .unreadable,
+            .waiting, .sending, .sent, .received, .unconfirmed, .rejected, .failed,
+        ])
+        let draft = try #require(answer.messages.first { $0.state == .waiting })
+        #expect(draft.from == .reader)
+        #expect(draft.replyTo == "0000000000000002")
+        #expect(answer.messages.first { $0.state == .unreadable }?.text == nil)
+        #expect(answer.messages.first { $0.state == .answered }?.passed == true)
+        #expect(answer.limits.incoming == 6)
+        #expect(answer.limits.outgoing == 0)
+        #expect(answer.limits.autoRun == 10)
+        #expect(!answer.more)
+    }
+
+    @Test func aNewReplyLevelAndMessageValuesDecodeAsUnknown() throws {
+        let data = try Data(contentsOf: FixtureTests.fixtureDirectory.appending(path: "contacts-messages.json"))
+        let text = String(decoding: data, as: UTF8.self)
+            .replacingOccurrences(of: #""approve""#, with: #""future-level""#)
+            .replacingOccurrences(of: #""reader""#, with: #""future-sender""#)
+            .replacingOccurrences(of: #""state": "waiting""#, with: #""state": "future-state""#)
+        let answer = try SHAFTJSON.decoder().decode(ContactMessagesResponse.self, from: Data(text.utf8))
+        #expect(answer.contact.level == .unknown)
+        #expect(answer.messages.first { $0.replyTo != nil }?.from == .unknown)
+        #expect(answer.messages.first { $0.replyTo != nil }?.state == .unknown)
+        #expect(answer.messages.last?.state == .failed)
+    }
+
+    @Test func conversationPagingSendsTheCursorAndETag() async throws {
+        let server = StubServer { _ in .notModified }
+        let answer = try await server.client.contactMessages("c1", before: "m1", etag: "tag")
+        guard case .notModified = answer else { Issue.record("Expected a conditional response"); return }
+        let request = try #require(server.requests.first)
+        #expect(request.path == "/app/v1/contacts/c1/messages")
+        #expect(request.query("before") == "m1")
+        #expect(request.header("If-None-Match") == "tag")
+    }
+
+    @Test func draftApprovalSendsVerbatimTextAndDecodesChanged() async throws {
+        let server = StubServer { _ in
+            .json(409, #"{"error":{"code":"changed","message":"The draft changed."}}"#)
+        }
+        let text = "  Exact draft\n"
+        do {
+            _ = try await server.client.approveContactDraft("c1", message: "m1", text: text)
+            Issue.record("Expected a refusal")
+        } catch let error as APIError {
+            #expect(error.status == 409)
+            #expect(error.code == "changed")
+            #expect(error.cleaned == nil)
+        }
+        let request = try #require(server.requests.first)
+        #expect(request.path == "/app/v1/contacts/c1/messages/m1/approve")
+        #expect(request.method == "POST")
+        #expect(request.json?["text"] as? String == text)
+    }
+
+    @Test func ownReplySendsKeyAndTargetAndDecodesCleanedText() async throws {
+        let server = StubServer { _ in
+            .json(409, #"{"error":{"code":"secret","message":"Review the cleaned text.","cleaned":"hello [secret removed]"}}"#)
+        }
+        do {
+            _ = try await server.client.sendContactMessage("c1", text: "hello fixture", replyTo: "m1", key: "attempt")
+            Issue.record("Expected a refusal")
+        } catch let error as APIError {
+            #expect(error.status == 409)
+            #expect(error.code == "secret")
+            #expect(error.cleaned == "hello [secret removed]")
+        }
+        let request = try #require(server.requests.first)
+        #expect(request.path == "/app/v1/contacts/c1/send")
+        #expect(request.method == "POST")
+        #expect(request.json?["key"] as? String == "attempt")
+        #expect(request.json?["reply_to"] as? String == "m1")
+    }
+
+    @Test func contactsPushUsesTheURLQuery() {
+        #expect(NotificationContent.contacts(from: ["url": "/overview?contacts=1"]))
+        #expect(!NotificationContent.contacts(from: ["url": "/overview?contacts=0"]))
+        #expect(!NotificationContent.contacts(from: ["url": "/overview?message=contacts%3D1"]))
+        #expect(!NotificationContent.contacts(from: [:]))
     }
 
     @Test func invitationLinkChecksShapeAndPreservesTheFragment() {

@@ -1,0 +1,12 @@
+# Pair the Mac developer build with the fixture server and seed one contact with `act contact`.
+# Use SHAFT_DEV_PRESENCE=shown when the Mac window is fully covered.
+# The rightmost list is Contacts. Its first row opens the conversation with a draft and a held message.
+wait 5
+place contacts
+wait 2
+state
+shot contacts-list
+tablerow 0
+wait 2
+state
+shot contact-conversation

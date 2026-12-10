@@ -354,6 +354,8 @@ def apns_payload(event: dict, badge: int) -> dict:
     from .calendar_proposals import approval_of
     if approval := approval_of(event):
         payload["approval"] = approval
+    if urllib.parse.parse_qs(urllib.parse.urlsplit(event["url"]).query).get("contacts") == ["1"]:
+        payload["url"] = event["url"]             # the tap opens Contacts
     return payload
 
 

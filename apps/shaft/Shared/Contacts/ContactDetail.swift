@@ -9,6 +9,9 @@ struct ContactDetail: View {
     let show: (ContactSheetRoute?) -> Void
     @State private var fields: ContactFields
     @State private var confirmation: Confirmation?
+    @State private var limits: ContactMessageLimits?
+    @State private var limitsError: String?
+    @Environment(\.scenePhase) private var scenePhase
 
     init(contact: Contact, store: ContactsStore, instances: [String], isDemo: Bool,
          show: @escaping (ContactSheetRoute?) -> Void) {
@@ -45,6 +48,10 @@ struct ContactDetail: View {
             }
             .listRowBackground(Color.elevated)
 
+            if let level = contact.level {
+                replySettings(level)
+            }
+
             ContactFieldsSection(fields: $fields, instances: instances)
                 .disabled(isDemo)
 
@@ -73,15 +80,58 @@ struct ContactDetail: View {
         }
         .disabled(store.busy)
         .settingsForm()
+        .task(id: scenePhase) {
+            guard contact.level != nil, scenePhase != .background else { return }
+            while !Task.isCancelled {
+                do {
+                    if case let .value(answer, _) = try await store.client.contactMessages(contact.id) {
+                        limits = answer.limits
+                        limitsError = nil
+                    }
+                } catch {
+                    limitsError = APIError.from(error)?.message
+                }
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
+        }
         .alert(confirmation?.title ?? "", isPresented: Binding(get: { confirmation != nil },
             set: { if !$0 { confirmation = nil } }), presenting: confirmation) { action in
             Button("Cancel", role: .cancel) {}
-            Button(action.label, role: action == .unblock ? nil : .destructive) {
+            Button(action.label, role: action == .unblock || action == .automatic ? nil : .destructive) {
                 Task { await run(action) }
             }
         } message: { action in
             Text(action.message)
         }
+    }
+
+    private func replySettings(_ level: ContactLevel) -> some View {
+        Section {
+            Picker("Replies", selection: Binding(get: { level }, set: { choice in
+                switch choice {
+                case .approve:
+                    Task { await store.apply { try await $0.setContactLevel(contact.id, level: .approve) } }
+                case .card: confirmation = .automatic
+                case .unknown: break
+                }
+            })) {
+                Text("I Approve Every Reply").tag(ContactLevel.approve)
+                Text("Automatic, From the Card").tag(ContactLevel.card)
+                if level == .unknown { Text("Unknown Reply Setting").tag(ContactLevel.unknown) }
+            }
+            .pickerStyle(.menu)
+            .disabled(isDemo)
+            if let limits {
+                Text("Incoming today: \(limits.incoming) of \(limits.perDay)")
+                Text("Outgoing today: \(limits.outgoing) of \(limits.perDay)")
+                Text("Automatic replies in a row: \(limits.auto) of \(limits.autoRun)")
+            } else if let limitsError {
+                Text(verbatim: limitsError).foregroundStyle(Color.warning)
+            }
+        } header: {
+            Text("Replies and Limits")
+        }
+        .listRowBackground(Color.elevated)
     }
 
     @ViewBuilder
@@ -121,6 +171,7 @@ struct ContactDetail: View {
     private func run(_ action: Confirmation) async {
         let answer = await store.apply { client in
             switch action {
+            case .automatic: try await client.setContactLevel(contact.id, level: .card)
             case .different: try await client.confirmContact(contact.id, same: false)
             case .block: try await client.blockContact(contact.id)
             case .unblock: try await client.unblockContact(contact.id)
@@ -131,10 +182,11 @@ struct ContactDetail: View {
     }
 
     private enum Confirmation {
-        case different, block, unblock, remove
+        case different, block, unblock, remove, automatic
 
         var title: LocalizedStringKey {
             switch self {
+            case .automatic: "Allow Automatic Replies?"
             case .different: "Do the Codes Differ?"
             case .block: "Block This Contact?"
             case .unblock: "Unblock This Contact?"
@@ -144,6 +196,7 @@ struct ContactDetail: View {
 
         var label: LocalizedStringKey {
             switch self {
+            case .automatic: "Allow Automatic Replies"
             case .different: "End Contact"
             case .block: "Block"
             case .unblock: "Unblock"
@@ -153,6 +206,8 @@ struct ContactDetail: View {
 
         var message: LocalizedStringKey {
             switch self {
+            case .automatic:
+                "Replies go without your approval, drawn only from the card and this conversation. A hostile message can obtain what the card says. Daily message and reader spending limits apply, as does a limit on automatic replies in a row."
             case .different: "This ends the contact for both people. Someone may have been in the middle."
             case .block: "This contact stays on your list. You can unblock it here."
             case .unblock: "This lets the contact connect again."

@@ -2468,18 +2468,19 @@ Each contact has a `level`, changed with `<id>/edit` `{level}`:
 | `card` | is sent at once |
 
 A draft keeps the level it was made under. It is sent without a press only when that level and the contact's current one
-are both `card`; changing the level never releases a waiting draft. Every send checks again, at that moment, that the
+are both `card` and the card was not edited meanwhile; changing the level never releases a waiting draft. Every send checks again, at that moment, that the
 contact is active, not blocked and not stopped, and the limits below.
 
 Limits per contact: 20 messages a day each way (`SHAFT_CONTACTS_PER_DAY`, the server's local day), 10 automatic replies in
 a row without an operator's press or text (`SHAFT_CONTACTS_AUTO_RUN`), and `SHAFT_CONTACTS_DAILY_USD` (1) a day for the
-reader over all contacts. Incoming messages over a limit are kept as `held` and cost no model call.
+reader over all contacts, and 200 reader calls a day whatever they cost. Incoming messages over a limit are kept as `held`
+and cost no model call. Those, and dismissed ones, are never shown to the reader later either.
 
 The contact row adds `level`, `waiting` (messages and drafts that need the operator) and `last_at` (or null).
 
 ### `GET /app/v1/contacts/<id>/messages?before=`
 
-ETagged: `{contact, messages, more, limits: {day, in, out, auto, auto_run}}`, oldest first, at most 50, `before` an id to
+ETagged: `{contact, messages, more, limits: {day, in, out, per_day, auto, auto_run}}`, oldest first, at most 50, `before` an id to
 page back. A message:
 
 | Field | Meaning |

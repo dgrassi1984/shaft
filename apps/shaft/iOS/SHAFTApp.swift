@@ -46,6 +46,10 @@ struct SHAFTApp: App {
                         if let link = ContactInvitationLink(url.absoluteString) { pendingInvitation = link }
                         return
                     }
+                    if AppLinks.opensContacts(url) {
+                        delegate.model.openContacts = true
+                        return
+                    }
                     let target = AppLinks.target(in: url)
                     delegate.model.notificationTapped(instance: target?.instance, cid: target?.cid)
                 }
@@ -189,7 +193,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
-        let instance = NotificationContent.approval(from: userInfo) == nil
+        let instance = NotificationContent.approval(from: userInfo) == nil && !NotificationContent.contacts(from: userInfo)
             ? NotificationContent.instance(from: userInfo) : nil
         let cid = NotificationContent.cid(from: userInfo)
         let model = model
@@ -235,8 +239,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             return
         }
         await MainActor.run {
-            model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
-                                     approval: approval)
+            if NotificationContent.contacts(from: userInfo) {
+                model.openContacts = true
+            } else {
+                model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
+                                         approval: approval)
+            }
         }
     }
 

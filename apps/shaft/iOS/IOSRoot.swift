@@ -56,11 +56,13 @@ struct ChatsLayout: View {
     @Binding var place: SidebarPlace
     @Binding var settings: Bool
     @Environment(AppModel.self) private var model
+    @Environment(ContactsStore.self) private var contactsStore
     @AppStorage("chat.last") private var last = ""
     @State private var selection: ChatSelection?
     @State private var path: [ArchivedRoute] = []
     @State private var switching = false
     @State private var placeAfterSwitcher: SidebarPlace?
+    @State private var contactsVisit = 0
     /// A pinned artifact tapped in the switcher: asked for once the switcher has gone, so its sheet can show.
     @State private var artifactAfterSwitcher: PinnedArtifact?
     @State private var columns = NavigationSplitViewVisibility.all
@@ -90,6 +92,15 @@ struct ChatsLayout: View {
             placeAfterSwitcher = nil
             switching = false
             settings = false
+        }
+        .onChange(of: model.openContacts, initial: true) { _, requested in
+            guard requested else { return }
+            placeAfterSwitcher = nil
+            switching = false
+            settings = false
+            contactsVisit += 1
+            show(.contacts)
+            model.openContacts = false
         }
         .onChange(of: model.openReminder) { _, reminder in if reminder != nil { switching = false } }
         .onChange(of: model.openMeeting) { _, meeting in if meeting != nil { switching = false } }
@@ -132,6 +143,7 @@ struct ChatsLayout: View {
                 // a phone, not presented over it).
                 .navigationDestination(isPresented: shows(.meetings)) { meetingsScreen(.stack) }
                 .navigationDestination(isPresented: shows(.approvals)) { approvalsScreen }
+                .navigationDestination(isPresented: shows(.contacts)) { contactsScreen }
                 .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
         }
         .environment(\.openConversationSwitcher, { switching = true })
@@ -158,6 +170,9 @@ struct ChatsLayout: View {
                 }, approvals: {
                     placeAfterSwitcher = .approvals
                     switching = false
+                }, contacts: {
+                    placeAfterSwitcher = .contacts
+                    switching = false
                 }, reminders: {
                     placeAfterSwitcher = .reminders
                     switching = false
@@ -173,6 +188,7 @@ struct ChatsLayout: View {
                 }
             }
             .environment(store)
+            .environment(contactsStore)
             .presentationDetents([.medium, .large])
             .presentationBackground(Color.elevated)
         }
@@ -186,6 +202,7 @@ struct ChatsLayout: View {
                           settings: { settings = true },
                           meetings: session.isDemo ? nil : { show(.meetings) },
                           approvals: { show(.approvals) },
+                          contacts: { show(.contacts) },
                           reminders: { show(.reminders) },
                           place: place,
                           recordingSince: recorder.started,
@@ -290,12 +307,20 @@ struct ChatsLayout: View {
         case .meetings: meetingsScreen(.pane)
         case .reminders: remindersScreen
         case .approvals: approvalsScreen
+        case .contacts: contactsScreen
         }
     }
 
     private func meetingsScreen(_ layout: MeetingsLayout) -> some View {
         IOSMeetingsScreen(client: store.client, recorder: recorder, model: model, layout: layout)
             .id(ObjectIdentifier(store.client))
+    }
+
+    private var contactsScreen: some View {
+        ContactsScreen(instances: store, isDemo: session.isDemo)
+            .environment(contactsStore)
+            .id(contactsVisit)
+            .modifier(RecordingInset(recorder: recorder, place: $place))
     }
 
     private var approvalsScreen: some View {

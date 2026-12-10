@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 IN_LIMIT = "This contact reached the incoming daily limit."
 OUT_LIMIT = "This contact reached the outgoing daily limit."
 RUN_LIMIT = "This contact reached the automatic reply limit."
-SPEND_LIMIT = "The Contacts reader reached its daily spending limit."
+SPEND_LIMIT = "The Contacts reader reached its daily limit."
 INTERRUPTED = "The Contacts reader was interrupted too many times."
 FAILED = "The mailbox could not take this message."
 UNAVAILABLE = "This contact cannot send messages now."
@@ -83,7 +83,7 @@ def _limits(db, ident, day):
         SELECT count(*) FROM messages WHERE contact=? AND sender='reader' AND send_order IS NOT NULL
         AND send_order > coalesce((SELECT max(send_order) FROM messages WHERE contact=? AND sender='operator'), 0)
         """, (ident, ident)).fetchone()[0]
-    return {"day": day, "in": incoming, "out": outgoing, "auto": auto, "auto_run": AUTO_RUN}
+    return {"day": day, "in": incoming, "out": outgoing, "per_day": PER_DAY, "auto": auto, "auto_run": AUTO_RUN}
 
 
 def _values():
@@ -272,17 +272,20 @@ def forget(ident):
 def _flush(ident):
     """Replay reservations. The link records the row id and sequence in the envelope transaction."""
     with contacts._store() as data, _db() as db:
-        contact = contacts._contact(data, ident)
-        channel = _active(data, contact)
-        link = contacts._work_link(ident)
-        for row in db.execute("""
-            SELECT id, text FROM messages WHERE contact=? AND state='sending' AND seq IS NULL ORDER BY rowid
-            """, (ident,)).fetchall():
-            try:
-                seq = link._queue_text(channel, row["text"], ident=row["id"])
-            except Busy:
-                raise
-            except ContactsError:
+        channel = _active(data, contacts._contact(data, ident))
+        rows = db.execute("""
+            SELECT id, text FROM messages WHERE contact=? AND state='sending' AND seq IS NULL ORDER BY send_order
+            """, (ident,)).fetchall()
+    link = contacts._work_link(ident)        # its guard reads stop, block and removal again before each one
+    for row in rows:                         # sealing takes a process: no lock of the operator's is held meanwhile
+        try:
+            seq, failed = link._queue_text(channel, row["text"], ident=row["id"]), False
+        except Busy:
+            raise
+        except ContactsError:
+            seq, failed = None, True
+        with _db() as db:
+            if failed:
                 db.execute("UPDATE messages SET state='failed', why=?, alert=1 WHERE id=?", (FAILED, row["id"]))
             else:
                 db.execute("UPDATE messages SET seq=? WHERE id=?", (seq, row["id"]))
@@ -370,14 +373,15 @@ def _claim(ident):
             db.execute("UPDATE messages SET attempts=attempts+1 WHERE id=?", (row["id"],))
             history = db.execute("""
                 SELECT sender, text FROM messages WHERE contact=? AND rowid<=? AND text IS NOT NULL
-                AND (sender='them' OR state IN ('sent','received','unconfirmed')) ORDER BY rowid DESC LIMIT 20
-                """, (ident, row["rowid"])).fetchall()
+                AND (sender='them' AND state<>'dismissed' AND why IS NOT ? OR state IN ('sent','received','unconfirmed'))
+                ORDER BY rowid DESC LIMIT 20
+                """, (ident, row["rowid"], IN_LIMIT)).fetchall()   # what the operator set aside, or nobody read, stays out
             return row["id"], level, day, contact["card"], [
                 {"from": "them" if r["sender"] == "them" else "us", "text": r["text"]} for r in reversed(history)]
     return None
 
 
-def _finish(ident, mid, level, reply, error):
+def _finish(ident, mid, level, card, reply, error):
     now = time.time()
     with contacts._store() as data, _db() as db:
         contact = data["contacts"].get(ident)
@@ -396,7 +400,7 @@ def _finish(ident, mid, level, reply, error):
             _hold(db, mid, "The reader's draft was cleaned and needs review.")
             return
         db.execute("UPDATE messages SET state='drafted', alert=0 WHERE id=?", (mid,))
-        if level == contact.get("level", "approve") == "card":
+        if level == contact.get("level", "approve") == "card" and card == contact["card"]:   # edited meanwhile: the operator looks
             try:
                 _queue(db, data, contact, draft, text, day, automatic=True)
             except contacts.Refused:
@@ -414,11 +418,11 @@ def read_pending(ident):
         while claimed := _claim(ident):
             mid, level, day, card, history = claimed
             values = _values()
-            card, _ = _redact(card, values)
+            shown, _ = _redact(card, values)
             for entry in history:
                 entry["text"], _ = _redact(entry["text"], values)
-            reply, error = contacts_reader.read(contacts._dir() / "usage.jsonl", day, card, history)
-            _finish(ident, mid, level, reply, error)
+            reply, error = contacts_reader.read(contacts._dir() / "usage.jsonl", day, shown, history)
+            _finish(ident, mid, level, card, reply, error)
 
 
 def send_alerts():

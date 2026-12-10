@@ -98,6 +98,11 @@ struct MacCommands: Commands {
                 .keyboardShortcut("r")
                 .disabled(!now.paired)
         }
+        CommandGroup(after: .sidebar) {
+            if now.hasContacts {
+                Button("Show Contacts") { state.show(.contacts) }
+            }
+        }
         SidebarCommands()
         InspectorCommands()
     }
@@ -124,6 +129,7 @@ final class MacMenu: ObservableObject {
         var replying = false
         var instances = false
         var paired = false
+        var hasContacts = false
         var selectedThread: String? = nil
         /// The thread on screen can be pinned or unpinned now (a pin change of its list is not under way).
         var canPin = false
@@ -138,7 +144,7 @@ final class MacMenu: ObservableObject {
     @Published private(set) var snapshot = Snapshot()
 
     /// The snapshot of the window's state now (read in a view's body, so the view follows each part of it).
-    static func snapshot(_ state: MacState) -> Snapshot {
+    static func snapshot(_ state: MacState, hasContacts: Bool = false) -> Snapshot {
         let screen = state.currentScreen
         let content = screen?.chat.content
         let selectedThread: String?
@@ -154,7 +160,7 @@ final class MacMenu: ObservableObject {
                         canTalk: screen.map { state.store?.row($0.instance)?.voiceMode == "on" } ?? false,
                         replying: screen?.chat.feed?.reply != nil,
                         instances: !(state.store?.instances.isEmpty ?? true), paired: state.store != nil,
-                        selectedThread: selectedThread,
+                        hasContacts: hasContacts, selectedThread: selectedThread,
                         canPin: !moving && row != nil, threadPinned: row?.isPinned == true,
                         canMoveUp: !moving && row.flatMap { list?.move($0.id, by: -1) } != nil,
                         canMoveDown: !moving && row.flatMap { list?.move($0.id, by: 1) } != nil,

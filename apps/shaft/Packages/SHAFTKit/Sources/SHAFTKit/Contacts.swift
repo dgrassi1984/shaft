@@ -26,6 +26,9 @@ public struct Contact: Codable, Identifiable, Sendable {
     public let mailbox: String
     public let reason: ContactEndReason?
     public let createdAt: Date
+    public let level: ContactLevel?
+    public let waiting: Int?
+    public let lastAt: Date?
 }
 
 public enum ContactState: String, Codable, Sendable {

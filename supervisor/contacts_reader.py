@@ -35,19 +35,23 @@ DAILY_USD, _ = core.knob("SHAFT_CONTACTS_DAILY_USD", "1", core.dollars,
                          "daily dollar cap for the Contacts reader", group="Contacts", services=("scheduler", "web"))
 
 
+MAX_CALLS = 200      # a day over all contacts: a plan model costs no dollars, so the cap above never stops it
+
+
 def over_budget(path, day):
     if DAILY_USD <= 0:
         return True
     try:
         with path.open() as stream:
-            spent = 0
+            spent = calls = 0
             for line in stream:
                 row = json.loads(line)
                 if row["day"] == day:
                     if row["usd"] is None:
                         return True
                     spent += row["usd"]
-            return spent >= DAILY_USD
+                    calls += 1
+            return spent >= DAILY_USD or calls >= MAX_CALLS
     except FileNotFoundError:
         return False
     except (ValueError, KeyError, TypeError):

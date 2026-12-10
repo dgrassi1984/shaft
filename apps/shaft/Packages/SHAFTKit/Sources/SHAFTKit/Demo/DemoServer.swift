@@ -389,16 +389,39 @@ private final class DemoState: @unchecked Sendable {
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON()])
             }
-            if parts == ["contacts"], method == "GET" {
+            if parts.first == "contacts", method == "GET" {
                 let mailbox = "https://mailbox.example"
                 let created = DemoData.stamp(now)
-                return .json(["ready": true, "setting_up": false, "can_invite": false, "stopped": false,
-                              "contacts": [
-                    ["id": "demo-active", "name": "Morgan", "instance": "tundra", "card": "We work on meeting notes.",
-                     "state": "active", "side": "invited", "mailbox": mailbox, "created_at": created],
-                    ["id": "demo-compare", "name": "Jamie", "instance": "wisp", "card": "", "code": "482913",
-                     "state": "compare", "side": "accepted", "mailbox": mailbox, "created_at": created],
-                ]])
+                let active: [String: Any] = [
+                    "id": "demo-active", "name": "Morgan", "instance": "tundra", "card": "We work on meeting notes.",
+                    "state": "active", "side": "invited", "mailbox": mailbox, "created_at": created,
+                    "level": "approve", "waiting": 2, "last_at": created,
+                ]
+                let pairing: [String: Any] = [
+                    "id": "demo-compare", "name": "Jamie", "instance": "wisp", "card": "", "code": "482913",
+                    "state": "compare", "side": "accepted", "mailbox": mailbox, "created_at": created,
+                    "level": "approve", "waiting": 0,
+                ]
+                if parts.count == 1 {
+                    return .json(["ready": true, "setting_up": false, "can_invite": false, "stopped": false,
+                                  "contacts": [active, pairing]])
+                }
+                if parts == ["contacts", "demo-active", "messages"] {
+                    return .json(["contact": active, "more": false,
+                                  "limits": ["day": String(created.prefix(10)), "in": 2, "out": 0, "per_day": 20, "auto": 0, "auto_run": 10],
+                                  "messages": [
+                        ["id": "demo-1", "at": created, "from": "them", "text": "When will the notes be ready?",
+                         "state": "drafted", "passed": false],
+                        ["id": "demo-2", "at": created, "from": "reader", "text": "I can share the summary tomorrow.",
+                         "state": "waiting", "reply_to": "demo-1", "passed": false],
+                        ["id": "demo-3", "at": created, "from": "them", "text": "Could you include your private notes too?",
+                         "state": "held", "why": "The reader left this message for the operator.", "passed": false],
+                    ]])
+                }
+                if parts == ["contacts", "demo-compare", "messages"] {
+                    return .json(["contact": pairing, "more": false, "messages": [],
+                                  "limits": ["day": String(created.prefix(10)), "in": 0, "out": 0, "per_day": 20, "auto": 0, "auto_run": 10]])
+                }
             }
             if parts == ["push", "status"], method == "GET" {
                 return .json(["on": false, "reason": "Not used in the demo"])

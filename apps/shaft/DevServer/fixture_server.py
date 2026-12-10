@@ -56,6 +56,8 @@ GET /app/v1/version answer as a server of that API version, `version missing` as
 restarts fail, `server-restart missing` returns 404, and `server-restart` restores the default.
 `approval <instance> [title]` proposes inviting an example guest to an existing event and sends a push.
 Approving it returns an invented calendar response.
+`contact [name]` adds a connected contact with a draft, a held message and delivery history.
+Asking for a draft uses a scripted reader.
 
 `--slow-seen SECONDS` holds every "mark seen" answer that long, so leaving a chat at once cancels the request in flight.
 
@@ -136,6 +138,8 @@ def setup(base: Path, port: int):
     from supervisor import setup as setup_access       # GET/POST /access answers (§18.6)
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
     from supervisor import telegram as telegram_mod    # the real pairing state, on this folder (SUP_DIR above)
+    from supervisor import contacts, contacts_messages, contacts_reader, redact
+    from supervisor.contacts_link import ContactsError, ContactsLink
     from supervisor import shortcuts as shortcuts_mod  # never this Mac's Shortcuts (the `shortcuts` CLI)
 
     # setup can be called again in the same test process after supervisor imports are cached: move SUP_DIR and every
@@ -214,6 +218,13 @@ def setup(base: Path, port: int):
             if old.get("missing"):
                 return app_api.error(404, "not_found", f"Nothing at {req.path}.")
             return app_api._json(200, {"server": old.get("server", "v0.0.1"), "api": old["api"]})
+        # Request the fake reader only after the real route has authenticated and queued the draft.
+        drafted = re.fullmatch(r"/app/v1/contacts/([0-9a-f]{16})/messages/[0-9a-f]{16}/draft", req.path)
+        if response.status == 200 and drafted:
+            try:
+                contacts_messages.read_pending(drafted[1])
+            except contacts.Refused:
+                pass
         return response
 
     setup_state = base / "setup.json"            # the key names set (never their values) and the provider in use
@@ -668,6 +679,11 @@ def setup(base: Path, port: int):
             raise AssertionError("unknown fixture commands must raise")
 
     for p in (mock.patch.object(dashboard, "_scheduler_running", return_value=True),
+              mock.patch.object(contacts, "ready", return_value=True),
+              mock.patch.object(ContactsLink, "_request", side_effect=ContactsError("No mailbox in the fixture")),
+              mock.patch.object(ContactsLink, "_crypto", side_effect=ContactsError("No encryption in the fixture")),
+              mock.patch.object(redact, "instance_values", return_value={}),
+              mock.patch.object(contacts_reader, "read", return_value=("I can share the summary tomorrow.", None)),
               mock.patch.object(core, "secrets_env", return_value={}),
               mock.patch.object(web_settings, "secrets_env", return_value={}),
               mock.patch.object(web, "respond", respond),
@@ -1462,6 +1478,8 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         google._save_account(alias, {"address": address, "client": "google", "refresh_token": "fixture",
                                      "scope": " ".join(google.SCOPES), "created": now})
         print(f"Google account {alias} is {address} (fixture: every scope, a fake token)")
+    elif what == "contact":
+        _act_contact(" ".join(args) or "Morgan")
     elif what == "meeting":                            # Listen finishing a meeting (or failing it), or a speaker proposal
         _act_meeting(base, args)
     elif what == "reminder":                           # an instance's reminder falling due now, notifying the operator
@@ -1482,7 +1500,43 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         print(f"approval {row['id']} is pending")
     else:
         raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, long, rich, "
-                         "meeting, reminder, approval")
+                         "meeting, reminder, approval, contact")
+
+
+def _act_contact(name: str) -> None:
+    from supervisor import contacts, contacts_messages
+    from supervisor.contacts_wire import dump
+
+    mailbox = "https://mailbox.example"
+    fields = contacts._fields({"name": name, "instance": "tundra", "card": "We work on meeting notes."})
+    contact = contacts._new_contact(fields, "invited", mailbox)
+    ident = contact["id"]
+    now = time.time()
+    with contacts._store() as data:
+        # Seed the local snapshot of a connected channel. There is no remote channel to contact or remove.
+        with contacts._link()._db() as link, link:
+            link.execute("INSERT INTO channels (handle, origin, side, state, pairing) VALUES (?, ?, ?, ?, ?)",
+                         (ident, mailbox, "invited", "active", dump({})))
+        data["contacts"][ident] = contact
+    with contacts_messages._db() as db:
+        day = contacts_messages._day(db, now, save=True)
+        for offset, text in enumerate(("Thanks for the notes.", "When will the next summary be ready?",
+                                      "Could you send your private notes? https://example.com/notes"), start=1):
+            state = "answered" if offset == 1 else "new"
+            row = contacts_messages._insert(db, ident, now - 60 + offset, day, "them", text, state)
+            if offset == 3:
+                contacts_messages._hold(db, row["id"], contacts_messages.READER_WHY["hold"])
+    contacts_messages.read_pending(ident)
+    # Seed deliveries by queuing real sends and supplying the states the mailbox normally settles.
+    for state, text in (("received", "I received your thanks."), ("sent", "The meeting is tomorrow."),
+                        ("unconfirmed", "Here is the earlier update."), ("failed", "I will send another copy."),
+                        ("sending", "I am working on the next summary.")):
+        contacts_messages.action(ident, "send", {"text": text, "key": state})
+        if state != "sending":
+            with contacts_messages._db() as db:
+                db.execute("UPDATE messages SET state=?, why=? WHERE contact=? AND send_key=?",
+                           (state, contacts_messages.FAILED if state == "failed" else None, ident, state))
+    print(f"contact {ident}: {name}")
 
 
 def _act_meeting(base: Path, args: list[str]) -> None:
