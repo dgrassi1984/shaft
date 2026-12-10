@@ -465,9 +465,13 @@ API_MODE = (
 
 # A spoken turn (PLAN-voice C1): the API marks the request "voice" and talk.answer adds this to the mode. Never a line
 # against tools, read-only work or documents: some models obey such lines literally (gpt-6.1-sol stopped writing).
-VOICE_NOTE = ("\n\nThe operator is talking to you by voice and hears your reply read aloud. Answer first, in short "
-              "spoken sentences, and ask at most one question at a time. Keep tables, code and long material for a "
-              "document, and say that you made it. Use your tools as you normally would.")
+VOICE_NOTE = ("\n\nThe operator is talking to you by voice and hears silence until your first sentence. Begin with "
+              "words. If you can answer at once, answer. If you need tools, first say in one short, natural sentence "
+              "in the language he spoke what you are about to check or do, then call them. Say this once for the "
+              "whole reply. The app's delivery instructions describe the chat, which keeps only your final answer. "
+              "In voice he also hears that opening sentence. Make the final answer stand on its own and leave out "
+              "the opening sentence. Use short spoken sentences and ask at most one question at a time. Keep tables, "
+              "code and long material for a document, and say that you made it. Use your tools as you normally would.")
 
 # The operator's location (supervisor/location.py), when he lets me see it: the supervisor writes the sentence.
 LOCATION = "{operator}'s location, as his iPhone and Mac share it: {text}"
