@@ -136,7 +136,7 @@ def covers(available, required):
         return all(covers(available, item) for item in required)
     if isinstance(available, list):
         return any(covers(item, required) for item in available)
-    return type(available) is type(required) and available == required
+    return available == '*' or (type(available) is type(required) and available == required)
 
 now = datetime.now(timezone.utc).replace(tzinfo=None)
 best = {}
@@ -156,7 +156,8 @@ for path in sorted(Path(decoded).glob('*.plist')):
             or not isinstance(name, str) or not name):
         continue
     required = bundles.get(identifier.removeprefix(team + '.')) if identifier.startswith(team + '.') else None
-    if required is None or any(key not in entitlements or not covers(entitlements[key], value)
+    # The environments (push, iCloud) are the export's to set: the archive may still say development.
+    if required is None or any(key not in entitlements or not (key.endswith('environment') or covers(entitlements[key], value))
                                for key, value in required.items()):
         continue
     if identifier not in best or expiry > best[identifier][0]:
