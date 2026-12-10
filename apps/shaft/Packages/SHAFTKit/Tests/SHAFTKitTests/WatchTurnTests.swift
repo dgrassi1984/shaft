@@ -30,7 +30,7 @@ struct WatchTurnTests {
 
     @Test func everyRequestSurvivesTheTripAsAPropertyList() throws {
         for request in [WatchRequest.instances, .send(instance: "tundra", text: "Com'è andata?", mid: "m-1"),
-                        .latest(instance: "tundra")] {
+                        .latest(instance: "tundra"), .latestTurn(instance: "tundra", mid: "m-1")] {
             // Through a real property-list encoding, as WatchConnectivity carries it.
             let data = try PropertyListSerialization.data(fromPropertyList: request.dictionary, format: .binary,
                                                           options: 0)
@@ -84,6 +84,13 @@ struct WatchTurnTests {
 
     static let notReplying = StubServer.Response.json(409, #"{"error": {"code": "not_replying", "message": "no reply running"}}"#)
 
+    static func runningFeed(mid: String) throws -> String {
+        var feed = try #require(JSONSerialization.jsonObject(with: DecodingTests.fixture("idle")) as? [String: Any])
+        feed["reply"] = ["started": "2026-11-03T14:01:12+01:00", "activity": [], "answer": "",
+                         "stream_id": reply, "watch_mids": [mid]]
+        return String(decoding: try JSONSerialization.data(withJSONObject: feed), as: UTF8.self)
+    }
+
     @Test func theSendIsAVoiceMessageInTheCurrentChatWithTheWatchesMid() async throws {
         let server = StubServer { _ in .json(200, #"{"said": "sent to tundra", "chat": "web-1", "file": null}"#) }
         let answer = try await WatchTurn.send("How did October close?", mid: "watch-7", to: "tundra",
@@ -97,12 +104,15 @@ struct WatchTurnTests {
                       "name=\"text\"\r\n\r\nHow did October close?"] {
             #expect(body.contains(field), "the send carries \(field.debugDescription)")
         }
+        #expect(!body.contains("mailbox_key_id"))
         #expect(!body.contains("name=\"cid\""), "no cid: the instance's current chat, as the plan says")
     }
 
     @Test func theReplyIsFollowedToItsEndAndSpokenInItsOwnLanguageWithTheInstancesVoice() async throws {
+        let feed = try Self.runningFeed(mid: "watch-7")
         let server = StubServer { request in
             switch request.path {
+            case "/app/v1/chat/tundra/web-1": .json(200, feed)
             case "/app/v1/chat/tundra/stream": .events(Self.stream("**Fatto.** Ottobre si è chiuso con 214 conti riconciliati, nessun errore."))
             case "/app/v1/voices/tundra": .json(200, #"{"voices": {"en": null, "it": {"identifier": "com.example.voice.alice", "name": "Alice", "by": "operator", "ts": "2026-11-09T10:15:00+01:00"}}, "proposals": [], "available": {}}"#)
             default: .json(404, #"{"error": {"code": "not_found", "message": "no"}}"#)
@@ -120,14 +130,19 @@ struct WatchTurnTests {
         #expect(payload.failure == nil)
         let stream = try #require(server.requests.first { $0.path == "/app/v1/chat/tundra/stream" })
         #expect(stream.query("cid") == "web-1", "the reply of the chat the send answered with")
+        #expect(stream.query("reply") == Self.reply)
+        #expect(stream.query("exact_reply") == "1")
         #expect(stream.query("watch") == "0", "following for the watch must not mute the iPhone's push for it")
     }
 
     @Test func aFailedReplySaysWhyAndAMissingVoiceLeavesTheSystemOne() async throws {
+        let feed = try Self.runningFeed(mid: "m")
         let server = StubServer { request in
-            request.path.hasSuffix("/stream")
-                ? .events(Self.stream("Partial", failure: "the model stopped"))
-                : .json(200, #"{"voices": {"en": null, "it": null}, "proposals": [], "available": {}}"#)
+            switch request.path {
+            case "/app/v1/chat/tundra/stream": .events(Self.stream("Partial", failure: "the model stopped"))
+            case "/app/v1/chat/tundra": .json(200, feed)
+            default: .json(200, #"{"voices": {"en": null, "it": null}, "proposals": [], "available": {}}"#)
+            }
         }
         let payload = try #require(try await WatchTurn.reply(to: "m", in: "tundra", chat: nil, client: server.client,
                                                              fallback: .en))
@@ -135,21 +150,38 @@ struct WatchTurnTests {
         #expect(payload.voice == nil)
     }
 
-    /// A reply that ended before the iPhone began following it: the stream says `409`, and the watch waited for good
-    /// (review, 2026-11-14). The send starts the reply before it answers, so the reply is in the chat.
-    @Test func aReplyThatEndedBeforeTheFollowIsReadFromTheChat_20261114() async throws {
-        let feed = String(decoding: try DecodingTests.fixture("idle"), as: UTF8.self)
+    @Test func replayAndTargetedLatestReturnTheOriginalTurnWhileANewerReplyIsRunning() async throws {
+        var feed = try #require(JSONSerialization.jsonObject(with: Data(Self.runningFeed(mid: "watch-new").utf8))
+                                as? [String: Any])
+        var items = try #require(feed["items"] as? [[String: Any]])
+        items[0]["mid"] = "watch-original"
+        items[1]["watch_mids"] = ["watch-original"]
+        items[1]["content"] = "Original answer."
+        feed["items"] = items
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: feed), as: UTF8.self)
         let server = StubServer { request in
             switch request.path {
-            case "/app/v1/chat/tundra/stream": Self.notReplying
-            case "/app/v1/chat/tundra/web-1": .json(200, feed)
+            case "/app/v1/chat/tundra", "/app/v1/chat/tundra/web-1": .json(200, body)
+            case "/app/v1/chat/tundra/stream": .events(Self.stream("A newer answer."))
             default: .json(200, #"{"voices": {}, "proposals": [], "available": {}}"#)
             }
         }
-        let payload = try #require(try await WatchTurn.reply(to: "m-9", in: "tundra", chat: "web-1",
-                                                             client: server.client, fallback: .en))
-        #expect(payload.text == "October is done: 214 accounts.")
-        #expect(payload.mid == "m-9", "it answers the watch's turn")
+        let payload = try await WatchTurn.reply(to: "watch-original", in: "tundra", chat: "web-1",
+                                                client: server.client, fallback: .en)
+        #expect(payload?.text == "Original answer.")
+        #expect(payload?.mid == "watch-original")
+
+        let latest = await targetedLatest(from: server.client)
+        #expect(latest?.text == "Original answer.")
+        #expect(!server.requests.contains { $0.path.hasSuffix("/stream") })
+    }
+
+    @MainActor
+    private func targetedLatest(from client: APIClient) async -> WatchReplyPayload? {
+        var reply: WatchReplyPayload?
+        _ = await WatchDesk.handle(.latestTurn(instance: "tundra", mid: "watch-original"), client: client,
+                                   language: { _ in .en }) { reply = $0.reply }
+        return reply
     }
 
     @Test func aChatWithNoReplyAtAllIsNil() async throws {
@@ -163,7 +195,9 @@ struct WatchTurnTests {
     }
 
     @Test func aVoiceLookupThatHangsDoesNotHoldTheReply() async throws {
+        let feed = try Self.runningFeed(mid: "m")
         let server = StubServer { request in
+            if request.path == "/app/v1/chat/tundra" { return .json(200, feed) }
             if request.path.hasSuffix("/stream") { return .events(Self.stream("Done.")) }
             var slow = StubServer.Response.json(200, #"{"voices": {}, "proposals": [], "available": {}}"#)
             slow.beforeReply = { try? await Task.sleep(for: .seconds(6)) }    // longer than the lookup may take

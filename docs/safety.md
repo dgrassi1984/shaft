@@ -52,6 +52,26 @@ egress proxy. Its environment is an allow-list (`sandbox.ENV_ALLOW`: `PATH`, `HO
 `COLUMNS`, `LINES`, `TZ`, `LC_*`) plus what the supervisor sets by name; every other inherited variable,
 `LLM_API_KEY` and any other key or token included, is dropped.
 
+## Mailbox key
+
+When **Apple Watch without iPhone** is on, SHAFTKit seals Watch message requests and answers with AES-GCM
+before storing them in the operator's private iCloud database. CloudKit can see the item kind, id, key id and
+creation date. Authentication covers all of them and the payload, so none can be changed and an old request can't be
+passed off as new. Completed dictated replies use the authenticated `reply` kind and trigger the Watch
+subscription's “SHAFT replied” alert. Other answers use `answer`. The Watch keeps the sealed envelope until
+iCloud confirms the upload. The Mac keeps sealed answers in Application Support until it removes the requests
+from iCloud. Meeting recordings travel through WatchConnectivity.
+
+The supervisor stores the shared key in a mode-0600 file beside the paired-device store. The mailbox starts off.
+Turning it on issues the key and turning it off deletes the server's copy. Paired native apps can fetch it
+through the [app API](app-api.md#23-mailbox-key). The iPhone passes the key to the Watch over WatchConnectivity
+when its session activates or its app comes to the front. It clears the Watch's copy when it learns the mailbox
+is off or the iPhone is unpaired. The Watch uses its device-only Keychain. Instances have no mailbox tool or key
+in their prompts.
+While on, unpairing any device replaces the key. A device that kept the previous key can still open items sealed
+with it. It cannot open items sealed with the replacement unless it gets that key.
+
+
 ## Internet
 
 The sandbox cannot filter by address, so the

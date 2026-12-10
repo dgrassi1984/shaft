@@ -97,29 +97,48 @@ check_bundles() {
 }
 
 pick_profiles() {
-  python3 - "$1" "$2" "$3" <<'PYCODE'
+  python3 - "$1" "$2" "$3" "${4:-}" <<'PYCODE'
 from datetime import datetime, timezone
 from pathlib import Path
 import plistlib
+import subprocess
 import sys
 
-app, team, decoded = sys.argv[1:]
+app, team, decoded, fixtures = sys.argv[1:]
 
-def archived_bundle_ids(bundle):
+def restricted(key):
+    return key in ('aps-environment', 'com.apple.developer.aps-environment') or key.startswith(
+        ('com.apple.developer.icloud-', 'com.apple.developer.carplay'))
+
+def archived_bundles(bundle):
     with (bundle / 'Info.plist').open('rb') as stream:
         bundle_id = plistlib.load(stream).get('CFBundleIdentifier')
     if not isinstance(bundle_id, str) or not bundle_id:
         raise ValueError(f'Missing or invalid CFBundleIdentifier in {bundle / "Info.plist"}')
-    yield bundle_id
+    if fixtures:
+        raw = (bundle / 'entitlements.plist').read_bytes()
+    else:
+        raw = subprocess.check_output(['codesign', '-d', '--entitlements', ':-', str(bundle)])
+    entitlements = plistlib.loads(raw) if raw else {}
+    # The archive is signed for development and says so about push; the store's profile must say production.
+    yield bundle_id, {key: 'production' if key == 'aps-environment' else value
+                      for key, value in entitlements.items() if restricted(key)}
     for pattern in ('PlugIns/*.appex', 'Watch/*.app'):
         for child in sorted(bundle.glob(pattern)):
             if child.is_dir():
-                yield from archived_bundle_ids(child)
+                yield from archived_bundles(child)
 
 try:
-    bundle_ids = sorted(set(archived_bundle_ids(Path(app))))
-except (OSError, ValueError, plistlib.InvalidFileException) as error:
+    bundles = dict(archived_bundles(Path(app)))
+except (OSError, ValueError, subprocess.CalledProcessError, plistlib.InvalidFileException) as error:
     sys.exit(f'Cannot read archived bundles: {error}')
+
+def covers(available, required):
+    if isinstance(required, list):
+        return all(covers(available, item) for item in required)
+    if isinstance(available, list):
+        return any(covers(item, required) for item in available)
+    return available == '*' or (type(available) is type(required) and available == required)
 
 now = datetime.now(timezone.utc).replace(tzinfo=None)
 best = {}
@@ -138,19 +157,23 @@ for path in sorted(Path(decoded).glob('*.plist')):
             or not isinstance(expiry, datetime) or expiry <= now
             or not isinstance(name, str) or not name):
         continue
+    required = bundles.get(identifier.removeprefix(team + '.')) if identifier.startswith(team + '.') else None
+    if required is None or any(key not in entitlements or not covers(entitlements[key], value)
+                               for key, value in required.items()):
+        continue
     if identifier not in best or expiry > best[identifier][0]:
         best[identifier] = (expiry, name)
 
 selected = {}
 missing = []
-for bundle_id in bundle_ids:
+for bundle_id in sorted(bundles):
     match = best.get(f'{team}.{bundle_id}')
     if match:
         selected[bundle_id] = match[1]
     else:
         missing.append(bundle_id)
 if missing:
-    print('Missing manual App Store provisioning profiles for these bundle IDs:', file=sys.stderr)
+    print('Missing manual App Store provisioning profiles with the archived entitlements for these bundle IDs:', file=sys.stderr)
     print(*missing, sep='\n', file=sys.stderr)
     sys.exit('Register each App ID and create a manually managed App Store profile with the Apple Distribution '
              'certificate in the Apple Developer portal or via the App Store Connect API. '
@@ -252,42 +275,61 @@ bundles = {
     archive_app / 'Watch/SHAFT.app': 'example.shaft.watch',
     archive_app / 'Watch/SHAFT.app/PlugIns/WatchExtension.appex': 'example.shaft.watch.extension',
 }
-for bundle, bundle_id in bundles.items():
+cloud = {
+    'com.apple.developer.icloud-container-identifiers': ['iCloud.example.shaft'],
+    'com.apple.developer.icloud-services': ['CloudKit'],
+    'com.apple.developer.icloud-container-environment': 'Production',
+}
+push = {'aps-environment': 'production'}
+carplay = {'com.apple.developer.carplay-voice-based-conversation': True}
+archived_push = {'aps-environment': 'development'}     # as Xcode archives it (2026-12-10: no profile matched)
+required = [archived_push | carplay, {}, cloud | archived_push, {}]
+for (bundle, bundle_id), entitlements in zip(bundles.items(), required):
     bundle.mkdir(parents=True)
     (bundle / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': bundle_id}))
+    (bundle / 'entitlements.plist').write_bytes(plistlib.dumps(entitlements))
 
 def profile(name, year, identifier='TEAM.example.shaft', entitlements=None, **flags):
     data = dict(Entitlements={'application-identifier': identifier, **(entitlements or {})},
                 Name=name, ExpirationDate=datetime(year, 1, 1), **flags)
     (root / 'profiles' / f'{name}.plist').write_bytes(plistlib.dumps(data))
 
-profile('Earlier', 2098)
-profile('Latest', 2099, entitlements={'get-task-allow': False}, IsXcodeManaged=False)
-profile('Older', 2097)
+profile('Earlier', 2098, entitlements=push | carplay)
+profile('Latest', 2099, entitlements=push | carplay | {'get-task-allow': False}, IsXcodeManaged=False)
+profile('Missing CarPlay', 2100, entitlements=push)
+profile('Missing Push', 2100, entitlements=carplay)
+profile('Development Push', 2100, entitlements=carplay | {'aps-environment': 'development'})
 profile('Expired', 2000, 'TEAM.example.shaft.widgets')
-profile('Devices', 2100, ProvisionedDevices=['example-device'])
-profile('Debuggable', 2100, entitlements={'get-task-allow': True})
-profile('Enterprise', 2100, ProvisionsAllDevices=True)
-profile('Xcode managed', 2100, IsXcodeManaged=True)
-profile('Wildcard', 2100, 'TEAM.example.shaft.*')
-profile('Other team', 2100, 'OTHER.example.shaft')
+profile('Devices', 2100, entitlements=push | carplay, ProvisionedDevices=['example-device'])
+profile('Debuggable', 2100, entitlements=push | carplay | {'get-task-allow': True})
+profile('Enterprise', 2100, entitlements=push | carplay, ProvisionsAllDevices=True)
+profile('Xcode managed', 2100, entitlements=push | carplay, IsXcodeManaged=True)
+profile('Wildcard', 2100, 'TEAM.example.shaft.*', entitlements=push | carplay)
+profile('Other team', 2100, 'OTHER.example.shaft', entitlements=push | carplay)
 profile('Widgets', 2099, 'TEAM.example.shaft.widgets')
-profile('Watch', 2099, 'TEAM.example.shaft.watch')
+profile('Watch', 2099, 'TEAM.example.shaft.watch',
+        entitlements=cloud | push | {'com.apple.developer.icloud-services': '*',
+                                     'com.apple.developer.icloud-container-environment': ['Development', 'Production']})
+profile('Watch without iCloud', 2100, 'TEAM.example.shaft.watch', entitlements=push)
+profile('Watch with wrong container', 2100, 'TEAM.example.shaft.watch',
+        entitlements=cloud | push | {'com.apple.developer.icloud-container-identifiers': ['iCloud.example.other']})
 profile('Watch extension', 2099, 'TEAM.example.shaft.watch.extension')
 (root / 'expected.plist').write_bytes(plistlib.dumps(dict(zip(
     bundles.values(), ('Latest', 'Widgets', 'Watch', 'Watch extension')
 ))))
 PYCODE
-  expect_status 'pick manual App Store profiles for archived bundles' 0 pick_profiles "$t/archive/SHAFT.app" TEAM "$t/profiles"
+  expect_status 'pick manual App Store profiles for archived bundles' 0 pick_profiles "$t/archive/SHAFT.app" TEAM "$t/profiles" fixtures
   if cmp -s "$t/expected.plist" "$t/check.log"; then
-    echo 'ok   selected profile names and latest expiry'
+    echo 'ok   selected profile names and latest expiry with matching restricted entitlements'
   else
-    echo 'FAIL selected profile names and latest expiry'
+    echo 'FAIL selected profile names and latest expiry with matching restricted entitlements'
     cat "$t/check.log"
     fails=$((fails + 1))
   fi
+  rm "$t/profiles/Watch.plist"
+  expect_status 'fail when only profiles without the required iCloud entitlements remain' 1 pick_profiles "$t/archive/SHAFT.app" TEAM "$t/profiles" fixtures
   rm "$t/profiles/Widgets.plist" "$t/profiles/Watch extension.plist"
-  expect_status 'fail when manual profiles are missing' 1 pick_profiles "$t/archive/SHAFT.app" TEAM "$t/profiles"
+  expect_status 'fail when manual profiles are missing' 1 pick_profiles "$t/archive/SHAFT.app" TEAM "$t/profiles" fixtures
   if grep -Fxq 'example.shaft.widgets' "$t/check.log" &&
     grep -Fxq 'example.shaft.watch.extension' "$t/check.log"; then
     echo 'ok   list every missing bundle ID'
@@ -347,10 +389,10 @@ if [ "$dry" -eq 1 ]; then
 else
   (cd "$app_dir" && xcodegen generate)
 fi
-step 'Archive (Release, production push)'
+step 'Archive (Release, production push and CloudKit)'
 run xcodebuild -project "$app_dir/SHAFT.xcodeproj" -scheme SHAFT-iOS -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$archive" -derivedDataPath "$out/dd" \
-  -allowProvisioningUpdates ${auth[@]+"${auth[@]}"} DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic SHAFT_APS_ENVIRONMENT=production archive
+  -allowProvisioningUpdates ${auth[@]+"${auth[@]}"} DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic SHAFT_APS_ENVIRONMENT=production SHAFT_ICLOUD_ENVIRONMENT=Production archive
 
 profiles=""
 if [ "$signing_style" = manual ]; then
@@ -401,7 +443,7 @@ step 'Verify the exported IPA'
 if [ "$dry" -eq 1 ]; then
   echo '[dry-run] would unzip the exported IPA and require the app, three extensions and Watch app, matching versions, exempt encryption and no NSAllowsLocalNetworking.'
   echo '[dry-run] would require privacy manifests for the app, ShareExtension, NotificationService and Watch app.'
-  echo '[dry-run] would verify the app signature and require signed aps-environment = production.'
+  echo '[dry-run] would verify the app signature and production push for iOS and watchOS, plus the Watch CloudKit entitlements.'
   ipa="$export_dir/SHAFT.ipa"
 else
   shopt -s nullglob
@@ -416,6 +458,18 @@ else
   codesign --verify --deep --strict --verbose=2 "$app"
   codesign -d --entitlements :- "$app" >"$unpack/entitlements.plist"
   check_production "$unpack/entitlements.plist"
+  watch="$app/Watch/SHAFT.app"
+  codesign -d --entitlements :- "$watch" >"$unpack/watch-entitlements.plist"
+  check_production "$unpack/watch-entitlements.plist"
+  watch_ent="$unpack/watch-entitlements.plist"
+  [ "$(plist_value "$watch_ent" 'com\.apple\.developer\.icloud-container-environment')" = Production ] ||
+    die 'Signed Watch CloudKit environment is not Production.'
+  [ "$(plist_value "$watch_ent" 'com\.apple\.developer\.icloud-services.0')" = CloudKit ] ||
+    die 'Signed Watch app does not have the CloudKit service entitlement.'
+  container="iCloud.$(plist_value "$app/Info.plist" CFBundleIdentifier)"
+  [ "$(plist_value "$watch_ent" 'com\.apple\.developer\.icloud-container-identifiers.0')" = "$container" ] &&
+    [ "$(plist_value "$watch/Info.plist" SHAFTCloudContainer)" = "$container" ] ||
+    die 'Signed Watch app does not use the SHAFT iCloud container.'
   echo 'Verified five bundles, four privacy manifests, versions, exempt encryption, Release networking and production push.'
 fi
 if [ "$upload" -eq 1 ]; then

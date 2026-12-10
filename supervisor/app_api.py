@@ -262,6 +262,35 @@ def _unpair(req: Request) -> Response:
     return _said("This device is unpaired.")
 
 
+def _mailbox_key(req: Request) -> Response:
+    """§23: the current mailbox key, for paired native devices only."""
+    if (key := _read_mailbox(req)) is None:
+        raise Refusal(404, "off", "Apple Watch without iPhone is off.")
+    return _json(200, key)
+
+
+def _read_mailbox(req: Request) -> dict[str, str] | None:
+    try:
+        return web.mailbox_key(req.device, PLATFORMS)
+    except web.MailboxUnpaired:
+        raise _unpaired(req) from None
+
+
+def _mailbox_status(req: Request) -> Response:
+    return _json(200, {"on": _read_mailbox(req) is not None})
+
+
+def _set_mailbox(req: Request) -> Response:
+    on = _body(req).get("on")
+    if not isinstance(on, bool):
+        raise Refusal(400, "bad_request", "on must be true or false.")
+    try:
+        web.set_mailbox(req.device, PLATFORMS, on)
+    except web.MailboxUnpaired:
+        raise _unpaired(req) from None
+    return _json(200, {"on": on})
+
+
 # -- the chat list (§3) -----------------------------------------------------------------------------------------------
 def _instances(req: Request) -> Response:
     from . import core, dashboard, messages, opconfig, web_chat, web_seen, web_views
@@ -624,6 +653,9 @@ def _send(req: Request, n: str) -> Response:
     voice = voice == "1"
     if voice and mode == "background":
         raise Refusal(400, "bad_request", "voice is for a chat message (mode now or queue), not for its next cycle.")
+    key_id = fields.get("mailbox_key_id")
+    if key_id is not None and (mode != "now" or not mid.startswith("watch-")):
+        raise Refusal(400, "bad_request", "A mailbox key id is for a Watch send.")
     text = quote_text(fields.get("text", ""), _quotes(fields.get("quotes", "")))
     login = _login(req)
     try:
@@ -634,7 +666,16 @@ def _send(req: Request, n: str) -> Response:
         if mode == "queue":
             chat, said = web_chat.queue(n, login, text, files, mid=mid, voice=voice, cid=fields.get("cid", ""))
         else:
-            chat, said = web_chat.send(n, login, text, files, mid=mid, retry_of=retry_of, voice=voice, cid=fields.get("cid", ""))
+            kwargs = dict(mid=mid, retry_of=retry_of, voice=voice, cid=fields.get("cid", ""))
+            if key_id is None:
+                chat, said = web_chat.send(n, login, text, files, **kwargs)
+            else:
+                with web.mailbox_send(req.device, PLATFORMS, key_id) as current:
+                    if not current:
+                        raise Refusal(409, "off", "This Watch mailbox key is no longer active.")
+                    chat, said = web_chat.send(n, login, text, files, **kwargs)
+    except web.MailboxUnpaired:
+        raise _unpaired(req) from None
     except web_chat.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
     reply_links.record(n, fields.get("in_reply_to"), f"send:{n}:{mid}", client="app")
@@ -785,6 +826,8 @@ def _stream(req: Request, n: str) -> Response:
     chat = _chat_of(n, qs["cid"]) if qs.get("cid") else web_chat.target(n, "", writing=False)   # none: Main
     relay = web_chat.stream_of(chat["id"]) if chat else None
     if relay is not None and reply is not None and reply != relay.id:
+        if qs.get("exact_reply") == "1":
+            raise Refusal(409, "not_replying", "This reply is no longer available to stream.")
         after = 0                                  # a newer reply than the app's: all of it
     if relay is None or (relay.ended is not None and len(relay.events) <= after):
         raise Refusal(409, "not_replying", f"{n} is not replying: nothing to stream.")
@@ -2335,6 +2378,8 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/speakers/(?P<pid>{speakers.ID})/rename", {"POST": _rename_speaker}),
     (rf"/speakers/(?P<pid>{speakers.ID})", {"DELETE": _forget_speaker}),
     (r"/unpair", {"POST": _unpair}),
+    (r"/mailbox", {"GET": _mailbox_status, "POST": _set_mailbox}),
+    (r"/mailbox/key", {"GET": _mailbox_key}),
     (r"/instances", {"GET": _instances}),
     (r"/instances/move", {"POST": _move}),
     (rf"/instances/{N}/delete", {"POST": _delete_instance}),

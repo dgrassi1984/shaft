@@ -38,6 +38,7 @@ The web UI adds no authority: what it shows comes from the supervisor's own read
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -58,7 +59,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import BinaryIO
 
-from . import apns, speech, web_icons, web_pages
+from . import apns, mailbox, speech, web_icons, web_pages
 from .artifacts import HEADER_POLICY as ARTIFACT_CSP    # an artifact page's own policy (_secured, _artifact)
 from .web_views import TEXT_TYPES                  # files shown as text: Files, messages, the documents panel
 from .web_pages import Html
@@ -205,7 +206,7 @@ def add_device(name: str, login: str, platform: str = "") -> tuple[str, str]:
     (device id, secret). Only the secret's hash is kept; the secret is the cookie's or the bearer's, shown once."""
     dev, secret = secrets.token_hex(8), secrets.token_urlsafe(32)
     now = datetime.now().isoformat(timespec="seconds")
-    with _lock:
+    with mailbox.device_lock(_store("devices.json").parent):
         devices = _read("devices.json")
         devices[dev] = {"name": name, "login": login, "created": now, "last_seen": now,
                         "hash": _digest(secret), **({"platform": platform} if platform else {})}
@@ -223,12 +224,15 @@ def unpair(device: str | None = None) -> int:
     subscription goes with it — a revoked phone kept getting a lock-screen push and a badge for every reply (W1) — and
     so do an app's APNs token and its seen marks (web_seen)."""
     from . import web_seen, webpush
-    with _lock:
+    with mailbox.device_lock(_store("devices.json").parent):
         ds = _read("devices.json")
         gone = [k for k, v in ds.items() if device is None or device in (k, v.get("name"))]
-        for k in gone:
-            del ds[k]
-        _write("devices.json", ds)
+        if gone:
+            # If rotation fails, leave the devices paired so a retry still rotates the key.
+            mailbox.rotate(_store(mailbox.FILENAME))
+            for k in gone:
+                del ds[k]
+            _write("devices.json", ds)
     for k in gone:
         webpush.unsubscribe(k)
         apns.unregister(k)
@@ -236,6 +240,41 @@ def unpair(device: str | None = None) -> int:
     if gone:
         log(f"web: unpaired {', '.join(gone)}")
     return len(gone)
+
+
+def mailbox_key(dev: str, platforms: tuple[str, ...]) -> dict[str, str] | None:
+    """Read the current key for a native device that is still paired."""
+    with mailbox.device_lock(_store("devices.json").parent):
+        _check_mailbox_device(dev, platforms)
+        return mailbox.read_key(_store(mailbox.FILENAME))
+
+
+@contextlib.contextmanager
+def mailbox_send(dev: str, platforms: tuple[str, ...], key_id: str):
+    """Keep revocation and key rotation ordered with acceptance of a courier send."""
+    with mailbox.device_lock(_store("devices.json").parent):
+        _check_mailbox_device(dev, platforms)
+        current = mailbox.read_key(_store(mailbox.FILENAME))
+        yield current is not None and current["id"] == key_id
+
+
+class MailboxUnpaired(Exception):
+    pass
+
+
+def _check_mailbox_device(dev: str, platforms: tuple[str, ...]) -> None:
+    if devices().get(dev, {}).get("platform") not in platforms:
+        raise MailboxUnpaired
+
+
+def set_mailbox(dev: str, platforms: tuple[str, ...], on: bool) -> None:
+    with mailbox.device_lock(_store("devices.json").parent):
+        _check_mailbox_device(dev, platforms)
+        path = _store(mailbox.FILENAME)
+        if on:
+            mailbox.key_for(path)
+        else:
+            path.unlink(missing_ok=True)
 
 
 def device_from_cookie(cookie_header: str) -> tuple[str, str] | None:
@@ -260,7 +299,7 @@ def paired_device(dev: str, secret: str) -> bool:
     if not rec or not hmac.compare_digest(rec.get("hash", ""), _digest(secret)):
         return False
     if time.time() - _stamp(rec.get("last_seen", "")) > 300:
-        with _lock:
+        with mailbox.device_lock(_store("devices.json").parent):
             ds = _read("devices.json")
             if dev in ds:
                 ds[dev]["last_seen"] = datetime.now().isoformat(timespec="seconds")
@@ -542,7 +581,7 @@ def _renew_due(dev: str) -> bool:
     rec = devices().get(dev) or {}
     if time.time() - _stamp(rec.get("renewed") or rec.get("created", "")) < RENEW_S:
         return False
-    with _lock:
+    with mailbox.device_lock(_store("devices.json").parent):
         ds = _read("devices.json")
         if dev in ds:
             ds[dev]["renewed"] = datetime.now().isoformat(timespec="seconds")
