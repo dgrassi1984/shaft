@@ -141,6 +141,10 @@ contains "fail" fails its check, `new` makes the instance's folders here (paused
 check on the fixture's own instance (a folder inside the checkout is refused, as on a real server), `browser install`
 records a fake Chromium version, `/setup/telegram` refuses a token without `:` or containing `bad`, `telegram on` writes
 a live service record (never launchd), and a pairing code is "sent" to the bot 3 s after the wizard asks for it.
+The fixture serves invented Signal and WhatsApp conversations. Use `act messenger signal needs-keychain` to
+exercise the permission prompt, then `act messenger signal ready` to simulate choosing **Always Allow** on the
+server Mac. Use `act messenger whatsapp needs-disk-access` to exercise the Full Disk Access instructions.
+
 A Debug iOS build may load plain `http://` from this machine (`NSAllowsLocalNetworking`, added to the built
 Info.plist by a Debug-only build step in `project.yml`); a Release iOS build keeps App Transport Security whole. The
 Mac app gets `NSAllowsLocalNetworking` in every configuration (its setup wizard talks to the server on 127.0.0.1) and
@@ -246,8 +250,10 @@ a server with instances opens the app. The Model step's "Sign in" for ChatGPT ru
 to open the relayed `url` once and shows the page link and `code` with copy controls. It shows recent `say` lines
 while waiting. If the page is still missing after 20 seconds, it shows a notice and the executable path from `codex`.
 A final `ok` reports success or carries an `error`. Cancel terminates the command, which stops Codex. The Access step grants the
-non-Google rows (a folder, the browser, web search, Telegram) through `/access/<n>`, `/setup/secret` and
-`/setup/telegram*` (the bot's token, the service on, the pairing code shown until the pairing lands). Its Google
+non-Google rows through `/access/<n>`, `/setup/secret` and `/setup/telegram*`. The optional **Signal and WhatsApp**
+row guides the operator through Full Disk Access for SHAFT and **Always Allow** for Signal on the server Mac.
+Continue grants every conversation for each selected app. Choose individual conversations later in the instance's
+**Settings → Access**. The Google
 rows (mail labels, calendars, Drive, Chat) are granted by "Set up Google…" (`macOS/Setup/GoogleStep.swift`): five
 cards into Google Cloud (a project, the APIs, the audience published In production, the Data Access scopes, a Desktop
 app client), then the client's JSON dropped or chosen and sent on `shaft google client google --json`'s stdin, the

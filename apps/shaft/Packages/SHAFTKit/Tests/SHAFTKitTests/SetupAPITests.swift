@@ -152,7 +152,59 @@ struct SetupAPITests {
         #expect(access.folder == "/Users/ada/Notes")
         let oldAccess = try decoder.decode(AccessResponse.self, from: Data(legacy.utf8))
         #expect(oldAccess.folders == nil)
+        #expect(oldAccess.messengers == nil)
         #expect(oldAccess.folder == "/Users/ada/Notes")
+    }
+
+    @Test func messengerRoutesDecodeAndSendOnlyTheirFields() async throws {
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/messengers/signal/chats":
+                return .json(409, #"{"error":{"code":"refused","message":"Allow Signal first."}}"#)
+            case "/app/v1/messengers/whatsapp/chats":
+                return .json(200, #"""
+                    {"app":"whatsapp","chats":[{"id":"hike","name":"Hike","kind":"group","last":"2026-12-01 10:11"},
+                                              {"id":"ren","name":"Ren","kind":"dm","last":null}]}
+                    """#)
+            case "/app/v1/messengers/signal/allow":
+                return .json(200, #"{"said":"Choose Always Allow."}"#)
+            default:
+                return .json(200, #"""
+                    {"instance":"ledger","browser":{"run":false},"web_search":false,"telegram":false,
+                     "mail":[],"calendar":[],"drive":[],"chat":[],"google_accounts":[],
+                     "messengers":[{"app":"signal","name":"Signal","state":"needs-keychain","problem":"Allow Signal first.",
+                                   "all":false,"chats":[]},
+                                  {"app":"whatsapp","name":"WhatsApp","state":"ready","problem":null,
+                                   "all":true,"chats":[{"id":"ren","name":"Ren"}]}]}
+                    """#)
+            }
+        }
+        let chats = try await server.client.messengerChats("whatsapp")
+        #expect(chats.app == "whatsapp")
+        #expect(chats.chats.map(\.id) == ["hike", "ren"])
+        #expect(chats.chats.map(\.kind) == ["group", "dm"])
+        #expect(chats.chats.map(\.last) == ["2026-12-01 10:11", nil])
+        let error = await #expect(throws: APIError.self) { _ = try await server.client.messengerChats("signal") }
+        #expect(error?.message == "Allow Signal first.")
+        let prompt = try await server.client.allowSignal()
+        #expect(prompt.said == "Choose Always Allow.")
+        let access = try await server.client.grantAccess("ledger", .messenger(app: "whatsapp", id: "ren"))
+        #expect(access.messengers?.first?.state == "needs-keychain")
+        #expect(access.messengers?.first?.problem == "Allow Signal first.")
+        #expect(access.messengers?.last?.all == true)
+        #expect(access.messengers?.last?.chats.map(\.name) == ["Ren"])
+        _ = try await server.client.grantAccess("ledger", .messenger(app: "whatsapp", action: "revoke"))
+
+        let requests = server.requests
+        #expect(requests.map { "\($0.method) \($0.path)" } == [
+            "GET /app/v1/messengers/whatsapp/chats", "GET /app/v1/messengers/signal/chats",
+            "POST /app/v1/messengers/signal/allow", "POST /app/v1/access/ledger", "POST /app/v1/access/ledger"
+        ])
+        #expect(requests[2].json?.isEmpty == true)
+        #expect(requests[3].json as? [String: String] ==
+                ["grant": "messenger", "action": "grant", "app": "whatsapp", "what": "ren"])
+        #expect(NSDictionary(dictionary: requests[4].json ?? [:]) ==
+                NSDictionary(dictionary: ["grant": "messenger", "action": "revoke", "app": "whatsapp", "all": true]))
     }
 
     @Test func googlePickersReadLiveAndGrantsSendOnlyTheirFields() async throws {

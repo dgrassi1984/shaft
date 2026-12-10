@@ -7,6 +7,12 @@ public enum AccessChanges {
         case off, own, all
     }
 
+    public static func messenger(app: AccessResponse.Messenger, id: String? = nil, on: Bool) -> [AccessGrant] {
+        let held = id.map { id in app.chats.contains { $0.id == id } } ?? app.all
+        guard held != on else { return [] }
+        return [.messenger(app: app.app, id: id, action: on ? "grant" : "revoke")]
+    }
+
     public static func mailMode(alias: String, current: AccessResponse) -> MailMode {
         let held = current.mail.filter { $0.account == alias }
         if held.contains(where: \.isWholeMailbox) { return .all }
