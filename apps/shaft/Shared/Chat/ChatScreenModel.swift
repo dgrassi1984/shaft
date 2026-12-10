@@ -131,9 +131,14 @@ final class ChatScreenModel {
     /// End it (§7.3), confirmed in the chat's own menu. An ended thread is no longer open: the screen moves to Main, as
     /// closing it from the sidebar does, rather than stay on the thread as an earlier chat (2026-12-04).
     func endConfirmed() async {
+        guard !ending else { return }
+        ending = true
+        defer { ending = false }
         guard await chat.end() else { return }
         leaveEnded?()
     }
+
+    private var ending = false
 
     // MARK: Message actions
 

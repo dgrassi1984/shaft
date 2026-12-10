@@ -747,10 +747,15 @@ struct InstancesList: View {
             closing = tag
             return
         }
-        if selection == tag { selection = ChatSelection(name, store.defaultRef(name)) }
+        let main = ChatSelection(name, store.defaultRef(name)), shown = selection == tag
+        if shown { selection = main }
         Task {
             if empty, await store.chat(name, .thread(id)).endIfEmpty() { return }
-            if CloseConfirmation.asks { closing = tag } else { end(tag) }
+            if CloseConfirmation.asks {
+                closing = tag
+            } else if await store.end(tag) == nil, shown, selection == main {
+                selection = tag            // not ended (it is replying, say): back to it
+            }
         }
     }
 

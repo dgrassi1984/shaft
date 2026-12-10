@@ -82,12 +82,27 @@ public struct TranscriptEvent: Sendable, Equatable {
     public var at: TimeInterval
     /// The audio it transcribes, from when to when on VoiceClock; nil when the source does not say.
     public var audio: ClosedRange<TimeInterval>?
+    /// Each piece of `text` (about a word) with when it was said, on VoiceClock; empty when the source does not say
+    /// (a volatile result never does).
+    public var words: [Word]
 
-    public init(text: String, isFinal: Bool, at: TimeInterval, audio: ClosedRange<TimeInterval>? = nil) {
+    public struct Word: Sendable, Equatable {
+        public var text: String
+        public var said: ClosedRange<TimeInterval>
+
+        public init(text: String, said: ClosedRange<TimeInterval>) {
+            self.text = text
+            self.said = said
+        }
+    }
+
+    public init(text: String, isFinal: Bool, at: TimeInterval, audio: ClosedRange<TimeInterval>? = nil,
+                words: [Word] = []) {
         self.text = text
         self.isFinal = isFinal
         self.at = at
         self.audio = audio
+        self.words = words
     }
 }
 

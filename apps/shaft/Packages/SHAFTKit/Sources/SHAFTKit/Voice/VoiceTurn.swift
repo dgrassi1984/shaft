@@ -185,7 +185,10 @@ public struct VoiceTurn: Sendable {
         case .mute(let on, _):
             guard on != muted else { return }
             muted = on
-            if on { abandonTurn() }
+            if on {
+                abandonTurn()
+                forgetPromoted()       // the transcriber starts again: its late final for those words never comes
+            }
         case .submit(let at):
             submit(at: at)
         case .autoSend(let on, _):
@@ -228,11 +231,14 @@ public struct VoiceTurn: Sendable {
             let sameAudio = promotedUntil.flatMap { until in event.audio.map { $0.lowerBound < until } }
             let words = Self.normalized(text)
             if sameAudio == true {
-                // The transcriber may have corrected a word in it ("alle nove", then "alle 9"): not new either.
-                text = Self.after(promoted, in: text)
+                // The transcriber may have corrected a word in it ("alle nove", then "alle 9"): not new either. A
+                // final says when each word was said; a volatile is compared with the words already sent.
+                text = event.words.isEmpty ? Self.after(promoted, in: text)
+                    : event.words.filter { $0.said.lowerBound >= promotedUntil ?? 0 }.map(\.text).joined()
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 if event.isFinal { forgetPromoted() }
                 if text.isEmpty && heard.isEmpty { return }
-            } else if words.isEmpty || words == promoted {
+            } else if sameAudio == nil, words.isEmpty || words == promoted {
                 if event.isFinal { forgetPromoted() }
                 return
             } else {
@@ -250,7 +256,9 @@ public struct VoiceTurn: Sendable {
             heard.volatile = ""
             if !text.isEmpty {
                 heard.finals.append(text)
-                if newWords { heard.lastSpeechAt = event.at }
+                // The last word's own time when known: a correction ("nove", now "9") is no sign of you talking.
+                let saidUntil = event.words.last.map { $0.said.upperBound + Self.volatileEveryS } ?? event.at
+                if newWords { heard.lastSpeechAt = min(event.at, saidUntil) }
             }
         } else if text != heard.volatile {
             heard.volatile = text

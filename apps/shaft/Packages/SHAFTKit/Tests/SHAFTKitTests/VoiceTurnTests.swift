@@ -210,6 +210,40 @@ struct VoiceTurnTests {
         #expect(turn.handle(fin("Chiama Marco.", 6.0, 5...6)).contains(.showTranscript("Chiama Marco.")))
     }
 
+    /// Bugs (review, 2026-12-10): a final that corrected the sent turn's last word into two ("Giampaolo", "Gian Paolo")
+    /// left a word that stopped the reply; one that corrected it before the turn went started the wait again.
+    @Test func aFinalsOwnWordTimesTellACorrectionFromNewSpeech() {
+        func words(_ pieces: (String, ClosedRange<TimeInterval>)...) -> [TranscriptEvent.Word] {
+            pieces.map { .init(text: $0.0, said: $0.1) }
+        }
+        var turn = makeTurn(.it)
+        _ = turn.run(.start(at: 0), vol("Avvisa Giampaolo", 2.0, 0...2), tick(3.9))
+        #expect(turn.state == .thinking)
+        #expect(turn.handle(.transcript(TranscriptEvent(
+            text: "Avvisa Gian Paolo.", isFinal: true, at: 5, audio: 0...4.5,
+            words: words(("Avvisa", 0.2...0.8), (" Gian", 0.8...1.1), (" Paolo.", 1.1...1.6))))) == [])
+        #expect(turn.state == .thinking)
+
+        var slow = makeTurn(.it, tuning: VoiceTuning(endpointS: 3))
+        _ = slow.run(.start(at: 0), vol("alle nove", 1.0, 0...1))
+        _ = slow.handle(.transcript(TranscriptEvent(text: "Alle 9.", isFinal: true, at: 3.4, audio: 0...3.4,
+                                                    words: words(("Alle", 0.2...0.5), (" 9.", 0.5...0.9)))))
+        #expect(slow.handle(tick(4.8)) == [])
+        #expect(slow.handle(tick(5.0)).first == .send(text: "Alle 9."))
+    }
+
+    /// Bug (review, 2026-12-10): words said again after a mute, or after the sent ones, were taken for the late result
+    /// of the sent ones: a "basta" did not stop the reply.
+    @Test func theSameWordsSaidAgainAreHeard() {
+        for muted in [false, true] {
+            var turn = makeTurn(.it)
+            _ = turn.run(.start(at: 0), vol("basta", 1.0, 0...1), tick(2.9), draft("Va bene, allora ti racconto.", 3.0), started(1, 3.1))
+            #expect(turn.state == .speaking)
+            if muted { _ = turn.run(.mute(true, at: 3.2), .mute(false, at: 3.4)) }
+            #expect(turn.handle(fin("Basta.", 6.0, 5...6)).contains(.stopReply))
+        }
+    }
+
     /// Words said after the turn went, in a result that still carries the turn's own: only they are new.
     @Test func wordsAddedToTheSameResultAfterTheTurnWentAreATurnOfTheirOwn() {
         var turn = makeTurn(.it)

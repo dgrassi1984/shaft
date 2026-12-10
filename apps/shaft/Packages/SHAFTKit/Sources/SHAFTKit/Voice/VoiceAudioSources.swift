@@ -37,7 +37,7 @@ final class TranscriberPipeline: @unchecked Sendable {
         let transcriber = SpeechTranscriber(locale: Locale(identifier: language.localeIdentifier),
                                             transcriptionOptions: [],
                                             reportingOptions: [.volatileResults, .fastResults],
-                                            attributeOptions: [])
+                                            attributeOptions: [.audioTimeRange])
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
             throw VoiceAudioError.noAnalyzerFormat
         }
@@ -54,7 +54,8 @@ final class TranscriberPipeline: @unchecked Sendable {
                     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
                     guard let pipeline, !pipeline.isStopped else { return }
                     onResult(TranscriptEvent(text: text, isFinal: result.isFinal, at: VoiceClock.now(),
-                                             audio: pipeline.audio(of: result.range)))
+                                             audio: pipeline.audio(of: result.range),
+                                             words: result.isFinal ? pipeline.words(of: result.text) : []))
                 }
             } catch {
                 // The analyzer was cancelled (stop) or failed; either way hearing has ended.
@@ -70,6 +71,16 @@ final class TranscriberPipeline: @unchecked Sendable {
     }
 
     private var isStopped: Bool { lock.withLock { stopped } }
+
+    /// The pieces of a final result with when each was said; none unless all say it.
+    private func words(of text: AttributedString) -> [TranscriptEvent.Word] {
+        let words = text.runs.map { run in
+            run.audioTimeRange.flatMap { audio(of: $0) }.map {
+                TranscriptEvent.Word(text: String(text[run.range].characters), said: $0)
+            }
+        }
+        return words.contains(nil) ? [] : words.compactMap { $0 }
+    }
 
     private func audio(of range: CMTimeRange) -> ClosedRange<TimeInterval>? {
         guard let zero = lock.withLock({ audioStart }), range.start.isNumeric, range.end.isNumeric,
