@@ -253,6 +253,36 @@ class NothingWritesIntoADeletedInstance(unittest.TestCase):
             telegram.poll("gone", "tok", __import__("threading").Event())   # returns at once
 
 
+class ChatFilesTest(unittest.TestCase):
+    def test_delete_removes_only_the_instances_chats_and_cards(self):
+        with tempfile.TemporaryDirectory(dir=".") as temp:
+            state = Path(temp).resolve()
+            mine, theirs = [], []
+            for kind in ("chats", "cards"):
+                folder = state / "web" / kind
+                folder.mkdir(parents=True)
+                for cid, name in (("web-one", "example"), ("web-two", "example-two")):
+                    path = folder / f"{cid}.json"
+                    path.write_text(json.dumps({"instance": name, "cards": []}))
+                    (mine if name == "example" else theirs).append(path)
+            for patch in (
+                mock.patch.object(core, "SUP_DIR", state),
+                mock.patch.object(core, "INSTANCES", state / "work"),
+                mock.patch.object(delete, "SUP_DIR", state),
+                mock.patch.object(delete, "INSTANCES", state / "work"),
+                mock.patch.object(battery, "BACKUP", state / "backup"),
+                mock.patch.object(mind, "store", return_value=state / "mind"),
+                mock.patch.object(delete, "_env_has", return_value=False),
+                mock.patch.object(delete, "git", return_value=mock.Mock(stdout="")),
+                mock.patch.object(kill, "running", return_value=[]),
+                mock.patch("supervisor.runner.end_warm"),
+            ):
+                self.enterContext(patch)
+            self.assertEqual(delete.delete("example", keep_archive=False, say=lambda _: None), 0)
+            self.assertTrue(all(not path.exists() for path in mine))
+            self.assertTrue(all(path.exists() for path in theirs))
+
+
 class DeleteTest(unittest.TestCase):
     """A whole instance in a throwaway project: everything of it goes, nothing of anyone else's."""
 

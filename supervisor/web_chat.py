@@ -757,6 +757,7 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
     ids = {p["id"] for p in pending}
     items = [message_item(name, m, ratings, ids) for m in sent]
     reply = reply_of(chat)
+    pinned = _pinned(chat)
     if chat:
         if chat["state"] == "ended":         # in time order: what it sent you after the chat ended shows below the line
             items.append({"key": "ended", "type": "ended", "ts": chat.get("ended", "")})
@@ -766,7 +767,7 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
              "chat": {"id": chat["id"], "title": title(chat), "state": chat["state"], "created": chat.get("created", ""),
                       "ended": chat.get("ended") or None,
                       "cleared": (chat.get("clears") or [{}])[-1].get("at")} if chat else None,
-             "archived": archived, "earlier": 0, "items": items,
+             "archived": archived, "earlier": 0, "items": items, "cards": pinned,
              "queued": [{"key": f"queue-{t['mid']}", "mid": t["mid"], "text": t.get("shown", ""),
                          **({"looking": t["looking"]} if t.get("looking") else {}),
                          "attachments": [{"name": a["name"], "bytes": a.get("bytes", 0)} for a in t.get("attachments", [])]}
@@ -778,7 +779,7 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
              "can_end": bool(chat and not archived and not is_from(chat) and chat["state"] not in ("replying", "ended")
                              and chat["turns"]),
              "can_clear": bool(chat and not archived and chat["state"] not in ("replying", "ended")
-                               and _clearable(items, chat))}
+                               and (_clearable(items, chat) or any(c["state"] == "active" for c in pinned)))}
     model["version"] = _rev({**model, "reply": reply and {k: v for k, v in reply.items()
                                                          if k not in ("activity", "answer")}})
     model["live"] = _rev({"activity": reply["activity"], "answer": reply["answer"]}) if reply else ""
@@ -1106,6 +1107,33 @@ def _from_window(items: list[tuple]) -> list[tuple]:
     return cut[start:]
 
 
+def _pinned(chat: dict | None) -> list[dict]:
+    """The chat's pinned cards (pinned_cards), active first. A store that cannot be read is logged and shows none: the
+    chat itself still opens and replies, and the instance's card tools say what is wrong."""
+    from . import pinned_cards
+    try:
+        return pinned_cards.public(chat["instance"], chat["id"]) if chat else []
+    except (OSError, ValueError) as e:
+        log(f"{chat['instance']}: pinned cards of {chat['id']} not shown ({e})")
+        return []
+
+
+def _pinned_note(chat: dict) -> str:
+    """The chat's active cards in full, and those the operator closed since the message the last answer was for: what
+    makes "the second one" clear to the instance in every reply. A system message, never part of the operator's: that
+    would keep an old copy of each card in every episode, and recall and corrections would match the cards instead of
+    his words. A voice session builds its prompt again when a card changed."""
+    from . import pinned_cards
+    turns = [t for t in chat["turns"] if not t.get("retried")]
+    last = max((k for k, t in enumerate(turns) if t["role"] == "assistant" and t.get("content")), default=-1)
+    since = next((t.get("ts", "") for t in reversed(turns[:last + 1]) if t["role"] == "user"), "")
+    try:
+        return pinned_cards.prompt_block(chat["instance"], chat["id"], since)
+    except (OSError, ValueError) as e:
+        log(f"{chat['instance']}: pinned cards of {chat['id']} not given to the reply ({e})")
+        return ""
+
+
 def _api_messages(chat: dict) -> list[dict]:
     """The conversation for the API — without a try that failed and was retried (mark_retried): the model would read the
     question twice and a failed answer between. A short digest names the other open threads."""
@@ -1121,6 +1149,8 @@ def _api_messages(chat: dict) -> list[dict]:
     items = _dialogue(chat, fresh=True)
     if clears := chat.get("clears"):
         prefix += [{"role": "system", "content": CLEARED_NOTE.format(at=clears[-1]["at"][:16].replace("T", " "))}]
+    if pinned := _pinned_note(chat):
+        prefix += [{"role": "system", "content": pinned}]
     if is_from(chat):
         items = _from_window(items)
         if any(it[3] for it in items):        # said only when something from outside its replies is in it
@@ -2268,8 +2298,9 @@ def clear(name: str, cid: str) -> str:
     """Clear a conversation — Main ("from") or an open thread — so it starts fresh where it is: the conversation so far
     is over for the instance (ended at the API, which requests its journal write-up), the next reply's request carries
     only what comes after (_dialogue's `fresh`), and its feed starts at a "cleared" line, what came before behind "Show
-    the N earlier messages". Nothing is deleted: read_thread, Earlier messages and the transcripts keep all of it. Not
-    while it replies; not twice with nothing said between."""
+    the N earlier messages". Active cards close. Earlier messages remain in read_thread and the transcripts.
+    Clear requires an idle chat with messages since the last clear or an active card."""
+    from . import pinned_cards
     with _inst_lock(name):
         chat = thread_of(name, cid, writing=False)
         if chat.get("state") == "ended":
@@ -2277,7 +2308,7 @@ def clear(name: str, cid: str) -> str:
         if replying(chat["id"]) or chat.get("state") == "replying":
             raise Refused("it is still replying: stop the reply first")
         model = build(name, chat, sent_during(name, chat), whole=True)
-        if not _clearable(model["items"], chat):
+        if not model["can_clear"]:
             raise Refused("there is nothing to clear")
         status, body = _end_at_api(chat)
         err = body.get("error") or {}
@@ -2290,6 +2321,7 @@ def clear(name: str, cid: str) -> str:
             c = load(chat["id"])
             if c.get("state") == "replying":        # a reply began meanwhile (a message heard too late)
                 raise Refused("a reply began meanwhile: clear it once that reply ends")
+            pinned_cards.close_all(name, c["id"], "clear")
             _deliver_pending_feedback(c)
             at = _now()
             same = [m["file"] for m in sent_during(name, c) if m.get("ts") == at and m.get("file")]
