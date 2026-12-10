@@ -397,7 +397,7 @@ main:has(> .chatgrid) { display: flex; flex-direction: column; height: 100vh; pa
                             border-radius: 999px; white-space: nowrap; }
 .pinned-card-chips button[aria-expanded="true"] { border-color: var(--accent); }
 .card-dot { color: var(--accent); font-size: .65em; }
-.pinned-card { display: flex; flex-direction: column; max-height: 40%; margin-bottom: .4rem;
+.pinned-card { display: flex; flex: none; flex-direction: column; max-height: 40%; margin-bottom: .4rem;
                min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .pinned-card[hidden] { display: none; }
 .pinned-card > header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
@@ -407,6 +407,11 @@ main:has(> .chatgrid) { display: flex; flex-direction: column; height: 100vh; pa
 .pinned-card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
 .pinned-card-actions :is(button, a), .pinned-card-chips button, .chathead .menubody .closed-cards button, #toast button {
   min-height: 44px; min-width: 44px;
+}
+.pinned-card-actions :is(button, a) { border: 0; background: none; color: var(--dim); font-size: .88rem; text-decoration: none; }
+@media (hover: hover) and (pointer: fine) {      /* a mouse needs no finger's target */
+  .pinned-card-actions :is(button, a), .pinned-card-chips button { min-height: 32px; min-width: 32px; }
+  .pinned-card-actions :is(button, a):hover { color: var(--text); }
 }
 .pinned-card-actions a { display: inline-flex; align-items: center; justify-content: center; }
 .pinned-card-body { min-height: 0; overflow: auto; padding: .3rem .7rem; }
