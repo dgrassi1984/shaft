@@ -48,7 +48,7 @@ class Node {
   hasAttribute(k) { return this[k] !== undefined; }
   contains(n) { return this.parts.includes(n) || this.nodes.some(child => child === n || child.contains(n)); }
   matches(s) { return s === 'img' ? this.tag === 'img' : s === '[data-scroll]' ? !!this.scrollBox
-    : s === 'button, a[href], summary, [data-card-scroll]' ? this.kind === 'control' : false; }
+    : s.startsWith('button, a[href], summary') ? this.kind === 'control' : false; }
   closest(s) { return s === '[data-scroll]' ? this.box || null : s === '[data-follow]' ? this.feed || null
     : s === '.chat' ? this.chat || null : null; }
   focus() { document.activeElement = this; }
@@ -67,7 +67,7 @@ class Node {
       (s.includes(':not') ? !n.open : s.includes('[open]') ? n.open : true));
     if (s === '[data-scroll-key]') return this.parts.filter(n => n.dataset.scrollKey);
     if (s === '.elapsed[data-since]') return this.parts.filter(n => n.dataset.since);
-    if (s === 'button, a[href], summary, [data-card-scroll]') return [...this.parts.filter(n => n.kind === 'control'),
+    if (s.startsWith('button, a[href], summary')) return [...this.parts.filter(n => n.kind === 'control'),
       ...this.nodes.flatMap(n => n.querySelectorAll(s))];
     if (s === '[data-poll]') return this.parts.filter(n => n.dataset.poll);
     return [];

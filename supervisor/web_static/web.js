@@ -227,7 +227,7 @@
   function morph(el, html) {
     const next = new DOMParser().parseFromString(`<!doctype html><body>${html}`, "text/html").body;
     // The pinned cards arrive with the feed and are mounted above its scroll box.
-    const slot = el.dataset.follow && el.closest?.(".chat")?.querySelector("[data-card-slot]");
+    const slot = el.dataset?.follow && el.closest?.(".chat")?.querySelector("[data-card-slot]");
     const nodes = [...next.children];
     let cardsComplete = true;
     if (slot) {
@@ -453,7 +453,7 @@
           el.dataset.etagUrl = url;
           if (body !== el.dataset.last) {               // unchanged: nothing replaced, nothing collapsed
             const focused = document.activeElement;
-            const controls = 'button, a[href], summary, [data-card-scroll]';
+            const controls = 'button, a[href], summary' + (el.dataset.follow ? ', [data-card-scroll]' : '');
             const focusKey = n => n.dataset.focus || n.getAttribute("href")
               || (n.closest("form[data-post]") || { dataset: {} }).dataset.post;
             const focusScope = (el.dataset.follow && el.closest?.(".chat")) || el;
@@ -487,7 +487,7 @@
               if (hover.has(d.dataset.key)) d._hover = true;
               if (shut.has(d.dataset.key)) d.open = false;
             });
-            if (restoreFocus && document.activeElement !== focused) {
+            if (restoreFocus) {
               const target = [...focusScope.querySelectorAll(controls)].find(n => key && focusKey(n) === key)
                 || (focused.closest("[data-card-id], [data-card-chat]") ? focusScope.querySelector("[data-card-chip]")
                   || document.querySelector(".chatmenu summary") : el.querySelector('details[data-key] summary'));
