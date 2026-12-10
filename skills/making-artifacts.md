@@ -2,7 +2,7 @@
 
 An artifact is a page I make for the operator: a dashboard, a tracker, a chart to filter. The operator opens it in the
 web UI (the instance's Artifacts tab) and in the apps (the side panel's Artifacts), and it refreshes there by itself
-whenever I change it. A document (`notes/docs/*.md`) is for reading; an artifact is for looking at and using.
+whenever I change it. A document (`notes/docs/*.md`) is for reading; an artifact is for looking at and using. Slides are an artifact with files of their own: skills/making-decks.md.
 
 ## Where it lives
 
