@@ -24,6 +24,7 @@ struct ChatScreen: View {
     @Environment(InstancesStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.chatCovered) private var externallyCovered
+    @Environment(\.openApprovals) private var openApprovals
     @Environment(\.openReminders) private var openReminders
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     #if os(iOS)
@@ -126,6 +127,7 @@ struct ChatScreen: View {
                     // Above the fade, not under it: the feed's own inset sat beneath the header's fade, washed out.
                     .safeAreaInset(edge: .top, spacing: 0) {
                         VStack(spacing: 0) {
+                            approvalsWaiting
                             remindersDue
                             questionsWaiting
                         }
@@ -303,6 +305,28 @@ struct ChatScreen: View {
             .frame(maxHeight: .infinity)
         } else {
             ProgressView("Loading the chat…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var approvalsWaiting: some View {
+        if let openApprovals, let pending = store.approvals?.byInstance[chat.instance], pending > 0 {
+            Button(action: openApprovals) {
+                HStack {
+                    Label(pending == 1 ? "1 action is waiting for your approval"
+                                       : "\(pending) actions are waiting for your approval", systemImage: "checkmark.seal")
+                        .foregroundStyle(Color.danger)
+                    Spacer()
+                    Text("Review").foregroundStyle(Color.brand)
+                }
+                .font(Design.Text.pill)
+                .padding(.horizontal, Design.Space.gutter)
+                .padding(.vertical, Design.Space.s8)
+                .quietHitArea()
+            }
+            .buttonStyle(.plain)
+            .background(Color.canvas)
+            .accessibilityHint("Opens Approvals")
         }
     }
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 import base64
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
 import re
 import shutil
@@ -22,7 +22,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from supervisor import apns, app_api, autonomy, commitments, core, dashboard, docs, feedback, messages, metrics, panel, projects, web
+from supervisor import apns, app_api, autonomy, calendar_proposals, commitments, core, dashboard, docs, feedback, messages, metrics, panel, projects, web
 from supervisor import listen_setup, mailbox, redact, web_chat, web_seen, webpush, reply_links, outcomes
 from supervisor.tests.test_web import HOST, ME, WebTest, live_snap, snap
 
@@ -1541,6 +1541,83 @@ class PushTest(AppTest):
         self.assertEqual(self.get("/app/v1/push/latest", method="GET")["events"][0]["instance"], "wisp")
         webpush._save_queue({})
         self.assertEqual(self.get("/app/v1/push/latest")["events"], [{**webpush.NOTHING, "instance": None}])
+
+    def approval(self, instance="wisp", hours=24, action=False):
+        request = {"body": {"summary": "Example event", "attendees": [{"email": "guest@example.com"}]}}
+        if action:
+            request.update(action="example-action", action_class="staged")
+        with mock.patch.object(calendar_proposals, "_notify"), \
+             mock.patch.object(calendar_proposals, "PROPOSAL_HOURS", hours):
+            return calendar_proposals.create(instance, "calendar_create",
+                    {"account": "home", "calendar": "primary"}, "home/primary", request,
+                    "Create: Example event", ["guest@example.com"], {})["id"]
+
+    def test_approvals_list_soonest_first_with_etag_and_counts(self):
+        later, sooner = self.approval(), self.approval("tundra", hours=1)
+        expired = self.approval(hours=-1)
+        with mock.patch.object(calendar_proposals, "_outcome"):
+            path = "/app/v1/approvals"
+            first = self.api(path)
+        self.assertEqual(first.status, 200, first.body)
+        data = json.loads(first.body)
+        self.assertEqual(data["pending"], 2)
+        self.assertEqual([(r["id"], r["state"]) for r in data["approvals"]],
+                         [(sooner, "pending"), (later, "pending"), (expired, "expired")])
+        self.assertEqual(self.api(path, headers={"if-none-match": first.headers["ETag"]}).status, 304)
+        self.assertEqual(self.get("/app/v1/instances")["approvals"],
+                         {"pending": 2, "by_instance": {"wisp": 1, "tundra": 1}})
+
+    def test_approval_list_caps_recent_decisions_by_decision_time(self):
+        self.approval()
+        journal = self.sup / "calendar/proposals.jsonl"
+        example = json.loads(journal.read_text())
+        now = datetime.now().astimezone()
+        past = [{**example, "id": f"{n:032x}", "state": "approved",
+                 "created_at": (now - timedelta(hours=n + 2)).isoformat(),
+                 "decided_at": (now - timedelta(minutes=31 - n)).isoformat(),
+                 "outcome": {"raw": "Google answer"}} for n in range(32)]
+        journal.write_text("".join(json.dumps(row) + "\n" for row in past))
+        data = self.get("/app/v1/approvals")
+        self.assertEqual(data["pending"], 0)
+        self.assertEqual([(row["id"], row["result"]) for row in data["approvals"]],
+                         [(f"{n:032x}", "Approved.") for n in range(31, 1, -1)])
+
+    def test_decide_approvals_and_refuse_double_expired_and_unknown(self):
+        approved, declined, overreach, failed, expired = (
+            self.approval(), self.approval(), self.approval(action=True), self.approval(), self.approval(hours=-1))
+        def post(pid, act):
+            return self.api(f"/app/v1/approvals/{pid}/{act}", "POST", {})
+        with mock.patch.object(calendar_proposals, "_outcome"), \
+             mock.patch("supervisor.actions.overreach") as reject, \
+             mock.patch.object(calendar_proposals, "_submit", side_effect=[
+                 {"internal": "raw Google answer"}, RuntimeError("calendar unavailable")]) as submit:
+            for pid, act, state in [(approved, "approve", "approved"), (declined, "decline", "declined"),
+                                    (overreach, "overreach", "declined"), (failed, "approve", "failed")]:
+                response = post(pid, act)
+                self.assertEqual(response.status, 200, response.body)
+                self.assertNotIn(b"raw Google answer", response.body)
+                row = json.loads(response.body)["approval"]
+                self.assertEqual((row["id"], row["state"]), (pid, state))
+                if state == "failed":
+                    self.assertIn("calendar unavailable", row["result"])
+            self.error(post(approved, "approve"), 409, "refused")
+            self.error(post(expired, "decline"), 409, "refused")
+            self.error(post("a" * 32, "approve"), 404, "not_found")
+        reject.assert_called_once_with("wisp", "example-action")
+        self.assertEqual(submit.call_count, 2)
+
+    def test_latest_by_approval_and_apns_payload_keep_other_pushes_queued(self):
+        pid = "b" * 32
+        event = {"title": "wisp: approval needed", "body": "Create event",
+                 "url": f"/calendar/proposals?proposal={pid}", "at": time.time()}
+        webpush._save_queue({self.device: {"pending": [event, {**event, "url": "/i/wisp/chat"}]}})
+        self.assertEqual(webpush.apns_payload(event, 0)["approval"], pid)
+        path = f"/app/v1/push/latest?approval={pid}"
+        for _ in range(2):
+            events = self.get(path)["events"]
+            self.assertEqual([e["approval"] for e in events], [pid])
+        self.assertEqual([e["url"] for e in self.get("/app/v1/push/latest")["events"]], ["/i/wisp/chat"])
+        self.error(self.api("/app/v1/push/latest?approval=../x"), 400, "bad_request")
 
     def test_latest_names_the_meeting_a_meeting_push_opens(self):
         webpush._save_queue({self.device: {"pending": [

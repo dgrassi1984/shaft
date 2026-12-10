@@ -778,6 +778,7 @@ enum MacDevDriver {
             switch rest {
             case "meetings": state.show(.meetings)
             case "reminders": state.show(.reminders)
+            case "approvals": state.show(.approvals)
             default: if let chat = state.selection { state.open(chat) }
             }
             log("place \(state.place)")

@@ -273,7 +273,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   scheduler's *Force restart* is **Restart when idle** (`shaft autonomy restart`: nothing new starts, the runs end,
   then it restarts, cutting none); while that drain is pending the row says what it waits for and offers **Cancel
   restart**.
-- Manage is a footer disclosure. It holds Overview, Messages, Calendar approvals, Trials, Bake-offs,
+- Manage is a footer disclosure. It holds Overview, Messages, Approvals, Trials, Bake-offs,
   Experiments, Costs, Services, Settings, the web version and Reload. It defaults to closed on chat pages and
   open on management pages. The browser remembers the operator's choice on this device when localStorage is available.
 - The conversation header names the instance on Main and the topic in a thread. A thread's second line links to
@@ -647,7 +647,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Calendar rows show whether they are writable. **Allow writing** and **Read only** change the stored grant by calendar ID.
   The grant form's **writable** checkbox grants reading, then writing. Writing requires `calendar.events` consent;
   the CLI refuses the write grant with setup and re-login instructions if that scope is missing.
-  Writes that tell nobody else happen at once; the rest wait for approval on `/calendar/proposals`.
+  Changes that need a decision wait in **Approvals** in the SHAFT app and web UI.
 - **Log in again** on Access starts Google consent in the same paired browser, including a phone on the tailnet.
   Configure a separate OAuth client of type **Web application** in the account client's same Google Cloud project.
   Register exactly `<web.url()>/google/callback`, using the actual HTTPS tailnet URL shown by Access, and set
@@ -655,11 +655,14 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Without those credentials, Access shows the setup steps instead of the button. There is no desktop-client fallback.
   The callback requires the same paired browser and a one-use state that expires after ten minutes; PKCE binds the code exchange.
   It checks the signed-in address before saving and returns to Access with a result. Restarting the web server cancels pending logins.
-- **Calendar approvals** (`/calendar/proposals`) lists pending proposals and up to 30 decided proposals, newest proposals first.
-  Each shows the instance, change summary, who would be told, and expiry time. Pending proposals have **Approve** and **Decline**
-  buttons; decided proposals show their state and outcome. Approval submits the saved request; decline sends no write.
-  Each proposal sends a Telegram message through the instance's bot to the paired operator when both are configured,
-  linking to this page when an HTTPS web URL is configured. Notification failure leaves the proposal available here.
+- **Approvals** (`/calendar/proposals`) lists pending actions by earliest expiry, followed by up to 30 recent decisions.
+  The sidebar shows a pending count beside Reminders. Chats with pending actions link to the approval.
+  Each proposal shows the change, calendar, who would be told, warnings, and the expiry in local time.
+  Select **Approve** to submit the saved request or **Decline** to close the proposal without submitting it.
+  **Reject as over-reach** is available for proposals with a recorded action.
+  SHAFT uses the instance's current message route to notify the operator. A web route sends a device push.
+  A Telegram route sends through the instance's bot and includes the proposal link when an HTTPS web URL is configured.
+  The link highlights the proposal. A delivery failure leaves the proposal available in Approvals.
 - **Kill** (last and apart from the other actions: in the ⋯ menu and on Summary; not on the overview's cards) pauses the instance and stops what it runs
   now, as `shaft kill`. **Delete…** is on its Summary page only, enabled once it runs nothing: you type its name to
   confirm (the server checks it again), it runs `shaft delete <name> --yes` with the archive, and the page goes back
@@ -704,7 +707,8 @@ next refresh or action opens the pairing page. Your chat draft stays in this bro
   are pushed. A device that has the chat on screen gets no push for it; the others still do, and a page going to the
   background (the phone locked) or closing says so at once; a refresh sent before that cannot undo it.
   Native iOS and macOS apps use APNs through the same per-device queue and watcher/pairing filters. APNs receives
-  only the event title, instance name and badge count; the notification extension fetches the message over the
+  the event title, badge count, and identifiers for the destination. An approval push carries its approval ID.
+  For a chat push, the notification extension fetches the message over the
   tailnet from `/app/v1/push/latest?instance=<n>`, using the payload's instance. The request takes only that chat's
   events and falls back only to that chat's last event, leaving other chats queued. An invalid instance name
   returns `400 bad_request`; omitting the parameter keeps the all-events behaviour. The badge counts instances

@@ -38,5 +38,9 @@
   "meetings": {
     "processing": 0,
     "unfiled": 0
+  },
+  "approvals": {
+    "pending": 0,
+    "by_instance": {}
   }
 }

@@ -31,9 +31,9 @@ An over-reach changes reversible to staged, or staged/irreversible to refused, f
 State and history live in the supervisor's locked, append-only `actions/<name>.jsonl` under `SUP_DIR`.
 Class changes apply on the next dispatch; an already claimed dispatch may finish.
 
-All proposals use the existing calendar proposal journal and `/calendar/proposals` approval page.
-Approve or reject there or with `shaft actions <name> approve|reject <proposal-id>`.
-`--reason over-reach` on CLI rejection, or the page's **Reject as over-reach** button, demotes the class.
+All proposals use the same calendar proposal journal. The operator can decide in **Approvals** in the SHAFT app or
+web UI, or with `shaft actions <name> approve|reject <proposal-id>`.
+**Reject as over-reach** in Approvals or `--reason over-reach` on CLI rejection demotes the class.
 Proposals expire after `SHAFT_CALENDAR_PROPOSAL_HOURS` (24). Calendar writes and proposals retain their existing
 calendar cap. Approval rechecks class entitlement and write grants. A durable claim prevents duplicate submission.
 Demoted reversible calendar actions approved later still use `sendUpdates=none`.
@@ -196,8 +196,9 @@ names a granted calendar; the credential and the grant stay with the supervisor.
 `calendar_create` and `calendar_move` run at once with `sendUpdates=none` when no attendees are supplied and,
 for a move, the event has no attendees other than the operator and no other organiser is identified.
 An incomplete attendee list also requires approval. Changes that would tell someone else, supplied attendees, invitations,
-and every `calendar_respond` RSVP become proposals. Only the operator approves or declines. The web UI at
-`/calendar/proposals` uses the tailnet and paired-browser checks with CSRF protection. In the terminal, use
+and every `calendar_respond` RSVP become proposals. Only the operator approves or declines. The app uses paired-device
+authentication. The web UI at `/calendar/proposals` uses the tailnet and paired-browser checks with CSRF protection.
+The instance's message route chooses Telegram or a device push. In the terminal, use
 `shaft actions <name> approve <proposal-id>` or `shaft actions <name> reject <proposal-id>`.
 Approval re-checks the write grant and sends the frozen request with `sendUpdates=all`; moves and RSVPs use the
 saved ETag, so a changed event fails without a fresh read and retry. A durable claim prevents double approval

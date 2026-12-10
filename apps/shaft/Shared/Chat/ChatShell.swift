@@ -67,6 +67,7 @@ extension EnvironmentValues {
     /// Open Reminders from the chat: set where no sidebar shows the Reminders row (the phone), so the chat says when
     /// one is due.
     @Entry var openReminders: (() -> Void)? = nil
+    @Entry var openApprovals: (() -> Void)? = nil
 }
 
 extension View {

@@ -180,7 +180,9 @@ pre.wrap { white-space: pre-wrap; }
 .reminder-form [data-refusal]:empty { display: none; }
 .reminder-form label { display: grid; gap: .2rem; }
 .reminder-form :is(input, select, textarea) { min-width: 0; }
-.reminder[data-reminder-target] { border-color: var(--accent); outline: 1px solid var(--accent); scroll-margin-top: 4rem; }
+.reminder[data-reminder-target], .approval[data-approval-target] { border-color: var(--accent); outline: 1px solid var(--accent); scroll-margin-top: 4rem; }
+.approval .primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.approval-strip { margin: 0; padding: .4rem .8rem; border-bottom: 1px solid var(--line); }
 .pager { margin: .8rem 0; }
 
 .tablewrap { overflow-x: auto; }

@@ -36,6 +36,7 @@ public struct InstancesResponse: Codable, Sendable, Equatable {
     public var pins: [PinnedArtifact]? = nil
     /// The reminder counts for the sidebar; nil from a server before reminders.
     public var reminders: ReminderCounts? = nil
+    public var approvals: ApprovalCounts? = nil
     /// The sidebar's Meetings marks; nil from a server before them.
     public var meetings: MeetingCounts? = nil
 }
@@ -1128,6 +1129,7 @@ public struct PushEvent: Codable, Sendable, Equatable {
     public var reminder: String? = nil
     /// The firing of that reminder it shows: its buttons act on that one only (a reminder moved since is refused).
     public var reminderAt: String? = nil
+    public var approval: String? = nil
 }
 
 // MARK: - Errors (§1.5)
