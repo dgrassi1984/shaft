@@ -2396,8 +2396,8 @@ including state `failed` if submission to Google fails. An already decided or ex
 ## 25. Contacts
 
 A contact links one instance of this operator with one instance of another operator, on another Mac, through an
-encrypted mailbox ([protocol](../relay/PROTOCOL.md)). These routes make, confirm, block and remove contacts. No message
-is exchanged yet.
+encrypted mailbox ([protocol](../relay/PROTOCOL.md)). These routes make, confirm, block and remove contacts, and show and
+answer their messages.
 
 ### `GET /app/v1/contacts`
 
@@ -2451,6 +2451,64 @@ screen open. Such a read makes the server look at the mailbox in the background,
 
 Names are 1 to 60 characters, a card at most 4,000. Links open as `https://<mailbox>/i#…` (a page with a button) or
 `shaft://invite#…`, and can be pasted.
+
+### Messages
+
+What a contact writes never reaches the instance by itself. The server asks a model for a reply in one call that has no
+tools, files, memory or network of its own (the **reader**): it gets fixed instructions, the contact's card and the
+messages the two sides really exchanged, and returns either a draft or "hold this for the operator". Texts, drafts and
+the reader's errors stay in the operator's store (`.supervisor/contacts/`); no log, ledger, record or inbox of an instance
+holds them. The one exception is `pass`, one message at a time, pressed by the operator.
+
+Each contact has a `level`, changed with `<id>/edit` `{level}`:
+
+| `level` | A draft from the reader |
+|---|---|
+| `approve` (initial) | waits for the operator |
+| `card` | is sent at once |
+
+A draft keeps the level it was made under. It is sent without a press only when that level and the contact's current one
+are both `card`; changing the level never releases a waiting draft. Every send checks again, at that moment, that the
+contact is active, not blocked and not stopped, and the limits below.
+
+Limits per contact: 20 messages a day each way (`SHAFT_CONTACTS_PER_DAY`, the server's local day), 10 automatic replies in
+a row without an operator's press or text (`SHAFT_CONTACTS_AUTO_RUN`), and `SHAFT_CONTACTS_DAILY_USD` (1) a day for the
+reader over all contacts. Incoming messages over a limit are kept as `held` and cost no model call.
+
+The contact row adds `level`, `waiting` (messages and drafts that need the operator) and `last_at` (or null).
+
+### `GET /app/v1/contacts/<id>/messages?before=`
+
+ETagged: `{contact, messages, more, limits: {day, in, out, auto, auto_run}}`, oldest first, at most 50, `before` an id to
+page back. A message:
+
+| Field | Meaning |
+|---|---|
+| `id`, `at` | 16 hex digits; when it was received or written |
+| `from` | `them`, `operator` (written or edited by the operator) or `reader` |
+| `text` | plain text; null for one that could not be read |
+| `state` | incoming: `new` (the reader has not answered yet), `drafted`, `held`, `answered`, `dismissed`, `unreadable`. Outgoing: `waiting` (a draft), `sending`, `sent` (in the mailbox), `received` (the other server's signed receipt), `unconfirmed` (7 days without one), `rejected`, `failed` |
+| `why` | a short fixed sentence for `held` and `failed`, else null. Never the model's own words |
+| `reply_to` | the incoming message a draft answers, or null |
+| `passed` | true once the operator passed an incoming message to the instance |
+
+### `POST /app/v1/contacts/<id>/…`
+
+| Request | Body | Does |
+|---|---|---|
+| `send` | `{text, reply_to?, key}` | the operator's own text, at most 4,000 characters. `key` (up to 64 characters, chosen by the app) makes a repeat harmless |
+| `messages/<mid>/approve` | `{text}` | sends that draft. `text` must be exactly the draft as the server holds it, else `409 changed`: what was seen is what goes |
+| `messages/<mid>/reject` | none | drops a draft |
+| `messages/<mid>/draft` | none | asks the reader again about a `held` or `drafted` message |
+| `messages/<mid>/dismiss` | none | nothing more to do with an incoming message |
+| `messages/<mid>/pass` | none | leaves the text in the instance's inbox as written by an outsider, with no authority; it does not wake the instance |
+
+A text that holds one of the server's secrets, or something shaped like a key, is refused before it is sent: `409 secret`,
+with `cleaned`, the text without it, for the operator to look at and send. A reader's draft is cleaned before it is stored.
+Answers are the `GET` object of the messages.
+
+A message that needs the operator sends a push titled with the contact's name and no text. An automatic exchange sends one
+push a day at most, with the count.
 
 ## Appendix A. Implementation notes
 
