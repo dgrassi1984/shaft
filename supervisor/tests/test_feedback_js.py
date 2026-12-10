@@ -159,3 +159,75 @@ console.log('ok');
                                 text=True, timeout=NODE_TIMEOUT_S)
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         self.assertEqual(result.stdout.strip(), "ok")
+
+    def test_cycle_feedback_sends_one_quoted_note_and_keeps_refusals(self):
+        start = JS.index('  document.addEventListener("submit", async (ev) => {')
+        source = JS[start:JS.index("  // The thread this page is on", start)]
+        script = r'''
+const assert = require('node:assert/strict');
+const requests = [], notices = [];
+let submit, finish, fail = true, count = 0;
+const document = {
+  addEventListener(type, fn) { assert.equal(type, 'submit'); submit = fn; },
+  dispatchEvent() {},
+};
+const box = {value: '  Check the source.  '}, mid = {value: ''}, button = {disabled: false, dataset: {}};
+const background = {value: '', dataset: {always: '1'}};
+const fields = {'textarea[name=text]': box, 'input[name=mid]': mid, 'input[name=background]': background};
+const form = {
+  dataset: {post: '/chat/example/send', cycleFeedback: 'About your cycle of 2026-12-10 09:00: A & B  \nCheck totals',
+    multipart: '1', reset: '1'},
+  closest: sel => sel === 'form[data-post]' ? form : null,
+  querySelector: sel => fields[sel],
+  querySelectorAll: () => [button],
+  reset() { box.value = ''; mid.value = ''; background.value = ''; },
+};
+const dictation = null, csrf = () => 'token', pairAgain = () => false, textOf = text => text;
+const filesRefused = () => '', pageCid = () => '', waitMsFor = () => 1000, chatSend = () => true;
+const savePasted = () => {}, picked = () => {}, grow = () => {};
+const toast = (text, bad) => notices.push([text, bad]);
+const crypto = {randomUUID: () => 'mid-' + ++count};
+class FormData extends Map {
+  constructor() { super([['text', box.value], ['mid', mid.value], ['background', background.value]]); }
+}
+async function fetch(url, opts) {
+  requests.push({url, opts});
+  await new Promise(resolve => { finish = resolve; });
+  return {ok: !fail, status: fail ? 409 : 200, text: async () => fail ? 'Try again.' : 'For the next cycle.',
+    headers: new Map()};
+}
+const send = () => submit({target: form, submitter: button, preventDefault() {}});
+eval(process.argv[1]);
+(async () => {
+  const first = send();
+  await send();
+  assert.equal(requests.length, 1);
+  assert.equal(button.disabled, true);
+  assert.equal(requests[0].url, '/chat/example/send');
+  assert.equal(requests[0].opts.headers['X-CSRF-Token'], 'token');
+  assert.equal(requests[0].opts.body.get('text'),
+    '> About your cycle of 2026-12-10 09:00: A & B\n> Check totals\n\nCheck the source.');
+  assert.equal(requests[0].opts.body.get('background'), '1');
+  assert.equal(requests[0].opts.body.get('mid'), 'mid-1');
+  finish(); await first;
+  assert.equal(box.value, '  Check the source.  ');
+  assert.equal(button.disabled, false);
+  assert.deepEqual(notices[0], ['Try again.', true]);
+  const same = send();
+  assert.equal(requests[1].opts.body.get('mid'), 'mid-1');
+  finish(); await same;
+  fail = false;
+  box.value = 'Check the source twice.';        // the first answer may have been lost after it was saved
+  const retry = send();
+  assert.equal(requests[2].opts.body.get('mid'), 'mid-2');
+  finish(); await retry;
+  assert.equal(box.value, '');
+  assert.deepEqual(notices[2], ['For the next cycle.', false]);
+  box.value = 'Another note.';
+  const next = send();
+  assert.equal(requests[3].opts.body.get('mid'), 'mid-3');
+  finish(); await next;
+})().catch(err => { console.error(err); process.exitCode = 1; });
+'''
+        result = subprocess.run([NODE, "-e", script, source], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
+        self.assertEqual(result.returncode, 0, result.stderr)

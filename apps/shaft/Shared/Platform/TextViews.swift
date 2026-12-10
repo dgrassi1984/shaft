@@ -232,7 +232,7 @@ struct SelectableTextView: UIViewRepresentable {
     let text: String
     @Binding var selection: NSRange
     var quoteTitle: String
-    var onQuote: (String) -> Void
+    var onQuote: ((String) -> Void)?
     var onComment: ((String, NSRange) -> Void)?
 
     func makeUIView(context: Context) -> UITextView {
@@ -272,11 +272,12 @@ struct SelectableTextView: UIViewRepresentable {
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
                       suggestedActions: [UIMenuElement]) -> UIMenu? {
             let selected = (textView.text as NSString).substring(with: range)
-            var mine: [UIMenuElement] = [
-                UIAction(title: parent.quoteTitle, image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
-                    self?.parent.onQuote(selected)
-                },
-            ]
+            var mine: [UIMenuElement] = []
+            if parent.onQuote != nil {
+                mine.append(UIAction(title: parent.quoteTitle, image: UIImage(systemName: "arrowshape.turn.up.left")) {
+                    [weak self] _ in self?.parent.onQuote?(selected)
+                })
+            }
             if let comment = parent.onComment {
                 mine.append(UIAction(title: String(localized: "Comment"), image: UIImage(systemName: "text.bubble")) { _ in
                     comment(selected, range)

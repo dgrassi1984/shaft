@@ -6,28 +6,66 @@ import SwiftUI
 struct CycleDetailView: View {
     let id: String
     @Binding var target: RatingTarget?
+    @Binding var selecting: ChatScreenModel.Selecting?
     @Environment(CyclesStore.self) private var cycles
+    #if os(macOS)
+    @Environment(\.dismiss) private var dismiss
+    @State private var pageWidth: CGFloat = 0
+    #endif
+
+    private var detail: CycleDetail? { cycles.open.flatMap { $0.id == id ? $0 : nil } }
 
     var body: some View {
         List {
-            if let detail = cycles.open, detail.id == id {
+            if let detail {
                 if detail.kind == "cycle" { summary(detail) } else { other(detail) }
-                Section { DisclosureGroup("Details") { details(detail) } }
+                Section {
+                    DisclosureGroup { details(detail) } label: { Text("Details").textSelection(.disabled) }
+                }
             } else if cycles.detailLoading {
                 ProgressView()
             } else if let error = cycles.detailError {
                 Text(error.message).foregroundStyle(Color.danger)
                 Button("Retry") { Task { await cycles.load(id) } }
+                    .textSelection(.disabled)
             } else { ProgressView() }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Color.elevated)
+        .textSelection(.enabled)
+        .environment(\.quoteSource, detail.map { "From your \(CycleWords.episode($0))" } ?? "")
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let detail { CycleFeedbackField(page: id, quote: CycleWords.feedbackQuote(detail)) }
+        }
         .navigationTitle("Cycle")
-        #if os(iOS)
+        #if os(macOS)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+        .inspectorPage()
+        #else
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .toolbar {
+            #if os(macOS)
+            InspectorHeader(title: "Cycle", width: pageWidth, buttons: detail == nil ? 0 : 1, menus: 0,
+                            symbol: "chevron.left", label: "Back", action: { dismiss() }) { selectText }
+            #else
+            ToolbarItem(placement: .primaryAction) { selectText }
+            #endif
+        }
         .task(id: id) { await cycles.load(id) }
+    }
+
+    @ViewBuilder
+    private var selectText: some View {
+        if let detail {
+            Button {
+                selecting = .init(text: CycleWords.readable(detail), source: "From your \(CycleWords.episode(detail))")
+            } label: {
+                Label("Select text", systemImage: "selection.pin.in.out")
+            }
+            .help("Select text")
+        }
     }
 
     /// The part a reader needs: no line is shown for a value that was not recorded.
@@ -46,6 +84,7 @@ struct CycleDetailView: View {
                 }
                 if detail.rateable == true {
                     CycleRatingControls(ts: id, rating: detail.rating, target: $target)
+                        .textSelection(.disabled)
                 }
             }
             if let error = detail.result?.judgeError, !error.isEmpty {
@@ -53,18 +92,18 @@ struct CycleDetailView: View {
             }
         }
         if let happened = present(detail.did.whatHappened) {
-            Section("What happened") { Text(happened) }
+            Section("What happened") { MessageMarkdown(source: happened) }
         }
         if readable, let judge, present(judge.reasoning) != nil || present(judge.firstError) != nil {
             Section("Why, says the judge") {
-                if let reasoning = present(judge.reasoning) { Text(reasoning) }
+                if let reasoning = present(judge.reasoning) { MessageMarkdown(source: reasoning) }
                 if let first = present(judge.firstError), first != present(judge.reasoning) {
                     CycleLine(label: "First error", value: first)
                 }
             }
         }
         if let action = present(detail.left?.nextAction?.action) {
-            Section("Then") { Text(action) }
+            Section("Then") { MessageMarkdown(source: action) }
         }
     }
 
@@ -76,9 +115,10 @@ struct CycleDetailView: View {
                 if let at = detail.at { Text(Stamp.full(at)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary) }
                 if detail.rateable == true {
                     CycleRatingControls(ts: id, rating: detail.rating, target: $target)
+                        .textSelection(.disabled)
                 }
             }
-            if let content = detail.content { MarkdownText(source: content) } else { Text("nothing recorded") }
+            if let content = detail.content { MessageMarkdown(source: content) } else { Text("nothing recorded") }
         }
     }
 
@@ -106,9 +146,13 @@ struct CycleDetailView: View {
                 CycleLine(label: "Confidence", value: planned.confidence.map {
                     String($0).replacingOccurrences(of: #"\.0$"#, with: "", options: .regularExpression)
                 })
-                DisclosureGroup("Predictions") { CycleLines(values: planned.predictions) }
+                DisclosureGroup { CycleLines(values: planned.predictions) } label: {
+                    Text("Predictions").textSelection(.disabled)
+                }
                 if !planned.attention.isEmpty {
-                    DisclosureGroup("Attention") { CycleLines(values: planned.attention) }
+                    DisclosureGroup { CycleLines(values: planned.attention) } label: {
+                        Text("Attention").textSelection(.disabled)
+                    }
                 }
             } else { Text("nothing recorded") }
         }
@@ -126,11 +170,17 @@ struct CycleDetailView: View {
                 if let judge = result.judge { judgment(judge, label: "Judge") }
                 else if result.judgeError.isEmpty { Text("Not judged") }
                 if let second = result.second { judgment(second, label: "Second judge") }
-                DisclosureGroup("Surprises") { CycleLines(values: result.surprises) }
-                DisclosureGroup("Doubts") { CycleLines(values: result.doubts) }
+                DisclosureGroup { CycleLines(values: result.surprises) } label: {
+                    Text("Surprises").textSelection(.disabled)
+                }
+                DisclosureGroup { CycleLines(values: result.doubts) } label: {
+                    Text("Doubts").textSelection(.disabled)
+                }
             }
             Text("Left").font(.headline)
-            DisclosureGroup("Unfinished") { CycleLines(values: detail.left?.unfinished ?? []) }
+            DisclosureGroup { CycleLines(values: detail.left?.unfinished ?? []) } label: {
+                Text("Unfinished").textSelection(.disabled)
+            }
             if let revise = detail.left?.nextAction?.reviseIf { CycleLine(label: "Revise if", value: revise) }
             CycleLine(label: "The next cycle's goal", value: detail.left?.nextGoal ?? "no later cycle yet")
         }

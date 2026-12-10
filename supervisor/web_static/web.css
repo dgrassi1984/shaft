@@ -1015,6 +1015,9 @@ main { container: page / inline-size; }
   color: var(--accent); background: var(--bg); opacity: 1;
 }
 .turn:has(.feedback button[aria-pressed="true"]) .msgactions { opacity: 1; }
+.cycle-feedback { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin: .75rem 0; }
+.cycle-feedback textarea { flex: 1 1 14rem; min-width: 0; max-width: 100%; resize: vertical; }
+.cycle-feedback button { min-height: 44px; }
 .feedback-sheet { width: calc(100% - 2rem); max-width: 28rem; max-height: 85dvh; overflow-y: auto;
   border: 1px solid var(--line); border-radius: 10px; padding: 1rem; background: var(--panel); color: var(--text); }
 .feedback-sheet::backdrop { background: #0008; }

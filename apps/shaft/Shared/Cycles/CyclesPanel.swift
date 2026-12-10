@@ -5,6 +5,7 @@ struct CyclesPanel: View {
     @Environment(ChatScreenModel.self) private var screen
     @Environment(\.scenePhase) private var scenePhase
     @State private var rating: RatingTarget?
+    @State private var selecting: ChatScreenModel.Selecting?
     /// Owned by the side panel, so it outlives a switch to another segment.
     let cycles: CyclesStore
 
@@ -17,7 +18,7 @@ struct CyclesPanel: View {
                     promised(plan)
                     Section {
                         NavigationLink {
-                            CyclePlansView(plan: plan)
+                            CyclePlansView(plan: plan, selecting: $selecting)
                         } label: {
                             VStack(alignment: .leading, spacing: Design.Space.s4) {
                                 Text("Its plans")
@@ -68,7 +69,7 @@ struct CyclesPanel: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .navigationDestination(for: String.self) { id in
-                CycleDetailView(id: id, target: $rating)
+                CycleDetailView(id: id, target: $rating, selecting: $selecting)
                     .environment(cycles)
                     .environment(screen)
             }
@@ -86,13 +87,15 @@ struct CyclesPanel: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { ratingStatus }
         .sheet(item: $rating) { target in RatingSheet(target: target, instance: cycles.instance, cycle: true) }
+        .sheet(item: $selecting) { selection in
+            SelectTextSheet(selecting: selection).environment(screen)
+        }
         .environment(cycles)
         .task { await cycles.refresh() }
         .onChange(of: scenePhase) { if scenePhase == .active { Task { await cycles.refresh() } } }
     }
 
-    /// What became of the last thumb, under the list and the detail as under a chat: a line in the list is off screen
-    /// once scrolled.
+    /// The last feedback result stays visible below the list and its detail pages.
     @ViewBuilder
     private var ratingStatus: some View {
         if let said = cycles.ratingError?.message ?? cycles.ratingSaid {
@@ -305,6 +308,11 @@ struct CycleOutcomeMark: View {
 /// goals and improvement plan.
 struct CyclePlansView: View {
     let plan: CyclePlan
+    @Binding var selecting: ChatScreenModel.Selecting?
+    #if os(macOS)
+    @Environment(\.dismiss) private var dismiss
+    @State private var pageWidth: CGFloat = 0
+    #endif
 
     var body: some View {
         List {
@@ -346,27 +354,56 @@ struct CyclePlansView: View {
                 }
             }
             Section {
-                DisclosureGroup("Goals") {
+                DisclosureGroup {
                     if !plan.goalsError.isEmpty { Text(plan.goalsError).foregroundStyle(Color.danger) }
                     else if plan.goals.isEmpty { Text("nothing recorded") }
-                    else { MarkdownText(source: plan.goals) }
+                    else { MessageMarkdown(source: plan.goals) }
+                } label: {
+                    Text("Goals").textSelection(.disabled)
                 }
-                DisclosureGroup("Improvement plan") {
+                DisclosureGroup {
                     if !plan.improvementError.isEmpty { Text(plan.improvementError).foregroundStyle(Color.danger) }
                     else if let improvement = plan.improvement {
                         CycleLine(label: "From", value: improvement.at.map { Stamp.full($0) })
-                        MarkdownText(source: improvement.text)
+                        MessageMarkdown(source: improvement.text)
                     } else { Text("no improvement plan recorded") }
+                } label: {
+                    Text("Improvement plan").textSelection(.disabled)
                 }
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Color.elevated)
+        .textSelection(.enabled)
+        .environment(\.quoteSource, "From your plans")
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            CycleFeedbackField(page: "plans", quote: "About your plans")
+        }
         .navigationTitle("Its plans")
-        #if os(iOS)
+        #if os(macOS)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+        .inspectorPage()
+        #else
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .toolbar {
+            #if os(macOS)
+            InspectorHeader(title: "Its plans", width: pageWidth, buttons: 1, menus: 0,
+                            symbol: "chevron.left", label: "Back", action: { dismiss() }) { selectText }
+            #else
+            ToolbarItem(placement: .primaryAction) { selectText }
+            #endif
+        }
+    }
+
+    private var selectText: some View {
+        Button {
+            selecting = .init(text: CycleWords.readable(plan), source: "From your plans")
+        } label: {
+            Label("Select text", systemImage: "selection.pin.in.out")
+        }
+        .help("Select text")
     }
 
     private var queueTitle: String {
@@ -386,6 +423,99 @@ struct CyclePlansView: View {
             return late + "due " + formatter.string(from: date)
         }
         return late + "due " + Stamp.short(date)
+    }
+}
+
+struct CycleFeedbackField: View {
+    let page: String
+    let quote: String
+    @Environment(CyclesStore.self) private var cycles
+    @Environment(ChatScreenModel.self) private var screen
+    @FocusState private var focused: Bool
+
+    private var text: Binding<String> {
+        Binding(get: { cycles.feedbackText(for: page) }, set: { cycles.setFeedbackText($0, for: page) })
+    }
+
+    private var prompt: LocalizedStringKey { "Write feedback to \(cycles.instance)…" }
+
+    private var canSend: Bool {
+        !cycles.feedbackInFlight(page) && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        if !screen.archived {
+            HStack(alignment: .bottom, spacing: Design.Space.s8) {
+                field
+                    .padding(Design.Space.s8)
+                    // The panel is `elevated` itself: the same colour would leave the field without an edge.
+                    .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
+                        .strokeBorder(Color.hairline))
+                    .disabled(cycles.feedbackInFlight(page))
+                Button(action: send) {
+                    Image(systemName: "arrow.up")
+                        #if os(iOS)
+                        .frame(minWidth: 28, minHeight: 28)      // a finger's room
+                        #endif
+                }
+                .compactPrimary()
+                .accessibilityLabel("Send feedback")
+                .disabled(!canSend)
+            }
+            .padding(Design.Space.s8)
+            .background(Color.elevated)
+            #if os(macOS)
+            .background {
+                if focused {
+                    // Take ⌘Return even for an empty draft so it does not reach Chat → Send.
+                    Button("") { if canSend { send() } }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .opacity(0)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
+            }
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private var field: some View {
+        #if os(macOS)
+        // Return ends editing in a Mac TextField. Size a TextEditor with its hidden text instead.
+        Text(text.wrappedValue + "\u{200B}")
+            .lineLimit(1...5)
+            .padding(.horizontal, 5)
+            .hidden()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay {
+                TextEditor(text: text)
+                    .scrollContentBackground(.hidden)
+                    .scrollIndicators(.never)
+                    .focused($focused)
+                    .accessibilityLabel(Text(prompt))
+            }
+            .overlay(alignment: .topLeading) {
+                if text.wrappedValue.isEmpty {
+                    Text(prompt).foregroundStyle(Color.textTertiary)
+                        .padding(.horizontal, 5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.body)
+        #else
+        TextField(prompt, text: text, axis: .vertical)
+            .lineLimit(1...5)
+            .textFieldStyle(.plain)
+            .focused($focused)
+        #endif
+    }
+
+    private func send() {
+        let cid = screen.chat.chatID
+        Task { await cycles.sendFeedback(page: page, quote: quote, cid: cid) }
     }
 }
 
@@ -448,6 +578,6 @@ struct CycleLines: View {
     var empty = "nothing recorded"
     var body: some View {
         if values.isEmpty { Text(empty) }
-        else { ForEach(Array(values.enumerated()), id: \.offset) { _, text in Text(text) } }
+        else { ForEach(Array(values.enumerated()), id: \.offset) { _, text in MessageMarkdown(source: text) } }
     }
 }

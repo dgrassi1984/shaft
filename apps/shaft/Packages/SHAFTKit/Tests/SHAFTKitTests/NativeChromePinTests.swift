@@ -11,6 +11,16 @@ struct NativeChromePinTests {
         return try String(contentsOf: app.appending(path: path), encoding: .utf8)
     }
 
+    @Test func pushedCyclesPagesHaveAMacBackButton() throws {
+        let detail = try shared("Shared/Cycles/CycleDetailView.swift")
+        let panel = try shared("Shared/Cycles/CyclesPanel.swift")
+        let plans = try #require(panel.range(of: "struct CyclePlansView: View"))
+        for page in [detail, String(panel[plans.lowerBound...])] {
+            #expect(page.contains(#"symbol: "chevron.left", label: "Back", action: { dismiss() }"#))
+            #expect(page.contains(".inspectorPage()"))
+        }
+    }
+
     @Test func theMeetingMenuAppearsOnce() throws {
         let source = try shared("macOS/SHAFTApp.swift")
         #expect(source.components(separatedBy: #"CommandMenu("Meeting")"#).count - 1 == 1)

@@ -19,6 +19,8 @@ struct MessageMenuContext {
 
 extension EnvironmentValues {
     @Entry var messageMenu: MessageMenuContext? = nil
+    /// Where the text is from when it is not a message ("From your plans"): a selection quoted in place says so.
+    @Entry var quoteSource = ""
 }
 
 #if os(iOS)

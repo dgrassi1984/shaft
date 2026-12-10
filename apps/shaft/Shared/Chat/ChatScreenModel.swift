@@ -7,12 +7,13 @@ import SwiftUI
 @MainActor
 @Observable
 final class ChatScreenModel {
-    /// Text the Select text sheet shows: a message's (rendered) text, or a document's.
+    /// Text the Select text sheet shows and where it came from.
     struct Selecting: Identifiable, Equatable {
         let id = UUID()
         let text: String
         /// The document it comes from (`""`: the chat): a quote from a document says so (§6).
         var doc = ""
+        var source = ""
     }
 
     enum LatestPill: Equatable {
