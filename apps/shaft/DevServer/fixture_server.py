@@ -1181,6 +1181,7 @@ def seed(base: Path, web, web_chat, messages) -> None:
         rows[reminder["id"]].update(due_at=due, fired_for=due, told_for=due)
     with reminder_threads._locked("tundra") as entries:
         entries[reminder["id"]] = {"cid": cid, "title": reminder["title"], "opened": due, "fired": [due]}
+    reminders.create(None, "Review the filing checklist", None, by="operator")
     msg(ts(15), "seed-from-tundra-q.md", "Should the nightly report keep the **per-account** lines?", "tundra",
         "operator", False, kind="question",
         choices={"options": [{"label": "Keep them", "detail": "Show each account in the report"},

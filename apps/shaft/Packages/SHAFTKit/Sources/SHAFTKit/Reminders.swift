@@ -2,8 +2,7 @@ import Foundation
 import Observation
 import UserNotifications
 
-/// A reminder the supervisor keeps (docs/app-api.md "Reminders"): set by an instance, which decides whether it notifies
-/// the operator, or by the operator, whose own always do.
+/// A reminder the supervisor keeps (docs/app-api.md "Reminders"). The due time is optional.
 public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
     /// The instance it belongs to (told when it falls due); nil for the operator's own reminder for himself.
@@ -12,9 +11,9 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var threadId: String?
     public var title: String
     public var body: String?
-    public var dueAt: Date
+    public var dueAt: Date?
     /// When it fires next: its snooze, else its due time.
-    public var fireAt: Date
+    public var fireAt: Date?
     /// Active and past its fire time.
     public var due: Bool
     public var status: String
@@ -22,6 +21,8 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var notifyOperator: Bool
     /// "instance" or "operator".
     public var createdBy: String
+    public var createdAt: Date? = nil
+    public var updatedAt: Date? = nil
     public var completedBy: String?
     public var completedAt: Date?
     public var note: String?
@@ -29,7 +30,7 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
 
     public var active: Bool { status == "open" || status == "snoozed" }
 
-    public init(id: String, instance: String?, title: String, body: String? = nil, dueAt: Date, fireAt: Date,
+    public init(id: String, instance: String?, title: String, body: String? = nil, dueAt: Date?, fireAt: Date?,
                 due: Bool, status: String, snoozedUntil: Date? = nil, notifyOperator: Bool, createdBy: String,
                 completedBy: String? = nil, completedAt: Date? = nil, note: String? = nil, rev: Int,
                 threadId: String? = nil) {
@@ -52,20 +53,38 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
-/// `GET /app/v1/reminders`: every reminder, active ones by fire time first, with the counts the sidebar shows.
+/// `GET /app/v1/reminders` lists reminders with and without an original due time separately.
 public struct RemindersResponse: Codable, Sendable, Equatable {
     public var reminders: [Reminder]
+    public var undated: [Reminder]
     public var due: Int
     public var open: Int
+    public var undatedOpen: Int
     public var kept: Int?
     /// The instances that may set reminders (Access → Reminders).
     public var enabled: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case reminders, undated, due, open, undatedOpen, kept, enabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        reminders = try fields.decode([Reminder].self, forKey: .reminders)
+        undated = try fields.decodeIfPresent([Reminder].self, forKey: .undated) ?? []
+        due = try fields.decode(Int.self, forKey: .due)
+        open = try fields.decode(Int.self, forKey: .open)
+        undatedOpen = try fields.decodeIfPresent(Int.self, forKey: .undatedOpen) ?? 0
+        kept = try fields.decodeIfPresent(Int.self, forKey: .kept)
+        enabled = try fields.decode([String].self, forKey: .enabled)
+    }
 }
 
 /// The reminder counts `GET /app/v1/instances` carries: the sidebar's badge without a second request.
 public struct ReminderCounts: Codable, Sendable, Equatable {
     public var due: Int
     public var open: Int
+    public var undatedOpen: Int? = nil
     /// Every reminder still kept (finished ones of the last 30 days too); nil from a server before it was sent.
     public var kept: Int?
     /// Some instance may set reminders.
@@ -80,19 +99,19 @@ public struct ReminderCounts: Codable, Sendable, Equatable {
 
     /// The sidebar shows Reminders when an instance may set them or the server keeps any: finishing the last one
     /// does not take away the way to set a new one.
-    public var shown: Bool { enabled || open > 0 || (kept ?? 0) > 0 }
+    public var shown: Bool { enabled || open > 0 || (undatedOpen ?? 0) > 0 || (kept ?? 0) > 0 }
 }
 
-/// The operator's new reminder: it always notifies him; with an instance, that instance is told too.
+/// The operator's new reminder, with an optional due time.
 public struct NewReminder: Codable, Sendable, Equatable {
     public var title: String
-    public var dueAt: String
+    public var dueAt: String?
     public var body: String?
     public var instance: String?
 
-    public init(title: String, due: Date, body: String? = nil, instance: String? = nil) {
+    public init(title: String, due: Date?, body: String? = nil, instance: String? = nil) {
         self.title = title
-        self.dueAt = SHAFTJSON.formatLocalStamp(due)
+        self.dueAt = due.map(SHAFTJSON.formatLocalStamp)
         self.body = body?.isEmpty == true ? nil : body
         self.instance = instance
     }
@@ -165,7 +184,8 @@ public final class RemindersStore {
     }
 
     public var due: [Reminder] { reminders.filter { $0.active && $0.due } }
-    public var upcoming: [Reminder] { reminders.filter { $0.active && !$0.due } }
+    public var upcoming: [Reminder] { reminders.filter { $0.active && !$0.due && $0.fireAt != nil } }
+    public var undated: [Reminder] { reminders.filter { $0.active && $0.fireAt == nil } }
     public var finished: [Reminder] { reminders.filter { !$0.active } }
 
     public func refresh() async {
@@ -174,7 +194,7 @@ public final class RemindersStore {
             case .notModified:
                 break
             case .value(let answer, let etag):
-                reminders = answer.reminders
+                reminders = (answer.reminders + answer.undated).sorted(by: Self.precedes)
                 enabled = answer.enabled
                 self.etag = etag
             }
@@ -221,10 +241,22 @@ public final class RemindersStore {
     private func apply(_ changed: Reminder) {
         etag = nil
         if let at = reminders.firstIndex(where: { $0.id == changed.id }) { reminders[at] = changed }
-        else { reminders.append(changed) }
-        let active = reminders.filter(\.active).sorted { $0.fireAt < $1.fireAt }
-        let done = reminders.filter { !$0.active }.sorted { ($0.completedAt ?? $0.fireAt) > ($1.completedAt ?? $1.fireAt) }
-        reminders = active + done
+        else { reminders.insert(changed, at: 0) }
+        reminders.sort(by: Self.precedes)
+    }
+
+    private nonisolated static func precedes(_ lhs: Reminder, _ rhs: Reminder) -> Bool {
+        if lhs.active != rhs.active { return lhs.active }
+        if !lhs.active {
+            return (lhs.updatedAt ?? lhs.completedAt ?? lhs.fireAt ?? .distantPast)
+                 > (rhs.updatedAt ?? rhs.completedAt ?? rhs.fireAt ?? .distantPast)
+        }
+        switch (lhs.fireAt, rhs.fireAt) {
+        case let (left?, right?): return left < right
+        case (_?, nil): return true
+        case (nil, _?): return false
+        case (nil, nil): return (lhs.createdAt ?? .distantPast) > (rhs.createdAt ?? .distantPast)
+        }
     }
 }
 

@@ -35,6 +35,7 @@ import json
 import math
 import os
 import re
+import sys
 import threading
 import time
 import urllib.parse
@@ -1192,18 +1193,19 @@ RID = r"(?P<rid>r-[0-9]{8}-[0-9a-f]{8})"
 
 
 def _reminders(req: Request) -> Response:
-    """Every reminder, active first (?status=active|all|open|snoozed|done|cancelled, default all; ?instance=<n>),
-    with the due and active counts the sidebar badge shows and the instances that may set them."""
+    """List dated and undated reminders, with counts and the instances that may set them."""
     from . import core, reminders
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query)
     instance = query.get("instance", [None])[0]
     if instance is not None and not NAME_RE.fullmatch(instance):
         raise Refusal(400, "bad_request", "instance must be an instance name.")
     try:
-        rows = reminders.listing(instance, query.get("status", ["all"])[0])
+        rows = reminders.listing(instance, query.get("status", ["all"])[0], limit=sys.maxsize)
     except reminders.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
-    return _etagged(req, {"reminders": rows, **reminders.counts(instance),
+    # Released apps require dates in every row of "reminders".
+    return _etagged(req, {"reminders": [r for r in rows if r["due_at"] is not None][:200],
+                          "undated": [r for r in rows if r["due_at"] is None], **reminders.counts(instance),
                           "enabled": [n for n in web._names() if core.reminders_enabled(n)]})
 
 
@@ -1215,14 +1217,15 @@ def _reminder_refused(e: Exception):
 
 
 def _create_reminder(req: Request) -> Response:
-    """The operator's own reminder: {title, due_at, timezone?, body?, instance?}. It always notifies him; with an
-    instance, that instance is also told when it falls due."""
+    """The operator's own reminder: {title, due_at?, timezone?, body?, instance?}."""
     from . import reminders
     data = _body(req)
     instance = data.get("instance")
     if instance is not None and (not isinstance(instance, str) or instance not in web._names()):
         raise Refusal(400, "bad_request", "instance must be one of your instances, or null.")
     for k in ("title", "due_at", "timezone", "body"):
+        if k == "due_at" and data.get(k) is None:
+            continue
         if k in data and not isinstance(data[k], str):
             raise Refusal(400, "bad_request", f"{k} must be a string.")
     try:
@@ -1257,8 +1260,11 @@ def _reminder_action(req: Request, rid: str, act: str) -> Response:
         else:
             if "notify_operator" in data:
                 raise Refusal(400, "bad_request", "notify_operator is read-only.")
+            due_at = data.get("due_at")
+            if "due_at" in data and due_at is None:
+                due_at = ""
             row = reminders.update(rid, by="operator", expect_rev=rev, title=data.get("title"),
-                                   body=data.get("body"), due_at=data.get("due_at"),
+                                   body=data.get("body"), due_at=due_at,
                                    tz=data.get("timezone") or None)
     except Refusal:
         raise
