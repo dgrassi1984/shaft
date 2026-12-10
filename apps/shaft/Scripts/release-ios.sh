@@ -156,8 +156,7 @@ for path in sorted(Path(decoded).glob('*.plist')):
             or not isinstance(name, str) or not name):
         continue
     required = bundles.get(identifier.removeprefix(team + '.')) if identifier.startswith(team + '.') else None
-    # The environments (push, iCloud) are the export's to set: the archive may still say development.
-    if required is None or any(key not in entitlements or not (key.endswith('environment') or covers(entitlements[key], value))
+    if required is None or any(key not in entitlements or not covers(entitlements[key], value)
                                for key, value in required.items()):
         continue
     if identifier not in best or expiry > best[identifier][0]:

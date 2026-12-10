@@ -510,7 +510,9 @@ One-time setup, with your paid Apple Developer team:
    included, signed with your Apple Development identity), and the release script passes
    `SHAFT_APS_ENVIRONMENT=production` for its archive. It checks the exported bundles and fails if a profile is missing,
    the app's does not grant production push, or the signed app's `aps-environment` is not `production`.
-
+   Xcode can't add the iCloud container to its own Developer ID profile without a signed-in account: create manually
+   managed Developer ID profiles for the app and `NotificationService` (portal or App Store Connect API), install them,
+   and the script signs with them.
 4. **Update signing key.** Run Sparkle's `generate_keys` once. It comes with the Sparkle package: after any build
    it is in the derived data's `SourcePackages/artifacts/sparkle/Sparkle/bin/` (`release-mac.sh` uses
    `build/release/dd/SourcePackages/artifacts/sparkle/Sparkle/bin/`). It stores the EdDSA private key in the login
