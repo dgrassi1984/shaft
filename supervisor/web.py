@@ -51,14 +51,14 @@ import sys
 import threading
 import time
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import BinaryIO
 
-from . import apns, web_icons, web_pages
+from . import apns, speech, web_icons, web_pages
 from .artifacts import HEADER_POLICY as ARTIFACT_CSP    # an artifact page's own policy (_secured, _artifact)
 from .web_views import TEXT_TYPES                  # files shown as text: Files, messages, the documents panel
 from .web_pages import Html
@@ -292,6 +292,7 @@ class Request:
     device: str = ""                # the paired browser's id, once _route has checked its cookie
     local: bool = False             # a loopback request to /app/v1 (SHAFT_WEB_LOCAL): no tailnet login, the bearer only
     body_stream: tuple[BinaryIO, int] | None = field(default=None, init=False)
+    client_gone: Callable[[], bool] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         split = urllib.parse.urlsplit(self.target)
@@ -311,7 +312,7 @@ class Response:
     status: int
     body: bytes
     headers: dict = field(default_factory=dict)
-    # A response written as it is made (the app's SSE stream, app_api._stream): Handler writes each piece at once, with
+    # A response written as it is made (app SSE or speech): Handler writes each piece at once, with
     # no Content-Length, then closes the connection; a client that left is noticed at the next piece (Handler._pour).
     stream: Iterator[bytes] | None = None
 
@@ -1913,7 +1914,10 @@ class Handler(BaseHTTPRequestHandler):
             r = respond(req)
         else:
             body = self.rfile.read(length) if length else b""
-            r = respond(Request(method, self.path, dict(self.headers.items()), body))
+            req = Request(method, self.path, dict(self.headers.items()), body)
+            if req.path == "/app/v1/speech":
+                req.client_gone = lambda: _client_gone(self.connection)
+            r = respond(req)
         if chunk:
             r.headers["Connection"] = "close"
         self.send_response(r.status)
@@ -1934,8 +1938,8 @@ class Handler(BaseHTTPRequestHandler):
         so its `finally` runs at once."""
         self.close_connection = True
         self.send_header("Connection", "close")
-        self.end_headers()
         try:
+            self.end_headers()
             self.wfile.flush()
             for piece in stream:
                 self.wfile.write(piece)
@@ -2005,7 +2009,10 @@ def serve() -> int:
     tailnet = url() if allowed_hosts() or not LOCAL else "none (local only)"
     print(f"SHAFT web UI on http://127.0.0.1:{PORT} (tailnet: {tailnet}"
           + (f"; Mac app: http://127.0.0.1:{PORT}/app/v1" if LOCAL else "") + f") — {datetime.now():%H:%M}")
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        speech.stop_all()
     return 0
 
 

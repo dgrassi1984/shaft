@@ -53,6 +53,7 @@ shaft inbox [--clear]
 shaft reply <name> "…" [--question FILE]
 shaft send <name> "…"
 shaft channel <name> [auto|web|telegram]
+shaft speech on [--zonos] | off | status
 ```
 
 `shaft talk` opens terminal chat with tools. `--plain` selects line mode, and `--show-thinking` prints
@@ -65,6 +66,11 @@ lists thumbs feedback with the reply, reason, and delivery, newest first. It inc
 
 `shaft channel` selects where operator messages notify. `auto` uses the channel the operator last wrote
 through. An open conversation's channel takes priority. See [integrations](integrations.md).
+
+`shaft speech on [--zonos]` sets up server voices for the apps on an Apple Silicon Mac. Pocket downloads about
+1.3 GB of models and voices. `--zonos` adds about 1.2 GB for ZONOS. The web service starts the engines on demand.
+`shaft speech off` stops them and keeps the model files. `shaft speech status` shows each engine's state and
+approximate model download size. See [voices from the server](integrations.md#voices-from-the-server).
 
 ## Autonomy and scheduling
 

@@ -155,6 +155,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_LISTEN_LANGUAGES` | `it,en` | the languages meetings are spoken in (Whisper codes): a chunk heard as another language is transcribed again in each and the likeliest kept | [listen_worker.py](../supervisor/listen_worker.py) |
 | `SHAFT_LISTEN_VOCABULARY` | (empty) | names and terms meetings use that speech recognition should spell as written (product names, jargon, places), comma-separated; the speaker gallery's names are added on their own | [listen_worker.py](../supervisor/listen_worker.py) |
 | `SHAFT_LISTEN_MATCH` | `0.6` | minimum cosine similarity for automatic speaker matching. Uncalibrated until measured on real meetings. | [speakers.py](../supervisor/speakers.py) |
+| `SHAFT_SPEECH_IDLE_S` | `1800` | seconds without use before the web service unloads a speech engine | [speech.py](../supervisor/speech.py) |
 | `SHAFT_BROKER_MAX_CALLS` | `60` | supervisor tool calls (broker) one run may make | [core.py](../supervisor/core.py) |
 | `SHAFT_IDLE_MINUTES` | `30` | minutes a conversation (terminal, web, Telegram, API) may stay quiet before it is closed and written up into the journal | [core.py](../supervisor/core.py) |
 | `SHAFT_FILE_READ_MAX_MB` | `512` | megabytes the supervisor reads from one file in an instance's folder (a bigger one is refused) | [core.py](../supervisor/core.py) |
