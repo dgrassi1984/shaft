@@ -228,6 +228,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_feedback_js.py` | `FeedbackJsTest` | — |
 | `supervisor/tests/test_forecast.py` | `ForecastFixture`, `ComparableTest`, `SummariseTest`, `TextTest` | — |
 | `supervisor/tests/test_from_conversation.py` | `FromConversationTest` | `multipart` |
+| `supervisor/tests/test_fx_broker.py` | `SearchRetryTest`, `OutputTest`, `RunOutputTest` | — |
 | `supervisor/tests/test_fx_evaluation.py` | `JudgeReviewTest`, `BatteryReviewTest`, `TrialReviewTest`, `CloudReviewTest` | — |
 | `supervisor/tests/test_fx_template.py` | `SleepFeedbackTest`, `GuardDefaultTest`, `IncrementalMemoryTest`, `RanOutByModelTest` | — |
 | `supervisor/tests/test_gate.py` | `GateTest`, `InstanceTestsTest`, `FakeProjectCase`, `CommittedTreeTest`, `SharedFixtureCase`, `SharedRecordTest`, `WarmTest`, `StageEndTest`, `GateErrorFailsClosedTest`, `StageTimeoutTest`, `StageProcessGroupTest`, `GateLocalhostTest` | `git` |
