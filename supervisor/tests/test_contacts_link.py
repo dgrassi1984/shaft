@@ -1,5 +1,6 @@
 from contextlib import ExitStack, closing
 from pathlib import Path
+import hashlib
 import os
 import sqlite3
 import tempfile
@@ -27,7 +28,9 @@ class ContactsLocalTest(unittest.TestCase):
     def test_fixed_vectors(self):
         vectors = load(Path(__file__).with_name("contacts_vectors.json").read_bytes())
         transcript = vectors["transcript"].copy()
-        transcript.pop("input_hex")
+        # The written bytes are the contract: hashed here, apart from the code that builds them.
+        preimage = bytes.fromhex(transcript.pop("input_hex"))
+        self.assertEqual(b64(hashlib.sha256(preimage).digest()), transcript["epoch"])
         epoch = transcript.pop("epoch")
         code = transcript.pop("code")
         self.assertEqual(self.link._crypto("commitment", hello=transcript["a"]), transcript["commitment"])
@@ -234,7 +237,7 @@ class ContactsTest(unittest.TestCase):
             self.assertEqual(first, retry)
         self.assertEqual(self.a.code(self.c), self.b.code(self.c))
 
-    def test_clock_retry_transport_validation_and_no_redirect(self):
+    def test_clock_retry_https_only_and_no_redirect(self):
         self.paired()
         self.relay.clock_offset = 360
         self.a.pairing_step(self.c)

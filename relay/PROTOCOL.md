@@ -112,7 +112,7 @@ sender ignores because `max` only grows.
 | `GET /v1/channels/<c>` | a, b | `{state, transport_a, transport_b, hello_a, hello_b, confirm_a, confirm_b, last_put:{a,b}, last_ack:{a,b}, receipt_a, receipt_b}` (a receipt is `{text, sig}` or null) |
 | `PUT /v1/channels/<c>/hello` `{hello}` | a | once, after redemption; same bytes again: 200; other bytes: 409 |
 | `PUT /v1/channels/<c>/confirm` `{confirm}` | a, b | once each; same bytes again: 200; other bytes: 409 |
-| `PUT /v1/channels/<c>/messages/<seq>` (envelope) | a, b | into the other side's slot; needs both confirms; same bytes again: 200; other bytes: 409; `seq` at or under `last_put` and already gone: 200 `{gone:true}` |
+| `PUT /v1/channels/<c>/messages/<seq>` (envelope) | a, b | into the other side's slot; needs both confirms; a new `seq` must be `last_put` + 1 (409 `order`); same bytes again: 200; other bytes: 409; `seq` at or under `last_put` and already gone: 200 `{gone:true}` |
 | `GET /v1/channels/<c>/messages` | a, b | `{messages:[…], more}`: the oldest 20 waiting for the caller, each the exact envelope text it was put with |
 | `POST /v1/channels/<c>/ack` `{seqs:[…], receipt:{text, sig}}` | a, b | keeps the receipt as the caller's latest (text at most 2 KiB, not interpreted) and deletes those messages; unknown ones are ignored. A side acknowledges only what it has stored |
 | `DELETE /v1/channels/<c>` | admin, a, b | deletes everything and leaves a tombstone: 410 from then on |

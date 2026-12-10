@@ -80,7 +80,7 @@ function signatureBytes(req) {
   return bytes
 }
 
-export async function authenticate(req, key, now) {
+export async function authenticate(req, key, now, { clock = true } = {}) {
   const sig = decode(req.signature, 64)
   if (!sig || !/^(?:0|[1-9][0-9]{0,15})$/.test(req.time) ||
       !Number.isSafeInteger(Number(req.time))) return error(401, 'signature')
@@ -92,7 +92,7 @@ export async function authenticate(req, key, now) {
     return error(401, 'signature')
   }
   if (!verified) return error(401, 'signature')
-  return checkClock(req, now())
+  return clock ? checkClock(req, now()) : null
 }
 
 export function checkClock(req, now) {

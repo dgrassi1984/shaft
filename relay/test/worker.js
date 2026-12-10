@@ -46,7 +46,7 @@ export default {
     }
     if (request.headers.has('x-test-forbid-storage')) {
       const trap = {
-        ID_SECRET: env.ID_SECRET,
+        ID_SECRET: env.ID_SECRET, ADMIN_PUBLIC_KEY: env.ADMIN_PUBLIC_KEY,
         get CHANNELS() { throw new Error('Channel accessed') },
         get REGISTRY() { throw new Error('Registry accessed') },
       }

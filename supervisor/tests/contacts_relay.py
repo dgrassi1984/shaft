@@ -224,6 +224,8 @@ class Mailbox:
                 return (200, {}) if slot[seq][0] == raw else self.error(409, "conflict")
             if seq <= channel["last_put"][side]:
                 return 200, {"gone": True}
+            if seq != channel["last_put"][side] + 1:
+                return self.error(409, "order")
             if len(slot) >= 400:
                 return self.error(429, "full")
             slot[seq] = (raw, now)

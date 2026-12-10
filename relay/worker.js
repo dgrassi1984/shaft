@@ -28,9 +28,10 @@ export default {
         result = error(404, 'not_found')
       } else {
         const input = await parse(request, url, op, seq)
-        result = input.status ? input : op === 'create'
-          ? await registry(env).create(input)
-          : await channel(env, id).request(input)
+        // Checked here too, so a stranger's forged creation never wakes the Registry (its requests are counted).
+        const refused = input.status ? input : op === 'create'
+          ? await authenticate(input, env.ADMIN_PUBLIC_KEY, () => Date.now(), { clock: false }) : null
+        result = refused ?? (op === 'create' ? await registry(env).create(input) : await channel(env, id).request(input))
       }
     } catch {
       result = error(500, 'internal')
@@ -308,6 +309,8 @@ export class Channel extends DurableObject {
       if (!row) return reply(200, { gone: true })
       return row.raw === raw ? reply(200) : error(409, 'conflict')
     }
+    // A gap would let the skipped number answer `gone` later without ever having been stored.
+    if (seq !== own.put + 1) return error(409, 'order')
     const { count } = this.sql.exec('SELECT count(*) AS count FROM messages WHERE sender = ?', side).one()
     if (count >= 400) return error(429, 'full')
     this.sql.exec('INSERT INTO messages VALUES (?, ?, ?, ?)', side, seq, raw, now + 14 * DAY)
