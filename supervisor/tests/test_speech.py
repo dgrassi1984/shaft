@@ -361,16 +361,6 @@ class SpeechTest(unittest.TestCase):
         fake.release.set()
         self.assertEqual(b"".join(response.stream), struct.pack("<hh", 32767, 0))
 
-    def test_the_zonos_wrapper_does_not_shadow_python_modules(self):
-        """Bug (2026-12-10): the real server never started: supervisor/calendar.py stood for the standard one."""
-        with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "zonos3_mlx.py").write_text("import calendar, sys; print(calendar.__file__, sys.argv[1:])")
-            done = subprocess.run([sys.executable, str(speech.WORKER), "--zonos", "model"], cwd=folder,
-                                  env={**speech._env(), "PYTHONPATH": folder}, stdin=subprocess.PIPE, text=True,
-                                  stdout=subprocess.PIPE, timeout=10)
-        self.assertIn("['model']", done.stdout)
-        self.assertNotIn("supervisor", done.stdout)
-
     def test_a_client_leaving_zonos_keeps_its_server(self):
         """Bug (review, 2026-12-10): every sentence talked over ended the server, and the next waited ten seconds."""
         fake = FakeZonosHTTP()
@@ -406,3 +396,15 @@ class SpeechTest(unittest.TestCase):
             self.assertIn("ZONOS: off (model download: about 1.2 GB)", out.getvalue())
             self.assertEqual(cli.main(["speech", "off"]), 0)
             self.assertEqual(speech.state(), {})
+
+
+class WorkerTest(unittest.TestCase):
+    def test_the_zonos_wrapper_does_not_shadow_python_modules(self):
+        """Bug (2026-12-10): the real server never started: supervisor/calendar.py stood for the standard one."""
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "zonos3_mlx.py").write_text("import calendar, sys; print(calendar.__file__, sys.argv[1:])")
+            done = subprocess.run([sys.executable, str(speech.WORKER), "--zonos", "model"], cwd=folder,
+                                  env={**speech._env(), "PYTHONPATH": folder}, stdin=subprocess.PIPE, text=True,
+                                  stdout=subprocess.PIPE, timeout=10)
+        self.assertIn("['model']", done.stdout)
+        self.assertNotIn("supervisor", done.stdout)
