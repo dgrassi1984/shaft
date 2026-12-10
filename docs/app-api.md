@@ -2066,8 +2066,10 @@ objects. Its compact UTF-8 JSON representation can occupy up to 65,536 bytes. La
 ### 20.2 Upload and resume
 
 `index` is a zero-based chunk number. A chunk request uses `Content-Type: application/octet-stream` and a
-`Content-Length` header. Send chunks in any order. Repeating an index replaces the previous chunk after the new body
-arrives in full. `received` lists saved indices in ascending order. After a connection drops, fetch
+`Content-Length` header. Use the `chunk_size` returned by create or upload status as the maximum body size in bytes.
+New meetings use 2 MiB (2,097,152 bytes). Older uploads that started with 8 MiB (8,388,608 bytes) keep that limit.
+Larger chunks return `413 too_large`. Send chunks in any order. Repeating an index replaces the previous chunk
+after the new body arrives in full. `received` lists saved indices in ascending order. After a connection drops, fetch
 `/meetings/<id>/upload` to see which chunks need sending. The server accepts chunk writes in state `uploading` and
 returns `409 refused` in later states.
 
