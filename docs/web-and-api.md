@@ -645,7 +645,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Filters are All, For you, Fell short, Delivered, and Conversations. The instance's claim is plain text;
   the judge's verdict is a separate badge. Day counts count claims separately from judged cycles.
   `?ts=<timestamp>` opens Planned, Did, Result, and Left, with separate second judgments and a raw transcript link.
-  The Done table and detail page have thumbs for cycles, sleep, and reflections.
+  The Done table and detail page have thumbs for cycles, sleep, and reflections. Use **Write feedback** on a detail
+  page or below **Its plans** to send a note to the instance's inbox for its next cycle. The note names the episode
+  or plans. The field clears when the server accepts the send.
   Missing duration or cost says "unknown"; an absent judgment says "not judged". Conversations retain the raw
   `/i/<name>/transcript?id=<id>` view.
 - **Access** has one panel per Google account, sorted by alias (an account logged out since keeps its panel while it
@@ -931,6 +933,9 @@ set by `SHAFT_APP_API_FIXTURES`.
   rules), not-sent messages with Retry, documents with comments, and ratings. A notification tap, or
   `shaft://chat/<instance>`, opens that chat; the chat on screen shows no banner. To try it without the live service,
   `apps/shaft/DevServer/fixture_server.py` serves the real `/app/v1` over throwaway data.
+- On iPhone, iPad, and Mac, open a cycle or **Its plans** to select text. **Select text** lets you copy a passage or
+  quote it in the chat with its source. Use **Back** to return to the list. The feedback field sends to the instance's
+  inbox for its next cycle. The draft stays when you go back and reopen the page.
 - **The Mac app** (the same codebase, a native macOS app) has a main window with the instance sidebar, chat and inspector. It also opens separate windows for Meetings and artifacts. A message's text selects in place, across
   paragraphs, tables and code, with **↩ Reply** (**+ Quote** once a card waits) beside the selection and in its
   right-click menu, which also has Copy and Reply for the whole message, Copy code and the thumbs. Enter sends,

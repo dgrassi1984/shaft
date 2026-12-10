@@ -543,6 +543,9 @@
       return;
     }
     if (form.dataset.busy) return;                  // one at a time: a second Enter sent it twice (Codex review)
+    const cycleQuote = form.dataset.cycleFeedback;
+    const box = form.querySelector("textarea[name=text]");
+    if (cycleQuote && !box.value.trim()) return;
     const tooBig = filesRefused(form);
     if (tooBig) { toast(tooBig, true); return; }      // before uploading it all to hear so (a phone's video)
     if (form.dataset.confirmType) {                 // a word to type, not a click (shaft delete): the server checks it too
@@ -561,14 +564,23 @@
     if (form.dataset.draft) takeQuote(form);
     buttons.forEach(b => { b.disabled = true; });
     form.dataset.busy = "1";
-    const box = form.querySelector("textarea[name=text]");
     const typed = box ? box.value : null;            // what this send carries
     const mid = chatSend(form) || form.dataset.answer ? form.querySelector("input[name=mid]") : null;
+    if (cycleQuote && mid) {
+      // Edited words are a new message: under the id of a send whose answer was lost, the server keeps the old ones.
+      if (form._cycleText !== typed.trim()) mid.value = "";
+      form._cycleText = typed.trim();
+    }
     if (mid && !mid.value) mid.value = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
     const sentMid = mid ? mid.value : "";
     const destination = form._pendingCid !== undefined ? form._pendingCid : pageCid() || "from";
     const payload = new FormData(form);
     addDeckLooking(form, payload);
+    if (cycleQuote) {
+      // The chat endpoint takes the same quote and answer text as the native app's server formatter.
+      const quote = cycleQuote.trim().split(/\r?\n/).map(line => ("> " + line).trimEnd()).join("\n");
+      payload.set("text", quote + "\n\n" + typed.trim());
+    }
     if (form._pendingCid !== undefined) payload.set("cid", form._pendingCid);
     // A document saved, deleted or commented on beside a thread goes to that thread's next message, not the current one
     if (/^\/docs\//.test(form.dataset.post) && pageCid() && !payload.has("cid")) payload.set("cid", pageCid());
