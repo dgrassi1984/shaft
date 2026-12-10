@@ -120,7 +120,9 @@ def archived_bundles(bundle):
     else:
         raw = subprocess.check_output(['codesign', '-d', '--entitlements', ':-', str(bundle)])
     entitlements = plistlib.loads(raw) if raw else {}
-    yield bundle_id, {key: value for key, value in entitlements.items() if restricted(key)}
+    # The archive is signed for development and says so about push; the store's profile must say production.
+    yield bundle_id, {key: 'production' if key == 'aps-environment' else value
+                      for key, value in entitlements.items() if restricted(key)}
     for pattern in ('PlugIns/*.appex', 'Watch/*.app'):
         for child in sorted(bundle.glob(pattern)):
             if child.is_dir():
@@ -280,7 +282,8 @@ cloud = {
 }
 push = {'aps-environment': 'production'}
 carplay = {'com.apple.developer.carplay-voice-based-conversation': True}
-required = [push | carplay, {}, cloud | push, {}]
+archived_push = {'aps-environment': 'development'}     # as Xcode archives it (2026-12-10: no profile matched)
+required = [archived_push | carplay, {}, cloud | archived_push, {}]
 for (bundle, bundle_id), entitlements in zip(bundles.items(), required):
     bundle.mkdir(parents=True)
     (bundle / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': bundle_id}))
@@ -305,7 +308,8 @@ profile('Wildcard', 2100, 'TEAM.example.shaft.*', entitlements=push | carplay)
 profile('Other team', 2100, 'OTHER.example.shaft', entitlements=push | carplay)
 profile('Widgets', 2099, 'TEAM.example.shaft.widgets')
 profile('Watch', 2099, 'TEAM.example.shaft.watch',
-        entitlements=cloud | push | {'com.apple.developer.icloud-container-environment': ['Development', 'Production']})
+        entitlements=cloud | push | {'com.apple.developer.icloud-services': '*',
+                                     'com.apple.developer.icloud-container-environment': ['Development', 'Production']})
 profile('Watch without iCloud', 2100, 'TEAM.example.shaft.watch', entitlements=push)
 profile('Watch with wrong container', 2100, 'TEAM.example.shaft.watch',
         entitlements=cloud | push | {'com.apple.developer.icloud-container-identifiers': ['iCloud.example.other']})
