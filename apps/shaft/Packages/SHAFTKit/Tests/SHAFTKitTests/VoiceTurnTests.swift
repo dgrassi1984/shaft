@@ -407,6 +407,81 @@ struct VoiceTurnTests {
         #expect(turn.handle(draft("It is sunny.", 3.3)) == [])
     }
 
+    // MARK: Adding to the reply under way
+
+    /// Asked for 2026-12-10: in the car, say more while it answers without stopping it.
+    @Test func addHoldsTheSpeechSendsYourWordsToTheReplyAndGoesOn() {
+        var turn = thinkingTurn()
+        _ = turn.run(draft("It is sunny in Milan. ", 3.0), started(1, 3.1))
+        #expect(turn.handle(.add(at: 4.0)) == [.holdSpeaking(true), .state(.userTalking)])
+        #expect(turn.handle(vol("and Rome", 4.5)) == [.showTranscript("and Rome")])
+        // The reply goes on meanwhile: its words wait, none is dropped.
+        #expect(turn.handle(draft("It is cold in Turin.", 4.6)) == [
+            .speak(id: 2, text: "It is cold in Turin.", isStatus: false)])
+        #expect(turn.handle(fin("And Rome too?", 5.0)) == [.showTranscript("And Rome too?")])
+        #expect(turn.handle(tick(5.9)) == [.sendAddition(text: "And Rome too?"), .showTranscript(""),
+                                           .holdSpeaking(false), .state(.speaking)])
+        // The rest of the reply, and its end, are the same reply's.
+        #expect(turn.run(finished(1, 6.5), started(2, 6.6)) == [])
+        #expect(turn.handle(draft("Rome is warm.", 6.7)) == [.speak(id: 3, text: "Rome is warm.", isStatus: false)])
+        _ = turn.run(end(nil, 7.0), finished(2, 7.5))
+        #expect(turn.state == .speaking)
+        #expect(turn.handle(finished(3, 8.0)) == [.state(.listening)])
+    }
+
+    @Test func wordsThatBeginWithAddAreAddedAndTheirFirstPieceDoesNotStopTheReply() {
+        for (language, first, all) in [(VoiceLanguage.it, "Aggi", "Aggiungi che parto alle nove."),
+                                       (.en, "ad", "Add that I leave at nine.")] {
+            var turn = thinkingTurn(language)                       // silent: one word over it would stop it
+            #expect(turn.handle(vol(first, 3.0)) == [])
+            #expect(turn.handle(fin(all, 3.5)) == [.holdSpeaking(true), .state(.userTalking), .showTranscript(all)])
+            #expect(turn.handle(tick(4.4)) == [.sendAddition(text: all), .showTranscript(""), .holdSpeaking(false),
+                                               .state(.thinking)])
+        }
+        var turn = thinkingTurn(.it)
+        #expect(turn.handle(fin("Anzi no, domani.", 3.0)).contains(.stopReply))       // any other words still stop it
+    }
+
+    @Test func addWithNothingSaidIsGivenUpAndTheSpeechGoesOn() {
+        var turn = thinkingTurn()
+        _ = turn.run(draft("It is sunny in Milan. ", 3.0), started(1, 3.1), .add(at: 4.0))
+        #expect(turn.handle(tick(6.3)) == [])
+        #expect(turn.handle(tick(6.5)) == [.holdSpeaking(false), .state(.speaking)])
+        #expect(turn.handle(finished(1, 7.0)) == [])                // the reply itself still runs
+    }
+
+    @Test func stopMuteAndEndWhileAddingNeverLeaveTheSpeechHeld() {
+        for input in [fin("Stop.", 4.5), .mute(true, at: 4.5), .end(at: 4.5)] {
+            var turn = thinkingTurn()
+            _ = turn.run(draft("It is sunny in Milan. ", 3.0), started(1, 3.1), .add(at: 4.0))
+            #expect(turn.handle(input).contains(.holdSpeaking(false)), "\(input)")
+        }
+    }
+
+    /// Only its last words are still being spoken: what you add is a turn of its own, answered after them.
+    @Test func addAfterTheReplyEndedIsANewTurnAndDoesNotCutTheSpeech() {
+        var turn = thinkingTurn()
+        _ = turn.run(draft("It is sunny in Milan. ", 3.0), started(1, 3.1), end(nil, 3.2), .add(at: 4.0),
+                     fin("And Rome?", 4.5))
+        #expect(turn.handle(tick(5.4)) == [.send(text: "And Rome?"), .showTranscript(""), .holdSpeaking(false),
+                                           .state(.speaking)])
+        #expect(turn.handle(draft("Rome is warm.", 6.0, r2)) == [.speak(id: 2, text: "Rome is warm.", isStatus: false)])
+    }
+
+    @Test func anAdditionThatDidNotArriveIsSaidAndTheReplyGoesOn() {
+        var turn = thinkingTurn(.it)
+        _ = turn.run(draft("A Milano c'è il sole. ", 3.0), started(1, 3.1), .add(at: 4.0), fin("E Roma?", 4.5), tick(5.4))
+        #expect(turn.handle(.additionFailed(message: "offline", at: 5.6)) == [
+            .showStatus("offline"), .speak(id: 2, text: "Non sono riuscito ad aggiungerlo.", isStatus: true)])
+        #expect(turn.handle(draft("A Torino piove.", 5.8)) == [.speak(id: 3, text: "A Torino piove.", isStatus: false)])
+    }
+
+    @Test func addWhileItListensDoesNothing() {
+        var turn = makeTurn()
+        _ = turn.handle(.start(at: 0))
+        #expect(turn.handle(.add(at: 1)) == [])
+    }
+
     // MARK: Stop words
 
     @Test func stopSaidAloneWhileThinkingStopsTheReplyWithoutSendingAndItsRestIsNotSpoken() {

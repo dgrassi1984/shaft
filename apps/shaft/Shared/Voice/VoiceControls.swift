@@ -447,6 +447,24 @@ struct VoiceSendButton: View {
     }
 }
 
+/// Add: what you say next goes to the reply under way, which waits for you and carries on. Shown while it thinks or
+/// speaks.
+struct VoiceAddButton: View {
+    let model: VoiceScreenModel
+    let session: VoiceSession
+    let compact: Bool
+
+    var body: some View {
+        if !session.muted, session.state == .thinking || session.state == .speaking {
+            Button { model.add() } label: {
+                Label("Add", systemImage: "plus.bubble.fill")
+            }
+            .buttonStyle(VoiceControlStyle(tone: .plain, compact: compact))
+            .accessibilityHint("Adds what you say next to this reply, without stopping it")
+        }
+    }
+}
+
 /// End: voice mode closes; the chat stays open as it is.
 struct VoiceEndButton: View {
     let compact: Bool
@@ -481,6 +499,7 @@ struct VoiceBottomBar: View {
     private var buttons: some View {
         if model.phase == .running, let session = model.session {
             VoiceSendButton(model: model, session: session, compact: false)
+            VoiceAddButton(model: model, session: session, compact: false)
             VoiceMuteButton(model: model, session: session, compact: false)
         }
         VoiceEndButton(compact: false, end: end)

@@ -34,6 +34,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private var converter: PCMStreamConverter?
     private var voice: AVSpeechSynthesisVoice?
     private var generation = 0
+    private var held = false
 
     public init(graph: VoiceAudioGraph) {
         self.graph = graph
@@ -104,6 +105,18 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         }
     }
 
+    public func hold(_ on: Bool) {
+        queue.sync { [self] in
+            guard on != held else { return }
+            held = on
+            if on {
+                graph.speechPlayer.pause()
+            } else if graph.isRunning && !onPlayer.isEmpty {
+                graph.speechPlayer.play()
+            }
+        }
+    }
+
     // MARK: - On the queue
 
     /// Render the next utterance, if none is rendering.
@@ -155,7 +168,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             guard let self else { return }
             self.queue.async { self.played(generation: generation) }
         }
-        if !player.isPlaying { player.play() }
+        if !held && !player.isPlaying { player.play() }
     }
 
     /// An empty buffer (the end of an utterance) as is, else a copy of the synthesizer's buffer.

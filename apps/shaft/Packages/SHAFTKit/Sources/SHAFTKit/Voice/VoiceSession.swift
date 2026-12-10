@@ -134,6 +134,12 @@ public final class VoiceSession {
         post.yield(.submit(at: VoiceClock.now()))
     }
 
+    /// Add: what you say next goes to the reply under way, without stopping it.
+    public func add() {
+        guard !ended, !muted else { return }
+        post.yield(.add(at: VoiceClock.now()))
+    }
+
     /// Send on a pause, or only on Send, from now on.
     public func setAutoSend(_ on: Bool) {
         guard !ended else { return }
@@ -194,6 +200,8 @@ public final class VoiceSession {
                 sounds.earcon(s)
             case .send(let text):
                 send(text)
+            case .sendAddition(let text):
+                send(text, adding: true)
             case .stopReply:
                 stopReply()
             case .followNext:
@@ -206,6 +214,8 @@ public final class VoiceSession {
                              onFinish: { post.yield(.speechFinished(id: $0, at: VoiceClock.now())) })
             case .stopSpeaking:
                 speech.stopAll()
+            case .holdSpeaking(let on):
+                speech.hold(on)
             case .workingSound(let on):
                 sounds.working(on)
             case .waitingSound(let on):
@@ -224,7 +234,7 @@ public final class VoiceSession {
 
     // MARK: The server
 
-    private func send(_ text: String) {
+    private func send(_ text: String, adding: Bool = false) {
         let message = OutgoingMessage(text: text, mode: .now, voice: true, cid: cid)
         let following = follow != nil
         if following { interjected = true }
@@ -242,7 +252,9 @@ public final class VoiceSession {
                 // followed takes this turn as an interjection, or a later stop or send superseded it.
                 if !self.ended, self.follow == nil, mine == self.decided { self.followReply(fresh: true) }
             } catch {
-                if mine == self.decided {
+                if adding {
+                    post.yield(.additionFailed(message: Self.describe(error), at: VoiceClock.now()))
+                } else if mine == self.decided {
                     post.yield(.sendFailed(message: Self.describe(error), at: VoiceClock.now()))
                 }
             }

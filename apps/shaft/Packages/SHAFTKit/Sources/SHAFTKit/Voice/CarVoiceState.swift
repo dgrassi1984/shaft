@@ -40,6 +40,9 @@ public enum CarVoiceState: String, CaseIterable, Sendable {
     /// Send while it listens (or hears you): what you said goes now, and with sending on a pause off, only then.
     public var canSend: Bool { self == .listening }
 
+    /// Add while it thinks or speaks: what you say next goes to the reply, which carries on.
+    public var canAdd: Bool { self == .thinking || self == .speaking }
+
     /// The instances the car offers: those whose voice mode is on, in the server's order.
     public static func voiceInstances(_ rows: [InstanceRow]) -> [String] {
         rows.filter { $0.voiceMode == "on" }.map(\.name)

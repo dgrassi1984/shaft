@@ -130,6 +130,8 @@ public enum VoiceInput: Sendable, Equatable {
     case sendAnswered(said: String, at: TimeInterval)
     /// The send failed; `message` is for the screen.
     case sendFailed(message: String, at: TimeInterval)
+    /// What you added did not reach the reply under way, which goes on without it; `message` is for the screen.
+    case additionFailed(message: String, at: TimeInterval)
     /// An event of the reply stream (docs/app-api.md §6.1).
     case stream(ChatStreamEvent, at: TimeInterval)
     /// The stream closed or could not open; `message` is for the screen (nil: closed after `end`, or `409
@@ -143,6 +145,8 @@ public enum VoiceInput: Sendable, Equatable {
     case mute(Bool, at: TimeInterval)
     /// Send pressed: what you said so far is your turn, now, pause or not.
     case submit(at: TimeInterval)
+    /// Add pressed while it thinks or speaks: what you say next goes to the reply under way, which goes on.
+    case add(at: TimeInterval)
     /// Sending on a pause turned on or off (`VoiceTuning.autoSend`) while the session runs.
     case autoSend(Bool, at: TimeInterval)
     /// The server named the reply a `.stopReply` stopped (§7.2): none of it is spoken, even if its events come later
@@ -159,6 +163,8 @@ public enum VoiceAction: Sendable, Equatable {
     /// Send your turn: `POST /app/v1/chat/<n>/send`, `voice=1`, `mode=now` (a new reply, or an interjection), then
     /// follow the reply stream.
     case send(text: String)
+    /// Send your words as a message of the running reply, which goes on and is still followed.
+    case sendAddition(text: String)
     /// `POST /app/v1/chat/<n>/stop`: "stop" / "basta" said alone while it replied, or you talked over it (barge-in).
     case stopReply
     /// The stream followed after your turn closed with nothing of that turn's reply on it (the reply it showed was one
@@ -169,6 +175,8 @@ public enum VoiceAction: Sendable, Equatable {
     case speak(id: Int, text: String, isStatus: Bool)
     /// Drop everything queued and stop the current utterance now (barge-in, stop, end).
     case stopSpeaking
+    /// Hold the speech where it is while you add something (true), and carry on from there (false).
+    case holdSpeaking(Bool)
     /// The working sound on or off.
     case workingSound(Bool)
     /// The waiting sound on or off: a soft tick looping while the reply keeps you waiting in silence.
@@ -215,9 +223,13 @@ public protocol SpeechOutput: AnyObject, Sendable {
                onFinish: @escaping @Sendable (Int) -> Void)
     /// Drop the queue and stop the current utterance now.
     func stopAll()
+    /// Pause in place: nothing plays, and what is queued meanwhile waits. Off: it carries on from there.
+    func hold(_ on: Bool)
 }
 
 public extension SpeechOutput {
+    func hold(_ on: Bool) {}
+
     func prepareVoice(identifier: String?, name: String?, language: VoiceLanguage) async
         -> (message: String?, standInName: String?) {
         (useVoice(identifier: identifier, name: name, language: language), nil)
