@@ -1933,12 +1933,8 @@ def _setup_hello(req: Request, n: str) -> Response:
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
-<<<<<<< HEAD
-                "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(), "location": set(), "tailnet": {"what"}}
-=======
-                "reminders": set(), "event_threads": set(), "event_threads_quiet": set(), "location": set(),
-                "tailnet": {"what"}}
->>>>>>> origin/main
+                "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
+                "event_threads_quiet": set(), "location": set(), "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 

@@ -16,13 +16,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-<<<<<<< HEAD
-from supervisor import (actions, app_api, calendar, cloudllm, core, drive_presets, google, mail, messages_reader, mind, opconfig,
-                        planchannel, setup, shortcuts, web_chat, web_config)
-=======
-from supervisor import (actions, app_api, calendar, cloudllm, core, drive_presets, google, mail, mind, opconfig,
-                        event_threads, planchannel, setup, shortcuts, web_chat, web_config)
->>>>>>> origin/main
+from supervisor import (actions, app_api, calendar, cloudllm, core, drive_presets, event_threads, google, mail,
+                        messages_reader, mind, opconfig, planchannel, setup, shortcuts, web_chat, web_config)
 from supervisor.tests.test_app_api import AppTest, write_or_check_fixtures
 from supervisor.tests.test_web import ME
 from supervisor.tests.test_web_local import LocalTest
@@ -654,17 +649,12 @@ class AccessTest(SetupTest):
         got = self.get("/app/v1/access/wisp")
         self.assertEqual(got, {"instance": "wisp", "folders": [], "folder": None, "browser": {"installed": "1.64.0", "run": True},
                                "web_search": False, "telegram": False, "mail": [], "calendar": [], "drive": [],
-<<<<<<< HEAD
-                               "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False, "event_threads": False, "location": False, "messengers": [
+                               "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
+                               "event_threads": False, "event_threads_quiet": False, "location": False, "messengers": [
                                    {"app": app, "name": name, "state": "needs-app", "all": False, "chats": [],
                                     "problem": messages_reader.PROBLEMS["needs-app"]}
                                    for app, name in (("signal", "Signal"), ("whatsapp", "WhatsApp"))],
                                "shortcuts": [], "shortcuts_available": [],
-=======
-                               "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
-                               "event_threads": False, "event_threads_quiet": False,
-                               "location": False, "shortcuts": [], "shortcuts_available": [],
->>>>>>> origin/main
                                "shortcuts_problem": "Shortcuts is not on this computer (macOS only)",
                                "tailnet": {"hosts": [], "not_live": [], "problem": None, "editable": True},
                                "google_accounts": []})

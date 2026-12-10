@@ -22,14 +22,9 @@ from .web_actions import Refused, button, post_attrs
 from .web_pages import Html, h, join
 
 WHO = "web"
-<<<<<<< HEAD
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat", "messenger",
-         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "location", "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
-=======
-VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat",
          "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location",
          "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
->>>>>>> origin/main
 DRIVE_MAX = 20000
 
 
@@ -1068,12 +1063,9 @@ def access(name: str) -> dict:
             "mail": mail_grants(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
-<<<<<<< HEAD
-            "location": location_enabled(name), **_shortcuts(name), "messengers": _messengers(name), "tailnet": tailnet.access(name),
-=======
             "event_threads_quiet": event_threads_quiet(name),
-            "location": location_enabled(name), **_shortcuts(name), "tailnet": tailnet.access(name),
->>>>>>> origin/main
+            "location": location_enabled(name), **_shortcuts(name), "messengers": _messengers(name),
+            "tailnet": tailnet.access(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},
             "battery_off": battery.off_path(name).exists(),

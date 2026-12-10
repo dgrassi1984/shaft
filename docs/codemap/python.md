@@ -21,6 +21,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/anchoring.py` | — | `strip_claim`, `case`, `candidates`, `path`, `rows`, `run`, `report` |
 | `supervisor/api.py` | `ReplyQueue`, `Waits`, `Conversations`, `Answered`, `Live`, `VoiceSessions`, `Handler` | `allowed_logins`, `serve`, `tailnet_problem`, `service_on`, `restart`, `json_verb`, `url`, `command` |
 | `supervisor/apns.py` | — | `configured`, `devices`, `register`, `unregister`, `status`, `provider_token` |
+| `supervisor/app_api.py` | `Refusal` | `error`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `answer_question`, `held`, `sse` |
 | `supervisor/artifacts.py` | `Refused` | `slug`, `summary`, `listing`, `snapshot`, `changed`, `page` |
 | `supervisor/attention.py` | — | `touches`, `terms`, `matches`, `score`, `section`, `report` |
 | `supervisor/autonomy.py` | `WakeFacts`, `WarmState` | `running`, `launchd_pid`, `installed`, `loaded`, `service_problem`, `service_current`, `service`, `wake_interval`, `next_wake`, `next_cycle`, `describe_schedule`, `editing_lock`, `record`, `last_skip`, `sleep_due`, `scheduler_installed`, `next_sleep`, `replay_next_sleep`, `replay_next_wake`, `wake_gate`, `decide_wakes`, `wake_facts`, `event_wake`, `commitment_wakes`, `update_jobs`, `updating`, `update_ended`, `serve`, `stop_children_on_signal`, `default_drain_s`, `request_restart`, `cancel_restart`, `restart_request`, `parent_draining`, `drain_status`, `draining_now`, `drain_step`, `drain_tick`, `relaunch`, `restart`, `drain_line`, `battery_jobs`, `night_replay_jobs`, `gate_warm`, `warm_ended`, `regate_recorded`, `regate_after_warm`, `drain_stderr`, `stderr_tail`, `wake`, `start_wake`, `tick`, `autonomy` |
@@ -129,8 +130,6 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/served.py` | `Record` | `canonical_args`, `args_digest`, `episode_args`, `fingerprint`, `matches`, `begin`, `run_event`, `keep` |
 | `supervisor/settings.py` | `Refused` | `load_all`, `file_values`, `check`, `set_values`, `not_live`, `model_choices`, `listing`, `command` |
 | `supervisor/setup.py` | — | `access`, `telegram_status`, `opening_text` |
-| `supervisor/setup.py` | — | `access`, `telegram_status`, `opening_text` |
-| `supervisor/setup.py` | — | `access`, `telegram_status`, `opening_text` |
 | `supervisor/shortcuts.py` | `ShortcutError` | `present`, `parse`, `available`, `resolve`, `run`, `as_text`, `extension` |
 | `supervisor/signal_store.py` | `StoreError` | `aes_cbc_decrypt`, `database_key`, `plain`, `attachment` |
 | `supervisor/speakers.py` | — | `known_names`, `complete_processing`, `name_label`, `merge_labels`, `clip`, `list_people`, `rename`, `forget`, `delete_meeting`, `command` |
@@ -153,6 +152,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_app_api_delete.py` | `DeleteInstanceTest`, `SetupModelsTest` | — |
 | `supervisor/tests/test_app_api_live_state.py` | `LiveStateTest`, `PausedSidebarTest` | — |
 | `supervisor/tests/test_app_api_settings.py` | `SettingsTest`, `SupervisorSettingsTest` | — |
+| `supervisor/tests/test_app_api_setup.py` | `SetupTest`, `CreateTest`, `DrivesTest`, `SecretTest`, `TelegramTest`, `ProviderTest`, `AutonomyTest`, `AccessTest`, `HelloTest`, `BearerTest`, `LocalOnlyTest`, `UnpairedMeanwhileTest`, `SetupFixturesTest` | — |
 | `supervisor/tests/test_app_icons.py` | `AppIconsTest` | — |
 | `supervisor/tests/test_app_location.py` | `AppLocationTest` | — |
 | `supervisor/tests/test_app_updates.py` | `AppUpdatesTest` | — |
@@ -282,6 +282,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_mail_draft.py` | `DraftGmail`, `DraftTest` | — |
 | `supervisor/tests/test_mail_draft_grant.py` | `Forms`, `MailDraftGrantTest` | — |
 | `supervisor/tests/test_mail_paging.py` | `PagingTest`, `SearchPagingTest` | — |
+| `supervisor/tests/test_mail_whole_mailbox.py` | `WholeMailboxReadTest`, `WholeMailboxHistoryTest`, `WholeMailboxWatchTest`, `WholeMailboxCliTest`, `WholeMailboxAccessTest` | — |
 | `supervisor/tests/test_measure_yields.py` | `MeasurementYieldsToRepliesTest` | — |
 | `supervisor/tests/test_measurement.py` | `InstanceDirCase`, `CycleValueTest`, `JudgingTest`, `ValueTest`, `JudgeMixTest`, `JudgeMixWithinRotationTest`, `ModelTest`, `ProbationMeasureTest`, `ChanceOfDropTest`, `BatteryExamCopyTest`, `HiddenTestsTest`, `BatteryScheduleTest`, `BatteryResultsTest`, `BrokerRootTest`, `BatteryEndToEndTest` | `judgment`, `valued_j`, `tree` |
 | `supervisor/tests/test_mechanisms_248.py` | `UnrecordedOrdersReachInstanceTest`, `IdenticalJobMessagesDroppedTest` | — |
@@ -472,6 +473,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/web_actions.py` | `Refused` | `pause_resume`, `run`, `page_wait`, `server_limit`, `post_attrs`, `button`, `instance_buttons`, `message_forms`, `tool_switches`, `alert_line`, `tool_row`, `saved_row`, `alert_buttons`, `service_buttons`, `guarded`, `autonomy_button` |
 | `supervisor/web_alerts.py` | — | `event`, `forward_new`, `forward_pauses`, `forward_providers`, `start` |
 | `supervisor/web_chat.py` | `Refused`, `NotEmpty`, `Relay`, `AlreadyOpened`, `AlreadyAnswered` | `load`, `save`, `chats`, `updated`, `threads`, `target`, `from_chat`, `is_from`, `empty`, `public_id`, `open_chats`, `thread_of`, `title`, `rename`, `watching`, `unwatch`, `watchers`, `reply_event`, `last_count`, `last_from`, `summary`, `shown`, `sent_during`, `thread_of_talk`, `from_rows`, `from_feed`, `excerpt`, `wait_change`, `failed`, `pending_notes`, `failure`, `message_item`, `reply_of`, `sent_mids`, `in_time`, `build`, `feed`, `new_thread`, `pending_feedback`, `send_feedback`, `unpend_feedback`, `reap`, `spoken`, `warm_voice`, `routed`, `dialogue`, `thread_mark`, `mark_retried`, `classify_reply`, `replying`, `stream_of`, `edit_diff`, `doc_saved`, `send_comment`, `background`, `send_comment_background`, `send`, `queue`, `takes_back`, `uncycle`, `unqueue`, `opening`, `stop`, `stop_reply`, `end`, `clear`, `parse_multipart` |
+| `supervisor/web_config.py` | — | `run`, `config_row`, `config_page`, `orders_panel`, `drive_diff`, `drive_page`, `google_accounts`, `usage_panel`, `account_summary`, `access_page`, `access` |
 | `supervisor/web_experiments.py` | — | `has_results`, `cards` |
 | `supervisor/web_google.py` | — | `setup`, `route` |
 | `supervisor/web_icons.py` | — | `png`, `launch_png`, `main` |

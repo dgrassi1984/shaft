@@ -157,13 +157,8 @@ class WholeMailboxAccessTest(unittest.TestCase):
         fake = {"shared": [], "tools_off": [], "mail": [{"account": "work", "label": "*", "draft": True},
                                                         {"account": "work", "label": "Assist"}],
                 "calendar": [], "gdrive": [], "gchat": [], "meetings": [], "claude_notes": False, "reminders": False,
-<<<<<<< HEAD
-                "event_threads": False, "location": False,
-                "messengers": [], "shortcuts": [], "shortcuts_available": [], "shortcuts_problem": None, "google_accounts": {}}
-=======
-                "event_threads": False, "event_threads_quiet": False, "location": False,
+                "event_threads": False, "event_threads_quiet": False, "location": False, "messengers": [],
                 "shortcuts": [], "shortcuts_available": [], "shortcuts_problem": None, "google_accounts": {}}
->>>>>>> origin/main
         with mock.patch("supervisor.web_config.access", lambda n: fake), \
                 mock.patch("supervisor.browser.version", lambda: None), \
                 mock.patch.object(core, "secrets_env", lambda: {}):
