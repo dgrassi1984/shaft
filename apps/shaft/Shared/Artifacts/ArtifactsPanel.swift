@@ -578,7 +578,7 @@ struct ArtifactPageView: View {
                     Text("Exporting to Google Slides…", tableName: "Deck")
                 }
                 .padding()
-                .background(.regularMaterial, in: .rect(cornerRadius: 10))
+                .background(.regularMaterial, in: .rect(cornerRadius: Design.Radius.card))
                 .padding()
             }
         }

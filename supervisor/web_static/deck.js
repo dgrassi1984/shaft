@@ -86,8 +86,17 @@
     } catch { return ""; }
   }
 
+  // Words of neighbouring blocks stay apart: a card reads "Prepare beds Loosen the soil", not "bedsLoosen".
+  function wordsOf(node) {
+    if (!node.childNodes) return node.textContent;
+    return Array.from(node.childNodes, child => child.nodeType === 3 ? child.nodeValue :
+      child.nodeType !== 1 ? "" : marks.has(child.localName) && child.localName !== "br" ? wordsOf(child) :
+        ` ${originalText.has(child) && child.localName === "x-chart" ? chartWords(originalText.get(child)) : wordsOf(child)} `)
+      .join("");
+  }
+
   function exactOf(node, kind) {
-    const words = originalText.get(node) ?? node.textContent;
+    const words = kind === "chart" ? originalText.get(node) ?? node.textContent : wordsOf(node);
     return clip(text(node.getAttribute("alt")) || text(kind === "chart" ? chartWords(words) : words) || kind, 2000);
   }
 
@@ -713,9 +722,10 @@
     if (!target) return;
     const {x, y, width, height} = bounds(target, canvas);
     outline.hidden = !width || !height;
-    position(outline, x - box.left, y - box.top);
-    outline.style.width = `${width}px`;
-    outline.style.height = `${height}px`;
+    const room = 3;                             // around the words, never over them
+    position(outline, x - box.left - room, y - box.top - room);
+    outline.style.width = `${width + 2 * room}px`;
+    outline.style.height = `${height + 2 * room}px`;
   }
 
   function selectedElement() {
@@ -807,6 +817,7 @@
     }
     const active = editor;
     editor = null;
+    ui.app.classList.remove("is-typing");
     const {el, key, slide, path, base, before} = active;
     let changed = false;
     if (path !== undefined) {
@@ -1680,6 +1691,8 @@
 
   function render(view, changed = new Set()) {
     ui.app.dataset.mode = view.mode;
+    // With a phone's keyboard up there is room for the slide and the tools, nothing else.
+    ui.app.classList.toggle("is-typing", editor?.path !== undefined && phone());
     const presenter = view.mode === "presenter";
     const editing = view.mode === "edit";
     ui.rail.hidden = view.mode === "present" || presenter;
@@ -2359,6 +2372,8 @@
   function stageClick(event) {
     if (event.defaultPrevented) return;
     if (event.target.closest("button")) return;
+    // WebKit calls the click of a finger "mouse": the pointer that went down before it says what it was.
+    const touch = event.pointerType === "touch" || pointer?.type === "touch";
     const link = event.target.closest("a");
     const href = link && links.get(link);
     if (link) event.preventDefault();
@@ -2375,11 +2390,10 @@
     if (model.mode === "present") {
       const box = ui.stage.getBoundingClientRect();
       step(event.clientX < box.left + box.width / 2 ? -1 : 1);
-    } else if (model.mode === "edit" && (event.detail <= 1 || editable() && (event.pointerType || pointer?.type) === "touch") &&
+    } else if (model.mode === "edit" && (event.detail <= 1 || editable() && touch) &&
         window.getSelection()?.isCollapsed !== false) {
       const root = ui.current.root;
       let target = meaningful(root, event.target);
-      const touch = (event.pointerType || pointer?.type) === "touch";
       if (editable() && touch && target === selectedElement() && editTarget(target)) {
         beginText(editTarget(target), event);
         return;
@@ -2725,6 +2739,8 @@
     ui.controls = node("div", "deck-edit-controls");
     ui.undo = button("Undo", () => undo());
     ui.redo = button("Redo", () => undo(true));
+    ui.undo.dataset.icon = "↶";                    // what stands for the word on a phone (deck.css)
+    ui.slideComment.dataset.icon = "💬";
     ui.status = node("span", "deck-save-status");
     ui.status.setAttribute("role", "status");
     ui.retry = button("Try again", () => { saving.reason = ""; flushSave(); updateSaveUI(); });

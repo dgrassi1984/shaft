@@ -103,9 +103,10 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
     padding: 0 5px;
     border: 2px solid var(--deck-panel);
     border-radius: 24px;
-    height: 34px;
-    min-height: 34px;
-    min-width: 34px;
+    height: 26px;
+    min-height: 26px;
+    min-width: 26px;
+    font-size: 13px;
     color: var(--deck-primary-text);
     background: var(--deck-accent);
     font-weight: 650;
@@ -351,11 +352,13 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
     }
     .deck-next-viewport { height: min(18vh, 180px); }
   }
-  @media (width < 400px) {
-    .deck-bar { gap: 3px; padding-inline: 4px; overflow-x: auto; }
-    .deck-bar button { padding-inline: 5px; font-size: 12px; }
-    .deck-bar .deck-arrow, .deck-count { min-width: 32px; }
-    .deck-count { font-size: 12px; }
+  @media (width < 440px) {
+    .deck-bar { gap: 4px; padding-inline: 6px; overflow-x: auto; }
+    .deck-bar button { padding-inline: 8px; font-size: 13px; }
+    .deck-bar button[data-icon] { font-size: 0; min-width: 40px; }
+    .deck-bar button[data-icon]::after { content: attr(data-icon); font-size: 18px; }
+    .deck-bar .deck-arrow, .deck-count { min-width: 36px; }
+    .deck-count { font-size: 13px; }
   }
   @media (width < 760px) {
     :scope[data-mode="edit"]:has(> .deck-tools:not([hidden])) {
@@ -368,14 +371,18 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
     :scope[data-mode="edit"]:has(> .deck-tools:not([hidden])) .deck-thumbnail-wrap { width: 105px; }
     .deck-tools { position: static; grid-area: tools; border-radius: 0; min-height: 54px; }
     .deck-tools.is-idle { visibility: hidden; }
+    :scope.is-typing > :is(.deck-rail, .deck-bar) { display: none; }
     .deck-tools .deck-arrange { display: none; }
   }
   @media (pointer: coarse) {
-    .deck-tools button, .deck-slide-menu { min-height: 44px; }
+    .deck-tools button { min-height: 44px; }
+    /* The button is small over a small slide; what answers the finger around it is not. */
+    .deck-slide-menu { min-width: 26px; min-height: 26px; padding: 0; font-size: 12px; line-height: 1; }
+    .deck-slide-menu::after { content: ""; position: absolute; inset: -5px -5px -12px -14px; }
     .deck-stage.can-drag { touch-action: none; }
     .deck-resize { width: 22px; height: 22px; }
-    .deck-object-comment, .deck-pin { min-height: 44px; }
-    .deck-pin { min-width: 44px; }
+    .deck-object-comment { min-height: 44px; }
+    .deck-pin::after { content: ""; position: absolute; inset: -9px; }
   }
   @media (prefers-reduced-motion: reduce) {
     .deck-thumbnail { transition: none; }
@@ -384,6 +391,9 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 
 .deck-canvas {
   all: initial;
+  /* After `all`, which resets it: without it a slide prints on white, its light text darkened */
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
   position: absolute;
   display: block;
   top: 50%;
