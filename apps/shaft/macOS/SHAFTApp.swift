@@ -11,6 +11,11 @@ enum SHAFTMain {
     @MainActor
     static func main() {
         if let status = MessagesReader.run() { exit(status) }
+        if let message = MacDevSession.refusalMessage(directory: MacDevSession.directory,
+                                                      bundleIdentifier: Bundle.main.bundleIdentifier) {
+            try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
+            exit(64)
+        }
         SHAFTApp.main()
     }
 }

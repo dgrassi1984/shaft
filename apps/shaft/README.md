@@ -171,14 +171,14 @@ a Release build, or a Debug build without `SHAFT_DEV_DIR`, uses the Keychain):
 ```bash
 # Working directory: apps/shaft/
 xcodebuild -project SHAFT.xcodeproj -scheme SHAFT-macOS -destination 'platform=macOS' \
-  -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO build
+  -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO SHAFT_BUNDLE_PREFIX=dev.try build
 cp -R build/dd/Build/Products/Debug/SHAFT.app /tmp/ && codesign --force --deep -s - /tmp/SHAFT.app
 SHAFT_DEV_DIR=/tmp/shaft-mac SHAFT_DEV_PAIR='http://127.0.0.1:8899/pair?t=…' /tmp/SHAFT.app/Contents/MacOS/SHAFT
 ```
 
-A Debug build has the release's bundle identifier, so its preferences (the setup wizard's progress among them) are the
-installed app's: build it with `SHAFT_BUNDLE_PREFIX=dev.<anything>` added to the `xcodebuild` line for a run that
-writes them (`addinstance`, the wizard), so the installed app never opens on a test's wizard. The fixture fakes
+A dev run requires a bundle identifier that starts with `dev.`. The app refuses to start with any other identifier
+or with no identifier to protect the installed app's preferences, including the setup wizard's progress.
+Build with `SHAFT_BUNDLE_PREFIX=dev.<anything>`, as in the example above. The fixture fakes
 `kill` (a pause) and `delete` (its folder goes, the archive line as `shaft delete` prints it) for Settings → Instances.
 
 `SHAFT_DEV_DIR` stores credentials as JSON on disk and accepts only loopback servers
