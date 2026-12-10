@@ -1,18 +1,16 @@
 """Drive the shipped delegated controls in Node; no browser or production instance is needed."""
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import unittest
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 
-NODE = shutil.which("node")
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class DocumentControlsJsTest(unittest.TestCase):
     def test_issue_15_archive_cards_use_normal_navigation(self):
         """Reverting #15 intercepts archive cards and opens a live document inside the archive."""

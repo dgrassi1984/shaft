@@ -34,7 +34,7 @@ from pathlib import Path
 
 from . import gate, localmodel
 from .core import (CYCLE_TIMEOUT_S, INSTANCES, PROJECT, PYTHON, SLEEP_TIMEOUT_S, SUP_DIR, instance_config,
-                   instance_names, knob, list_beneath, log, paused, positive_int, set_update_queued, update_queued)
+                   instance_names, knob, list_beneath, log, paused, positive_int, say, set_update_queued, update_queued)
 from .runner import Busy, is_busy, run_agent
 
 AGENTS = Path.home() / "Library" / "LaunchAgents"
@@ -902,11 +902,14 @@ def restart(within_min: int | None = None, wait: bool = False, cancel: bool = Fa
         return 0
     rec = service_record("scheduler", stale=False)
     if not running("scheduler") or not rec:
-        print("the scheduler is not running: `shaft autonomy on` starts it", file=sys.stderr)
+        print(say("the scheduler is not running: `shaft autonomy on` starts it",
+                  "The scheduler has not recorded a running process that can accept a restart request."),
+              file=sys.stderr)
         return 1
     if not (rec.get("settings") or {}).get("drain"):
         print(f"the running scheduler (pid {rec['pid']}, {rec.get('describe') or rec.get('commit')}, since "
-              f"{rec.get('started', '?')}) predates the drain-restart and cannot drain. {FIRST_CUTOVER}",
+              f"{rec.get('started', '?')}) predates the drain-restart and cannot drain."
+              + say(f" {FIRST_CUTOVER}", ""),
               file=sys.stderr)
         return 2
     req = request_restart(rec["pid"], within_min * 60 if within_min else None)

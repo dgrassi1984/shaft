@@ -1,16 +1,14 @@
 """Issues #14 and #28: unread state follows rendered replies, not the selected instance. With topic threads the marks
 are per thread (and From): the rail lights the thread not on screen, and its instance."""
 import json
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
 from supervisor import web_views
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
-NODE = shutil.which("node")
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 
 
@@ -175,7 +173,7 @@ const check = unread => {
 '''
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class UnreadTest(unittest.TestCase):
     def run_page(self, mode, html="", **extra):
         result = subprocess.run([NODE, "-e", HARNESS, str(JS), json.dumps({

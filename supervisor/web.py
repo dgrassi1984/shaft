@@ -57,7 +57,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Callable
 
 from . import apns, mailbox, speech, web_icons, web_pages
 from .artifacts import HEADER_POLICY as ARTIFACT_CSP    # an artifact page's own policy (_secured, _artifact)
@@ -354,6 +354,8 @@ class Response:
     # A response written as it is made (app SSE or speech): Handler writes each piece at once, with
     # no Content-Length, then closes the connection; a client that left is noticed at the next piece (Handler._pour).
     stream: Iterator[bytes] | None = None
+    # A server restart waits for its POST response before it can stop this process.
+    _after_send: Callable[[], None] | None = field(default=None, init=False, repr=False, compare=False)
 
 
 def _html(status: int, text: str, headers: dict | None = None) -> Response:
@@ -2027,16 +2029,22 @@ class Handler(BaseHTTPRequestHandler):
             r = respond(req)
         if chunk:
             r.headers["Connection"] = "close"
-        self.send_response(r.status)
-        for k, v in r.headers.items():
-            for one in v if isinstance(v, list) else [v]:
-                self.send_header(k, one)
-        if r.stream is not None:
-            self._pour(r.stream)
-            return
-        self.send_header("Content-Length", str(len(r.body)))
-        self.end_headers()
-        self.wfile.write(r.body)
+        try:
+            self.send_response(r.status)
+            for k, v in r.headers.items():
+                for one in v if isinstance(v, list) else [v]:
+                    self.send_header(k, one)
+            if r.stream is not None:
+                self._pour(r.stream)
+                return
+            self.send_header("Content-Length", str(len(r.body)))
+            self.end_headers()
+            self.wfile.write(r.body)
+            if r._after_send is not None:
+                self.wfile.flush()
+        finally:
+            if r._after_send is not None:
+                r._after_send()
 
     def _pour(self, stream: Iterator[bytes]) -> None:
         """Write a streamed response piece by piece, flushed each time, on this request's own thread (the server is a

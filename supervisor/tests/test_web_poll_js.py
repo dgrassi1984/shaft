@@ -5,15 +5,13 @@ Live, 2026-10-20: "Dismiss these alerts" said done and the alerts stayed. An act
 cancelling the asked-for refresh, and it showed what it had fetched from before the action."""
 import json
 import re
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 WEB_JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
-NODE = shutil.which("node")
 
 HARNESS = r"""
 const sheet = null;
@@ -129,7 +127,7 @@ globalThis.fetch = async () => ({ status, ok: status === 200, headers: { get: ()
 """
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class PollRefreshTest(unittest.TestCase):
     def run_poll(self) -> dict:
         src = WEB_JS.read_text()
@@ -212,7 +210,7 @@ globalThis.fetch = async () => { fetched += 1; return { status: 304, ok: false, 
 """
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class PageShowTest(unittest.TestCase):
     def test_the_loads_own_pageshow_fetches_nothing_a_restore_refreshes(self):
         """Regression (2026-10-26): every panel was fetched again the moment the page loaded — the first pageshow is

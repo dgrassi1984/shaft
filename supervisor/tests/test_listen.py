@@ -6,7 +6,6 @@ import io
 import json
 import os
 import random
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -18,6 +17,7 @@ from unittest import mock
 
 from supervisor import autonomy, core, listen_pipeline, listen_setup, listen_worker, meetings, speakers
 from supervisor.tests import test_app_api
+from supervisor.tests.node_helpers import requires_tool
 
 
 class FakeEngines:
@@ -140,7 +140,7 @@ class ListenTest(unittest.TestCase):
                 self.assertFalse(listen_pipeline.normalize_caf(audio))
                 self.assertEqual(audio.read_bytes(), contents)
 
-    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is unavailable")
+    @requires_tool("ffmpeg")
     def test_a_mac_ima4_caf_with_an_empty_packet_table_decodes_20261127(self):
         audio = self.root / "audio.caf"
         audio.write_bytes(mac_ima4_caf())
@@ -170,7 +170,7 @@ class ListenTest(unittest.TestCase):
                 speakers.clip("example", "M1", 0)
             self.assertEqual(run.call_count, 2)
 
-    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is unavailable")
+    @requires_tool("ffmpeg")
     def test_online_worker_mixes_channels_and_gives_each_word_to_its_speaker(self):
         with wave.open(str(self.audio), "wb") as wav:
             wav.setparams((2, 2, 8000, 0, "NONE", ""))
@@ -244,7 +244,7 @@ class ListenTest(unittest.TestCase):
                          "00:00:04 Speaker M2 (unknown): Sono d'accordo.\n"
                          "[gap 00:00:05-00:00:06: interruption]\n")
 
-    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is unavailable")
+    @requires_tool("ffmpeg")
     def test_decode_error_records_ffmpeg_stderr(self):
         meeting_id = self.enqueue()
         with self.assertLogs("supervisor.listen_worker", level="ERROR"):
@@ -255,7 +255,7 @@ class ListenTest(unittest.TestCase):
         self.assertIn("Invalid data found", row["error"])
         self.assertFalse((self.root / "meetings" / meeting_id / "transcript.json").exists())
 
-    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is unavailable")
+    @requires_tool("ffmpeg")
     def test_decode_error_leads_with_the_recorder_problems(self):
         # Bug 2026-11-27: the Mac's AAC encoder refused every write and left a 28-byte file; the card said only
         # "moov atom not found", not what the recorder had already reported in the sidecar.

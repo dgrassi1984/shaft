@@ -84,6 +84,14 @@ plus 100, preserving the offset needed after a history rewrite. No version overr
 Settings shows the git description with `+changes` when tracked files differ from HEAD.
 Building requires git and a reachable release tag; missing tags fail the build.
 
+## Restart the server
+
+Choose **Restart Server** in **Settings → Services** or in **What's new** when the notes cannot load or the server
+still runs old code. The server refuses while an instance is replying. The scheduler restarts once its runs end.
+When an older server lacks release notes, What's new offers **Update server** on the Mac paired with its own
+installation. The sheet reloads the notes after a successful update or restart. The local Mac can also restart
+an older server that lacks the restart route once the app verifies the checkout.
+
 ## Meeting shortcuts
 
 Say "Record a meeting with SHAFT" or "Stop recording my meeting with SHAFT" to Siri, or run

@@ -27,17 +27,34 @@ struct WhatsNewFooter: View {
 /// The server's release notes in a sheet, newest first (`GET /app/v1/changelog`): each release's tag, its day, a
 /// Running mark on the one the server runs, its summary, and its notes as Markdown.
 struct WhatsNewSheet: View {
-    let client: APIClient?
+    let store: InstancesStore?
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(\.serverUpdater) private var updater
+    #endif
     @State private var phase: Phase = .loading
+    @State private var restartStatus: ServerRestart?
+
+    private var restarter: ServerRestarter? { store?.serverRestarter }
+    private var restarted: Bool { (restarter?.completions ?? 0) > 0 }
 
     enum Phase: Equatable {
         case loading
         case loaded([ChangelogRelease])
         case failed(String)
+        case olderServer
     }
 
     var body: some View {
+        sheet.task(id: restarter?.completions) { await load() }
+            #if os(macOS)
+            .onChange(of: updater?.phase) { _, phase in
+                if phase == .done { Task { await load() } }
+            }
+            #endif
+    }
+
+    @ViewBuilder private var sheet: some View {
         #if os(macOS)
         VStack(spacing: 0) {
             HStack(spacing: Design.Space.s12) {
@@ -51,7 +68,6 @@ struct WhatsNewSheet: View {
         }
         .frame(minWidth: 520, idealWidth: 640, minHeight: 480, idealHeight: 680)
         .background(Color.canvas)
-        .task { await load() }
         #else
         NavigationStack {
             content
@@ -59,32 +75,35 @@ struct WhatsNewSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .task { await load() }
         #endif
     }
 
     @ViewBuilder private var content: some View {
         switch phase {
         case .loading:
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.canvas)
-        case .failed(let message):
-            ContentUnavailableView {
-                Label("No release notes", systemImage: "sparkles")
-            } description: {
-                Text(message)
-            } actions: {
-                Button("Try Again") { Task { await load() } }
+            Group {
+                if let restarter, restarter.phase == .running {
+                    ServerRestartFeedback(restarter: restarter)
+                } else {
+                    ProgressView()
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.canvas)
-        case .loaded(let releases) where releases.isEmpty:
-            ContentUnavailableView("No release notes yet", systemImage: "sparkles",
-                                   description: Text("The server has no tagged releases to describe."))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.canvas)
+        case .failed(let message):
+            failure(message)
+        case .olderServer:
+            failure(restarted
+                    ? "The server restarted and is still older than What's new. Update the server to see its notes."
+                    : "This server is older than What's new. Update the server to see its release notes here.")
         case .loaded(let releases):
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    restartRow
+                    if releases.isEmpty {
+                        ContentUnavailableView("No release notes yet", systemImage: "sparkles",
+                                               description: Text("The server has no tagged releases to describe."))
+                    }
                     ForEach(Array(releases.enumerated()), id: \.element.id) { index, release in
                         if index > 0 { Divider().overlay(Color.hairline).padding(.vertical, Design.Space.s20) }
                         ReleaseNotes(release: release)
@@ -98,20 +117,78 @@ struct WhatsNewSheet: View {
         }
     }
 
+    private func failure(_ message: String) -> some View {
+        ScrollView {
+            VStack(spacing: Design.Space.s16) {
+                ContentUnavailableView {
+                    Label("No release notes", systemImage: "sparkles")
+                } description: {
+                    Text(message)
+                } actions: {
+                    HStack(spacing: Design.Space.s12) {
+                        Button("Try Again") { Task { await load() } }
+                            .disabled(restarter?.phase == .running)
+                        if let restarter { ServerRestartButton(restarter: restarter) }
+                    }
+                    .fixedSize()            // the actions' width cut "Restart Server" short
+                    #if os(macOS)
+                    .disabled(updater?.phase == .running)
+                    #endif
+                }
+                if let restarter { ServerRestartFeedback(restarter: restarter) }
+                #if os(macOS)
+                if phase == .olderServer, let updater {
+                    UpdateServerRows(updater: updater)
+                        .frame(maxWidth: Design.measure, alignment: .leading)
+                        .disabled(restarter?.phase == .running)
+                        .task { if updater.check == .idle { updater.checkForUpdate() } }
+                }
+                #endif
+            }
+            .padding(Design.Space.s16)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color.canvas)
+    }
+
+    @ViewBuilder private var restartRow: some View {
+        if let restarter, let status = restartStatus, !status.stale.isEmpty {
+            VStack(alignment: .leading, spacing: Design.Space.s8) {
+                if status.stale == ["scheduler"], restarted || status.state == "done" {
+                    Text("The scheduler restarts when its runs end.")
+                } else {
+                    Text("The server was updated but still runs the old code.")
+                    ServerRestartButton(restarter: restarter).foregroundStyle(Color.brand)
+                }
+                ServerRestartFeedback(restarter: restarter)
+            }
+            .font(.footnote)
+            .foregroundStyle(Color.textSecondary)
+            .padding(.bottom, Design.Space.s16)
+        } else if let restarter {
+            ServerRestartFeedback(restarter: restarter)
+        }
+    }
+
     private func load() async {
-        guard let client else {
+        guard let store else {
             phase = .failed("This device is not paired with a server.")
             return
         }
-        if case .failed = phase { phase = .loading }
+        switch phase {
+        case .failed, .olderServer: phase = .loading
+        default: break
+        }
         do {
-            phase = .loaded(try await client.changelog().releases)
-        } catch let error as APIError where error.code == "not_found" {
-            phase = .failed("This server is older than What's new. Update the server to see its release notes here.")
-        } catch let error as APIError {
-            phase = .failed(error.message)
+            let releases = try await store.client.changelog().releases
+            guard !Task.isCancelled else { return }
+            phase = .loaded(releases)
+            let status = await store.serverRestarter.status()
+            guard !Task.isCancelled else { return }
+            restartStatus = status
         } catch {
-            phase = .failed(error.localizedDescription)
+            guard !Task.isCancelled, let error = APIError.from(error) else { return }
+            phase = error.status == 404 && error.code == "not_found" ? .olderServer : .failed(error.message)
         }
     }
 }

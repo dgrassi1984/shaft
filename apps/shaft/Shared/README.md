@@ -79,6 +79,13 @@ for a new PID; an unconfirmed result retains tracking for a later refresh. A scr
 for a scheduler watch and only when no API restart is running, because `stop()` cancels all watchers. If both are
 running, both watches continue until completion or another settings screen closes without an API restart running.
 
+**Restart Server** in Services and What's new uses the same `InstancesStore.serverRestarter`. It keeps running
+when either view closes. The app polls `GET /app/v1/server/restart` for up to 90 seconds, looking for success
+from a new web PID or a reported failure. What's new reloads its notes on success and shows when a scheduler
+drain is still pending. On the Mac, a server missing the restart route falls back to local service commands
+only when its loopback pairing reports the installer's checkout. When the notes route is missing, What's new
+shows the Mac updater if available and reloads the notes after a successful update.
+
 ## Platform seams
 
 - **Text** (`Platform/TextViews.swift` for iOS, `../macOS/MacTextViews.swift` for the Mac): `ComposerTextView` (the

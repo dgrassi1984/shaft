@@ -1,16 +1,14 @@
 """Issues #26/#27: run shipped refresh code on a small DOM with replaceable nodes."""
 import json
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
 from supervisor import web_pages, web_views
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
-NODE = shutil.which("node")
 
 HARNESS = r'''
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
@@ -103,7 +101,7 @@ function turn(k, v) { const n = new Node(k, 'turn me', v); n.top = 500; return n
 '''
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class LiveRefreshTest(unittest.TestCase):
     def run_js(self, script):
         result = subprocess.run([NODE, "-e", HARNESS.replace("//CASE//", script), str(JS)],

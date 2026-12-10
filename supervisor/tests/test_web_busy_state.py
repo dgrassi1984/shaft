@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import unittest
 
@@ -11,9 +10,8 @@ from supervisor import web_views
 from supervisor.tests.test_web_a11y import declarations
 from supervisor.tests.test_web_touch import CSS, block
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
-NODE = shutil.which("node")
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 PHONE = "(max-width: 720px), (pointer: coarse) and (max-height: 520px)"
 
@@ -88,7 +86,7 @@ class BusyStateHeaderTest(unittest.TestCase):
         self.assertIn('<span class="dim">Next:</span> Send it</p>', body)
         self.assertNotIn("briefgoal", body)
 
-    @unittest.skipUnless(NODE, "node is not installed")
+    @requires_node
     def test_issue_60_busy_state_opens_on_hover_tap_keyboard_closes_on_escape_outside_and_survives_poll(self):
         """Reverting #60's web.js handlers breaks desktop hover, outside-tap dismissal, keyboard toggle, or open-state preservation across header polls."""
         script = r"""

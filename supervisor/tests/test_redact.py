@@ -93,7 +93,7 @@ class RedactTest(unittest.TestCase):
         with mock.patch.object(core, "PROJECT", project), \
                 mock.patch.object(gate, "committed_tree", return_value=(project, "test")), \
                 mock.patch.object(gate, "_test_profile", return_value=self.base / "unused.sb"), \
-                mock.patch.object(gate, "_supervisor_tests", return_value=("", "", None, None, None)), \
+                mock.patch.object(gate, "_supervisor_tests", return_value=("", "", None, None, None, False)), \
                 mock.patch("supervisor.pyenv.python", return_value="python3"):
             with protected.copy(candidate, self.base / "protected", "example", instance=self.root) as tree:
                 ok, report = gate.run_tests(tree, self.base, env_root=self.root, data_root=self.root)

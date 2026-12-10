@@ -1,12 +1,10 @@
 """Issues #6/#24: run the shipped sheet controls against a small DOM in Node."""
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
-NODE = shutil.which("node")
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 
 HARNESS = r"""
@@ -80,7 +78,7 @@ function clear(){for(const el of [main,header,chat,nav]) assert.equal(el.hasAttr
 """
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class SheetsJsTest(unittest.TestCase):
     def run_sheet(self, scenario):
         result = subprocess.run([NODE, "-e", HARNESS + scenario +

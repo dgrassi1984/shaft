@@ -188,6 +188,9 @@ private final class DemoState: @unchecked Sendable {
     private var voices: [String: [String: Any]] = [:]
     private var available: [String: Any] = [:]
     private var revision = 1
+    private var webPID = 1
+    private var restartAt: Date?
+    private var restartFinishesAt: Date?
     /// Comments on the demo artifact, kept on this device only (nothing is sent anywhere in the demo).
     private var artifactThreads: [[String: Any]] = []
     /// The demo artifact pinned to the sidebar (§10.9): only on this device, gone with the demo.
@@ -332,6 +335,29 @@ private final class DemoState: @unchecked Sendable {
         }
     }
 
+    private func restartStatus(_ method: String) -> DemoResponse {
+        let now = Date()
+        if let finish = restartFinishesAt, now >= finish {
+            webPID += 1
+            restartFinishesAt = nil
+        }
+        if method == "POST" {
+            if restartFinishesAt != nil {
+                return .error(409, code: "restarting", message: "The server is already restarting.")
+            }
+            if let replying = names.first(where: { name in
+                order[name, default: []].contains { pending[$0] != nil } || pending["\(name)-from"] != nil
+            }) {
+                return .error(409, code: "busy", message: "\(replying) is replying. Try again when it finishes.")
+            }
+            restartAt = now
+            restartFinishesAt = now.addingTimeInterval(0.75)
+        }
+        let state = restartFinishesAt != nil ? "running" : restartAt == nil ? "idle" : "done"
+        return .json(["pid": webPID, "state": state, "at": restartAt.map(DemoData.stamp) as Any? ?? NSNull(),
+                      "error": NSNull(), "stale": [String]()])
+    }
+
     func handle(_ request: URLRequest, body: Data) -> DemoResponse {
         lock.withLock {
             completeReplies()
@@ -344,6 +370,9 @@ private final class DemoState: @unchecked Sendable {
             // Always the api this app needs, so a later app never finds its own demo "too old".
             if parts == ["version"], method == "GET" {
                 return .json(["server": "demo", "api": max(1, ServerCompatibility.minimumServerAPI)])
+            }
+            if parts == ["server", "restart"], ["GET", "POST"].contains(method) {
+                return restartStatus(method)
             }
             if parts == ["changelog"], method == "GET" {
                 return .json(["releases": [["tag": "demo", "date": DemoData.day(now), "running": true, "title": "a sample server",

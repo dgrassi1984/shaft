@@ -1,6 +1,5 @@
 """Release notes from the supervisor's tags, and the paired web fragment."""
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -10,7 +9,7 @@ from unittest import mock
 from supervisor import core, version, web, web_pages
 from supervisor.tests.test_web import WebTest
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 
 class ReleasesTest(unittest.TestCase):
@@ -151,7 +150,7 @@ class ChangelogWebTest(WebTest):
 
 
 class ChangelogClientTest(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    @requires_node
     def test_shipped_dialog_load_close_backdrop_and_retry(self):
         source = Path(web_pages.__file__).parent / "web_static" / "web.js"
         harness = r"""
@@ -214,5 +213,6 @@ const open = () => Promise.all(handlers.click.map(f => f({ target: {
   assert.equal(dialogs[2].body.textContent, 'Could not load release notes. Close and try again.');
 })().catch(e => { console.error(e); process.exitCode = 1; });
 """
-        result = subprocess.run([shutil.which("node"), "-e", harness, str(source)], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
+        result = subprocess.run([NODE, "-e", harness, str(source)], capture_output=True, text=True,
+                                timeout=NODE_TIMEOUT_S)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
