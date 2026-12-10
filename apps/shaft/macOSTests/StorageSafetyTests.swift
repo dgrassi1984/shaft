@@ -4,6 +4,20 @@ import Testing
 
 @MainActor
 struct StorageSafetyTests {
+    @Test func devRunsCannotUseTheInstalledAppsPreferences() throws {
+        let directory = URL(fileURLWithPath: "/tmp/shaft-mac", isDirectory: true)
+        let installedID = "io.github.example.shaft"
+        let devID = "dev.try.shaft"
+
+        let message = try #require(MacDevSession.refusalMessage(directory: directory, bundleIdentifier: installedID))
+        #expect(message.contains("SHAFT_BUNDLE_PREFIX=dev.<anything>"))
+        #expect(MacDevSession.refusalMessage(directory: directory, bundleIdentifier: nil) != nil)
+        #expect(MacDevSession.refusalMessage(directory: directory, bundleIdentifier: devID) == nil)
+        #expect(MacDevSession.refusalMessage(directory: nil, bundleIdentifier: installedID) == nil)
+        #expect(MacDevSession.refusalMessage(directory: nil, bundleIdentifier: nil) == nil)
+        #expect(MacDevSession.refusalMessage(directory: nil, bundleIdentifier: devID) == nil)
+    }
+
     @Test func devCredentialStoreRefusesNonLoopbackBearers() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
