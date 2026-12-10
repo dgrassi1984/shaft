@@ -232,6 +232,7 @@ struct MacChats: View {
             InstancesList(selection: Binding(get: { state.place == .chat ? state.selection : nil }, set: { chosen in
                               if let chosen { state.open(chosen) }
                           }), settings: { openSettings() }, meetings: { state.show(.meetings) },
+                          approvals: { state.show(.approvals) },
                           reminders: { state.show(.reminders) }, place: state.place,
                           recordingSince: recorder.recordingStarted,
                           meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { pin in
@@ -274,6 +275,7 @@ struct MacChats: View {
             // Meetings made the sidebar hide, come back and hide until the same guard ended the app (2026-12-04).
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .environment(state.shell)
+            .environment(\.openApprovals, { state.show(.approvals) })
             // The chat long-polls and is marked seen while this window shows it (MacPresence: visible, not hidden,
             // minimized or fully covered, in front or beside another app's window): the scene's own phase says neither.
             .environment(\.scenePhase, presence.phase == .background ? .background : .active)
@@ -314,6 +316,7 @@ struct MacChats: View {
         // Threads read: the default named by its thread, an ended thread given way.
         .onChange(of: store.threadStates) { settle() }
         // A notification about a reminder or a meeting shows it here (AppDelegate brings the window forward).
+        .onChange(of: model.openApproval, initial: true) { _, approval in if approval != nil { state.place = .approvals } }
         .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { state.place = .reminders } }
         .onChange(of: model.openMeeting, initial: true) { _, meeting in if meeting != nil { state.place = .meetings } }
     }
@@ -326,6 +329,8 @@ struct MacChats: View {
         case .meetings:
             MeetingsWindow(client: store.client, recorder: recorder, model: model, layout: .pane)
                 .id(ObjectIdentifier(store.client))
+        case .approvals:
+            ApprovalsScreen(client: store.client).environment(store)
         case .reminders:
             RemindersScreen(client: store.client, focus: model.openReminder, openThread: { state.open($0) })
                 .environment(store)

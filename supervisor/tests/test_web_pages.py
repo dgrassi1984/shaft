@@ -370,6 +370,17 @@ class TranscriptsTest(PagesTest):
         self.assertIn("Set by the cycle of", body[body.index('data-key="cycles-plans"'):])
         self.has("/i/shaft/transcripts?ts=" + self.record["ts"], "Revise if", "notes change")
 
+    def test_cycle_feedback_forms_show_the_source_outside_the_poll(self):
+        self.record["intent"]["goal"] = 'Check "<notes>" & totals ' + "x" * 200
+        self.seed()
+        goal = 'Check &quot;&lt;notes&gt;&quot; &amp; totals ' + "x" * 175
+        self.has("/i/shaft/transcripts?ts=" + self.record["ts"], 'data-post="/chat/shaft/send"',
+                 f'data-cycle-feedback="About your cycle of 2026-10-19 09:00: {goal}"',
+                 'name="mid"', 'name="background" data-always="1"')
+        path = "/i/shaft/transcripts"
+        self.has(path, 'data-post="/chat/shaft/send"', 'data-cycle-feedback="About your plans"')
+        self.assertNotIn("data-cycle-feedback", self.get("/fragment/i/shaft/cycles-next"))
+
     def test_cycles_page_leads_with_now_and_plain_outcomes(self):
         with mock.patch("supervisor.dashboard.live_state",
                         return_value={"state": "in a cycle", "goal": "Sort the notes", "since": "09:00"}):

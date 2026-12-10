@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from unittest import mock
 
-from supervisor import broker, core, google, telegram, web, webpush
+from supervisor import broker, channel, core, google, telegram, web, webpush
 from supervisor.tests import test_calendar as read
 
 
@@ -61,7 +61,8 @@ class WriteCase(read.CalendarCase):
         saved = google.account('work')
         saved['scope'] += ' ' + google.CALENDAR_EVENTS
         google._save_account('work', saved)
-        for patch in (mock.patch.object(telegram, 'tokens', return_value={}),
+        for patch in (mock.patch.object(channel, 'route', return_value=('web', 'test')),
+                      mock.patch.object(telegram, 'tokens', return_value={}),
                       mock.patch.object(telegram, 'paired_id', return_value=None),
                       mock.patch.object(telegram, 'send'), mock.patch.object(webpush, 'notify'),
                       mock.patch.object(web, 'url', return_value='https://shaft.test')):

@@ -396,6 +396,7 @@ struct InstancesList: View {
     @Binding var selection: ChatSelection?
     var settings: () -> Void
     var meetings: (() -> Void)? = nil
+    var approvals: (() -> Void)? = nil
     /// Open Reminders; the row shows only when an instance may set reminders or one is active.
     var reminders: (() -> Void)? = nil
     /// What the detail pane shows: a chat, Meetings or Reminders. Meetings and Reminders are destinations as a chat
@@ -424,6 +425,13 @@ struct InstancesList: View {
 
     var body: some View {
         List(selection: $selection) {
+            if let approvals, place == .approvals || (store.approvals?.pending ?? 0) > 0 {
+                ApprovalsRow(pending: store.approvals?.pending ?? 0, open: approvals)
+                    .listRowInsets(SidebarMetrics.rowInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowFill(selected: place == .approvals))
+                    .accessibilityAddTraits(place == .approvals ? .isSelected : [])
+            }
             if let reminders, let counts = store.reminders, counts.shown {
                 RemindersRow(counts: counts, open: reminders)
                     .listRowInsets(SidebarMetrics.rowInsets)

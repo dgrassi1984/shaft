@@ -124,9 +124,17 @@ pull-to-refresh, without a timer. Days retain the server's date strings; timesta
 stays as written, and UTC-midnight due dates display as dates in UTC. Claims are plain text; verdicts use the design
 system's pill. Missing, unreadable and loading states have separate lines. Projects (open ones with their health
 against deadline and budgets, then closed ones with their evidence) sit collapsed above Goals. Goals, improvement plans, and sleep or
-reflection content use `MarkdownText`, the renderer in `Markdown/MarkdownView.swift`.
+reflection content use `MessageMarkdown`, the chat's own message text, so on the Mac they select in place with ↩ Reply.
 
 On servers that support cycle feedback, the list and detail show thumbs for every cycle kind. Thumbs up saves
 immediately. Thumbs down opens the panel's reason sheet, where you can send it, keep it, or cancel. Tap a lit
 thumb to clear the rating. **Send…** opens the reason sheet for a kept rating. Sent ratings show the time and go
 to the instance's inbox for its next cycle.
+
+Use **Back** from a cycle or **Its plans** to return to the Cycles list. You can select text on either page.
+**Select text** opens the full passage for copying or quoting in the chat. The quote names the cycle or plans it came from.
+
+Write feedback at the bottom of either page to send it to the instance's inbox for its next cycle.
+On Mac, Return adds a line and Cmd-Return sends while the field has focus. Drafts stay in memory when you return to
+the list and reopen the same page. The status line shows what the server said. If the send fails, the draft stays
+in the field. Archived chats allow copying.

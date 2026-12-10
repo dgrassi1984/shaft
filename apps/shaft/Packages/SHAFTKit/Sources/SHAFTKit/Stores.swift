@@ -15,6 +15,7 @@ public final class InstancesStore {
     /// Due and active reminders and whether any instance may set them (the sidebar's Reminders row); nil from a server
     /// before reminders.
     public private(set) var reminders: ReminderCounts?
+    public private(set) var approvals: ApprovalCounts?
     /// Meetings being transcribed and meetings to file (the sidebar's Meetings row); nil from a server before them.
     public private(set) var meetings: MeetingCounts?
     /// An artifact to show in its instance's chat (a pinned row's tap): the chat screen of that instance takes it.
@@ -109,6 +110,7 @@ public final class InstancesStore {
                 instances = answer.instances
                 paused = answer.paused ?? []
                 reminders = answer.reminders
+                approvals = answer.approvals
                 meetings = answer.meetings
                 if pinsCurrent {
                     pins = answer.pins ?? []

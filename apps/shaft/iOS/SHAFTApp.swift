@@ -138,7 +138,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Task {
             // APNs may change the token: register at every launch (§11.1).
             model.registerForRemoteNotifications = { UIApplication.shared.registerForRemoteNotifications() }
-            await ReminderNotification.install()
+            await ApprovalNotification.install()
             if await model.requestNotifications() { application.registerForRemoteNotifications() }
         }
         return true
@@ -176,21 +176,41 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
-        let instance = NotificationContent.instance(from: userInfo)
+        let instance = NotificationContent.approval(from: userInfo) == nil
+            ? NotificationContent.instance(from: userInfo) : nil
         let cid = NotificationContent.cid(from: userInfo)
         let model = model
         return await MainActor.run { AppModel.presentation(for: instance, cid: cid, visibleChat: model.visibleChat) }
     }
 
+    /// With the completion handler, not the `async` form: UIKit takes the app's snapshot inside that handler and ends
+    /// the app when it is not on the main thread, and the `async` form calls it from wherever the method returned. Every
+    /// notification tapped, and every button of one, crashed the app right after it was handled.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            didReceive response: UNNotificationResponse) async {
+                                            didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        nonisolated(unsafe) let response = response
+        nonisolated(unsafe) let completionHandler = completionHandler
+        Task {
+            await respond(to: response)
+            await MainActor.run { completionHandler() }
+        }
+    }
+
+    private nonisolated func respond(to response: UNNotificationResponse) async {
         let userInfo = response.notification.request.content.userInfo
         let instance = NotificationContent.instance(from: userInfo)
         let cid = NotificationContent.cid(from: userInfo)
         let meeting = NotificationContent.meeting(from: userInfo)
         let reminder = NotificationContent.reminder(from: userInfo)
+        let approval = NotificationContent.approval(from: userInfo)
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
+            if let approval, response.notification.request.content.categoryIdentifier == ApprovalNotification.category,
+               ApprovalNotification.action(response.actionIdentifier) != nil {
+                await actOnApproval(approval, response.actionIdentifier)
+                return
+            }
             if let reminder, ReminderNotification.action(response.actionIdentifier) != nil {
                 await actOnReminder(reminder, response.actionIdentifier, NotificationContent.reminderAt(from: userInfo))
                 return
@@ -201,7 +221,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             await sendAnswer(request, instance: instance)
             return
         }
-        await MainActor.run { model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder) }
+        await MainActor.run {
+            model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
+                                     approval: approval)
+        }
+    }
+
+    private func actOnApproval(_ approval: String, _ action: String) async {
+        let background = BackgroundTask(name: "Approval action")
+        let send = Task { await model.actOnApprovalNotification(approval, actionIdentifier: action) }
+        background.onExpiration = { send.cancel() }
+        defer { background.end() }
+        await send.value
     }
 
     private func actOnReminder(_ reminder: String, _ action: String, _ firedFor: String?) async {

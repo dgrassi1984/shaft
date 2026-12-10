@@ -946,12 +946,15 @@ def _get(req: Request, csrf: str) -> Response | None:
         last = _last_chat(req)
         to = f"/i/{last}/chat" if last in visible else f"/i/{visible[0]}/chat" if visible else "/overview"
         return Response(302, b"", {"Location": to})
-    if path == "/fragment/calendar-proposals":
+    if path in ("/calendar/proposals", "/fragment/calendar-proposals"):
         from . import calendar_proposals
-        return _html(200, v.calendar_proposals_body(calendar_proposals.listing()))
-    if path == "/calendar/proposals":
-        from . import calendar_proposals
-        return _html(200, v.calendar_proposals_page(calendar_proposals.listing(), names, csrf))
+        selected = qs.get("proposal", "")
+        if not calendar_proposals.ID.fullmatch(selected):
+            selected = ""
+        rows = calendar_proposals.listing()
+        if path == "/calendar/proposals":
+            return _html(200, v.calendar_proposals_page(rows, names, csrf, selected))
+        return _html(200, v.calendar_proposals_body(rows, selected))
     if path in ("/reminders", "/fragment/reminders"):
         from . import reminders
         selected = qs.get("reminder", "")
