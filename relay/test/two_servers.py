@@ -6,6 +6,7 @@ Without arguments the Worker runs locally (test/serve.js). With a deployed mailb
 the file, never from the command line."""
 import os
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -23,14 +24,18 @@ SECRET = "Giovedì alle 15 va bene? 🦊 " + secrets.token_hex(8)
 
 def serve(port, disk, public, ident):
     process = subprocess.Popen(["node", str(ROOT / "relay/test/serve.js"), str(port), str(disk), public, ident],
-                               stdout=subprocess.PIPE, text=True)
+                               stdout=subprocess.PIPE, text=True, start_new_session=True)
     assert process.stdout.readline().strip() == "ready", "the local mailbox did not start"
     return process
 
 
 def stop(process):
-    process.terminate()
-    process.wait(20)
+    os.killpg(process.pid, signal.SIGTERM)       # the runtime is a child of node's: the whole group, or it stays
+    try:
+        process.wait(20)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
 
 
 def bodies(link, channel):
@@ -92,12 +97,12 @@ def main():
             assert b.status(channel)["sent"]["confirmed"] == [(1, 1)]
             assert bodies(b, channel) == [SECRET] and bodies(a, channel) == ["ricevuto"]
             print("answered; nothing delivered twice")
-            assert a.confirm(channel, False) == "stopped"
+            a.remove(channel)
             channel = None
             print("OK")
         finally:
             if channel:
-                a.confirm(channel, False)          # leave no test channel behind on a deployed mailbox
+                a.remove(channel)                  # leave no test channel behind on a deployed mailbox
             if process:
                 stop(process)
 

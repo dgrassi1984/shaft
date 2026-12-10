@@ -3,13 +3,15 @@ from pathlib import Path
 import hashlib
 import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from supervisor import contacts_setup
+from supervisor import contacts_link, contacts_setup
 from supervisor.contacts_link import ContactsError, ContactsLink, InvalidCrypto, RelayError, _plaintext
 from supervisor.contacts_wire import b64, dump, load, unb64
+from supervisor.tests.contacts_worker import keep_worker
 from supervisor.tests.contacts_relay import Mailbox
 
 
@@ -22,10 +24,21 @@ def contacts_python():
     return contacts_setup.python()
 
 
+def setUpModule():
+    keep_worker(contacts_python(), unittest.addModuleCleanup)
+
+
 class ContactsLocalTest(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory(dir=Path.cwd()))
         self.link = ContactsLink(Path(directory) / "local.db", crypto_python=contacts_python())
+
+    def test_real_worker_process(self):
+        with patch.object(contacts_link, "subprocess", subprocess):
+            key = self.link._crypto("keys", kind="ed25519")
+            self.assertEqual(sorted(key), ["private", "public"])
+            with self.assertRaises(InvalidCrypto):
+                self.link._crypto("keys", kind="none")
 
     def test_fixed_vectors(self):
         vectors = load(Path(__file__).with_name("contacts_vectors.json").read_bytes())

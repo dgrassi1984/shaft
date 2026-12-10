@@ -23,6 +23,7 @@ from supervisor.contacts_link import ContactsLink
 from supervisor.contacts_wire import b64, dump, load, seq_bytes
 from supervisor.tests.contacts_relay import Mailbox
 from supervisor.tests.test_app_api import write_or_check_fixtures
+from supervisor.tests.contacts_worker import keep_worker
 from supervisor.tests.test_contacts_link import contacts_python
 
 ORIGIN = "https://mailbox.example"
@@ -32,6 +33,10 @@ PREFIX = "/app/v1/contacts"
 FIELDS = {"name": "Example contact", "instance": "example", "card": "Example card"}
 NOW = 1796893200
 KEY = b64(bytes(32))
+
+
+def setUpModule():
+    keep_worker(contacts_python(), unittest.addModuleCleanup)
 
 
 def example_link(origin=ORIGIN, **fields):
