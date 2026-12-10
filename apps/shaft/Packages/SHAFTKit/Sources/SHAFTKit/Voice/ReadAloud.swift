@@ -24,7 +24,7 @@ public protocol ReadAloudSynth: AnyObject {
     func speak(_ utterances: [String], voice: AVSpeechSynthesisVoice?,
                onProgress: @escaping @MainActor () -> Void,
                onFinish: @escaping @MainActor () -> Void)
-    /// The same in a voice of the server's, with `voice` for what it cannot say.
+    /// The same in a voice of the server's, with `voice` for what it cannot say (nil: that stays unsaid).
     func speak(_ utterances: [String], server: ServerSpeech, voice: AVSpeechSynthesisVoice?,
                onProgress: @escaping @MainActor () -> Void,
                onFinish: @escaping @MainActor () -> Void)
@@ -39,6 +39,8 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     private var output: EngineSpeechOutput?
     private var graph: VoiceAudioGraph?
     private var left = 0
+    /// The server could not speak part of the last reading.
+    public private(set) var serverFailed = false
     private var onProgress: (@MainActor () -> Void)?
     private var onFinish: (@MainActor () -> Void)?
     #if os(iOS)
@@ -104,7 +106,12 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         self.onFinish = onFinish
         guard !utterances.isEmpty else { finish(); return }
         let graph = VoiceAudioGraph(playbackOnly: true)
-        let output = EngineSpeechOutput(graph: graph, server: server, standIn: voice)
+        // Longer than voice mode waits: an engine not used for a while takes some seconds to load.
+        let output = EngineSpeechOutput(graph: graph, server: server, standIn: voice, patience: voice == nil ? 45 : 6)
+        output.onServerFailure = { [weak self, weak output] in
+            Task { @MainActor in if let self, self.output === output { self.serverFailed = true } }
+        }
+        serverFailed = false
         self.graph = graph
         self.output = output
         left = utterances.count
@@ -231,8 +238,14 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         texts.removeAll()
         output?.stopAll()
         output = nil
-        graph?.stop()
-        graph = nil
+        if let graph {           // stopping an engine can block
+            self.graph = nil
+            #if os(iOS)
+            Self.sessionQueue.async { graph.stop() }
+            #else
+            DispatchQueue.global(qos: .userInitiated).async { graph.stop() }
+            #endif
+        }
         onProgress = nil
         #if os(iOS)
         starting = nil
@@ -254,12 +267,15 @@ public final class ReadAloudPlayer {
     /// that can't play (no audio device, a refused audio queue) may start and then never finish; the button must not
     /// say a message is being read when nothing is heard.
     private let stallTimeout: TimeInterval
+    /// `stallTimeout` for this reading.
+    @ObservationIgnored private var stall: TimeInterval
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     private var generation = 0
 
     public init(synth: any ReadAloudSynth = SystemReadAloudSynth(), stallTimeout: TimeInterval = 5) {
         self.synth = synth
         self.stallTimeout = stallTimeout
+        stall = stallTimeout
     }
 
     /// Read `markdown` in `language` with the voice `voiceIdentifier`, its closest installed stand-in,
@@ -276,8 +292,10 @@ public final class ReadAloudPlayer {
         let installed = voiceIdentifier.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
         let mine = generation
         playing = id
+        let server = ServerSpeech(client: client, voice: voiceIdentifier)
+        stall = server == nil ? stallTimeout : stallTimeout * 4      // the player gives up on the server by itself
         armWatchdog(for: mine)
-        if let server = ServerSpeech(client: client, voice: voiceIdentifier) {
+        if let server {
             Task { [weak self] in
                 let standIn = await VoiceStandIn.best(language)
                 guard let self, self.generation == mine else { return }
@@ -316,8 +334,8 @@ public final class ReadAloudPlayer {
     /// (Re)start the stall countdown for reading `mine`: it stops the reading unless speech shows progress first.
     private func armWatchdog(for mine: Int) {
         watchdog?.cancel()
-        watchdog = Task { [weak self, stallTimeout] in
-            do { try await Task.sleep(for: .seconds(stallTimeout)) } catch { return }
+        watchdog = Task { [weak self, stall] in
+            do { try await Task.sleep(for: .seconds(stall)) } catch { return }
             guard !Task.isCancelled, let self, self.generation == mine else { return }
             self.stop()
         }

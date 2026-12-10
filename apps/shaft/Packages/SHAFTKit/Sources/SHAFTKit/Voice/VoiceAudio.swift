@@ -189,9 +189,16 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             speechHeld = false
             speechToResume = false
             #if os(iOS)
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            if !playbackOnly {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
             #endif
         }
+    }
+
+    /// Speech was queued while a call holds the graph paused: it plays once the graph runs again.
+    func resumeSpeechLater() {
+        lock.withLock { if !speechHeld { speechToResume = true } }
     }
 
     /// Pause the speech player in place, or let it play on: at once, or with a call under way once the engine runs again.

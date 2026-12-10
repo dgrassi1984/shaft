@@ -88,6 +88,59 @@ final class ServerSpeechTests: XCTestCase {
         }
     }
 
+    /// Bug (review, 2026-12-10): the wait for a sentence ran while the one before it still played, so a server a little
+    /// slower than its patience lost its voice with nobody having waited.
+    func testTheWaitForASentenceCountsOnlySilence() async throws {
+        let server = StubServer { request in
+            var answer = Self.audio()
+            if (request.json?["text"] as? String) == "Lungo." {
+                answer.pieces = Array(repeating: Data(repeating: 0, count: 4800), count: 15)      // a second and a half
+            } else {
+                answer.beforeReply = { try? await Task.sleep(for: .seconds(1)) }
+            }
+            return answer
+        }
+        let (output, graph) = try await output(server, patience: 0.5)
+        defer { graph.stop() }
+        let failures = Events(), events = Events()
+        output.onServerFailure = { failures.add("failed") }
+        speak(output, 1, "Lungo.", events)
+        speak(output, 2, "Ciao.", events)
+        try await wait(15) { events.values.count == 4 }
+        XCTAssertEqual(events.values, ["start 1", "finish 1", "start 2", "finish 2"])
+        XCTAssertEqual(failures.values, [])
+    }
+
+    /// A long reply is rendered a few sentences ahead, not whole.
+    func testOnlyAFewSentencesAreAskedForAhead() async throws {
+        let server = StubServer { _ in Self.audio() }
+        let (output, graph) = try await output(server)
+        defer { graph.stop() }
+        output.hold(true)
+        let events = Events()
+        for id in 1...9 { speak(output, id, "Frase.", events) }
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(server.requests.filter { $0.path == Self.path }.count, EngineSpeechOutput.ahead)
+        output.hold(false)
+        try await wait(20) { events.values.count == 18 }
+        XCTAssertEqual(events.values.last, "finish 9")
+    }
+
+    /// Bug (review, 2026-12-10): speech that came during a call counted as played.
+    func testSpeechThatComesDuringACallIsPlayedAfterIt() async throws {
+        let server = StubServer { _ in Self.audio() }
+        let (output, graph) = try await output(server)
+        defer { graph.stop() }
+        let events = Events()
+        speak(output, 1, "Ciao.", events)
+        graph.interruptionBegan()
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertFalse(events.values.contains("finish 1"), "\(events.values)")
+        graph.interruptionEnded(shouldResume: true)
+        try await wait(10) { events.values.contains("finish 1") }
+        XCTAssertEqual(events.values, ["start 1", "finish 1"])
+    }
+
     func testAnAudioCutShortEndsTheSentenceAndTheNextIsSpoken() async throws {
         let events = Events()
         let server = StubServer { request in

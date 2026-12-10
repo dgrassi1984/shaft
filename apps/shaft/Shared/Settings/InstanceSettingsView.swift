@@ -1328,6 +1328,7 @@ private struct VoiceSettingsSection: View {
                 errorRow(SettingField.voiceMode.rawValue)
             }
             .task {
+                await load()                                  // shown at once: listing this device's voices can take long
                 await VoiceReporter.report(client: client)
                 await load()
             }

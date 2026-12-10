@@ -46,7 +46,15 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     /// A server that has sent nothing for this long does not hold the sentence back: this device says it.
     private let serverPatience: TimeInterval
     /// Two sentences in a row it could not say: this device speaks for this long before it is asked again.
-    static let serverRest: TimeInterval = 30
+    static let serverRest: TimeInterval = 10
+    /// A sentence of the server's that stops coming for this long ends there.
+    static let serverStall: TimeInterval = 6
+    /// False for a preview: another voice would pass for the one being tried.
+    private let standsIn: Bool
+    /// Runs when the server could not speak a sentence.
+    var onServerFailure: (@Sendable () -> Void)?
+    /// Sentences rendered ahead of the one playing: a long reply is not all held in memory.
+    static let ahead = 4
     /// Runs after each piece of speech played.
     var onPlayed: (@Sendable () -> Void)?
 
@@ -54,13 +62,15 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         self.graph = graph
         self.client = client
         self.serverPatience = serverPatience
+        standsIn = true
     }
 
     /// Speaks in `server`'s voice, with `standIn` for what it cannot say.
-    init(graph: VoiceAudioGraph, server: ServerSpeech, standIn: AVSpeechSynthesisVoice?) {
+    init(graph: VoiceAudioGraph, server: ServerSpeech, standIn: AVSpeechSynthesisVoice?, patience: TimeInterval) {
         self.graph = graph
         client = nil
-        serverPatience = 2.5
+        serverPatience = patience
+        standsIn = standIn != nil
         self.server = server
         voice = standIn
     }
@@ -157,10 +167,10 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     /// Render the next utterance, if none is rendering.
     private func renderNext() {
         if items.contains(where: { $0.rendering }) { return }
-        guard let index = items.firstIndex(where: { !$0.rendered }) else { return }
+        guard let index = items.firstIndex(where: { !$0.rendered }), index < Self.ahead else { return }
         items[index].rendering = true
         converter = nil
-        if let server, VoiceClock.now() >= serverRestsUntil {
+        if let server, VoiceClock.now() >= serverRestsUntil || !standsIn {
             renderOnServer(items[index], with: server)
         } else {
             renderHere(items[index])
@@ -189,10 +199,24 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             self.queue.async { [failed] in self.serverEnded(item, failed: failed, generation: current) }
         }
         serverTask = task
-        queue.asyncAfter(deadline: .now() + serverPatience) { [weak self] in
-            guard let self, current == self.generation, self.rendersOnServer(item.id), !self.serverAnswered else { return }
+        watch(item, waited: 0, task: task, generation: current)
+    }
+
+    /// How often the wait for the server is looked at.
+    private static let watchEvery: TimeInterval = 0.1
+
+    /// Give up on the server once its silence has been heard for too long: `serverPatience` before a sentence,
+    /// `serverStall` inside one. What was queued before still playing, or the speech held, is no silence.
+    private func watch(_ item: Item, waited: TimeInterval, task: Task<Void, Never>, generation: Int) {
+        queue.asyncAfter(deadline: .now() + Self.watchEvery) { [weak self] in
+            guard let self, generation == self.generation, self.rendersOnServer(item.id) else { return }
+            let silent = self.onPlayer.isEmpty && !self.held && !self.graph.isInterrupted
+            let waited = silent ? waited + Self.watchEvery : 0
+            guard waited >= (self.serverAnswered ? Self.serverStall : self.serverPatience) else {
+                return self.watch(item, waited: waited, task: task, generation: generation)
+            }
             task.cancel()
-            self.serverEnded(item, failed: true, generation: current)
+            self.serverEnded(item, failed: true, generation: generation)
         }
     }
 
@@ -206,7 +230,8 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         serverTask = nil
         serverFailures = failed ? serverFailures + 1 : 0
         if serverFailures >= 2 { serverRestsUntil = VoiceClock.now() + Self.serverRest }
-        if failed && !serverAnswered {
+        if failed, let onServerFailure { callbacks.async { onServerFailure() } }
+        if failed && !serverAnswered && standsIn {
             renderHere(item)
         } else {
             endRendering(generation: generation)
@@ -252,7 +277,8 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     /// under it, the buffer counts as played: there is nothing to play it on.
     private func enqueue(_ pcm: AVAudioPCMBuffer, index: Int, generation: Int) {
         items[index].scheduled += 1
-        guard graph.isRunning else {
+        let running = graph.isRunning
+        guard running || graph.isInterrupted else {
             items[index].played += 1
             return
         }
@@ -262,7 +288,11 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             guard let self else { return }
             self.queue.async { self.played(generation: generation) }
         }
-        if !held && !player.isPlaying { player.play() }
+        if !running {
+            graph.resumeSpeechLater()                 // a call: the sentence goes on after it
+        } else if !held && !player.isPlaying {
+            player.play()
+        }
     }
 
     /// An empty buffer (the end of an utterance) as is, else a copy of the synthesizer's buffer.
@@ -302,6 +332,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             guard head.rendered, head.played == head.scheduled else { return }
             items.removeFirst()
             callbacks.async { head.onFinish(head.id) }
+            renderNext()
         }
     }
 }

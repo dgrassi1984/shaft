@@ -20,6 +20,8 @@ struct VoicePicker: View {
     @State private var server: [VoicesResponse.AvailableVoice] = []
     @State private var current: String?
     @State private var loaded = false
+    /// This device's own voices are known.
+    @State private var listed = false
     @State private var loadError: String?
     @State private var errors: [String: String] = [:]
     @State private var saving = false
@@ -38,10 +40,11 @@ struct VoicePicker: View {
             }
         }
         .task {
+            await load()                  // the server's voices first: listing this device's can take long
             installed = await InstalledVoices.report().filter {
                 $0.language.lowercased() == language.rawValue || $0.language.lowercased().hasPrefix(language.rawValue + "-")
             }
-            await load()
+            listed = true
         }
         .onDisappear { preview.stop() }
     }
@@ -60,7 +63,7 @@ struct VoicePicker: View {
                     } header: {
                         Text("From your SHAFT server")
                     } footer: {
-                        Text("The server's Mac speaks, the same on every device. A voice of this device stands in when it cannot.")
+                        Text("The server's Mac speaks, the same on every device. A voice of this device stands in when it cannot. The first preview can take some seconds.")
                     }
                 }
                 ForEach(["premium", "enhanced", "default"], id: \.self) { quality in
@@ -71,7 +74,9 @@ struct VoicePicker: View {
                         }
                     }
                 }
-                if installed.isEmpty && server.isEmpty {
+                if !listed {
+                    ProgressView("Loading this device's voices…")
+                } else if installed.isEmpty && server.isEmpty {
                     Text("No voices for this language are installed.").foregroundStyle(Color.textSecondary)
                 }
                 Section {} footer: {
@@ -111,6 +116,9 @@ struct VoicePicker: View {
             }
             if let error = errors[voice.identifier] {
                 Text(error).font(.footnote).foregroundStyle(Color.warning)
+            } else if preview.failed == voice.identifier {
+                Text("The server could not speak just now. Try again in a moment.")
+                    .font(.footnote).foregroundStyle(Color.warning)
             }
         }
     }
@@ -147,6 +155,8 @@ private final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private let serverSynth = SystemReadAloudSynth()
     private(set) var identifier: String?
+    /// The voice the server could not preview.
+    private(set) var failed: String?
 
     override init() {
         super.init()
@@ -161,7 +171,9 @@ private final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
         if let server = ServerSpeech(client: client, voice: voice.identifier) {
             identifier = voice.identifier
             serverSynth.speak([sample], server: server, voice: nil, onProgress: {}, onFinish: { [weak self] in
-                if self?.identifier == voice.identifier { self?.identifier = nil }
+                guard let self, self.identifier == voice.identifier else { return }
+                self.identifier = nil
+                if self.serverSynth.serverFailed { self.failed = voice.identifier }
             })
             return
         }
@@ -174,13 +186,14 @@ private final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
 
     func stop() {
         identifier = nil
+        failed = nil
         synthesizer.stopSpeaking(at: .immediate)
         serverSynth.stop()
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in
-            guard let self, !self.synthesizer.isSpeaking else { return }
+            guard let self, !self.synthesizer.isSpeaking, self.identifier?.hasPrefix("server:") != true else { return }
             self.identifier = nil
         }
     }

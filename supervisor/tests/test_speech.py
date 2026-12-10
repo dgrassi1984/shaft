@@ -39,6 +39,8 @@ def output(kind, payload=b""):
     sys.stdout.buffer.write(struct.pack("!cI", kind, len(payload)) + payload)
     sys.stdout.buffer.flush()
 
+while (root / "loading").exists():
+    time.sleep(0.01)
 output(b"R", (24000).to_bytes(4, "big"))
 for line in sys.stdin.buffer:
     req = json.loads(line)
@@ -270,6 +272,19 @@ class SpeechTest(unittest.TestCase):
         with mock.patch.object(speech, "STALL_S", 0.01):
             response = self.post("slow")
         self.assertEqual(response.status, 200, response.body)
+
+    def test_a_client_leaving_while_the_model_loads_does_not_start_it_again(self):
+        """Bug (review, 2026-12-10): the app gives up on a sentence after some seconds; each time the loading engine
+        was killed, so a model that loads in fifteen never did."""
+        (self.root / "loading").touch()
+        with self.assertRaises(speech.Disconnected):
+            polls = iter([False] * 3)
+            next(speech.stream(POCKET, "Ciao.", lambda: next(polls, True)))
+        proc = self.pocket.proc
+        self.assertIsNotNone(proc)
+        (self.root / "loading").unlink()
+        self.assertEqual(list(self.post().stream), [CHUNK])
+        self.assertIs(self.pocket.proc, proc)
 
     def test_the_engines_get_none_of_the_services_environment(self):
         with mock.patch.dict("os.environ", {"SHAFT_API_KEY": "secret"}):

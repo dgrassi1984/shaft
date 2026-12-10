@@ -217,6 +217,7 @@ class Manager:
 class Pocket(Manager):
     def launch(self):
         self.rate = None
+        self.sending = self.can_cancel = False
         self.pending = bytearray()
         proc = subprocess.Popen([str(VENV / "bin" / "python"), "-m", "supervisor.speech_worker"],
                                 cwd=core.PROJECT, env=_env(),
@@ -256,12 +257,13 @@ class Pocket(Manager):
         return kind, data
 
     def audio(self, proc, name, text, check):
-        self.can_cancel = False
+        self.sending = self.can_cancel = False
         if self.rate is None:
             kind, data = self._frame(proc, check)
             if kind != b"R" or len(data) != 4 or int.from_bytes(data, "big") == 0:
                 raise Unavailable("The Pocket worker could not load its model.")
             self.rate = int.from_bytes(data, "big")
+        self.sending = True
         self._send(proc, {"voice": name, "text": text}, check)
         self.can_cancel = True
         while True:
@@ -273,6 +275,8 @@ class Pocket(Manager):
             yield self.rate, data
 
     def cancel(self, proc):
+        if not self.sending:       # the client left while the model loads: it goes on loading for the next one
+            return proc.poll() is None
         if not self.can_cancel:
             return False
         deadline = time.monotonic() + 1
@@ -430,7 +434,7 @@ class Zonos(Manager):
     def cancel(self, proc):
         """A server that loads in ten seconds outlives the sentences it is interrupted in."""
         if not self.loaded:
-            return False
+            return proc.poll() is None       # it goes on loading for the next one
         self.reader.join(2)
         return not self.reader.is_alive()
 
