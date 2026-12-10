@@ -455,7 +455,8 @@ def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wa
     held = _Held(name, kind)
     held.acquire(wait_lock)
     try:
-        run = partial(_run, name, root, kind, agent_args, interactive, output, driver, held=held, talk_id=talk_id)
+        run = partial(_run_begun, name, held, partial(_run, name, root, kind, agent_args, interactive, output, driver,
+                                                      held=held, talk_id=talk_id))
         return _run_sleep(name, root, run) if kind == "sleep" and not interactive and not driver else run()
     except RunRefused as e:
         return _refused(name, e)
@@ -476,6 +477,50 @@ def _second_judge_later() -> None:
 
 
 PAUSABLE = ("live", "sleep", "reflect")   # autonomous runs a conversation pauses at once
+
+
+class _NotBegun(Exception):
+    """A reply to the operator needs the instance and this autonomous run was still preparing: it has been ended."""
+
+
+def _asks_broker(root: Path) -> bool:
+    """Whether the agent about to start in `root` asks the broker for its model's answers; unknown counts as no."""
+    try:
+        url = core.config_values(safe_read(root, "config.env")).get("LLM_BASE_URL", "")
+    except (OSError, UnsafePath, ValueError):
+        return False
+    return url.strip("'") == "broker"
+
+
+def _unbegun(proc, via_broker: bool, broker) -> bool:
+    """Whether a run is still preparing: it has asked its broker for no model answer and no tool, so it has done
+    nothing yet but read. Known only where the model is asked through the broker (`via_broker`); a run on a local
+    model server works out of its sight and is paused the usual way."""
+    return via_broker and broker.begun is False and proc.poll() is None
+
+
+def _run_begun(name: str, held: _Held, run) -> int:
+    """run(), started again from the beginning, with a launch of its own, each time a reply to the operator needs the
+    instance before the run has begun. An agent acknowledges a pause only between its steps, and the preparation
+    before the first one, half a minute on a quiet Mac, took 15 minutes on a busy one: a question waited all of them
+    (2026-12-10). Nothing is lost but the reading, done again with the conversation in it. While the operator has the
+    instance paused the run does not come back: `shaft kill` found nothing left to end."""
+    while True:
+        try:
+            return run()
+        except _NotBegun:
+            t0 = time.monotonic()
+            log(f"{name}: {held.kind} was still preparing — ended for a reply to the operator, it starts again after it")
+            held.release()
+            while replying(name):
+                time.sleep(1)
+            held.acquire(wait=True)
+            if core.paused(name):
+                log(f"{name}: {held.kind} does not start again: the instance is paused")
+                return 130   # interrupted: a sleep that did not happen is no success
+            log(f"{name}: {held.kind} starts again after {time.monotonic() - t0:.0f}s")
+
+
 MEASURING = "measure"   # the holder's kind while the supervisor measures a finished cycle: it lends the instance to a
                         # reply (_YieldToReplies) and is never asked to yield — a yield flag left by a reply would
                         # end the next cycle at its first turn
@@ -1190,6 +1235,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     # every wake of the instance, the due promises' among them, was skipped for nine hours.
     budget = (CYCLE_TIMEOUT_S if driver and kind == "api" else None) if interactive else (
         SLEEP_TIMEOUT_S if kind == "sleep" else CYCLE_TIMEOUT_S)
+    via_broker = _asks_broker(root)
     broker, cmd, env = _launch(name, root, kind, agent_args, budget, run["before"].get("code"), talk_id=talk_id)
     run["deadline"] = float(env["SHAFT_DEADLINE"]) if env.get("SHAFT_DEADLINE") else None
     # In a conversation Ctrl-C belongs to the agent (it ends the talk and writes its journal
@@ -1239,6 +1285,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                     if ends is not None and time.monotonic() > ends:
                         raise subprocess.TimeoutExpired(cmd, budget)
                     if pausable and replying(name):
+                        if _unbegun(proc, via_broker, broker):
+                            raise _NotBegun
                         paused = _pause(name, root, kind, proc, held, run, broker, until=ends)
                         ends = ends + paused if ends is not None else None
             finally:
