@@ -134,6 +134,12 @@ public final class VoiceSession {
         post.yield(.submit(at: VoiceClock.now()))
     }
 
+    /// Add: what you say next goes to the reply under way, without stopping it.
+    public func add() {
+        guard !ended, !muted else { return }
+        post.yield(.add(at: VoiceClock.now()))
+    }
+
     /// Send on a pause, or only on Send, from now on.
     public func setAutoSend(_ on: Bool) {
         guard !ended else { return }
@@ -194,6 +200,8 @@ public final class VoiceSession {
                 sounds.earcon(s)
             case .send(let text):
                 send(text)
+            case .sendAddition(let text):
+                send(text, adding: true)
             case .stopReply:
                 stopReply()
             case .followNext:
@@ -206,6 +214,8 @@ public final class VoiceSession {
                              onFinish: { post.yield(.speechFinished(id: $0, at: VoiceClock.now())) })
             case .stopSpeaking:
                 speech.stopAll()
+            case .holdSpeaking(let on):
+                speech.hold(on)
             case .workingSound(let on):
                 sounds.working(on)
             case .waitingSound(let on):
@@ -224,13 +234,12 @@ public final class VoiceSession {
 
     // MARK: The server
 
-    private func send(_ text: String) {
+    private func send(_ text: String, adding: Bool = false) {
         let message = OutgoingMessage(text: text, mode: .now, voice: true, cid: cid)
-        let following = follow != nil
-        if following { interjected = true }
+        if follow != nil && !adding { interjected = true }
         let post = post
         let before = serverStep
-        decided += 1
+        if !adding { decided += 1 }            // an addition supersedes nothing: the reply it joins is still followed
         let mine = decided
         serverStep = Task { [client, instance] in      // on the main actor, as this method
             await before?.value
@@ -238,11 +247,21 @@ public final class VoiceSession {
                 let answer = try await client.send(instance, message)
                 if let chat = answer.chat { self.chat = chat }
                 post.yield(.sendAnswered(said: answer.said, at: VoiceClock.now()))
+                if adding {
+                    // Which reply took it only the server knows; one that ended before reading it is followed by
+                    // another, which answers it.
+                    guard !self.ended, mine == self.decided else { return }
+                    self.interjected = true
+                    if self.follow == nil { self.followReply(fresh: false) }
+                    return
+                }
                 // The send starts the reply before it answers (§6.1): follow it now, unless the reply already
                 // followed takes this turn as an interjection, or a later stop or send superseded it.
                 if !self.ended, self.follow == nil, mine == self.decided { self.followReply(fresh: true) }
             } catch {
-                if mine == self.decided {
+                if adding {
+                    post.yield(.additionFailed(message: Self.describe(error), at: VoiceClock.now()))
+                } else if mine == self.decided {
                     post.yield(.sendFailed(message: Self.describe(error), at: VoiceClock.now()))
                 }
             }
@@ -302,10 +321,9 @@ public final class VoiceSession {
             post.yield(.streamClosed(message: nil, at: VoiceClock.now()))
             guard let self else { return }
             self.follow = nil
-            if sawEnd, self.interjected, !self.ended {
-                self.interjected = false
-                self.followReply(fresh: false)
-            }
+            // As long as replies keep coming: each may have ended before it read what was said during it.
+            if events == 0 { self.interjected = false }
+            if sawEnd, self.interjected, !self.ended { self.followReply(fresh: false) }
         }
     }
 

@@ -34,6 +34,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private var converter: PCMStreamConverter?
     private var voice: AVSpeechSynthesisVoice?
     private var generation = 0
+    private var held = false
 
     public init(graph: VoiceAudioGraph) {
         self.graph = graph
@@ -104,6 +105,15 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         }
     }
 
+    public func hold(_ on: Bool) {
+        queue.sync { [self] in
+            guard on != held else { return }
+            held = on
+            graph.holdSpeech(on)
+            if !on { settle() }                // an utterance rendered meanwhile begins now
+        }
+    }
+
     // MARK: - On the queue
 
     /// Render the next utterance, if none is rendering.
@@ -155,7 +165,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             guard let self else { return }
             self.queue.async { self.played(generation: generation) }
         }
-        if !player.isPlaying { player.play() }
+        if !held && !player.isPlaying { player.play() }
     }
 
     /// An empty buffer (the end of an utterance) as is, else a copy of the synthesizer's buffer.
@@ -185,8 +195,9 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         while let head = items.first {
             if !head.started {
                 let firstOnPlayer = onPlayer.first == head.id
-                let empty = head.rendered && head.scheduled == 0
-                guard firstOnPlayer || empty else { return }
+                // Rendered to nothing, or while the engine was down: there is nothing of it left to play.
+                let empty = head.rendered && head.played == head.scheduled
+                guard (firstOnPlayer && !held) || empty else { return }
                 items[0].started = true
                 callbacks.async { head.onStart(head.id) }
             }

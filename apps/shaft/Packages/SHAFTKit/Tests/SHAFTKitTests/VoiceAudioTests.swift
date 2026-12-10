@@ -138,6 +138,37 @@ final class VoiceAudioTests: XCTestCase {
         XCTAssertGreaterThan(rms(tap.slice(from: 0)[...]), 0.001)
     }
 
+    /// Bugs guarded (review, 2026-12-10): a sentence rendered while held said it had started; one let go during a call
+    /// stayed silent for good, and the session never listened again.
+    func testHeldSpeechStartsWhenLetGoEvenIfACallCameMeanwhile() async throws {
+        let graph = VoiceAudioGraph(silent: true)
+        try graph.start()
+        defer { graph.stop() }
+        let output = EngineSpeechOutput(graph: graph)
+        let events = Recorder<SpeechEvent>()
+        func speak(_ id: Int) {
+            output.speak(id: id, text: "A short sentence.", onStart: { events.add(.start($0)) },
+                         onFinish: { events.add(.finish($0)) })
+        }
+        output.hold(true)
+        speak(1)
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertEqual(events.values, [], "nothing starts while held")
+        output.hold(false)
+        let first = await waitUntil(20) { events.values == [.start(1), .finish(1)] }
+        XCTAssertTrue(first, "\(events.values)")
+
+        speak(2)
+        let playing = await waitUntil(20) { events.values.contains(.start(2)) }
+        XCTAssertTrue(playing)
+        output.hold(true)
+        graph.interruptionBegan()
+        output.hold(false)
+        graph.interruptionEnded(shouldResume: true)
+        let second = await waitUntil(20) { events.values.last == .finish(2) }
+        XCTAssertTrue(second, "\(events.values)")
+    }
+
     func testStopAllFinishesTheCurrentAndQueuedUtterancesAndDropsTheirStart() async throws {
         let graph = VoiceAudioGraph(silent: true)
         try graph.start()

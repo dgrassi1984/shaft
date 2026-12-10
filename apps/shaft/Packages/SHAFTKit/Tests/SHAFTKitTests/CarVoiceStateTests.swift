@@ -37,6 +37,8 @@ struct CarVoiceStateTests {
         #expect(CarVoiceState.muted.canMute)
         // Send only while it listens: it hears nothing while muted, and talking over it is the barge-in.
         #expect(CarVoiceState.allCases.filter(\.canSend) == [.listening])
+        // Add in the other two: a state has room for one of them beside Mute and End.
+        #expect(CarVoiceState.allCases.filter(\.canAdd) == [.thinking, .speaking])
     }
 
     @Test func onlyVoiceInstancesInServerOrder() throws {
