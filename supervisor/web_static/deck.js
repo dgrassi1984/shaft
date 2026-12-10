@@ -817,7 +817,7 @@
     }
     const active = editor;
     editor = null;
-    ui.app.classList.remove("is-typing");
+    ui.app?.classList.remove("is-typing");
     const {el, key, slide, path, base, before} = active;
     let changed = false;
     if (path !== undefined) {
