@@ -385,8 +385,11 @@ class SpeechTest(unittest.TestCase):
         response = self.post("Hello", ZONOS)
         next(response.stream)
         proc = self.zonos.proc
+        # the reader sits in a full queue, as behind a slow client: closing lets it go (review, 2026-12-10)
         threading.Timer(0.2, fake.release.set).start()
+        closed = time.monotonic()
         response.stream.close()
+        self.assertLess(time.monotonic() - closed, 1.5)
         self.assertIs(self.zonos.proc, proc)
         self.assertEqual(self.post("Hello", ZONOS).status, 200)
 

@@ -156,9 +156,10 @@ class Manager:
 
     def stream(self, name, text, marker, gone):
         """Yield the sample rate once a first PCM chunk exists, then yield PCM until EOF."""
-        waiting_until = time.monotonic() + WAIT_S
+        arrived = time.monotonic()
         while not gone():
-            remaining = waiting_until - time.monotonic()
+            # Behind a warm-up that still loads the model, what is waited for is the load.
+            remaining = arrived + (WAIT_S if self.loaded else LOAD_S) - time.monotonic()
             if remaining <= 0:
                 raise Unavailable("The speech engine is busy.")
             if self.slot.acquire(timeout=min(POLL_S, remaining)):
@@ -166,7 +167,7 @@ class Manager:
         else:
             raise Disconnected
 
-        proc = None
+        proc = audio = None
         started = False
         deadline = time.monotonic() + STALL_S
 
@@ -184,7 +185,8 @@ class Manager:
             if not self.loaded:
                 deadline = time.monotonic() + LOAD_S
             # Backends use this check while waiting for input, including before the first chunk.
-            for rate, pcm in self.audio(proc, name, text, check):
+            audio = self.audio(proc, name, text, check)
+            for rate, pcm in audio:
                 deadline = time.monotonic() + STALL_S
                 if not started:
                     started = self.loaded = True
@@ -193,6 +195,8 @@ class Manager:
             if not started:
                 raise Unavailable("The speech engine returned no audio.")
         except (Disconnected, GeneratorExit):
+            if audio is not None:
+                audio.close()            # its reader lets go first: cancel waits for that
             if proc is not None and not self.cancel(proc):
                 self.stop()
             if not started:

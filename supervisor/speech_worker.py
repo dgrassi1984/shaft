@@ -12,17 +12,19 @@ import threading
 def _watch_parent(requests=None):
     """Read cancel while the model is working. EOF also stops a worker whose parent was killed."""
     stop = None
-    for line in sys.stdin.buffer:
-        if requests is None:
-            continue
-        data = json.loads(line)
-        if data.get("cancel"):
-            if stop is not None:
-                stop.set()
-        else:
-            stop = threading.Event()
-            requests.put((data, stop))
-    os._exit(0)
+    try:
+        for line in sys.stdin.buffer:
+            if requests is None:
+                continue
+            data = json.loads(line)
+            if data.get("cancel"):
+                if stop is not None:
+                    stop.set()
+            else:
+                stop = threading.Event()
+                requests.put((data, stop))
+    finally:                     # also on a line cut short by the service's end
+        os._exit(0)
 
 
 def _pocket():
