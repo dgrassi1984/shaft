@@ -357,7 +357,7 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
     .deck-bar .deck-arrow, .deck-count { min-width: 32px; }
     .deck-count { font-size: 12px; }
   }
-  @media (width < 760px), (pointer: coarse) {
+  @media (width < 760px) {
     :scope[data-mode="edit"]:has(> .deck-tools:not([hidden])) {
       grid-template: "stage" minmax(0, 1fr) "tools" auto "rail" auto "bar" auto / minmax(0, 1fr);
     }
@@ -366,11 +366,14 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
     }
     :scope[data-mode="edit"]:has(> .deck-tools:not([hidden])) .deck-rail { flex-direction: row; }
     :scope[data-mode="edit"]:has(> .deck-tools:not([hidden])) .deck-thumbnail-wrap { width: 105px; }
-    .deck-tools { position: static; grid-area: tools; border-radius: 0; }
+    .deck-tools { position: static; grid-area: tools; border-radius: 0; min-height: 54px; }
+    .deck-tools.is-idle { visibility: hidden; }
     .deck-tools .deck-arrange { display: none; }
-    .deck-tools button, .deck-slide-menu { min-height: 44px; }
   }
   @media (pointer: coarse) {
+    .deck-tools button, .deck-slide-menu { min-height: 44px; }
+    .deck-stage.can-drag { touch-action: none; }
+    .deck-resize { width: 22px; height: 22px; }
     .deck-object-comment, .deck-pin { min-height: 44px; }
     .deck-pin { min-width: 44px; }
   }

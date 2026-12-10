@@ -505,7 +505,8 @@
     flight: null, timer: null, serial: 0, reason: "", saved: false, dirty: false,
   };
   let editor, chartEdit, gesture, slideAnchor, draggedSlides;
-  const small = () => matchMedia("(width < 760px), (pointer: coarse)").matches;
+  const small = () => matchMedia("(width < 760px)").matches;          // the tools in a row of their own
+  const phone = () => matchMedia("(width < 760px) and (pointer: coarse)").matches;     // no moving or resizing there
   const editable = () => model.can.edit && model.mode === "edit";
 
   const slideTitles = new WeakMap();
@@ -973,12 +974,14 @@
 
   function dragPointer(event) {
     if (event.type === "pointerdown") {
-      if (!editable() || editor || small() || event.pointerType === "touch" || event.button !== 0) return false;
+      if (!editable() || editor || phone() || event.button !== 0) return false;
       const handle = event.target.dataset.handle;
       if (!handle && (event.target.closest("button, a") || !ui.current.root?.contains(event.target))) return false;
       const target = handle ? selectedElement() : meaningful(ui.current.root, event.target);
       if (!target) return false;
-      gesture = {target, handle, id: event.pointerId, x: event.clientX, y: event.clientY,
+      // A finger moves only what is already selected: on anything else it swipes to the next slide.
+      if (event.pointerType === "touch" && !handle && !selectedElement()?.contains(event.target)) return false;
+      gesture = {target: event.pointerType === "touch" ? selectedElement() : target, handle, id: event.pointerId, x: event.clientX, y: event.clientY,
         geometry: geometry(target), style: target.getAttribute("style")};
       return false;
     }
@@ -1235,8 +1238,12 @@
 
   function placeEditorTools(selected, box, canvas) {
     const visible = editable() && selected && !ui.outline.hidden;
-    ui.tools.hidden = !visible;
-    ui.handles.hidden = !visible || small() || Boolean(editor?.path !== undefined);
+    // On a narrow frame the tools have a row of their own. It is always there: a row that came with the selection moved
+    // the slide between the two clicks of a double click, which then landed on another object.
+    ui.tools.hidden = !visible && !(small() && editable());
+    ui.tools.classList.toggle("is-idle", !visible);
+    ui.stage.classList.toggle("can-drag", Boolean(visible) && !phone());
+    ui.handles.hidden = !visible || phone() || Boolean(editor?.path !== undefined);
     if (visible) {
       updateTools(selected);
       const {x, y, width, height} = bounds(selected, canvas);
@@ -2297,13 +2304,13 @@
           return;
         }
         if ((!command && key === "Delete") ||
-            (!small() && (command && key.toLowerCase() === "d" || !command && ["[", "]"].includes(key)))) {
+            (!phone() && (command && key.toLowerCase() === "d" || !command && ["[", "]"].includes(key)))) {
           event.preventDefault();
           changeObject(command ? "duplicate" : key === "Delete" ? "delete" : key === "[" ? "back" : "forward");
           return;
         }
         const nudge = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[key];
-        if (!command && nudge && !small()) {
+        if (!command && nudge && !phone()) {
           event.preventDefault();
           const unit = event.shiftKey ? 1 : 8;
           const {properties} = layoutChange(geometry(target), nudge[0] * unit, nudge[1] * unit);
