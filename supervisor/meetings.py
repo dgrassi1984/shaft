@@ -19,7 +19,8 @@ from uuid import UUID
 
 from . import core
 
-CHUNK_SIZE = 8_388_608
+CHUNK_SIZE = 2_097_152
+MAX_CHUNK_SIZE = 8_388_608  # Existing uploads keep the chunk_size in their metadata.
 SIDECAR_LIMIT = 65_536
 COPY_SIZE = 256 * 1024
 ID = r"m-[0-9]{8}-[0-9]{4}-[0-9a-f]{4}"
@@ -390,7 +391,12 @@ def put_chunk(meeting_id: str, index: int, source, length: int) -> list[int]:
             raise TooLarge(f"A chunk can be at most {metadata['chunk_size']} bytes.")
         if index < 0 or length < 0:
             raise Invalid("Chunk index and length must be non-negative.")
-        with _atomic_output(folder / "upload" / str(index)) as out:
+        upload = folder / "upload"
+        fd, name = tempfile.mkstemp(dir=upload, prefix=".tmp-")
+    tmp = Path(name)
+    try:
+        # A slow body must not hold up meeting requests. Only complete chunks get numbered names.
+        with os.fdopen(fd, "wb") as out:
             remaining = length
             while remaining:
                 block = source.read(min(remaining, COPY_SIZE))
@@ -398,9 +404,20 @@ def put_chunk(meeting_id: str, index: int, source, length: int) -> list[int]:
                     raise Invalid("The chunk ended before its declared length.")
                 out.write(block)
                 remaining -= len(block)
-        metadata["chunks_received"] = _received(folder)
-        _save(folder, metadata)
-        return metadata["chunks_received"]
+        with _locked(meeting_id) as (folder, metadata):
+            if metadata["state"] != "uploading":
+                raise Conflict("This meeting is no longer uploading.")
+            os.replace(tmp, upload / str(index))
+            metadata["chunks_received"] = _received(folder)
+            _save(folder, metadata)
+            return metadata["chunks_received"]
+    except BaseException:
+        # Serialize unlink with finish removing upload/. Delete cleans up the moved directory itself.
+        with _locked(meeting_id) as (_, metadata):
+            tmp.unlink(missing_ok=True)
+            if metadata["state"] != "uploading":
+                raise Conflict("This meeting is no longer uploading.") from None
+        raise
 
 
 def _assemble(path: Path, parts, *, expected: tuple[int, str] | None = None) -> tuple[int, str]:
