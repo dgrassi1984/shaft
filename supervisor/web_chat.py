@@ -705,7 +705,7 @@ def reply_of(chat: dict | None) -> dict | None:
     if not chat or chat.get("state") != "replying":
         return None
     r = chat.get("reply") or {}
-    relay = _relays.get(chat["id"])
+    relay = _relays.get(chat.get("id", ""))
     watch = ({"stream_id": relay.id, "watch_mids": relay.watch_mids}
              if relay and relay.watch_mids and relay.ended is None else {})
     return {"started": r.get("started") or "", "activity": list(r.get("activity") or []),
