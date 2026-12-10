@@ -417,8 +417,15 @@ def _launch(name: str, versioned: bool) -> Response:
 def _secured(r: Response) -> Response:
     # An artifact's page (_artifact) keeps its own policy, a sandbox that lets it reach nothing, and is framed by the
     # artifacts tab of this origin; every other answer is this site's own page under CSP, framed by no one.
-    own = r.headers.get("Content-Security-Policy") == ARTIFACT_CSP
-    r.headers.update({"Content-Security-Policy": ARTIFACT_CSP if own else CSP, "X-Content-Type-Options": "nosniff",
+    policy = r.headers.get("Content-Security-Policy")
+    own = policy == ARTIFACT_CSP
+    if policy and not own and policy.startswith("sandbox allow-scripts allow-modals;"):
+        from . import deck
+        try:
+            own = policy == deck.header_policy()
+        except deck.Refused:
+            pass
+    r.headers.update({"Content-Security-Policy": policy if own else CSP, "X-Content-Type-Options": "nosniff",
                       "Referrer-Policy": "no-referrer", "X-Frame-Options": "SAMEORIGIN" if own else "DENY",
                       # a page open since before an update compares this with its own scripts' version
                       "X-Shaft-Static": web_pages.STATIC_VERSION})
@@ -978,6 +985,11 @@ def _get(req: Request, csrf: str) -> Response | None:
         if m[1] not in names:
             return None
         return _html(200, v.instance_live(_live(m[1]), panel.instance_detail(m[1])))
+    if m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/deck(/image)?", path):
+        from . import app_api
+        if m[1] not in names:
+            return app_api.error(404, "not_found", f"No instance named {m[1]}.")
+        return app_api.deck_data(m[1], qs, image=bool(m[2]))
     if m := INSTANCE_PAGE.match(path):
         name, tab = m["name"], m["tab"] or ""
         if name not in names:
@@ -1488,16 +1500,17 @@ def _artifact(name: str, qs: dict, dest: str) -> Response:
     (Sec-Fetch-Dest): opened as a tab of its own it could navigate that tab anywhere; in the tab's frame, without
     allow-top-navigation, it cannot reach the page around it. A download is an attachment that the browser saves
     instead of rendering, so it can be requested with any destination."""
-    from . import artifacts
+    from . import artifacts, deck
     download = qs.get("download") == "1"
     if not download and dest != "iframe":
         return Response(403, b"An artifact opens in the Artifacts tab of its instance, never on its own.",
                         {"Content-Type": "text/plain; charset=utf-8"})
     try:
         page = artifacts.page(name, qs.get("a", ""))
+        policy = deck.header_policy() if page["kind"] == "deck" else ARTIFACT_CSP
     except artifacts.Refused as e:
         return Response(404, str(e).encode(), {"Content-Type": "text/plain; charset=utf-8"})
-    headers = {"Content-Security-Policy": ARTIFACT_CSP}
+    headers = {"Content-Security-Policy": policy}
     if download:
         headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + urllib.parse.quote(page["slug"] + ".html", safe="")
     return _html(200, page["html"], headers)

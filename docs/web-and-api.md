@@ -576,7 +576,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Shortcuts, battery, key names),
   **Judge**, **Changes**, **Benchmarks**, **Cycles**,
   **Journal**, **Activity** (connections, plugins, jobs), with its actions and earlier chats.
-- **Artifacts** are interactive pages an instance makes and keeps up to date, such as a dashboard.
+- **Artifacts** are interactive pages an instance makes and keeps up to date, such as a dashboard. A folder with
+  `deck.json` is a [slide deck](decks.md).
   They appear in the chat drawer, at `/i/<name>/artifacts`, and in the apps' side panel. Each is a folder `notes/artifacts/<slug>/` (lowercase letters, digits, `-`, `_`):
   `index.html` (required; its `<title>` is the name shown), an optional `data.json`, and `.js` and `.css` files
   beside them. The supervisor (`supervisor/artifacts.py`) makes one self-contained page of it: each
@@ -945,6 +946,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | GET | `/overview`, `/i/<n>[/<tab>]`, `/costs`, `/messages`, `/messages/<file>` | Operator pages and instance tabs |
 | GET | `/i/<n>/files`, `/i/<n>/file`, `/i/<n>/transcript` | File browser, file download, and transcript detail |
 | GET | `/i/<n>/artifacts[?a=<slug>]`, `/i/<n>/artifact?a=<slug>`, `/fragment/artifacts/<n>?a=<slug>&part=list\|frame` | Artifacts tab, one artifact's sandboxed page (its own CSP; only as a frame of this site, `Sec-Fetch-Dest: iframe`), and the tab's two polled parts |
+| GET | `/i/<n>/deck?slug=<slug>`, `/i/<n>/deck/image?slug=<slug>&path=images/<file>` | Deck state and an individual image as JSON for the paired web UI |
 | GET | `/calendar/proposals` | Pending approval queue |
 | GET | `/reminders[?reminder=<id>]`, `/fragment/reminders[?reminder=<id>]` | Reminder page and its refreshed list |
 | GET | `/experiments`, `/trials`, `/trials/<n>/<id>` | Experiment and trial pages |

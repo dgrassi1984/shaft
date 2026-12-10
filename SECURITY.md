@@ -117,7 +117,10 @@ or Tailscale Funnel.
   link inside its own frame, so it can show you another site there; what it holds is its instance's, which the
   instance could send anywhere itself.
 
-  The supervisor adds one script of its own to every artifact page (`artifacts.SELECTION_JS`): it reports the text you
+  [Slide decks](docs/decks.md) filter instance markup and CSS. Their sandbox also allows modals, and their policy
+  permits only the supervisor runtime script by hash.
+
+  On interactive pages, the supervisor also adds `artifacts.SELECTION_JS`. It reports the text you
   select there, and up to 32 characters around it, to the page around the frame (`postMessage`) or to the apps' handler,
   so you can comment on that text. It sends nothing else and receives nothing; the web UI takes such a report only from
   one of its artifact frames, and both check only its shape (three strings within a comment anchor's limits). The

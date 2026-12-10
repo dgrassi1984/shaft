@@ -142,6 +142,7 @@ def _stamp(files: dict[str, os.stat_result]) -> tuple:
 def summary(name: str, s: str) -> dict | None:
     """One artifact: slug, title, mtime (its newest file), bytes, version (changes whenever anything it shows does),
     problems; None when there is no such artifact (no index.html). Assembled again only when a file changed."""
+    from . import deck
     s = slug(s)
     try:
         fd = _dir_fd(name, s)
@@ -149,8 +150,17 @@ def summary(name: str, s: str) -> dict | None:
         return None
     try:
         files = _files(fd)
+        is_deck = deck.is_deck(fd)
     finally:
         os.close(fd)
+    if is_deck:
+        try:
+            return deck.summary(name, s)
+        except deck.Missing:
+            return None
+        except (Refused, OSError) as e:
+            return {"slug": s, "title": s, "mtime": max((st.st_mtime for st in files.values()), default=0),
+                    "bytes": 0, "version": "refused", "problems": [str(e)], "kind": "deck"}
     if PAGE not in files:
         return None
     stamp = _stamp(files)
@@ -166,7 +176,7 @@ def summary(name: str, s: str) -> dict | None:
         title, version, problems, size = (s, "failed-" + hashlib.sha256(str(stamp).encode()).hexdigest()[:16],
                                           [f"cannot be shown: {type(e).__name__}: {e}"], 0)
     out = {"slug": s, "title": title, "mtime": max(st.st_mtime for st in files.values()), "bytes": size,
-           "version": version, "problems": problems}
+           "version": version, "problems": problems, "kind": "page"}
     _cache[(name, s)] = (stamp, out)
     return out
 
@@ -215,6 +225,7 @@ def changed(before: dict[str, str], now: list[dict]) -> list[dict]:
 def page(name: str, s: str) -> dict:
     """The artifact as one document: {slug, title, version, problems, html}. Refused when there is none or it cannot
     be shown (too big)."""
+    from . import deck
     s = slug(s)
     try:
         fd = _dir_fd(name, s)
@@ -222,12 +233,15 @@ def page(name: str, s: str) -> dict:
         raise Refused(f"{DIR}/{s}/ is not there (any more)") from None
     try:
         files = _files(fd)
+        is_deck = deck.is_deck(fd)
     finally:
         os.close(fd)
+    if is_deck:
+        return deck.page(name, s)
     if PAGE not in files:
         raise Refused(f"{DIR}/{s}/ has no {PAGE}")
     doc, title, version, problems = _assemble(name, s, files)
-    return {"slug": s, "title": title, "version": version, "problems": problems, "html": doc.decode()}
+    return {"slug": s, "title": title, "version": version, "problems": problems, "html": doc.decode(), "kind": "page"}
 
 
 def _inline_text(text: str, closing: str) -> str:

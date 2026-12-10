@@ -170,18 +170,20 @@ def pin_button(name: str, slug: str) -> Html:
 
 
 def artifact_frame(name: str, shown: dict | None, chosen: str) -> Html:
-    """The chosen artifact, polled on its own: its problems and a sandboxed frame whose address carries its version.
-    It changes only when that artifact does, so the page in the frame keeps what the operator did in it until then
-    (web.js data-poll replaces the content only when it differs)."""
+    """Poll the chosen artifact on its own. Decks keep the same frame address so the runtime can keep its place."""
     if not shown:
         return h('<p class="warn" role="status" data-art-missing="{s}">This artifact is not there any more'
                  '<span hidden data-art-last>: what shows is its last version</span>.</p>', s=chosen) if chosen else Html("")
     problems = (h('<div class="artprob" role="status"><p class="bad">{t} has problems:</p>{list}</div>',
                   t=shown["title"], list=lines(shown["problems"])) if shown["problems"] else Html(""))
-    return h('{problems}<iframe class="artifact" title="{t}" sandbox="allow-scripts" referrerpolicy="no-referrer" '
-             'src="/i/{n}/artifact?a={s}&amp;v={v}" data-art-instance="{instance}" data-art-slug="{slug}" '
-             'data-art-version="{v}"></iframe>',
-             problems=problems, t=shown["title"], n=q(name), s=q(shown["slug"]), v=shown["version"], instance=name, slug=shown["slug"])
+    deck = shown.get("kind") == "deck"
+    return h('{problems}<iframe class="artifact" title="{t}" sandbox="{sandbox}" referrerpolicy="no-referrer" '
+             'src="/i/{n}/artifact?a={s}{versioned}" data-art-instance="{instance}" data-art-slug="{slug}" '
+             'data-art-version="{v}"{kind}></iframe>',
+             problems=problems, t=shown["title"], n=q(name), s=q(shown["slug"]), v=shown["version"],
+             instance=name, slug=shown["slug"], sandbox="allow-scripts allow-modals" if deck else "allow-scripts",
+             versioned="" if deck else h("&amp;v={v}", v=shown["version"]),
+             kind=Html(' data-art-kind="deck"') if deck else "")
 
 
 def _artifact_poll(name: str, chosen: str, part: str, live: Html) -> Html:

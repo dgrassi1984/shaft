@@ -41,9 +41,7 @@ ARTIFACT = re.compile(r"notes/artifacts/([a-z0-9][a-z0-9_-]{0,63})/?")
 
 
 def is_artifact(doc: str) -> bool:
-    """A thread on an artifact: its `doc` is the artifact's folder, notes/artifacts/<slug>/ (never a document's path,
-    which ends in .md). Such a thread is on the whole artifact: its page runs sandboxed, so there is no selection to
-    anchor to."""
+    """Artifact threads use their folder as `doc`, so their anchors refer to displayed content."""
     return bool(ARTIFACT.fullmatch(doc or ""))
 
 
@@ -73,21 +71,41 @@ def _text(text: str) -> None:
         raise Refused(f"a comment needs text, at most {MAX_TEXT} characters")
 
 
-def _anchor(anchor: dict | None) -> None:
+def _anchor(anchor: dict | None, doc: str = "") -> dict | None:
     if anchor is None:
         return
     if not isinstance(anchor, dict):
         raise Refused("invalid anchor")
+    extra = anchor.keys() & {"slide", "el", "kind"}
+    if extra and not is_artifact(doc):
+        raise Refused("slide, el and kind are only for artifact anchors")
+    out = {}
     for key, limit in (("exact", 2000), ("prefix", 32), ("suffix", 32)):
-        value = anchor.get(key)
+        value = anchor.get(key, "" if extra and key != "exact" else None)
         if not isinstance(value, str) or len(value) > limit or (key == "exact" and not value):
             raise Refused(f"anchor {key} must be {'non-empty and ' if key == 'exact' else ''}at most {limit} characters")
         try:                                      # half of a surrogate pair (a cut inside an emoji) is not text: it
             value.encode("utf-8")                 # could not be stored, and the comment failed with a 500 (W10)
         except UnicodeEncodeError:
             raise Refused(f"anchor {key} cuts a character in half") from None
-    if type(anchor.get("start")) is not int or anchor["start"] < 0:
+        out[key] = value
+    start = anchor.get("start", 0 if extra else None)
+    if type(start) is not int or start < 0:
         raise Refused("anchor start must be a non-negative integer")
+    out["start"] = start
+    if extra:
+        from . import deck
+        for key in ("slide", "el", "kind"):
+            if key not in extra:
+                continue
+            value = anchor[key]
+            if not isinstance(value, str) or not (
+                    deck.SLIDE.fullmatch(value) if key == "slide" else
+                    value in deck.KINDS if key == "kind" else
+                    len(value) <= 200 and re.fullmatch(r"[^/\s\x00-\x1f\x7f\ud800-\udfff]+|[0-9]+(?:/[0-9]+)+", value)):
+                raise Refused(f"invalid artifact anchor {key}")
+            out[key] = value
+    return out
 
 
 def _path(name: str) -> Path:
@@ -164,7 +182,7 @@ def add_thread(name: str, pid: str, doc: str, anchor: dict | None, sha: str, tex
             if any(p["pid"] == pid for p in thread["posts"]):
                 return tid
         doc = _rel(doc)
-        _anchor(anchor)
+        anchor = _anchor(anchor, doc)
         _text(text)
         return _new(store, pid, doc, anchor, sha, text, by)
 
@@ -309,6 +327,21 @@ def _quote(text: str) -> str:
     return f"\n{fence}\n{text}\n{fence}\n"
 
 
+def _slide_target(anchor: dict | None) -> str:
+    """Give the instance an editable path and object locator even when the displayed words differ from the file."""
+    if not anchor or not anchor.keys() & {"slide", "el", "kind"}:
+        return ""
+    parts = []
+    if sid := anchor.get("slide"):
+        parts.append(f'slide "{sid}", file slides/{sid}.html')
+    if kind := anchor.get("kind"):
+        parts.append(f'kind "{kind}"')
+    if el := anchor.get("el"):
+        parts.append(f"element {_quote(el)}")
+    return (", ".join(parts) + f", words {_quote(anchor['exact'])}. "
+            "These are words the page showed and may differ from the source file.")
+
+
 def _where_in_doc(name: str, doc: str, anchor: dict) -> str:
     """For an anchored comment on a document: whether its text is in the raw file, and which one when it is there
     more than once."""
@@ -339,6 +372,7 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
         prior = thread["posts"][:thread["posts"].index(post)]
     who = "The operator" if post["by"] == "operator" else post["by"]
     on = f"{where(thread['doc'])} ({tid})"
+    slide = _slide_target(thread["anchor"])
     if prior:
         intro = f"[{who} replied on {on}:]"
         last = next((p for p in reversed(prior) if p.get("turn")), None)
@@ -348,6 +382,8 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
         whole = "the whole artifact (its page, index.html and what it shows)" if is_artifact(thread["doc"]) \
             else "the whole document"
         intro = f"[{who} commented on {on}, on {whole}:]"
+    elif slide:
+        intro = f"[{who} commented on {on}:]"
     else:
         anchor = thread["anchor"]
         exact = anchor["exact"]
@@ -358,6 +394,8 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
                       "from index.html as written.]")
         else:
             intro += _where_in_doc(name, thread["doc"], anchor)
+    if slide:
+        intro += f"\n[{slide}]"
     body = "> " + post["text"] if "\n" not in post["text"] else _quote(post["text"])
     if cycle:
         contract = (f'[Answer it with send_message to the operator, under a line "### {tid}" in your message. Open a '
@@ -462,8 +500,11 @@ def _copy(items: list[dict], doc: str) -> str:
         if not posts:
             continue
         out.append(f"## {thread['id']} ({thread['state']})")
-        out.append("On " + _quote(thread["anchor"]["exact"]) if thread["anchor"]
-                   else "On the whole artifact." if is_artifact(doc) else "On the whole document.")
+        if slide := _slide_target(thread["anchor"]):
+            out.append(slide)
+        else:
+            out.append("On " + _quote(thread["anchor"]["exact"]) if thread["anchor"]
+                       else "On the whole artifact." if is_artifact(doc) else "On the whole document.")
         for post in posts:
             how = post.get("turn") or post.get("sent") or "not sent as a message"
             out.append(f"### {post['by']} · {post['ts']} · {how}\n\n{post['text']}")

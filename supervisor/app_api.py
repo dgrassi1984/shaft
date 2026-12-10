@@ -998,7 +998,7 @@ def _artifacts(req: Request, n: str) -> Response:
     pins = order.pinned(n)
     return _json(200, {"dir": artifacts.DIR, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
-         "version": a["version"], "problems": a["problems"],
+         "version": a["version"], "problems": a["problems"], "kind": a["kind"],
          "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
          "comments_rev": revs.get(f"{artifacts.DIR}/{a['slug']}/", ""), "pinned": a["slug"] in pins} for a in listing]})
 
@@ -1048,6 +1048,22 @@ def _artifact_page(req: Request, n: str) -> Response:
         threads, rev = [], ""
     return _json(200, {**page, "target": target, "comments_rev": rev,
                        "threads": [_thread(t, page["version"]) for t in threads]})
+
+
+def deck_data(n: str, query: dict, *, image: bool = False) -> Response:
+    """The paired web host and the app both get JSON, including when a requested deck file is refused."""
+    from . import deck
+    s, path = query.get("slug", ""), query.get("path", "")
+    if not s:
+        return error(400, "bad_request", "Name a deck with ?slug=<artifact folder>.")
+    if image and not deck.image_path(path):
+        return error(400, "bad_request", "Name an image with path=images/<plain image filename>.")
+    try:
+        return _json(200, deck.image(n, s, path) if image else deck.state(n, s))
+    except deck.Missing as e:
+        return error(404, "not_found", str(e))
+    except (deck.Refused, OSError) as e:
+        return error(409, "refused", str(e))
 
 
 def _raw(req: Request, n: str) -> Response:
@@ -2399,6 +2415,8 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/comment(?:/(?P<act>edit|delete|send|state))?", {"POST": _comment}),
     (rf"/artifacts/{N}", {"GET": _artifacts}),
     (rf"/artifacts/{N}/page", {"GET": _artifact_page}),
+    (rf"/artifacts/{N}/deck", {"GET": lambda req, n: deck_data(n, req.query)}),
+    (rf"/artifacts/{N}/deck/image", {"GET": lambda req, n: deck_data(n, req.query, image=True)}),
     (rf"/artifacts/{N}/pin", {"POST": _pin}),
     (r"/push/register", {"POST": _register, "DELETE": _unregister}),
     (r"/push/status", {"GET": _push_status}),
