@@ -300,6 +300,210 @@ struct StoresTests {
 }
 
 @MainActor
+struct CycleRatingTests {
+    nonisolated private static let kept = #"{"id":"rating","thumb":"down","reason":"More detail","pending":false}"#
+    nonisolated private static let sent = """
+        {"id":"sent-rating","thumb":"down","reason":"Show evidence","pending":false,
+         "sent":{"ts":"2026-11-03T14:06:00+01:00","via":"inbox"}}
+        """
+
+    nonisolated private static func page(id: String = "current", date: String = "2026-11-03",
+                                        rating: String = "null", next: String = "null") -> StubServer.Response {
+        .json(200, """
+            {"days":[{"date":"\(date)","skipped_lines":0,
+                      "counts":{"cycles":1,"yes":0,"partial":0,"no":0,"none":1,"judged":0,"for_you":0},
+                      "rows":[{"id":"\(id)","kind":"sleep","delivered":false,"rateable":true,"rating":\(rating)}]}],
+             "next":\(next),"judge_error":""}
+            """, headers: ["ETag": "\"page\""])
+    }
+
+    nonisolated private static func detail(_ rating: String) -> StubServer.Response {
+        .json(200, """
+            {"id":"current","kind":"sleep","did":{"tool_calls":0},"rateable":true,"rating":\(rating)}
+            """)
+    }
+
+    private func answerFeedback(_ server: StubServer, rating: String, id: String) {
+        server.setAnswer { request in
+            if request.path == "/app/v1/feedback/example" {
+                return .json(200, """
+                    {"said":"Saved","id":"\(id)"}
+                    """)
+            }
+            return Self.detail(rating)
+        }
+    }
+
+    @Test func rateSendAndClearUpdateTheRowAndDetailInPlace() async {
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/plan/example": return .notModified
+            case "/app/v1/cycles/example/current": return Self.detail("null")
+            default:
+                if request.query("before") != nil { return Self.page(id: "earlier", date: "2026-11-02") }
+                return Self.page(next: #""2026-11-02""#)
+            }
+        }
+        let store = CyclesStore(client: server.client, instance: "example")
+        await store.setFilter("short")
+        await store.loadEarlier()
+        await store.load("current")
+        let initialCount = server.requests.count
+
+        answerFeedback(server, rating: Self.kept, id: "rating")
+        #expect(await store.rate(ts: "current", thumb: "down", reason: "More detail") == "rating")
+        #expect(store.days.first?.rows.first?.rating?.id == "rating")
+        #expect(store.open?.rating?.reason == "More detail")
+
+        answerFeedback(server, rating: Self.sent, id: "sent-rating")
+        #expect(await store.sendRating("rating", ts: "current", reason: "Show evidence") == "sent-rating")
+        #expect(store.days.first?.rows.first?.rating?.sent?.via == "inbox")
+        #expect(store.open?.rating?.id == "sent-rating")
+        #expect(store.open?.rating?.pending == false)
+
+        answerFeedback(server, rating: "null", id: "sent-rating")
+        await store.clearRating("sent-rating", ts: "current")
+        #expect(store.days.first?.rows.first?.rating == nil)
+        #expect(store.open?.rating == nil)
+        #expect(store.days.map { $0.rows.map(\.id) } == [["current"], ["earlier"]])
+        #expect(store.filter == "short")
+        #expect(store.ratingError == nil)
+
+        let actions = Array(server.requests.dropFirst(initialCount))
+        #expect(actions.map(\.path) == Array(repeating: [
+            "/app/v1/feedback/example", "/app/v1/cycles/example/current",
+        ], count: 3).flatMap { $0 })
+        let bodies = actions.filter { $0.method == "POST" }.compactMap { $0.json as? [String: String] }
+        #expect(bodies == [
+            ["op": "rate", "kind": "cycle", "ts": "current", "thumb": "down", "reason": "More detail"],
+            ["op": "send", "id": "rating", "reason": "Show evidence"],
+            ["op": "clear", "id": "sent-rating"],
+        ])
+    }
+
+    @Test func oldServersCanOmitBothFeedbackFields() throws {
+        let row = try SHAFTJSON.decoder().decode(CycleRow.self, from: Data("""
+            {"id":"old","kind":"cycle","delivered":false}
+            """.utf8))
+        let detail = try SHAFTJSON.decoder().decode(CycleDetail.self, from: Data("""
+            {"id":"old","kind":"cycle","did":{"tool_calls":0}}
+            """.utf8))
+        #expect(row.rateable == nil)
+        #expect(row.rating == nil)
+        #expect(detail.rateable == nil)
+        #expect(detail.rating == nil)
+    }
+
+    @Test func failedWriteKeepsTheRatingAndSuccessfulWriteWithFailedReadInvalidatesETag() async {
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/plan/example": return .notModified
+            case "/app/v1/cycles/example/current": return Self.detail(Self.kept)
+            default: return Self.page(rating: Self.kept)
+            }
+        }
+        let store = CyclesStore(client: server.client, instance: "example")
+        await store.refresh()
+        await store.load("current")
+        server.setAnswer { _ in .json(500, #"{"error":{"code":"internal","message":"Failed"}}"#) }
+
+        #expect(await store.rate(ts: "current", thumb: "up") == nil)
+        #expect(store.ratingError?.message == "Failed")
+        #expect(store.days.first?.rows.first?.rating?.id == "rating")
+        #expect(store.open?.rating?.id == "rating")
+        #expect(server.requests.last?.path == "/app/v1/feedback/example")
+
+        server.setAnswer { request in
+            switch request.path {
+            case "/app/v1/feedback/example": return .json(200, #"{"said":"Saved","id":"new"}"#)
+            case "/app/v1/cycles/example":
+                return Self.page(rating: #"{"id":"new","thumb":"up","reason":"","pending":false}"#)
+            case "/app/v1/plan/example": return .notModified
+            default: return .json(500, #"{"error":{"code":"internal","message":"Read failed"}}"#)
+            }
+        }
+        #expect(await store.rate(ts: "current", thumb: "up") == "new")
+        #expect(store.ratingError == nil)
+        #expect(store.days.first?.rows.first?.rating?.id == "rating")
+        await store.refresh()
+        #expect(server.requests.last { $0.path == "/app/v1/cycles/example" }?.header("If-None-Match") == nil)
+        #expect(store.days.first?.rows.first?.rating?.id == "new")
+    }
+
+    @Test func stalePageAndDetailCannotOverwriteASavedRating() async {
+        let pageBegan = AsyncStream<Void>.makeStream()
+        let detailBegan = AsyncStream<Void>.makeStream()
+        let pageRelease = AsyncStream<Void>.makeStream()
+        let detailRelease = AsyncStream<Void>.makeStream()
+        let writeBegan = AsyncStream<Void>.makeStream()
+        let writeRelease = AsyncStream<Void>.makeStream()
+        defer {
+            pageBegan.continuation.finish()
+            detailBegan.continuation.finish()
+            pageRelease.continuation.finish()
+            detailRelease.continuation.finish()
+            writeBegan.continuation.finish()
+            writeRelease.continuation.finish()
+        }
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/plan/example": return .notModified
+            case "/app/v1/cycles/example/current":
+                var response = Self.detail("null")
+                response.beforeReply = {
+                    detailBegan.continuation.yield(())
+                    for await _ in detailRelease.stream { break }
+                }
+                return response
+            default:
+                var response = Self.page()
+                response.beforeReply = {
+                    pageBegan.continuation.yield(())
+                    for await _ in pageRelease.stream { break }
+                }
+                return response
+            }
+        }
+        let store = CyclesStore(client: server.client, instance: "example")
+        let refresh = Task { await store.refresh() }
+        let load = Task { await store.load("current") }
+        for await _ in pageBegan.stream { break }
+        for await _ in detailBegan.stream { break }
+        server.setAnswer { request in
+            guard request.method == "POST" else { return Self.detail(Self.kept) }
+            var response = StubServer.Response.json(200, #"{"said":"Saved","id":"rating"}"#)
+            if request.json?["thumb"] as? String == "down" {
+                response.beforeReply = {
+                    writeBegan.continuation.yield(())
+                    for await _ in writeRelease.stream { break }
+                }
+            }
+            return response
+        }
+        let write = Task { await store.rate(ts: "current", thumb: "down", reason: "More detail") }
+        for await _ in writeBegan.stream { break }
+        #expect(store.ratingInFlight("current"))
+        #expect(await store.rate(ts: "current", thumb: "up") == nil)
+        #expect(server.requests.filter { $0.method == "POST" }.count == 1)
+        writeRelease.continuation.yield(())
+        #expect(await write.value == "rating")
+        #expect(!store.ratingInFlight("current"))
+        pageRelease.continuation.yield(())
+        detailRelease.continuation.yield(())
+        await refresh.value
+        await load.value
+        #expect(store.days.first?.rows.first?.rating?.id == "rating")
+        #expect(store.open?.rating?.id == "rating")
+
+        server.setAnswer { request in
+            request.path == "/app/v1/plan/example" ? .notModified : Self.page(rating: Self.kept)
+        }
+        await store.refresh()
+        #expect(server.requests.last { $0.path == "/app/v1/cycles/example" }?.header("If-None-Match") == nil)
+    }
+}
+
+@MainActor
 struct CyclesStoresTests {
     func server(next: String? = nil) throws -> StubServer {
         let plan = fixtureText(try DecodingTests.fixture("plan"))

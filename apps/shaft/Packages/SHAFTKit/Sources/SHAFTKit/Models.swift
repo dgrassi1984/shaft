@@ -765,7 +765,7 @@ public struct FailureLink: Codable, Sendable, Equatable {
     public var url: String
 }
 
-/// The operator's thumb on an answer or a sent message (§4.5).
+/// The operator's thumb on an answer, a sent message, or a cycle.
 public struct Rating: Codable, Sendable, Equatable {
     public var id: String
     /// `"up"` or `"down"`.
@@ -854,6 +854,7 @@ public struct FeedbackRequest: Codable, Sendable, Equatable {
     public var cid: String?
     public var k: Int?
     public var file: String?
+    public var ts: String?
     public var thumb: String?
     public var reason: String?
     public var id: String?
@@ -876,6 +877,12 @@ public struct FeedbackRequest: Codable, Sendable, Equatable {
 
     public static func rateMessage(file: String, thumb: String, reason: String? = nil) -> FeedbackRequest {
         FeedbackRequest(op: "rate", kind: "message", file: file, thumb: thumb, reason: reason)
+    }
+
+    public static func rateCycle(ts: String, thumb: String, reason: String? = nil) -> FeedbackRequest {
+        var request = FeedbackRequest(op: "rate", kind: "cycle", thumb: thumb, reason: reason)
+        request.ts = ts
+        return request
     }
 }
 
@@ -1293,6 +1300,9 @@ public struct CycleRow: Codable, Sendable, Equatable, Identifiable {
     public var delivered: Bool
     public var origin: String?
     public var endedBy: String?
+    public var rating: Rating?
+    /// Nil from a server before cycle feedback.
+    public var rateable: Bool?
 }
 
 public struct CycleDetail: Codable, Sendable, Equatable {
@@ -1304,6 +1314,9 @@ public struct CycleDetail: Codable, Sendable, Equatable {
     public var did: Did
     public var result: Result?
     public var left: Left?
+    public var rating: Rating?
+    /// Nil from a server before cycle feedback.
+    public var rateable: Bool?
 
     public struct Planned: Codable, Sendable, Equatable {
         public var goal: String?
