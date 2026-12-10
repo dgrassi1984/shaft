@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "f6ae3e24d3f3d7a2",
+  "version": "70bddbfc3bc0b5d7",
   "live": "",
   "reply": null,
   "chat": {
@@ -134,6 +134,32 @@
       "opened": [],
       "rating": null,
       "last": true
+    }
+  ],
+  "cards": [
+    {
+      "id": "example",
+      "title": "Example",
+      "body": "## Current step",
+      "open": "",
+      "rev": 1,
+      "created": "2026-11-03T14:06:40+01:00",
+      "updated": "2026-11-03T14:06:40+01:00",
+      "state": "active",
+      "closed_by": null,
+      "closed_at": null
+    },
+    {
+      "id": "old",
+      "title": "Earlier step",
+      "body": "Done.",
+      "open": "",
+      "rev": 2,
+      "created": "2026-11-03T14:06:40+01:00",
+      "updated": "2026-11-03T14:06:40+01:00",
+      "state": "closed",
+      "closed_by": "operator",
+      "closed_at": "2026-11-03T14:06:40+01:00"
     }
   ],
   "queued": [],

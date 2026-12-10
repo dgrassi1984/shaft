@@ -485,6 +485,31 @@ private final class DemoState: @unchecked Sendable {
             case ("POST", "chat"):
                 guard feeds[cid]?["instance"] as? String == name else { return .unavailable }
                 switch action {
+                case "card":
+                    guard let id = json["id"] as? String, let op = json["op"] as? String,
+                          var cards = feeds[cid]?["cards"] as? [[String: Any]],
+                          let index = cards.firstIndex(where: { $0["id"] as? String == id }) else {
+                        return .error(404, code: "not_found", message: "There is no card with that id.")
+                    }
+                    guard op == "close" || op == "reopen" else { return .unavailable }
+                    let closed = op == "close"
+                    let state = closed ? "closed" : "active"
+                    var card = cards[index]
+                    if card["state"] as? String == state { return .json(["card": card]) }
+                    if !closed, cards.count(where: { $0["state"] as? String == "active" }) >= 4 {
+                        return .error(409, code: "refused", message: "Four cards are already active.")
+                    }
+                    let stamp = DemoData.stamp(Date())
+                    card["rev"] = (card["rev"] as? Int ?? 0) + 1
+                    card["updated"] = stamp
+                    card["state"] = state
+                    card["closed_by"] = closed ? "operator" : NSNull()
+                    card["closed_at"] = closed ? stamp : NSNull()
+                    cards[index] = card
+                    feeds[cid]?["cards"] = cards
+                    revision += 1
+                    feeds[cid]?["version"] = String(revision)
+                    return .json(["card": card])
                 case "send":
                     let fields = Self.fields(body, contentType: request.value(forHTTPHeaderField: "Content-Type") ?? "")
                     let target = key(name, fields["cid"])

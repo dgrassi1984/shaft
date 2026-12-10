@@ -82,9 +82,11 @@ struct FeedView: View {
                 if !pinned && !interacting { pinned = true }
             }
         }
-        .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            geometry.contentSize.height + geometry.containerSize.height
+        .onScrollGeometryChange(for: FeedHeight.self) { geometry in
+            FeedHeight(content: geometry.contentSize.height, viewport: geometry.containerSize.height,
+                       topInset: geometry.contentInsets.top, bottomInset: geometry.contentInsets.bottom)
         } action: { _, _ in
+            // Card and composer insets can change while a reply streams. Leave a reader's offset alone.
             if pinned && !interacting { stickToBottom() }
         }
         .onScrollPhaseChange { _, phase in
@@ -128,6 +130,13 @@ struct FeedView: View {
             newBelow = false
             withAnimation(reduceMotion ? nil : .default) { position.scrollTo(id: Self.bottomID, anchor: .bottom) }
         }
+    }
+
+    private struct FeedHeight: Equatable {
+        let content: CGFloat
+        let viewport: CGFloat
+        let topInset: CGFloat
+        let bottomInset: CGFloat
     }
 
     /// The end of the feed within 40 points of the visible part (pinned there), within 200 (no pill), or further.

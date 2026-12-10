@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
 import GameController
+import UIKit
 #elseif os(macOS)
 import AppKit
 #endif
@@ -108,6 +109,14 @@ struct ChatScreen: View {
     private var covers: Bool { shell?.documentsCover ?? true }
     private var sheetsDocuments: Bool { shell?.sheetsDocuments ?? true }
 
+    private var autoOpensPinnedCards: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular
+        #else
+        true
+        #endif
+    }
+
     var body: some View {
         @Bindable var screen = screen
         GeometryReader { geometry in
@@ -130,6 +139,10 @@ struct ChatScreen: View {
                             approvalsWaiting
                             remindersDue
                             questionsWaiting
+                            if !chat.activeCards.isEmpty {
+                                PinnedCardsBar(cards: chat.activeCards, shown: screen.cardsShown,
+                                               bodyLimit: geometry.size.height * 0.4)
+                            }
                         }
                     }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -143,6 +156,8 @@ struct ChatScreen: View {
                                         try? await Task.sleep(for: .seconds(5))
                                         if chat.said == said { chat.dismissStatus() }
                                     }
+                            } else if let id = screen.justClosedCard, !screen.archived {
+                                CardClosedStatus { Task { await screen.reopenPinnedCard(id) } }
                             }
                             if screen.showVoice && !Self.voiceCovers {
                                 VoiceScreen(client: store.client, instance: chat.instance, cid: chat.ref.seenID,
@@ -231,6 +246,18 @@ struct ChatScreen: View {
         }
         .environment(screen)
         .environment(preview)
+        .onChange(of: chat.activeCards, initial: true) {
+            screen.updatePinnedCards(autoOpen: autoOpensPinnedCards)
+        }
+        .onChange(of: screen.cardChat) {
+            screen.justClosedCard = nil
+            screen.updatePinnedCards(autoOpen: autoOpensPinnedCards)
+        }
+        .task(id: screen.justClosedCard) {
+            guard let id = screen.justClosedCard else { return }
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            if screen.justClosedCard == id { screen.justClosedCard = nil }
+        }
         .onAppear {
             TransitionClock.mark("shown")
             visible = true
@@ -525,6 +552,13 @@ struct ChatScreen: View {
                 }
             }
             Button { screen.showEarlierChats = true } label: { Label("Earlier chats", systemImage: "clock") }
+            if !screen.archived && !chat.closedCards.isEmpty {
+                Menu("Closed cards") {
+                    ForEach(chat.closedCards) { card in
+                        Button(card.title) { Task { await screen.reopenPinnedCard(card.id) } }
+                    }
+                }
+            }
             if chat.content?.canStop == true {
                 Button(role: .destructive) { Task { await chat.stopReply() } } label: {
                     Label("Stop the reply", systemImage: "stop")

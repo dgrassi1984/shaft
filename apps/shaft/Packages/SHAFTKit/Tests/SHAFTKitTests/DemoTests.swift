@@ -122,6 +122,31 @@ struct DemoTests {
 
     }
 
+    @Test func demoPinnedCardCanBeClosedAndReopened() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let initial = try await feed(client, "wisp", cid: "wisp-chat")
+        let cards = try #require(initial.content?.cards)
+        #expect(cards.count == 1)
+        let card = try #require(cards.first)
+        #expect(card.state == "active")
+        #expect(card.body.split(separator: "\n").filter { $0.hasPrefix("|") }.count == 5)
+
+        let closed = try await client.setCardClosed("wisp", cid: "wisp-chat", id: card.id, closed: true)
+        #expect(closed.state == "closed")
+        #expect(closed.closedBy == "operator")
+        #expect(closed.rev == card.rev + 1)
+        #expect(try await feed(client, "wisp", cid: "wisp-chat").content?.cards == [closed])
+
+        let reopened = try await client.setCardClosed("wisp", cid: "wisp-chat", id: card.id, closed: false)
+        #expect(reopened.state == "active")
+        #expect(reopened.closedBy == nil)
+        #expect(reopened.closedAt == nil)
+        #expect(reopened.rev == closed.rev + 1)
+        #expect(try await feed(client, "wisp", cid: "wisp-chat").content?.cards == [reopened])
+    }
+
     @Test func DemoSendAppendsOperatorThenCannedReplyAndDeduplicates() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }

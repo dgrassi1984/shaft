@@ -385,6 +385,7 @@ public struct FeedContent: Codable, Sendable, Equatable {
     public var archived: Bool
     public var earlier: Int
     public var items: [FeedItem]
+    public var cards: [PinnedCard]
     public var queued: [QueuedMessage]
     public var pendingFeedback: [PendingFeedback]
     public var pendingEdits: [String]
@@ -395,7 +396,7 @@ public struct FeedContent: Codable, Sendable, Equatable {
     public var canClear: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case chat, archived, earlier, items, queued, pendingFeedback, pendingEdits, mids, last, canStop, canEnd, canClear
+        case chat, archived, earlier, items, cards, queued, pendingFeedback, pendingEdits, mids, last, canStop, canEnd, canClear
     }
 
     public init(from decoder: any Decoder) throws {
@@ -405,6 +406,7 @@ public struct FeedContent: Codable, Sendable, Equatable {
         archived = try container.decode(Bool.self, forKey: .archived)
         earlier = try container.decode(Int.self, forKey: .earlier)
         items = try container.decode([FeedItem].self, forKey: .items)
+        cards = try container.decodeIfPresent([PinnedCard].self, forKey: .cards) ?? []
         queued = try container.decode([QueuedMessage].self, forKey: .queued)
         pendingFeedback = try container.decode([PendingFeedback].self, forKey: .pendingFeedback)
         pendingEdits = try container.decode([String].self, forKey: .pendingEdits)
@@ -421,6 +423,7 @@ public struct FeedContent: Codable, Sendable, Equatable {
         try container.encode(archived, forKey: .archived)
         try container.encode(earlier, forKey: .earlier)
         try container.encode(items, forKey: .items)
+        try container.encode(cards, forKey: .cards)
         try container.encode(queued, forKey: .queued)
         try container.encode(pendingFeedback, forKey: .pendingFeedback)
         try container.encode(pendingEdits, forKey: .pendingEdits)
@@ -430,6 +433,21 @@ public struct FeedContent: Codable, Sendable, Equatable {
         try container.encode(canEnd, forKey: .canEnd)
         try container.encode(canClear, forKey: .canClear)
     }
+}
+
+public struct PinnedCard: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var title: String
+    public var body: String
+    public var open: String
+    public var rev: Int
+    public var created: Date
+    public var updated: Date
+    /// Currently "active" or "closed". Keep unfamiliar values from newer servers.
+    public var state: String
+    /// Currently "operator", "instance", or "clear".
+    public var closedBy: String?
+    public var closedAt: Date?
 }
 
 public struct ChatInfo: Codable, Sendable, Equatable {
@@ -819,6 +837,7 @@ public enum SendMode: String, Codable, Sendable, CaseIterable {
 /// A ↩ Reply card: the quoted text, its own answer, and the document it came from (`""` for the chat).
 public struct Quote: Codable, Sendable, Equatable, Hashable {
     public var inReplyTo: String?
+    public var card: String?
     public var quote: String
     public var answer: String
     public var doc: String

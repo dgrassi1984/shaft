@@ -845,6 +845,32 @@ SPECS["reminder_cancel"] = _spec(
 REMINDER_CREATES_PER_RUN = 5
 REMINDER_TOOLS = ("reminder_create", "reminder_list", "reminder_update", "reminder_complete", "reminder_cancel")
 
+SPECS["card_pin"] = _spec(
+    "card_pin", "Pin a short Markdown card at the top of this web or app chat, where the operator keeps seeing it "
+    "while you talk. Use it when your answer is a result the conversation will come back to: a shortlist or a "
+    "comparison you found, options to choose from, a plan, a running tally. Pin it in the reply that first gives the "
+    "result, and keep it current: when the result changes, pin the same id again with the whole new text. Not for a "
+    "one-off answer. A table with links reads well; pictures are not shown. At most 4 cards are active in a chat. "
+    "Your answer must still say the result itself: Telegram, the watch and older apps do not show cards. The "
+    "operator may close a card: pass reopen=true only when he asks for it back. Outside a chat, read the thread "
+    "first (read_thread) and pass its id as conversation.",
+    {"id": {"type": "string", "description": "your short name for the card: lowercase letters, digits, hyphens"},
+     "title": {"type": "string", "description": "one line, at most 80 characters"},
+     "body": {"type": "string", "description": "the whole card in Markdown, at most 4000 characters"},
+     "open": {"type": "string", "description": "notes/artifacts/<slug> or notes/docs/<file>.md the card opens "
+                                               "(optional)"},
+     "conversation": {"type": "string", "description": "another thread's id (default: this chat)"},
+     "reopen": {"type": "boolean", "description": "show again a card the operator closed, when he asks for it"}},
+    ["id", "title", "body"])
+SPECS["card_close"] = _spec(
+    "card_close", "Close a pinned card in this chat or a web thread you have read.", {"id": S, "conversation": S},
+    ["id"])
+SPECS["card_list"] = _spec(
+    "card_list", "List the active and recently closed cards of this chat or of another of your web threads (an open "
+    "one must have been read first, with read_thread).",
+    {"conversation": S}, [])
+CARD_TOOLS = ("card_pin", "card_close", "card_list")
+
 CALENDAR_WRITE_TOOLS = ("calendar_create", "calendar_move")
 for _tool in CALENDAR_WRITE_TOOLS:
     SPECS[_tool] = _spec(
@@ -2073,7 +2099,7 @@ class Broker:
         is what lets send_message answer in it (thread_reads)."""
         if self.as_of is not None:
             raise PermissionError("read_thread is unavailable in a replay")
-        from . import messages, web_chat
+        from . import messages, pinned_cards, web_chat
         if id:
             chat = web_chat.thread_of(self.name, self._thread_id(id) or id, writing=False)
             history = messages.history()
@@ -2091,8 +2117,9 @@ class Broker:
             out = "\n\n".join(lines)
             said = [k for k, (_, _, _, who) in enumerate(items) if who["kind"] == web_chat.OPERATOR]
             keep = len("\n\n".join(lines[said[-1]:])) if said else 0
+            block = pinned_cards.prompt_block(self.name, chat["id"])
             self.thread_reads[chat["id"]] = web_chat.thread_mark(chat, history)
-            return out[-max(READ_THREAD_CHARS, keep):]
+            return out[-max(READ_THREAD_CHARS, keep):] + ("\n\n" + block if out and block else block)
         ended = sorted((c for c in web_chat.chats(self.name) if c.get("state") == "ended"),
                        key=web_chat._activity, reverse=True)[:20]
         return "\n".join(f"{c['id']} «{web_chat.title(c)}» {c['state']} (last moved {web_chat._activity(c)[0]})"
@@ -2105,7 +2132,7 @@ class Broker:
         ref = ref.strip()
         return ref if ref.startswith("web-") else (web_chat.thread_of_talk(self.name, ref) or "")
 
-    def _conversation_target(self, conversation: str) -> tuple[str | None, str | None, str]:
+    def _conversation_target(self, conversation: str, *, own_thread: str = "") -> tuple[str | None, str | None, str]:
         """Where send_message's `conversation` puts a message to the operator: (thread, re, what to tell the
         instance). An open thread takes it as part of the conversation — only when this run read the thread after the
         last thing the operator wrote there (read_thread), so an answer from a cycle is written knowing what was said
@@ -2119,7 +2146,7 @@ class Broker:
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", conversation):
                 raise ValueError(f"unknown conversation {conversation!r}: read_thread() lists your threads")
             return None, None, " to the conversation it names (a replay: not looked up)"
-        cid = self._thread_id(conversation)
+        cid = own_thread if own_thread and conversation == self.talk_id else self._thread_id(conversation)
         if not cid:
             if conversation.startswith("web-") or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", conversation):
                 raise ValueError(f"unknown conversation {conversation!r}: read_thread() lists your threads")
@@ -2130,6 +2157,8 @@ class Broker:
         named = f"«{web_chat.title(chat)}»"
         if chat.get("state") == "ended":
             return None, cid, f" in the From feed, linked to the thread {named}: it has ended"
+        if cid == own_thread:
+            return cid, None, f" as part of the thread {named}"
         now, seen = web_chat.thread_mark(chat, messages.history()), self.thread_reads.get(cid)
         if seen != now:
             new = now[0] - (seen or (0, ""))[0]
@@ -2140,6 +2169,48 @@ class Broker:
                 + "; then write as the next turn of that conversation as it stands now (or send nothing if it "
                   "was settled there)")
         return cid, None, f" as part of the thread {named}"
+
+    def _card_target(self, conversation: str, writing: bool) -> str:
+        from . import api, pinned_cards, web_chat
+        if not isinstance(conversation, str):
+            raise pinned_cards.Refused("conversation must name a web chat")
+        if self.as_of is not None:
+            if conversation:
+                self._conversation_target(conversation)
+                return conversation
+        else:
+            talk = self.talk_id
+            own = web_chat.thread_of_talk(self.name, talk) or (
+                api.web_thread_of_talk(self.name, talk) if talk and talk.startswith("api-") else None)
+            if conversation:
+                cid, ended, _ = self._conversation_target(conversation, own_thread=own or "")
+                if ended and writing:
+                    raise pinned_cards.Refused("that thread has ended")
+                if cid or ended:
+                    return cid or ended
+            elif own:
+                web_chat.thread_of(self.name, own, writing=writing)
+                return own
+        raise pinned_cards.Refused("cards need a web or app chat. Pass a conversation from read_thread when outside a chat.")
+
+    def _card_pin(self, id, title, body, open="", conversation="", reopen=False) -> dict:
+        from . import pinned_cards
+        cid = self._card_target(conversation, writing=True)
+        return self._card_said(pinned_cards.pin(self.name, cid, id, title, body, open, reopen))
+
+    def _card_close(self, id, conversation="") -> dict:
+        from . import pinned_cards
+        cid = self._card_target(conversation, writing=True)
+        return self._card_said(pinned_cards.close(self.name, cid, id, "instance"))
+
+    @staticmethod
+    def _card_said(row: dict) -> dict:
+        """What a card call answers: not the body, which the instance has just written."""
+        return {k: row[k] for k in ("id", "title", "rev", "state")}
+
+    def _card_list(self, conversation="") -> list:
+        from . import pinned_cards
+        return pinned_cards.public(self.name, self._card_target(conversation, writing=False))
 
     def _channel_line(self) -> str:
         """Where a message to the operator would reach them now, and the Telegram bot they can answer on."""
@@ -4559,11 +4630,35 @@ class ReplayBroker(Broker):
         self.sim_checks: list[dict] = []     # by the rest of the replay as a live cycle sees its own (orders.py)
         self.sim_withdrawn: set[str] = set()
         self.sim_predictions: list[dict] = []   # predictions made or reported in this replay: likewise
+        self.sim_cards: dict[str, list[dict]] = {}
         self._tags = threading.local()
 
     def envelope(self) -> dict:
         """The instance's envelope at the replayed cycle's start, with this run's call count."""
         return self._operational_envelope(self.as_of)
+
+    def _card_pin(self, id, title, body, open="", conversation="", reopen=False) -> dict:
+        from . import pinned_cards
+        cid = self._card_target(conversation, writing=True)
+        content = pinned_cards._pin_content(self.name, title, body, open, reopen, root=self.root)
+        row = pinned_cards._pin(self.sim_cards.setdefault(cid, []), id, content, reopen,
+                         self.as_of.isoformat(timespec="seconds"))
+        self._tag("simulated: not saved")
+        return self._card_said(row)
+
+    def _card_close(self, id, conversation="") -> dict:
+        from . import pinned_cards
+        cid = self._card_target(conversation, writing=True)
+        rows = self.sim_cards.setdefault(cid, [])
+        row = pinned_cards._close(rows, id, "instance", self.as_of.isoformat(timespec="seconds"))
+        pinned_cards._prune(rows)
+        self._tag("simulated: not saved")
+        return self._card_said(row)
+
+    def _card_list(self, conversation="") -> list:
+        from . import pinned_cards
+        rows = self.sim_cards.get(self._card_target(conversation, writing=False), [])
+        return pinned_cards._public(rows)
 
     def _reminder_create(self, title: str = "", due_at: str = "", timezone: str = "", body: str = "") -> str:
         """Checked as a live call is, never saved: a replay neither sets nor fires a reminder."""

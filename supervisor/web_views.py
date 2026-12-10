@@ -441,6 +441,13 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
                'Clear conversation</button></form></div>', n=q(name), name=name,
                cid="from" if from_feed else chat["id"], a=post_attrs("this chat"))
              if chat and not read_only else Html(""))
+    closed_cards = Html("")
+    if chat and not read_only:
+        closed_cards = join(_card_action_button(name, chat["id"], card["id"], "reopen",
+                                                f"Reopen {card['title']}")
+                            for card in web_chat._pinned(chat) if card["state"] == "closed")
+        if closed_cards:
+            closed_cards = h('<div class="actions menuthread closed-cards">{items}</div>', items=closed_cards)
     notes = pending_notes_html(name)
     if notes:
         sub = join([sub, h('<span class="subsep"> · </span>{notes}', notes=notes)])
@@ -463,14 +470,14 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
              '<div class="menubody"><p class="dim menufacts">{facts}</p>'
              '<div class="menupages">{pages}</div>'
              '<details class="earliermenu" data-key="earlier-chats"><summary data-focus="earlier">{hist} Earlier chats'
-             '</summary>{earlier}</details>{rename}{close}{clear}'
+             '</summary>{earlier}</details>{rename}{close}{clear}{closed_cards}'
              '{buttons}<div class="actions menuapp">'
              '<button type="button" class="small" data-notify data-focus="notify">Notify me on this device</button>'
              '<button type="button" class="small" data-hard-reload data-focus="hard-reload" '
              'title="Clear the app cache and load the current version">Reload / update</button></div>{danger}'
              '</div></details></div></header>{approval_strip}',
              approval_strip=approval_strip, switcher=switcher, instance_link=instance_link, name=name, heading=name if from_feed or not chat else web_chat.title(chat), sub=sub, facts=" · ".join(f for f in facts if f), pages=pages, buttons=buttons,
-             new=new_thread_form(name), clear=clear, danger=danger,
+             new=new_thread_form(name), clear=clear, closed_cards=closed_cards, danger=danger,
              rename=_thread_title(name, chat, read_only, from_feed) if chat and not from_feed and not read_only else Html(""),
              # End moved here from the feed: it keeps its confirm, which says what is kept (#11)
              close=close, chevron=icon("back", 12),
@@ -2031,6 +2038,74 @@ def chat_feed(name: str, chat: dict | None, sent: list[dict], archived: bool = F
     return feed_html(web_chat.build(name, chat, sent, archived, whole))
 
 
+def _card_action_button(name: str, cid: str, card_id: str, op: str, label: str) -> Html:
+    return h('<button type="button" data-card-op="{op}" data-card-url="/chat/{n}/card" '
+             'data-cid="{cid}" data-id="{id}" data-focus="{op}-card-{id}" aria-label="{label}">{text}</button>',
+             op=op, n=q(name), cid=cid, id=card_id, label=label, text="×" if op == "close" else label)
+
+
+def _card_panel(model: dict, *, from_feed: bool) -> Html:
+    from . import artifacts, docs
+    from .web_md import render
+    cards = [card for card in model["cards"] if card["state"] == "active"]
+    if not cards:
+        return Html("")
+    name, cid = model["instance"], model["chat"]["id"]
+    chips, panels = [], []
+    thread = h('&amp;id={cid}', cid=q(cid)) if not from_feed else Html("")
+    for card in cards:
+        card_id, title, rev = card["id"], card["title"], card["rev"]
+        key = f"pinned-{cid}-{card_id}"
+        chips.append(h('<button type="button" data-card-chip="{id}" data-card-rev="{rev}" '
+                       'data-focus="{key}" aria-controls="{key}" aria-expanded="false">'
+                       '{pin} {title}'
+                       '<span class="card-dot" role="img" aria-label="New or updated" hidden>●</span></button>',
+                       id=card_id, rev=rev, key=key, title=title, pin=icon("pin", 14)))
+        path = card["open"]
+        target = Html("")
+        if path.startswith(artifacts.DIR + "/"):
+            slug = path.removeprefix(artifacts.DIR + "/")
+            target = h('<a class="button" href="?art={u}{thread}" data-open-artifact="{slug}" '
+                       'data-focus="open-{key}">Open</a>', u=q(slug), thread=thread, slug=slug, key=key)
+        elif path.startswith(docs.DIR + "/"):
+            doc = path.removeprefix(docs.DIR + "/")
+            target = h('<a class="button" href="?doc={u}{thread}" data-open-doc="{doc}" '
+                       'data-focus="open-{key}">Open</a>', u=q(doc), thread=thread, doc=doc, key=key)
+        reply, close = Html(""), Html("")
+        if not model["archived"] and model["chat"]["state"] != "ended":
+            reply = h('<button type="button" data-card-reply data-focus="reply-{key}">Reply</button>', key=key)
+            close = _card_action_button(name, cid, card_id, "close", f"Close {title}")
+        panels.append(h('<article class="pinned-card" id="{key}" data-k="{key}" data-card-id="{id}" '
+                        'data-card-title="{title}" data-card-rev="{rev}" data-raw="{raw}" hidden>'
+                        '<header><div class="pinned-card-title"><strong>{title}</strong> {when}</div>'
+                        '<div class="pinned-card-actions">{reply}'
+                        '<button type="button" data-copy data-card-copy data-focus="copy-{key}">Copy</button>'
+                        '{target}{close}</div></header>'
+                        '<div class="pinned-card-body" data-scroll-key="card-body" data-card-scroll '
+                        'data-focus="body-{key}" tabindex="0" role="region" aria-label="{title}">{body}</div></article>',
+                        key=key, id=card_id, title=title, rev=rev, raw=card["body"], when=_turn_time(card["updated"]),
+                        reply=reply, target=target, close=close, body=render(card["body"])))
+    return h('<div class="pinned-card-chips" data-k="pinned-chips-{cid}" data-card-chat="{cid}" '
+             'role="group" aria-label="Pinned cards">{chips}</div>{panels}', cid=cid, chips=join(chips), panels=join(panels))
+
+
+def chat_fragment(model: dict, *, from_feed: bool = False) -> Html:
+    cards = _card_panel(model, from_feed=from_feed)
+    return join([h('<div data-card-slot>{cards}</div>', cards=cards) if cards else Html(""),
+                 feed_html(model, from_feed=from_feed)])
+
+
+def _chat_panel(model: dict, url: str, *, from_feed: bool = False) -> Html:
+    cards = _card_panel(model, from_feed=from_feed)
+    feed = feed_html(model, from_feed=from_feed)
+    fragment = join([h('<div data-card-slot>{cards}</div>', cards=cards) if cards else Html(""), feed])
+    return h('<section class="panel chat"><div data-card-slot>{cards}</div>'
+             '<div class="chat-scroll" data-scroll><div class="feed" data-poll="{u}" data-every="1500" data-keyed="1" '
+             'data-follow="1" data-etag="{t}" data-etag-url="{u}">{f}</div></div></section>'
+             '<button type="button" class="newbelow" data-newbelow hidden>↓ New below</button>',
+             cards=cards, u=url, t=etag(str(fragment).encode()), f=feed)
+
+
 def _looking_chips(name: str, looking) -> Html:
     chips = []
     for context in looking if isinstance(looking, list) else [looking]:
@@ -2230,13 +2305,9 @@ def from_page(name: str, model: dict, past: list[dict], live: dict, names: list[
     from . import messages
     # The instance's own page: its fragments name no conversation (no id: Main), as a thread's name its id
     feed_url = f"/fragment/chat/{q(name)}" + ("?all=1" if whole else "")    # all of it asked for: its refreshes too
-    feed = feed_html(model, from_feed=True)
     composer = _composer(name, cid="from", draft=f"{name}/from", replying=model.get("reply") is not None,
                          mids=model["mids"], later=later)
-    body = join([h('<section class="panel chat" data-scroll><div class="feed" data-poll="{u}" data-every="1500" '
-                   'data-keyed="1" data-follow="1" data-etag="{t}" data-etag-url="{u}">{f}</div></section>'
-                   '<button type="button" class="newbelow" data-newbelow hidden>↓ New below</button>',
-                   u=feed_url, t=etag(str(feed).encode()), f=feed), composer,
+    body = join([_chat_panel(model, feed_url, from_feed=True), composer,
                  Html('<div class="dropzone" data-dropzone hidden>Drop to attach</div>')])
     aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort, art=art, thread=thread)
     return chat_frame(name, chat_header(name, live, None, past, from_feed=True),
@@ -2308,11 +2379,8 @@ def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], 
         replying=(chat or {}).get("state") == "replying", mids=web_chat.sent_mids(chat, sent), later=later)
     banner = (h('<p class="panel">Earlier chat, {date}. <a href="/i/{n}/chat">Back to the current chat</a></p>',
                 date=chat['created'][:16].replace('T', ' '), n=q(name)) if read_only and chat else Html(""))
-    feed = chat_feed(name, chat, sent, archived=read_only, whole=whole)
-    body = join([banner, h('<section class="panel chat" data-scroll><div class="feed" data-poll="{u}" data-every="1500" data-keyed="1" '
-                         'data-follow="1" data-etag="{t}" data-etag-url="{u}">{f}</div></section>'
-                         '<button type="button" class="newbelow" data-newbelow hidden>↓ New below</button>',
-                         u=feed_url, t=etag(str(feed).encode()), f=feed), composer,
+    model = web_chat.build(name, chat, sent, archived=read_only, whole=whole)
+    body = join([banner, _chat_panel(model, feed_url), composer,
                  Html('<div class="dropzone" data-dropzone hidden>Drop to attach</div>') if not read_only else Html("")])
     aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort,
                         archived_id=chat["id"] if (selected or read_only) and chat else "", art=art, thread=thread)

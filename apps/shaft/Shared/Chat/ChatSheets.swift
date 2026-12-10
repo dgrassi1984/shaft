@@ -62,7 +62,12 @@ struct SelectTextSheet: View {
 
     private var quoteButton: some View {
         Button(quoteTitle) { quote(selected ?? selecting.text) }
-            .accessibilityHint(selected == nil ? "Quotes the whole message" : "Quotes the selection")
+            .accessibilityHint(quoteHint)
+    }
+
+    private var quoteHint: Text {
+        if selected != nil { return Text("Quotes the selection") }
+        return selecting.card == nil ? Text("Quotes the whole message") : Text("Quotes the whole card")
     }
 
     private var selected: String? {
@@ -75,7 +80,7 @@ struct SelectTextSheet: View {
         guard !screen.archived else { return }
         let passage = Quote.selectionText(text, source: selecting.source)
         guard !passage.isEmpty else { return }
-        screen.quote(passage, doc: selecting.doc)
+        screen.quote(passage, doc: selecting.doc, card: selecting.card)
         added += 1
         Announce.say(String(localized: "Quoted"))
     }
