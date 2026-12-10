@@ -192,20 +192,22 @@ def _artifact_poll(name: str, chosen: str, part: str, live: Html) -> Html:
              u=url, tag=etag(str(live).encode()), live=live, frame=Html(" data-art-frame") if part == "frame" else "")
 
 
-def _artifact_stage(name: str, frame: Html, chosen: str, drawer: bool = False) -> Html:
+def _artifact_stage(name: str, frame: Html, chosen: str, drawer: bool = False, deck: bool = False) -> Html:
     if not chosen:
         return frame
     attrs = h(' data-k="artifact-{s}" data-art-stage', s=chosen) if drawer else ""
+    fullscreen = Html('<button type="button" data-fullscreen="artstage" aria-pressed="false">Full screen</button>')
     if drawer:
-        button = h('<a class="button" href="/i/{n}/artifacts?a={s}" target="_blank" '
+        button = h('{full}<a class="button" href="/i/{n}/artifacts?a={s}" target="_blank" '
                    'rel="noopener" data-popout>Pop out</a>',
-                   n=q(name), s=q(chosen))
+                   n=q(name), s=q(chosen), full=fullscreen if deck else "")
     else:
         # Full screen acts on the stage, so the frame keeps its sandbox and can refresh in place.
-        button = h('<button type="button" data-fullscreen="artstage" aria-pressed="false">Full screen</button>'
-                   '<a class="button" href="/i/{n}/artifact?a={s}&amp;download=1" download="{s}.html">Download</a>',
-                   n=q(name), s=q(chosen))
-    return h('<div class="artstage" id="artstage"{attrs}><div class="artbar">{button}</div>{frame}</div>',
+        button = h('{full}<a class="button" href="/i/{n}/artifact?a={s}&amp;download=1" download="{s}.html">Download</a>',
+                   n=q(name), s=q(chosen), full=fullscreen)
+    return h('<div class="artstage" id="artstage"{attrs}><div class="artbar">{button}</div>'
+             '<p class="bad" role="status" data-deck-status hidden></p>'
+             '<p class="bad" role="status" data-deck-notes-status hidden></p>{frame}</div>',
              attrs=attrs, button=button, frame=frame)
 
 
@@ -234,7 +236,7 @@ def artifact_drawer(name: str, listing: list[dict], chosen: str, shown: dict | N
     picker = h('<div data-k="artifact-picker">{picker}</div>',
                picker=problem or artifacts_list(name, listing, chosen))
     stage = (_artifact_stage(name, _artifact_poll(name, chosen, "frame", artifact_frame(name, shown, chosen)),
-                             chosen, drawer=True)
+                             chosen, drawer=True, deck=bool(shown and shown.get("kind") == "deck"))
              if chosen else Html(""))
     notes = Html("")
     if chosen:
@@ -250,8 +252,13 @@ def artifact_drawer(name: str, listing: list[dict], chosen: str, shown: dict | N
             notes = h('<p data-k="artifact-comments"><a href="/i/{n}/chat?art={s}">'
                       'Open in the current chat to comment</a></p>', n=q(name), s=q(chosen))
         else:
+            deck_data = Html("")
+            if shown and shown.get("kind") == "deck":
+                deck_threads = [{"id": t["id"], "state": t["state"], "anchor": t["anchor"], "n": int(t["id"][1:])}
+                                for t in threads if {"slide", "el", "kind"} <= (t["anchor"] or {}).keys()]
+                deck_data = h(' data-deck-threads="{data}"', data=json.dumps(deck_threads, separators=(",", ":")))
             notes = h('<div class="docview artifactcomments" data-k="artifact-comments" data-art-comment '
-                      'data-doc="{doc}" data-sha="{sha}">{create}{threads}</div>', doc=target, sha=sha,
+                      'data-doc="{doc}" data-sha="{sha}"{deck}>{create}{threads}</div>', doc=target, sha=sha, deck=deck_data,
                       create=create, threads=threads_list(name, target, sha, threads, thread))
     # The comments above the page: Comment is in reach without scrolling past a frame as tall as the drawer
     return join([drawer_switch(name, listing, True), picker, notes, stage])
@@ -1549,6 +1556,12 @@ def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str
             if len(exact) > 300:
                 exact = exact[:300] + "…"
             quote = h(' <q>{t}</q>', t=exact)
+            if anchor.get("slide"):
+                where = {"slide": anchor["slide"]}
+                if "el" in anchor:
+                    where["el"] = anchor["el"]
+                quote = h(' <button type="button" class="deck-thread-quote" data-deck-go="{where}" '
+                          'title="Go to the slide">{quote}</button>', where=json.dumps(where), quote=quote)
             detached = Html('<p class="dim detached" hidden data-detached-note>text no longer in the document</p>')
         changed = (h('<p class="dim">the {noun} changed since this comment</p>', noun=noun)
                    if t["sha"] != sha else Html(""))

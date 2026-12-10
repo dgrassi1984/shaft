@@ -118,7 +118,7 @@ private struct ArtifactRow: View {
     var body: some View {
         let large = typeSize.isAccessibilitySize
         HStack(alignment: large ? .firstTextBaseline : .center, spacing: Design.Space.s12) {
-            Image(systemName: "chart.bar.doc.horizontal")
+            Image(systemName: entry.kind == "deck" ? "rectangle.on.rectangle.angled" : "chart.bar.doc.horizontal")
                 .foregroundStyle(Color.brand)
                 .frame(width: iconWidth)
                 .accessibilityHidden(true)
@@ -137,7 +137,9 @@ private struct ArtifactRow: View {
                             .accessibilityLabel("pinned to the sidebar")
                     }
                 }
-                Text("\(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))")
+                Text(entry.kind == "deck"
+                     ? "\(String(localized: "Slides", table: "Deck")) · \(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))"
+                     : "\(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))")
                     .font(Design.Text.metadata)
                     .foregroundStyle(Color.textSecondary)
                 if large { problemCount }
@@ -190,6 +192,10 @@ private struct ArtifactDetail: View {
     @Environment(InstancesStore.self) private var store
     /// What is selected in the page now (its script reports it): Comment on the selection.
     @State private var selection: CommentAnchor?
+    @State private var deck = DeckHost()
+    #if os(iOS)
+    @State private var presenting = false
+    #endif
 
     /// Pin or unpin the artifact shown (§10.9), once the server says it keeps pins.
     @ViewBuilder
@@ -211,8 +217,9 @@ private struct ArtifactDetail: View {
     var body: some View {
         let title = ArtifactPageView.title(of: slug, in: artifacts)
         VStack(spacing: 0) {
-            ArtifactPageView(slug: slug, artifacts: artifacts, onSelection: { selection = $0 })
-            ArtifactComments(slug: slug, artifacts: artifacts, selection: selection)
+            ArtifactPageView(slug: slug, artifacts: artifacts, onSelection: { selection = $0 }, deck: deck,
+                             onDeckMessage: { deck.receive($0, present: presentDeck) })
+            ArtifactComments(slug: slug, artifacts: artifacts, selection: selection, deck: deck)
         }
             .navigationTitle(title)
             #if os(macOS)
@@ -242,6 +249,7 @@ private struct ArtifactDetail: View {
                     }
                 }
             }
+            .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
             .sheet(isPresented: $poppedOut) {
                 ArtifactPopout(slug: slug, artifacts: artifacts)
                     .presentationSizing(.page)
@@ -258,6 +266,17 @@ private struct ArtifactDetail: View {
                 }
             }
     }
+
+    private func presentDeck(_ on: Bool, _ notes: Bool) {
+        guard on else { return }
+        #if os(macOS)
+        DeckPresentation.shared(instance: artifacts.instance, slug: slug).start(slide: deck.position?.slide, notes: notes)
+        openWindow(id: ArtifactWindowRef.windowID, value: ArtifactWindowRef(instance: artifacts.instance, slug: slug))
+        deck.setMode(.edit)
+        #else
+        presenting = true
+        #endif
+    }
 }
 
 #if os(iOS)
@@ -267,6 +286,8 @@ private struct ArtifactPopout: View {
     let artifacts: ArtifactsStore
     @Environment(\.dismiss) private var dismiss
     @State private var fullScreen = false
+    @State private var presenting = false
+    @State private var deck = DeckHost()
     @State private var saver = DocumentSaver()
 
     var body: some View {
@@ -279,13 +300,16 @@ private struct ArtifactPopout: View {
                     ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { fullScreen = true } label: {
+                    Button {
+                        if artifacts.open?.kind == "deck" { presenting = true } else { fullScreen = true }
+                    } label: {
                         Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                 }
             }
         }
         .documentSaver(saver)
+        .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
         .fullScreenCover(isPresented: $fullScreen) {
             NavigationStack {
                 page.toolbar {
@@ -300,23 +324,30 @@ private struct ArtifactPopout: View {
     }
 
     private var page: some View {
-        ArtifactPageView(slug: slug, artifacts: artifacts)
+        VStack(spacing: 0) {
+            ArtifactPageView(slug: slug, artifacts: artifacts, deck: deck, onDeckMessage: {
+                deck.receive($0, present: { on, _ in presenting = on })
+            })
+            if artifacts.open?.kind == "deck" {
+                ArtifactComments(slug: slug, artifacts: artifacts, selection: nil, deck: deck)
+            }
+        }
             .navigationTitle(ArtifactPageView.title(of: slug, in: artifacts))
             .navigationBarTitleDisplayMode(.inline)
     }
 }
 #endif
 
-/// An artifact's comments, under its page: a bar with how many are open and Comment, which opens into its threads.
-/// A comment is on the whole artifact (its page runs sandboxed: no selection to anchor to); it reaches the instance as
-/// a document's comment does and is answered under "### cN" (doc_comments).
-private struct ArtifactComments: View {
+/// The artifact's comment bar and threads, including navigation between slide objects and their threads.
+struct ArtifactComments: View {
     let slug: String
     let artifacts: ArtifactsStore
     let selection: CommentAnchor?
-    @Environment(ChatScreenModel.self) private var screen
+    var deck: DeckHost? = nil
+    @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @State private var expanded = false
     @State private var composing: CommentDraft?
+    @State private var scrollTo: String?
 
     var body: some View {
         let threads = artifacts.open.flatMap { $0.slug == slug ? $0.threads : nil } ?? []
@@ -340,7 +371,7 @@ private struct ArtifactComments: View {
                 .disabled(threads.isEmpty)
                 .accessibilityHint(expanded ? "Hides the comments" : "Shows the comments")
                 Spacer(minLength: 0)
-                if !screen.archived {
+                if screen?.archived != true {
                     if let selection {
                         Button("Comment on selection") { composing = CommentDraft(artifactAnchor: selection) }
                             .compactPrimary()
@@ -357,30 +388,85 @@ private struct ArtifactComments: View {
             .padding(.horizontal, Design.Space.s12)
             .padding(.vertical, Design.Space.s8)
             if expanded && !threads.isEmpty {
-                ScrollView {
-                    VStack(spacing: Design.Space.s12) {
-                        ForEach(threads) { thread in
-                            CommentThreadView(thread: thread, rendered: "", docs: artifacts,
-                                              reply: { composing = CommentDraft(thread: thread.id) },
-                                              edit: { post in composing = CommentDraft(editing: post) })
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(spacing: Design.Space.s12) {
+                            ForEach(threads) { thread in
+                                CommentThreadView(thread: thread, rendered: "", docs: artifacts,
+                                                  reply: { composing = CommentDraft(thread: thread.id) },
+                                                  edit: { post in composing = CommentDraft(editing: post) },
+                                                  quoteHeading: thread.anchor.flatMap(quoteHeading),
+                                                  showAnchor: thread.anchor.flatMap(jumpAction))
+                                    .id(thread.id)
+                            }
+                        }
+                        .padding(Design.Space.s12)
+                    }
+                    .onChange(of: scrollTo, initial: true) {
+                        if let scrollTo {
+                            reader.scrollTo(scrollTo, anchor: .top)
+                            self.scrollTo = nil
                         }
                     }
-                    .padding(Design.Space.s12)
                 }
                 .frame(maxHeight: 320)
             }
         }
         .background(Color.elevated)
         .sheet(item: $composing) { draft in
-            CommentComposer(draft: draft, docs: artifacts).environment(screen)
+            CommentComposer(draft: draft, docs: artifacts)
         }
-        // A chip ("answered c7") opened this artifact for one of its threads: show them
-        .onChange(of: threads.map(\.id), initial: true) { _, ids in
-            if let thread = screen.openThread, ids.contains(thread) {
+        .onChange(of: deck?.comment) {
+            guard let anchor = deck?.comment else { return }
+            deck?.comment = nil
+            guard screen?.archived != true else { return }
+            var draft = CommentDraft(artifactAnchor: anchor)
+            draft.quoteHeading = quoteHeading(anchor)
+            composing = draft
+        }
+        .onChange(of: deck?.thread) {
+            if let id = deck?.thread, threads.contains(where: { $0.id == id }) {
                 expanded = true
-                screen.openThread = nil
+                scrollTo = id
+            }
+            deck?.thread = nil
+        }
+        // A chip ("answered c7") opened this artifact for one of its threads.
+        .onChange(of: threads.map(\.id), initial: true) { _, ids in
+            if let thread = screen?.openThread, ids.contains(thread) {
+                expanded = true
+                scrollTo = thread
+                screen?.openThread = nil
             }
         }
+    }
+
+    private func quoteHeading(_ anchor: CommentAnchor) -> String? {
+        guard let slide = anchor.slide else { return nil }
+        let position = deck?.position.flatMap { $0.slide == slide ? $0 : nil }
+        let index = artifacts.deckState?.order.firstIndex(of: slide).map { $0 + 1 } ?? position?.index
+        let slideLabel = index.map { String(localized: "Slide \($0)", table: "Deck") }
+            ?? String(localized: "Slide \(slide)", table: "Deck")
+        let label = slide.split(whereSeparator: { $0 == "-" || $0 == "_" }).joined(separator: " ")
+        let slideTitle = label.prefix(1).uppercased() + label.dropFirst()
+        let title = position.map { $0.title != artifacts.open?.title && !$0.title.isEmpty ? $0.title : slideTitle }
+            ?? slideTitle
+        let kind: String? = switch anchor.kind {
+        case "slide": String(localized: "slide", table: "Deck")
+        case "text": String(localized: "text", table: "Deck")
+        case "image": String(localized: "image", table: "Deck")
+        case "table": String(localized: "table", table: "Deck")
+        case "chart": String(localized: "chart", table: "Deck")
+        case "drawing": String(localized: "drawing", table: "Deck")
+        case "group": String(localized: "group", table: "Deck")
+        default: nil
+        }
+        return [slideLabel, title, kind].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func jumpAction(_ anchor: CommentAnchor) -> (() -> Void)? {
+        guard let slide = anchor.slide, let deck else { return nil }
+        return { deck.jump = DeckJump(slide: slide, el: anchor.el) }
     }
 }
 
@@ -392,6 +478,10 @@ struct ArtifactPageView: View {
     let artifacts: ArtifactsStore
     /// Told what is selected in the page (nil: nothing), for a comment on it; nil where comments are not offered.
     var onSelection: ((CommentAnchor?) -> Void)? = nil
+    var deck: DeckHost? = nil
+    var deckJump: DeckJump? = nil
+    var onDeckMessage: ((DeckMessage) -> Void)? = nil
+    var presenting = false
     @State private var rules: WKContentRuleList?
     @State private var rulesFailed = false
     @State private var link: URL?
@@ -405,21 +495,21 @@ struct ArtifactPageView: View {
     var body: some View {
         let page = artifacts.open.flatMap { $0.slug == slug ? $0 : nil }
         VStack(spacing: 0) {
-            if let error = artifacts.error {
+            if !presenting, let error = artifacts.error {
                 VStack(spacing: Design.Space.s8) {
                     Text(error.message).foregroundStyle(Color.danger)
                     Button("Try again") { Task { await artifacts.load(slug) } }
                 }
                 .padding()
             }
-            if let stale = artifacts.stale {
+            if !presenting, let stale = artifacts.stale {
                 Label(stale, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .foregroundStyle(Color.warning)
                     .padding(Design.Space.s12)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let page, !page.problems.isEmpty {
+            if !presenting, let page, !page.problems.isEmpty {
                 VStack(alignment: .leading, spacing: Design.Space.s4) {
                     ForEach(Array(page.problems.enumerated()), id: \.offset) { _, problem in
                         Label(problem, systemImage: "exclamationmark.triangle")
@@ -436,13 +526,18 @@ struct ArtifactPageView: View {
                     .foregroundStyle(Color.danger)
                     .padding()
             } else if let page, let rules {
-                ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: onSelection)
+                ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: onSelection,
+                                deckState: artifacts.deckState, deckHTMLVersion: artifacts.deckHTMLVersion,
+                                deckMode: deck?.mode ?? .edit, deckModeRevision: deck?.modeRevision,
+                                deckJump: presenting ? deckJump : deck?.jump, onDeckMessage: onDeckMessage,
+                                fetchDeckImage: { try await artifacts.deckImage(slug: slug, path: $0) })
+                    .id("\(page.slug)\n\(page.kind)")
             } else if artifacts.error == nil {
                 ProgressView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.elevated)
+        .background(presenting ? Color.black : Color.elevated)
         .confirmationDialog("Open this link in the browser?", isPresented: Binding(
             get: { link != nil }, set: { if !$0 { link = nil } }), titleVisibility: .visible, presenting: link) { url in
             Button("Open \(url.host() ?? "link")") { openURL(url) }

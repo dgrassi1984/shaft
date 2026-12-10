@@ -359,7 +359,7 @@
             const following = follower && box && typeof follower._atBottom === "boolean" ? follower._atBottom : atBottom;
             if (follower) follower._atBottom = following;
             // The drawer on an artifact is morphed by key, so its stage (and the frame in it) stays; an artifact's own
-            // polled frame part keeps its iframe while only its version is the same (swapArtifactFrame)
+            // polled frame part keeps the live iframe when its address stays the same (swapArtifactFrame).
             const whole = el.dataset.keyed ? morph(el, body) !== false
               : el.id === "docs" && /[?&]art=/.test(url) ? morph(el, body) !== false
               : el.hasAttribute?.("data-art-frame") ? (swapArtifactFrame(el, body), true)
@@ -405,6 +405,10 @@
       }
     }
     function settled(el, url) {               // the documents show the one asked for: loading is over (a 304 too)
+      if (el.hasAttribute?.("data-art-frame")) {
+        const frame = el.querySelector(DECK_FRAME);
+        if (frame && !el.querySelector("[data-art-missing]")) refreshDeck(frame);
+      }
       if (el.id !== "docs" || el.dataset.poll !== url) return;
       el.dataset.shown = url;
       el.classList.remove("loading");
@@ -2799,6 +2803,10 @@
     if (missing) missing.querySelector("[data-art-last]").hidden = false;
     if (incoming) {
       frame.title = incoming.title;
+      if (frame.dataset.artKind === "deck") {
+        deckHost(frame);
+        frame.dataset.artVersion = incoming.dataset.artVersion;
+      }
       incoming.remove();
     }
     // Removing or moving the iframe itself would unload its document, even if its URL stayed the same.
@@ -2807,6 +2815,270 @@
   }
 
   const artifactSeen = new Map();
+  const DECK_FRAME = 'iframe.artifact[data-art-kind="deck"]';
+  const deckHosts = new WeakMap();
+  const deckKinds = new Set(["slide", "text", "image", "table", "chart", "drawing", "group"]);
+  const deckModes = new Set(["edit", "grid", "present", "presenter"]);
+  const deckSlide = s => typeof s === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(s);
+  const deckElement = s => typeof s === "string" && s.length <= 400 && Array.from(s).length <= 200
+    && /^(?:[^/\s\x00-\x1f\x7f\uD800-\uDFFF]+|[0-9]+(?:\/[0-9]+)+)$/u.test(s);
+  const deckText = (s, max) => typeof s === "string" && s.length <= max * 2
+    && !/[\uD800-\uDFFF]/u.test(s) && Array.from(s).length <= max;
+  const deckPath = s => typeof s === "string" && s.length <= 512
+    && /^images\/[^./\\\x00-\x1f\x7f\uD800-\uDFFF][^/\\\x00-\x1f\x7f\uD800-\uDFFF]*\.(?:png|jpe?g|gif|webp|svg)$/iu.test(s);
+  const fieldsAre = (value, names) => value !== null && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).length === names.length && names.every(key => Object.hasOwn(value, key));
+  const deckAnchor = a => fieldsAre(a, ["slide", "el", "kind", "exact"])
+    && deckSlide(a.slide) && deckElement(a.el) && deckKinds.has(a.kind) && deckText(a.exact, 2000) && !!a.exact.trim();
+  const deckThread = id => typeof id === "string" && /^c[1-9]\d{0,15}$/.test(id) && Number.isSafeInteger(Number(id.slice(1)));
+
+  function deckHost(frame) {
+    if (!deckHosts.has(frame)) deckHosts.set(frame, {
+      version: frame.dataset.artVersion, ready: false, images: new Map(),
+    });
+    return deckHosts.get(frame);
+  }
+
+  function postDeck(frame, type, fields) {
+    if (frame.isConnected) frame.contentWindow.postMessage({ shaft: "deck", type, ...fields }, "*");
+  }
+
+  async function fetchDeck(frame, path) {
+    const url = new URLSearchParams({ slug: frame.dataset.artSlug });
+    if (path) url.set("path", path);
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), POLL_LIMIT_MS);
+    try {
+      const instance = encodeURIComponent(frame.dataset.artInstance);
+      const r = await fetch("/i/" + instance + "/deck" + (path ? "/image" : "") + "?" + url, {
+        credentials: "same-origin", cache: "no-store", signal: ctl.signal,
+      });
+      if (pairAgain(r) || !r.ok) throw new Error("Deck request failed");
+      return await r.json();
+    } finally { clearTimeout(timer); }
+  }
+
+  async function refreshDeck(frame) {
+    const host = deckHost(frame);
+    const version = frame.dataset.artVersion;
+    if (!host.ready || host.updating || !frame.isConnected) return;
+    const status = frame.closest(".artstage").querySelector("[data-deck-status]");
+    if (host.version === version) {
+      status.hidden = true;
+      return;
+    }
+    host.updating = true;
+    try {
+      const state = await fetchDeck(frame);
+      if (!frame.isConnected || version !== frame.dataset.artVersion) return;
+      if (state?.version !== version || state.slug !== frame.dataset.artSlug) throw new Error("Deck version changed");
+      host.version = version;
+      status.hidden = true;
+      postDeck(frame, "state", { state });
+      syncArtifacts();
+    } catch (e) {
+      if (frame.isConnected && version === frame.dataset.artVersion) {
+        status.textContent = "Could not update the deck. Retrying on the next refresh.";
+        status.hidden = false;
+      }
+    } finally {
+      host.updating = false;
+      if (version !== frame.dataset.artVersion) refreshDeck(frame);
+    }
+  }
+
+  async function deckImages(frame, paths) {
+    const host = deckHost(frame);
+    for (const path of paths) {
+      if (host.images.size >= 4096) break;
+      if (!host.imageRequest || host.imageRequest.path !== path || host.imageRequest.version !== host.version)
+        host.images.set(path, host.version);
+    }
+    if (host.imageRequest) return;
+    for (const [path, version] of host.images) {
+      host.images.delete(path);
+      if (!frame.isConnected || version !== host.version) continue;
+      host.imageRequest = { path, version };
+      try {
+        const image = await fetchDeck(frame, path);
+        if (version === host.version && image?.path === path && typeof image.sha === "string"
+            && /^[0-9a-f]{64}$/.test(image.sha) && typeof image.data === "string"
+            && image.data.length <= Math.ceil(4 * 2 ** 20 / 3) * 4 + 32
+            && /^data:image\/(?:png|jpeg|gif|webp|svg\+xml);base64,/.test(image.data)) {
+          postDeck(frame, "image", { path, sha: image.sha, data: image.data });
+        }
+      } catch (e) { /* A missing or replaced image is left for the runtime's next state. */ }
+      finally { host.imageRequest = null; }
+    }
+  }
+
+  function deckCommentView(frame) {
+    const panel = frame.closest("#docs");
+    const view = panel?.querySelector("[data-deck-threads]");
+    return view?.dataset.doc === "notes/artifacts/" + frame.dataset.artSlug + "/" ? view : null;
+  }
+
+  function postDeckThreads(frame) {
+    if (!deckHost(frame).ready) return;
+    const view = deckCommentView(frame);
+    postDeck(frame, "threads", { threads: view ? JSON.parse(view.dataset.deckThreads) : [] });
+  }
+
+  function goDeck(view, anchor) {
+    const frame = view.closest("#docs")?.querySelector(DECK_FRAME);
+    if (!frame || deckCommentView(frame) !== view) return;
+    const host = deckHost(frame);
+    if (host.ready) postDeck(frame, "go", anchor);
+    else host.go = anchor;
+    frame.scrollIntoView({ block: "nearest" });
+  }
+
+  let deckChannel = null;
+  function connectDeck(frame, presenter) {
+    if (deckChannel?.frame === frame) return deckChannel;
+    deckChannel?.channel.close();
+    const { artInstance, artSlug } = frame.dataset;
+    const channel = new BroadcastChannel("shaft-deck:" + artInstance + "/" + artSlug);
+    const connection = { channel, frame, presenter, joining: presenter, following: [] };
+    deckChannel = connection;
+    const currentSlide = () => deckHost(frame).view?.slide;
+    channel.onmessage = ({ data }) => {
+      if (deckChannel !== connection || !frame.isConnected) return;
+      if (data === "ready" && !presenter) {
+        if (currentSlide()) channel.postMessage({ slide: currentSlide() });
+        else connection.waiting = true;
+      } else if (fieldsAre(data, ["slide"]) && deckSlide(data.slide)) {
+        connection.joining = false;
+        if (data.slide === (connection.following.at(-1) ?? currentSlide())) return;
+        if (connection.following.length === 300) connection.following.shift();
+        connection.following.push(data.slide);
+        postDeck(frame, "go", { slide: data.slide });
+      }
+    };
+    return connection;
+  }
+
+  function syncDeckSlide(frame, view, previous) {
+    const connection = deckChannel;
+    if (connection?.frame !== frame || (connection.presenter && view.mode !== "presenter")) return;
+    const firstPresenterView = connection.presenter && !connection.started;
+    connection.started = true;
+    if (connection.joining) return;
+    const followed = connection.following.indexOf(view.slide);
+    if (followed !== -1) {
+      connection.following.splice(0, followed + 1);
+      return;
+    }
+    if (firstPresenterView) return;
+    if (connection.waiting && view.slide) {
+      connection.waiting = false;
+      connection.channel.postMessage({ slide: view.slide });
+      return;
+    }
+    if (view.slide && view.slide !== previous) connection.channel.postMessage({ slide: view.slide });
+  }
+
+  function openDeckNotes(frame) {
+    const name = encodeURIComponent(frame.dataset.artInstance), slug = encodeURIComponent(frame.dataset.artSlug);
+    if (typeof BroadcastChannel !== "undefined") connectDeck(frame, false);
+    const popup = window.open("/i/" + name + "/artifacts?a=" + slug + "&presenter=1",
+      "shaft-deck-notes-" + name + "/" + slug, "popup,width=1000,height=760");
+    const status = frame.closest(".artstage").querySelector("[data-deck-notes-status]");
+    status.hidden = !!popup;
+    if (popup) popup.focus();
+    else status.textContent = "The presenter window was blocked. Allow pop-ups and try again.";
+  }
+
+  function deckMessage(ev) {
+    const m = ev.data;
+    if (!ev.source || !m || m.shaft !== "deck") return;
+    const frame = [...document.querySelectorAll(DECK_FRAME)].find(f => f.contentWindow === ev.source);
+    if (!frame) return;
+    const has = (...names) => fieldsAre(m, ["shaft", "type", ...names]);
+    const host = deckHost(frame);
+    if (!host.ready && m.type !== "ready") return;
+    switch (m.type) {
+      case "ready": {
+        if (!has() || host.ready) return;
+        host.ready = true;
+        const stage = frame.closest(".artstage");
+        const drawer = frame.closest("#docs");
+        const bar = drawer && stage.querySelector(".artbar");
+        if (bar && !bar.querySelector("[data-fullscreen]")) {
+          // A polled HTML artifact can become a deck while its drawer stage stays mounted.
+          const button = document.createElement("button");
+          button.type = "button";
+          button.dataset.fullscreen = stage.id;
+          button.setAttribute("aria-pressed", "false");
+          button.textContent = "Full screen";
+          bar.prepend(button);
+        }
+        postDeckThreads(frame);
+        refreshDeck(frame);
+        if (!drawer && new URL(location.href).searchParams.get("presenter") === "1") {
+          postDeck(frame, "mode", { mode: "presenter" });
+          if (typeof BroadcastChannel !== "undefined") connectDeck(frame, true).channel.postMessage("ready");
+        } else if (stage === fullStage) {
+          postDeck(frame, "mode", { mode: "present" });
+        }
+        if (host.go) { postDeck(frame, "go", host.go); delete host.go; }
+        break;
+      }
+      case "view": {
+        if (!has("mode", "slide", "index", "count", "title", "selected") || !deckModes.has(m.mode)
+            || !Number.isInteger(m.count) || m.count < 0 || m.count > 300 || !Number.isInteger(m.index)
+            || !(m.index === 0 && m.slide === "" || m.index >= 1 && m.index <= m.count && deckSlide(m.slide))
+            || !deckText(m.title, 120) || !Array.isArray(m.selected) || m.selected.length > 20
+            || !Array.from(m.selected).every(s => fieldsAre(s, ["el", "kind", "label"]) && deckElement(s.el)
+              && deckKinds.has(s.kind) && deckText(s.label, 100))) return;
+        const previous = host.view?.slide;
+        host.view = { slide: m.slide, index: m.index, title: m.title };
+        syncDeckSlide(frame, m, previous);
+        break;
+      }
+      case "need":
+        if (has("paths") && Array.isArray(m.paths) && m.paths.length > 0 && m.paths.length <= 4096
+            && Array.from(m.paths).every(deckPath)) deckImages(frame, m.paths);
+        break;
+      case "comment": {
+        if (!has("anchor") || !deckAnchor(m.anchor)) return;
+        const view = deckCommentView(frame);
+        if (!view) {
+          toast("Open this deck in the current chat’s Artifacts drawer to comment.");
+          return;
+        }
+        const { slide, kind, exact } = m.anchor;
+        const current = host.view?.slide === slide ? host.view : null;
+        const label = slide[0].toUpperCase() + slide.slice(1).replace(/[-_]+/g, " ");
+        const title = current?.title && current.title !== frame.title ? current.title : label;
+        const quote = [current ? "Slide " + current.index : "Slide " + slide, current && title, kind]
+          .filter(Boolean).join(" · ") + "\n" + exact;
+        window.shaftComments?.openDeck(view, m.anchor, quote, host.version);
+        break;
+      }
+      case "thread": {
+        if (!has("id") || !deckThread(m.id)) return;
+        const view = deckCommentView(frame);
+        if (view) window.shaftComments?.revealDeck(view, m.id);
+        break;
+      }
+      case "present":
+        if (!has("on", "notes") || typeof m.on !== "boolean" || typeof m.notes !== "boolean" || (!m.on && m.notes)) return;
+        if (m.notes) openDeckNotes(frame);
+        setStageFullscreen(frame.closest(".artstage"), m.on);
+        break;
+      case "link": {
+        if (!has("href") || !deckText(m.href, 4096) || /[\x00-\x20\x7f]/.test(m.href)) return;
+        let url;
+        try { url = new URL(m.href); } catch (e) { return; }
+        if (["http:", "https:", "mailto:"].includes(url.protocol) && window.confirm("Open this address?\n\n" + url.href))
+          window.open(url.href, "_blank", "noopener");
+        break;
+      }
+    }
+  }
+  window.addEventListener("message", deckMessage);
+
   const artifactFresh = new Set();          // instances this browser had no seen versions for: their first list is seen
   const artifactSeenKey = name => `shaft.artifacts.seen.${name}`;
   function seenArtifacts(name) {
@@ -2861,7 +3133,8 @@
     for (const frame of mark ? document.querySelectorAll("iframe.artifact[data-art-instance]") : []) {
       if (!frame._artifactLoaded || document.visibilityState !== "visible"
           || !frame.getClientRects().length || frame.closest("[inert]")) continue;
-      const { artInstance: name, artSlug: slug, artVersion: version } = frame.dataset;
+      const { artInstance: name, artSlug: slug } = frame.dataset;
+      const version = frame.dataset.artKind === "deck" ? deckHost(frame).version : frame.dataset.artVersion;
       const seen = seenArtifacts(name);
       if (seen[slug] === version) continue;
       seen[slug] = version;
@@ -2885,6 +3158,15 @@
   document.addEventListener("shaft:swapped", ev => {
     if (ev.target.id === "docs" || ev.target.closest?.(".artstage") || ev.target.querySelector?.("[data-art-picker]"))
       syncArtifacts();
+    if (ev.target.id === "docs") {
+      const frame = ev.target.querySelector?.(DECK_FRAME);
+      if (frame?.dataset?.artKind === "deck") postDeckThreads(frame);
+      if (deckChannel && !deckChannel.frame.isConnected) {
+        deckChannel.channel.close();
+        deckChannel = null;
+      }
+      if (fullStage && !fullStage.isConnected) stageShown(fullStage, false);
+    }
   });
   document.addEventListener("load", ev => {
     if (!ev.target.matches?.("iframe.artifact")) return;
@@ -2904,7 +3186,7 @@
   window.addEventListener("message", ev => {
     const frame = [...document.querySelectorAll("iframe.artifact")].find(f => f.contentWindow === ev.source);
     const m = ev.data;
-    if (!frame || !m || typeof m !== "object" || m.shaft !== "selection") return;
+    if (!frame || frame.dataset.artKind === "deck" || !m || typeof m !== "object" || m.shaft !== "selection") return;
     const points = s => Array.from(s).length;          // code points, as the server counts an anchor
     const ok = ["exact", "prefix", "suffix"].every(k => typeof m[k] === "string")
       && m.exact.length <= 8000 && points(m.exact) <= 2000 && points(m.prefix) <= 32 && points(m.suffix) <= 32;
@@ -2976,7 +3258,7 @@
     if (panel._tick) panel._tick();
   }
   // The separate comment composer shares the page's request and feedback conventions.
-  window.shaftWeb = { csrf, toast, textOf, refreshDocs, pairAgain, cid: pageCid };
+  window.shaftWeb = { csrf, toast, textOf, refreshDocs, pairAgain, cid: pageCid, goDeck };
 
   function docSaved(form, doc, typed, sha) {
     const panel = document.getElementById("docs");
@@ -3318,33 +3600,48 @@
   // An artifact on the whole screen (web_views.artifacts_page): its stage, so a new version polled into it stays there.
   // The browser's full screen where it has one (Esc leaves it); else, as on the iPhone, the stage over the window,
   // left with the same button or Esc. Either way the frame inside keeps its sandbox: the page around it asks.
+  let fullStage = null;
   function stageShown(stage, on) {
+    fullStage = on ? stage : null;
     stage.classList.toggle("is-full", on);
     document.documentElement.classList.toggle("artfull", on);
     const b = stage.querySelector("[data-fullscreen]");
     if (b) { b.textContent = on ? "Exit full screen" : "Full screen"; b.setAttribute("aria-pressed", String(on)); }
+    const frame = stage.querySelector(DECK_FRAME);
+    if (frame) postDeck(frame, "mode", { mode: on ? "present" : "edit" });
+  }
+  function setStageFullscreen(stage, on) {
+    if (!stage) return;
+    if (!on) {
+      stageShown(stage, false);
+      if (document.fullscreenElement === stage) document.exitFullscreen();
+      return;
+    }
+    if (fullStage === stage) return;
+    stageShown(stage, true);
+    if (stage.requestFullscreen && document.fullscreenEnabled) {
+      stage.requestFullscreen().then(() => {
+        if (fullStage !== stage && document.fullscreenElement === stage) document.exitFullscreen();
+      }).catch(() => { /* The stage is already covering the window. */ });
+    }
   }
   document.addEventListener("click", (ev) => {
     const b = ev.target.closest && ev.target.closest("[data-fullscreen]");
     if (!b) return;
     const stage = document.getElementById(b.dataset.fullscreen);
-    if (!stage) return;
-    if (document.fullscreenElement === stage) { document.exitFullscreen(); return; }
-    if (stage.classList.contains("is-full")) { stageShown(stage, false); return; }
-    if (stage.requestFullscreen && document.fullscreenEnabled) {
-      stage.requestFullscreen().catch(() => stageShown(stage, true));
-    } else {
-      stageShown(stage, true);
-    }
+    if (stage) setStageFullscreen(stage, fullStage !== stage);
   });
+  let nativeStage = null;
   document.addEventListener("fullscreenchange", () => {
-    document.querySelectorAll(".artstage").forEach(stage => stageShown(stage, document.fullscreenElement === stage));
+    if (nativeStage === fullStage && nativeStage && document.fullscreenElement !== nativeStage) stageShown(nativeStage, false);
+    nativeStage = document.fullscreenElement;
   });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape") return;
-    const stage = document.querySelector(".artstage.is-full");
-    if (stage && document.fullscreenElement !== stage) stageShown(stage, false);
-  });
+    if (ev.key !== "Escape" || !fullStage || document.fullscreenElement === fullStage
+        || document.getElementById("comment-box")) return;
+    ev.preventDefault();
+    setStageFullscreen(fullStage, false);
+  }, true);
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();

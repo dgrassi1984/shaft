@@ -7,41 +7,168 @@ struct ArtifactWindowRef: Codable, Hashable {
     static let windowID = "artifact"
     let instance: String
     let slug: String
+    var notes = false
 }
 
-/// A resizable window for an artifact from the inspector. It can enter and leave full screen, saves the page it shows
-/// (Download: one self-contained HTML file) and follows the instance's changes every 3 s.
+/// The detached artifact editor and the two windows used when presenting a deck.
 struct ArtifactWindow: View {
     let ref: ArtifactWindowRef
+    @Environment(\.openWindow) private var openWindow
     @State private var artifacts: ArtifactsStore
     @State private var saver = DocumentSaver()
+    @State private var deck = DeckHost()
+    @State private var session: DeckPresentation
+    @State private var window: NSWindow?
+    @State private var fullScreen = false
+    @State private var entering = false
+    @State private var handledRequest: UUID?
+    @State private var source = UUID()
 
     init(client: APIClient, ref: ArtifactWindowRef) {
         self.ref = ref
         _artifacts = State(initialValue: ArtifactsStore(client: client, instance: ref.instance))
+        _session = State(initialValue: DeckPresentation.shared(instance: ref.instance, slug: ref.slug))
+        if ref.notes {
+            let host = DeckHost()
+            host.setMode(.presenter)
+            _deck = State(initialValue: host)
+        }
+    }
+
+    private var isDeck: Bool { artifacts.open?.kind == "deck" }
+    private var presenting: Bool { deck.mode == .present || ref.notes }
+
+    private var title: String {
+        let title = ArtifactPageView.title(of: ref.slug, in: artifacts)
+        return ref.notes ? String(localized: "Presenter notes · \(title)", table: "Deck") : "\(title) · \(ref.instance)"
     }
 
     var body: some View {
-        ArtifactPageView(slug: ref.slug, artifacts: artifacts)
-            .navigationTitle("\(ArtifactPageView.title(of: ref.slug, in: artifacts)) · \(ref.instance)")
-            .toolbar {
+        VStack(spacing: 0) {
+            ArtifactPageView(slug: ref.slug, artifacts: artifacts, deck: deck,
+                             deckJump: presenting && session.jump?.source != source ? session.jump : nil,
+                             onDeckMessage: { message in
+                deck.receive(message, present: presentDeck, moved: { position in
+                    if presenting, position.mode == deck.mode {
+                        session.moved(to: position.slide, from: source)
+                    }
+                })
+            }, presenting: presenting)
+            if isDeck && !presenting {
+                ArtifactComments(slug: ref.slug, artifacts: artifacts, selection: nil, deck: deck)
+            }
+        }
+        .navigationTitle(title)
+        .background(WindowReader { found in
+            guard let found, window !== found else { return }
+            window = found
+            fullScreen = found.styleMask.contains(.fullScreen)
+            applyRequest()
+        })
+        .toolbar {
+            if !presenting {
                 ToolbarItem(placement: .primaryAction) {
                     ArtifactDownloadButton(slug: ref.slug, artifacts: artifacts, saver: saver)
                 }
-            }
-            .popoutFullScreen()
-            .documentSaver(saver)
-            .task {
-                await artifacts.refresh()
-                await artifacts.load(ref.slug)
-                while !Task.isCancelled {
-                    do {
-                        try await Task.sleep(for: .seconds(3))
-                    } catch {
-                        break
+                ToolbarItem(placement: .primaryAction) {
+                    Button(action: toggleFullScreen) {
+                        Label(fullScreen ? "Exit Full Screen" : "Enter Full Screen",
+                              systemImage: fullScreen ? "arrow.down.right.and.arrow.up.left"
+                                                      : "arrow.up.left.and.arrow.down.right")
                     }
-                    await artifacts.follow()
+                    .help(fullScreen ? "Exit Full Screen" : "Enter Full Screen")
                 }
             }
+        }
+        .toolbarVisibility(deck.mode == .present ? .hidden : .automatic, for: .windowToolbar)
+        .onExitCommand {
+            if presenting { presentDeck(false, false) }
+            else if fullScreen { window?.toggleFullScreen(nil) }
+        }
+        .onChange(of: session.request, initial: true) { applyRequest() }
+        .onChange(of: isDeck) {
+            if !ref.notes, isDeck, fullScreen, session.request == nil {
+                presentDeck(true, false)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
+            guard let window, note.object as? NSWindow === window else { return }
+            fullScreen = true
+            let wasEntering = entering
+            entering = false
+            if !ref.notes, isDeck, session.request == nil {
+                if wasEntering { window.toggleFullScreen(nil) }
+                else { presentDeck(true, false) }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+            guard let window, note.object as? NSWindow === window else { return }
+            fullScreen = false
+            if !ref.notes, deck.mode == .present {
+                deck.setMode(.edit)
+                session.request = nil
+            }
+        }
+        .onDisappear {
+            if !ref.notes, handledRequest == session.request?.id { session.request = nil }
+        }
+        .documentSaver(saver)
+        .task {
+            await artifacts.refresh()
+            await artifacts.load(ref.slug)
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(3))
+                } catch {
+                    break
+                }
+                await artifacts.follow()
+            }
+        }
+    }
+
+    private func toggleFullScreen() {
+        if isDeck { presentDeck(!fullScreen, false) }
+        else { window?.toggleFullScreen(nil) }
+    }
+
+    private func presentDeck(_ on: Bool, _ notes: Bool) {
+        if on {
+            guard !ref.notes else { return }
+            let slide = deck.position?.slide
+            let initial = artifacts.deckState?.skipped.contains(slide ?? "") == true ? nil : slide
+            session.start(slide: initial, notes: notes)
+        } else {
+            session.request = nil
+        }
+        applyRequest()
+    }
+
+    private func applyRequest() {
+        guard let window else { return }
+        guard let request = session.request else {
+            if ref.notes {
+                window.close()
+            } else if deck.mode == .present {
+                deck.setMode(.edit)
+                if fullScreen { window.toggleFullScreen(nil) }
+            }
+            return
+        }
+        if ref.notes {
+            if !request.notes { window.close() }
+            return
+        }
+        guard handledRequest != request.id else { return }
+        handledRequest = request.id
+        deck.setMode(.present)
+        if request.notes {
+            openWindow(id: ArtifactWindowRef.windowID,
+                       value: ArtifactWindowRef(instance: ref.instance, slug: ref.slug, notes: true))
+        }
+        if !fullScreen, !entering {
+            entering = true
+            window.toggleFullScreen(nil)
+        }
     }
 }

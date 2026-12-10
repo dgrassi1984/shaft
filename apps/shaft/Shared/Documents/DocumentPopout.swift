@@ -83,7 +83,11 @@ struct ArtifactDownloadButton: View {
     var body: some View {
         let page = artifacts.open.flatMap { $0.slug == slug ? $0 : nil }
         Button {
-            if let page { saver.save(Data(page.html.utf8), name: "\(slug).html") }
+            Task {
+                if let html = await artifacts.downloadHTML(slug: slug) {
+                    saver.save(Data(html.utf8), name: "\(slug).html")
+                }
+            }
         } label: {
             Label("Download…", systemImage: "arrow.down.doc")
         }

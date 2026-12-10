@@ -10,6 +10,7 @@ struct CommentDraft: Identifiable, Equatable {
     var editing: CommentPost?
     /// A new thread on an artifact: on the whole of it, or on text selected in its page (`anchor`).
     var onArtifact = false
+    var quoteHeading: String?
 
     init(anchor: CommentAnchor?) { self.anchor = anchor }
     init(artifact: Void) { onArtifact = true }
@@ -32,7 +33,9 @@ struct CommentThreadView: View {
     let docs: any CommentWriting
     var reply: () -> Void
     var edit: (CommentPost) -> Void
-    @Environment(ChatScreenModel.self) private var screen
+    var quoteHeading: String? = nil
+    var showAnchor: (() -> Void)? = nil
+    @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @State private var deleting: CommentPost?
 
     /// The operator's own posts not delivered yet: only those can be edited, deleted or sent (§10.2).
@@ -51,7 +54,15 @@ struct CommentThreadView: View {
             }
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 if let anchor = thread.anchor {
-                    QuotedPassage(text: anchor.exact)
+                    if let showAnchor {
+                        Button(action: showAnchor) {
+                            QuotedPassage(text: anchor.exact, heading: quoteHeading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(Text(String(localized: "Shows this slide", table: "Deck")))
+                    } else {
+                        QuotedPassage(text: anchor.exact, heading: quoteHeading)
+                    }
                     // An artifact's text is in its page, which this view does not read: never "no longer there"
                     if ArtifactTarget.slug(of: thread.doc) == nil, Anchoring.locate(anchor, in: rendered) == nil {
                         Text("text no longer in the document").font(.caption).foregroundStyle(Color.warning)
@@ -68,12 +79,12 @@ struct CommentThreadView: View {
                 }
             }
             ForEach(thread.posts) { post in
-                PostView(post: post, instance: screen.instance)
+                PostView(post: post, instance: screen?.instance ?? (docs as? ArtifactsStore)?.instance ?? "")
             }
             if !thread.unsectioned.isEmpty {
                 Text("answered in the chat, without a section").font(.caption).foregroundStyle(Color.textSecondary)
             }
-            if !screen.archived { actions }
+            if screen?.archived != true { actions }
         }
         .padding(Design.Space.s12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -151,14 +162,21 @@ extension CommentPost {
 /// The text a comment is on: a quiet quote with the same accent the page's highlight has.
 struct QuotedPassage: View {
     let text: String
+    var heading: String? = nil
 
     var body: some View {
-        Text(text)
-            .font(.callout)
-            .foregroundStyle(Color.textSecondary)
-            .lineLimit(4)
-            .padding(.leading, Design.Space.s12)
-            .overlay(alignment: .leading) { AccentBar() }
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            if let heading {
+                Text(heading).font(Design.Text.pill)
+            }
+            Text(text)
+                .font(.callout)
+                .lineLimit(4)
+        }
+        .foregroundStyle(Color.textSecondary)
+        .padding(.leading, Design.Space.s12)
+        .overlay(alignment: .leading) { AccentBar() }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -257,7 +275,7 @@ struct CommentComposer: View {
     let draft: CommentDraft
     /// Where it writes: the document's store, or the artifact's.
     let docs: any CommentWriting
-    @Environment(ChatScreenModel.self) private var screen
+    @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -334,7 +352,7 @@ struct CommentComposer: View {
     /// The passage, the field, where it goes and any problem: the same on every platform.
     private var fields: some View {
         VStack(alignment: .leading, spacing: Design.Space.s16) {
-            if let anchor = draft.anchor { QuotedPassage(text: anchor.exact) }
+            if let anchor = draft.anchor { QuotedPassage(text: anchor.exact, heading: draft.quoteHeading) }
             if draft.onArtifact && draft.anchor == nil {
                 Text("On the whole artifact: say which part you mean, or select it in the page first.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
@@ -410,7 +428,7 @@ struct CommentComposer: View {
     }
 
     private var sendLabel: some View {
-        Text("Send to \(screen.instance)")
+        Text("Send to \(screen?.instance ?? (docs as? ArtifactsStore)?.instance ?? "")")
             .font(Design.Text.pill)
             .foregroundStyle(Color.textSecondary)
     }

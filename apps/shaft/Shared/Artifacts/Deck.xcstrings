@@ -1,0 +1,136 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Exit presentation": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esci dalla presentazione"
+          }
+        }
+      }
+    },
+    "Presenter notes · %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note del relatore · %@"
+          }
+        }
+      }
+    },
+    "Shows this slide": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra questa diapositiva"
+          }
+        }
+      }
+    },
+    "Slide %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diapositiva %@"
+          }
+        }
+      }
+    },
+    "Slide %lld": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diapositiva %lld"
+          }
+        }
+      }
+    },
+    "Slides": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diapositive"
+          }
+        }
+      }
+    },
+    "chart": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "grafico"
+          }
+        }
+      }
+    },
+    "drawing": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "disegno"
+          }
+        }
+      }
+    },
+    "group": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "gruppo"
+          }
+        }
+      }
+    },
+    "image": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "immagine"
+          }
+        }
+      }
+    },
+    "slide": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "diapositiva"
+          }
+        }
+      }
+    },
+    "table": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tabella"
+          }
+        }
+      }
+    },
+    "text": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "testo"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

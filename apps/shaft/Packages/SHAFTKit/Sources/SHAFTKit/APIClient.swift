@@ -384,6 +384,16 @@ public final class APIClient: Sendable {
         try await get("/app/v1/artifacts/\(instance)/page", query: [URLQueryItem(name: "slug", value: slug)])
     }
 
+    public func deck(_ instance: String, slug: String) async throws -> DeckState {
+        try await get("/app/v1/artifacts/\(instance)/deck", query: [URLQueryItem(name: "slug", value: slug)])
+    }
+
+    public func deckImage(_ instance: String, slug: String, path: String) async throws -> DeckImage {
+        try await get("/app/v1/artifacts/\(instance)/deck/image", query: [
+            URLQueryItem(name: "slug", value: slug), URLQueryItem(name: "path", value: path)
+        ])
+    }
+
     // MARK: Documents and comments (§10)
 
     public func docs(_ instance: String, cid: String? = nil) async throws -> DocsList {

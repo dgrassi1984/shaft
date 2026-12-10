@@ -662,6 +662,8 @@ article.thread.active { border-left-color: var(--accent); background: color-mix(
 article.thread.detached q, article.thread.ambiguous q { color: var(--dim); }
 details.threads q { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical;
                     overflow: hidden; margin: .15rem 0; font-style: italic; }
+details.threads .deck-thread-quote { display: block; max-width: 100%; margin: .2rem 0; text-align: start;
+  overflow-wrap: anywhere; }
 .post { margin: .25rem 0; }                     /* not a grid: its Edit/Delete/Send buttons stay inline */
 .post .who { margin-bottom: .1rem; }
 .post p { margin: 0; }
@@ -1246,6 +1248,9 @@ details.pendingnotes > summary { display: inline-flex; padding: 0; border: 0; ba
 /* An instance's artifact (artifacts.py): its page in a sandboxed frame, as tall as the window allows */
 iframe.artifact { display: block; width: 100%; height: calc(100dvh - 12rem); min-height: 24rem; margin-top: .5rem;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+[data-art-frame]:has(iframe[data-art-kind="deck"]) { container-type: inline-size; }
+iframe.artifact[data-art-kind="deck"] { min-height: calc(56.25cqw + 11rem); }
+[data-art-stage]:not(:has(iframe[data-art-kind="deck"])) [data-fullscreen] { display: none; }
 .drawerswitch { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; margin-bottom: .6rem; }
 .drawerswitch .closedocs { margin-left: auto; }
 .drawerswitch [aria-pressed="true"] { border-color: var(--accent); background: var(--hover); }

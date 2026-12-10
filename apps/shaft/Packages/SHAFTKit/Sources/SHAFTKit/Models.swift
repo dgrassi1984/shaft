@@ -915,6 +915,7 @@ public struct ArtifactsList: Codable, Sendable, Equatable {
 public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var slug: String
     public var title: String
+    public var kind: String
     public var mtime: Date
     public var bytes: Int
     public var version: String
@@ -929,13 +930,14 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var id: String { slug }
 
     private enum CodingKeys: String, CodingKey {
-        case slug, title, mtime, bytes, version, problems, openComments, commentsRev, pinned
+        case slug, title, kind, mtime, bytes, version, problems, openComments, commentsRev, pinned
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         slug = try c.decode(String.self, forKey: .slug)
         title = try c.decode(String.self, forKey: .title)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "page"
         mtime = try c.decode(Date.self, forKey: .mtime)
         bytes = try c.decode(Int.self, forKey: .bytes)
         version = try c.decode(String.self, forKey: .version)
@@ -949,6 +951,7 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
 public struct ArtifactPage: Codable, Sendable, Equatable {
     public var slug: String
     public var title: String
+    public var kind: String
     public var version: String
     public var problems: [String]
     public var html: String
@@ -958,12 +961,13 @@ public struct ArtifactPage: Codable, Sendable, Equatable {
     /// As ArtifactEntry's: the threads' revision when this page was read.
     public var commentsRev: String
 
-    private enum CodingKeys: String, CodingKey { case slug, title, version, problems, html, threads, target, commentsRev }
+    private enum CodingKeys: String, CodingKey { case slug, title, kind, version, problems, html, threads, target, commentsRev }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         slug = try c.decode(String.self, forKey: .slug)
         title = try c.decode(String.self, forKey: .title)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "page"
         version = try c.decode(String.self, forKey: .version)
         problems = try c.decode([String].self, forKey: .problems)
         html = try c.decode(String.self, forKey: .html)
@@ -971,6 +975,36 @@ public struct ArtifactPage: Codable, Sendable, Equatable {
         target = try c.decodeIfPresent(String.self, forKey: .target) ?? ArtifactTarget.of(slug)
         commentsRev = try c.decodeIfPresent(String.self, forKey: .commentsRev) ?? ""
     }
+}
+
+/// The live deck state (§10.10). Image bytes are fetched separately when the runtime asks for them.
+public struct DeckState: Codable, Sendable, Equatable {
+    public struct Slide: Codable, Sendable, Equatable {
+        public var id: String
+        public var sha: String
+        public var html: String
+    }
+
+    public struct Image: Codable, Sendable, Equatable {
+        public var sha: String
+    }
+
+    public var slug: String
+    public var title: String
+    public var version: String
+    public var size: String
+    public var css: String
+    public var order: [String]
+    public var skipped: [String]
+    public var problems: [String]
+    public var slides: [Slide]
+    public var images: [String: Image]
+}
+
+public struct DeckImage: Codable, Sendable, Equatable {
+    public var path: String
+    public var sha: String
+    public var data: String
 }
 
 public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
@@ -1022,6 +1056,9 @@ public struct CommentAnchor: Codable, Sendable, Equatable {
     public var prefix: String
     public var suffix: String
     public var start: Int
+    public var slide: String?
+    public var el: String?
+    public var kind: String?
 
     public init(exact: String, prefix: String, suffix: String, start: Int) {
         self.exact = exact

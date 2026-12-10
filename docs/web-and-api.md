@@ -576,10 +576,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Shortcuts, battery, key names),
   **Judge**, **Changes**, **Benchmarks**, **Cycles**,
   **Journal**, **Activity** (connections, plugins, jobs), with its actions and earlier chats.
-- **Artifacts** are interactive pages an instance makes and keeps up to date, such as a dashboard. A folder with
-  `deck.json` is a [slide deck](decks.md).
-  They appear in the chat drawer, at `/i/<name>/artifacts`, and in the apps' side panel. Each is a folder `notes/artifacts/<slug>/` (lowercase letters, digits, `-`, `_`):
-  `index.html` (required; its `<title>` is the name shown), an optional `data.json`, and `.js` and `.css` files
+- **Artifacts** are interactive pages an instance makes and keeps up to date, such as a dashboard.
+  They appear in the chat drawer, at `/i/<name>/artifacts`, and in the apps' side panel. Each is a folder
+  `notes/artifacts/<slug>/` (lowercase letters, digits, `-`, `_`). An HTML artifact has `index.html`
+  (its `<title>` is the name shown), an optional `data.json`, and `.js` and `.css` files
   beside them. The supervisor (`supervisor/artifacts.py`) makes one self-contained page of it: each
   `<script src="x.js">` and `<link rel="stylesheet" href="x.css">` naming a file in the folder is inlined, and
   `data.json` becomes `window.SHAFT_DATA` (null when there is none; `window.SHAFT_ARTIFACT` holds `slug`, `version` and
@@ -591,6 +591,12 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   reply that created or changed one. The chat address keeps the chosen artifact in `?art=<slug>`.
   A dot marks each artifact with a new version for this browser. The **Artifacts** switch shows a dot while any
   artifact has a new version. Showing the version in the preview clears the artifact's dot.
+  A folder with `deck.json` is a [slide deck](decks.md). The web preview keeps its place when a deck updates and
+  retries failed updates on the next refresh. In the current chat's Artifacts drawer, comment on a slide or an
+  object from the deck. Select a marker to open its thread, or select a thread's quote to go back to the slide.
+  **Present** fills the screen. **Present with notes** opens a second window that follows the same slide.
+  Deck edits, history, and export use the same [deck API](app-api.md#1011-edit-a-deck-and-view-its-versions)
+  as the native apps, with paired web routes under `/i/<name>/deck`. Web POSTs require the page’s CSRF token.
   **Pin** beside the picker pins the artifact to the sidebar: the rail lists pinned artifacts under **Pinned**, above
   the chats, the last pinned first, each opening its instance's chat with the artifact in the drawer (the thread on
   screen when it is that instance's, else Main); ✕ on the row (or
