@@ -32,6 +32,13 @@ final class DocumentSaver {
 
     /// Bytes already here (an artifact's page as shown, one self-contained HTML file) saved under `name`.
     func save(_ data: Data, name: String) {
+        #if DEBUG
+        // A dev run writes it straight to a folder: the save panel is another process's, which no script reaches.
+        if let folder = ProcessInfo.processInfo.environment["SHAFT_DEV_SAVE_DIR"] {
+            try? data.write(to: URL(filePath: folder).appending(path: SavedDocument.name(name, path: name)))
+            return
+        }
+        #endif
         file = SavedDocument(data: data, name: SavedDocument.name(name, path: name))
     }
 }

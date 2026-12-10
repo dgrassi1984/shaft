@@ -659,15 +659,16 @@ def _send(req: Request, n: str) -> Response:
         raise Refusal(400, "bad_request", "A mailbox key id is for a Watch send.")
     text = quote_text(fields.get("text", ""), _quotes(fields.get("quotes", "")))
     login = _login(req)
+    context = {"looking": fields["looking"]} if "looking" in fields else {}
     try:
         if mode == "background":
-            file, said = web_chat.background(n, login, text, files, mid=mid, cid=fields.get("cid", ""))
+            file, said = web_chat.background(n, login, text, files, mid=mid, cid=fields.get("cid", ""), **context)
             reply_links.record(n, fields.get("in_reply_to"), f"send:{n}:{mid}", client="app")
             return _said(said, chat=None, file=file or None)
         if mode == "queue":
-            chat, said = web_chat.queue(n, login, text, files, mid=mid, voice=voice, cid=fields.get("cid", ""))
+            chat, said = web_chat.queue(n, login, text, files, mid=mid, voice=voice, cid=fields.get("cid", ""), **context)
         else:
-            kwargs = dict(mid=mid, retry_of=retry_of, voice=voice, cid=fields.get("cid", ""))
+            kwargs = dict(mid=mid, retry_of=retry_of, voice=voice, cid=fields.get("cid", ""), **context)
             if key_id is None:
                 chat, said = web_chat.send(n, login, text, files, **kwargs)
             else:
@@ -1023,7 +1024,7 @@ def _artifacts(req: Request, n: str) -> Response:
     pins = order.pinned(n)
     return _json(200, {"dir": artifacts.DIR, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
-         "version": a["version"], "problems": a["problems"],
+         "version": a["version"], "problems": a["problems"], "kind": a["kind"],
          "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
          "comments_rev": revs.get(f"{artifacts.DIR}/{a['slug']}/", ""), "pinned": a["slug"] in pins} for a in listing]})
 
@@ -1073,6 +1074,69 @@ def _artifact_page(req: Request, n: str) -> Response:
         threads, rev = [], ""
     return _json(200, {**page, "target": target, "comments_rev": rev,
                        "threads": [_thread(t, page["version"]) for t in threads]})
+
+
+def deck_data(n: str, query: dict, *, image: bool = False) -> Response:
+    """The paired web host and the app both get JSON, including when a requested deck file is refused."""
+    from . import deck
+    s, path = query.get("slug", ""), query.get("path", "")
+    if not s:
+        return error(400, "bad_request", "Name a deck with ?slug=<artifact folder>.")
+    if image and not deck.image_path(path):
+        return error(400, "bad_request", "Name an image with path=images/<plain image filename>.")
+    try:
+        return _json(200, deck.image(n, s, path) if image else deck.state(n, s))
+    except deck.Missing as e:
+        return error(404, "not_found", str(e))
+    except (deck.Refused, OSError) as e:
+        return error(409, "refused", str(e))
+
+
+def deck_route(req: Request, n: str, action: str = "") -> Response:
+    """Shared JSON handlers for the paired app and the same-origin web deck host."""
+    import base64
+    from . import deck, deck_history, google, gslides
+
+    if req.method == "GET" and action == "google":
+        return _json(200, {"accounts": gslides.accounts()})
+    if req.method == "GET" and action in ("", "image"):
+        return deck_data(n, req.query, image=action == "image")
+    if req.method == "POST" and len(req.body) > gslides.BODY_LIMIT:
+        return error(413, "too_large", "Too large: at most 100 MB can be sent at once.")
+    try:
+        try:
+            data = _body(req) if req.method == "POST" else req.query
+            slug = _str(data, "slug")
+        except Refusal as e:
+            return e.response
+        if slug != deck.artifacts.slug(slug):
+            return error(400, "bad_request", "Invalid deck slug.")
+        if req.method == "GET":
+            if action == "versions":
+                return _json(200, {"versions": deck_history.versions(n, slug)})
+            return _json(200, deck_history.version(n, slug, data.get("version")))
+        if action == "restore":
+            if (data.keys() - {"slug", "version", "slide", "live"}
+                    or any(key in data and not isinstance(data[key], str) for key in ("slide", "live"))):
+                return error(400, "bad_request", "Restore needs slug, version and optionally slide and live.")
+            return _json(200, deck_history.restore(n, slug, data.get("version"), data.get("slide"), live=data.get("live")))
+        if action == "google":
+            if data.keys() != {"slug", "account", "title", "data"} or any(not isinstance(value, str) for value in data.values()):
+                return error(400, "bad_request", "Export needs slug, account, title and base64 data.")
+            deck.state(n, slug)
+            pptx = base64.b64decode(data["data"], validate=True)
+            return _json(200, {"url": gslides.export(data["account"], data["title"], pptx)["url"]})
+        return _json(200, deck.edit(n, slug, {k: v for k, v in data.items() if k != "slug"}))
+    except deck.Changed as e:
+        return error(409, "changed", str(e), state=e.state)
+    except deck.Missing as e:
+        return error(404, "not_found", str(e))
+    except (deck.Refused, OSError, google.AccountError) as e:
+        return error(409, "refused", str(e))
+    except (ValueError, RecursionError) as e:
+        return error(400, "bad_request", str(e))
+    except google.ApiError as e:
+        return error(502, "google", str(e))
 
 
 def _raw(req: Request, n: str) -> Response:
@@ -2482,6 +2546,11 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/comment(?:/(?P<act>edit|delete|send|state))?", {"POST": _comment}),
     (rf"/artifacts/{N}", {"GET": _artifacts}),
     (rf"/artifacts/{N}/page", {"GET": _artifact_page}),
+    (rf"/artifacts/{N}/deck", {"GET": deck_route, "POST": deck_route}),
+    (rf"/artifacts/{N}/deck/(?P<action>versions|version)", {"GET": deck_route}),
+    (rf"/artifacts/{N}/deck/(?P<action>restore)", {"POST": deck_route}),
+    (rf"/artifacts/{N}/deck/(?P<action>google)", {"GET": deck_route, "POST": deck_route}),
+    (rf"/artifacts/{N}/deck/image", {"GET": lambda req, n: deck_data(n, req.query, image=True)}),
     (rf"/artifacts/{N}/pin", {"POST": _pin}),
     (r"/push/register", {"POST": _register, "DELETE": _unregister}),
     (r"/push/status", {"GET": _push_status}),

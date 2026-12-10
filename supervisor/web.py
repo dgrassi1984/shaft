@@ -420,8 +420,15 @@ def _launch(name: str, versioned: bool) -> Response:
 def _secured(r: Response) -> Response:
     # An artifact's page (_artifact) keeps its own policy, a sandbox that lets it reach nothing, and is framed by the
     # artifacts tab of this origin; every other answer is this site's own page under CSP, framed by no one.
-    own = r.headers.get("Content-Security-Policy") == ARTIFACT_CSP
-    r.headers.update({"Content-Security-Policy": ARTIFACT_CSP if own else CSP, "X-Content-Type-Options": "nosniff",
+    policy = r.headers.get("Content-Security-Policy")
+    own = policy == ARTIFACT_CSP
+    if policy and not own and policy.startswith("sandbox allow-scripts allow-modals;"):
+        from . import deck
+        try:
+            own = policy == deck.header_policy()
+        except deck.Refused:
+            pass
+    r.headers.update({"Content-Security-Policy": policy if own else CSP, "X-Content-Type-Options": "nosniff",
                       "Referrer-Policy": "no-referrer", "X-Frame-Options": "SAMEORIGIN" if own else "DENY",
                       # a page open since before an update compares this with its own scripts' version
                       "X-Shaft-Static": web_pages.STATIC_VERSION})
@@ -677,6 +684,11 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
 
 
 def _post(req: Request, dev: str) -> Response:
+    if m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/deck(?:/(restore|google))?", req.path):
+        from . import app_api
+        if m[1] not in _names():
+            return app_api.error(404, "not_found", f"No instance named {m[1]}.")
+        return app_api.deck_route(req, m[1], m[2] or "")
     if req.path == "/seen":
         from . import web_seen
         form = req.form()
@@ -751,6 +763,8 @@ def _post(req: Request, dev: str) -> Response:
             send = (web_chat.background if fields.get("background") == "1" else
                     web_chat.queue if fields.get("queue") == "1" else web_chat.send)
             extra = {"retry_of": fields.get("retry_of", "")} if send is web_chat.send else {}
+            if "looking" in fields:
+                extra["looking"] = fields["looking"]
             if send is not web_chat.background:          # spoken: a turn of the chat, not the inbox
                 extra["voice"] = fields.get("voice") == "1"
                 if fields.get("cid"):
@@ -984,6 +998,11 @@ def _get(req: Request, csrf: str) -> Response | None:
         if m[1] not in names:
             return None
         return _html(200, v.instance_live(_live(m[1]), panel.instance_detail(m[1])))
+    if m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/deck(?:/(image|versions|version|google))?", path):
+        from . import app_api
+        if m[1] not in names:
+            return app_api.error(404, "not_found", f"No instance named {m[1]}.")
+        return app_api.deck_route(req, m[1], m[2] or "")
     if m := INSTANCE_PAGE.match(path):
         name, tab = m["name"], m["tab"] or ""
         if name not in names:
@@ -1488,22 +1507,45 @@ def _document(name: str, path: str, csrf: str = "", *, fragment: bool = False) -
     return _html(200, web_pages.page(Path(rel).name, body, csrf=csrf))
 
 
+def _artifact_kind_changed():
+    return _html(409, '<p>The artifact changed kind.</p>'
+                 '<script>parent.postMessage({shaft: "artifact-kind-changed"}, "*")</script>',
+                 {"Content-Security-Policy": ARTIFACT_CSP})
+
+
 def _artifact(name: str, qs: dict, dest: str) -> Response:
     """An artifact's page, for the sandboxed frame of the artifacts tab: the instance's code, so it carries its own
     policy (artifacts.HEADER_POLICY, kept by _secured) — an opaque origin that loads and sends nothing. Only as a frame
     (Sec-Fetch-Dest): opened as a tab of its own it could navigate that tab anywhere; in the tab's frame, without
     allow-top-navigation, it cannot reach the page around it. A download is an attachment that the browser saves
     instead of rendering, so it can be requested with any destination."""
-    from . import artifacts
+    from . import artifacts, deck
     download = qs.get("download") == "1"
     if not download and dest != "iframe":
         return Response(403, b"An artifact opens in the Artifacts tab of its instance, never on its own.",
                         {"Content-Type": "text/plain; charset=utf-8"})
+    expected = None if download else "deck" if qs.get("kind") == "deck" else "page"
+    if "version" in qs and not download:
+        if expected != "deck":
+            return _artifact_kind_changed()
+        from . import deck_history
+        try:
+            slug = artifacts.slug(qs.get("a", ""))
+            state = deck_history.version(name, slug, qs["version"])
+            return _html(200, deck.assemble(state), {"Content-Security-Policy": deck.header_policy()})
+        except (artifacts.Refused, deck.Refused, OSError) as e:
+            return Response(404, str(e).encode(), {"Content-Type": "text/plain; charset=utf-8",
+                                                   "Content-Security-Policy": ARTIFACT_CSP})
     try:
-        page = artifacts.page(name, qs.get("a", ""))
+        page = artifacts._page(name, qs.get("a", ""), expected)
+        policy = deck.header_policy() if page["kind"] == "deck" else ARTIFACT_CSP
+    except (artifacts.KindChanged, deck.Missing):
+        if not download:
+            return _artifact_kind_changed()
+        return Response(404, b"Deck missing.", {"Content-Type": "text/plain; charset=utf-8"})
     except artifacts.Refused as e:
         return Response(404, str(e).encode(), {"Content-Type": "text/plain; charset=utf-8"})
-    headers = {"Content-Security-Policy": ARTIFACT_CSP}
+    headers = {"Content-Security-Policy": policy}
     if download:
         headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + urllib.parse.quote(page["slug"] + ".html", safe="")
     return _html(200, page["html"], headers)
@@ -1938,6 +1980,10 @@ class Handler(BaseHTTPRequestHandler):
         from .messages import ATTACH_MAX_TOTAL
         sends = self.path.startswith("/chat/") or re.match(r"/app/v1/chat/[^/?]+/send(\?|$)", self.path)
         limit = ATTACH_MAX_TOTAL + 1_000_000 if sends else 1_000_000   # files go with a chat
+        if method == "POST" and re.fullmatch(
+                r"/(?:app/v1/artifacts|i)/[A-Za-z0-9_-]+/deck(?:/google)?", self.path.partition("?")[0]):
+            from .gslides import BODY_LIMIT
+            limit = BODY_LIMIT
         chunk = method == "PUT" and re.fullmatch("/app/v1" + meetings.CHUNK_ROUTE, self.path.partition("?")[0])
         raw_length = self.headers.get("Content-Length")
         if chunk:

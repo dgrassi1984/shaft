@@ -139,8 +139,9 @@ class DocumentsCloseTest(unittest.TestCase):
 
     def test_documents_and_close_really_close(self):
         self.assertNotIn('grid.classList.toggle("showdocs");', JS)       # the toggle that could not close it
-        self.assertIn("showDocs(!docsOn(), button)", JS)                          # 📄 closes what is on screen
-        self.assertRegex(JS, r'matches\("\[data-close-docs\]"\)\) \{\s*showDocs\(false\);')
+        self.assertRegex(JS, r'if \(docsOn\(\)\) closeDocs\(button\);\s*else showDocs\(true, button\);')
+        self.assertRegex(JS, r'matches\("\[data-close-docs\]"\)\) \{\s*closeDocs\(\);')
+        self.assertRegex(JS, r'function closeDocs\(opener\) \{\s*leaveDeck\(\(\) => showDocs\(false, opener\)\);')
         self.assertIn('grid.classList.toggle("hidedocs", !on);', JS)
         self.assertIn('localStorage.getItem("shaft.docs.closed")', JS)  # closed stays closed on the next page
 

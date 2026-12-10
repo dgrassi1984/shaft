@@ -689,6 +689,11 @@ async function click(href, popout = "", blocked = false) {
         self.assertIn(".task(id: slug) { await artifacts.load(slug) }", panel)
         self.assertNotRegex(panel, r"\.task \{ await artifacts\.load\(slug\) \}")
         web = (apps / "ArtifactWebView.swift").read_text()
-        reload = web.split("func load(_ page: ArtifactPage")[1].split("}")[0]
-        self.assertIn("page.slug", reload)
-        self.assertIn("page.version", reload)
+        update = re.search(r"func update\(_ host: ArtifactWebView, in view: WKWebView\) \{(.*?)"
+                           r"\n {8}\}", web, re.S)
+        self.assertIsNotNone(update, "ArtifactWebView.Coordinator.update is missing")
+        reload = re.search(r'let key = deckEnabled \? page\.slug : "\\\(page\.slug\)\\n\\\(page\.version\)"'
+                           r'\s+if loadedPageKey != key \{(.*?)\n {12}\}', update.group(1), re.S)
+        self.assertIsNotNone(reload, "Plain artifacts must reload when either slug or version changes")
+        self.assertIn("loadedPageKey = key", reload.group(1))
+        self.assertIn("view.loadHTMLString(page.html, baseURL: nil)", reload.group(1))

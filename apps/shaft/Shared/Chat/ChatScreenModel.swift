@@ -1,5 +1,8 @@
 import SHAFTKit
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// What one chat screen shows over its store: the sheets (Select text, a rating's reason, documents, earlier chats),
 /// focus requests for the composer and its quote cards, and the actions the feed's items call. One per chat screen;
@@ -40,6 +43,49 @@ final class ChatScreenModel {
     var openArtifactRequest: String?
     /// The artifact on show in the panel: it opens again when the Artifacts segment or the panel comes back.
     var shownArtifact: String?
+    @ObservationIgnored weak var panelDeck: DeckHost?
+    private var deckContext: (looking: DeckLooking, position: DeckPosition)?
+    private var lookingRemoved = false
+
+    var deckLooking: DeckLooking? {
+        guard !archived, sidePanel == .artifacts, let context = deckContext,
+              shownArtifact == context.looking.slug, !lookingRemoved else { return nil }
+        if documentsCover {
+            #if os(iOS)
+            return UIDevice.current.userInterfaceIdiom == .phone && !showDocuments ? context.looking : nil
+            #else
+            return nil
+            #endif
+        }
+        return showDocuments ? context.looking : nil
+    }
+
+    var deckLookingLabel: String? {
+        guard let looking = deckLooking, let position = deckContext?.position else { return nil }
+        let slide = String(localized: "Slide \(position.index)", table: "Deck")
+        let title = position.slideTitle.isEmpty ? slide : "\(slide) · \(position.slideTitle)"
+        return looking.label(slide: title)
+    }
+
+    func updateDeckLooking(slug: String, position: DeckPosition) {
+        guard !position.slide.isEmpty else { clearDeckLooking(slug: slug); return }
+        guard position.mode == .edit || position.mode == .grid else { return }
+        let looking = DeckLooking(slug: slug, slide: position.slide, selected: position.selected)
+        if let previous = deckContext?.looking, previous.slug == slug, previous.slide == looking.slide,
+           previous.selected.map(\.el) == looking.selected.map(\.el) {
+            deckContext = (looking, position)
+            return
+        }
+        lookingRemoved = false
+        deckContext = (looking, position)
+    }
+
+    func removeDeckLooking() { lookingRemoved = true }
+
+    func clearDeckLooking(slug: String) {
+        if deckContext?.looking.slug == slug { deckContext = nil }
+    }
+
     /// The documents folder on show (no document open): it opens again when the Documents segment comes back.
     var shownFolder: String?
     /// The documents cover the chat (a sheet on a phone) rather than sit beside it: then they close to show the
@@ -162,26 +208,41 @@ final class ChatScreenModel {
         if showDocuments && sidePanel == kind {
             closePanel()
         } else {
-            sidePanel = kind
-            showDocuments = true
+            choosePanel(kind)
         }
+    }
+
+    func choosePanel(_ kind: SidePanelKind) {
+        leavePanelDeck(if: kind != sidePanel) {
+            self.sidePanel = kind
+            self.showDocuments = true
+        }
+    }
+
+    private func leavePanelDeck(if leaving: Bool = true, _ action: @escaping () -> Void) {
+        if leaving, let panelDeck { panelDeck.leave(action) }
+        else { action() }
     }
 
     /// Close the panel at the operator's request. A covering panel keeps its selection when returning to the chat.
     func closePanel() {
-        if sidePanel == .artifacts && !documentsCover {
-            openArtifactRequest = nil
-            shownArtifact = nil
-            if !archived { ThreadArtifacts.shared.remember(instance, chat.ref, slug: nil) }
+        leavePanelDeck {
+            if self.sidePanel == .artifacts && !self.documentsCover {
+                self.openArtifactRequest = nil
+                self.shownArtifact = nil
+                if !self.archived { ThreadArtifacts.shared.remember(self.instance, self.chat.ref, slug: nil) }
+            }
+            self.showDocuments = false
         }
-        showDocuments = false
     }
 
     func openArtifact(_ slug: String, thread: String? = nil) {
-        openThread = thread
-        sidePanel = .artifacts
-        openArtifactRequest = slug
-        showDocuments = true
+        leavePanelDeck(if: slug != shownArtifact) {
+            self.openThread = thread
+            self.sidePanel = .artifacts
+            self.openArtifactRequest = slug
+            self.showDocuments = true
+        }
     }
 
     func openDocument(_ path: String, thread: String? = nil) {
@@ -190,10 +251,12 @@ final class ChatScreenModel {
             openArtifact(slug, thread: thread)
             return
         }
-        sidePanel = .documents
-        openDocument = path
-        openThread = thread
-        showDocuments = true
+        leavePanelDeck {
+            self.sidePanel = .documents
+            self.openDocument = path
+            self.openThread = thread
+            self.showDocuments = true
+        }
     }
 
     // MARK: Ratings (§9)

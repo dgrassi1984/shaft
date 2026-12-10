@@ -1,0 +1,416 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "%lld objects": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld oggetti"
+          }
+        }
+      }
+    },
+    "1 object": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 oggetto"
+          }
+        }
+      }
+    },
+    "Choose a Google account": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scegli un account Google"
+          }
+        }
+      }
+    },
+    "Connect a Google account in Access to export.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collega un account Google in Accesso per esportare."
+          }
+        }
+      }
+    },
+    "Could not capture this slide.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile acquisire questa diapositiva."
+          }
+        }
+      }
+    },
+    "Could not open this deck version.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile aprire questa versione della presentazione."
+          }
+        }
+      }
+    },
+    "Could not print the slides to PDF.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile stampare le diapositive in PDF."
+          }
+        }
+      }
+    },
+    "Create presentations in your Drive. SHAFT sees only files it makes with this permission.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crea presentazioni nel tuo Drive. Con questa autorizzazione SHAFT vede solo i file che crea."
+          }
+        }
+      }
+    },
+    "Current version": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Versione corrente"
+          }
+        }
+      }
+    },
+    "Deck history": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cronologia della presentazione"
+          }
+        }
+      }
+    },
+    "Discard": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scarta"
+          }
+        }
+      }
+    },
+    "Done": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fine"
+          }
+        }
+      }
+    },
+    "Exit presentation": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esci dalla presentazione"
+          }
+        }
+      }
+    },
+    "Exporting to Google Slides…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esportazione in Presentazioni Google…"
+          }
+        }
+      }
+    },
+    "Google Slides returned an invalid link.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Presentazioni Google ha restituito un link non valido."
+          }
+        }
+      }
+    },
+    "No earlier versions.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna versione precedente."
+          }
+        }
+      }
+    },
+    "Open in browser": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri nel browser"
+          }
+        }
+      }
+    },
+    "Presentation created": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Presentazione creata"
+          }
+        }
+      }
+    },
+    "Presenter notes · %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note del relatore · %@"
+          }
+        }
+      }
+    },
+    "Remove slide context": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimuovi il contesto della diapositiva"
+          }
+        }
+      }
+    },
+    "Restore the whole deck": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ripristina l’intera presentazione"
+          }
+        }
+      }
+    },
+    "Restore this slide": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ripristina questa diapositiva"
+          }
+        }
+      }
+    },
+    "Restore this version of the whole deck?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ripristinare questa versione dell’intera presentazione?"
+          }
+        }
+      }
+    },
+    "Shows this slide": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra questa diapositiva"
+          }
+        }
+      }
+    },
+    "Slide %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diapositiva %@"
+          }
+        }
+      }
+    },
+    "Slide %lld": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diapositiva %lld"
+          }
+        }
+      }
+    },
+    "Slides": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diapositive"
+          }
+        }
+      }
+    },
+    "Slides changed: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diapositive modificate: %@"
+          }
+        }
+      }
+    },
+    "Some deck images are still loading. Try the export again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alcune immagini sono ancora in caricamento. Riprova a esportare."
+          }
+        }
+      }
+    },
+    "Stay": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resta"
+          }
+        }
+      }
+    },
+    "The deck cannot be edited right now.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al momento non è possibile modificare la presentazione."
+          }
+        }
+      }
+    },
+    "Unsaved deck edits": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifiche alle slide non salvate"
+          }
+        }
+      }
+    },
+    "You": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu"
+          }
+        }
+      }
+    },
+    "Your changes have not been saved.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le modifiche non sono state salvate."
+          }
+        }
+      }
+    },
+    "chart": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "grafico"
+          }
+        }
+      }
+    },
+    "drawing": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "disegno"
+          }
+        }
+      }
+    },
+    "group": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "gruppo"
+          }
+        }
+      }
+    },
+    "image": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "immagine"
+          }
+        }
+      }
+    },
+    "slide": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "diapositiva"
+          }
+        }
+      }
+    },
+    "table": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tabella"
+          }
+        }
+      }
+    },
+    "text": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "testo"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

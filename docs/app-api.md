@@ -766,6 +766,7 @@ The web's `/chat/<n>/send` path (`web_chat.send`, `queue`, `background`), multip
   | `mid` | str | required message id (§1.3). Reusing it avoids a second delivery while the server still knows the original send. A repeat can return an already sent status. A background retry of a message already delivered in chat returns `chat: null` and `file: null` |
   | `mode` | str | `now` (default): a new reply, or an interjection while one runs ("Send now"). `queue`: after the running reply (sent now when idle). `background`: to the inbox for its next cycle, no reply now |
   | `quotes` | str | JSON list of `{quote, answer, doc}` (↩ Reply cards), `[]` or absent for none. `quote`: the selected text as shown; `answer`: its own answer, may be `""`; `doc`: the `notes/docs/`-relative path when it was quoted from a document, else `""` |
+  | `looking` | str | Optional JSON object with `slug`, `slide` and `selected` (up to 20 objects with `el`, `kind` and `label`). A valid context precedes the instance’s copy of the message. Malformed or stale context is ignored and logged. |
   | `in_reply_to` | str | optional stable `file` identity of the delivered `sent` item being answered. Accepted sends append statistics-only evidence to `.supervisor/reply-links.jsonl`. Unknown, malformed or wrong-instance identities are ignored and logged; they never refuse a send. Absent leaves the send unchanged. |
   | `retry_of` | str | `retry.retry_of` of a failed reply (§4.4), with `mode=now` only; the text must be `retry.text` |
   | `voice` | str | `"1"`: spoken, transcribed on the device. The turn is recorded `via: "voice"` (§4.4), and the reply's request to the API carries `"voice": true` (the instance is told it is heard aloud, and uses `VOICE_REASONING_EFFORT`, §15.1). An interjection (`mode=now` while it replies) carries it too, and a queued one (`mode=queue`) when it goes. `"0"` or absent: typed. Anything else, or `"1"` with `mode=background`: `400` |
@@ -1185,19 +1186,19 @@ app reads the document again (§10.2).
 
 ### 10.7 `GET /app/v1/artifacts/<n>`
 
-The instance's artifacts: interactive pages it writes under `notes/artifacts/<slug>/` (`index.html`, an optional
-`data.json`, `.js` and `.css` files beside them; web-and-api.md, "Artifacts"). The last changed first, at most 100,
-and any pinned one (§10.9) past those.
+The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder contains a page (`index.html`) or a
+[slide deck](decks.md) (`deck.json`). The last changed first, at most 100, and any pinned one (§10.9) past those.
 
 | Field | Type | |
 |---|---|---|
 | `dir` | str | `"notes/artifacts"` |
-| `artifacts` | list | `{slug, title, mtime, bytes, version, problems, open_comments, comments_rev, pinned}` |
+| `artifacts` | list | `{slug, title, kind, mtime, bytes, version, problems, open_comments, comments_rev, pinned}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
-| `title` | str | the page's `<title>`, else the slug |
+| `title` | str | The page's `<title>` or the deck's title. Falls back to the slug. |
+| `kind` | str | `page` or `deck` |
 | `mtime` | timestamp | its newest file |
 | `bytes` | int | the assembled page's size (0 when it cannot be assembled) |
-| `version` | str | changes whenever anything the page shows does (its files, its data): poll this list and load the page again only when the shown one's version moved |
+| `version` | str | Changes when a displayed file changes, including deck images. Poll this list for version changes. |
 | `problems` | list of str | what the page lacks or wants from the network, an invalid `data.json`, a size over the limits: shown above the page |
 | `open_comments` | int | Number of open comment threads on the artifact |
 | `comments_rev` | str | revision of the comment threads. `""` when unavailable |
@@ -1208,12 +1209,12 @@ artifact that cannot be assembled is listed with why in `problems`, never droppi
 
 ### 10.8 `GET /app/v1/artifacts/<n>/page?slug=<slug>`
 
-The response has `{slug, title, version, problems, html, target, comments_rev, threads}`. The `target` is
+The response has `{slug, title, kind, version, problems, html, target, comments_rev, threads}`. The `target` is
 `notes/artifacts/<slug>/`, the value of `doc` on the comment route. `threads` use the same shape as document threads.
 `anchor` is null for a whole-artifact comment and holds the selected text and its context for a selection comment.
 `doc_changed` compares the saved version with the current artifact version.
 
-The `html` field holds a single self-contained document. Its scripts and styles
+The `html` field holds a single self-contained document. For `kind: "page"`, its scripts and styles
 are inlined, `data.json` is `window.SHAFT_DATA`, and its first element is a Content-Security-Policy `<meta>` that
 lets it load nothing (no network, no forms, no frames). It is the instance's code: the app shows it in a web view
 with no persistent storage and a rule list that blocks every load, loads it as a string with no base URL (never from
@@ -1224,6 +1225,10 @@ operator confirms the address (a script can make a navigation look like a tap). 
 `doc` `notes/artifacts/<slug>/`) has `anchor` null (the whole artifact) or that selection. A refresh
 that fails, or an open artifact gone from the list, is said above the page, which stays. `404 not_found` when there is no such artifact; `409 refused` for a bad slug or a page over the size limits;
 `400 bad_request` without `slug`.
+
+For `kind: "deck"`, the document carries the slide state and the supervisor runtime. Its policy permits only the
+runtime scripts by their hashes. A deck comment can also carry `slide`, `el` and `kind` in its anchor, alongside the
+object's words in `exact`. The [deck contract](decks.md) defines the runtime messages and object anchors.
 
 ### 10.9 `POST /app/v1/artifacts/<n>/pin`
 
@@ -1236,6 +1241,36 @@ opens it in its instance's chat (the chat already open when it is that instance'
 A pin whose artifact is gone (its folder deleted) is left out of the list but kept: an instance that writes it again
 has it pinned again. Pins of a paused instance are hidden with it. `404 not_found` when pinning an artifact that does not
 exist; `400 bad_request` for a bad slug or a `pinned` that is not a boolean.
+
+### 10.10 Read a deck and its images
+
+- `GET /app/v1/artifacts/<n>/deck?slug=<slug>` returns the [deck state](decks.md#how-it-is-shown). Each entry in
+  `images` holds its `sha`. Keep the frame open and send it the new state when the version moves.
+- `GET /app/v1/artifacts/<n>/deck/image?slug=<slug>&path=images/<file>` returns `{path, sha, data}`. The path
+  names a plain image file and `data` is its data URL.
+
+Both routes return JSON. `404 not_found` means the deck or image is absent. `409 refused` means the slug or
+requested file was refused. `400 bad_request` means a missing slug or a missing or invalid image path.
+
+### 10.11 Edit a deck and view its versions
+
+- `POST /app/v1/artifacts/<n>/deck` takes `{slug, base, slides?, order?, skipped?, title?}`. See the
+  [edit format](decks.md#editing) for the required base SHAs. A successful edit returns the new state, with any
+  markup cleaning problems. Stale bases return `409 changed` with the current state at `error.state`.
+- `GET …/deck/versions?slug=<slug>` returns `{versions: [{version, at, by, slides}]}`, newest first.
+  `slides` lists the ids whose files changed. The supervisor retains up to 100 versions and 200 MB per deck.
+- `GET …/deck/version?slug=<slug>&version=<version>` returns the saved state. Image entries include their data URLs.
+- `POST …/deck/restore` takes `{slug, version, slide?}` and returns the state after restoring the selected slide
+  or whole deck. The restore is an operator edit. A version outside retention returns `404 not_found`.
+
+### 10.12 Export to Google Slides
+
+- `GET /app/v1/artifacts/<n>/deck/google` returns `{accounts: [{alias, email, ready, why}]}`.
+  An account with the `drive.file` scope has `ready: true` and an empty `why`.
+- `POST …/deck/google` takes `{slug, account, title, data}`. `data` is the base64 PowerPoint file, and the
+  JSON body can be up to 100 MB. Google converts the upload to a presentation. The response is `{url}`.
+  A missing scope returns `409 refused` with the steps to add it and log in again.
+
 
 ## 11. Push
 

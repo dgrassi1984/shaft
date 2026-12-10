@@ -272,7 +272,7 @@
     const pid = "p-" + Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2, "0")).join("");
     const artifact = !!view.hasAttribute?.("data-art-comment");
     const fields = mode === "edit" ? { pid: value.pid } : mode === "reply" ? { pid, thread: value.thread }
-      : { pid, doc: view.dataset.doc, sha: view.dataset.sha,
+      : { pid, doc: view.dataset.doc, sha: value.sha ?? view.dataset.sha,
           ...(artifact && !value.anchor ? {} : { anchor: JSON.stringify(value.anchor || null) }) };
     const draftKey = `shaft.draft.comment.${JSON.stringify([name, view.dataset.doc, mode,
       mode === "edit" ? value.pid : mode === "reply" ? value.thread : value.anchor || null])}`;
@@ -292,7 +292,7 @@
       '<button type="button" data-comment-cancel>Cancel</button>' +
       '<button type="button" data-comment-discard>Discard</button></div>';
     form.querySelector(".comment-quote").textContent = mode === "edit" ? "editing your note"
-      : mode === "reply" ? `reply in ${value.thread}` : value.anchor ? value.anchor.exact
+      : mode === "reply" ? `reply in ${value.thread}` : value.anchor ? (value.quote ?? value.anchor.exact)
         : artifact ? "the whole artifact" : "the whole document";
     const textarea = form.querySelector("textarea");
     textarea.value = value.text || "";
@@ -405,6 +405,11 @@
   }, true);
 
   let pendingThread = null;
+  window.shaftComments.openDeck = (view, anchor, quote, sha) => open(view, "new", { anchor, quote, sha });
+  window.shaftComments.revealDeck = (view, id) => {
+    const article = document.getElementById("thread-" + id);
+    if (article && view.contains(article)) activate(article, view);
+  };
   function revealThread() {
     if (!pendingThread) return;
     const panel = document.getElementById("docs");
@@ -418,6 +423,11 @@
   document.addEventListener("shaft:swapped", ev => {
     if (ev.target.id !== "docs") return;
     rebuildHighlights();
+    const deck = ev.target.querySelector?.("[data-deck-threads]");
+    if (deck && lastActive?.doc === deck.dataset.doc && lastActive.poll === ev.target.dataset.poll) {
+      for (const article of deck.querySelectorAll("article[data-thread]"))
+        article.classList.toggle("active", article.dataset.thread === lastActive.id);
+    }
     revealThread();
   });
   function initComments() {
@@ -432,7 +442,7 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initComments, { once: true });
   else initComments();
   document.addEventListener("click", ev => {
-    const target = ev.target.closest && ev.target.closest("[data-comment-doc], [data-reply-thread], [data-edit-post], [data-chat-turn], [data-open-doc], [data-open-artifact]");
+    const target = ev.target.closest && ev.target.closest("[data-comment-doc], [data-reply-thread], [data-edit-post], [data-chat-turn], [data-open-doc], [data-open-artifact], [data-deck-go]");
     if (!target || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
     if (target.matches("[data-open-doc], [data-open-artifact]")) {
       const doc = target.dataset.openDoc ?? `notes/artifacts/${target.dataset.openArtifact}/`;
@@ -454,7 +464,9 @@
     const view = target.closest(".docview");
     if (!view) return;
     ev.preventDefault();
-    if (target.matches("[data-reply-thread]")) open(view, "reply", { thread: target.dataset.replyThread });
+    if (target.matches("[data-deck-go]")) {
+      window.shaftWeb?.goDeck?.(view, JSON.parse(target.dataset.deckGo));
+    } else if (target.matches("[data-reply-thread]")) open(view, "reply", { thread: target.dataset.replyThread });
     else if (target.matches("[data-edit-post]")) {
       const post = [...view.querySelectorAll(".post[data-pid]")].find(p => p.dataset.pid === target.dataset.editPost);
       if (post) open(view, "edit", { pid: target.dataset.editPost, text: post.dataset.text ?? post.textContent.trim() });

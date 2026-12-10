@@ -161,7 +161,7 @@ const click = async (selector, el, extra = {}) => {
     def run_editor(self, scenario):
         script = r"""
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
-const handlers = {}, win = {}, storage = new Map();
+const handlers = {}, unloadHandlers = [], storage = new Map();
 let view, form, box, raw, sha, note, choice, resolve, submitted, pending;
 let url = 'https://shaft.test/i/wisp/chat?doc=p.md', ticks = 0;
 const classes = () => { const s = new Set(); return {contains: k => s.has(k),
@@ -177,7 +177,7 @@ const document = {readyState:'loading', addEventListener(k, fn){(handlers[k] ||=
   createElement:element, dispatchEvent(){}};
 const context = {document, URL, URLSearchParams, AbortController, Event, navigator:{},
   location:{href:url}, history:{replaceState(a,b,u){url=String(u);}},
-  window:{addEventListener(k,fn){win[k]=fn;}, innerHeight:800, confirm:()=>true},
+  window:{addEventListener(k,fn){if(k==='beforeunload') unloadHandlers.push(fn);}, innerHeight:800, confirm:()=>true},
   localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
   setTimeout(){}, clearTimeout(){}, setInterval(){},
   FormData:class {constructor(f){return [['text',box.value],['sha',sha.value],['path','p.md']];}},
@@ -205,7 +205,12 @@ async function type(text){box.value=text;for(const fn of handlers.input) await f
 async function submit(){for(const fn of handlers.submit) await fn({target:{closest:()=>form},preventDefault(){}});}
 async function answer(ok=true){resolve({ok,status:ok?200:409,headers:{get:k=>({'X-Doc':'p.md','X-Doc-Sha':ok?'s2':'agent'})[k]||null},text:async()=>ok?'saved':'refused diff'});await pending;}
 async function swap(){for(const fn of handlers['shaft:swapped']) await fn({target:{...panel,querySelector:()=>null}});}
-function unload(){let prevented=false;if(win.beforeunload) win.beforeunload({preventDefault(){prevented=true;}});return prevented;}
+function unload(){
+  let prevented=false;
+  const event={preventDefault(){prevented=true;}};
+  for(const fn of unloadHandlers) fn(event);
+  return prevented;
+}
 (async()=>{mount();
 """ + scenario + r"""
 })().catch(e=>{console.error(e);process.exitCode=1;});

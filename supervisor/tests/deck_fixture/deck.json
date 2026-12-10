@@ -1,0 +1,7 @@
+{
+  "v": 1,
+  "title": "Community garden",
+  "size": "16:9",
+  "order": ["cover", "cards", "table", "bar", "stacked", "trends", "share", "images", "fragments", "appendix"],
+  "skipped": ["appendix"]
+}

@@ -2,6 +2,7 @@
 import AppKit
 import SHAFTKit
 import SwiftUI
+import WebKit
 
 /// Debug builds only, with `SHAFT_DEV_DRIVE=<script>` (and `SHAFT_DEV_DIR`, MacDevSession): drives the app from a
 /// script of steps, through the app's own event queue — the key and mouse events a person makes go through the same
@@ -235,6 +236,18 @@ enum MacDevDriver {
             logNextMenu("menu of \"\(rest)\"")                 // a toolbar Menu opens one
             mouse(.leftMouseDown, at: centre)
             mouse(.leftMouseUp, at: centre)
+        case "webjs":
+            // Script in the window's web view (a deck, an artifact): a window that is not in front gives its page no
+            // clicks, and taking the front takes the operator's screen. What it returns is logged.
+            func web(in view: NSView?) -> WKWebView? {
+                guard let view else { return nil }
+                return view as? WKWebView ?? view.subviews.lazy.compactMap { web(in: $0) }.first
+            }
+            guard let page = web(in: window?.contentView) else { return log("no web view") }
+            do {
+                let result = try await page.callAsyncJavaScript(rest, contentWorld: .page)
+                log("webjs \(result.map { String(describing: $0) } ?? "-")")
+            } catch { log("webjs failed: \(error)") }
         case "clickat":
             let xy = rest.split(separator: " ").compactMap { Double($0) }
             guard xy.count == 2 else { return log("clickat needs <x> <y>") }

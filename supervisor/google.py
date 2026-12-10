@@ -44,6 +44,8 @@ GMAIL_MODIFY = "https://www.googleapis.com/auth/gmail.modify"
 GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
 DRIVE = "https://www.googleapis.com/auth/drive"
 DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
+DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
+DRIVE_CREATE = "https://www.googleapis.com/upload/drive/v3/files"
 SHEETS = "https://www.googleapis.com/auth/spreadsheets"
 DOCS = "https://www.googleapis.com/auth/documents"
 SLIDES = "https://www.googleapis.com/auth/presentations"
@@ -52,9 +54,9 @@ CHAT_SPACES = "https://www.googleapis.com/auth/chat.spaces.readonly"
 CHAT_MESSAGES = "https://www.googleapis.com/auth/chat.messages.readonly"
 CHAT_MEMBERS = "https://www.googleapis.com/auth/chat.memberships.readonly"
 # Operator consent; per-calendar write grants stay separate.
-SCOPES = (GMAIL, GMAIL_COMPOSE, GMAIL_MODIFY, CALENDAR, CALENDAR_EVENTS, DRIVE_READONLY, CHAT_SPACES, CHAT_MESSAGES, CHAT_MEMBERS)
+SCOPES = (GMAIL, GMAIL_COMPOSE, GMAIL_MODIFY, CALENDAR, CALENDAR_EVENTS, DRIVE_READONLY, DRIVE_FILE, CHAT_SPACES, CHAT_MESSAGES, CHAT_MEMBERS)
 SCOPE_NAMES = {GMAIL: "gmail.readonly", GMAIL_COMPOSE: "gmail.compose", CALENDAR: "calendar.readonly", CALENDAR_EVENTS: "calendar.events",
-               GMAIL_MODIFY: "gmail.modify", DRIVE_READONLY: "drive.readonly", DRIVE: "drive",
+               GMAIL_MODIFY: "gmail.modify", DRIVE_READONLY: "drive.readonly", DRIVE_FILE: "drive.file", DRIVE: "drive",
                SHEETS: "spreadsheets", DOCS: "documents", SLIDES: "presentations",
                CHAT_SPACES: "chat.spaces.readonly", CHAT_MESSAGES: "chat.messages.readonly",
                CHAT_MEMBERS: "chat.memberships.readonly"}
@@ -67,7 +69,7 @@ _GMAIL_WRITES = re.compile(r"(?:POST|PUT) /upload/gmail/v1/users/me/drafts(?:/(?
 
 
 class ForbiddenWrite(PermissionError):
-    """A write to the operator's Gmail that SHAFT never makes (a send above all)."""
+    """An operator-account write that SHAFT refuses before opening a connection."""
 
 
 def check_gmail_write(method: str, url: str) -> None:
@@ -80,8 +82,28 @@ def check_gmail_write(method: str, url: str) -> None:
                              "account (only draft uploads and label changes; never a send)")
 
 
+def check_drive_write(method: str, url: str) -> None:
+    """The operator's Drive token may create one file through the upload endpoint."""
+    if method == "GET" or method == "POST" and url == DRIVE_CREATE:
+        return
+    parts = urllib.parse.urlsplit(url)
+    # Pin the other operator-account API writes to their existing routes. A Google batch endpoint
+    # could contain a Drive write even when the outer URL does not name Drive.
+    if parts.scheme == "https" and not any((parts.query, parts.fragment)):
+        if parts.netloc == "gmail.googleapis.com":
+            check_gmail_write(method, url)
+            return
+        if (parts.netloc, method, parts.path) == ("chat.googleapis.com", "POST", "/v1/spaces/-/messages:search"):
+            return
+        if (parts.netloc == "www.googleapis.com" and method in ("POST", "PATCH")
+                and re.fullmatch(r"/calendar/v3/calendars/[^/]+/events(?:/[^/]+)?", parts.path)):
+            return
+    raise ForbiddenWrite(f"refused: {method} {parts.path} is not an allowed operator-account write")
+
+
 # What still works without a scope that was added to the consent later, said before its missing-scope message.
-LATER_SCOPES = {GMAIL_COMPOSE: "Drafting needs Log in again. ", GMAIL_MODIFY: "Labelling drafts needs Log in again. "}
+LATER_SCOPES = {GMAIL_COMPOSE: "Drafting needs Log in again. ", GMAIL_MODIFY: "Labelling drafts needs Log in again. ",
+                DRIVE_FILE: "Exporting to Google Slides needs Log in again. "}
 # What an instance's own Google key may be granted (a bundle of scopes, all or nothing), and the hosts its token is
 # good for (the key is bound to them).
 # gmail.modify: read, send, label, trash; never a permanent delete, the settings or anything outside Gmail.
@@ -433,23 +455,29 @@ class Account:
     def _response(self, method, url, body, read, timeout, *, headers=None, **params):
         """JSON and byte reads share refresh and quota handling; transport errors propagate unchanged."""
         check_gmail_write(method, url)
+        check_drive_write(method, url)
+        drive_create = method == "POST" and url == DRIVE_CREATE
         query = urllib.parse.urlencode({k: v for k, v in params.items() if v not in (None, "")}, doseq=True)
         refreshed, waited, attempt = False, 0.0, 0
         while True:
             req = urllib.request.Request(url + (f"?{query}" if query else ""),
                                          data=body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None,
                                          method=method,
-                                         headers={"Authorization": f"Bearer {self.token()}",
-                                                  "Content-Type": "application/json", **(headers or {})})
+                                         headers={"Content-Type": "application/json", **(headers or {})})
+            auth = f"Bearer {self.token()}"
+            if drive_create:
+                req.add_unredirected_header("Authorization", auth)
+            else:
+                req.add_header("Authorization", auth)
             try:
                 with urlopen(req, timeout=timeout) as resp:
                     return read(resp)
             except urllib.error.HTTPError as e:
                 detail = _error_text(e)
-                if e.code == 401 and not refreshed:   # the access token expired early: refresh once
+                if e.code == 401 and not refreshed and not drive_create:   # the access token expired early: refresh once
                     self._token, refreshed = "", True
                     continue
-                if _over_quota(e.code, detail):
+                if not drive_create and _over_quota(e.code, detail):
                     attempt += 1
                     pause = _retry_after(e) or min(2.0 ** attempt, 30.0)
                     if waited + pause <= QUOTA_WAIT_S:
@@ -472,7 +500,7 @@ def _signed_in_as(access_token: str, granted: set[str]) -> str:
     still be granted a Gmail scope. When none answers, the last refusal is raised."""
     sources = [(GMAIL_PROFILE, lambda d: d.get("emailAddress")) if granted & {GMAIL, GMAIL_MODIFY} else None,
                (CALENDAR_PRIMARY, lambda d: d.get("id")) if CALENDAR in granted else None,
-               (DRIVE_ABOUT, lambda d: (d.get("user") or {}).get("emailAddress")) if granted & {DRIVE, DRIVE_READONLY}
+               (DRIVE_ABOUT, lambda d: (d.get("user") or {}).get("emailAddress")) if granted & {DRIVE, DRIVE_READONLY, DRIVE_FILE}
                else None]
     sources = [s for s in sources if s]
     if not sources:

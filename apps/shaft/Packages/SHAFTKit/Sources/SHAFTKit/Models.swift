@@ -575,6 +575,7 @@ public struct UserItem: Codable, Sendable, Equatable {
     var after: Int? = nil
     var watchMids: [String]? = nil
     public var via: String?
+    public var looking: TurnLooking? = nil
     public var attachments: [Attachment]
     public var edits: [String]
     public var deleted: [String]
@@ -921,6 +922,7 @@ public struct ArtifactsList: Codable, Sendable, Equatable {
 public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var slug: String
     public var title: String
+    public var kind: String
     public var mtime: Date
     public var bytes: Int
     public var version: String
@@ -935,13 +937,14 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
     public var id: String { slug }
 
     private enum CodingKeys: String, CodingKey {
-        case slug, title, mtime, bytes, version, problems, openComments, commentsRev, pinned
+        case slug, title, kind, mtime, bytes, version, problems, openComments, commentsRev, pinned
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         slug = try c.decode(String.self, forKey: .slug)
         title = try c.decode(String.self, forKey: .title)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "page"
         mtime = try c.decode(Date.self, forKey: .mtime)
         bytes = try c.decode(Int.self, forKey: .bytes)
         version = try c.decode(String.self, forKey: .version)
@@ -955,6 +958,7 @@ public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
 public struct ArtifactPage: Codable, Sendable, Equatable {
     public var slug: String
     public var title: String
+    public var kind: String
     public var version: String
     public var problems: [String]
     public var html: String
@@ -964,12 +968,13 @@ public struct ArtifactPage: Codable, Sendable, Equatable {
     /// As ArtifactEntry's: the threads' revision when this page was read.
     public var commentsRev: String
 
-    private enum CodingKeys: String, CodingKey { case slug, title, version, problems, html, threads, target, commentsRev }
+    private enum CodingKeys: String, CodingKey { case slug, title, kind, version, problems, html, threads, target, commentsRev }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         slug = try c.decode(String.self, forKey: .slug)
         title = try c.decode(String.self, forKey: .title)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "page"
         version = try c.decode(String.self, forKey: .version)
         problems = try c.decode([String].self, forKey: .problems)
         html = try c.decode(String.self, forKey: .html)
@@ -977,6 +982,118 @@ public struct ArtifactPage: Codable, Sendable, Equatable {
         target = try c.decodeIfPresent(String.self, forKey: .target) ?? ArtifactTarget.of(slug)
         commentsRev = try c.decodeIfPresent(String.self, forKey: .commentsRev) ?? ""
     }
+}
+
+/// The live deck state (§10.10). Image bytes are fetched separately when the runtime asks for them.
+public struct DeckState: Codable, Sendable, Equatable {
+    public struct Slide: Codable, Sendable, Equatable {
+        public var id: String
+        public var sha: String
+        public var html: String
+    }
+
+    public struct Image: Codable, Sendable, Equatable {
+        public var sha: String
+        public var data: String?
+    }
+
+    public var slug: String
+    public var title: String
+    public var version: String
+    public var sha: String?
+    public var size: String
+    public var css: String
+    public var order: [String]
+    public var skipped: [String]
+    public var problems: [String]
+    public var slides: [Slide]
+    public var images: [String: Image]
+}
+
+public struct DeckLooking: Codable, Sendable, Equatable {
+    public struct Selection: Codable, Sendable, Equatable {
+        public let el: String
+        public let kind: String
+        public let label: String
+
+        public init(el: String, kind: String, label: String) {
+            self.el = el
+            self.kind = kind
+            self.label = label
+        }
+    }
+
+    public let slug: String
+    public let slide: String
+    public let selected: [Selection]
+    public private(set) var title: String?
+
+    public init(slug: String, slide: String, selected: [Selection]) {
+        self.slug = slug
+        self.slide = slide
+        self.selected = selected
+    }
+}
+
+/// A combined queued turn can carry several contexts.
+public enum TurnLooking: Codable, Sendable, Equatable {
+    case one(DeckLooking)
+    case several([DeckLooking])
+
+    public var contexts: [DeckLooking] {
+        switch self {
+        case .one(let context): [context]
+        case .several(let contexts): contexts
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let one = try? value.decode(DeckLooking.self) { self = .one(one) }
+        else { self = .several(try value.decode([DeckLooking].self)) }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var value = encoder.singleValueContainer()
+        switch self {
+        case .one(let one): try value.encode(one)
+        case .several(let several): try value.encode(several)
+        }
+    }
+}
+
+public struct DeckEdit: Codable, Sendable, Equatable {
+    public struct Base: Codable, Sendable, Equatable {
+        public var deck: String?
+        public var slides: [String: String]?
+    }
+
+    public var base: Base
+    public var slides: [String: String?]?
+    public var order: [String]?
+    public var skipped: [String]?
+    public var title: String?
+}
+
+public struct DeckVersion: Codable, Sendable, Equatable {
+    public var version: String
+    public var at: Date
+    public var by: String
+    public var slides: [String]
+}
+
+public struct DeckGoogleAccount: Codable, Sendable, Equatable, Identifiable {
+    public var alias: String
+    public var email: String
+    public var ready: Bool
+    public var why: String
+    public var id: String { alias }
+}
+
+public struct DeckImage: Codable, Sendable, Equatable {
+    public var path: String
+    public var sha: String
+    public var data: String
 }
 
 public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
@@ -1028,6 +1145,9 @@ public struct CommentAnchor: Codable, Sendable, Equatable {
     public var prefix: String
     public var suffix: String
     public var start: Int
+    public var slide: String?
+    public var el: String?
+    public var kind: String?
 
     public init(exact: String, prefix: String, suffix: String, start: Int) {
         self.exact = exact
@@ -1149,6 +1269,7 @@ public struct ServerError: Codable, Sendable, Equatable {
     public var settings: InstanceSettings? = nil
     public var done: [String]? = nil
     public var answer: ChoiceAnswer? = nil
+    public var state: DeckState? = nil
 
     public init(code: String, message: String, sha: String? = nil, diff: String? = nil, version: String? = nil) {
         self.code = code

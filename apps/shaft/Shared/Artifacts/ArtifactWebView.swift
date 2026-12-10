@@ -1,4 +1,7 @@
+import ImageIO
+import PDFKit
 import SHAFTKit
+import UniformTypeIdentifiers
 import SwiftUI
 import WebKit
 
@@ -10,15 +13,25 @@ import UIKit
 
 @MainActor
 struct ArtifactWebView {
-    let page: ArtifactPage
+    var page: ArtifactPage
     let rules: WKContentRuleList
-    /// A link the page asked to follow (http or https): the operator confirms it before it opens in the browser. A
-    /// script can make a navigation look like a click, so it never leaves on the page's word alone.
+    /// The operator confirms links reported by the artifact before the app opens them.
     let openLink: (URL) -> Void
-    /// What the operator selected in the page, as the supervisor's script in it reports it (artifacts.SELECTION_JS):
-    /// nil when nothing is selected. Only this one handler is added, and only when asked for; it takes three strings
-    /// within a comment anchor's limits and nothing else, and the page gets nothing back.
+    /// The supervisor's selection script reports the selected text and its context for an HTML page.
     var onSelection: ((CommentAnchor?) -> Void)? = nil
+
+    var deckHost: DeckHost? = nil
+    var deckState: DeckState? = nil
+    var deckHTMLVersion: String? = nil
+    var deckMode: DeckMode = .edit
+    var deckModeRevision: UUID? = nil
+    var deckJump: DeckJump? = nil
+    var onDeckMessage: ((DeckMessage) -> Void)? = nil
+    var deckCapabilities = DeckCapabilities()
+    var saveDeckEdit: ((DeckEdit) async throws -> DeckState)? = nil
+    var deckFile: ((DeckExport) -> Void)? = nil
+    var deckFailure: ((String) -> Void)? = nil
+    var fetchDeckImage: ((String) async throws -> DeckImage)? = nil
 
     static func compileRules() async throws -> WKContentRuleList? {
         try await WKContentRuleListStore.default().compileContentRuleList(
@@ -27,20 +40,44 @@ struct ArtifactWebView {
         )
     }
 
+    static func embedding(_ state: DeckState, in page: ArtifactPage) -> ArtifactPage? {
+        let marker = #"<script type="application/json" id="shaft-deck">"#
+        guard page.kind == "deck", let start = page.html.range(of: marker)?.upperBound,
+              let end = page.html.range(of: "</script>", range: start..<page.html.endIndex)?.lowerBound,
+              let data = try? JSONEncoder().encode(state) else { return nil }
+        var copy = page
+        let payload = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "<", with: #"\u003c"#)
+        copy.html.replaceSubrange(start..<end, with: payload)
+        copy.version = state.version
+        copy.title = state.title
+        copy.threads = []
+        return copy
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(openLink: openLink, onSelection: onSelection) }
 
     static let selectionHandler = "shaftSelection"
+    static let deckHandler = "shaftDeck"
 
-    private func makeWebView(_ coordinator: Coordinator) -> WKWebView {
+    private func makeWebView(_ coordinator: Coordinator, captureKeys: Bool = true) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController.add(rules)
-        if onSelection != nil {
+        if page.kind == "deck" {
+            configuration.userContentController.add(WeakHandler(coordinator), name: Self.deckHandler)
+        } else if onSelection != nil {
             configuration.userContentController.add(WeakHandler(coordinator), name: Self.selectionHandler)
         }
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        let view: WKWebView
+        #if os(iOS)
+        if page.kind == "deck" && captureKeys { view = DeckKeyboardWebView(frame: .zero, configuration: configuration) }
+        else { view = WKWebView(frame: .zero, configuration: configuration) }
+        #else
+        view = WKWebView(frame: .zero, configuration: configuration)
+        if page.kind == "deck" && captureKeys { coordinator.captureDeckKeys(in: view) }
+        #endif
         view.navigationDelegate = coordinator
         view.uiDelegate = coordinator
         view.allowsLinkPreview = false
@@ -52,11 +89,51 @@ struct ArtifactWebView {
         return view
     }
 
+    @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         private var loadedPageKey: String?
         private var awaitingInitialLoad = false
         private let openLink: (URL) -> Void
         var onSelection: ((CommentAnchor?) -> Void)?
+        private var deckEnabled = false
+        private var ready = false
+        private var messages: [Outgoing] = []
+        private var outgoing: Task<Void, Never>?
+        private var imageTask: Task<Void, Never>?
+        private struct ImageRequest: Hashable {
+            let path: String
+            let sha: String
+        }
+
+        private var pendingImages: [ImageRequest] = []
+        private var requestedImages: Set<ImageRequest> = []
+        private var state: DeckState?
+        private var threads: [CommentThread]?
+        private var modeRevision: UUID?
+        private var mode: DeckMode?
+        private var jump: DeckJump?
+        private var onDeckMessage: ((DeckMessage) -> Void)?
+        private var host: ArtifactWebView?
+        private var capabilities: DeckCapabilities?
+        private var editTask: Task<Void, Never>?
+        private weak var webView: WKWebView?
+        private var dirty = false
+        private var saveRefusal: String?
+        private var flushingEdits: Task<String?, Never>?
+        private var discarded = false
+        private var exportTask: Task<Void, Never>?
+        private var position: DeckPosition?
+        private var images: [String: DeckImage] = [:]
+        #if os(macOS)
+        private var keyMonitor: Any?
+        #endif
+        private var fetchDeckImage: ((String) async throws -> DeckImage)?
+
+        private struct Outgoing {
+            let body: [String: Any]
+            var jump: DeckJump? = nil
+            var didSend: (() -> Void)? = nil
+        }
 
         init(openLink: @escaping (URL) -> Void, onSelection: ((CommentAnchor?) -> Void)?) {
             self.openLink = openLink
@@ -65,7 +142,13 @@ struct ArtifactWebView {
 
         /// The page's selection report: `{shaft: "selection", exact, prefix, suffix}`, checked for shape and size.
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == ArtifactWebView.selectionHandler, let body = message.body as? [String: Any],
+            guard message.frameInfo.isMainFrame else { return }
+            if deckEnabled, message.name == ArtifactWebView.deckHandler, let deck = DeckMessage(message.body),
+               let view = message.webView {
+                receive(deck, in: view)
+                return
+            }
+            guard !deckEnabled, message.name == ArtifactWebView.selectionHandler, let body = message.body as? [String: Any],
                   body["shaft"] as? String == "selection", let exact = body["exact"] as? String,
                   let prefix = body["prefix"] as? String, let suffix = body["suffix"] as? String,
                   // code points, as the server counts an anchor (a grapheme count let combining marks through)
@@ -75,12 +158,461 @@ struct ArtifactWebView {
             onSelection?(text.isEmpty ? nil : CommentAnchor(exact: text, prefix: prefix, suffix: suffix, start: 0))
         }
 
-        func load(_ page: ArtifactPage, in view: WKWebView) {
-            let pageKey = "\(page.slug)\n\(page.version)"
-            guard loadedPageKey != pageKey else { return }
-            loadedPageKey = pageKey
-            awaitingInitialLoad = true
-            view.loadHTMLString(page.html, baseURL: nil)
+        fileprivate func update(_ host: ArtifactWebView, in view: WKWebView) {
+            self.host = host
+            let page = host.page
+            onSelection = host.onSelection
+            onDeckMessage = host.onDeckMessage
+            fetchDeckImage = host.fetchDeckImage
+            deckEnabled = page.kind == "deck"
+            if deckEnabled {
+                webView = view
+                host.deckHost?.bridge = self
+            }
+            let key = deckEnabled ? page.slug : "\(page.slug)\n\(page.version)"
+            if loadedPageKey != key {
+                loadedPageKey = key
+                // The first state is already in the document. Later states stay in this web view.
+                if host.deckState?.version == host.deckHTMLVersion { state = host.deckState }
+                awaitingInitialLoad = true
+                view.loadHTMLString(page.html, baseURL: nil)
+            }
+            guard deckEnabled else { return }
+            if editTask == nil, state != host.deckState, let updated = host.deckState,
+               let json = Self.json(updated) {
+                adopt(updated)
+                enqueue("state", ["state": json], in: view)
+            }
+            if threads != page.threads {
+                threads = page.threads
+                enqueue("threads", ["threads": page.threads.compactMap(DeckMessage.threadPayload)], in: view)
+            }
+            if mode != host.deckMode || modeRevision != host.deckModeRevision {
+                mode = host.deckMode
+                modeRevision = host.deckModeRevision
+                enqueue("mode", ["mode": host.deckMode.rawValue], in: view)
+            }
+            if capabilities != host.deckCapabilities {
+                capabilities = host.deckCapabilities
+                enqueue("can", host.deckCapabilities.fields, in: view)
+            }
+            if let target = host.deckJump, jump != target, canGo(to: target.slide, mode: host.deckMode) {
+                jump = target
+                var fields = ["slide": target.slide]
+                fields["el"] = target.el
+                enqueue("go", fields, jump: target, in: view)
+            }
+        }
+
+        private func canGo(to slide: String, mode: DeckMode) -> Bool {
+            guard let state else { return true }
+            guard state.order.contains(slide) else { return false }
+            return mode == .edit || mode == .grid || !state.skipped.contains(slide)
+        }
+
+        private func receive(_ message: DeckMessage, in view: WKWebView) {
+            if case .ready = message {
+                guard !ready else { return }
+                ready = true
+                let order = ["state", "threads", "mode", "go", "can"]
+                messages.sort {
+                    (order.firstIndex(of: $0.body["type"] as? String ?? "") ?? order.count)
+                        < (order.firstIndex(of: $1.body["type"] as? String ?? "") ?? order.count)
+                }
+                flush(in: view)
+                return
+            }
+            guard ready else { return }
+            switch message {
+            case .link(let url):
+                openLink(url)
+            case .need(let paths):
+                loadImages(paths, in: view)
+            case .view(let position, _):
+                self.position = position
+                // A go sent by the host reports a view too. It must not move the other window back.
+                let commanded = commandedSlide != nil || messages.contains { $0.jump != nil }
+                onDeckMessage?(.view(position, commanded: commanded))
+            case .edit(let id, let edit):
+                saveEdit(id, edit: edit, in: view)
+            case .dirty(let on):
+                dirty = on
+                if !on { saveRefusal = nil }
+            case .history:
+                if capabilities?.history == true { onDeckMessage?(message) }
+            case .file(let file):
+                if !file.google || capabilities?.google == true { host?.deckFile?(file) }
+            case .print:
+                if exportTask == nil, host?.deckFile != nil {
+                    export { try await self.printDeck(in: view) }
+                } else {
+                    Task { _ = try? await view.evaluateJavaScript("window.shaftDeck.printed()") }
+                }
+            case .failed(let what, let reason):
+                if what == "png", reason.localizedCaseInsensitiveContains("taint") {
+                    export { try await self.snapshotSlide(in: view) }
+                } else {
+                    host?.deckFailure?(reason)
+                }
+            default:
+                onDeckMessage?(message)
+            }
+        }
+
+        private static func json(_ state: DeckState) -> Any? {
+            guard let data = try? JSONEncoder().encode(state) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data)
+        }
+
+        private func adopt(_ state: DeckState) {
+            self.state = state
+            requestedImages = requestedImages.filter { state.images[$0.path]?.sha == $0.sha }
+            images = images.filter { state.images[$0.key]?.sha == $0.value.sha }
+        }
+
+        private func saveEdit(_ id: String, edit: DeckEdit, in view: WKWebView) {
+            let unavailable = String(localized: "The deck cannot be edited right now.", table: "Deck")
+            guard capabilities?.edit == true, let save = host?.saveDeckEdit, editTask == nil else {
+                saveRefusal = unavailable
+                enqueue("refused", ["id": id, "reason": unavailable], in: view)
+                return
+            }
+            saveRefusal = nil
+            editTask = Task {
+                defer { editTask = nil }
+                do {
+                    let updated = try await save(edit)
+                    adopt(updated)
+                    var reply: [String: Any] = ["id": id]
+                    reply["state"] = Self.json(updated)
+                    enqueue("saved", reply, in: view)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    let reason: String
+                    if case .server(_, let refusal)? = error as? APIError { reason = refusal.message }
+                    else { reason = APIError.from(error)?.message ?? unavailable }
+                    saveRefusal = reason
+                    var reply: [String: Any] = ["id": id, "reason": reason]
+                    if case .server(409, let refusal)? = error as? APIError, refusal.code == "changed", let state = refusal.state {
+                        adopt(state)
+                        reply["state"] = Self.json(state)
+                    }
+                    enqueue("refused", reply, in: view)
+                }
+            }
+        }
+
+        private func export(action: @escaping @MainActor () async throws -> DeckExport) {
+            guard exportTask == nil, host?.deckFile != nil else { return }
+            exportTask = Task {
+                defer { exportTask = nil }
+                do {
+                    let file = try await action()
+                    if !Task.isCancelled { host?.deckFile?(file) }
+                } catch {
+                    if !Task.isCancelled { host?.deckFailure?(error.localizedDescription) }
+                }
+            }
+        }
+
+        #if os(macOS)
+        fileprivate func captureDeckKeys(in view: WKWebView) {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak view] event in
+                guard let view, let window = view.window, event.window === window,
+                      let responder = window.firstResponder as? NSView,
+                      responder === view || responder.isDescendant(of: view) else { return event }
+                let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                let key = event.charactersIgnoringModifiers?.lowercased()
+                let editing = flags.contains(.command) && !flags.contains(.option) && !flags.contains(.control)
+                    && (key == "z" || (!flags.contains(.shift) && (key == "b" || key == "d")))
+                let navigation = [123, 124, 125, 126].contains(event.keyCode)
+                    || (event.keyCode == 53 && flags.isEmpty)
+                guard editing || navigation else { return event }
+                responder.keyDown(with: event)
+                return nil
+            }
+        }
+        #endif
+
+        private func snapshotSlide(in view: WKWebView) async throws -> DeckExport {
+            guard var copy = host, var state, let position, state.order.contains(position.slide),
+                  let parent = view.superview else { throw DeckRenderError.snapshot }
+            state.skipped.removeAll { $0 == position.slide }
+            for (path, image) in images { state.images[path]?.data = image.data }
+            guard let page = ArtifactWebView.embedding(state, in: copy.page) else { throw DeckRenderError.snapshot }
+            copy.page = page
+            copy.deckHTMLVersion = state.version
+            copy.deckState = state
+            copy.deckMode = .present
+            copy.deckJump = DeckJump(slide: position.slide)
+            copy.deckCapabilities = DeckCapabilities()
+            copy.deckHost = nil
+            copy.onDeckMessage = nil
+            copy.saveDeckEdit = nil
+            copy.deckFile = nil
+            copy.deckFailure = nil
+            let coordinator = copy.makeCoordinator()
+            let snapshotView = copy.makeWebView(coordinator, captureKeys: false)
+            let ratio: CGFloat = state.size == "4:3" ? 4.0 / 3 : 16.0 / 9
+            let width = min(view.bounds.width, view.bounds.height * ratio)
+            guard width >= 1 else { throw DeckRenderError.snapshot }
+            snapshotView.frame = CGRect(x: view.frame.minX, y: view.frame.minY, width: width, height: width / ratio)
+            #if os(macOS)
+            parent.addSubview(snapshotView, positioned: .below, relativeTo: view)
+            #else
+            parent.insertSubview(snapshotView, belowSubview: view)
+            #endif
+            defer {
+                coordinator.dismantle(snapshotView)
+                snapshotView.removeFromSuperview()
+            }
+            coordinator.update(copy, in: snapshotView)
+
+            let deadline = ContinuousClock.now + .seconds(10)
+            var painted = false
+            while ContinuousClock.now < deadline {
+                if coordinator.position?.slide == position.slide, coordinator.position?.mode == .present,
+                   coordinator.outgoing == nil,
+                   try await snapshotView.callAsyncJavaScript(
+                    """
+                    const canvas = document.querySelector(".deck-stage .deck-canvas");
+                    if (!canvas || canvas.querySelector(".deck-image-pending")) return false;
+                    await document.fonts.ready;
+                    await Promise.all([...canvas.querySelectorAll("img")].map(image => image.decode()));
+                    const stage = canvas.closest(".deck-stage");
+                    for (const fragment of canvas.querySelectorAll(".fragment"))
+                        stage.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true}));
+                    return true;
+                    """, arguments: [:], in: nil, contentWorld: .page
+                   ) as? Bool == true {
+                    painted = true
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard painted else { throw DeckRenderError.snapshot }
+            let configuration = WKSnapshotConfiguration()
+            configuration.rect = snapshotView.bounds
+            configuration.snapshotWidth = 1920
+            let image = try await snapshotView.takeSnapshot(configuration: configuration)
+            #if os(macOS)
+            let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            #else
+            let source = image.cgImage
+            #endif
+            let height = Int((1920 / ratio).rounded())
+            guard let source,
+                  let bitmap = CGContext(data: nil, width: 1920, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { throw DeckRenderError.snapshot }
+            bitmap.draw(source, in: CGRect(x: 0, y: 0, width: 1920, height: CGFloat(height)))
+            let bytes = NSMutableData()
+            guard let output = bitmap.makeImage(),
+                  let destination = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil)
+            else { throw DeckRenderError.snapshot }
+            CGImageDestinationAddImage(destination, output, nil)
+            guard CGImageDestinationFinalize(destination) else { throw DeckRenderError.snapshot }
+            return DeckExport(name: DeckExport.filename("\(position.title)-\(position.slide)", extension: "png"),
+                              data: bytes as Data, google: false)
+        }
+
+        private func printDeck(in view: WKWebView) async throws -> DeckExport {
+            do {
+                let file = try await renderPDF(in: view)
+                _ = try? await view.evaluateJavaScript("window.shaftDeck.printed()")
+                return file
+            } catch {
+                _ = try? await view.evaluateJavaScript("window.shaftDeck.printed()")
+                throw error
+            }
+        }
+
+        private func renderPDF(in view: WKWebView) async throws -> DeckExport {
+            guard let state else { throw DeckRenderError.pdf }
+            let size = CGSize(width: state.size == "4:3" ? 720 : 960, height: 540)
+            // The runtime builds the print layout outside the visible viewport. Reload it if it captured placeholders.
+            await imageTask?.value
+            await outgoing?.value
+            let count = try await view.callAsyncJavaScript(
+                """
+                const layout = document.querySelector(".deck-print");
+                if (layout.querySelector(".deck-image-pending")) {
+                    window.shaftDeck.printed();
+                }
+                if (!layout.childElementCount) window.dispatchEvent(new Event("beforeprint"));
+                if (layout.querySelector(".deck-image-pending")) return -1;
+                await document.fonts.ready;
+                await Promise.all([...layout.querySelectorAll("img")].map(image => image.decode()));
+                const sheet = new CSSStyleSheet();
+                sheet.replaceSync(`@page {size: ${width}pt 540pt; margin: 0}
+                    @media print {html, body {margin: 0; padding: 0} .deck-print > .deck-canvas {zoom: 0.6666666666666666}}`);
+                document.adoptedStyleSheets = [...document.adoptedStyleSheets.filter(s => s !== window.shaftNativePrint), sheet];
+                window.shaftNativePrint = sheet;
+                return layout.childElementCount;
+                """, arguments: ["width": size.width], in: nil, contentWorld: .page
+            ) as? Int ?? 0
+            if count == -1 { throw DeckRenderError.images }
+            guard count > 0 else { throw DeckRenderError.pdf }
+            let data: Data
+            #if os(macOS)
+            guard let window = view.window else { throw DeckRenderError.pdf }
+            let file = FileManager.default.temporaryDirectory.appending(path: "shaft-deck-\(UUID()).pdf")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let info = NSPrintInfo()
+            info.orientation = .landscape
+            info.paperSize = size
+            info.topMargin = 0
+            info.bottomMargin = 0
+            info.leftMargin = 0
+            info.rightMargin = 0
+            info.isHorizontallyCentered = false
+            info.isVerticallyCentered = false
+            info.jobDisposition = .save
+            info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL.rawValue] = file
+            let operation = view.printOperation(with: info)
+            operation.showsPrintPanel = false
+            operation.showsProgressPanel = false
+            operation.view?.frame = CGRect(origin: .zero, size: size)
+            let completed = await withCheckedContinuation { continuation in
+                let delegate = DeckPrintDelegate(continuation)
+                operation.runModal(for: window, delegate: delegate,
+                                   didRun: #selector(DeckPrintDelegate.finished(_:success:context:)),
+                                   contextInfo: Unmanaged.passRetained(delegate).toOpaque())
+            }
+            guard completed else { throw DeckRenderError.pdf }
+            data = try Data(contentsOf: file)
+            #else
+            let rect = CGRect(origin: .zero, size: size)
+            let renderer = UIPrintPageRenderer()
+            renderer.setValue(NSValue(cgRect: rect), forKey: "paperRect")
+            renderer.setValue(NSValue(cgRect: rect), forKey: "printableRect")
+            let formatter = view.viewPrintFormatter()
+            formatter.perPageContentInsets = .zero
+            renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
+            let pages = renderer.numberOfPages
+            guard pages == count else { throw DeckRenderError.pdf }
+            let bytes = NSMutableData()
+            UIGraphicsBeginPDFContextToData(bytes, rect, nil)
+            renderer.prepare(forDrawingPages: NSRange(location: 0, length: pages))
+            for page in 0..<pages {
+                UIGraphicsBeginPDFPageWithInfo(rect, nil)
+                renderer.drawPage(at: page, in: rect)
+            }
+            UIGraphicsEndPDFContext()
+            data = bytes as Data
+            #endif
+            guard let pdf = PDFDocument(data: data), pdf.pageCount == count,
+                  (0..<count).allSatisfy({ pdf.page(at: $0)?.bounds(for: .mediaBox).size == size })
+            else { throw DeckRenderError.pdf }
+            return DeckExport(name: DeckExport.filename(state.title, extension: "pdf"),
+                              data: data, google: false)
+        }
+
+        private var commandedSlide: String?
+
+        private func enqueue(_ type: String, _ fields: [String: Any], jump: DeckJump? = nil,
+                             didSend: (() -> Void)? = nil, in view: WKWebView) {
+            var body = fields
+            body["shaft"] = "deck"
+            body["type"] = type
+            if !ready, ["state", "threads", "mode", "go", "can"].contains(type) {
+                messages.removeAll { $0.body["type"] as? String == type }
+            }
+            messages.append(Outgoing(body: body, jump: jump, didSend: didSend))
+            flush(in: view)
+        }
+
+        private func flush(in view: WKWebView) {
+            guard ready, outgoing == nil else { return }
+            outgoing = Task { [weak self, weak view] in
+                guard let self, let view else { return }
+                defer { outgoing = nil }
+                while !Task.isCancelled, !messages.isEmpty {
+                    let message = messages.removeFirst()
+                    commandedSlide = message.jump?.slide
+                    _ = try? await view.callAsyncJavaScript(
+                        "window.shaftDeck.receive(message)", arguments: ["message": message.body],
+                        in: nil, contentWorld: .page
+                    )
+                    message.didSend?()
+                    commandedSlide = nil
+                }
+            }
+        }
+
+        private func loadImages(_ paths: [String], in view: WKWebView) {
+            guard let fetchDeckImage, let state else { return }
+            for path in paths {
+                guard let sha = state.images[path]?.sha else { continue }
+                let request = ImageRequest(path: path, sha: sha)
+                if requestedImages.insert(request).inserted { pendingImages.append(request) }
+            }
+            guard imageTask == nil, !pendingImages.isEmpty else { return }
+            imageTask = Task { [weak self, weak view] in
+                guard let self, let view else { return }
+                defer { imageTask = nil }
+                while !Task.isCancelled, !pendingImages.isEmpty {
+                    let request = pendingImages.removeFirst()
+                    guard self.state?.images[request.path]?.sha == request.sha else { continue }
+                    let result = try? await fetchDeckImage(request.path)
+                    guard !Task.isCancelled, self.state?.images[request.path]?.sha == request.sha else { continue }
+                    guard let image = result, image.path == request.path, image.sha == request.sha,
+                          image.data.hasPrefix("data:image/") else {
+                        requestedImages.remove(request)
+                        enqueue("image", ["path": request.path, "failed": true], in: view)
+                        continue
+                    }
+                    images[request.path] = image
+                    enqueue("image", ["path": image.path, "sha": image.sha, "data": image.data], in: view)
+                }
+            }
+        }
+
+        func flushEdits() async -> String? {
+            guard let view = webView, ready, !discarded else { return nil }
+            if let flushingEdits { return await flushingEdits.value }
+            let task = Task { () -> String? in
+                defer { flushingEdits = nil }
+                let deadline = ContinuousClock.now + .seconds(3)
+                var delivered = false
+                enqueue("flush", [:], didSend: { delivered = true }, in: view)
+                while ContinuousClock.now < deadline {
+                    if delivered, !dirty, editTask == nil { return nil }
+                    do { try await Task.sleep(for: .milliseconds(25)) }
+                    catch { break }
+                }
+                guard dirty || editTask != nil else { return nil }
+                return saveRefusal ?? String(localized: "Your changes have not been saved.", table: "Deck")
+            }
+            flushingEdits = task
+            return await task.value
+        }
+
+        func discardEdits() { discarded = true }
+
+        func dismantle(_ view: WKWebView) {
+            #if os(macOS)
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            #endif
+            if host?.deckHost?.bridge === self { host?.deckHost?.bridge = nil }
+            if deckEnabled, ready, !discarded {
+                Task {
+                    _ = await flushEdits()
+                    tearDown(view)
+                }
+            } else {
+                tearDown(view)
+            }
+        }
+
+        private func tearDown(_ view: WKWebView) {
+            editTask?.cancel()
+            exportTask?.cancel()
+            outgoing?.cancel()
+            imageTask?.cancel()
+            view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.selectionHandler)
+            view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.deckHandler)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -93,7 +625,7 @@ struct ArtifactWebView {
                 return
             }
             decisionHandler(.cancel)
-            if action.navigationType == .linkActivated, action.targetFrame?.isMainFrame != false, let url,
+            if !deckEnabled, action.navigationType == .linkActivated, action.targetFrame?.isMainFrame != false, let url,
                url.scheme == "https" || url.scheme == "http" {
                 openLink(url)
             }
@@ -105,6 +637,66 @@ struct ArtifactWebView {
         }
     }
 }
+
+private enum DeckRenderError: LocalizedError {
+    case snapshot, pdf, images
+
+    var errorDescription: String? {
+        switch self {
+        case .snapshot: String(localized: "Could not capture this slide.", table: "Deck")
+        case .pdf: String(localized: "Could not print the slides to PDF.", table: "Deck")
+        case .images: String(localized: "Some deck images are still loading. Try the export again.", table: "Deck")
+        }
+    }
+}
+
+#if os(macOS)
+/// AppKit calls `finished` on the print operation's own thread: on the main actor it stopped the app (2026-12-10).
+private final class DeckPrintDelegate: NSObject, Sendable {
+    private let continuation: CheckedContinuation<Bool, Never>
+
+    init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
+
+    @objc nonisolated func finished(_ operation: NSPrintOperation, success: Bool, context: UnsafeMutableRawPointer?) {
+        guard let context else { return }
+        let retained = Unmanaged<DeckPrintDelegate>.fromOpaque(context).takeRetainedValue()
+        retained.continuation.resume(returning: success)
+    }
+}
+#else
+@MainActor
+private final class DeckKeyboardWebView: WKWebView {
+    override var keyCommands: [UIKeyCommand]? {
+        let keys: [(String, UIKeyModifierFlags)] = [
+            ("z", .command), ("z", [.command, .shift]), ("b", .command), ("d", .command),
+            (UIKeyCommand.inputEscape, []),
+        ]
+        let commands = keys.map { key, flags in
+            let command = UIKeyCommand(input: key, modifierFlags: flags, action: #selector(sendDeckKey(_:)))
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+        return commands + (super.keyCommands ?? [])
+    }
+
+    @objc private func sendDeckKey(_ command: UIKeyCommand) {
+        guard let input = command.input else { return }
+        callAsyncJavaScript(
+            """
+            const target = document.activeElement || document.body;
+            const event = new KeyboardEvent("keydown", {key, metaKey, shiftKey, bubbles: true, cancelable: true});
+            if (target.dispatchEvent(event) && metaKey && key === "z" &&
+                (target.isContentEditable || target.matches("input, textarea"))) {
+                document.execCommand(shiftKey ? "redo" : "undo");
+            }
+            """, arguments: ["key": input == UIKeyCommand.inputEscape ? "Escape" : input,
+                             "metaKey": command.modifierFlags.contains(.command),
+                             "shiftKey": command.modifierFlags.contains(.shift)],
+            in: nil, in: .page, completionHandler: nil
+        )
+    }
+}
+#endif
 
 /// The content controller holds its handlers strongly: this keeps it from holding the coordinator (and the view).
 private final class WeakHandler: NSObject, WKScriptMessageHandler {
@@ -122,12 +714,11 @@ extension ArtifactWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.onSelection = onSelection
-        context.coordinator.load(page, in: view)
+        context.coordinator.update(self, in: view)
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
-        view.configuration.userContentController.removeScriptMessageHandler(forName: selectionHandler)
+        coordinator.dismantle(view)
     }
 }
 #else
@@ -135,12 +726,11 @@ extension ArtifactWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        context.coordinator.onSelection = onSelection
-        context.coordinator.load(page, in: view)
+        context.coordinator.update(self, in: view)
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
-        view.configuration.userContentController.removeScriptMessageHandler(forName: selectionHandler)
+        coordinator.dismantle(view)
     }
 }
 #endif

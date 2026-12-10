@@ -577,8 +577,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   **Judge**, **Changes**, **Benchmarks**, **Cycles**,
   **Journal**, **Activity** (connections, plugins, jobs), with its actions and earlier chats.
 - **Artifacts** are interactive pages an instance makes and keeps up to date, such as a dashboard.
-  They appear in the chat drawer, at `/i/<name>/artifacts`, and in the apps' side panel. Each is a folder `notes/artifacts/<slug>/` (lowercase letters, digits, `-`, `_`):
-  `index.html` (required; its `<title>` is the name shown), an optional `data.json`, and `.js` and `.css` files
+  They appear in the chat drawer, at `/i/<name>/artifacts`, and in the apps' side panel. Each is a folder
+  `notes/artifacts/<slug>/` (lowercase letters, digits, `-`, `_`). An HTML artifact has `index.html`
+  (its `<title>` is the name shown), an optional `data.json`, and `.js` and `.css` files
   beside them. The supervisor (`supervisor/artifacts.py`) makes one self-contained page of it: each
   `<script src="x.js">` and `<link rel="stylesheet" href="x.css">` naming a file in the folder is inlined, and
   `data.json` becomes `window.SHAFT_DATA` (null when there is none; `window.SHAFT_ARTIFACT` holds `slug`, `version` and
@@ -590,6 +591,20 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   reply that created or changed one. The chat address keeps the chosen artifact in `?art=<slug>`.
   A dot marks each artifact with a new version for this browser. The **Artifacts** switch shows a dot while any
   artifact has a new version. Showing the version in the preview clears the artifact's dot.
+  A folder with `deck.json` is a [slide deck](decks.md). The web preview keeps its place when a deck updates and
+  retries failed updates on the next refresh. In the current chat's Artifacts drawer, comment on a slide or an
+  object from the deck. Select a marker to open its thread, or select a thread's quote to go back to the slide.
+  **Present** fills the screen. **Present with notes** opens a second window that follows the same slide.
+  Edit in the deck, or open **History** in its bar to preview an earlier version. Restore a slide or the whole deck
+  from that preview. Chats that have ended and the presenter window open decks read-only.
+  **Export** downloads a file or creates a Google Slides presentation in a signed-in account. If several Google
+  accounts are listed, choose one before uploading.
+  While a deck is open beside the chat, the composer shows the current slide and the number of selected objects.
+  Remove the chip to send without that context. The chip reappears when the slide or selection changes.
+  The label on a chat turn links back to the slide.
+  Deck edits, history, and export use the same [deck API](app-api.md#1011-edit-a-deck-and-view-its-versions)
+  as the native apps, with paired web routes under `/i/<name>/deck`. Web POSTs require the page’s CSRF token.
+  The historical preview loads an iframe at `/i/<name>/artifact?a=<slug>&version=<version>`.
   **Pin** beside the picker pins the artifact to the sidebar: the rail lists pinned artifacts under **Pinned**, above
   the chats, the last pinned first, each opening its instance's chat with the artifact in the drawer (the thread on
   screen when it is that instance's, else Main); ✕ on the row (or
@@ -956,6 +971,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | GET | `/overview`, `/i/<n>[/<tab>]`, `/costs`, `/messages`, `/messages/<file>` | Operator pages and instance tabs |
 | GET | `/i/<n>/files`, `/i/<n>/file`, `/i/<n>/transcript` | File browser, file download, and transcript detail |
 | GET | `/i/<n>/artifacts[?a=<slug>]`, `/i/<n>/artifact?a=<slug>`, `/fragment/artifacts/<n>?a=<slug>&part=list\|frame` | Artifacts tab, one artifact's sandboxed page (its own CSP; only as a frame of this site, `Sec-Fetch-Dest: iframe`), and the tab's two polled parts |
+| GET | `/i/<n>/deck?slug=<slug>`, `/i/<n>/deck/image?slug=<slug>&path=images/<file>` | Deck state and an individual image as JSON for the paired web UI |
 | GET | `/calendar/proposals` | Pending approval queue |
 | GET | `/reminders[?reminder=<id>]`, `/fragment/reminders[?reminder=<id>]` | Reminder page and its refreshed list |
 | GET | `/experiments`, `/trials`, `/trials/<n>/<id>` | Experiment and trial pages |

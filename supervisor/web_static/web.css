@@ -664,6 +664,8 @@ article.thread.active { border-left-color: var(--accent); background: color-mix(
 article.thread.detached q, article.thread.ambiguous q { color: var(--dim); }
 details.threads q { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical;
                     overflow: hidden; margin: .15rem 0; font-style: italic; }
+details.threads .deck-thread-quote { display: block; max-width: 100%; margin: .2rem 0; text-align: start;
+  overflow-wrap: anywhere; }
 .post { margin: .25rem 0; }                     /* not a grid: its Edit/Delete/Send buttons stay inline */
 .post .who { margin-bottom: .1rem; }
 .post p { margin: 0; }
@@ -1251,6 +1253,19 @@ details.pendingnotes > summary { display: inline-flex; padding: 0; border: 0; ba
 /* An instance's artifact (artifacts.py): its page in a sandboxed frame, as tall as the window allows */
 iframe.artifact { display: block; width: 100%; height: calc(100dvh - 12rem); min-height: 24rem; margin-top: .5rem;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+[data-art-frame]:has(iframe[data-art-kind="deck"]), .artstage:has(iframe[data-deck-preview]) { container-type: inline-size; }
+/* A slide as wide as the frame, with the thumbnails and the bar under it: never past the window's end */
+iframe.artifact[data-art-kind="deck"] { height: min(calc(56.25cqw + 13rem), calc(100dvh - 17rem)); min-height: 22rem; }
+[data-art-frame]:has(iframe[hidden]), .artstage:has(iframe[data-art-kind="deck"]) [data-html-download] { display: none; }
+/* A deck presents from its own bar, which is its full screen, and leaves it the same way: nothing around the slide */
+.artstage:has(iframe[data-art-kind="deck"]) [data-fullscreen], .artstage.is-full:has(iframe[data-art-kind="deck"]) .artbar { display: none; }
+.artstage.is-full:has(iframe[data-art-kind="deck"]) { padding: 0; background: #000; }
+.artstage.is-full iframe.artifact[data-art-kind="deck"] { border: 0; border-radius: 0; }
+/* The speaker's window (?presenter=1): the notes fill it */
+html.deckpresenter { overflow: hidden; }
+html.deckpresenter .artstage { position: fixed; inset: 0; z-index: 60; background: var(--bg); }
+html.deckpresenter .artstage .artbar { display: none; }
+html.deckpresenter iframe.artifact[data-art-kind="deck"] { height: 100dvh; margin: 0; border: 0; border-radius: 0; }
 .drawerswitch { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; margin-bottom: .6rem; }
 .drawerswitch .closedocs { margin-left: auto; }
 .drawerswitch [aria-pressed="true"] { border-color: var(--accent); background: var(--hover); }
@@ -1271,6 +1286,18 @@ iframe.artifact { display: block; width: 100%; height: calc(100dvh - 12rem); min
 .artstage.is-full > [data-poll] { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .artstage.is-full iframe.artifact { flex: 1; height: auto; min-height: 0; margin: 0; }
 html.artfull { overflow: hidden; }
+.deck-dialog { box-sizing: border-box; width: min(36rem, calc(100vw - 2rem)); max-height: 85dvh;
+  padding: 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); }
+.deck-dialog::backdrop { background: #0008; }
+.deck-dialog h2 { margin: 0 0 .5rem; }
+.deck-dialog [role="status"]:empty { display: none; }
+.deck-dialog div { display: grid; gap: .4rem; margin-bottom: .6rem; justify-items: start; }
+.deck-dialog li { margin-block: .4rem; overflow-wrap: anywhere; }
+.deck-version-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .5rem 0; }
+.deck-version-bar p { flex-basis: 100%; margin: 0; }
+.deck-looking:not([hidden]) { display: flex; align-items: center; gap: .35rem; align-self: start;
+  width: fit-content; max-width: 100%; margin-bottom: .25rem; padding-left: .5rem; color: var(--dim);
+  border: 1px solid var(--line); border-radius: 8px; font-size: .85rem; overflow-wrap: anywhere; }
 
 /* Access › Model usage */
 .usage-panel { container: usage / inline-size; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

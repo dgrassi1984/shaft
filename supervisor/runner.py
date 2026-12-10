@@ -1247,9 +1247,13 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     stopped, refused = 0, None
     err_tail: list[str] = []
     out_all: list[str] = []
+    deck_before = None
     try:
         if kind == "live":
             _record_cycle(name)
+            from . import deck_history, web_chat
+            deck_before = web_chat._artifacts_now(name)
+            deck_history.deliver_cycle(name, root)
         if not driver:
             _trap_stop(old_stop)
         if driver:
@@ -1345,7 +1349,10 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         why = "".join(err_tail).strip()[-1200:] or "(it printed nothing)"
         journal_note(root, f"Supervisor: {kind} failed", f"My {kind} run ended with an error (exit {code}), so it "
                      f"did not complete. What it printed last:\n\n```\n{why}\n```")
-    if not _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:]):
+    settled = _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:])
+    if deck_before is not None:
+        web_chat._artifacts_made(name, deck_before)
+    if not settled:
         return code or 1
     if kind in ("live", "sleep") and broker.root == (INSTANCES / name).resolve():
         _tell_broken(name, broker)

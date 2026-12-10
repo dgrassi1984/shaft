@@ -770,10 +770,16 @@ public final class ChatStore {
     /// the message's row in the timeline already shows it was sent.
     @discardableResult
     public func send(mode: SendMode = .now) async -> Result<SendResponse, APIError> {
+        await send(mode: mode, looking: nil)
+    }
+
+    @discardableResult
+    public func send(mode: SendMode, looking: DeckLooking?) async -> Result<SendResponse, APIError> {
         guard let owner, !isEarlier, canWrite else { return .failure(.notPaired) }
-        let message = OutgoingMessage(text: draft.text, mode: mode, quotes: draft.quotes,
+        var message = OutgoingMessage(text: draft.text, mode: mode, quotes: draft.quotes,
                                       files: owner.drafts.outgoingFiles(draft, for: instance, cid: ref.draftKey),
                                       cid: ref.draftKey)
+        message.looking = looking
         do {
             try owner.outbox.enqueue(message, to: instance)
         } catch {
