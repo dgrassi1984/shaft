@@ -221,6 +221,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let meeting = NotificationContent.meeting(from: userInfo)
         let reminder = NotificationContent.reminder(from: userInfo)
         let approval = NotificationContent.approval(from: userInfo)
+        let contacts = NotificationContent.contacts(from: userInfo)
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
             if let approval, response.notification.request.content.categoryIdentifier == ApprovalNotification.category,
@@ -239,7 +240,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             return
         }
         await MainActor.run {
-            if NotificationContent.contacts(from: userInfo) {
+            if contacts {
                 model.openContacts = true
             } else {
                 model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
