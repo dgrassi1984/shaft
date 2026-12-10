@@ -18,6 +18,7 @@ __pycache__/
 /.models/
 /.venv-bonsai/
 /.venv-listen/
+/.venv-speech/
 /.venv-ui/
 
 # the Chromium every instance browses with (shaft browser install); .new/.old while it is replaced

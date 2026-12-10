@@ -333,5 +333,32 @@ final class VoiceSessionEndToEndTests: XCTestCase {
         XCTAssertTrue(turns.last?.text.lowercased().hasPrefix("add") ?? false, "\(turns.last?.text ?? "")")
         print("e2e add:", log.all.map { String(format: "%.2f %@", $0.at - log.all[0].at, $0.what) })
     }
+
+    /// A voice of the server's chosen for an instance, over the real route and the fixture's tone: the app plays what
+    /// the server streams, sentence after sentence.
+    func testAServerVoiceIsChosenAndPlayed() async throws {
+        let server = try FixtureServer()
+        self.server = server
+        let client = APIClient(credential: try await APIClient.pair(link: PairingLink(server.link)))
+        let offered = try await client.voices("tundra").available["server"] ?? []
+        let voice = try XCTUnwrap(offered.first { $0.identifier == "server:pocket:giovanni" })
+        let chosen = try await client.setVoice("tundra", language: "it", identifier: voice.identifier)
+        XCTAssertEqual(chosen.voices["it"].flatMap { $0 }?.identifier, voice.identifier)
+
+        let graph = VoiceAudioGraph(silent: true), log = Log()
+        try graph.start()
+        defer { graph.stop() }
+        let speech = RecordingSpeech(EngineSpeechOutput(graph: graph, client: client, serverPatience: 10), log)
+        _ = await speech.prepareVoice(identifier: voice.identifier, name: voice.name, language: .it)
+        for (id, text) in ["Ciao.", "Come stai?"].enumerated() {
+            speech.speak(id: id, text: text, onStart: { _ in }, onFinish: { _ in })
+        }
+        try await wait(20, "both sentences played") { log.first("finish Come stai?") != nil }
+        XCTAssertEqual(log.all.map(\.what).filter { !$0.hasPrefix("queue") },
+                       ["start Ciao.", "finish Ciao.", "start Come stai?", "finish Come stai?"])
+        var pieces = 0
+        for try await _ in try XCTUnwrap(ServerSpeech(client: client, voice: voice.identifier)).speak("Ciao.") { pieces += 1 }
+        XCTAssertGreaterThan(pieces, 0, "the server itself spoke, not the stand-in")
+    }
 }
 #endif

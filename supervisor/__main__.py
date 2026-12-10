@@ -1133,14 +1133,16 @@ def cmd_reminders(target: str | None, action: str | None) -> int:
 
     def show(name: str) -> None:
         c = reminders.counts(name)
+        active = c["open"] + c["undated_open"]
         print(f"{name}: reminders " + ("on" if reminders_enabled(name) else "off")
-              + (f" — {c['open']} active, {c['due']} due" if c["open"] else ""))
+              + (f" — {active} active, {c['due']} due" if active else ""))
 
     if not target:
         for name in instance_names():
             show(name)
         for r in reminders.listing(status="active"):
-            print(f"  {r['id']} [{r['status']}] {r['instance'] or 'operator'}: {r['title']} — fires {r['fire_at']}")
+            when = f"fires {r['fire_at']}" if r["fire_at"] is not None else "no date"
+            print(f"  {r['id']} [{r['status']}] {r['instance'] or 'operator'}: {r['title']} — {when}")
         return 0
     instance_root(target)
     if action:
@@ -2091,6 +2093,12 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("listen", help="SHAFT's meeting transcription worker (launchd service)")
     p.add_argument("action", choices=["on", "off", "status"])
     p.add_argument("--force", action="store_true", help="on/off even if a meeting is processing")
+    p = sub.add_parser("speech", help="server voices for the apps (Apple Silicon)")
+    speech_sub = p.add_subparsers(dest="action", required=True)
+    q = speech_sub.add_parser("on", help="set up Pocket and optionally ZONOS")
+    q.add_argument("--zonos", action="store_true", help="also install ZONOS3-Mini")
+    speech_sub.add_parser("off", help="turn both engines off and keep their files")
+    speech_sub.add_parser("status", help="show the speech engines' state and model sizes")
     p = sub.add_parser("autonomy", help="the autonomous schedule (SHAFT's scheduler service): on, off, status; "
                                         "restart: once its runs end, cutting none (a deploy)")
     p.add_argument("action", choices=["on", "off", "status", "serve", "restart"])
@@ -2605,6 +2613,9 @@ def _dispatch(args, parser) -> int:
         return autonomy.service("model", args.action)
     if args.cmd == "listen":
         return cmd_listen(args.action, args.force)
+    if args.cmd == "speech":
+        from . import speech_setup
+        return speech_setup.command(args.action, getattr(args, "zonos", False))
     if args.cmd == "embed":
         return autonomy.service(args.cmd, args.action)
     if args.cmd == "top":

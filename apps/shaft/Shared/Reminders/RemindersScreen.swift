@@ -2,8 +2,8 @@ import SHAFTKit
 import SwiftUI
 
 /// Reminders (docs/app-api.md "Reminders"): what the instances set, and the operator's own. Due ones first, then the
-/// upcoming, then the finished; Done, Snooze, Cancel and Reopen act at once. New sets one of the operator's own: it
-/// always notifies him, and with an instance chosen that instance is told when it falls due too. Shown in the main
+/// upcoming, undated and finished. Done, Snooze, Cancel and Reopen act at once. When a reminder falls due, SHAFT
+/// tells the operator and the chosen instance, if any. Shown in the main
 /// window's detail pane, chosen from the sidebar's Reminders row (pushed on the phone, from its chat switcher and due
 /// strip) and from a reminder's notification. It sits in the navigation stack of the pane that shows it.
 struct RemindersScreen: View {
@@ -76,7 +76,9 @@ struct RemindersScreen: View {
         guard let store, store.loaded else { return "" }
         let due = store.due.count
         let upcoming = store.upcoming.count
-        return [due > 0 ? "\(due) due" : nil, upcoming > 0 ? "\(upcoming) upcoming" : nil].compactMap { $0 }
+        let undated = store.undated.count
+        return [due > 0 ? "\(due) due" : nil, upcoming > 0 ? "\(upcoming) upcoming" : nil,
+                undated > 0 ? "\(undated) no date" : nil].compactMap { $0 }
             .joined(separator: " · ")
     }
     #endif
@@ -105,6 +107,7 @@ private struct RemindersList: View {
                     if store.loaded && store.reminders.isEmpty { emptyState }
                     section("Due", store.due, tint: .danger)
                     section("Upcoming", store.upcoming, tint: .textPrimary)
+                    section("No Date", store.undated, tint: .textPrimary)
                     section("Done", store.finished, tint: .textSecondary)
                 }
                 .frame(maxWidth: 680, alignment: .leading)
@@ -126,6 +129,7 @@ private struct RemindersList: View {
             }
             section("Due", store.due)
             section("Upcoming", store.upcoming)
+            section("No Date", store.undated)
             section("Done", store.finished)
         }
         .listStyle(.insetGrouped)
@@ -213,6 +217,7 @@ private struct ReminderRow: View {
     #endif
 
     private var busy: Bool { store.working.contains(reminder.id) }
+    private var snoozeTitle: String { reminder.fireAt == nil ? "Remind Me" : "Snooze" }
 
     var body: some View {
         let links = reminder.links
@@ -271,12 +276,13 @@ private struct ReminderRow: View {
                 Button {
                     choosingSnooze = true
                 } label: {
-                    Label("Snooze", systemImage: "moon.zzz")
+                    Label(snoozeTitle, systemImage: "moon.zzz")
                 }
                 .tint(Color.brand)
             }
         }
-        .confirmationDialog("Snooze Reminder", isPresented: $choosingSnooze, titleVisibility: .visible) {
+        .confirmationDialog(reminder.fireAt == nil ? "Remind Me" : "Snooze Reminder",
+                            isPresented: $choosingSnooze, titleVisibility: .visible) {
             snoozePresets()
         }
         #endif
@@ -287,7 +293,7 @@ private struct ReminderRow: View {
             if !busy {
                 openThreadButton
                 if reminder.active {
-                    snoozePresets(prefix: "Snooze: ")
+                    snoozePresets(prefix: "\(snoozeTitle): ")
                     cancelButton
                 } else {
                     reopenButton
@@ -386,22 +392,26 @@ private struct ReminderRow: View {
     }
 
     private var metadataLine: Text {
-        let when = reminder.fireAt.formatted(date: .abbreviated, time: .shortened)
+        let when = reminder.fireAt?.formatted(date: .abbreviated, time: .shortened)
         let time: Text
         if !reminder.active {
-            let at = (reminder.completedAt ?? reminder.fireAt).formatted(date: .abbreviated, time: .shortened)
-            let by = reminder.completedBy == "operator" ? "you" : reminder.completedBy
-            time = Text(by.map { "\(reminder.status.capitalized) by \($0) · \(at)" } ?? "\(reminder.status.capitalized) · \(at)")
-        } else if reminder.due {
-            time = Text("\(Image(systemName: "bell.badge.fill")) \(when)").foregroundStyle(Color.danger).fontWeight(.medium)
-        } else if reminder.status == "snoozed" {
-            time = Text("\(Image(systemName: "moon.zzz")) Snoozed until \(when)").foregroundStyle(Color.brand)
+            let at = (reminder.completedAt ?? reminder.fireAt)?.formatted(date: .abbreviated, time: .shortened)
+            let by = reminder.completedBy.map { $0 == "operator" ? " by you" : " by \($0)" } ?? ""
+            time = Text("\(reminder.status.capitalized)\(by)\(at.map { " · \($0)" } ?? "")")
+        } else if let when {
+            if reminder.due {
+                time = Text("\(Image(systemName: "bell.badge.fill")) \(when)").foregroundStyle(Color.danger).fontWeight(.medium)
+            } else if reminder.status == "snoozed" {
+                time = Text("\(Image(systemName: "moon.zzz")) Snoozed until \(when)").foregroundStyle(Color.brand)
+            } else {
+                time = Text("\(Image(systemName: "calendar")) \(when)")
+            }
         } else {
-            time = Text("\(Image(systemName: "calendar")) \(when)")
+            time = Text("No date")
         }
         let owner = reminder.instance.map { reminder.createdBy == "operator" ? "\($0) · set by you" : $0 } ?? "You"
         var line = time.monospacedDigit() + Text("  ·  \(owner)")
-        if !reminder.notifyOperator {
+        if when != nil && !reminder.notifyOperator {
             line = line + Text("  ·  \(Image(systemName: "bell.slash")) Only \(reminder.instance ?? "the instance")")
                 .foregroundStyle(Color.textTertiary)
         }
@@ -416,7 +426,7 @@ private struct ReminderRow: View {
                 snoozeMenu.labelStyle(.iconOnly)
                     .menuStyle(.borderlessButton)
                     .fixedSize()
-                    .help("Snooze")
+                    .help(snoozeTitle)
                 cancelButton.labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .help("Cancel Reminder")
@@ -457,7 +467,7 @@ private struct ReminderRow: View {
         Menu {
             snoozePresets()
         } label: {
-            Label("Snooze", systemImage: "moon.zzz")
+            Label(snoozeTitle, systemImage: "moon.zzz")
         }
     }
 
@@ -489,6 +499,7 @@ private struct NewReminderForm: View {
     @Environment(InstancesStore.self) private var instances
     @State private var title = ""
     @State private var detail = ""
+    @State private var hasDate = true
     @State private var due = Calendar.current.date(byAdding: .hour, value: 1, to: .now) ?? .now
     @State private var instance = ""
     @State private var saving = false
@@ -498,10 +509,13 @@ private struct NewReminderForm: View {
             Form {
                 TextField("Title", text: $title)
                 TextField("Details", text: $detail, axis: .vertical).lineLimit(2...5)
-                DatePicker("Due", selection: $due, in: Date.now...)
-                Picker("Tell an instance too", selection: $instance) {
-                    Text("No").tag("")
-                    ForEach(instances.instances.map(\.name), id: \.self) { Text($0).tag($0) }
+                Toggle("Date", isOn: $hasDate)
+                if hasDate {
+                    DatePicker("Due", selection: $due, in: Date.now...)
+                    Picker("Tell an instance too", selection: $instance) {
+                        Text("No").tag("")
+                        ForEach(instances.instances.map(\.name), id: \.self) { Text($0).tag($0) }
+                    }
                 }
                 if let error = store.error {
                     Text(error.message).font(.footnote).foregroundStyle(Color.warning)
@@ -514,8 +528,9 @@ private struct NewReminderForm: View {
                     Button("Save") {
                         saving = true
                         Task {
-                            let made = await store.create(NewReminder(title: title, due: due, body: detail,
-                                                                      instance: instance.isEmpty ? nil : instance))
+                            let new = NewReminder(title: title, due: hasDate ? due : nil, body: detail,
+                                                  instance: hasDate && !instance.isEmpty ? instance : nil)
+                            let made = await store.create(new)
                             saving = false
                             if made { done() }
                         }

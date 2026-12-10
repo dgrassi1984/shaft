@@ -62,9 +62,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -103,6 +105,17 @@ MESSENGER_PROBLEMS = {
 }
 
 
+def _speech_tone(name, text, marker, gone):
+    rate = 24000
+    pcm = struct.pack("<2400h", *(int(3600 * math.sin(2 * math.pi * 440 * i / rate)) for i in range(2400)))
+    yield rate
+    for _ in range(5):
+        if gone():
+            return
+        yield pcm
+        time.sleep(0.1)
+
+
 def setup(base: Path, port: int):
     """Import the supervisor over `base` and patch what lies outside the web service. Returns the modules."""
     base = base.resolve()
@@ -136,6 +149,10 @@ def setup(base: Path, port: int):
 
     from supervisor import listen_setup
     mock.patch.object(listen_setup, "missing", return_value=None).start()   # its fake Listen worker is set up
+    from supervisor import speech
+    _write_json(base / "sup" / "speech.json", {"pocket": "fixture"})
+    mock.patch.object(speech, "CATALOGUE", {"server:pocket:giovanni": speech.CATALOGUE["server:pocket:giovanni"]}).start()
+    mock.patch.object(speech.MANAGERS["pocket"], "stream", _speech_tone).start()
     mock.patch.object(version, "SERVICES", base / "sup" / "services").start()
     mock.patch.object(core, "SETTINGS_FILE", base / "sup" / "settings.env").start()
 
@@ -1181,6 +1198,7 @@ def seed(base: Path, web, web_chat, messages) -> None:
         rows[reminder["id"]].update(due_at=due, fired_for=due, told_for=due)
     with reminder_threads._locked("tundra") as entries:
         entries[reminder["id"]] = {"cid": cid, "title": reminder["title"], "opened": due, "fired": [due]}
+    reminders.create(None, "Review the filing checklist", None, by="operator")
     msg(ts(15), "seed-from-tundra-q.md", "Should the nightly report keep the **per-account** lines?", "tundra",
         "operator", False, kind="question",
         choices={"options": [{"label": "Keep them", "detail": "Show each account in the report"},

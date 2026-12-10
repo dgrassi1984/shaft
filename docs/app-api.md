@@ -67,7 +67,7 @@ whatever `Host` it names, and must pass all three checks as above. Such a device
 ### 1.4 Responses
 
 - JSON, `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`, with the web UI's security
-  headers. The chat event stream, file and raw document downloads, speaker clips, and Markdown transcript
+  headers. The chat event stream, synthesized speech, file and raw document downloads, speaker clips, and Markdown transcript
   downloads use their own content types.
 - **Presence:** fields are present unless marked optional or absent under a stated condition. A field with no value is `null` (or `[]`, `""`, `false` where
   the type says so). Partial feeds (§4.2) omit fields as marked there. Queue rows omit `due_at_text`
@@ -196,7 +196,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `badge` | int | listed instances with something the operator has not seen (`web_seen.badge`, §12) |
   | `paused` | list | instances paused on their own, in the saved order: `{"name": str, "since": str \| null}` (§1.6 stamp of the pause flag; absent from an older server) |
   | `pins` | list | artifacts pinned to the sidebar (§10.9), the last pinned first: `{"instance", "slug", "title", "version"}`; only those of listed instances whose artifact exists now (absent from a server before pins) |
-  | `reminders` | object | `{due, open, kept, enabled}`. `due` and `open` count all due and all active reminders, `kept` every reminder the server still keeps (finished ones of the last 30 days too). `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
+  | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
 
   Each row:
@@ -902,7 +902,8 @@ the reply already running: continue it with the `reply` and `after` you hold.
 ### 6.2 `POST /app/v1/chat/<n>/voice/warm` — prepare the voice session
 
 Call when the operator opens voice mode. The server prepares the conversation's process and prompt in the background.
-The chat stays as it was.
+It also starts a short generation for each assigned server voice that is available. Voice generation warms up even
+when the instance is busy or there is no open chat. The chat stays as it was.
 
 - **Auth:** §1.2.
 - **Body:** `{"cid": str}`, with optional thread id. Omit `cid` for Main.
@@ -910,6 +911,17 @@ The chat stays as it was.
   busy or paused, warm sessions are off, or this conversation already has a warm process or a reply in flight.
 - **Response 200:** `{"warming": false, "why": str}` if there is no open chat to prepare.
 - **Errors:** `400 bad_request` for an invalid body, `409 refused` when voice mode is off for the instance.
+
+### 6.3 `POST /app/v1/speech` — synthesize speech on the server
+
+- **Auth:** §1.2.
+- **Body:** `{"voice": str, "text": str}`. Use a server voice identifier from §17 and 1 to 2000 characters of text.
+- **Response 200:** `Content-Type: audio/pcm` and `X-Shaft-Sample-Rate` in Hz. The body streams raw signed
+  16-bit little-endian mono PCM as the engine generates it. The connection closes at the end. Closing the
+  client connection cancels generation.
+- **Before audio:** `400 bad_request` for an invalid body, `409 refused` for an unknown voice or an engine
+  that is off, and `503 unavailable` with the reason if the engine fails or is still busy after 10 seconds.
+  If the engine fails after audio starts, the stream ends.
 
 ## 7. Chat actions
 
@@ -1730,8 +1742,8 @@ Each instance speaks with its own voice, one per language (`"en"`, `"it"`). The 
 (`supervisor/voices.py`, `.supervisor/voices.json`), not in the instance's `config.env`, so the iPhone and the Mac use
 the same one. Two instances never hold the same voice for a language. The instance proposes its own voice with the
 broker tool `propose_voice`; the operator accepts or rejects the proposal here, or picks a voice, which overrides it.
-Every route answers `409 refused` with the reason (`voices.Refused`), for example an unknown language, a voice no
-device reported, or a voice another instance holds.
+Voice assignments and proposals answer `409 refused` with the reason (`voices.Refused`), for example an unknown
+language, an unavailable voice, or a voice another instance holds.
 
 | Method | Route under `/app/v1` | Request (JSON) | Success |
 |---|---|---|---|
@@ -1739,6 +1751,8 @@ device reported, or a voice another instance holds.
 | POST | `/voices/<n>` | `{"language", "identifier"}`: pick that voice (`by: "operator"`); or `{"language", "clear": true}`: no voice for that language | 200, the voices object |
 | POST | `/voices/<n>/proposals/<id>` | `{"accept": bool, "reason": str}` (`reason` optional): the instance is told either way, with the reason on a rejection | 200, the voices object |
 | POST | `/voices/report` | `{"platform": "ios" or "macos", "voices": [{identifier, name, language, quality}]}`: the device's installed voices (`AVSpeechSynthesisVoice.speechVoices()`), replacing that platform's list | 200, `{"available": …}` |
+| POST | `/chat/<n>/voice/warm` | Optional `cid` (§6.2) | 200 or 202, preparation status |
+| POST | `/speech` | `{"voice": str, "text": str}` (§6.3) | 200, streamed PCM |
 
 Any other shape: `400 bad_request`. `/voices/report` is matched before `/voices/<n>`, so an instance named `report`
 cannot have its voices read here.
@@ -1749,7 +1763,14 @@ The voices object:
 |---|---|---|
 | `voices` | object | `{"en": voice or null, "it": voice or null}`. A voice: `{identifier, name, by, ts}`, `by` `"operator"` or `"instance"` (a proposal accepted), `ts` a timestamp |
 | `proposals` | list | the instance's proposals: `{id, language, identifier, name, why, ts, state}`, `state` `"open"` until decided |
-| `available` | object | `{platform: [voice]}`: what each platform reported, `{identifier, name, language, quality}` (`language` BCP-47, `quality` `"default"`, `"enhanced"` or `"premium"`) |
+| `available` | object | `{platform: [voice]}`: device reports and available server voices, `{identifier, name, language, quality}` (`language` BCP-47, `quality` `"default"`, `"enhanced"` or `"premium"`) |
+
+SHAFT adds available server voices under `"server"`. Only SHAFT can supply this platform and its identifiers.
+Pocket voices have identifiers `server:pocket:<voice>`, locale `it-IT`, and names such as
+`Giovanni (Pocket)`. ZONOS voices have identifiers `server:zonos:<voice>` and names such as `Ginevra (ZONOS)`.
+The ZONOS voices are Ginevra and Lorenzo (`it-IT`), Savannah and Wyatt (`en-US`), and Imogen and Rupert (`en-GB`).
+All server voices have quality `"premium"`. Each engine's voices appear after its setup is complete and while it
+is enabled. Apps play an assigned server voice through §6.3.
 
 The app reports its voices at launch and when the voice settings open. If the assigned voice is unavailable, the app
 tries the same voice at another quality, then another voice of the same locale, then the system voice for the language.
@@ -2259,18 +2280,22 @@ Reminders are for the operator. SHAFT pushes an unassigned reminder when it fall
 the web server opens or reuses a thread and asks the instance to notify the operator there. SHAFT pushes the
 reminder if it sends an inbox note instead or if the reminder is still active and the instance has sent no message
 in the thread within the grace period (600 seconds by default).
+An undated reminder stays in the list without firing, notifying the operator, or opening a thread. Snoozing one
+makes the chosen time its due time.
 
-Returns an ETagged `{reminders, due, open, kept, enabled}` object (`kept`: every reminder still kept, as in the instances list). `due` counts active reminders at or past their
-fire time. `open` counts all active reminders, including snoozed ones. `enabled` lists instances with the
-Reminders grant. `?instance=<name>` filters the rows and counts. `?status=` filters the rows and accepts
-`all` (default), `active`, `open`, `snoozed`, `done`, or `cancelled`. The response lists up to 200 rows.
-Active rows are ordered by fire time, followed by finished rows newest first.
+Returns an ETagged `{reminders, undated, due, open, undated_open, kept, enabled}` object. For compatibility with
+older apps, `reminders` lists up to 200 rows with a non-null `due_at` and `fire_at`. `undated` holds every matching
+row with a null `due_at`, including finished rows. The counts have the same meaning as in the instances
+list. `enabled` lists instances with the Reminders grant. `?instance=<name>` filters both lists and the counts.
+`?status=` filters both lists and accepts `all` (default), `active`, `open`, `snoozed`, `done`, or `cancelled`.
+Within each list, active rows with a fire time come first in fire-time order, followed by active rows without one
+in newest-created order. Finished rows come last, newest first.
 
 | Row fields | Meaning |
 |---|---|
 | `id`, `instance` | Reminder ID and associated instance, if any. |
 | `title`, `body` | Plain text in which clients make HTTP and HTTPS addresses openable. The body may be empty. |
-| `due_at`, `snoozed_until`, `fire_at`, `due` | Original time, optional snooze time, effective fire time, and whether the active reminder is due. |
+| `due_at`, `snoozed_until`, `fire_at`, `due` | Due time or null, snooze time or null, effective fire time or null (null exactly when `due_at` is), and whether the active reminder has reached its fire time. |
 | `status` | `open`, `snoozed`, `done`, or `cancelled`. |
 | `notify_operator` | Read-only boolean. True for all new reminders. Older reminders may store false. |
 | `created_by`, `created_at`, `updated_at` | Creator type (`operator` or `instance`) and timestamps. |
@@ -2280,7 +2305,8 @@ Active rows are ordered by fire time, followed by finished rows newest first.
 
 ### `POST /app/v1/reminders`
 
-Accepts `{title, due_at, timezone?, body?, instance?}` and returns `200 {reminder}`. Omit `instance` or pass
+Accepts `{title, due_at?, timezone?, body?, instance?}` and returns `200 {reminder}`. Omit `due_at` or pass
+null or an empty string to create a reminder with no date. Omit `instance` or pass
 null to associate no instance. A supplied instance must exist. A time without an offset uses the supplied
 IANA `timezone`, or the server Mac's local zone when omitted.
 
@@ -2294,9 +2320,9 @@ A stale revision or a store refusal returns `409 refused`. Including `notify_ope
 
 | Action | Additional fields |
 |---|---|
-| `complete`, `cancel`, `reopen` | None |
+| `complete`, `cancel`, `reopen` | None. Reopening clears the snooze and restores the original time, if any. |
 | `snooze` | `preset` of `15m`, `1h`, `3h`, or `tomorrow` (09:00 the next day), or a date-time `until` with optional `timezone`. |
-| `update` | One or more of `title`, `body`, and `due_at`. A new time may include `timezone`. |
+| `update` | One or more of `title`, `body`, and `due_at`. Omit `due_at` to leave the time as is, or pass null or an empty string to clear the time and end any snooze. A new time may include `timezone`. |
 
 ## 22. Location
 

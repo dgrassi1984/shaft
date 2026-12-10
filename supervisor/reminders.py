@@ -1,4 +1,4 @@
-"""Reminders are for the operator to do, decide or be told something at a given time.
+"""Reminders are for the operator to do, decide or be told something, with an optional time.
 
 One supervisor-owned store, .supervisor/reminders/reminders.json, outside instances/: an instance cannot forge the
 operator's Done or Snooze, nor read another instance's reminders. Every change goes through `_store()` (flock on a
@@ -108,7 +108,7 @@ def _now_iso() -> str:
 def parse_time(value, tz: str | None = None, now: datetime | None = None) -> datetime:
     """An aware datetime from ISO-8601: with an offset, or naive with an IANA `tz`, or naive in this Mac's zone."""
     if not isinstance(value, str) or not value.strip():
-        raise Refused("due_at is required: an ISO-8601 date-time such as 2026-12-01T09:00:00+01:00")
+        raise Refused("give an ISO-8601 date-time such as 2026-12-01T09:00:00+01:00")
     try:
         at = datetime.fromisoformat(value.strip())
     except ValueError:
@@ -144,8 +144,16 @@ def _text(value, field: str, limit: int, required: bool = False) -> str:
     return text
 
 
-def fire_at(row: dict) -> str:
-    """When this reminder fires next (ISO): its snooze, else its due time."""
+def _due_stamp(value, tz: str | None, now: datetime) -> str | None:
+    if value is None or value == "":
+        return None
+    at = parse_time(value, tz, now)
+    _check_due(at, now)
+    return at.isoformat(timespec="seconds")
+
+
+def fire_at(row: dict) -> str | None:
+    """The snooze time, the due time, or None for a reminder without either."""
     return row["snoozed_until"] if row["status"] == "snoozed" and row.get("snoozed_until") else row["due_at"]
 
 
@@ -156,8 +164,8 @@ def public(row: dict) -> dict:
     keys = ("id", "instance", "title", "body", "due_at", "status", "snoozed_until", "notify_operator", "created_by",
             "created_at", "updated_at", "completed_at", "completed_by", "note", "source", "rev", "fired_for")
     out = {k: row.get(k) for k in keys}
-    out["fire_at"] = fire_at(row)
-    out["due"] = row["status"] in ACTIVE and _parse(fire_at(row)) <= _now()
+    out["fire_at"] = at = fire_at(row)
+    out["due"] = row["status"] in ACTIVE and at is not None and _parse(at) <= _now()
     out["thread_id"] = reminder_threads.thread_id(row["instance"], row["id"])
     return out
 
@@ -168,13 +176,11 @@ def _parse(iso: str) -> datetime:
 
 def create(instance: str | None, title, due_at, *, body="", tz: str | None = None, by: str,
            source: dict | None = None) -> dict:
-    """Set an open reminder that notifies the operator and tells the associated instance, if any."""
+    """Set an open reminder. When it fires, notify the operator and tell the associated instance, if any."""
     now = _now()
     title, body = _text(title, "title", TITLE_CHARS, True), _text(body, "body", BODY_CHARS)
-    at = parse_time(due_at, tz, now)
-    _check_due(at, now)
     row ={"id": f"r-{now:%Y%m%d}-{secrets.token_hex(4)}", "instance": instance, "title": title, "body": body,
-           "due_at": at.isoformat(timespec="seconds"), "status": "open", "snoozed_until": None,
+           "due_at": _due_stamp(due_at, tz, now), "status": "open", "snoozed_until": None,
            "notify_operator": True,
            "created_by": "operator" if by == "operator" else "instance", "source": source or None,
            "created_at": now.isoformat(timespec="seconds"), "updated_at": now.isoformat(timespec="seconds"),
@@ -208,7 +214,7 @@ def get(rid: str) -> dict | None:
 
 def _is_active(row: dict, fired_for: str) -> bool:
     try:
-        return row.get("status") in ACTIVE and fire_at(row) == fired_for
+        return row.get("status") in ACTIVE and fired_for is not None and fire_at(row) == fired_for
     except KeyError:
         return False
 
@@ -222,27 +228,37 @@ def _can_deliver(current: dict, claimed: dict) -> bool:
 
 
 def listing(instance: str | None = None, status: str = "active", limit: int = 200) -> list[dict]:
-    """Reminders, active ones by fire time, finished ones newest first. `instance`: only that instance's (the operator's
-    own reminders have none). `status`: active, all, or one of STATUSES."""
+    """Active reminders by fire time, then undated and finished reminders newest first within each group.
+    `instance` filters to that instance's reminders. `status` accepts active, all, or one of STATUSES."""
     if status not in ("active", "all", *STATUSES):
         raise Refused(f"status must be active, all or one of {', '.join(STATUSES)}")
     with _store() as rows:
         picked = [r for r in rows.values() if (instance is None or r["instance"] == instance)
                   and (status == "all" or (r["status"] in ACTIVE if status == "active" else r["status"] == status))]
-    active = sorted((r for r in picked if r["status"] in ACTIVE), key=lambda r: _parse(fire_at(r)))
+    active, undated = [], []
+    for r in picked:
+        if r["status"] in ACTIVE:
+            at = fire_at(r)
+            if at is None:
+                undated.append(r)
+            else:
+                active.append((_parse(at), r))
+    active.sort(key=lambda pair: pair[0])
+    undated.reverse()
+    undated.sort(key=lambda r: _parse(r["created_at"]), reverse=True)
     done = sorted((r for r in picked if r["status"] not in ACTIVE), key=lambda r: r["updated_at"], reverse=True)
-    return [public(r) for r in (active + done)[:limit]]
+    return [public(r) for r in ([r for _, r in active] + undated + done)[:limit]]
 
 
 def counts(instance: str | None = None) -> dict:
-    """{"due": active ones past their fire time, "open": all active ones, "kept": every one still in the store, finished
-    ones of the last DONE_KEPT included}: the Reminders entry stays while there is any, so finishing the last one does
-    not take away the way to set a new one."""
+    """Count active reminders with and without a fire time, those already due, and every reminder still kept."""
     now = _now()
     with _store() as rows:
         mine = [r for r in rows.values() if instance is None or r["instance"] == instance]
     active = [r for r in mine if r["status"] in ACTIVE]
-    return {"due": sum(_parse(fire_at(r)) <= now for r in active), "open": len(active), "kept": len(mine)}
+    times = [at for r in active if (at := fire_at(r)) is not None]
+    return {"due": sum(_parse(at) <= now for at in times), "open": len(times),
+            "undated_open": len(active) - len(times), "kept": len(mine)}
 
 
 def _change(rid: str, by: str, instance: str | None, expect_rev: int | None, op: str, note: str, apply) -> dict:
@@ -269,7 +285,7 @@ def _active(row: dict) -> None:
 
 def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | None = None, title=None, body=None,
            due_at=None, tz: str | None = None) -> dict:
-    """Change an active reminder's text or due time. A new due time reopens a snoozed reminder and fires again."""
+    """Change an active reminder's text or time. An empty due time clears it and ends any snooze."""
     if title is None and body is None and due_at is None:
         raise Refused("nothing to change: give title, body or due_at")
 
@@ -282,15 +298,17 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
         if body is not None:
             row["body"] = _text(body, "body", BODY_CHARS)
         if due_at is not None:
-            at = parse_time(due_at, tz, now)
-            _check_due(at, now)
-            row.update(due_at=at.isoformat(timespec="seconds"), status="open", snoozed_until=None)
+            at = _due_stamp(due_at, tz, now)
+            row.update(due_at=at, status="open", snoozed_until=None)
+            if at is None:
+                row.update(fired_for=None, told_for=None, delivered_for=None, pushed_for=None)
     return _change(rid, by, instance, expect_rev, "update", "", apply)
 
 
 def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str | None = None,
            instance: str | None = None, expect_rev: int | None = None, fired_for: str | None = None) -> dict:
-    """Fire again later: at `until`, or a preset (15m, 1h, 3h, tomorrow = 09:00 the next day)."""
+    """Fire again later: at `until`, or a preset (15m, 1h, 3h, tomorrow = 09:00 the next day). An undated reminder gets
+    that time as its due time."""
     def apply(row, now):
         _active(row)
         _same_firing(row, fired_for)
@@ -305,7 +323,11 @@ def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str 
         else:
             at = parse_time(until, tz, now)
         _check_due(at, now)
-        row.update(status="snoozed", snoozed_until=at.isoformat(timespec="seconds"))
+        stamp = at.isoformat(timespec="seconds")
+        if row["due_at"] is None:            # released apps decode due_at as a date in every reminder that fires
+            row.update(due_at=stamp)
+        else:
+            row.update(status="snoozed", snoozed_until=stamp)
     return _change(rid, by, instance, expect_rev, "snooze", "", apply)
 
 
@@ -329,8 +351,9 @@ def finish(rid: str, status: str, *, by: str, note: str = "", instance: str | No
 def _same_firing(row: dict, fired_for: str | None) -> None:
     """A notification's button acts on the firing it showed: a reminder moved to another time since is not finished
     or snoozed by it."""
-    if fired_for is not None and fire_at(row) != fired_for:
-        raise Refused(f"reminder {row['id']} was moved to {fire_at(row)} since this notification: open Reminders")
+    if fired_for is not None and (at := fire_at(row)) != fired_for:
+        change = f"was moved to {at}" if at is not None else "has no date"
+        raise Refused(f"reminder {row['id']} {change} since this notification: open Reminders")
 
 
 def reopen(rid: str, *, by: str, expect_rev: int | None = None) -> dict:
@@ -351,7 +374,8 @@ def _claim_due(now: datetime) -> list[dict]:
         due = []
         for rid, row in rows.items():
             try:   # one malformed row (an offset-less time, a missing field) never holds back the others
-                if row["status"] in ACTIVE and (at := fire_at(row)) != row.get("fired_for") and _parse(at) <= now:
+                if (row["status"] in ACTIVE and (at := fire_at(row)) is not None
+                        and at != row.get("fired_for") and _parse(at) <= now):
                     # A legacy row's previous firing was already handled. Its next firing can be claimed.
                     row.setdefault("told_for", row.get("fired_for"))
                     row.setdefault("delivered_for", row.get("fired_for"))
