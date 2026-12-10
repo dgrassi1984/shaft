@@ -1613,7 +1613,7 @@
     if (q.doc && sheet && sheet.kind === "docs") {
       const grid = document.querySelector(".chatgrid");
       if (grid && grid.classList.contains("docfullscreen")) fullscreenDoc(false);
-      if (sheet && sheet.kind === "docs") closeDocs();
+      if (sheet && sheet.kind === "docs") showDocs(false);
     }
     // Not on a phone or tablet: its keyboard would cover half the chat just as the next piece to quote is looked for;
     // a tap on the field brings it.
@@ -3261,7 +3261,7 @@
   }
 
   function deckLooking() {
-    const frame = document.getElementById("docs")?.querySelector(DECK_FRAME);
+    const frame = document.getElementById("docs")?.querySelector?.(DECK_FRAME);
     if (!frame || frame.hidden || !frame.getClientRects().length) return null;
     const slug = frame.dataset.artSlug;
     if (new URL(location.href).searchParams.get("art") !== slug) return null;
@@ -4119,7 +4119,8 @@
     setStageFullscreen(fullStage, false);
   }, true);
 
-  if (new URL(location.href).searchParams.get("presenter") === "1")
+  const initialDeck = activeDeck();
+  if (initialDeck && deckPresenter(initialDeck))
     document.documentElement.classList.toggle("deckpresenter", true);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
