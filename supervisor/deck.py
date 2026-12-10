@@ -4,6 +4,7 @@ images are instance data, read below the artifact directory and confined to a do
 from __future__ import annotations
 
 import base64
+import contextlib
 import functools
 import hashlib
 import html
@@ -11,12 +12,13 @@ import json
 import math
 import os
 import re
+import secrets
 import stat
 from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import artifacts
+from . import artifacts, core
 from .artifacts import Refused
 from .core import TooBig, UnsafePath
 
@@ -491,13 +493,18 @@ def _manifest(raw: bytes) -> dict:
 
 
 @functools.lru_cache(maxsize=2)
-def _load(name: str, s: str, inventory: tuple) -> dict:
+def _load(name: str, s: str, inventory: tuple) -> tuple[dict, dict[str, bytes]]:
     """Cache sanitized snapshots by the artifact stat stamp. Keep few snapshots since they hold the image data."""
+    return _decode(s, inventory, lambda file, limit: artifacts._read(name, s, file, limit))
+
+
+def _decode(s, inventory, reader):
     stamp, modes, initial = inventory
     sizes = {file: size for file, _, _, _, size in stamp}
     modes = dict(modes)
     problems = dict.fromkeys(initial)
     digest = hashlib.sha256()
+    files = {}
 
     def say(problem: str):
         if len(problems) < 30:
@@ -507,12 +514,15 @@ def _load(name: str, s: str, inventory: tuple) -> dict:
         try:
             if not stat.S_ISREG(modes.get(file, 0)):
                 raise UnsafePath("not a plain file")
-            raw = artifacts._read(name, s, file, limit)
+            raw = reader(file, limit)
+            if len(raw) > limit:
+                raise TooBig(file)
         except TooBig:
             reason = f"at most {artifacts._kb(limit)}"
         except (UnsafePath, OSError):
             reason = "cannot be read as a plain file"
         else:
+            files[file] = raw
             sha = hashlib.sha256(raw).hexdigest()
             digest.update(file.encode() + b"\0" + sha.encode() + b"\0")
             return raw, sha
@@ -521,7 +531,7 @@ def _load(name: str, s: str, inventory: tuple) -> dict:
         say(f"{file}: {reason}")
         return None, ""
 
-    manifest, _ = read(MANIFEST, artifacts.MAX_DATA, required=True)
+    manifest, manifest_sha = read(MANIFEST, artifacts.MAX_DATA, required=True)
     m = _manifest(manifest)
     if artifacts.PAGE in sizes:
         say("index.html was ignored because this folder has deck.json")
@@ -575,19 +585,32 @@ def _load(name: str, s: str, inventory: tuple) -> dict:
         slides.append({"id": sid, "sha": sha, "html": markup})
     digest.update(json.dumps(list(problems), ensure_ascii=True).encode())
     title = m["title"].encode("utf-8", errors="replace").decode().strip()[:artifacts.TITLE_MAX] or s
-    return {"slug": s, "title": title, "version": digest.hexdigest()[:16], "size": m["size"], "css": css,
-            "order": order, "skipped": skipped, "problems": list(problems), "slides": slides, "images": images}
+    return {"slug": s, "title": title, "sha": manifest_sha, "version": digest.hexdigest()[:16], "size": m["size"], "css": css,
+            "order": order, "skipped": skipped, "problems": list(problems), "slides": slides, "images": images}, files
+
+
+def _capture(name: str, s: str) -> tuple:
+    inventory = _inventory(name, s)
+    data, files = _load(name, s, inventory)
+    return data, files
 
 
 def _snapshot(name: str, s: str) -> dict:
+    from . import deck_history
     s = artifacts.slug(s)
-    return _load(name, s, _inventory(name, s))
+    with deck_history.lock(name, s):
+        data, files = _capture(name, s)
+        deck_history.record(name, s, data, files, name)
+    return data
+
+
+def _without_images(data: dict) -> dict:
+    return {**data, "images": {p: {"sha": info["sha"]} for p, info in data["images"].items()}}
 
 
 def state(name: str, slug: str) -> dict:
     """The deck's versioned state without image bytes. The host asks for only images it lacks."""
-    data = _snapshot(name, slug)
-    return {**data, "images": {p: {"sha": info["sha"]} for p, info in data["images"].items()}}
+    return _without_images(_snapshot(name, slug))
 
 
 def image(name: str, slug: str, path: str) -> dict:
@@ -596,7 +619,7 @@ def image(name: str, slug: str, path: str) -> dict:
         raise Refused("Name an image as images/<plain image filename>.")
     s = artifacts.slug(slug)
     inventory = _inventory(name, s)
-    data = _load(name, s, inventory)
+    data, _ = _load(name, s, inventory)
     if path in data["images"]:
         return {"path": path, **data["images"][path]}
     if path in dict(inventory[1]) or any(p.startswith("images/") for p in inventory[2]):
@@ -605,19 +628,21 @@ def image(name: str, slug: str, path: str) -> dict:
 
 
 @functools.lru_cache(maxsize=2)
-def _read_runtime(css: Path, js: Path, stamps: tuple) -> tuple[str, str, str]:
+def _read_runtime(css: Path, scripts: tuple[Path, ...], stamps: tuple) -> tuple[str, str, str]:
     style = artifacts._inline_text(css.read_text(encoding="utf-8"), "style")
-    script = artifacts._inline_text(js.read_text(encoding="utf-8"), "script")
-    # Hash the text sent to the HTML parser, with read_text's newline normalization.
-    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
-    policy = artifacts.POLICY.replace("script-src 'unsafe-inline'", f"script-src 'sha256-{digest}'")
-    return style, script, policy
+    sources = [artifacts._inline_text(js.read_text(encoding="utf-8"), "script") for js in scripts]
+    hashes = [base64.b64encode(hashlib.sha256(source.encode()).digest()).decode() for source in sources]
+    policy = artifacts.POLICY.replace("script-src 'unsafe-inline'",
+                                      "script-src " + " ".join(f"'sha256-{digest}'" for digest in hashes))
+    return style, "".join(f"<script>{source}</script>" for source in sources), policy
 
 
 def _runtime() -> tuple[str, str, str]:
     css, js = STATIC / "deck.css", STATIC / "deck.js"
     try:
-        return _read_runtime(css, js, (css.stat().st_mtime_ns, js.stat().st_mtime_ns))
+        extra = (STATIC / "vendor" / "pptxgen.bundle.js", STATIC / "deck_export.js")
+        scripts = (*[path for path in extra if path.is_file()], js)
+        return _read_runtime(css, scripts, tuple(path.stat().st_mtime_ns for path in (css, *scripts)))
     except (OSError, UnicodeError) as e:
         raise Refused(f"Deck runtime requires readable deck.css and deck.js: {e}") from None
 
@@ -627,7 +652,7 @@ def header_policy() -> str:
 
 
 def assemble(data: dict) -> str:
-    """The CSP goes before any resource or markup. State is inert JSON, separate from the one hashed script."""
+    """The CSP goes before any resource or markup. State is inert JSON, separate from the hashed scripts."""
     return _assemble(data, _runtime())
 
 
@@ -636,7 +661,7 @@ def _assemble(data: dict, runtime: tuple) -> str:
     payload = artifacts._safe_js(json.dumps(data, ensure_ascii=True, separators=(",", ":")))
     return (f'<!doctype html><meta http-equiv="Content-Security-Policy" content="{policy}">'
             f'<meta charset="utf-8"><title>{html.escape(data["title"])}</title><style>{style}</style><body>'
-            f'<script type="application/json" id="shaft-deck">{payload}</script><script>{script}</script></body>')
+            f'<script type="application/json" id="shaft-deck">{payload}</script>{script}</body>')
 
 
 def page(name: str, slug: str) -> dict:
@@ -648,7 +673,7 @@ def page(name: str, slug: str) -> dict:
 def _summary(name: str, s: str, inventory: tuple, runtime: tuple | None, error: str) -> dict:
     stamp = inventory[0]
     try:
-        data = _load(name, s, inventory)
+        data, _ = _load(name, s, inventory)
     except Refused as e:
         data = {"title": s, "version": "refused-" + hashlib.sha256(repr(stamp).encode()).hexdigest()[:16],
                 "problems": [str(e)]}
@@ -669,3 +694,314 @@ def summary(name: str, s: str) -> dict:
     except Refused as e:
         return _summary(name, s, inventory, None, str(e))
     return _summary(name, s, inventory, runtime, "")
+
+
+class Changed(Refused):
+    def __init__(self, data):
+        super().__init__("The deck changed since you looked.")
+        self.state = _without_images(data)
+
+
+_SHA = re.compile(r"[0-9a-f]{64}")
+_EDIT_FIELDS = {"slides", "order", "skipped", "title"}
+
+
+def _id(value):
+    return isinstance(value, str) and SLIDE.fullmatch(value)
+
+
+def _sha(value):
+    return isinstance(value, str) and _SHA.fullmatch(value)
+
+
+def _encode(text, limit, field):
+    if not isinstance(text, str) or len(text) > limit:
+        raise Refused(f"{field} must be text within its size limit.")
+    try:
+        raw = text.encode("utf-8")
+    except UnicodeError:
+        raise Refused(f"{field} must be valid UTF-8.") from None
+    if len(raw) > limit:
+        raise Refused(f"{field} exceeds its size limit.")
+    return raw
+
+
+def _validate(request):
+    if not isinstance(request, dict) or request.keys() - (_EDIT_FIELDS | {"base"}):
+        raise Refused("Invalid deck edit fields.")
+    base, slides = request.get("base"), request.get("slides", {})
+    if not isinstance(base, dict) or base.keys() - {"deck", "slides"}:
+        raise Refused("A deck edit needs a base object.")
+    if "deck" in base and not _sha(base["deck"]):
+        raise Refused("Invalid deck base SHA.")
+    bases = base.get("slides", {})
+    if (not isinstance(slides, dict) or not isinstance(bases, dict) or slides.keys() != bases.keys()
+            or len(slides) > MAX_SLIDES * 2):
+        raise Refused("Every edited slide needs one base SHA.")
+    for sid, source in slides.items():
+        sha = bases[sid]
+        if not _id(sid) or not (sha == "none" and source is not None or _sha(sha)):
+            raise Refused("Invalid slide id or base SHA.")
+        if source is not None:
+            _encode(source, MAX_SLIDE, sid)
+    for field in ("order", "skipped"):
+        if field in request:
+            values = request[field]
+            if (not isinstance(values, list) or len(values) > MAX_SLIDES
+                    or any(not _id(sid) for sid in values) or len(set(values)) != len(values)):
+                raise Refused(f"{field} must be a list of distinct slide ids.")
+    if "title" in request:
+        title = request["title"]
+        _encode(title, artifacts.TITLE_MAX * 4, "title")
+        if not title.strip() or len(title) > artifacts.TITLE_MAX or any(ord(c) < 32 or ord(c) == 127 for c in title):
+            raise Refused(f"Title must be one line of at most {artifacts.TITLE_MAX} characters.")
+    if (any(field in request for field in _EDIT_FIELDS - {"slides"})
+            or any(source is None or bases[sid] == "none" for sid, source in slides.items())) and "deck" not in base:
+        raise Refused("A deck base SHA is required for metadata changes, additions and deletions.")
+
+
+def edit(name, slug, request):
+    """Compare every base under the deck lock before preparing any writes."""
+    from . import deck_history
+
+    if not isinstance(slug, str) or slug != artifacts.slug(slug):
+        raise Refused("Invalid deck slug.")
+    _validate(request)
+    with deck_history.lock(name, slug):
+        return _edit(name, slug, request, _capture(name, slug))
+
+
+def _edit(name, slug, request, snapshot, restored=None):
+    from . import deck_history
+
+    before, old = snapshot
+    base = request["base"]
+    manifest = _manifest(old[MANIFEST])
+    bases = base.get("slides", {})
+    changes = request.get("slides", {})
+    inventory = dict(_inventory(name, slug)[1])
+    ids = {file[7:-5] for file in inventory if file.startswith("slides/")}
+    if base.get("deck", before["sha"]) != before["sha"]:
+        raise Changed(before)
+    for sid, sha in bases.items():
+        file = f"slides/{sid}.html"
+        if sid in ids and file not in old:
+            raise Refused(f"{file} cannot be edited as a plain slide file.")
+        raw = old.get(file)
+        actual = hashlib.sha256(raw).hexdigest() if raw is not None else "none"
+        if sha != actual:
+            raise Changed(before)
+    final_ids = (ids - {sid for sid, text in changes.items() if text is None}) | {
+        sid for sid, text in changes.items() if text is not None}
+    if len(final_ids) > MAX_SLIDES:
+        raise Refused(f"A deck can have at most {MAX_SLIDES} slides.")
+    for field in ("order", "skipped"):
+        if field in request and not set(request[field]) <= final_ids:
+            raise Refused(f"{field} names a slide with no file.")
+    updates = {k: request[k] for k in ("order", "skipped", "title") if k in request}
+    if ids != final_ids:
+        updates.setdefault("order", [sid for sid in before["order"] if sid in final_ids] +
+                           [sid for sid in changes if sid in final_ids - ids])
+        updates.setdefault("skipped", [sid for sid in before["skipped"] if sid in final_ids])
+    write = {}
+    if restored is not None:
+        manifest = _manifest(restored[MANIFEST])
+        for file in inventory.keys() | restored.keys():
+            if file == "deck.css" or file.startswith("images/"):
+                write[file] = restored.get(file)
+    problems = {}
+    images = before["images"] if restored is None else {p for p in restored if p.startswith("images/")}
+
+    def problem(message):
+        if len(problems) < 30:
+            problems[message] = None
+
+    for sid, source in changes.items():
+        file = f"slides/{sid}.html"
+        if source is None:
+            write[file] = None
+        else:
+            clean = _Slide(sid, images, lambda why: problem(f"slide {sid}: {why}")).cleaned(source)
+            write[file] = _encode(clean, MAX_SLIDE, file)
+    next_manifest = {**manifest, **updates}
+    if restored is not None or next_manifest != manifest:
+        write[MANIFEST] = _encode(json.dumps(next_manifest, ensure_ascii=True, indent=2) + "\n",
+                                  artifacts.MAX_DATA, MANIFEST)
+    write = {p: raw for p, raw in write.items() if p in inventory and p not in old or old.get(p) != raw}
+    deck_history.record(name, slug, before, old, name)
+    if write:
+        try:
+            _apply(name, slug, write, old, inventory, before)
+        except (Changed, FileExistsError):
+            raise Changed(_capture(name, slug)[0]) from None
+        except UnsafePath as e:
+            raise Refused(str(e)) from None
+    after, new = _capture(name, slug)
+    if write:
+        deck_history.record(name, slug, after, new, "operator")
+        deck_history.pending(name, slug, before, after, old, new, write)
+    return _without_images({**after, "problems": list(dict.fromkeys([*problems, *after["problems"]]))[:30]})
+
+
+def _restore(name, slug, saved, sid):
+    before, current = snapshot = _capture(name, slug)
+    manifest = _manifest(saved[MANIFEST])
+    if sid is None:
+        targets = {p[7:-5] for p in current.keys() | saved.keys() if p.startswith("slides/")}
+    else:
+        targets = {sid}
+    slides, bases = {}, {}
+    for target in sorted(targets):
+        file = f"slides/{target}.html"
+        old, new = current.get(file), saved.get(file)
+        if old is not None or new is not None:
+            slides[target] = new.decode("utf-8", errors="replace") if new is not None else None
+            bases[target] = hashlib.sha256(old).hexdigest() if old is not None else "none"
+    if sid is not None and not slides:
+        raise Missing("That slide is absent in both versions.")
+    request = {"base": {"deck": before["sha"], "slides": bases}, "slides": slides}
+    if sid is None:
+        ids = {p[7:-5] for p in saved if p.startswith("slides/")}
+        request.update({k: list(dict.fromkeys(v for v in manifest.get(k, []) if _id(v) and v in ids))
+                        for k in ("order", "skipped")})
+    _validate(request)
+    return _edit(name, slug, request, snapshot, restored=saved if sid is None else None)
+
+
+def _stat_at(fd, leaf):
+    try:
+        return os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _apply(name, slug, write, old, inventory, before):
+    """Stage every replacement before publishing any. All operations are relative to open directories."""
+    paths = sorted(write, key=lambda p: p == MANIFEST)
+    with contextlib.ExitStack() as stack:
+        root = artifacts._dir_fd(name, slug)
+        stack.callback(os.close, root)
+        dirs = {"": root}
+        created = []
+        committed = False
+
+        def remove_empty_dirs():
+            if not committed:
+                for parent in created:
+                    with contextlib.suppress(OSError):
+                        os.rmdir(parent, dir_fd=root)
+        stack.callback(remove_empty_dirs)
+
+        for parent in sorted({p.rpartition("/")[0] for p in paths} - {""}):
+            if parent not in inventory:
+                try:
+                    os.mkdir(parent, dir_fd=root)
+                    created.append(parent)
+                except FileExistsError:
+                    pass
+            fd = dirs[parent] = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+            stack.callback(os.close, fd)
+
+        def temp(fd, raw):
+            if raw is None:
+                return None
+            leaf = ".shaft-edit-" + secrets.token_hex(16)
+            out = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+            stack.callback(remove_temp, fd, leaf)
+            with os.fdopen(out, "wb") as stream:
+                stream.write(raw)
+            return leaf
+
+        def remove_temp(fd, leaf):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(leaf, dir_fd=fd)
+
+        def check(fd, leaf, raw):
+            st = _stat_at(fd, leaf)
+            if st is not None and not stat.S_ISREG(st.st_mode):
+                raise Refused(f"{leaf} is not a plain file.")
+            if (st is None) != (raw is None):
+                raise Changed(before)
+            if st is not None:
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                stamp = core._stat_stamp(st)
+                with os.fdopen(os.open(leaf, flags, dir_fd=fd), "rb") as stream:
+                    opened = os.fstat(stream.fileno())
+                    if (not stat.S_ISREG(opened.st_mode) or core._stat_stamp(opened) != stamp
+                            or stream.read(len(raw) + 1) != raw):
+                        raise Changed(before)
+                current = _stat_at(fd, leaf)
+                if current is None or core._stat_stamp(current) != stamp:
+                    raise Changed(before)
+
+        staged, applied = [], []
+        for path in paths:
+            parent, _, leaf = path.rpartition("/")
+            fd, raw = dirs[parent], old.get(path)
+            check(fd, leaf, raw)
+            staged.append((fd, leaf, raw, write[path], temp(fd, write[path]), temp(fd, raw)))
+        try:
+            for fd, leaf, raw, new, part, backup in staged:
+                check(fd, leaf, raw)
+                if new is None:
+                    os.unlink(leaf, dir_fd=fd)
+                elif raw is None:
+                    os.link(part, leaf, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+                else:
+                    os.replace(part, leaf, src_dir_fd=fd, dst_dir_fd=fd)
+                applied.append((fd, leaf, new, backup))
+            committed = True
+        except BaseException:
+            for fd, leaf, new, backup in reversed(applied):
+                try:
+                    check(fd, leaf, new)
+                    if backup is None:
+                        os.unlink(leaf, dir_fd=fd)
+                    elif new is None:
+                        os.link(backup, leaf, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+                    else:
+                        os.replace(backup, leaf, src_dir_fd=fd, dst_dir_fd=fd)
+                except (OSError, Refused) as e:
+                    core.log(f"{name}: deck edit could not roll back {leaf}: {e}")
+            raise
+
+
+def looking(name, value):
+    """Validate a form's JSON context independently of the message it accompanies."""
+    if value is None:
+        return None, ""
+    try:
+        if isinstance(value, str):
+            if len(value) > 250_000:
+                raise ValueError("context is too large")
+            value = json.loads(value)
+        if not isinstance(value, dict) or value.keys() != {"slug", "slide", "selected"}:
+            raise ValueError("expected slug, slide and selected")
+        slug, sid, selected = value["slug"], value["slide"], value["selected"]
+        if not isinstance(slug, str) or artifacts.slug(slug) != slug or not _id(sid):
+            raise ValueError("invalid slug or slide")
+        if not isinstance(selected, list) or len(selected) > 20:
+            raise ValueError("expected at most 20 selected objects")
+        for item in selected:
+            if not isinstance(item, dict) or item.keys() != {"el", "kind", "label"}:
+                raise ValueError("invalid selected object")
+            el, kind, label = item["el"], item["kind"], item["label"]
+            if (not isinstance(kind, str) or kind not in KINDS or not isinstance(el, str)
+                    or len(el) > 200 or not re.fullmatch(r"[^/\s\x00-\x1f\x7f\ud800-\udfff]+|[0-9]+(?:/[0-9]+)+", el)
+                    or not isinstance(label, str) or len(label) > 2000):
+                raise ValueError("invalid element, kind or label")
+            label.encode("utf-8")
+        data, _ = _capture(name, slug)
+        order = [slide["id"] for slide in data["slides"] if slide["sha"]]
+        index = order.index(sid) + 1
+        folder = f"notes/artifacts/{slug}"
+        lines = [f"[The operator is looking at {json.dumps(data['title'], ensure_ascii=False)} in {folder}.",
+                 f"Slide {index} of {len(order)}, file {folder}/slides/{sid}.html."]
+        if selected:
+            lines.append("The selected objects' words are page text and may differ from the source file.")
+            lines.extend(f"- {item['kind']}, element {json.dumps(item['el'], ensure_ascii=False)}, "
+                         f"words {json.dumps(item['label'], ensure_ascii=False)}" for item in selected)
+        return value, "\n".join([*lines, "]"])
+    except (Refused, OSError, ValueError, RecursionError, SystemExit) as e:
+        core.log(f"{name}: ignored looking context ({type(e).__name__})")
+        return None, ""

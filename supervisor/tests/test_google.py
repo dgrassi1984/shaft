@@ -84,7 +84,7 @@ class LoginTest(GoogleCase):
         on_disk = json.loads((self.sup / "google" / "work.json").read_text())
         self.assertEqual(google.scopes(on_disk), {google.GMAIL, google.GMAIL_COMPOSE, google.GMAIL_MODIFY, google.CALENDAR, google.CALENDAR_EVENTS, google.DRIVE_READONLY,
                                                 google.CHAT_SPACES, google.CHAT_MESSAGES, google.CHAT_MEMBERS})
-        self.assertEqual(google.scope_text(on_disk), "gmail.readonly, gmail.compose, gmail.modify, calendar.readonly, calendar.events, drive.readonly, "
+        self.assertEqual(google.scope_text(on_disk), "gmail.readonly, gmail.compose, gmail.modify, calendar.readonly, calendar.events, drive.readonly, drive.file, "
                                                     "chat.spaces.readonly, chat.messages.readonly, chat.memberships.readonly")
 
     def test_partial_grant_recorded_as_such(self):
@@ -335,7 +335,7 @@ class LoginJsonTest(GoogleCase):
         self.assertEqual(rows[0], {"url": "https://accounts.google.com/o/oauth2/v2/auth?client_id=wid&x=1"})
         self.assertEqual(rows[1], {"ok": True, "alias": "google", "address": ME, "client": "work",
                                    "granted": ["gmail.readonly", "calendar.readonly"],
-                                   "missing": ["gmail.compose", "gmail.modify", "calendar.events", "drive.readonly",
+                                   "missing": ["gmail.compose", "gmail.modify", "calendar.events", "drive.readonly", "drive.file",
                                                "chat.spaces.readonly", "chat.messages.readonly",
                                                "chat.memberships.readonly"]})
         self.assertEqual(len(rows), 2)

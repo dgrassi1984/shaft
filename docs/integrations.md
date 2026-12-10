@@ -97,7 +97,7 @@ The message log records `topic`, `urgent`, and `push_due` when applicable. Judge
 Mail, Calendar, Drive, and Google Chat share your Google accounts. An instance never holds a
 Google credential: these scopes cannot be limited to one label or one calendar, so the supervisor keeps each account's
 refresh token in `.supervisor/google/<alias>.json` (0600) and enforces every grant itself. One login per account asks
-for `gmail.readonly`, `gmail.compose`, `gmail.modify`, `calendar.readonly`, `calendar.events`, `drive.readonly`, `chat.spaces.readonly`,
+for `gmail.readonly`, `gmail.compose`, `gmail.modify`, `calendar.readonly`, `calendar.events`, `drive.readonly`, `drive.file`, `chat.spaces.readonly`,
 `chat.messages.readonly`, and `chat.memberships.readonly` together and records the scopes Google actually granted
 (the consent page lets you untick one): `shaft google` lists them. A tool whose scope was not granted refuses, naming
 the login to run again; it never returns an empty result. Mail drafts and calendar writes need per-instance grants
@@ -396,6 +396,9 @@ See [Drive tools](../supervisor/broker.py), [Drive access checks](../supervisor/
 Enable the **Google Drive API** in each account's OAuth project. In Google Auth Platform → **Data Access**, add
 `https://www.googleapis.com/auth/drive.readonly`. Run `shaft google login` again and tick Drive on the consent page.
 The login requests this scope alongside mail and calendar scopes ([Google scopes](../supervisor/google.py)).
+To export a deck to Google Slides, also add `https://www.googleapis.com/auth/drive.file` under **Data Access** in
+the same project. Use **Log in again** on Access or run `shaft google login <alias> <address>` again and grant the
+scope on Google's consent page. SHAFT uses it to create the converted presentation in the operator's Drive.
 For Workspace accounts, check both admin settings:
 
 - In the Admin console's API controls, Drive must not be Restricted for this app, or the app must be trusted.

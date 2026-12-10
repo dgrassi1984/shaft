@@ -1131,6 +1131,7 @@
       ui.tools.append(control);
       return control;
     };
+    action(words.comment, () => { if (finishText()) askComment(false); }, `💬 ${words.comment}`);
     if (kind === "text") {
       const size = field("input", "Text size", numberOf(css.fontSize), "number");
       size.min = 1;
@@ -1138,10 +1139,10 @@
       const setSize = value => {
         if (Number.isFinite(value)) applyStyle("fontSize", px(Math.max(1, Math.min(1000, value))));
       };
-      action("Decrease text size", () => setSize(size.valueAsNumber - 1), "−");
+      action("Decrease text size", () => setSize(size.valueAsNumber - 4), "−");
       size.addEventListener("change", () => setSize(size.valueAsNumber));
       ui.tools.append(size);
-      action("Increase text size", () => setSize(size.valueAsNumber + 1), "+");
+      action("Increase text size", () => setSize(size.valueAsNumber + 4), "+");
       for (const [label, command, prop, on, off, enabled, letter] of [
         ["Bold", "bold", "fontWeight", "bold", "normal", numberOf(css.fontWeight) >= 600, "B"],
         ["Italic", "italic", "fontStyle", "italic", "normal", css.fontStyle !== "normal", "I"],
@@ -1182,13 +1183,14 @@
       ui.handles.style.width = px(width);
       ui.handles.style.height = px(height);
       if (!small()) {
-        ui.tools.style.maxWidth = px(box.width);
-        const commentX = ui.comment.offsetLeft;
-        const toolsWidth = ui.tools.offsetWidth, toolsHeight = ui.tools.offsetHeight;
-        const beside = commentX - toolsWidth - 4;
-        position(ui.tools, ui.stage.offsetLeft + Math.max(4, beside),
-          ui.stage.offsetTop + Math.max(0, Math.min(beside >= 4 ? ui.comment.offsetTop :
-            ui.comment.offsetTop + ui.comment.offsetHeight + 4, box.height - toolsHeight)));
+        // Never over the object: a second click on it must reach the object, not a button.
+        ui.comment.hidden = true;
+        ui.tools.style.maxWidth = px(box.width - 8);
+        const toolsWidth = ui.tools.offsetWidth, toolsHeight = ui.tools.offsetHeight, gap = 12;
+        const top = y - box.top, above = top - toolsHeight - gap, below = top + height + gap;
+        const left = Math.max(4, Math.min(x - box.left + width / 2 - toolsWidth / 2, box.width - toolsWidth - 4));
+        position(ui.tools, ui.stage.offsetLeft + left,
+          ui.stage.offsetTop + (above >= 0 ? above : Math.min(below, box.height - toolsHeight - 4)));
       } else ui.tools.style.removeProperty("max-width");
     }
     const guides = gesture?.change?.guides || [];

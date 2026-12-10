@@ -140,6 +140,10 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
     min-height: 34px;
     padding: 0 5px;
   }
+  @media (hover: hover) {
+    .deck-slide-menu { opacity: 0; transition: opacity .12s ease; }
+    .deck-thumbnail-wrap:is(:hover, :focus-within) .deck-slide-menu { opacity: 1; }
+  }
   .deck-thumbnail.is-current, .deck-thumbnail.is-changed, .deck-thumbnail.is-marked {
     background: var(--deck-tint);
     border-color: var(--deck-accent);

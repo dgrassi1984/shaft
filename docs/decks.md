@@ -46,11 +46,11 @@ the slide).
 
 ## How it is shown
 
-`deck.assemble` makes one document: a Content-Security-Policy that loads nothing and runs one script, named by its
-hash, then the runtime and its style, then the deck's state as JSON in `<script type="application/json"
+`deck.assemble` makes one document: a Content-Security-Policy that loads nothing and permits the runtime and export scripts by
+their hashes, then the runtime and its style, then the deck's state as JSON in `<script type="application/json"
 id="shaft-deck">`. No text an instance wrote can run. The page has an opaque origin, as every artifact.
 
-State: `{slug, title, version, size, css, order, skipped, problems, slides: [{id, sha, html}], images: {"images/a.png":
+State: `{slug, title, version, sha, size, css, order, skipped, problems, slides: [{id, sha, html}], images: {"images/a.png":
 {"sha", "data"}}}`. `html` is the cleaned section, `data` a `data:` URL. `sha` is of the file, so an edit can say what
 it was made on. The same state without `data` answers `GET /app/v1/artifacts/<n>/deck?slug=`, and one image
 `GET /app/v1/artifacts/<n>/deck/image?slug=&path=`.

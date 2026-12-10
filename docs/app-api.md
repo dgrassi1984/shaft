@@ -765,6 +765,7 @@ The web's `/chat/<n>/send` path (`web_chat.send`, `queue`, `background`), multip
   | `mid` | str | required message id (§1.3). Reusing it avoids a second delivery while the server still knows the original send. A repeat can return an already sent status. A background retry of a message already delivered in chat returns `chat: null` and `file: null` |
   | `mode` | str | `now` (default): a new reply, or an interjection while one runs ("Send now"). `queue`: after the running reply (sent now when idle). `background`: to the inbox for its next cycle, no reply now |
   | `quotes` | str | JSON list of `{quote, answer, doc}` (↩ Reply cards), `[]` or absent for none. `quote`: the selected text as shown; `answer`: its own answer, may be `""`; `doc`: the `notes/docs/`-relative path when it was quoted from a document, else `""` |
+  | `looking` | str | Optional JSON object with `slug`, `slide` and `selected` (up to 20 objects with `el`, `kind` and `label`). A valid context precedes the instance’s copy of the message. Malformed or stale context is ignored and logged. |
   | `in_reply_to` | str | optional stable `file` identity of the delivered `sent` item being answered. Accepted sends append statistics-only evidence to `.supervisor/reply-links.jsonl`. Unknown, malformed or wrong-instance identities are ignored and logged; they never refuse a send. Absent leaves the send unchanged. |
   | `retry_of` | str | `retry.retry_of` of a failed reply (§4.4), with `mode=now` only; the text must be `retry.text` |
   | `voice` | str | `"1"`: spoken, transcribed on the device. The turn is recorded `via: "voice"` (§4.4), and the reply's request to the API carries `"voice": true` (the instance is told it is heard aloud, and uses `VOICE_REASONING_EFFORT`, §15.1). An interjection (`mode=now` while it replies) carries it too, and a queued one (`mode=queue`) when it goes. `"0"` or absent: typed. Anything else, or `"1"` with `mode=background`: `400` |
@@ -1213,7 +1214,7 @@ that fails, or an open artifact gone from the list, is said above the page, whic
 `400 bad_request` without `slug`.
 
 For `kind: "deck"`, the document carries the slide state and the supervisor runtime. Its policy permits only the
-runtime script by hash. A deck comment can also carry `slide`, `el` and `kind` in its anchor, alongside the
+runtime scripts by their hashes. A deck comment can also carry `slide`, `el` and `kind` in its anchor, alongside the
 object's words in `exact`. The [deck contract](decks.md) defines the runtime messages and object anchors.
 
 ### 10.9 `POST /app/v1/artifacts/<n>/pin`
@@ -1237,6 +1238,26 @@ exist; `400 bad_request` for a bad slug or a `pinned` that is not a boolean.
 
 Both routes return JSON. `404 not_found` means the deck or image is absent. `409 refused` means the slug or
 requested file was refused. `400 bad_request` means a missing slug or a missing or invalid image path.
+
+### 10.11 Edit a deck and view its versions
+
+- `POST /app/v1/artifacts/<n>/deck` takes `{slug, base, slides?, order?, skipped?, title?}`. See the
+  [edit format](decks.md#editing) for the required base SHAs. A successful edit returns the new state, with any
+  markup cleaning problems. Stale bases return `409 changed` with the current state at `error.state`.
+- `GET …/deck/versions?slug=<slug>` returns `{versions: [{version, at, by, slides}]}`, newest first.
+  `slides` lists the ids whose files changed. The supervisor retains up to 100 versions and 200 MB per deck.
+- `GET …/deck/version?slug=<slug>&version=<version>` returns the saved state. Image entries include their data URLs.
+- `POST …/deck/restore` takes `{slug, version, slide?}` and returns the state after restoring the selected slide
+  or whole deck. The restore is an operator edit. A version outside retention returns `404 not_found`.
+
+### 10.12 Export to Google Slides
+
+- `GET /app/v1/artifacts/<n>/deck/google` returns `{accounts: [{alias, email, ready, why}]}`.
+  An account with the `drive.file` scope has `ready: true` and an empty `why`.
+- `POST …/deck/google` takes `{slug, account, title, data}`. `data` is the base64 PowerPoint file, and the
+  JSON body can be up to 100 MB. Google converts the upload to a presentation. The response is `{url}`.
+  A missing scope returns `409 refused` with the steps to add it and log in again.
+
 
 ## 11. Push
 

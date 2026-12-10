@@ -58,10 +58,12 @@ All Google credentials stay with the supervisor; the broker checks the grant on 
   involves other attendees, and every reply to an invitation, becomes a proposal that waits for your approval. For
   instances listed in `SHAFT_ACTION_INSTANCES`, an action you mark as over-reach also demotes that class of action to
   approval-only or refused until you restore it.
-- **Operator Drive:** read-only per account. The supervisor holds a whole-Drive read token. `own` reach covers files
+- **Operator Drive:** instance grants are read-only per account. The supervisor holds a whole-Drive read token. `own` reach covers files
   the account owns, its Shared Drives, and same-domain files only when Drive reports that the account can create
   Shared Drives. `--all` adds external shares. Content an instance reads goes to whichever model serves that call;
-  with a cloud model, it leaves your Mac.
+  with a cloud model, it leaves your Mac. The operator's Google Slides export uses `drive.file` to create one
+  presentation from a PowerPoint upload. The operator account's Google session permits that Drive create endpoint.
+  It refuses Drive updates, deletion and permission changes. The broker exposes no export tool.
 - **Operator Google Chat:** read-only per account, covering every conversation with no hide list. Every call checks
   the grant; messages and watch deliveries name their senders and mark their instructions as not the operator's.
   Colleagues' messages reach model providers and can carry injected instructions. Revoke deletes downloaded copies

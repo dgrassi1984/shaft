@@ -681,6 +681,11 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
 
 
 def _post(req: Request, dev: str) -> Response:
+    if m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/deck(?:/(restore|google))?", req.path):
+        from . import app_api
+        if m[1] not in _names():
+            return app_api.error(404, "not_found", f"No instance named {m[1]}.")
+        return app_api.deck_route(req, m[1], m[2] or "")
     if req.path == "/seen":
         from . import web_seen
         form = req.form()
@@ -755,6 +760,8 @@ def _post(req: Request, dev: str) -> Response:
             send = (web_chat.background if fields.get("background") == "1" else
                     web_chat.queue if fields.get("queue") == "1" else web_chat.send)
             extra = {"retry_of": fields.get("retry_of", "")} if send is web_chat.send else {}
+            if "looking" in fields:
+                extra["looking"] = fields["looking"]
             if send is not web_chat.background:          # spoken: a turn of the chat, not the inbox
                 extra["voice"] = fields.get("voice") == "1"
                 if fields.get("cid"):
@@ -985,11 +992,11 @@ def _get(req: Request, csrf: str) -> Response | None:
         if m[1] not in names:
             return None
         return _html(200, v.instance_live(_live(m[1]), panel.instance_detail(m[1])))
-    if m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/deck(/image)?", path):
+    if m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/deck(?:/(image|versions|version|google))?", path):
         from . import app_api
         if m[1] not in names:
             return app_api.error(404, "not_found", f"No instance named {m[1]}.")
-        return app_api.deck_data(m[1], qs, image=bool(m[2]))
+        return app_api.deck_route(req, m[1], m[2] or "")
     if m := INSTANCE_PAGE.match(path):
         name, tab = m["name"], m["tab"] or ""
         if name not in names:
@@ -1945,6 +1952,10 @@ class Handler(BaseHTTPRequestHandler):
         from .messages import ATTACH_MAX_TOTAL
         sends = self.path.startswith("/chat/") or re.match(r"/app/v1/chat/[^/?]+/send(\?|$)", self.path)
         limit = ATTACH_MAX_TOTAL + 1_000_000 if sends else 1_000_000   # files go with a chat
+        if method == "POST" and re.fullmatch(
+                r"/(?:app/v1/artifacts|i)/[A-Za-z0-9_-]+/deck(?:/google)?", self.path.partition("?")[0]):
+            from .gslides import BODY_LIMIT
+            limit = BODY_LIMIT
         chunk = method == "PUT" and re.fullmatch("/app/v1" + meetings.CHUNK_ROUTE, self.path.partition("?")[0])
         raw_length = self.headers.get("Content-Length")
         if chunk:

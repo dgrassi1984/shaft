@@ -94,9 +94,11 @@ def _artifacts_made(name: str, before: dict | None) -> list[dict]:
     (one begun before this was deployed), so an upgrade never shows every artifact as made by it."""
     if before is None:
         return []
-    from . import artifacts
+    from . import artifacts, deck_history
     try:
-        return artifacts.changed(before, artifacts.listing(name))
+        now = artifacts.listing(name)
+        deck_history.record_changes(name, before, now)
+        return artifacts.changed(before, now)
     except (Exception, SystemExit) as e:          # noqa: BLE001
         log(f"web: could not read {name}'s artifacts: {type(e).__name__}: {e}")
         return []
@@ -949,16 +951,44 @@ def _watch_mids(turns) -> list[str]:
     return [mid for turn in turns for mid in _turn_mids(turn) if mid.startswith("watch-")]
 
 
+def _deck_notices(turn: dict, notices: list[str], taken: dict) -> None:
+    if taken:
+        block = "\n\n" + "\n\n".join(notices)
+        turn["content"] += block
+        turn["deck_notices"] = taken
+        turn["deck_notice_block"] = block
+
+
+def _return_deck_notices(name: str, turn: dict) -> None:
+    from . import deck_history
+    if taken := turn.get("deck_notices"):
+        deck_history.put_back_notices(name, taken)
+        turn.pop("deck_notices")
+        if block := turn.pop("deck_notice_block", ""):
+            turn["content"] = turn["content"].replace(block, "", 1)
+
+
+def _save_after_queue(chat: dict, queued: bool) -> None:
+    try:
+        save(chat)
+    except OSError:
+        if queued:
+            _return_deck_notices(chat["instance"], chat["turns"][-1])
+        raise
+
+
 def _flush_queue(chat: dict) -> bool:
     """#70: the queued messages become one user turn (in order, attachments combined), with the document edits and
     comment notices that were waiting, taken now; the caller starts the reply. True when there was something."""
-    from . import doc_comments
+    from . import doc_comments, deck_history
     queued = chat.get("queued") or []
     if not queued:
         return False
     turn = {"role": "user", "content": "\n\n".join(t["content"] for t in queued),
             "shown": "\n\n".join(t.get("shown", "") for t in queued), "ts": _now(),
             "attachments": [a for t in queued for a in t.get("attachments", [])]}
+    if looking := [t["looking"] for t in queued if "looking" in t]:
+        turn["looking"] = looking[0] if len(looking) == 1 else looking
     if mids := _watch_mids(queued):
         turn["watch_mids"] = mids
     if queued[-1].get("via") == "voice":           # the reply is heard as the latest message was said
@@ -972,8 +1002,10 @@ def _flush_queue(chat: dict) -> bool:
         if deleted:
             turn["deleted"] = deleted
     notices = doc_comments.take_notices(chat["instance"])
+    deck_notices, taken = deck_history.take_notices(chat["instance"])
     if notices:
         turn["content"] += "\n\n" + "\n\n".join(notices)
+    _deck_notices(turn, deck_notices, taken)
     chat["turns"].append(turn)
     chat["queued"] = []
     return True
@@ -1002,7 +1034,7 @@ def reap() -> None:
                 c["state"], c["reply"] = "replying", {"started": _now(), "activity": [], "answer": "",
                                                       "interjections": 0, **_before(c["instance"]),
                                                       "asked": [len(c["turns"]) - 1], "turn_start": len(c["turns"])}
-                save(c)
+                _save_after_queue(c, True)
                 _start(c["id"])
                 continue
             save(c)
@@ -1518,6 +1550,21 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
             covered += [t for t in during if t.get("refused")
                         and all(t is not other for other in interjected)]
             chat["turns"][assistant_index]["watch_mids"] = relay.watch_mids + _watch_mids(covered)
+        posted_turns = [chat["turns"][k] for k in reply.get("asked", []) if k < assistant_index]
+        undelivered = [*posted_turns, *interjected] if not ended_well and tools is not True else []
+        if not ended_well:
+            undelivered.extend(t for t in interjected if t.get("refused") or any(t is m for m in accepted[heard or 0:]))
+        for t in reversed([*posted_turns, *interjected]):
+            if any(t is later for later in late):
+                continue
+            if any(t is missed for missed in undelivered):
+                try:
+                    _return_deck_notices(chat["instance"], t)
+                except OSError as e:
+                    log(f"{chat['instance']}: could not put back deck notices: {e}")
+            else:
+                t.pop("deck_notices", None)
+                t.pop("deck_notice_block", None)
         for t in late:
             t["after"] = assistant_index          # read after this answer, by the reply that answers it (_dialogue)
         queued = _flush_queue(chat)
@@ -1529,7 +1576,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                                         **_before(chat["instance"]),
                                                         **_reply_comments(late), "asked": asked,
                                                         "turn_start": len(chat["turns"])}
-        save(chat)
+        _save_after_queue(chat, queued)
     relay.close_stream(answer.strip(), note or None)   # after the save: a client that reads the feed on `end` sees it
     if not note:
         from . import doc_comments
@@ -1746,7 +1793,7 @@ def _in_chat(chat: dict | None, mid: str) -> bool:
 
 def background(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "", *,
                comment_block: str = "", comments: list[dict] | None = None, cid: str = "",
-               in_reply_to: str | None = None, quoted: bool = True) -> tuple[str, str]:
+               in_reply_to: str | None = None, quoted: bool = True, looking=None) -> tuple[str, str]:
     """Next cycle: the message goes to the instance's inbox now and is read in
     its next cycle — no chat turn, no reply, nothing holds the instance. Its answer, if any, is a send_message: a card
     in the chat. Files and a quoted question as send()'s. (inbox file, what to say). `cid`: the thread it was written
@@ -1755,7 +1802,7 @@ def background(name: str, login: str, text: str, files: list[tuple[str, bytes]],
     From, outside any conversation. `in_reply_to`: the question it answers, named by its file (a choice card's answer);
     else the open question its quote matches, if any. `quoted=False`: its quote closes no question (a choice card's
     answer closes its own, by file)."""
-    from . import autonomy, messages
+    from . import autonomy, deck, messages
     text = text.replace("\r\n", "\n").strip()        # a browser form's line ends: the inbox file is the instance's
     if not text and not files and not comment_block:
         raise Refused("an empty message is not sent")
@@ -1773,7 +1820,8 @@ def background(name: str, login: str, text: str, files: list[tuple[str, bytes]],
             except ValueError as e:
                 raise Refused(str(e)) from None
         asked = messages.quoted_questions(name, text)
-        body = "\n\n".join(x for x in ((text + lines).strip(), comment_block) if x)
+        _, context = deck.looking(name, looking)
+        body = "\n\n".join(x for x in (context, (text + lines).strip(), comment_block) if x)
         chat = target(name, cid, login) if not cid or cid in (FROM, "current") else load(cid)
         # Main is named for the instance reading the note: its main conversation with the operator
         thread = ((chat["id"], "main conversation" if is_from(chat) else title(chat))
@@ -1820,7 +1868,7 @@ def send_comment_background(name: str, login: str, pid: str, cid: str = "") -> s
 
 def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "", *,
          comment_block: str = "", comments: list[dict] | None = None, retry_of: str = "",
-         voice: bool = False, cid: str = "", quoted: bool = True) -> tuple[dict, str]:
+         voice: bool = False, cid: str = "", quoted: bool = True, looking=None) -> tuple[dict, str]:
     """A message from the operator: a new reply if none is running, an interjection otherwise. (chat, what to say)
     `mid`: the page's id for this message — sent again after an answer that never arrived, it is not sent twice.
     `retry_of`: the index of the failed reply this sends again (Retry): it and its question fold (mark_retried).
@@ -1858,7 +1906,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
             return c, f"sent to {name}"
         try:
             chat, said = _send(name, login, text, files, comment_block=comment_block, comments=comments, mid=mid,
-                               voice=voice, cid=cid)
+                               voice=voice, cid=cid, looking=looking)
         except BaseException:
             if folded:                            # the message was not sent: what Retry folded stays in the thread
                 with _lock(c["id"]):
@@ -1875,18 +1923,20 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
 
 
 def queue(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "",
-          voice: bool = False, cid: str = "") -> tuple[dict, str]:
+          voice: bool = False, cid: str = "", *, looking=None) -> tuple[dict, str]:
     """Keep a message for the next reply; an idle chat sends it now."""
     from . import messages
     with _inst_lock(name):
         chat = target(name, cid, login)
         if not chat or chat["state"] != "replying":
-            return send(name, login, text, files, mid=mid, voice=voice, cid=cid)
+            return send(name, login, text, files, mid=mid, voice=voice, cid=cid,
+                        **({"looking": looking} if looking is not None else {}))
         if messages.sent_mid(name, mid):
             return chat, f"already sent to {name} for its next cycle"
         if found := next((t for t in open_chats(name) if _in_chat(t, mid)), None):
             return found, f"already sent to {name}"
-        return _send(name, login, text, files, mid=mid or secrets.token_hex(16), queued=True, voice=voice, cid=chat["id"])
+        return _send(name, login, text, files, mid=mid or secrets.token_hex(16), queued=True, voice=voice, cid=chat["id"],
+                     looking=looking)
 
 
 def takes_back(row: dict) -> bool:
@@ -1961,8 +2011,8 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
 
 def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
           comment_block: str = "", comments: list[dict] | None = None, mid: str = "", queued: bool = False,
-          voice: bool = False, cid: str = "") -> tuple[dict, str]:
-    from . import messages, doc_comments
+          voice: bool = False, cid: str = "", looking=None) -> tuple[dict, str]:
+    from . import deck, deck_history, messages, doc_comments
     text = text.strip()
     chat = target(name, cid, login)
     if not text and not files and not comment_block and not (chat or {}).get("pending_edits"):
@@ -1978,6 +2028,10 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
             raise Refused(str(e)) from None
     turn = {"role": "user", "content": (text + lines).strip(), "shown": text, "ts": _now(),
             "attachments": [{k: a[k] for k in ("name", "path", "bytes")} for a in atts]}
+    context, block = deck.looking(name, looking)
+    if context:
+        turn["looking"] = context
+        turn["content"] = block + "\n\n" + turn["content"]
     if comment_block:
         turn["content"] = (turn["content"] + "\n\n" + comment_block).strip()
     if comments:
@@ -2002,7 +2056,9 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                 return chat, (f"{name} answers this once its reply stops" if stopping and not queued
                               else "queued — sent when this reply ends")
     notices = doc_comments.take_notices(name)
+    taken = {}
     try:
+        deck_notices, taken = deck_history.take_notices(name)
         waiting = doc_comments.waiting(name, exclude=mid)
         with _lock(cid):                               # the relay's last save takes it too: the chat's state is the truth
             chat = load(cid)
@@ -2018,6 +2074,7 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                     turn["deleted"] = deleted
             if notices:
                 turn["content"] += "\n\n" + "\n\n".join(notices)
+            _deck_notices(turn, deck_notices, taken)
             if waiting:
                 turn["content"] += "\n\n" + waiting
             if not any(t["role"] == "user" for t in chat["turns"]):
@@ -2055,6 +2112,7 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
         return chat, f"sent to {name}"
     except BaseException:
         doc_comments.put_back_notices(name, notices)
+        deck_history.put_back_notices(name, taken)
         raise
 
 

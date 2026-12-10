@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
 from unittest import mock
 
-from supervisor import artifacts, deck, doc_comments, web
+from supervisor import artifacts, broker, core, deck, deck_history, doc_comments, google, gslides, web, web_chat
 from supervisor.tests import test_app_api
 
 
@@ -270,3 +272,248 @@ class DeckTest(test_app_api.AppTest):
             for detail in ('slide "one"', "slides/one.html", 'kind "chart"', 'element "2/0/1"', '"The costs"',
                            "words the page showed"):
                 self.assertIn(detail, result)
+
+    def edit_one(self, text, state=None):
+        state = state or deck.state("wisp", "show")
+        return {"base": {"slides": {"one": state["slides"][0]["sha"]}}, "slides": {"one": text}}
+
+    def test_edit_cas_two_writers_and_no_partial_stale_write(self):
+        state = deck.state("wisp", "show")
+        requests = [self.edit_one(f'<section id="one"><p>{word}</p></section>', state) for word in ("first", "second")]
+
+        def save(request):
+            try:
+                return deck.edit("wisp", "show", request)
+            except deck.Changed as e:
+                return e.state
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            one, two = pool.map(save, requests)
+        self.assertEqual(one, two)
+        self.assertIn(one["slides"][0]["html"], [r["slides"]["one"] for r in requests])
+        self.assertEqual([row["by"] for row in deck_history.versions("wisp", "show")], ["operator", "wisp"])
+        stale = requests[0]
+        stale["base"]["deck"] = state["sha"]
+        stale["title"] = "Should stay unwritten"
+        with self.assertRaises(deck.Changed):
+            deck.edit("wisp", "show", stale)
+        self.assertEqual(deck.state("wisp", "show")["title"], "The show")
+
+    def test_edit_validates_all_targets_and_stores_the_clean_markup(self):
+        self.manifest(preserved={"custom": True})
+        state = deck.state("wisp", "show")
+        outside = self.root.parent / "other.html"
+        outside.write_text("untouched")
+        linked = self.root / "slides" / "link.html"
+        linked.symlink_to(outside)
+        request = self.edit_one('<section id="one"><p onclick="go()">Now</p><script>drop()</script></section>', state)
+        for sid in ("../other", "link"):
+            addition = {"base": {"deck": state["sha"], "slides": {"one": state["slides"][0]["sha"], sid: "none"}},
+                        "slides": {**request["slides"], sid: "<section></section>"}}
+            with self.assertRaises(deck.Refused):
+                deck.edit("wisp", "show", addition)
+        self.assertEqual(outside.read_text(), "untouched")
+        self.assertTrue(linked.is_symlink())
+        self.assertIn("<h1>One</h1>", (self.root / "slides/one.html").read_text())
+        result = deck.edit("wisp", "show", {**request, "base": {**request["base"], "deck": state["sha"]},
+                                           "title": "New title"})
+        self.assertEqual((self.root / "slides/one.html").read_text(), '<section id="one"><p>Now</p></section>')
+        self.assertEqual(json.loads((self.root / "deck.json").read_text())["preserved"], {"custom": True})
+        self.assertTrue(any("onclick" in p for p in result["problems"]))
+
+    def test_pending_notice_coalesces_puts_back_and_cancels_undo(self):
+        start = (self.root / "slides/one.html").read_text()
+        for word in ("intermediate", "final"):
+            deck.edit("wisp", "show", self.edit_one(f'<section id="one"><p>{word}</p></section>'))
+        self.write("slides/one.html", '<section id="one">Instance edit</section>')
+        notices, taken = deck_history.take_notices("wisp")
+        self.assertEqual(len(notices), 1)
+        self.assertIn("current file differs", notices[0])
+        self.assertIn("-" + start, notices[0])
+        self.assertIn("+<section id=\"one\"><p>final</p></section>", notices[0])
+        self.assertNotIn("intermediate", notices[0])
+        deck_history.put_back_notices("wisp", taken)
+        deck.edit("wisp", "show", self.edit_one(start))
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+
+    def test_history_retains_versions_and_blobs_and_can_restore_slide_or_deck(self):
+        first = deck.state("wisp", "show")
+        self.write("images/a.png", "new image")
+        second = deck.edit("wisp", "show", self.edit_one('<section id="one"><p>second</p></section>'))
+        historical = deck_history.version("wisp", "show", second["version"])
+        self.assertIn("data", historical["images"]["images/a.png"])
+        self.assertEqual(deck._without_images(historical), second)
+        got = deck_history.restore("wisp", "show", first["version"], "one")
+        self.assertEqual(got["slides"], first["slides"])
+        self.assertIn("images/a.png", got["images"])
+        got = deck_history.restore("wisp", "show", first["version"])
+        self.assertEqual(got["slides"], first["slides"])
+        self.assertEqual(got["images"], {})
+        self.assertEqual(deck_history.versions("wisp", "show")[0]["by"], "operator")
+        with mock.patch.object(deck_history, "MAX_VERSIONS", 2):
+            for word in ("third", "fourth"):
+                deck.edit("wisp", "show", self.edit_one(f'<section id="one">{word}</section>'))
+        self.assertEqual(len(deck_history.versions("wisp", "show")), 2)
+        blobs = self.sup / "web/decks/wisp/show/blobs"
+        self.assertFalse((blobs / first["slides"][0]["sha"]).exists())
+        self.assertFalse((blobs / hashlib.sha256(b"new image").hexdigest()).exists())
+        with mock.patch.object(deck_history, "MAX_BYTES", sum(p.stat().st_size for p in blobs.iterdir()) +
+                               (blobs.parent / "index.jsonl").stat().st_size - 1):
+            deck.edit("wisp", "show", self.edit_one('<section id="one">a fifth new version</section>'))
+        self.assertEqual(len(deck_history.versions("wisp", "show")), 1)
+
+    def test_looking_precedes_composed_message_and_is_separate_from_feed_text(self):
+        self.chat([])
+        context = {"slug": "show", "slide": "one", "selected": [{"el": "0/1", "kind": "text", "label": "Page words"}]}
+        with mock.patch.object(web_chat, "_start"):
+            sent = self.send(text="Fix this", cid=test_app_api.CID, looking=json.dumps(context))
+        self.assertEqual(sent.status, 200, sent.body)
+        chat = web_chat.load(test_app_api.CID)
+        self.assertEqual(chat["turns"][0]["looking"], context)
+        content = web_chat._api_messages(chat)[-1]["content"]
+        self.assertIn('Slide 1 of 1, file notes/artifacts/show/slides/one.html', content)
+        self.assertIn('element "0/1", words "Page words"', content)
+        self.assertLess(content.index("Page words"), content.index("Fix this"))
+        self.assertEqual(web_chat._turn_items("wisp", chat, False, {}, set())[0]["text"], "Fix this")
+        with mock.patch.object(web_chat, "_post", return_value=(202, {})), mock.patch.object(core, "log") as log:
+            sent = self.send(text="Another message", mid="m-2", cid=test_app_api.CID, looking='{"slug":[]}')
+        self.assertEqual(sent.status, 200, sent.body)
+        self.assertTrue(any("ignored looking context" in args[0] for args, _ in log.call_args_list))
+
+    def test_deck_routes_share_conflicts_history_restore_and_csrf(self):
+        cookie = self.paired()
+        headers = {"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(cookie), "content-type": "application/json"}
+        base, web_base = "/app/v1/artifacts/wisp/deck", "/i/wisp/deck"
+        state = self.get(base + "?slug=show")
+        request = {"slug": "show", **self.edit_one('<section id="one">edited</section>', state)}
+        self.assertEqual(self.req(web_base, "POST", cookie=cookie, body=json.dumps(request).encode()).status, 403)
+        after = self.get(base, method="POST", data=request)
+        r = self.req(web_base, "POST", cookie=cookie, headers=headers, body=json.dumps(request).encode())
+        self.assertEqual(self.error(r, 409, "changed")["state"], after)
+        versions = self.get(base + "/versions?slug=show")["versions"]
+        self.assertEqual(json.loads(self.req(web_base + "/versions?slug=show", cookie=cookie).body)["versions"], versions)
+        self.assertEqual(self.get(base + f"/version?slug=show&version={state['version']}"), state)
+        r = self.req(web_base + "/restore", "POST", cookie=cookie, headers=headers,
+                     body=json.dumps({"slug": "show", "version": state["version"], "slide": "one"}).encode())
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(json.loads(r.body)["slides"], state["slides"])
+
+    def test_google_upload_guard_routes_and_no_broker_tool(self):
+        account = {"address": "test@example.test", "scope": google.DRIVE_FILE}
+        url = "/app/v1/artifacts/wisp/deck/google"
+        request = {"slug": "show", "account": "work", "title": "Test",
+                   "data": base64.b64encode(b"PK\x03\x04test").decode()}
+        with mock.patch.object(google, "account", return_value=account), \
+                mock.patch.object(google, "accounts", return_value={"work": account}), \
+                mock.patch.object(google.Account, "token", return_value="token"), \
+                mock.patch.object(core, "secrets_env", return_value={}), \
+                mock.patch.object(google, "urlopen", return_value=io.BytesIO(b'{"id":"test-file"}')) as opened:
+            self.assertEqual(self.get(url)["accounts"], [{"alias": "work", "email": "test@example.test",
+                                                         "ready": True, "why": ""}])
+            session = google.Account("work", {})
+            for method, target in (("PATCH", "https://www.googleapis.com/drive/v3/files/id"),
+                                   ("DELETE", "https://www.googleapis.com/drive/v3/files/id"),
+                                   ("POST", "https://www.googleapis.com/drive/v3/files/id/permissions"),
+                                   ("POST", "https://www.googleapis.com/batch/drive/v3"),
+                                   ("PUT", google.DRIVE_CREATE),
+                                   ("POST", "https://slides.googleapis.com/v1/presentations/id:batchUpdate")):
+                with self.assertRaises(google.ForbiddenWrite):
+                    session._request(method, target, {})
+            opened.assert_not_called()
+            self.assertEqual(self.get(url, method="POST", data=request),
+                             {"url": "https://docs.google.com/presentation/d/test-file/edit"})
+            opened.assert_called_once()
+            upload = opened.call_args.args[0]
+            self.assertEqual(upload.get_method(), "POST")
+            self.assertTrue(upload.full_url.startswith(google.DRIVE_CREATE + "?uploadType=multipart"))
+            self.assertIn(gslides.PRESENTATION.encode(), upload.data)
+            self.assertIn(b"PK\x03\x04test", upload.data)
+            account["scope"] = ""
+            response = self.error(self.api(url, "POST", request), 409, "refused")
+            self.assertIn("Exporting to Google Slides needs Log in again.", response["message"])
+            opened.assert_called_once()
+        self.assertEqual(broker.DRIVE_TOOLS, ("drive_search", "drive_read", "drive_download"))
+        self.assertFalse([tool for tool in broker.SPECS if re.search(r"slides|deck|drive_(?:write|create|upload)", tool)])
+
+    def test_export_runtime_scripts_are_optional_separate_and_individually_hashed(self):
+        (self.static / "vendor").mkdir()
+        (self.static / "vendor/pptxgen.bundle.js").write_text("window.vendor = true;")
+        (self.static / "deck_export.js").write_text("window.exportDeck = true;")
+        page = deck.page("wisp", "show")["html"]
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        self.assertEqual(scripts, ["window.vendor = true;", "window.exportDeck = true;", "window.ready = true;\n"])
+        for src in scripts:
+            sha = base64.b64encode(hashlib.sha256(src.encode()).digest()).decode()
+            self.assertIn(f"'sha256-{sha}'", deck.header_policy())
+
+    def test_edit_rolls_back_slide_if_manifest_publication_fails(self):
+        before = deck.state("wisp", "show")
+        request = self.edit_one('<section id="one">should be rolled back</section>', before)
+        request["base"]["deck"] = before["sha"]
+        request["title"] = "Failure"
+        replace = os.replace
+
+        def fail_manifest(src, dst, **kwargs):
+            if dst == "deck.json":
+                raise OSError("test failure")
+            return replace(src, dst, **kwargs)
+
+        with mock.patch.object(deck.os, "replace", side_effect=fail_manifest), self.assertRaises(OSError):
+            deck.edit("wisp", "show", request)
+        self.assertEqual(deck.state("wisp", "show"), before)
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+
+    def test_reply_change_hook_records_instance_version_and_cycle_takes_a_pending_edit(self):
+        before = deck.state("wisp", "show")
+        self.write("slides/one.html", '<section id="one">From instance</section>')
+        self.assertEqual(web_chat._artifacts_made("wisp", {"show": before["version"]})[0]["slug"], "show")
+        rows = deck_history.versions("wisp", "show")
+        self.assertEqual([r["by"] for r in rows], ["wisp", "wisp"])
+        deck.edit("wisp", "show", self.edit_one('<section id="one">From operator</section>'))
+        deck_history.deliver_cycle("wisp", self.inst / "wisp")
+        note, = (self.inst / "wisp/inbox").glob("*-from-supervisor-decks.md")
+        self.assertIn("From operator", note.read_text())
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+
+    def test_notice_cuts_long_diffs_and_keeps_added_deleted_and_metadata(self):
+        for sid in ("two", "three", "four", "five"):
+            self.write(f"slides/{sid}.html", f'<section id="{sid}">before</section>')
+        self.manifest(order=["one", "two", "three", "four", "five"])
+        state = deck.state("wisp", "show")
+        slides = {sid: f'<section id="{sid}">{"x" * 2500}</section>' for sid in ("one", "two", "three", "four", "six")}
+        slides["five"] = None
+        deck.edit("wisp", "show", {"base": {"deck": state["sha"], "slides": {
+            **{s["id"]: s["sha"] for s in state["slides"]}, "six": "none"}}, "slides": slides,
+            "order": ["two", "one", "three", "four", "six"], "skipped": ["four"], "title": "Revised"})
+        notices, _ = deck_history.take_notices("wisp")
+        notice, = notices
+        self.assertIn("Added notes/artifacts/show/slides/six.html", notice)
+        self.assertIn("Deleted notes/artifacts/show/slides/five.html", notice)
+        self.assertFalse((self.root / "slides/five.html").exists())
+        self.assertIn('Slide order: ["one", "two", "three", "four", "five"] → ["two", "one", "three", "four", "six"]',
+                      notice)
+        self.assertIn('Skipped slides: [] → ["four"]', notice)
+        self.assertIn('Title: "The show" → "Revised"', notice)
+        self.assertEqual(notice.count("(diff cut)"), 4)
+        self.assertIn("reached 8000 characters", notice)
+
+    def test_web_google_export_checks_origin_token_and_body_limit(self):
+        cookie = self.paired()
+        path = "/i/wisp/deck/google"
+        request = {"slug": "show", "account": "work", "title": "Test",
+                   "data": base64.b64encode(b"PK\x03\x04test").decode()}
+        body = json.dumps(request).encode()
+        headers = {"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(cookie),
+                   "content-type": "application/json"}
+        with mock.patch.object(gslides, "accounts", return_value=[{"alias": "work"}]), \
+                mock.patch.object(gslides, "export", return_value={"url": "https://docs.google.com/presentation/d/id/edit"}) as export:
+            self.assertEqual(json.loads(self.req(path, cookie=cookie).body), {"accounts": [{"alias": "work"}]})
+            self.assertEqual(self.req(path, "POST", cookie=cookie, body=body,
+                                      headers={**headers, "sec-fetch-site": "cross-site"}).status, 403)
+            with mock.patch.object(gslides, "BODY_LIMIT", 10):
+                self.error(self.req(path, "POST", cookie=cookie, body=body, headers=headers), 413, "too_large")
+            export.assert_not_called()
+            response = self.req(path, "POST", cookie=cookie, body=body, headers=headers)
+            self.assertEqual(response.status, 200, response.body)
+            self.assertEqual(json.loads(response.body), {"url": "https://docs.google.com/presentation/d/id/edit"})
+            export.assert_called_once_with("work", "Test", b"PK\x03\x04test")
