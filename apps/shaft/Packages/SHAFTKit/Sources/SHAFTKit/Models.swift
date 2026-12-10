@@ -448,6 +448,8 @@ public struct Reply: Codable, Sendable, Equatable {
     public var started: Date
     public var activity: [String]
     public var answer: String
+    var streamId: String? = nil
+    var watchMids: [String]? = nil
 }
 
 public struct QueuedMessage: Codable, Sendable, Equatable, Identifiable {
@@ -569,6 +571,8 @@ public struct UserItem: Codable, Sendable, Equatable {
     public var text: String
     public var mid: String?
     public var interjected: Bool
+    var after: Int? = nil
+    var watchMids: [String]? = nil
     public var via: String?
     public var attachments: [Attachment]
     public var edits: [String]
@@ -585,6 +589,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     public var content: String
     public var activity: [String]
     public var incomplete: Bool
+    var watchMids: [String]?
     public var failure: Failure?
     public var docs: [DocChange]
     /// The artifacts the answer created or changed (servers before 0.90 send none).
@@ -595,7 +600,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     public var last: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case key, k, ts, content, activity, incomplete, failure, docs, artifacts, answered, opened, rating, last
+        case key, k, ts, content, activity, incomplete, failure, docs, artifacts, answered, opened, rating, last, watchMids
     }
 
     public init(from decoder: any Decoder) throws {
@@ -606,6 +611,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
         content = try c.decode(String.self, forKey: .content)
         activity = try c.decode([String].self, forKey: .activity)
         incomplete = try c.decode(Bool.self, forKey: .incomplete)
+        watchMids = try c.decodeIfPresent([String].self, forKey: .watchMids)
         failure = try c.decodeIfPresent(Failure.self, forKey: .failure)
         docs = try c.decode([DocChange].self, forKey: .docs)
         artifacts = try c.decodeIfPresent([ArtifactChange].self, forKey: .artifacts) ?? []

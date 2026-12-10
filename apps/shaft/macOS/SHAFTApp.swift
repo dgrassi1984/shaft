@@ -99,6 +99,7 @@ struct SHAFTApp: App {
         Settings {
             MacSettings(model: delegate.model, setup: delegate.setup, updates: delegate.updates, state: delegate.state)
                 .environment(delegate.locationSharing)
+                .environment(\.macMailbox, delegate.mailbox)
                 .modifier(MacAppearance())
         }
         .defaultSize(width: 760, height: 560)
@@ -121,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let setup = MacSetup()
     /// Self-update, in the Developer ID download only (`AppUpdates`, `UpdateFeed`).
     let updates = AppUpdates()
+    let mailbox = MacMailbox()
     /// Meeting recording: the capture, and sending each recording to the paired server.
     /// A dev run (`SHAFT_DEV_DIR`) keeps its recordings in that folder: at launch the recorder sends every pending one to
     /// the paired server, and a dev run's server is a fixture, never the place for the operator's real recordings.
@@ -169,7 +171,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         AppTheme.stored(rawTheme).apply()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        mailbox.refreshIfOff()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        mailbox.observe(model)
         // A recording whose upload did not finish (the app quit, no server) goes out once the session has opened.
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))

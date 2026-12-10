@@ -575,7 +575,10 @@ the last one (what came before is `earlier`).
 | `answer` | str | live | the answer so far, Markdown, as it streams; `""` before the first word (show the typing dots) |
 
 The reply's Stop is `POST /app/v1/chat/<n>/stop` (§7.2), offered when `can_stop`. When the reply ends, the answer
-becomes an `assistant` item and `version` moves.
+becomes an `assistant` item and `version` moves. For Watch turns, the running reply can include
+`stream_id` and `watch_mids` for the messages that started it. A completed assistant item can include
+`watch_mids` for the messages it answered. A user item can include `after`, the index of the reply it missed,
+or `watch_mids` if it combines queued Watch messages.
 
 ### 4.7 Queued messages
 
@@ -2293,6 +2296,29 @@ Returns `200` with the `GET` object; the stored row adds `received_at`, `device`
 ### `DELETE /app/v1/location`
 
 Deletes every report (the iPhone's sharing switched off). Returns `{forgotten, last, instances, days}`.
+
+## 23. Mailbox key
+
+### `GET /app/v1/mailbox` and `POST /app/v1/mailbox`
+
+Both return `200` with `{"on": bool}`. The mailbox starts off. POST takes `{"on": true}` to turn it on
+and create the shared key if it is missing, or `{"on": false}` to turn it off and delete the key.
+These routes require the bearer of a paired iOS or macOS app (§1.2). Browser pairings and web session cookies
+receive `401 unpaired`.
+
+### `GET /app/v1/mailbox/key`
+
+While on, returns `200` with `{"id": str, "key": str}` and `Cache-Control: no-store`. The id is eight lowercase
+hex digits. The key is 32 random bytes in standard Base64. While off, returns `404 off`. This route requires the
+same native bearer and leaves the stored key as it found it.
+
+All paired native apps receive the same key. While the mailbox is on, unpairing a device replaces the key.
+Paired apps can fetch the replacement using this route. The Mac courier includes `mailbox_key_id` in the
+multipart send (§6) for the `watch-` message it opened. The server checks the key and accepts the send under
+the same lock as disabling or rotating the mailbox. A disabled mailbox or a stale key returns `409 off`.
+
+To follow a specific reply, pass its `stream_id` as `reply` with `exact_reply=1` on the stream route (§6.1).
+The stream returns `409 not_replying` if that reply is no longer available.
 
 ## Appendix A. Implementation notes
 

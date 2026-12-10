@@ -12,6 +12,7 @@ struct SHAFTWatchApp: App {
                 .environment(model)
                 .task { model.activate() }
                 .onChange(of: scenePhase, initial: true) { _, phase in
+                    model.mailboxScene(active: phase == .active)
                     guard phase == .active else { return }
                     model.meetings.becameActive()
                     #if DEBUG

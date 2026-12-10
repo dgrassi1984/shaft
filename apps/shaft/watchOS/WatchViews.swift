@@ -22,12 +22,20 @@ struct InstanceListView: View {
                 ForEach(model.instances, id: \.self) { name in
                     NavigationLink(name, value: Destination.talk(name))
                 }
-                if model.loadingList {
+                if let status = model.mailboxStatus {
+                    Text(status).font(.footnote).foregroundStyle(.secondary)
+                    if model.instances.isEmpty {
+                        Button("Try again") { model.refreshInstances(retryMailbox: true) }
+                    }
+                }
+                if model.loadingList && model.mailboxStatus == nil {
                     ProgressView()
-                } else if model.listProblem != nil || model.instances.isEmpty {
+                } else if model.listProblem != nil || (model.instances.isEmpty && model.mailboxStatus == nil) {
                     Text(model.listProblem ?? "Asking your iPhone…")
                         .font(.footnote)
-                    Button("Try again") { model.refreshInstances() }
+                    if model.mailboxStatus == nil {
+                        Button("Try again") { model.refreshInstances(retryMailbox: true) }
+                    }
                 }
             }
             .navigationTitle("SHAFT")
@@ -164,6 +172,9 @@ struct TalkView: View {
                 .disabled(model.meetings.recordingAudio)
                 if model.meetings.recordingAudio {
                     Text("Stop recording to talk or play replies.").font(.footnote).foregroundStyle(.secondary)
+                }
+                if let mailboxStatus = model.mailboxStatus {
+                    Text(mailboxStatus).font(.footnote).foregroundStyle(.secondary)
                 }
                 status
             }

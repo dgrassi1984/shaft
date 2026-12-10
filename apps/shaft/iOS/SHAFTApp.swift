@@ -20,11 +20,15 @@ struct SHAFTApp: App {
                 .environment(delegate.locationSharing)
                 .onChange(of: scenePhase, initial: true) {
                     updateMeetingUploads()
-                    if scenePhase == .active { delegate.locationSharing.becameActive() }
+                    if scenePhase == .active {
+                        delegate.locationSharing.becameActive()
+                        delegate.watch.updateMailboxKey()
+                    }
                 }
                 .onChange(of: meetingClient.map(ObjectIdentifier.init)) {
                     updateMeetingUploads()
                     delegate.locationSharing.updateSession()
+                    delegate.watch.updateMailboxKey()
                 }
                 .preferredColorScheme(AppTheme.stored(rawTheme).colorScheme)
                 // shaft://chat/<instance>: the chat a notification tap opens, from a link or a shortcut.
@@ -102,7 +106,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return session.store?.client
     }
     /// The Apple Watch app's way to the server (it has none of its own).
-    private lazy var watch = WatchRelay(model: model, meetings: meetings) { [weak self] in
+    lazy var watch = WatchRelay(model: model, meetings: meetings) { [weak self] in
         guard let self, let client = meetingClient else { return }   // sent once SHAFT is paired
         await meetings.upload(client: client)
     }
