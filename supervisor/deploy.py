@@ -1,6 +1,6 @@
 """`shaft deploy TAG --json`: docs/deploy.md as one verb, for the Mac app's "Update server" (no terminal).
 
-One JSON line per step on stdout, `{"step", "ok", "detail"}` (`"error"` too when it fails), in this order:
+One result JSON line per step on stdout, `{"step", "ok", "detail"}` (`"error"` too when it fails), in this order:
 
 - preflight: the primary checkout is on main (or, as the Mac app installs it, detached at a release tag) and its
   template worktree on template, neither with tracked changes (a refusal names the paths); `git fetch origin --tags`;
@@ -9,8 +9,10 @@ One JSON line per step on stdout, `{"step", "ok", "detail"}` (`"error"` too when
 - main, template: `git merge --ff-only` to TAG and template-TAG (a detached app install moves its HEAD alike); a
   non-fast-forward is refused with git's message, and each HEAD must then equal its tag's commit (a checkout already
   past the tag merges "Already up to date" and is still refused).
-- update: `shaft update` for every instance behind the template (gate-tested, a busy one queued); a refused update is
-  a stop, never forced.
+- update: `shaft update` for every instance behind the template (gate-tested, a busy one queued). If all instance
+  checks ran and passed, a shared test failure or timeout leaves the merge in place and names the full gate log.
+  A refused update stops the deploy. Before the result, `{"progress": "update", "detail": "..."}` lines describe
+  the work, including each instance as its update starts. Only recorded shared runs supply a time estimate.
 - scheduler: a drain-restart (`autonomy.restart(wait=False)`): it restarts once its runs end, cutting none.
 - services: api, web and telegram are restarted (`launchctl kickstart -k`, the line's `"restarted"` names them) only
   when no instance has an open conversation; otherwise `{"ok": true, "detail": "waiting: <who>", "waiting": true}`
@@ -33,8 +35,10 @@ import contextlib
 import fcntl
 import io
 import json
+import math
 import os
 import re
+import statistics
 import subprocess
 import time
 from pathlib import Path
@@ -180,18 +184,30 @@ def _behind(name: str) -> int | None:
     return version.instance(name).get("template_behind")
 
 
-def _update_all(names: list[str]) -> tuple[int, str]:
-    from . import __main__ as cli
-    return _quiet(cli.cmd_update, names)
-
-
 def update(tag: str) -> str:
+    from . import __main__ as cli, gate
+
+    _emit({"progress": "update", "detail": "Checking which instances need the new template"})
     names = [n for n in _instances() if _behind(n) != 0]   # None (unknown) is updated: cmd_update decides
     if not names:
         return "every instance is already on the template" if _instances() else "no instances yet"
-    code, said = _update_all(names)
-    if code:
-        raise StepFailed(said or f"shaft update exited {code}")
+    _, _, runs = gate.shared_limit()
+    duration = "this can take several minutes"
+    if runs:
+        minutes = max(1, math.ceil(statistics.median(r["seconds"] for r in runs) / 60))
+        duration = f"about {minutes} minute{'s' if minutes != 1 else ''}"
+    messages, errors = [], []
+    for k, name in enumerate(names, 1):
+        detail = f"Updating {name} ({k} of {len(names)}) with the new template ({duration})"
+        _emit({"progress": "update", "detail": detail})
+        code, said = _quiet(cli.cmd_update, [name])
+        if code:
+            errors.append(said or f"{name}: shaft update exited {code}")
+        elif said:
+            messages.append(said)
+    if errors:
+        raise StepFailed("\n".join(errors + messages))
+    said = "\n".join(messages)
     return "; ".join(l for l in said.splitlines() if l.strip()) or f"updated {', '.join(names)}"
 
 

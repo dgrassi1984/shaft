@@ -140,7 +140,7 @@ class DeployTest(unittest.TestCase):
                    mock.patch.object(core, "log"),
                    mock.patch.object(deploy, "_instances", lambda: sorted(self.behind)),
                    mock.patch.object(deploy, "_behind", lambda n: self.behind[n]),
-                   mock.patch.object(deploy, "_update_all", self.fake_update),
+                   mock.patch.object(cli, "cmd_update", self.fake_update),
                    mock.patch.object(deploy, "_record", self.svc.record),
                    mock.patch.object(deploy, "VERIFY_S", 2), mock.patch.object(deploy, "POLL_S", 0.01),
                    mock.patch.object(runner, "open_conversations", lambda n: self.open.get(n, {})),
@@ -160,13 +160,15 @@ class DeployTest(unittest.TestCase):
         if not code:
             for n in names:
                 self.behind[n] = 0
-        return code, said
+        print(said)
+        return code
 
-    def deploy(self, *argv) -> tuple[int, list[dict]]:
+    def deploy(self, *argv, progress=False) -> tuple[int, list[dict]]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = cli.main(["deploy", *argv, "--json"])
-        return code, [json.loads(line) for line in out.getvalue().splitlines()]
+        rows = [json.loads(line) for line in out.getvalue().splitlines()]
+        return code, rows if progress else [r for r in rows if "progress" not in r]
 
     def head(self, repo=None) -> str:
         return git(repo or self.project, "rev-parse", "HEAD")
@@ -296,6 +298,28 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(rows[-1]["step"], "update")
         self.assertIn("merge conflict", rows[-1]["error"])
         self.assertEqual((self.svc.restarts, self.svc.kicked), (0, []))
+
+    def test_2026_12_10_deploy_streams_update_progress_as_json(self):
+        from supervisor import gate
+
+        self.behind["example"] = 1
+        with mock.patch.object(gate, "shared_limit", return_value=(300, "", [{"seconds": 210}])):
+            code, rows = self.deploy("v1.1.0", progress=True)
+        self.assertEqual(code, 0, rows)
+        self.assertEqual(self.updated, [["alpha"], ["example"]])
+        self.assertEqual(rows[4:7], [
+            {"progress": "update", "detail": "Checking which instances need the new template"},
+            {"progress": "update", "detail": "Updating alpha (1 of 2) with the new template (about 4 minutes)"},
+            {"progress": "update", "detail": "Updating example (2 of 2) with the new template (about 4 minutes)"},
+        ])
+        self.assertEqual(rows[7]["step"], "update")
+
+    def test_2026_12_10_update_progress_without_recorded_runs_uses_no_estimate(self):
+        code, rows = self.deploy("v1.1.0", progress=True)
+        self.assertEqual(code, 0, rows)
+        self.assertEqual(rows[5], {"progress": "update",
+                                  "detail": "Updating alpha (1 of 1) with the new template "
+                                            "(this can take several minutes)"})
 
     def test_deploy_rerun_after_success_is_all_ok_and_restarts_nothing(self):
         self.assertEqual(self.deploy("v1.1.0")[0], 0)

@@ -4,14 +4,12 @@
 because the click handler ignored that answer and the button only asked the browser.
 """
 from pathlib import Path
-import shutil
 import subprocess
 import unittest
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 
-NODE = shutil.which("node")
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 
 # mode "refuse": the browser subscribes, SHAFT answers 409. mode "visit": the browser already has a subscription
@@ -103,7 +101,7 @@ const toast = () => (els.find((e) => e.id === "toast") || {}).textContent || "";
 """
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class NotifyButtonJsTest(unittest.TestCase):
     def run_mode(self, mode: str) -> None:
         result = subprocess.run([NODE, "-e", HARNESS, mode, str(JS)], text=True, capture_output=True, timeout=NODE_TIMEOUT_S)

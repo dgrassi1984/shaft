@@ -2,6 +2,12 @@ import os
 import tempfile
 from pathlib import Path
 
+from supervisor.gate_suite import CALLER_ENV
+
+# Direct unittest runs use the same environment as gate_suite before test or supervisor imports.
+for key in CALLER_ENV:
+    os.environ.pop(key, None)
+
 # Keep test runs out of the real supervisor state (logs, locks, judgments, stamps).
 os.environ.setdefault("SHAFT_SUPERVISOR_DIR", tempfile.mkdtemp(prefix="shaft-sup-test-"))
 

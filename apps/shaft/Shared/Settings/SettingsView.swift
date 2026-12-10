@@ -665,8 +665,8 @@ private struct ServerPane: View {
                 }
                 .listRowBackground(Color.elevated)
             }
-            if let services {
-                ServerSection(store: services, confirming: $confirmingRestart)
+            if let services, let restarter = session.store?.serverRestarter {
+                ServerSection(store: services, restarter: restarter, confirming: $confirmingRestart)
             }
         }
         .settingsForm()

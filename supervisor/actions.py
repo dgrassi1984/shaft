@@ -238,15 +238,20 @@ def run_json(args: list[str], timeout: float = RUN_NOW_S, who: str = "top",
     return r.returncode, rows
 
 
-def run_detached(args: list[str], who: str = "top") -> str:
+def _spawn_detached(args: list[str], who: str, *, handshake: bool = False) -> subprocess.Popen:
     """A long subcommand: started in its own session (it outlives the panel), output in <who>-actions.log."""
     log(f"{who}: operator started {say(args)}")
     SUP_DIR.mkdir(exist_ok=True)
     with (SUP_DIR / log_name(who)).open("a") as out:
         out.write(f"\n== {say(args)}\n")
         out.flush()
-        subprocess.Popen(_cli(args), cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                         start_new_session=True)
+        return subprocess.Popen(_cli(args), cwd=PROJECT, stdin=subprocess.PIPE if handshake else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE if handshake else out, stderr=out, start_new_session=True)
+
+
+def run_detached(args: list[str], who: str = "top") -> str:
+    """Start a long subcommand and say where its output goes."""
+    _spawn_detached(args, who)
     return f"started: {say(args)} (output in .supervisor/{log_name(who)})"
 
 

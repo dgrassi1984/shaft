@@ -106,6 +106,7 @@ public final class ServerUpdater {
     public private(set) var check: Check = .idle
     public private(set) var phase: Phase = .idle
     public private(set) var rows: [DeployRow] = []
+    private var updateProgress: String?
     /// The release being deployed, or the last one.
     public private(set) var tag: String?
     /// The web service is restarting under the app: its calls fail until it answers again.
@@ -155,6 +156,7 @@ public final class ServerUpdater {
     }
 
     public var isBusy: Bool { check == .checking || phase == .running }
+    public var runningDetail: String { updateProgress ?? "Updating \(tag ?? "the server")…" }
 
     /// The release's page on GitHub: what it changes.
     public func releasePage(_ tag: String) -> URL {
@@ -171,6 +173,7 @@ public final class ServerUpdater {
         task = nil
         if check == .checking { check = .idle }
         if phase == .running { phase = .idle }
+        updateProgress = nil
         reconnecting = false
     }
 
@@ -268,7 +271,14 @@ public final class ServerUpdater {
             for await line in lines {
                 // A stopped run's lines (still buffered, or handed over late by a reader thread) change nothing.
                 guard let self, self.generation == run else { continue }
-                if let row = DeployRow.parse(line) { self.apply(row) } else if !line.isEmpty { stray.append(line) }
+                if let row = DeployRow.parse(line) {
+                    self.apply(row)
+                } else if let object = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+                          object["progress"] as? String == "update", let detail = object["detail"] as? String {
+                    self.updateProgress = detail
+                } else if !line.isEmpty {
+                    stray.append(line)
+                }
             }
             return stray
         }
@@ -280,6 +290,7 @@ public final class ServerUpdater {
             sink.finish()
             _ = await reader.value
             guard generation == run else { return }
+            updateProgress = nil
             reconnecting = false
             phase = Self.isCancellation(error) ? .idle : .failed(Self.message(error))
             return
@@ -287,6 +298,7 @@ public final class ServerUpdater {
         sink.finish()
         let stray = await reader.value
         guard generation == run else { return }
+        updateProgress = nil
         if let refused = rows.first(where: { !$0.ok }) {
             reconnecting = false
             let said = refused.detail.isEmpty ? "shaft deploy: \(refused.step) failed" : refused.detail
@@ -319,6 +331,7 @@ public final class ServerUpdater {
 
     private func apply(_ row: DeployRow) {
         if let at = rows.firstIndex(where: { $0.step == row.step }) { rows[at] = row } else { rows.append(row) }
+        if row.step == "update" { updateProgress = nil }
         if !row.restarted.isEmpty { reconnecting = true }
     }
 

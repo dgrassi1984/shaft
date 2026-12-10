@@ -1,5 +1,4 @@
 """Issues #30 and #31: notice recovery and room for chat plus Documents."""
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -8,10 +7,9 @@ from unittest import mock
 from supervisor import web, web_pages
 from supervisor.tests.test_web import WebTest
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 STATIC = Path(web.__file__).parent / "web_static"
-NODE = shutil.which("node")
 
 
 class RecoveryTest(WebTest):
@@ -62,7 +60,7 @@ class RecoveryTest(WebTest):
         self.assertIn("230 + (20 + 18 + .8 + 2 * 1.2) * 15 = 848px", css)
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class RecoveryJsTest(unittest.TestCase):
     def node(self, script, *args):
         r = subprocess.run([NODE, "-e", script, *args], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)

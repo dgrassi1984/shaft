@@ -99,7 +99,7 @@ struct UpdateServerRows: View {
             case .running:
                 HStack(spacing: Design.Space.s8) {
                     ProgressView().controlSize(.small)
-                    Text("Updating \(updater.tag ?? "the server")…").foregroundStyle(Color.textSecondary)
+                    Text(updater.runningDetail).foregroundStyle(Color.textSecondary)
                 }
             case .waiting(let why):
                 Text("The server is on \(updater.tag ?? "the new release"), but its API and web services restart only "

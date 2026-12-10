@@ -415,6 +415,10 @@ struct InstancesList: View {
     @State private var renaming: ChatSelection?
     @State private var newTitle = ""
     @State private var hovering: String?
+    #if os(macOS)
+    @Environment(\.serverUpdater) private var serverUpdater
+    @Environment(\.serverRestartFallback) private var serverRestartFallback
+    #endif
     /// What's new (the server's release notes) is open in its sheet.
     @State private var whatsNew = false
     @FocusState private var composeFocus: String?
@@ -483,7 +487,13 @@ struct InstancesList: View {
         #endif
         .overlay { if !store.loaded && store.error == nil { ProgressView() } }
         .safeAreaInset(edge: .bottom, spacing: 0) { WhatsNewFooter { whatsNew = true } }
-        .sheet(isPresented: $whatsNew) { WhatsNewSheet(client: store.client) }
+        .sheet(isPresented: $whatsNew) {
+            WhatsNewSheet(store: store)
+                #if os(macOS)
+                .environment(\.serverUpdater, serverUpdater)
+                .environment(\.serverRestartFallback, serverRestartFallback)
+                #endif
+        }
         .refreshable {
             await store.refresh()
             await store.refreshMovedThreads(all: true)

@@ -541,6 +541,24 @@ public final class APIClient: Sendable {
         try await get("/app/v1/services")
     }
 
+    public func serverRestart() async throws -> ServerRestart {
+        try await serverRestart(timeout: 15)
+    }
+
+    func serverRestart(timeout: TimeInterval) async throws -> ServerRestart {
+        let path = "/app/v1/server/restart"
+        var request = makeRequest("GET", path)
+        request.timeoutInterval = timeout
+        let (data, _) = try await send(request, path: path)
+        return try Self.decode(data, path: path)
+    }
+
+    public func restartServer() async throws -> ServerRestart {
+        // The server answers within 60 s (server_restart.START_TIMEOUT_S): giving up earlier would call a restart that
+        // goes on a failure.
+        try await post("/app/v1/server/restart", json: EmptyBody(), timeout: 75)
+    }
+
     public func supervisorSettings() async throws -> SupervisorSettingsResponse {
         try await get("/app/v1/supervisor/settings")
     }
