@@ -53,6 +53,8 @@ d, back), and `meeting proposal
 `services drain-end` finishes a pending scheduler drain and changes its fake pid. `version <api> [server]` makes
 GET /app/v1/version answer as a server of that API version, `version missing` as one older than the route (404), and
 `version` alone the real answer again (docs/app-api.md §19).
+`approval <instance> [title]` proposes inviting an example guest to an existing event and sends a push.
+Approving it returns an invented calendar response.
 
 `--slow-seen SECONDS` holds every "mark seen" answer that long, so leaving a chat at once cancels the request in flight.
 
@@ -62,9 +64,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -103,6 +107,17 @@ MESSENGER_PROBLEMS = {
 }
 
 
+def _speech_tone(name, text, marker, gone):
+    rate = 24000
+    pcm = struct.pack("<2400h", *(int(3600 * math.sin(2 * math.pi * 440 * i / rate)) for i in range(2400)))
+    yield rate
+    for _ in range(5):
+        if gone():
+            return
+        yield pcm
+        time.sleep(0.1)
+
+
 def setup(base: Path, port: int):
     """Import the supervisor over `base` and patch what lies outside the web service. Returns the modules."""
     base = base.resolve()
@@ -113,8 +128,9 @@ def setup(base: Path, port: int):
     os.environ["SHAFT_SUPERVISOR_DIR"] = str(base / "sup")       # before the supervisor is imported: SUP_DIR follows it
     sys.path.insert(0, str(ROOT))
     import supervisor
-    from supervisor import (actions, autonomy, channel, cloudllm, commitments, core, dashboard, docs, messages, metrics,
-                            opconfig, planchannel, version, web, web_chat, web_config, webpush, web_settings)
+    from supervisor import (actions, autonomy, calendar_proposals, channel, cloudllm, commitments, core, dashboard,
+                            docs, messages, metrics, opconfig, planchannel, version, web, web_chat, web_config,
+                            webpush, web_settings)
     from supervisor import __main__ as shaft_cli       # the real `first-reply` verb, on this folder (SUP_DIR below)
     from supervisor import setup as setup_access       # GET/POST /access answers (§18.6)
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
@@ -136,6 +152,10 @@ def setup(base: Path, port: int):
 
     from supervisor import listen_setup
     mock.patch.object(listen_setup, "missing", return_value=None).start()   # its fake Listen worker is set up
+    from supervisor import speech
+    _write_json(base / "sup" / "speech.json", {"pocket": "fixture"})
+    mock.patch.object(speech, "CATALOGUE", {"server:pocket:giovanni": speech.CATALOGUE["server:pocket:giovanni"]}).start()
+    mock.patch.object(speech.MANAGERS["pocket"], "stream", _speech_tone).start()
     mock.patch.object(version, "SERVICES", base / "sup" / "services").start()
     mock.patch.object(core, "SETTINGS_FILE", base / "sup" / "settings.env").start()
 
@@ -647,6 +667,8 @@ def setup(base: Path, port: int):
                                 side_effect=lambda acct: {n: f"Label_{i}" for i, n in enumerate(GOOGLE_LABELS)}),
               mock.patch.object(calendar_mod, "calendars", side_effect=lambda acct: [dict(c) for c in GOOGLE_CALENDARS]),
               mock.patch.object(google_mod, "urlopen", side_effect=AssertionError("the fixture never calls Google")),
+              mock.patch.object(calendar_proposals, "_submit", side_effect=lambda row, secrets:
+                                {**row["before"], **row["request"]["body"]}),
               # secrets_env is empty here: the bots are those `telegram token` recorded (never the real .env)
               mock.patch.object(telegram_mod, "tokens",
                                 side_effect=lambda: {n: "fixture" for n in _read_json(setup_state).get("telegram", [])}),
@@ -1095,8 +1117,24 @@ def _seed_cycles(base: Path, now: datetime) -> None:
     }) + "\n")
 
 
+def _invite_approval(name: str, title: str) -> dict:
+    from supervisor import actions, calendar, calendar_proposals
+    start = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0) + timedelta(days=1)
+    before = {"id": "fixture-event", "summary": title, "etag": '"fixture-event"',
+              "start": {"dateTime": start.isoformat()}, "end": {"dateTime": (start + timedelta(hours=1)).isoformat()},
+              "organizer": {"email": ME, "self": True}}
+    grant = {"account": "example", "calendar": "primary", "name": "Primary"}
+    guest = "guest@example.com"
+    action = actions.begin(name, "calendar_move", "staged", calendar=True)
+    request = {"method": "PATCH", "path": calendar._path(grant["calendar"], "events", before["id"]),
+               "body": {"attendees": [{"email": guest}]}, "etag": before["etag"], "sendUpdates": "all",
+               "action": action["id"], "action_class": action["class"]}
+    return calendar_proposals.create(name, "calendar_move", grant, "example/Primary", request,
+                                     f"Invite {guest} to {title}", [guest], before)
+
+
 def seed(base: Path, web, web_chat, messages) -> None:
-    from supervisor import core, doc_comments, event_threads, feedback, reminder_threads, reminders
+    from supervisor import calendar_proposals, core, doc_comments, event_threads, feedback, reminder_threads, reminders
     if (base / "seeded").exists():
         return
     inst = base / "instances"
@@ -1182,6 +1220,10 @@ def seed(base: Path, web, web_chat, messages) -> None:
     with reminder_threads._locked("tundra") as entries:
         entries[reminder["id"]] = {"cid": cid, "title": reminder["title"], "opened": due, "fired": [due]}
     reminders.create(None, "Review the filing checklist", None, by="operator")
+    with mock.patch.object(calendar_proposals, "_notify"), mock.patch.object(calendar_proposals, "_outcome"):
+        _invite_approval(INSTANCES[0], "Planning call")
+        decided = _invite_approval(INSTANCES[1], "Project review")
+        calendar_proposals.decide(decided["id"], True)
     msg(ts(15), "seed-from-tundra-q.md", "Should the nightly report keep the **per-account** lines?", "tundra",
         "operator", False, kind="question",
         choices={"options": [{"label": "Keep them", "detail": "Show each account in the report"},
@@ -1400,8 +1442,16 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                                body="The agency closes at 18:00.", by=name)
         reminders.fire_due(datetime.now().astimezone() + timedelta(minutes=2))
         print(f"reminder {row['id']} fell due")
+    elif what == "approval":
+        from supervisor import channel, telegram
+        name = args[0] if args else INSTANCES[0]
+        with (mock.patch.object(channel, "route", return_value=("web", "fixture push")),
+              mock.patch.object(telegram, "send")):
+            row = _invite_approval(name, " ".join(args[1:]) or "Planning call")
+        print(f"approval {row['id']} is pending")
     else:
-        raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, long, rich, meeting, reminder")
+        raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, long, rich, "
+                         "meeting, reminder, approval")
 
 
 def _act_meeting(base: Path, args: list[str]) -> None:

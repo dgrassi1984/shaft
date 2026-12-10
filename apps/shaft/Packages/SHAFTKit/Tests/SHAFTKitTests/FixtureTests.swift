@@ -403,6 +403,8 @@ enum FixtureShape {
         if has("seq", "type", "reply") { return roundTrip(ChatStreamEvent.self) }
         if has("instances", "badge") { return roundTrip(InstancesResponse.self) }
         if has("contacts", "ready", "stopped") { return roundTrip(ContactsResponse.self) }
+        if keys == ["approvals", "pending"] { return roundTrip(ApprovalsResponse.self) }
+        if keys == ["approval"] { return roundTrip(ApprovalResponse.self) }
         if keys == ["pins"] { return roundTrip(PinsResponse.self) }
         if keys == ["releases"] { return roundTrip(ChangelogResponse.self) }
         if has("threads", "from") { return roundTrip(ThreadsResponse.self) }

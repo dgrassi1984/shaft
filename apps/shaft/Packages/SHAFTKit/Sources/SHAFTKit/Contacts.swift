@@ -1,6 +1,6 @@
 import Foundation
 
-/// The list and the flattened responses to Contacts actions (app API §24).
+/// The list and the flattened responses to Contacts actions (app API §25).
 public struct ContactsResponse: Codable, Sendable {
     public let ready: Bool
     public let settingUp: Bool

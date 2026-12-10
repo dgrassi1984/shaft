@@ -25,6 +25,9 @@ import SwiftUI
 ///     button <title>                click the button with that title (accessibility title, or a toolbar item's tooltip)
 ///     clickat <x> <y>               a click at that point of the window (points from its bottom-left), as a person makes
 ///                                   it: for a SwiftUI button with no title AppKit sees (What's new at the sidebar's foot)
+///     dragat <x1> <y1> <x2> <y2>   drag between two points from the window's bottom-left
+///     focusat <x> <y>               give the keyboard to the view at that point, logging both (a click cannot, while the
+///                                   window is not in front)
 ///     pastefile <path>              paste that file into the composer, as a file copied in Finder
 ///     archived <cid>                open that earlier chat of the chat shown
 ///     windows / shotwindow <title>  log the visible windows / draw the one with that title
@@ -211,12 +214,7 @@ enum MacDevDriver {
                 return log("no message shows \"\(rest)\"")
             }
             let (start, end) = (point(from, a.location), point(to, NSMaxRange(b) - 1, end: true))
-            mouse(.leftMouseDown, at: start)
-            for step in 1...6 {
-                let t = CGFloat(step) / 6
-                mouse(.leftMouseDragged, at: NSPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t))
-            }
-            mouse(.leftMouseUp, at: end)
+            drag(from: start, to: end)
         case "rightclick":
             guard let (view, range) = find(rest) else { return log("no message shows \"\(rest)\"") }
             rightClick(view, range)
@@ -242,6 +240,21 @@ enum MacDevDriver {
             guard xy.count == 2 else { return log("clickat needs <x> <y>") }
             mouse(.leftMouseDown, at: NSPoint(x: xy[0], y: xy[1]))
             mouse(.leftMouseUp, at: NSPoint(x: xy[0], y: xy[1]))
+        case "focusat":
+            // A click in a window that is not key reaches a button, but gives no text view the keyboard.
+            let xy = rest.split(separator: " ").compactMap { Double($0) }
+            guard xy.count == 2, let window, let content = window.contentView else { return log("focusat needs <x> <y>") }
+            let hit = content.hitTest(content.convert(NSPoint(x: xy[0], y: xy[1]), from: nil))
+            log("at \(rest): \(hit.map { String(describing: type(of: $0)) } ?? "nothing")")
+            window.makeFirstResponder(hit)
+            log("first responder: \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
+        case "dragat":
+            let parts = rest.split(separator: " ")
+            let xy = parts.compactMap { Double($0) }
+            guard parts.count == 4, xy.count == 4, xy.allSatisfy(\.isFinite) else {
+                return log("dragat needs <x1> <y1> <x2> <y2>")
+            }
+            drag(from: NSPoint(x: xy[0], y: xy[1]), to: NSPoint(x: xy[2], y: xy[3]))
         case "state":
             let chat = state.screen?.chat
             log("place=\(state.place) chat=\(state.selection.map { [$0.instance, state.store?.resolve($0).seenID].compactMap { $0 }.joined(separator: "/") } ?? "-") archived=\(state.screen?.archived ?? false) draft=\(String(reflecting: chat?.draft.text ?? "")) quotes=\(chat?.draft.quotes.map(\.quote) ?? []) answers=\(chat?.draft.quotes.map(\.answer) ?? []) files=\(chat?.draft.attachments.map(\.name) ?? []) first=\(window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") said=\(chat?.said ?? "-") error=\(chat?.actionError?.message ?? "-") visibleChat=\(model.visibleChat.map { [$0.instance, $0.cid].compactMap { $0 }.joined(separator: "/") } ?? "-") docs=\(state.screen?.showDocuments ?? false) dock=\(NSApp.dockTile.badgeLabel ?? "-") window=[key \(window?.isKeyWindow ?? false) occluded \(!(window?.occlusionState.contains(.visible) ?? false)) active \(NSApp.isActive)] replying=\(chat?.feed?.reply != nil) feed=\(chat?.feed != nil) polling=\(chat?.isPolling ?? false) connection=\(String(describing: chat?.connection)) queued=\(chat?.content?.queued.count ?? -1) unsent=\(chat?.unsent.count ?? -1)")
@@ -800,6 +813,7 @@ enum MacDevDriver {
             switch rest {
             case "meetings": state.show(.meetings)
             case "reminders": state.show(.reminders)
+            case "approvals": state.show(.approvals)
             default: if let chat = state.selection { state.open(chat) }
             }
             log("place \(state.place)")
@@ -993,9 +1007,13 @@ enum MacDevDriver {
         view.scrollRangeToVisible(range)
         let start = point(view, range.location)
         let end = point(view, NSMaxRange(range) - 1, end: true)
+        drag(from: start, to: end, steps: 4)
+    }
+
+    private static func drag(from start: NSPoint, to end: NSPoint, steps: Int = 6) {
         mouse(.leftMouseDown, at: start)
-        for step in 1...4 {
-            let t = CGFloat(step) / 4
+        for step in 1...steps {
+            let t = CGFloat(step) / CGFloat(steps)
             mouse(.leftMouseDragged, at: NSPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t))
         }
         mouse(.leftMouseUp, at: end)

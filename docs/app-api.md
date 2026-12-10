@@ -67,7 +67,7 @@ whatever `Host` it names, and must pass all three checks as above. Such a device
 ### 1.4 Responses
 
 - JSON, `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`, with the web UI's security
-  headers. The chat event stream, file and raw document downloads, speaker clips, and Markdown transcript
+  headers. The chat event stream, synthesized speech, file and raw document downloads, speaker clips, and Markdown transcript
   downloads use their own content types.
 - **Presence:** fields are present unless marked optional or absent under a stated condition. A field with no value is `null` (or `[]`, `""`, `false` where
   the type says so). Partial feeds (§4.2) omit fields as marked there. Queue rows omit `due_at_text`
@@ -196,6 +196,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `badge` | int | listed instances with something the operator has not seen (`web_seen.badge`, §12) |
   | `paused` | list | instances paused on their own, in the saved order: `{"name": str, "since": str \| null}` (§1.6 stamp of the pause flag; absent from an older server) |
   | `pins` | list | artifacts pinned to the sidebar (§10.9), the last pinned first: `{"instance", "slug", "title", "version"}`; only those of listed instances whose artifact exists now (absent from a server before pins) |
+  | `approvals` | object | `{pending, by_instance}`. Counts proposals awaiting a decision before expiry. `by_instance` maps instance names to nonzero pending counts. Reading the counts does not lock or change the approval journal. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
 
@@ -901,7 +902,8 @@ the reply already running: continue it with the `reply` and `after` you hold.
 ### 6.2 `POST /app/v1/chat/<n>/voice/warm` — prepare the voice session
 
 Call when the operator opens voice mode. The server prepares the conversation's process and prompt in the background.
-The chat stays as it was.
+It also starts a short generation for each assigned server voice that is available. Voice generation warms up even
+when the instance is busy or there is no open chat. The chat stays as it was.
 
 - **Auth:** §1.2.
 - **Body:** `{"cid": str}`, with optional thread id. Omit `cid` for Main.
@@ -909,6 +911,17 @@ The chat stays as it was.
   busy or paused, warm sessions are off, or this conversation already has a warm process or a reply in flight.
 - **Response 200:** `{"warming": false, "why": str}` if there is no open chat to prepare.
 - **Errors:** `400 bad_request` for an invalid body, `409 refused` when voice mode is off for the instance.
+
+### 6.3 `POST /app/v1/speech` — synthesize speech on the server
+
+- **Auth:** §1.2.
+- **Body:** `{"voice": str, "text": str}`. Use a server voice identifier from §17 and 1 to 2000 characters of text.
+- **Response 200:** `Content-Type: audio/pcm` and `X-Shaft-Sample-Rate` in Hz. The body streams raw signed
+  16-bit little-endian mono PCM as the engine generates it. The connection closes at the end. Closing the
+  client connection cancels generation.
+- **Before audio:** `400 bad_request` for an invalid body, `409 refused` for an unknown voice or an engine
+  that is off, and `503 unavailable` with the reason if the engine fails or is still busy after 10 seconds.
+  If the engine fails after audio starts, the stream ends.
 
 ## 7. Chat actions
 
@@ -1266,14 +1279,15 @@ shown again, or the plain one if it has none. `instance` must be a valid instanc
 by at most 30 lowercase letters, digits or hyphens); otherwise `400 bad_request`. Without it, all queued events
 are taken as before. The extension of a meeting's notification sends `?meeting=<id>` instead and takes only that
 meeting's events. It must have the form `m-YYYYMMDD-HHMM-<4 lowercase hex digits>`. An invalid value returns
-`400 bad_request`. For a reminder push, send `?reminder=<id>` to take only that reminder's events. An invalid reminder ID returns
-`400 bad_request`.
+`400 bad_request`. For a reminder push, send `?reminder=<id>` to take only that reminder's events. For an approval push,
+send `?approval=<id>` to take only that approval's events. The approval filter falls back to the last event for
+the same approval when none is queued. An invalid reminder or approval ID returns `400 bad_request`.
 
 | Field | Type | |
 |---|---|---|
-| `events` | list | `{title, body, url, tag, instance, cid}`, plus `meeting` on a meeting event or `reminder` and `reminder_at` (the fire time it shows) on a reminder event. The extra field holds the corresponding ID. |
+| `events` | list | `{title, body, url, tag, instance, cid}`, plus `meeting` on a meeting event, `reminder` and `reminder_at` (its fire time) on a reminder event, or `approval` on an approval event. The corresponding ID is in `meeting`, `reminder`, or `approval`. |
 | `title` | str | "example replied", "example's reply failed", "example asks", "example says" |
-| `body` | str | its first line, at most 160 characters |
+| `body` | str | A short preview for chat events. Approval events say all that the approval's card says, on separate lines: the headline, title, time, the time before, who would be told, warnings and other changes. |
 | `url` | str | the web path it opens (`/i/example/chat?id=web-abc` or `/i/example/from`); `/overview?meeting=<id>` for a meeting that is ready or failed, or has a speaker proposal (the APNs payload then carries `meeting`, and the apps open it in Meetings; the web UI has no meeting page, so a Web Push tap opens the overview) |
 | `tag` | str | replaces an earlier notification with the same tag |
 | `instance` | str or null | the instance to open: parsed from either chat or From URL; null for the plain one |
@@ -1284,6 +1298,9 @@ meeting's events. It must have the form `m-YYYYMMDD-HHMM-<4 lowercase hex digits
 Reminder events use `/reminders?reminder=<id>` as their URL. Their APNs payload carries a top-level `reminder` ID.
 SHAFT sends these events when an unassigned reminder falls due or when an assigned reminder needs a fallback push.
 The instance's own notification uses the standard message event. Its URL opens the thread.
+
+Approval events use `/calendar/proposals?proposal=<id>` as their URL. The APNs payload carries a top-level
+`approval` ID. A tap opens the proposal in Approvals in the app or the web UI.
 
 ```json
 {"events": [{"title": "example replied", "body": "October's report is ready: 214 accounts reconciled.",
@@ -1695,8 +1712,8 @@ Each instance speaks with its own voice, one per language (`"en"`, `"it"`). The 
 (`supervisor/voices.py`, `.supervisor/voices.json`), not in the instance's `config.env`, so the iPhone and the Mac use
 the same one. Two instances never hold the same voice for a language. The instance proposes its own voice with the
 broker tool `propose_voice`; the operator accepts or rejects the proposal here, or picks a voice, which overrides it.
-Every route answers `409 refused` with the reason (`voices.Refused`), for example an unknown language, a voice no
-device reported, or a voice another instance holds.
+Voice assignments and proposals answer `409 refused` with the reason (`voices.Refused`), for example an unknown
+language, an unavailable voice, or a voice another instance holds.
 
 | Method | Route under `/app/v1` | Request (JSON) | Success |
 |---|---|---|---|
@@ -1704,6 +1721,8 @@ device reported, or a voice another instance holds.
 | POST | `/voices/<n>` | `{"language", "identifier"}`: pick that voice (`by: "operator"`); or `{"language", "clear": true}`: no voice for that language | 200, the voices object |
 | POST | `/voices/<n>/proposals/<id>` | `{"accept": bool, "reason": str}` (`reason` optional): the instance is told either way, with the reason on a rejection | 200, the voices object |
 | POST | `/voices/report` | `{"platform": "ios" or "macos", "voices": [{identifier, name, language, quality}]}`: the device's installed voices (`AVSpeechSynthesisVoice.speechVoices()`), replacing that platform's list | 200, `{"available": …}` |
+| POST | `/chat/<n>/voice/warm` | Optional `cid` (§6.2) | 200 or 202, preparation status |
+| POST | `/speech` | `{"voice": str, "text": str}` (§6.3) | 200, streamed PCM |
 
 Any other shape: `400 bad_request`. `/voices/report` is matched before `/voices/<n>`, so an instance named `report`
 cannot have its voices read here.
@@ -1714,7 +1733,14 @@ The voices object:
 |---|---|---|
 | `voices` | object | `{"en": voice or null, "it": voice or null}`. A voice: `{identifier, name, by, ts}`, `by` `"operator"` or `"instance"` (a proposal accepted), `ts` a timestamp |
 | `proposals` | list | the instance's proposals: `{id, language, identifier, name, why, ts, state}`, `state` `"open"` until decided |
-| `available` | object | `{platform: [voice]}`: what each platform reported, `{identifier, name, language, quality}` (`language` BCP-47, `quality` `"default"`, `"enhanced"` or `"premium"`) |
+| `available` | object | `{platform: [voice]}`: device reports and available server voices, `{identifier, name, language, quality}` (`language` BCP-47, `quality` `"default"`, `"enhanced"` or `"premium"`) |
+
+SHAFT adds available server voices under `"server"`. Only SHAFT can supply this platform and its identifiers.
+Pocket voices have identifiers `server:pocket:<voice>`, locale `it-IT`, and names such as
+`Giovanni (Pocket)`. ZONOS voices have identifiers `server:zonos:<voice>` and names such as `Ginevra (ZONOS)`.
+The ZONOS voices are Ginevra and Lorenzo (`it-IT`), Savannah and Wyatt (`en-US`), and Imogen and Rupert (`en-GB`).
+All server voices have quality `"premium"`. Each engine's voices appear after its setup is complete and while it
+is enabled. Apps play an assigned server voice through §6.3.
 
 The app reports its voices at launch and when the voice settings open. If the assigned voice is unavailable, the app
 tries the same voice at another quality, then another voice of the same locale, then the system voice for the language.
@@ -2325,7 +2351,32 @@ the same lock as disabling or rotating the mailbox. A disabled mailbox or a stal
 To follow a specific reply, pass its `stream_id` as `reply` with `exact_reply=1` on the stream route (§6.1).
 The stream returns `409 not_replying` if that reply is no longer available.
 
-## 24. Contacts
+## 24. Approvals
+
+### `GET /app/v1/approvals`
+
+Returns an ETagged `{approvals, pending}` object. Pending approvals come first, soonest expiry first.
+Up to 30 decisions follow, newest decision first. `pending` is the count of pending approvals.
+
+| Approval fields | Meaning |
+|---|---|
+| `id`, `instance` | A 32-character lowercase hexadecimal ID and the proposing instance. |
+| `state`, `action` | State is `pending`, `approved`, `declined`, `expired`, or `failed`. Action is `create`, `move`, or `respond`. |
+| `headline`, `title` | Plain-English action summary and the event title after the change. |
+| `when`, `was_when` | The proposed time rendered by `calendar.span`, or an empty string when unknown. `was_when` is the previous time when the time changed and the previous time is known, or null. |
+| `changes`, `warnings` | Lists of plain-text changes and warnings. Changes retain the full text of edited fields. |
+| `calendar`, `notified` | Account and calendar name or ID, and the list of recipients recorded on the proposal. |
+| `can_overreach` | True when the proposal has a recorded action and can be rejected as over-reach. |
+| `created_at`, `expires_at`, `decided_at` | ISO 8601 timestamps. `decided_at` is null until a decision or expiry. |
+| `result` | A short sentence or an empty string. A failed approval includes the failure reason. |
+
+### `POST /app/v1/approvals/<id>/<action>`
+
+Send `{}` with action `approve`, `decline`, or `overreach`. Returns `200 {approval}` with the updated row,
+including state `failed` if submission to Google fails. An already decided or expired proposal returns
+`409 refused`. An unknown ID returns `404 not_found`. The app displays the error message from the response.
+
+## 25. Contacts
 
 A contact links one instance of this operator with one instance of another operator, on another Mac, through an
 encrypted mailbox ([protocol](../relay/PROTOCOL.md)). These routes make, confirm, block and remove contacts. No message
@@ -2488,6 +2539,6 @@ returned when it is not one: the routes answer 404). `whole`: every turn (`?all=
   `supervisor/tests/test_app_api_setup.py` writes the setup ones (§18) the same way (`write_or_check_fixtures`):
   `setup-instance`, `setup-drives`, `setup-provider`, `setup-check`, `setup-autonomy`, `setup-hello`, `setup-errors`, `access`,
   `google-labels`, `google-calendars`; `supervisor/tests/test_app_api_settings.py` writes `version` (§19).
-  `supervisor/tests/test_app_contacts.py` writes `contacts` (§24) with every state and end reason. SHAFTKit reads only this folder, or
+  `supervisor/tests/test_app_contacts.py` writes `contacts` (§25) with every state and end reason. SHAFTKit reads only this folder, or
   `SHAFT_APP_API_FIXTURES` when set; it has no copied contract fixtures. Their times are stamped in
   `Europe/Rome` (the test sets `TZ`), so they carry `+01:00`. `errors` maps each code to `{status, body}`.

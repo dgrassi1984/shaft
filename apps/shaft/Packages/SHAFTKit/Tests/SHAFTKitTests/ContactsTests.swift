@@ -41,7 +41,7 @@ struct ContactsTests {
     @Test func serverFixtureExistsAndDecodes() throws {
         let url = FixtureTests.fixtureDirectory.appending(path: "contacts.json")
         try #require(FileManager.default.fileExists(atPath: url.path),
-                     "Missing server-generated contacts.json at \(url.path). The §24 example is tested separately.")
+                     "Missing server-generated contacts.json at \(url.path). The §25 example is tested separately.")
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
         #expect(try FixtureShape.check(json, name: "contacts.json") > 0)
     }
