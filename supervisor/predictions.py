@@ -23,7 +23,7 @@ SUBJECT_MAX = 60
 EVIDENCE_TOOLS = (
     "web_search", "fetch_page", "http_request", "record", "read_thread", "mail_search", "mail_read",
     "mail_attachment", "calendar_events", "calendar_event", "drive_search", "drive_read", "drive_download",
-    "gchat_search", "gchat_read", "gchat_download",
+    "gchat_search", "gchat_read", "gchat_download", "messenger_search", "messenger_read", "messenger_download",
 )
 
 SCHEMA = {"type": "object", "properties": {

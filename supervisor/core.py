@@ -1180,6 +1180,53 @@ def remove_gchat_copies(name: str, alias: str = "") -> None:
     _remove_google_copies(name, "gchat", alias)
 
 
+# -- the operator's Signal and WhatsApp conversations an instance may read (supervisor/messengers.py) ----------------
+def messenger_grants(name: str) -> list[dict]:
+    """What this instance may read (`shaft messenger <name> grant <app> <conversation>|--all`): [{app, chat, id, name}].
+    `chat` is the conversation's own key, or "*" for every conversation of the app; `id` is where its downloads are and
+    `name` what it was called when granted, for the operator's lists."""
+    from .messengers import ALL, APPS
+    raw = _tool_settings(name).get("messenger")
+    return [{"app": g["app"], "chat": g["chat"], "id": str(g.get("id") or ALL), "name": str(g.get("name") or g["chat"])}
+            for g in raw if isinstance(g, dict) and g.get("app") in APPS
+            and isinstance(g.get("chat"), str) and g["chat"]] if isinstance(raw, list) else []
+
+
+def set_messenger_grants(name: str, grants: list[dict]) -> list[dict]:
+    from .messengers import ALL, APPS
+    keep: dict[tuple[str, str], dict] = {}
+    for g in grants:
+        if g.get("app") not in APPS or not isinstance(g.get("chat"), str) or not g["chat"]:
+            raise ValueError("a messenger grant needs signal or whatsapp, and a conversation")
+        keep[(g["app"], g["chat"])] = {"app": g["app"], "chat": g["chat"], "id": str(g.get("id") or ALL),
+                                       "name": str(g.get("name") or g["chat"])}
+    result = list(keep.values())
+    _update_tool_settings(name, messenger=result or None)
+    return result
+
+
+def messenger_lock(name: str):
+    return _grant_lock(name, "messenger")
+
+
+def remove_messenger_copies(name: str) -> None:
+    """Delete the downloads of every conversation no longer granted (call it once the grants are saved)."""
+    from .messengers import ALL, APPS
+    grants = messenger_grants(name)
+    for app in APPS:
+        held = {g["id"] for g in grants if g["app"] == app}
+        if any(g["app"] == app and g["chat"] == ALL for g in grants):
+            continue
+        folder = contained(instance_root(name), "messenger", app)
+        try:
+            found = list(folder.iterdir())
+        except FileNotFoundError:
+            continue
+        for path in found:
+            if path.name not in held:
+                shutil.rmtree(contained(instance_root(name), "messenger", app, path.name))
+
+
 # -- the operator's calendars an instance may read ----------------------------------------------
 # several instances, each with its own grants, one calendar per grant, full event details. A
 # calendar token opens every calendar the account can see, so the grant stays here and supervisor/calendar.py makes

@@ -138,6 +138,7 @@ class SettingsTest(AppTest):
             "watch_mail": {"value": "off", "choices": ["off", "inbox", "wake"]},
             "watch_calendar": {"value": "off", "choices": ["off", "inbox", "wake"]},
             "watch_gchat": {"value": "off", "choices": ["off", "inbox", "wake"]},
+            "watch_messenger": {"value": "off", "choices": ["off", "inbox", "wake"]},
             "watch_meetings": {"value": "off", "choices": ["off", "inbox", "wake"]},
             "model": {"value": "openrouter/openai/gpt-6.1-sol", "choices": [
                 {"model": "new-model", "label": "New model", "backend": "codex", "name": "new-model"},
@@ -165,6 +166,7 @@ class SettingsTest(AppTest):
                 ("watch_mail", "inbox", "off", "WATCH_MAIL", "now"),
                 ("watch_calendar", "wake", "off", "WATCH_CALENDAR", "now"),
                 ("watch_gchat", "wake", "off", "WATCH_GCHAT", "now"),
+                ("watch_messenger", "inbox", "off", "WATCH_MESSENGER", "now"),
                 ("watch_meetings", "wake", "off", "WATCH_MEETINGS", "now")):
             with self.subTest(field=field):
                 with mock.patch.object(opconfig, "set_values", wraps=opconfig.set_values) as writer:

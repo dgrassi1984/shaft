@@ -95,7 +95,7 @@ def _fold(rows: list[dict], now: datetime) -> dict[str, dict]:
 
 # What an operator message in an instance's inbox is named: his own (the app, the web, Telegram), or the supervisor's
 # watch of his chat or mail. The calendar watch reports events, not requests.
-OPERATOR_INBOX = re.compile(r"\d{8}-\d{6}-\d{6}-from-(?:operator|supervisor-(?:gchat|mail)-watch)\.md")
+OPERATOR_INBOX = re.compile(r"\d{8}-\d{6}-\d{6}-from-(?:operator|supervisor-(?:gchat|mail|messenger)-watch)\.md")
 DELIVERED = "delivered to the operator"
 CYCLE_SPAN = timedelta(hours=2)   # longer than any live cycle's budget
 RELABELLED = "operator source missing or invalid; recorded as self"
@@ -285,7 +285,8 @@ def _received(name: str):
         if files is None:
             from . import messages
             files = {m.get("file") for m in messages.history() if m.get("to") == name
-                     and m.get("from") in ("operator", "supervisor (gchat watch)", "supervisor (mail watch)")}
+                     and m.get("from") in ("operator", "supervisor (gchat watch)", "supervisor (mail watch)",
+                                       "supervisor (messenger watch)")}
         return file in files
     return check
 

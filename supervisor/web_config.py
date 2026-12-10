@@ -22,7 +22,7 @@ from .web_actions import Refused, button, post_attrs
 from .web_pages import Html, h, join
 
 WHO = "web"
-VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat",
+VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat", "messenger",
          "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location",
          "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
@@ -160,6 +160,15 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if op not in ("grant", "revoke") or not alias:
             raise Refused("gchat grant or revoke needs an account")
         return _ran(["gchat", name, op, alias])
+
+    if verb == "messenger":
+        op, app, chat = form.get("op", ""), form.get("app", ""), form.get("chat", "").strip()
+        if op == "off":
+            return _ran(["messenger", name, "off"])
+        every = form.get("all") == "1"
+        if op not in ("grant", "revoke") or app not in ("signal", "whatsapp") or every == bool(chat) or chat.startswith("-"):
+            raise Refused("messenger grant or revoke needs an app, and one conversation or all of them")
+        return _ran(["messenger", name, op, app] + (["--all"] if every else [_messenger_id(name, op, app, chat)]))
 
     if verb in ("mail", "calendar"):
         op = form.get("op", "")
@@ -955,6 +964,7 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
                     *([("", "Model usage", usage_panel(a["usage"]))] if a.get("usage") and not row else []),
                     ("jobs", "Scheduled jobs (shaft jobs)", jobs)])
     last = panels([("share", "Shared folders (shaft share)", share),
+                   ("messenger", "Your Signal and WhatsApp (shaft messenger)", _messenger_access(n, a.get("messengers", []))),
                    ("shortcuts", "Your Shortcuts it may run (shaft shortcuts)", shortcut_access),
                    ("tailnet", "Your tailnet hosts it may call (shaft tailnet)", tailnet_access),
                    ("battery-switch", "Capability battery", battery),
@@ -966,6 +976,58 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
     personal_panel = h('<section class="panel"><h2>Personal</h2>{blocks}</section>',
                        blocks=join(_grant_block(f"access-personal-{key}", *part) for key, part in personal.items()))
     return join([first, _google_access(n, a), personal_panel, last])
+
+
+def _messenger_id(name: str, op: str, app: str, chat: str) -> str:
+    """The id of the conversation the form names, by id or exact name. The command line that runs the grant is logged: a
+    person's name or number never goes on it."""
+    from . import messengers
+    from .core import messenger_grants
+    if op == "revoke":
+        found = {g["id"] for g in messenger_grants(name) if g["app"] == app and chat in (g["id"], g["name"])}
+    else:
+        try:
+            found = {c.id for c in messengers.store(app).conversations() if chat in (c.id, c.name)}
+        except (messengers.ReaderError, messengers.StoreError) as e:
+            raise Refused(str(e)) from None
+    if len(found) != 1:
+        raise Refused(f"{len(found) or 'No'} conversation{'' if len(found) == 1 else 's'} with that exact name in "
+                      f"{messengers.APPS[app]}" + (": choose it in the SHAFT app" if found else ""))
+    return found.pop()
+
+
+def _messengers(name: str) -> list[dict]:
+    """Each app: {app, name, state, problem (what it needs, in words, or None), all, chats: [{id, name}] granted}. No
+    conversation is listed here: the archives are opened only when the operator picks one."""
+    from . import messages_reader
+    from .core import messenger_grants
+    from .messengers import ALL, APPS
+    grants, states = messenger_grants(name), messages_reader.status()
+    return [{"app": app, "name": title, "state": states[app], "problem": messages_reader.problem(app, states[app]),
+             "all": any(g["app"] == app and g["chat"] == ALL for g in grants),
+             "chats": [{"id": g["id"], "name": g["name"]} for g in grants if g["app"] == app and g["chat"] != ALL]}
+            for app, title in APPS.items()]
+
+
+def _messenger_access(n: str, found: list[dict]) -> Html:
+    """The web's Signal and WhatsApp block: what is granted, one conversation by its name, or all of them."""
+    parts = []
+    for m in found:
+        app, title = m["app"], m["name"]
+        granted = ([("every conversation", {"all": "1"})] if m["all"] else []) \
+            + [(c["name"], {"chat": c["id"]}) for c in m["chats"]]
+        items = [h('<li>{c} {b}</li>', c=label,
+                   b=button("messenger", "Revoke", f"Stop {n} reading {label} in {title}, and delete its copies?",
+                            {"name": n, "op": "revoke", "app": app, **which}, cls="small")) for label, which in granted]
+        grant = h('<form class="act" data-post="/action/messenger" data-confirm="Let {n} read this in your {t}? Read only: '
+                  'it never sends or marks as read."{a}><input type="hidden" name="name" value="{n}"><input type="hidden" '
+                  'name="op" value="grant"><input type="hidden" name="app" value="{app}"><input name="chat" '
+                  'placeholder="a conversation\'s exact name" aria-label="{t} conversation"><label><input type="checkbox" '
+                  'name="all" value="1">every conversation</label><button type="submit" class="small">Grant</button></form>',
+                  n=n, t=title, app=app, a=post_attrs("Access", actions.RUN_NOW_S)) if m["problem"] is None else \
+            h('<p class="dim">{p}</p>', p=m["problem"])
+        parts.append(_grant_block(f"access-messenger-{app}", title, _grant_list(items) + grant))
+    return join(parts)
 
 
 def _shortcuts(name: str) -> dict:
@@ -1002,7 +1064,8 @@ def access(name: str) -> dict:
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),
-            "location": location_enabled(name), **_shortcuts(name), "tailnet": tailnet.access(name),
+            "location": location_enabled(name), **_shortcuts(name), "messengers": _messengers(name),
+            "tailnet": tailnet.access(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},
             "battery_off": battery.off_path(name).exists(),

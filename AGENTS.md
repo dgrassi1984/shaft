@@ -43,7 +43,7 @@ duplicate tests. The default gate timeout is 300 seconds.
   registered. Never write them up while they are still going on.
 - Trial replays never settle, commit, deliver, or send. Record simulated writes.
   Trials never take an instance's time on the local model.
-- Operator mail and Drive go only through broker tools. Instances hold no account
+- Operator mail, Drive, Google Chat, Signal and WhatsApp go only through broker tools. Instances hold no account
   credentials. Check label grants on every returned, read, or downloaded mail thread.
   Check Drive grants and reach on every file.
 

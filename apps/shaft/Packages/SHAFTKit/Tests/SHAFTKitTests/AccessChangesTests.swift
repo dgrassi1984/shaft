@@ -14,6 +14,17 @@ struct AccessChangesTests {
             """.utf8))
     }
 
+    @Test func messengerAllAndIndividualGrantsChangeIndependently() {
+        let signal = AccessResponse.Messenger(app: "signal", name: "Signal", state: "ready", all: true,
+                                              chats: [.init(id: "book", name: "Book club")])
+        #expect(AccessChanges.messenger(app: signal, on: false) == [.messenger(app: "signal", action: "revoke")])
+        #expect(AccessChanges.messenger(app: signal, on: true).isEmpty)
+        #expect(AccessChanges.messenger(app: signal, id: "book", on: false) ==
+                [.messenger(app: "signal", id: "book", action: "revoke")])
+        #expect(AccessChanges.messenger(app: signal, id: "book", on: true).isEmpty)
+        #expect(AccessChanges.messenger(app: signal, id: "lee", on: true) == [.messenger(app: "signal", id: "lee")])
+    }
+
     @Test func accountsKeepAnAliasThatStillHoldsAGrantAfterSigningOut() throws {
         var current = try access(chat: #"[{"account":"gone"}]"#, meetings: #"[{"account":"work"}]"#)
         current.googleAccounts = [AccessResponse.GoogleAccount(alias: "work", address: "me@work.example", scopes: [])]

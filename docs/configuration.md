@@ -171,7 +171,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_IDLE_WAKE_MINUTES` | `30` | minutes an instance may go without a cycle before a timed wake starts one with nothing new for it (no unread message, commitment coming due or job result) | [autonomy.py](../supervisor/autonomy.py) |
 | `SHAFT_JOB_MIN_MINUTES` | `5` | the shortest interval an instance's own job (a plugin on a timer) may run at | [jobs.py](../supervisor/jobs.py) |
 | `SHAFT_JOBS_MAX` | `12` | scheduled plugins (jobs) an instance may run; beyond it, the rest by name are not run; positive integer | [jobs.py](../supervisor/jobs.py) |
-| `SHAFT_WATCH` | `on` | the supervisor's mail, calendar, and Google Chat watch, for instances that opt in with WATCH_MAIL, WATCH_CALENDAR, or WATCH_GCHAT in their config.env (on or off) | [watch.py](../supervisor/watch.py) |
+| `SHAFT_WATCH` | `on` | the supervisor's mail, calendar, Google Chat, Signal, and WhatsApp watch, for instances that opt in with WATCH_MAIL, WATCH_CALENDAR, WATCH_GCHAT, or WATCH_MESSENGER in their config.env (on or off) | [watch.py](../supervisor/watch.py) |
 | `SHAFT_WATCH_WAKE_MIN` | `15` | minutes between two wakes the mail, calendar, and Google Chat watch gives one instance; a change sooner waits in its inbox | [watch.py](../supervisor/watch.py) |
 | `SHAFT_WATCH_EVERY_S` | `60` | seconds between two passes of the mail, calendar, and Google Chat watch (the scheduler looks every 30 seconds) | [watch.py](../supervisor/watch.py) |
 | `SHAFT_EVENT_THREADS_EVERY_S` | `300` | seconds between two passes that open threads for upcoming calendar events (instances with Event threads on) | [event_threads.py](../supervisor/event_threads.py) |
@@ -395,18 +395,20 @@ A blocked order gets a one-line reply. The conversation write-up lists orders wi
 using the conversation tool results as evidence.
 Sources: template `shaft/config.py`, [autonomy.py](../supervisor/autonomy.py).
 
-### Mail, calendar, and Google Chat watches
+### Mail, calendar, Google Chat, Signal, and WhatsApp watches
 
-`WATCH_MAIL`, `WATCH_CALENDAR`, and `WATCH_GCHAT` default to `off` when unset. They ask the supervisor's watch to report
-new mail under granted labels, changed events on granted calendars, and new messages on granted Google Chat accounts.
+`WATCH_MAIL`, `WATCH_CALENDAR`, `WATCH_GCHAT`, and `WATCH_MESSENGER` default to `off` when unset. They ask the
+supervisor's watch to report new mail under granted labels, changed events on granted calendars, and new messages on
+granted Google Chat accounts and in granted Signal and WhatsApp conversations.
 The web Config page offers them as a choice of `off`, `inbox` or `wake`, listed even when unset; the app API's settings
-carry the same choices (`watch_mail`, `watch_calendar`, `watch_gchat`, `watch_meetings`), and the native apps show
+carry the same choices (`watch_mail`, `watch_calendar`, `watch_gchat`, `watch_messenger`, `watch_meetings`), and the native apps show
 them under **Watches** in the instance's settings.
 `inbox` puts one message per kind per pass in the inbox. `wake` also wakes the instance, at most once per
-`SHAFT_WATCH_WAKE_MIN` minutes. Any other value is `off`, logged once. Chat includes message text cut at 500 characters
+`SHAFT_WATCH_WAKE_MIN` minutes. Any other value is `off`, logged once. Chat, Signal and WhatsApp include message text cut at 500 characters
 and at most 40 message lines per inbox message. The operator's own messages land but do not wake the instance on
-their own. Only what the operator granted is watched; see [mail](integrations.md#mail-shaft-mail-) and
-[Google Chat](integrations.md#the-operators-google-chat-shaft-gchat).
+their own. Only what the operator granted is watched; see [mail](integrations.md#mail-shaft-mail-),
+[Google Chat](integrations.md#the-operators-google-chat-shaft-gchat) and
+[Signal and WhatsApp](integrations.md#signal-and-whatsapp-shaft-messenger).
 
 ### Briefing
 

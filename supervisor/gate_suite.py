@@ -291,7 +291,17 @@ def run_part(split: Split, part: str, workers: int) -> tuple[int, bool, list[str
     ends them with it. A worker that dies fails the part."""
     import multiprocessing
     import time
-    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from concurrent.futures import BrokenExecutor, Future, ProcessPoolExecutor, as_completed
+
+    def submitted(pool, name: str) -> Future:
+        """A worker can die before every module is handed out (a busy Mac): the pool then refuses the rest, and each of
+        those is a module that did not finish, like any other."""
+        try:
+            return pool.submit(_run_module, name)
+        except BrokenExecutor as e:
+            refused: Future = Future()
+            refused.set_exception(e)
+            return refused
     names = sorted(_modules_of(split, part), key=lambda n: -_size(split, n))
     blocked = sorted(split.reads) if part == "shared" else None
     t0 = time.monotonic()
@@ -299,7 +309,7 @@ def run_part(split: Split, part: str, workers: int) -> tuple[int, bool, list[str
     with ProcessPoolExecutor(max_workers=max(1, min(workers, len(names) or 1)),
                              mp_context=multiprocessing.get_context("spawn"),
                              initializer=_worker_start, initargs=(split, part, blocked)) as pool:
-        futures = {pool.submit(_run_module, n): n for n in names}
+        futures = {submitted(pool, n): n for n in names}
         workers_seen = dict(pool._processes)              # private, checked below: fail closed if it goes
         for f in as_completed(futures):
             try:

@@ -193,6 +193,8 @@ targets:
         NSLocationWhenInUseUsageDescription: >-
           SHAFT sends where this Mac is to your SHAFT server when it moves a good distance, so the instances you choose
           can see where you are.
+        # The server reads this before it runs the app as its messages reader (macOS/Messages/MessagesReader.swift).
+        SHAFTMessagesReader: 1
         # Meeting recording (online): the other participants, through the sound other apps play.
         NSAudioCaptureUsageDescription: >-
           SHAFT records the sound of your call while you record a meeting, so the transcript has everyone who spoke.
@@ -280,6 +282,7 @@ targets:
       - path: macOS/MenuAction.swift
       - path: macOS/MacDevSession.swift
       - path: macOS/UpdateFeed.swift
+      - path: macOS/Messages/MessagesReader.swift
       - path: macOS/Meetings/MeetingMicrophones.swift
       - path: macOS/Meetings/MeetingCapture.swift
       - path: macOS/Setup/SetupGate.swift

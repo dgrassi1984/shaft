@@ -17,6 +17,7 @@
 - An instance reads the operator's Drive only through the broker's Drive tools: it never holds a Drive credential on
   the operator's account, and the supervisor checks the grant and reach on every file.
 - An instance reads the operator's Google Chat only through the broker's Chat tools: it never holds a Chat credential on the operator's account, and the supervisor checks the grant on every call and marks every message as written by its sender.
+- An instance reads the operator's Signal and WhatsApp only through the broker's messenger tools: the supervisor reads the desktop apps' archives through the SHAFT app's reader, never writes to them, checks the grant on every call and marks every message as written by its sender.
 - Design history (plans, reviews, bake-off results) lives in the gitignored private/ folder (private/docs/plans/ for
   the plans). Tracked files never cite it, name a real instance or describe what the operator uses SHAFT for
   (test_public_tree checks).

@@ -44,6 +44,7 @@ public struct InstanceSettings: Codable, Sendable, Equatable {
     public var watchMail: Watch?
     public var watchCalendar: Watch?
     public var watchGchat: Watch?
+    public var watchMessenger: Watch?
     public var watchMeetings: Watch?
 
     public struct Watch: Codable, Sendable, Equatable {
@@ -57,6 +58,7 @@ public struct InstanceSettings: Codable, Sendable, Equatable {
         case .watchMail: watchMail
         case .watchCalendar: watchCalendar
         case .watchGchat: watchGchat
+        case .watchMessenger: watchMessenger
         case .watchMeetings: watchMeetings
         default: nil
         }
@@ -125,7 +127,7 @@ public struct InstanceSettings: Codable, Sendable, Equatable {
         case .operatorName: .string(operatorName.value)
         case .voiceMode: .string(voiceMode.value)
         case .voiceEffort: .string(voiceEffort.value)
-        case .watchMail, .watchCalendar, .watchGchat, .watchMeetings: .string(watch(field)?.value ?? "off")
+        case .watchMail, .watchCalendar, .watchGchat, .watchMessenger, .watchMeetings: .string(watch(field)?.value ?? "off")
         }
     }
 }
@@ -140,10 +142,11 @@ public enum SettingField: String, Codable, Sendable, CaseIterable {
     case watchMail = "watch_mail"
     case watchCalendar = "watch_calendar"
     case watchGchat = "watch_gchat"
+    case watchMessenger = "watch_messenger"
     case watchMeetings = "watch_meetings"
 
     /// The watches, in the order the settings show them.
-    public static let watches: [SettingField] = [.watchMeetings, .watchMail, .watchCalendar, .watchGchat]
+    public static let watches: [SettingField] = [.watchMeetings, .watchMail, .watchCalendar, .watchGchat, .watchMessenger]
 }
 
 /// A scalar JSON value. `.null` explicitly unsets effort or the cloud-cap override.
