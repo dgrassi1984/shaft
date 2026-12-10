@@ -17,7 +17,7 @@ struct SelectTextSheet: View {
     var body: some View {
         NavigationStack {
             SelectableTextView(text: selecting.text, selection: $selection, quoteTitle: quoteTitle,
-                               onQuote: quote, onComment: nil)
+                               onQuote: screen.archived ? nil : { quote($0) }, onComment: nil)
                 #if os(iOS)
                 .navigationTitle("Select text")
                 .navigationBarTitleDisplayMode(.inline)
@@ -72,7 +72,10 @@ struct SelectTextSheet: View {
     }
 
     private func quote(_ text: String) {
-        screen.quote(text, doc: selecting.doc)
+        guard !screen.archived else { return }
+        let passage = Quote.selectionText(text, source: selecting.source)
+        guard !passage.isEmpty else { return }
+        screen.quote(passage, doc: selecting.doc)
         added += 1
         Announce.say(String(localized: "Quoted"))
     }

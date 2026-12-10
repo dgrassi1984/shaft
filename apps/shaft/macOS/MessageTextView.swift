@@ -40,6 +40,7 @@ struct MessageTextView: NSViewRepresentable {
     var document: MessageDocument?
     private var style = ReadingStyle()
     @Environment(\.messageMenu) private var menu
+    @Environment(\.quoteSource) private var quoteSource
     @Environment(ChatScreenModel.self) private var screen
 
     func makeNSView(context: Context) -> MessageNSView {
@@ -52,6 +53,7 @@ struct MessageTextView: NSViewRepresentable {
     func updateNSView(_ view: MessageNSView, context: Context) {
         context.coordinator.screen = screen
         context.coordinator.menu = menu
+        context.coordinator.quoteSource = quoteSource
         context.coordinator.document = document
         context.coordinator.show(source, markdown: markdown, scale: style.size.scale,
                                  design: style.font.design.systemDesign)
@@ -68,6 +70,7 @@ struct MessageTextView: NSViewRepresentable {
         /// The chat screen and the message's menu, as of the last update.
         var screen: ChatScreenModel
         var menu: MessageMenuContext?
+        var quoteSource = ""
         var document: MessageDocument?
         weak var view: MessageNSView?
         private var shown: (source: String, markdown: Bool, scale: CGFloat, design: NSFontDescriptor.SystemDesign)?
@@ -131,7 +134,7 @@ struct MessageTextView: NSViewRepresentable {
                 screen.quote(selected, doc: document.path)
                 if screen.documentsCover { screen.showDocuments = false }
             } else {
-                screen.quote(selected)
+                screen.quote(Quote.selectionText(selected, source: quoteSource))
             }
             view.collapseSelection()
         }

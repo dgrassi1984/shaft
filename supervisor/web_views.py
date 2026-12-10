@@ -1036,6 +1036,15 @@ def _cycle_day_label(value: str, today: date) -> str:
     return f"{day:%a} {day.day} {day:%b}"
 
 
+def _cycle_feedback_form(name: str, quote: str) -> Html:
+    return h('<form class="cycle-feedback" data-cycle-feedback="{quote}" data-post="/chat/{n}/send"'
+             ' data-multipart="1" data-reset="1">'
+             '<input type="hidden" name="mid"><input type="hidden" name="background" data-always="1">'
+             '<textarea name="text" rows="2" required aria-label="{prompt}" placeholder="{prompt}"></textarea>'
+             '<button type="submit" class="primary">Send feedback</button></form>',
+             n=q(name), quote=quote, prompt=f"Write feedback to {name}…")
+
+
 def cycles_page(name: str, plan: dict, days: dict, filt: str, names: list[str], csrf: str) -> Html:
     from . import feedback
     ratings = feedback.by_target(name)
@@ -1072,6 +1081,7 @@ def cycles_page(name: str, plan: dict, days: dict, filt: str, names: list[str], 
                          "Earlier days"))
     body = join([h('<div data-poll="/fragment/i/{n}/cycles-next" data-every="15000">{next}</div>',
                    n=q(name), next=cycles_next(plan)),
+                 _cycle_feedback_form(name, "About your plans"),
                  section("Done", join([_cycle_filters(name, filt), *done]))])
     return instance_frame(name, "transcripts", "cycles", body, names, csrf)
 
@@ -1119,6 +1129,12 @@ def cycle_page(name: str, cycle: dict, names: list[str], csrf: str) -> Html:
                                   *run_fields, ("Wrapped up", "wrapped_up"),
                                   ("Delivered via", "delivered_via")])
     body.append(h('<details class="panel"><summary>Details</summary>{content}</details>', content=details))
+    stamp = cycle["id"][:16].replace("T", " ")
+    quote = f"About your {kind} of {stamp}"
+    raw_goal = planned.get("goal") if planned else None
+    if isinstance(raw_goal, str) and (feedback_goal := raw_goal.strip()):
+        quote += f": {feedback_goal[:200]}"
+    body.append(_cycle_feedback_form(name, quote))
     return instance_frame(name, "transcripts", "cycle", join(body), names, csrf)
 
 
