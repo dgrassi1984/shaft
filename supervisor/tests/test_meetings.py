@@ -5,8 +5,10 @@ import contextlib
 import hashlib
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from email.message import Message
+from threading import Event
 from unittest import mock
 
 from supervisor import meetings, messages, web, webpush
@@ -53,7 +55,7 @@ class MeetingTest(AppTest):
         self.assertEqual(json.loads(self.chunk(path, 1, b"old").body), {"received": [1]})
         self.assertEqual(json.loads(self.chunk(path, 0, first).body), {"received": [0, 1]})
         self.assertEqual(json.loads(self.chunk(path, 1, second).body), {"received": [0, 1]})
-        self.assertEqual(self.get(path + "/upload"), {"received": [0, 1], "chunk_size": 8_388_608})
+        self.assertEqual(self.get(path + "/upload"), {"received": [0, 1], "chunk_size": 2_097_152})
         response = self.finish(path, first + second, 2)
         self.assertEqual(response.status, 200, response.body)
         row = json.loads(response.body)
@@ -413,11 +415,77 @@ class MeetingTest(AppTest):
         getattr(handler, f"do_{method}")()
         return handler.send_response.call_args.args[0], handler.wfile.getvalue()
 
-    def test_chunk_body_limits_and_interrupted_stream(self):
+    @contextlib.contextmanager
+    def paused_chunk(self, path):
+        reading, resume = Event(), Event()
+
+        def read(_):
+            reading.set()
+            if not resume.wait(timeout=5):
+                raise TimeoutError("The test did not release the chunk body.")
+            return b"audio"
+
+        with ThreadPoolExecutor(max_workers=2) as requests:
+            upload = requests.submit(self.handler, "PUT", path + "/chunk/0", 5, mock.Mock(read=read))
+            try:
+                self.assertTrue(reading.wait(timeout=2), "The chunk body was never read.")
+                yield requests, upload
+            finally:
+                resume.set()
+
+    def test_slow_chunk_leaves_meeting_requests_responsive(self):
+        """2026-12-10: a slow iPhone upload held the meeting lock and timed out the Meetings list."""
+        path, folder = self.create()
+        with self.paused_chunk(path) as (requests, upload):
+            listed = requests.submit(self.get, MEETINGS).result(timeout=2)
+            self.assertEqual([row["id"] for row in listed["meetings"]], [folder.name])
+            status = requests.submit(self.get, path + "/upload").result(timeout=2)
+            self.assertEqual(status, {"received": [], "chunk_size": 2_097_152})
+            created = requests.submit(self.create, client_id="8f5ab4c1-f51f-4f5e-bac7-5a732202c2b0")
+            _, new_folder = created.result(timeout=2)
+            self.assertNotEqual(new_folder, folder)
+        self.assertEqual(upload.result(), (200, b'{"received": [0]}'))
+        self.assertEqual(self.get(path + "/upload")["received"], [0])
+        self.assertEqual((folder / "upload" / "0").read_bytes(), b"audio")
+
+    def test_concurrent_puts_of_the_same_chunk_keep_the_last_complete_body(self):
+        path, folder = self.create()
+        with self.paused_chunk(path) as (requests, upload):
+            other = requests.submit(self.chunk, path, 0, b"other audio").result(timeout=2)
+            self.assertEqual(other.status, 200, other.body)
+            self.assertEqual((folder / "upload" / "0").read_bytes(), b"other audio")
+        self.assertEqual(upload.result(), (200, b'{"received": [0]}'))
+        self.assertEqual((folder / "upload" / "0").read_bytes(), b"audio")
+        self.assertEqual(list((folder / "upload").iterdir()), [folder / "upload" / "0"])
+
+    def test_delete_while_streaming_refuses_chunk_and_removes_temp(self):
+        path, _ = self.create()
+        with self.paused_chunk(path) as (requests, upload):
+            deleted = requests.submit(self.api, path, "DELETE").result(timeout=2)
+            self.assertEqual(deleted.status, 200, deleted.body)
+        status, body = upload.result()
+        self.assertEqual(status, 404, body)
+        self.assertEqual(json.loads(body)["error"]["code"], "not_found")
+        self.assertEqual(list((self.sup / "meetings").iterdir()), [])
+
+    def test_finish_while_streaming_refuses_chunk_and_removes_temp(self):
+        path, folder = self.create()
+        self.assertEqual(self.chunk(path, 0, b"original").status, 200)
+        with self.paused_chunk(path) as (requests, upload):
+            finished = requests.submit(self.finish, path, b"original", 1).result(timeout=2)
+            self.assertEqual(finished.status, 200, finished.body)
+        status, body = upload.result()
+        self.assertEqual(status, 409, body)
+        self.assertEqual(json.loads(body)["error"]["code"], "refused")
+        self.assertEqual((folder / "audio.caf").read_bytes(), b"original")
+        self.assertFalse((folder / "upload").exists())
+        self.assertEqual(list(folder.rglob(".tmp-*")), [])
+
+    def test_chunk_body_limits_and_legacy_eight_mib_upload(self):
         path, folder = self.create()
         endpoint = f"{path}/chunk/0"
         unread = mock.Mock()
-        for length in (8_388_609, 8_454_144, 8_454_145):
+        for length in (2_097_153, 8_388_609, 8_454_144, 8_454_145):
             status, body = self.handler("PUT", endpoint, length, unread)
             self.assertEqual(status, 413, body)
             self.assertEqual(json.loads(body)["error"]["code"], "too_large")
@@ -431,6 +499,9 @@ class MeetingTest(AppTest):
             self.handler("PUT", endpoint, 8_454_145, unread)
             respond.assert_not_called()
 
+        with mock.patch.object(meetings, "CHUNK_SIZE", 8_388_608):
+            path, folder = self.create()
+        endpoint = f"{path}/chunk/0"
         data = b"a" * 8_388_608
         stream = mock.Mock(wraps=io.BytesIO(data))
         self.assertEqual(self.handler("PUT", endpoint + "?retry=1", len(data), stream), (200, b'{"received": [0]}'))
@@ -440,6 +511,13 @@ class MeetingTest(AppTest):
         self.assertEqual(self.get(path + "/upload")["received"], [0])
         self.assertEqual((folder / "upload" / "0").read_bytes(), data)
         self.assertEqual([p.name for p in (folder / "upload").iterdir()], ["0"])
+
+    def test_short_chunk_body_leaves_no_chunk_or_temp(self):
+        path, folder = self.create()
+        status, body = self.handler("PUT", path + "/chunk/0", 4, io.BytesIO(b"ab"))
+        self.assertEqual(status, 400, body)
+        self.assertEqual(self.get(path + "/upload")["received"], [])
+        self.assertEqual(list((folder / "upload").iterdir()), [])
 
     def test_existing_body_limits(self):
         self.assertEqual(messages.ATTACH_MAX_TOTAL + 1_000_000, 53_428_800)

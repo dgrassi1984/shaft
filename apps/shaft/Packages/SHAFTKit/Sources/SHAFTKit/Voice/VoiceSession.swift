@@ -89,6 +89,8 @@ public final class VoiceSession {
     public func start() async throws {
         guard state == .idle, !ended else { return }
         try graph?.start()
+        // Not waited for, and a failure (an older server) costs only the time it would have saved.
+        Task { [client, instance, cid] in try? await client.warmVoice(instance, cid: cid) }
         let voice = await client.voiceForSession(instance, language: language)
         let selection = await speech.prepareVoice(identifier: voice?.identifier, name: voice?.name, language: language)
         voiceSubstitution = selection.message

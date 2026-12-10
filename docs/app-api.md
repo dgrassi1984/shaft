@@ -90,7 +90,7 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 | 403 | `local_only` | A tailnet device called an instance deletion (§3.3) or setup route (§18) that requires loopback | — |
 | 404 | `not_found` | No such route, instance, chat, turn, attachment, document | — |
 | 405 | `method` | The route exists, the method does not | — |
-| 409 | `refused` | Malformed comment post or thread ids, unavailable ratings, or a settings writer, service command, setup verb (§18) or action that refused the request: `web_chat.Refused`, `doc_comments.Refused`, `docs.Refused`, `voices.Refused` (§17), a feedback `ValueError`. The message says why ("it is still replying: stop the reply first") | `POST /setup/instance`: `done`, the steps already completed (§18.1) |
+| 409 | `refused` | Voice mode off (§6.2), malformed comment post or thread ids, unavailable ratings, or a settings writer, service command, setup verb (§18) or action that refused the request: `web_chat.Refused`, `doc_comments.Refused`, `docs.Refused`, `voices.Refused` (§17), a feedback `ValueError`. The message says why ("it is still replying: stop the reply first") | `POST /setup/instance`: `done`, the steps already completed (§18.1) |
 | 409 | `not_replying` | The stream (§6.1) with no reply running and nothing buffered after `after` | — |
 | 409 | `stale` | A document save or delete with an old `sha`, or a setting save with an old `expect` | Documents: `sha`, `diff` (§10.4). Settings: `settings`, the fresh settings (§15) |
 | 409 | `busy` | An API restart would interrupt a run or reply; the message is the service guard's reason | — |
@@ -894,6 +894,18 @@ data: {"seq": 9, "type": "end", "reply": "3f0c9e21a4b7d658", "failure": null}
 A voice turn: send with `voice=1` and `mode=now`, then open the stream with no `after` once the send has answered.
 The send starts the reply before it answers, so the stream has it. When the send was an interjection, the stream is
 the reply already running: continue it with the `reply` and `after` you hold.
+
+### 6.2 `POST /app/v1/chat/<n>/voice/warm` — prepare the voice session
+
+Call when the operator opens voice mode. The server prepares the conversation's process and prompt in the background.
+The chat stays as it was.
+
+- **Auth:** §1.2.
+- **Body:** `{"cid": str}`, with optional thread id. Omit `cid` for Main.
+- **Response 202:** `{"warming": true}`. The server accepted the request. It skips preparation if the instance is
+  busy or paused, warm sessions are off, or this conversation already has a warm process or a reply in flight.
+- **Response 200:** `{"warming": false, "why": str}` if there is no open chat to prepare.
+- **Errors:** `400 bad_request` for an invalid body, `409 refused` when voice mode is off for the instance.
 
 ## 7. Chat actions
 
@@ -1893,6 +1905,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `claude_notes` | bool | its inbox takes notes from the operator's Claude sessions (`shaft claude-notes`, integrations.md "Notes from your Claude sessions") |
 | `reminders` | bool | the instance may make and manage its reminders |
 | `event_threads` | bool | its relevant calendar events open as threads it prepares (needs a calendar grant) |
+| `event_threads_quiet` | bool | new event threads stay hidden until the instance sends a message there, the operator writes there, or the operator pins them. Applies while `event_threads` is on |
 | `location` | bool | the instance sees the operator's location as the iPhone and Mac apps share it (§22) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
@@ -1917,6 +1930,7 @@ object:
 | `shortcut` | `what` (a shortcut's identifier or name) | `shortcuts <n> grant|revoke <what>`; a name not on the Mac: `409 refused` |
 | `reminders` | None | `reminders <n> on` for grant and `reminders <n> off` for revoke |
 | `event_threads` | None | `event-threads <n> on` for grant and `event-threads <n> off` for revoke |
+| `event_threads_quiet` | None | `event-threads <n> quiet on` for grant and `event-threads <n> quiet off` for revoke |
 | `location` | None | `location <n> on` for grant and `location <n> off` for revoke |
 | `tailnet` | `what` (`host:port`; revoke: optional) | `tailnet <n> grant|revoke <what>`, edited in the settings file with compare-and-set on what the verb read; revoke without `what`: `tailnet <n> off`. A `what` that is not `host:port`: `400 bad_request` |
 
@@ -2073,8 +2087,10 @@ objects. Its compact UTF-8 JSON representation can occupy up to 65,536 bytes. La
 ### 20.2 Upload and resume
 
 `index` is a zero-based chunk number. A chunk request uses `Content-Type: application/octet-stream` and a
-`Content-Length` header. Send chunks in any order. Repeating an index replaces the previous chunk after the new body
-arrives in full. `received` lists saved indices in ascending order. After a connection drops, fetch
+`Content-Length` header. Use the `chunk_size` returned by create or upload status as the maximum body size in bytes.
+New meetings use 2 MiB (2,097,152 bytes). Older uploads that started with 8 MiB (8,388,608 bytes) keep that limit.
+Larger chunks return `413 too_large`. Send chunks in any order. Repeating an index replaces the previous chunk
+after the new body arrives in full. `received` lists saved indices in ascending order. After a connection drops, fetch
 `/meetings/<id>/upload` to see which chunks need sending. The server accepts chunk writes in state `uploading` and
 returns `409 refused` in later states.
 

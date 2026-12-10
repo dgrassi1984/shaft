@@ -289,6 +289,13 @@ public final class APIClient: Sendable {
         try await post("/app/v1/chat/\(instance)/stop", json: ["cid": cid])
     }
 
+    /// Voice mode opened: the server readies the conversation, so your first words do not wait for it (§6.1).
+    public func warmVoice(_ instance: String, cid: String?) async throws {
+        struct Body: Encodable { let cid: String? }
+        struct Answer: Decodable { let warming: Bool }
+        let _: Answer = try await post("/app/v1/chat/\(instance)/voice/warm", json: Body(cid: cid))
+    }
+
     /// `ifEmpty`: close it only while nothing is in it (`409 not_empty` otherwise), for a close that did not ask first.
     public func end(_ instance: String, cid: String, ifEmpty: Bool = false) async throws -> SaidResponse {
         struct Body: Encodable {

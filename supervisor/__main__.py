@@ -1152,11 +1152,13 @@ def cmd_reminders(target: str | None, action: str | None) -> int:
 
 def cmd_event_threads(target: str | None, action: str | None) -> int:
     """Show or change which instances have their relevant calendar events opened as threads (event_threads.py)."""
-    from .core import calendar_grants, event_threads_enabled, set_event_threads_enabled
+    from . import event_threads
+    from .core import calendar_grants, event_threads_enabled, event_threads_quiet, set_event_threads_enabled
 
     def show(name: str) -> None:
         on = event_threads_enabled(name)
         print(f"{name}: event threads " + ("on" if on else "off")
+              + (" · quiet on" if event_threads_quiet(name) else " · quiet off")
               + (" — no calendar granted, so none open (shaft calendar)" if on and not calendar_grants(name) else ""))
 
     if not target:
@@ -1164,7 +1166,10 @@ def cmd_event_threads(target: str | None, action: str | None) -> int:
             show(name)
         return 0
     instance_root(target)
-    if action:
+    if action in ("quiet on", "quiet off"):
+        event_threads.set_quiet(target, action == "quiet on")
+        log(f"{target}: event threads {action} by the operator")
+    elif action:
         set_event_threads_enabled(target, action == "on")
         log(f"{target}: event threads {action} by the operator")
     show(target)
@@ -2383,9 +2388,11 @@ def main(argv: list[str]) -> int:
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("on", "off"))
     p = sub.add_parser("event-threads", help="whether an instance's relevant calendar events open as threads it "
-                                             "prepares, in your sidebar: '<name> on|off'; alone lists the switches")
+                                             "prepares: '<name> on|off' or '<name> quiet on|off'; "
+                                             "alone lists the switches")
     p.add_argument("target", nargs="?", help="an instance")
-    p.add_argument("action", nargs="?", choices=("on", "off"))
+    p.add_argument("action", nargs="?", choices=("on", "off", "quiet"))
+    p.add_argument("quiet_action", nargs="?", choices=("on", "off"))
     p = sub.add_parser("location", help="whether an instance sees where you are, as the iPhone and Mac apps share it: "
                                         "'<name> on|off'; 'forget' deletes every report kept; alone lists the "
                                         "switches and the last report")
@@ -2651,7 +2658,9 @@ def _dispatch(args, parser) -> int:
     if args.cmd == "reminders":
         return cmd_reminders(args.target, args.action)
     if args.cmd == "event-threads":
-        return cmd_event_threads(args.target, args.action)
+        if (args.action == "quiet") != (args.quiet_action is not None):
+            parser.error("use event-threads <name> [on|off|quiet on|quiet off]")
+        return cmd_event_threads(args.target, f"quiet {args.quiet_action}" if args.quiet_action else args.action)
     if args.cmd == "location":
         return cmd_location(args.target, args.action)
     if args.cmd == "tailnet":

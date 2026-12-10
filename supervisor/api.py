@@ -5,6 +5,7 @@
                                (non-streamed): asked again, the same answer, not run again (Answered)
   POST /v1/chat/interject      a message for the conversation whose reply is still running: the instance reads it at
                                its next step and its reply covers it (202), or 409 when no reply is running
+  POST /v1/chat/warm           prepare an idle conversation's voice process with its system messages
   POST /v1/chat/end            the conversation is over: write-up requested (202), 404 if none is open, 409 while it replies
   POST /v1/inbox/<instance>    the doorbell: drop a message in its inbox (read at its next wake), and
                                optionally wake it now — for scripts, a phone shortcut, CI on the tailnet
@@ -175,6 +176,7 @@ class Conversations:
     def __init__(self):
         self.lock = threading.Lock()
         self.talks = json.loads(TALKS.read_text()) if TALKS.exists() else {}
+        self.prepared: dict[str, tuple[str, float]] = {}
 
     def _save(self) -> None:
         """Whole or not at all: others read this file while it is saved (channel.route, runner.open_conversations), and
@@ -200,9 +202,10 @@ class Conversations:
             return t["talk_id"] if t and not t.get("written") else None
 
     def is_open(self, talk_id: str) -> bool:
-        """A conversation with this talk id is still going on (not written up)."""
+        """A voice session still has an open conversation or an id reserved for its first turn."""
         with self.lock:
-            return any(t["talk_id"] == talk_id and not t.get("written") for t in self.talks.values())
+            return (any(t["talk_id"] == talk_id and not t.get("written") for t in self.talks.values())
+                    or any(tid == talk_id for tid, _ in self.prepared.values()))
 
     def end(self, model: str, messages: list[dict], cid: str | None = None) -> str | None:
         """Close the conversation now (as SHAFT_IDLE_MINUTES of silence would): its talk id, or None if none is open."""
@@ -218,12 +221,21 @@ class Conversations:
         key = self._key(model, messages, cid)
         with self.lock:
             t = self.talks.get(key)
+            if cid and not any(m.get("role") == "user" for m in messages):   # voice warm-up
+                if t and not t.get("written"):
+                    return t["talk_id"]
+                # Only a real reply opens the conversation on disk, where deploy, routing and recovery see it.
+                reserved = self.prepared.get(key)
+                talk_id = reserved[0] if reserved else f"api-{uuid.uuid4().hex[:10]}"
+                self.prepared[key] = (talk_id, time.monotonic())
+                return talk_id
             if t and not t.get("written"):  # going on already: `shaft deploy` sees it and restarts nothing
                 return self._touch(t, channel)
             # New, or its earlier part is already in the journal: it opens now, never while a deploy restarts the
             # services (core.admitting raises core.Restarting then: the client is asked to try again).
             with core.admitting():
-                t = {"talk_id": f"api-{uuid.uuid4().hex[:10]}", "model": model}
+                prepared = self.prepared.pop(key, None)
+                t = {"talk_id": prepared[0] if prepared else f"api-{uuid.uuid4().hex[:10]}", "model": model}
                 self.talks[key] = t
                 return self._touch(t, channel)
 
@@ -249,6 +261,9 @@ class Conversations:
         unseen in between). Idle time was counted from the request alone, so a reply longer than SHAFT_IDLE_MINUTES
         had its conversation written up under it, and the next message opened a new one (B12, review of 2026-10-24)."""
         with self.lock:
+            # The voice sweep has its own idle timer. Drop unused ids from memory without scheduling recovery.
+            cutoff = time.monotonic() - max(IDLE_MINUTES * 60, VOICE_SESSION_IDLE_S)
+            self.prepared = {k: entry for k, entry in self.prepared.items() if entry[1] > cutoff}
             names = set(instance_names())
             gone = [k for k, t in self.talks.items() if t.get("model") not in names]
             for k in gone:   # its instance was deleted (shaft delete): nothing to write up, nothing to keep
@@ -607,12 +622,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._authorised():
             return
-        if route not in ("/v1/chat/completions", "/v1/chat/interject", "/v1/chat/end"):
+        if route not in ("/v1/chat/completions", "/v1/chat/interject", "/v1/chat/end", "/v1/chat/warm"):
             return self._error(404, f"no route {self.path}")
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         except ValueError:
             return self._error(400, "body must be JSON")
+        if not isinstance(body, dict):
+            return self._error(400, "body must be a JSON object")
         model = body.get("model")
         if model not in instance_names():
             return self._error(404, f"no instance {model!r}; models: {', '.join(instance_names())}")
@@ -622,6 +639,13 @@ class Handler(BaseHTTPRequestHandler):
         channel = (self.headers.get("X-Shaft-Channel") or "api").strip().lower()
         if channel not in ("api", *CLIENT_CHANNELS):
             return self._error(400, f"X-Shaft-Channel is one of {', '.join(CLIENT_CHANNELS)} (or absent), not {channel!r}")
+        app = self.headers.get("User-Agent", "an app")
+        if route == "/v1/chat/warm":
+            messages = body.get("messages")
+            if not cid or not isinstance(messages, list) or any(
+                    not isinstance(m, dict) or m.get("role") != "system" for m in messages):
+                return self._error(400, "warm needs X-Shaft-Conversation and a list of system messages")
+            return self._warm(model, messages, app, cid, channel)
         messages = body.get("messages") or []
         if route == "/v1/chat/end":
             return self._end(model, messages, cid)
@@ -633,8 +657,60 @@ class Handler(BaseHTTPRequestHandler):
         rid = self.headers.get("X-Shaft-Request-Id") or None
         if rid is not None and not CONVERSATION_ID.match(rid):
             return self._error(400, "X-Shaft-Request-Id is 1-64 letters, digits, - or _")
-        self._chat(model, messages, bool(body.get("stream")), self.headers.get("User-Agent", "an app"), cid, channel,
-                   rid, voice)
+        self._chat(model, messages, bool(body.get("stream")), app, cid, channel, rid, voice)
+
+    @staticmethod
+    def _request(messages: list[dict], talk_id: str, app: str, voice: bool) -> dict:
+        return {"messages": [*(m for m in messages if m.get("role") == "system"),
+                             {"role": "system", "content": LAST_STEP_NOTE},
+                             *(m for m in messages if m.get("role") != "system")],
+                "talk_id": talk_id, "client": app.split()[0][:40], **({"voice": True} if voice else {})}
+
+    def _warm(self, model: str, messages: list[dict], app: str, cid: str, channel: str) -> None:
+        start = time.monotonic()
+        why = None
+        if Handler.voice is None or VOICE_SESSION_IDLE_S <= 0:
+            why = "warm sessions are off"
+        elif paused(model):
+            why = "the instance is paused"
+        else:
+            try:
+                # None starts while a deploy restarts the services. One running never holds a restart up (it ends with
+                # the API): preparing takes seconds, and the barrier gives up after ten.
+                with core.admitting():
+                    talk_id = self.conversations.talk_id(model, messages, cid, channel)
+                request = {**self._request(messages, talk_id, app, voice=True), "type": "warm"}
+
+                def skip() -> bool:
+                    nonlocal why
+                    if paused(model):
+                        why = "the instance is paused"
+                    elif talk_id in self.live.running():
+                        why = "the conversation has a reply running or queued"
+                    return why is not None
+
+                def on_event(ev: dict) -> None:
+                    nonlocal why
+                    if ev.get("type") == "error":
+                        why = "the agent rejected the warm-up"
+
+                if not skip():
+                    session = Handler.voice.get(model, talk_id)
+                    code = session.reply(request, on_event, cancelled=skip)
+                    if code is not None:
+                        why = {Warm.BUSY: "the instance or voice session is busy",
+                               Warm.ALREADY: "the voice session is already running",
+                               Warm.CLOSED: "the voice session ended",
+                               REFUSED: "the supervisor refused to start the agent"}.get(code, "the agent exited")
+            except core.Restarting as e:
+                why = str(e)
+            except Exception as e:
+                why = f"{type(e).__name__}: {e}"
+        if why is not None:
+            log(f"{model}: voice session not warmed ({why})")
+            return self._json(200, {"warming": False, "why": why})
+        log(f"{model}: voice session warmed in {time.monotonic() - start:.1f}s")
+        self._json(200, {"warming": True})
 
     def _end(self, model: str, messages: list[dict], cid: str | None) -> None:
         """POST /v1/chat/end: the conversation is over. The write-up is scheduled now (202) and finishes in the
@@ -736,10 +812,7 @@ class Handler(BaseHTTPRequestHandler):
         # while the instance is paused or warm sessions are off, runs in a process of its own, as before.
         warm = (voice and stream and Handler.voice is not None and VOICE_SESSION_IDLE_S > 0 and not paused(model))
         stops: list = []                         # a warm turn's own stop (Warm.reply on_start)
-        request = {"messages": [*(m for m in messages if m.get("role") == "system"),
-                                {"role": "system", "content": LAST_STEP_NOTE},
-                                *(m for m in messages if m.get("role") != "system")],
-                   "talk_id": talk_id, "client": app.split()[0][:40], **({"voice": True} if voice else {})}
+        request = self._request(messages, talk_id, app, voice)
 
         waits = Waits()
         logged_wait = []
@@ -791,10 +864,13 @@ class Handler(BaseHTTPRequestHandler):
                     log_wait("left")
                     return
                 waits.mark(None)
-                if b := busy_with(model):
+                b = busy_with(model)
+                # This talk's warm-up never joins the reply queue. Warm.reply waits for it on the session lock.
+                if b and not (warm and b.startswith(f"api-warm:{talk_id} ")):
                     if not b.startswith(("talk", "api", MEASURING, *PAUSABLE)):
                         request_yield([model])          # anything else: ask it to wrap up
-                    what = ("in another conversation" if b.startswith(("talk", "api")) else
+                    what = ("warming a voice session" if b.startswith("api-warm:") else
+                            "in another conversation" if b.startswith(("talk", "api")) else
                             "pausing its cycle for you" if b.startswith(PAUSABLE) else
                             "measuring its last cycle; it lends itself to you" if b.startswith(MEASURING) else
                             "finishing a run")

@@ -22,8 +22,14 @@ from .web_actions import Refused, button, post_attrs
 from .web_pages import Html, h, join
 
 WHO = "web"
+<<<<<<< HEAD
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat", "messenger",
          "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "location", "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
+=======
+VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat",
+         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location",
+         "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
+>>>>>>> origin/main
 DRIVE_MAX = 20000
 
 
@@ -125,10 +131,10 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if form.get("op") not in ("on", "off"):
             raise Refused("reminders on or off?")
         return _ran(["reminders", name, form["op"]])
-    if verb == "event-threads":
+    if verb in ("event-threads", "event-threads-quiet"):
         if form.get("op") not in ("on", "off"):
             raise Refused("event threads on or off?")
-        return _ran(["event-threads", name, form["op"]])
+        return _ran(["event-threads", name, *(["quiet"] if verb == "event-threads-quiet" else []), form["op"]])
     if verb == "location":
         if form.get("op") not in ("on", "off"):
             raise Refused("location on or off?")
@@ -869,6 +875,7 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
                {"name": n, "op": "off" if reminders_on else "on"}, cls="small")])
 
     events_on = a.get("event_threads", False)
+    quiet_on = a.get("event_threads_quiet", False)
     event_access = join([
         h('<p>Event threads: <b>{s}</b>. When on, each relevant event on the calendars granted to {n} (timed, not '
           'declined, with someone else invited) opens as a thread in your sidebar a day ahead, which {n} prepares with '
@@ -878,6 +885,14 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
         button("event-threads", "Turn off" if events_on else "Turn on",
                f"{'Stop opening' if events_on else 'Open'} threads for {n}'s calendar events?",
                {"name": n, "op": "off" if events_on else "on"}, cls="small")])
+    if events_on:
+        event_access = join([
+            event_access,
+            h("<p>Only when there's something to add: <b>{s}</b>. "
+              "An event's thread appears once the instance has written something in it.</p>",
+              s="on" if quiet_on else "off"),
+            button("event-threads-quiet", "Turn off" if quiet_on else "Turn on", "",
+                   {"name": n, "op": "off" if quiet_on else "on"}, cls="small")])
     location_on = a.get("location", False)
     location_access = join([
         h('<p>Your location: <b>{s}</b>. When on, {n} sees where you are as the SHAFT iPhone app shares it (the places '
@@ -1038,7 +1053,7 @@ def _shortcuts(name: str) -> dict:
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import battery, cloudllm, google, jobs
-    from .core import event_threads_enabled, location_enabled, reminders_enabled
+    from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, read_secrets, meetings_grants, shared_folders)
     from . import channel, tailnet
@@ -1053,7 +1068,12 @@ def access(name: str) -> dict:
             "mail": mail_grants(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
+<<<<<<< HEAD
             "location": location_enabled(name), **_shortcuts(name), "messengers": _messengers(name), "tailnet": tailnet.access(name),
+=======
+            "event_threads_quiet": event_threads_quiet(name),
+            "location": location_enabled(name), **_shortcuts(name), "tailnet": tailnet.access(name),
+>>>>>>> origin/main
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},
             "battery_off": battery.off_path(name).exists(),

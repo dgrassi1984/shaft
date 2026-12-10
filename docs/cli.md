@@ -306,6 +306,9 @@ See [Reminders](integrations.md#reminders) for what the switch grants.
 on. Without arguments it shows every instance's switch; with a name alone, that instance's; with `on` or `off` it
 changes it. It needs a calendar grant (`shaft calendar`). See [Event threads](integrations.md#event-threads).
 
+`shaft event-threads <name> quiet on|off` controls **Only when there's something to add**. Quiet is off by default
+and applies when Event threads is on. The status shows both switches.
+
 ### Location
 
 `shaft location [<name> [on|off]]` controls the Location Access switch, which starts off for each instance.

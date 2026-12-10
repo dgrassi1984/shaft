@@ -163,9 +163,11 @@ FROM = "from"      # the From conversation's kind, and how pages, apps, pushes a
 
 
 def chats(name: str) -> list[dict]:
-    """This instance's web chats (threads, open or ended), newest first — not its From conversation (from_chat), which
-    is no thread: it never ends, and no thread list or Earlier chats shows it."""
-    return [c for c in _all_chats(name) if c.get("kind") != FROM]
+    """This instance's visible threads (open or ended), newest first. From has its own row (from_chat)."""
+    from . import event_threads
+    records = [c for c in _all_chats(name) if c.get("kind") != FROM]
+    hidden = event_threads.hidden_threads(name, records)
+    return [c for c in records if c["id"] not in hidden]
 
 
 def _all_chats(name: str) -> list[dict]:
@@ -543,17 +545,20 @@ def failed(chat: dict | None) -> bool:
 
 def pending_notes(name: str) -> list[dict]:
     """Unread next-cycle notes across the instance, independent of the feed window."""
-    from . import messages
+    from . import event_threads, messages
     rows = [row for row in messages.history() if row.get("from") == "operator" and row.get("to") == name
             and row.get("via") == messages.BACKGROUND and not row.get("read") and not row.get("cancelled")]
     if not rows:
         return []
+    hidden = event_threads.hidden_threads(name, _all_chats(name))
     opened = {c["id"]: c for c in threads(name)}
     main = from_chat(name)
     busy = (any(c.get("state") == "replying" for c in opened.values())
             or bool(main and main.get("state") == "replying") or _cycle_alive(name))
     out = []
     for row in rows:
+        if row.get("thread") in hidden:
+            continue
         chat = opened.get(row.get("thread"))
         cancellable = takes_back(row) and not busy
         out.append({"file": row["file"], "mid": row.get("mid"), "text": row.get("shown", row.get("text", "")),
@@ -843,12 +848,18 @@ def _window_cleared(model: dict, chat: dict, whole: bool) -> dict:
 
 
 def new_thread(name: str, login: str, title: str = "") -> dict:
+    return _new_thread(name, login, title)
+
+
+def _new_thread(name: str, login: str, title: str, before_save=None) -> dict:
     chat = {"id": f"web-{secrets.token_hex(8)}", "instance": name, "login": login, "created": _now(), "state": "idle",
             "turns": [], "reply": None}
     if value := _title(title):
         chat["title"] = value
     with _inst_lock(name):
         _adopt_edits(name, chat)
+        if before_save:
+            before_save(chat["id"])
         save(chat)
     return chat
 
@@ -856,8 +867,8 @@ def new_thread(name: str, login: str, title: str = "") -> dict:
 def _adopt_edits(name: str, chat: dict) -> None:
     """Edits to its documents saved but not yet sent, left on a chat that was ended since: the new chat
     takes them, so the instance still hears of them with the next message (they were lost with the old chat)."""
-    for old in chats(name):
-        if (old["id"] == chat["id"] or not old.get("pending_edits")
+    for old in _all_chats(name):
+        if (is_from(old) or old["id"] == chat["id"] or not old.get("pending_edits")
                 or old.get("state") != "ended"):
             continue
         with _lock(old["id"]):
@@ -1068,6 +1079,18 @@ def _api_messages(chat: dict) -> list[dict]:
         items = items[:last] + items[last + 1:] + [items[last]]
     items = [{"role": it[1], "content": it[2]} for it in items]     # the setup's opening is a user message too
     return prefix + items
+
+
+def warm_voice(chat: dict) -> None:
+    """Prepare the voice process with the system part of the next reply's request."""
+    name = chat["instance"]
+    try:
+        messages = [m for m in _api_messages(chat) if m["role"] == "system"]
+        status, body = _post(chat, "warm", {"model": name, "messages": messages}, timeout=120)   # it answers once ready
+        if status != 200:
+            log(f"{name}: voice session not warmed (API {status}: {body.get('error', {}).get('message', '')})")
+    except (Refused, OSError, http.client.HTTPException) as e:
+        log(f"{name}: voice session not warmed ({e})")
 
 
 def routed(name: str, cid: str | None, history: list[dict] | None = None) -> list[dict]:

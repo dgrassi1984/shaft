@@ -2064,14 +2064,26 @@ class Turn:
         except BaseException:
             stack.close()                        # interrupted while waiting: no reply wants the instance any more
             raise
+        self._begin_held(stack)
+
+    def try_begin_warm(self, talk_id: str) -> None:
+        """Take an idle instance for a warm-up, without registering a Reply that would pause a cycle."""
+        stack = ExitStack()
+        stack.enter_context(run_lock(self.name, wait=False, kind=f"api-warm:{talk_id}"))
+        self._begin_held(stack)
+
+    def _begin_held(self, stack: ExitStack) -> None:
         try:
             approved = _reconcile(self.name, self.root)
+            self.before = _snapshot(self.root, approved)
         except RunRefused as e:
             stack.close()
             _refused(self.name, e)
             raise
+        except BaseException:
+            stack.close()
+            raise
         self.held = stack
-        self.before = _snapshot(self.root, approved)
         self.handoffs_seen = len(self.broker.handoffs) if self.broker else 0
         self.config_seen = len(self.broker.config_writes) if self.broker else 0
 
@@ -2185,6 +2197,8 @@ class Warm:
     every run of its own (end_all_runs: the agent is tracked in _LIVE)."""
 
     CLOSED = "closed"   # reply(): the session was ended before it took the reply; ask a new one
+    BUSY = "busy"       # a warm-up gives way to a session or instance already in use
+    ALREADY = "already"  # a live process has already taken a request
 
     def __init__(self, name: str, kind: str, agent_args: list[str], talk_id: str):
         self.name, self.kind, self.agent_args, self.talk_id = name, kind, list(agent_args), talk_id
@@ -2218,8 +2232,12 @@ class Warm:
         until its request_done. on_start(stop) is called once the process has the instance and before it reads the
         request; stop() interrupts this reply (the client left) and nothing else. Returns None when the reply ended
         and the process is still up for the next, its exit code when the process ended, REFUSED when the run could
-        not start (its code could not be checked), Warm.CLOSED when the session was ended before taking it."""
-        while not self.lock.acquire(timeout=0.5):   # another reply of this conversation still runs
+        not start (its code could not be checked), Warm.CLOSED when the session was ended before taking it.
+        For a warm request, returns Warm.BUSY if either lock is held, or Warm.ALREADY if the process is alive."""
+        warming = request.get("type") == "warm"
+        while not self.lock.acquire(timeout=0 if warming else 0.5):
+            if warming:
+                return Warm.BUSY
             if cancelled():
                 return None
         try:
@@ -2228,7 +2246,16 @@ class Warm:
             if cancelled():
                 return None
             try:
-                self.turn.begin(on_wait)
+                if warming:
+                    if self.alive():
+                        return Warm.ALREADY
+                    self.turn.try_begin_warm(self.talk_id)
+                else:
+                    self.turn.begin(on_wait)
+            except Busy:
+                if warming:
+                    return Warm.BUSY
+                raise
             except RunRefused:                      # Turn.begin said it (_refused)
                 return REFUSED
             token = object()
