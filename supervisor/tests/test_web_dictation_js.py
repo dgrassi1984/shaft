@@ -1,10 +1,10 @@
 """Run the shipped dictation and composer handlers with a stub browser in Node."""
 from pathlib import Path
-import shutil
 import subprocess
 import unittest
 
-NODE = shutil.which("node")
+from supervisor.tests.node_helpers import NODE, requires_node
+
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 
 PAGE = r"""
@@ -94,7 +94,7 @@ function page(api = "SpeechRecognition", language = "en-GB") {
 """
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class DictationJsTest(unittest.TestCase):
     def run_page(self, scenario):
         result = subprocess.run([NODE, "-e", PAGE + scenario, str(JS)], text=True, capture_output=True, timeout=9)

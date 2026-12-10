@@ -18,6 +18,7 @@ from unittest import mock
 
 from supervisor import broker, core, gate, pyenv, runner, sandbox
 from supervisor.core import HOME, PROJECT, PYTHON, TEMPLATE
+from supervisor.tests.node_helpers import requires_tool
 
 NAME = "wisp"
 HAS_SANDBOX = Path(sandbox.SANDBOX_EXEC).exists()
@@ -123,7 +124,7 @@ class SandboxTest(unittest.TestCase):
         self.assertNotIn("exit 0", out)
         self.assertFalse((self.real / "elsewhere.txt").exists())
 
-    @unittest.skipUnless(shutil.which("uv"), "needs uv")
+    @requires_tool("uv")
     def test_uv_is_there_and_keeps_its_state_in_the_instance(self):
         b = broker.Broker(NAME, self.project, {}, self.tmp / "broker.log")
         b.start()
@@ -133,7 +134,7 @@ class SandboxTest(unittest.TestCase):
         self.assertIn("uv ", out)
         self.assertIn(str(self.real / ".uv" / "cache"), out)
 
-    @unittest.skipUnless(shutil.which("uv"), "needs uv")
+    @requires_tool("uv")
     def test_a_lost_environment_is_rebuilt_from_its_declaration_at_wake(self):
         shutil.rmtree(self.real / ".venv")
         (self.real / "requirements.txt").write_text("")   # nothing to download: the test stays offline
@@ -187,18 +188,23 @@ class GateTest(unittest.TestCase):
                 line = {"part": part, "tests_run": 1, "ok": True, "nonce": input.strip()}
                 return subprocess.CompletedProcess(argv, 0, "GATE_SUITE " + json.dumps(line) + "\n", "")
             return subprocess.CompletedProcess(argv, 0, "", "")
-        with mock.patch.object(gate, "_stage", side_effect=fake_stage), \
+        # 2026-12-10: the app's deploy environment must not change the gate's wording or select its Python.
+        with mock.patch.dict(os.environ, {"SHAFT_APP_WORDING": "1", "SHAFT_PYTHON": "/example/app-python"}), \
+                mock.patch.object(gate, "_stage", side_effect=fake_stage), \
                 mock.patch.object(gate, "committed_tree", return_value=(tree, "abc")):   # test_gate covers it
             ok, out = gate.run_tests(copy, HOME, env_root=real)
         self.assertTrue(ok, out)
         venv_py = str(real / ".venv" / "bin" / "python")
         shared, instance, plugins, tests = calls
+        self.assertTrue(all("SHAFT_APP_WORDING" not in kw["env"] for _, kw in calls))
         for part in (shared, instance):                              # the supervisor's tests, on its own Python
             self.assertEqual(part[0][0], PYTHON)
             self.assertEqual(part[1]["cwd"], tree)                   # the committed tree, not the checkout
+            self.assertNotIn("SHAFT_PYTHON", part[1]["env"])
         self.assertIn(venv_py, plugins[0])
         self.assertIn(venv_py, tests[0])
         self.assertEqual(plugins[1]["env"]["SHAFT_PYTHON"], venv_py)
+        self.assertEqual(tests[1]["env"]["SHAFT_PYTHON"], venv_py)
         self.assertTrue(profiles and all(str(real / ".venv") in prof for prof in profiles))
 
 

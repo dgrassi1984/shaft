@@ -2,7 +2,6 @@
 import contextlib
 import io
 import re
-import shutil
 import subprocess
 import unittest
 import urllib.parse
@@ -13,7 +12,7 @@ from supervisor import actions, core, opconfig, web_config, web_settings
 from supervisor.tests.test_web_actions import ActionsTest
 from supervisor.tests.test_web_config import ACCESS
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 
 class SavedRowsTest(ActionsTest):
@@ -157,7 +156,7 @@ class SavedRowsTest(ActionsTest):
 
 
 class RowSwapJsTest(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    @requires_node
     def test_issue_17_row_swap_preserves_other_input_and_refusal(self):
         """Reverting #17 never replaces the saved row; replacing the page destroys the other input."""
         script = r"""
@@ -210,5 +209,5 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), context);
 })().catch(e => { console.error(e); process.exitCode = 1; });
 """
         js = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
-        result = subprocess.run(["node", "-e", script, str(js)], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
+        result = subprocess.run([NODE, "-e", script, str(js)], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
         self.assertEqual(result.returncode, 0, result.stderr)

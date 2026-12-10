@@ -59,6 +59,7 @@ HARNESS = "test_invariants"
 TESTS = "supervisor/tests"
 REPORT = "GATE_SUITE "
 PARTS = ("instance", "shared")
+CALLER_ENV = ("SHAFT_APP_WORDING", "SHAFT_PYTHON")
 
 
 def _modules(tests: Path, top: Path) -> dict[str, Path]:
@@ -357,6 +358,10 @@ def times(stderr: str) -> dict | None:
 
 
 def main(argv: list[str]) -> int:
+    # 2026-12-10: deploy's app wording changed CLI answers inside the gate. Clear it before discovery or spawn.
+    # The suite already runs on the chosen interpreter. A launcher's override must not choose one for its tests.
+    for key in CALLER_ENV:
+        os.environ.pop(key, None)
     args, workers = [], 1
     rest = iter(argv)
     for a in rest:

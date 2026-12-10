@@ -59,6 +59,7 @@ public final class InstancesStore {
     @ObservationIgnored private var seenGeneration = 0
     @ObservationIgnored private var settingsStores: [String: InstanceSettingsStore] = [:]
     public let services: ServicesStore
+    public let serverRestarter: ServerRestarter
     @ObservationIgnored private var chats: [ChatKey: ChatStore] = [:]
     /// Each instance's open threads, as `GET /app/v1/threads/<n>` last answered (§3.1).
     public private(set) var threadStates: [String: ThreadsState] = [:]
@@ -78,7 +79,9 @@ public final class InstancesStore {
         self.drafts = drafts
         self.sleep = sleep
         self.services = ServicesStore(client: client, sleep: sleep)
+        self.serverRestarter = ServerRestarter(client: client, sleep: sleep)
         self.services.attach(to: self)
+        self.serverRestarter.attach(to: self)
         outbox.sender = client
     }
 

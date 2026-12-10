@@ -1,0 +1,112 @@
+import Foundation
+import Observation
+
+/// One restart for the paired session. The task belongs to the store, so closing either view leaves it running.
+@MainActor
+@Observable
+public final class ServerRestarter {
+    public enum Phase: Sendable, Equatable {
+        case idle
+        case running
+        case done
+        case failed(String)
+    }
+
+    /// Returns false when this device cannot restart the paired server locally.
+    public typealias LocalFallback = @MainActor () async throws -> Bool
+
+    public private(set) var phase: Phase = .idle
+    public private(set) var completions = 0
+
+    @ObservationIgnored private let client: APIClient
+    @ObservationIgnored private weak var owner: InstancesStore?
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private let now: @Sendable () -> Date
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    public init(client: APIClient,
+                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                now: @escaping @Sendable () -> Date = { Date() }) {
+        self.client = client
+        self.sleep = sleep
+        self.now = now
+    }
+
+    func attach(to owner: InstancesStore) { self.owner = owner }
+
+    public func start(localFallback: LocalFallback? = nil) {
+        guard phase != .running else { return }
+        phase = .running
+        task = Task { [weak self] in await self?.restart(localFallback: localFallback) }
+    }
+
+    public func finished() async { await task?.value }
+
+    /// Release notes can still be shown when the status route is absent or temporarily unreachable.
+    public func status() async -> ServerRestart? {
+        do {
+            return try await client.serverRestart()
+        } catch {
+            if let error = APIError.from(error), error.isUnpaired { owner?.report(error) }
+            return nil
+        }
+    }
+
+    private func restart(localFallback: LocalFallback?) async {
+        do {
+            let initial: ServerRestart
+            do {
+                initial = try await client.restartServer()
+            } catch let error as APIError where error.status == 404 && error.code == "not_found" {
+                if try await localFallback?() == true {
+                    complete()
+                } else {
+                    phase = .failed("This server is too old to restart from here. On its Mac, run shaft web restart, "
+                                    + "or update it in Settings → Services.")
+                }
+                return
+            }
+            try await poll(oldPID: initial.pid)
+        } catch let APIError.server(status, refusal) where status == 409 && refusal.code == "busy" {
+            phase = .failed(refusal.message)
+        } catch {
+            guard let error = APIError.from(error) else {
+                phase = .idle
+                return
+            }
+            phase = .failed(error.message)
+            if error.isUnpaired { owner?.report(error) }
+        }
+    }
+
+    private func poll(oldPID: Int) async throws {
+        let deadline = now().addingTimeInterval(90)
+        while now() < deadline {
+            try await sleep(.seconds(min(1, max(0, deadline.timeIntervalSince(now())))))
+            let remaining = deadline.timeIntervalSince(now())
+            guard remaining > 0 else { break }
+            let answer: ServerRestart
+            do {
+                answer = try await client.serverRestart(timeout: min(15, remaining))
+            } catch let error as APIError where error.isRetryable {
+                // The old web process can disappear before its replacement starts answering.
+                continue
+            }
+            guard now() < deadline else { break }
+            if answer.state == "failed" {
+                phase = .failed(answer.error ?? "The server could not restart.")
+                return
+            }
+            if answer.state == "done", answer.pid != oldPID {
+                complete()
+                return
+            }
+        }
+        phase = .failed("The server restart could not be confirmed within 90 seconds.")
+    }
+
+    private func complete() {
+        completions += 1
+        phase = .done
+    }
+}

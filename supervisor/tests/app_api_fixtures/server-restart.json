@@ -1,0 +1,10 @@
+{
+  "pid": 12345,
+  "state": "idle",
+  "at": null,
+  "error": null,
+  "stale": [
+    "api",
+    "web"
+  ]
+}

@@ -1,16 +1,14 @@
 """Run the shipped feedback controls against small DOM stubs, as the other web JS tests do."""
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
-NODE = shutil.which("node")
 JS = (Path(__file__).resolve().parents[1] / "web_static" / "web.js").read_text()
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class FeedbackJsTest(unittest.TestCase):
     def test_down_sheet_cancel_keep_and_delegation_after_refresh(self):
         source = JS[JS.index('  // Feedback stays in the supervisor.'):JS.index("  // A message's actions as a menu")]

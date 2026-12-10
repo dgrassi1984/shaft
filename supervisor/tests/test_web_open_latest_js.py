@@ -4,16 +4,14 @@ The operator, 2026-10-26: clicking an instance must go to the last message. It o
 (a new browser or one with nothing unread went to the end), and nothing kept it at the end once there: the draft growing
 the composer, the documents sheet or an image loading after the jump left the last message below the fold."""
 import json
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
 from supervisor import web_views
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
-NODE = shutil.which("node")
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 SEEN, ASKED, SENT, LATEST = "2026-10-21T09:00:00", "2026-10-21T10:00:00", "2026-10-21T10:05:00", "2026-10-21T10:30:00"
 
@@ -119,7 +117,7 @@ assert.equal(box.scrollTop, 20, "scrolled up: not pulled back down");
 '''
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class OpenAtLastMessageTest(unittest.TestCase):
     def opens(self, seen, archived=False, after=LATEST, height=250, followup=False):
         result = subprocess.run([NODE, "-e", HARNESS, str(JS), json.dumps({

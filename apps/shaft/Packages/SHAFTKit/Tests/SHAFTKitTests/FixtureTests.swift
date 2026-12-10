@@ -176,7 +176,7 @@ struct FixtureTests {
                      "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from",
                      "setup-instance", "setup-drives", "setup-provider", "setup-check", "setup-autonomy", "setup-hello",
                      "setup-errors", "setup-telegram-pair", "setup-secrets", "setup-models", "instance-delete",
-                     "access", "google-labels", "google-calendars", "version", "changelog"] {
+                     "access", "google-labels", "google-calendars", "version", "changelog", "server-restart"] {
             #expect(names.contains("\(name).json"), "missing fixture \(name)")
         }
     }
@@ -406,6 +406,7 @@ enum FixtureShape {
         if keys == ["approval"] { return roundTrip(ApprovalResponse.self) }
         if keys == ["pins"] { return roundTrip(PinsResponse.self) }
         if keys == ["releases"] { return roundTrip(ChangelogResponse.self) }
+        if has("pid", "state", "stale") { return roundTrip(ServerRestart.self) }
         if has("threads", "from") { return roundTrip(ThreadsResponse.self) }
         if has("now", "check", "queue") { return roundTrip(CyclePlan.self) }
         if has("days", "next", "judge_error") { return roundTrip(CycleDaysResponse.self) }
