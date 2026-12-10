@@ -17,6 +17,7 @@ final class ChatScreenModel {
         /// The document it comes from (`""`: the chat): a quote from a document says so (§6).
         var doc = ""
         var source = ""
+        var card: String?
     }
 
     enum LatestPill: Equatable {
@@ -30,6 +31,13 @@ final class ChatScreenModel {
     let preview = FilePreview()
 
     var selecting: Selecting?
+    var justClosedCard: String?
+    var cardChat: CardsShownStore.Chat? {
+        (chat.chatID ?? chat.ref.cid).map { CardsShownStore.Chat(instance: instance, id: $0) }
+    }
+    var cardsShown: CardsShown {
+        cardChat.map { CardsShownStore.shared.shown(in: $0) } ?? CardsShown()
+    }
     var rating: RatingTarget?
     /// The documents sheet (or inspector) and what it should open.
     var showDocuments = false
@@ -179,20 +187,20 @@ final class ChatScreenModel {
     // MARK: Message actions
 
     /// Reply on a whole message: its Markdown source as a quote card, its answer field focused.
-    func reply(with source: String, doc: String = "", file: String? = nil) {
+    func reply(with source: String, doc: String = "", file: String? = nil, card: String? = nil) {
         guard !archived else { return }
-        let index = chat.addQuote(source.trimmingCharacters(in: .whitespacesAndNewlines), doc: doc)
+        let index = chat.addQuote(source.trimmingCharacters(in: .whitespacesAndNewlines), doc: doc, card: card)
         chat.draft.quotes[index].inReplyTo = file
         focusQuoteRequest = index
     }
 
     /// ↩ Reply or + Quote on a selection: a card. On a computer the new card's answer takes the keyboard; a phone or
     /// tablet keeps the keyboard as it is (down until an answer field is tapped).
-    func quote(_ selection: String, doc: String = "") {
+    func quote(_ selection: String, doc: String = "", card: String? = nil) {
         guard !archived else { return }
         let text = selection.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        let index = chat.addQuote(text, doc: doc)
+        let index = chat.addQuote(text, doc: doc, card: card)
         #if os(macOS)
         focusQuoteRequest = index
         #else
@@ -202,6 +210,55 @@ final class ChatScreenModel {
 
     func select(_ text: String, doc: String = "") {
         selecting = Selecting(text: text, doc: doc)
+    }
+
+    // MARK: Pinned cards
+
+    func updatePinnedCards(autoOpen: Bool) {
+        guard let cardChat else { return }
+        CardsShownStore.shared.change(in: cardChat) { $0.update(chat.activeCards, autoOpen: autoOpen) }
+    }
+
+    func openPinnedCard(_ card: PinnedCard) {
+        guard let cardChat else { return }
+        CardsShownStore.shared.change(in: cardChat) { $0.open(card) }
+    }
+
+    func foldPinnedCard() {
+        guard let cardChat else { return }
+        CardsShownStore.shared.change(in: cardChat) { $0.fold() }
+    }
+
+    func closePinnedCard(_ card: PinnedCard) async {
+        guard !archived, let cardChat, chat.activeCards.contains(where: { $0.id == card.id }) else { return }
+        await chat.closeCard(card.id)
+        guard self.cardChat == cardChat, chat.closedCards.contains(where: { $0.id == card.id }) else { return }
+        if cardsShown.openID == card.id { foldPinnedCard() }
+        justClosedCard = card.id
+        Announce.say(String(localized: "Card closed"))
+    }
+
+    func reopenPinnedCard(_ id: String) async {
+        guard !archived, let cardChat else { return }
+        if justClosedCard == id { justClosedCard = nil }
+        await chat.reopenCard(id)
+        if self.cardChat == cardChat, let card = chat.activeCards.first(where: { $0.id == id }) {
+            openPinnedCard(card)
+        }
+    }
+
+    func replyToPinnedCard(_ card: PinnedCard) {
+        reply(with: card.body, card: card.id)
+    }
+
+    func selectPinnedCard(_ card: PinnedCard) {
+        selecting = Selecting(text: card.body, card: card.id)
+    }
+
+    func pinnedCardTitle(_ id: String) -> String? {
+        let cards = chat.activeCards + chat.closedCards
+        return cards.first { $0.id == id }?.title ?? chat.content?.cards.first { $0.id == id }?.title
+            ?? cardsShown.title(of: id)
     }
 
     func togglePanel(_ kind: SidePanelKind) {

@@ -46,6 +46,13 @@ import WebKit
 ///     rows                          log the chat list's unread marks and the badge
 ///     threads                       log the shown instance's threads in sidebar order (pinned / movable) and its order
 ///     selecttext <doc> | <text>     open Select text over <text> (<doc>: the document it is from, or "")
+///     cardopen <id>                 expand that pinned card
+///     cardfold                      fold the expanded card
+///     cardclose <id>                close that pinned card
+///     cardundo                      undo the last card close while its status is showing
+///     cardquote <id>                Reply with the whole pinned card
+///     cardselect <id>               open Select text on that card (use sheetpick to quote a passage)
+///     cardstate                     log pinned card ids, their open state, and the draft's card quote ids
 ///     sheetpick <text> | <item>     in the sheet's text, select <text> and pick an item of its right-click menu
 ///     toolbarmenu <item>            pick the item with that title in a toolbar item's menu (⋯), without opening it
 ///     sheetstate                    log what the sheet's text has selected
@@ -607,6 +614,25 @@ enum MacDevDriver {
         case "rows":
             // The chat list as drawn: name, unread, replying.
             log("rows: " + (state.store?.instances.map { "\($0.name)\($0.unread ? " (unread)" : "")\($0.replying ? " (replying)" : "")" } ?? []).joined(separator: ", ") + " badge \(state.store?.badge ?? -1)")
+        case "cardfold":
+            state.screen?.foldPinnedCard()
+        case "cardundo":
+            guard let screen = state.screen, let id = screen.justClosedCard else { return log("cardundo: no close to undo") }
+            await screen.reopenPinnedCard(id)
+        case "cardstate":
+            guard let screen = state.screen else { return log("cardstate: no chat") }
+            let shown = screen.cardsShown
+            let active = screen.chat.activeCards
+            log("cards=\(active.map(\.id)) open=\(shown.openID ?? "-") updated=\(active.filter(shown.hasUpdate).map(\.id)) closed=\(screen.chat.closedCards.map(\.id)) undo=\(screen.justClosedCard ?? "-") quotes=\(screen.chat.draft.quotes.compactMap(\.card))")
+        case "cardopen", "cardclose", "cardquote", "cardselect":
+            guard let screen = state.screen, let card = screen.chat.activeCards.first(where: { $0.id == rest })
+            else { return log("\(verb): no active card \(rest)") }
+            switch verb {
+            case "cardopen": screen.openPinnedCard(card)
+            case "cardclose": await screen.closePinnedCard(card)
+            case "cardquote": screen.replyToPinnedCard(card)
+            default: screen.selectPinnedCard(card)
+            }
         case "selecttext":
             // `<doc> | <text>`: Select text over that text (as a message's or a document's Select text opens it).
             let parts = rest.components(separatedBy: " | ")
