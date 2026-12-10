@@ -126,7 +126,7 @@ SETTING_KEY = re.compile(r"^SHAFT_[A-Z0-9_]{1,60}$")
 # when they start.
 SERVICE_NAMES = ("api", "scheduler", "telegram", "web", "model", "embed", "listen")
 KNOB_GROUPS = ("Judging", "Models and spend", "Codex", "Grok", "Claude", "Antigravity", "Trials", "Runs and conversations", "Inbox and benchmarks",
-               "Local model", "Meetings", "Ports and paths")
+               "Local model", "Meetings", "Contacts", "Ports and paths")
 
 
 @dataclasses.dataclass(frozen=True)

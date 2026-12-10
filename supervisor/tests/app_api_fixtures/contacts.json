@@ -7,6 +7,9 @@
   "stopped": false,
   "contacts": [
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "0000000000000001",
       "name": "Example contact",
       "instance": "example",
@@ -21,6 +24,9 @@
       "expires_at": "2026-12-11T10:00:00+01:00"
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "0000000000000002",
       "name": "Example contact",
       "instance": "example",
@@ -35,6 +41,9 @@
       "expires_at": null
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "0000000000000003",
       "name": "Example contact",
       "instance": "example",
@@ -49,6 +58,9 @@
       "expires_at": null
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "0000000000000004",
       "name": "Example contact",
       "instance": "example",
@@ -63,6 +75,9 @@
       "expires_at": null
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "0000000000000005",
       "name": "Example contact",
       "instance": "example",
@@ -77,6 +92,9 @@
       "expires_at": null
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "0000000000000006",
       "name": "Example contact",
       "instance": "example",
@@ -91,6 +109,9 @@
       "expires_at": null
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "0000000000000007",
       "name": "Example contact",
       "instance": "example",
@@ -105,6 +126,9 @@
       "expires_at": null
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "0000000000000008",
       "name": "Example contact",
       "instance": "example",
@@ -119,6 +143,9 @@
       "expires_at": null
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "0000000000000009",
       "name": "Example contact",
       "instance": "example",
@@ -133,6 +160,9 @@
       "expires_at": null
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "000000000000000a",
       "name": "Example contact",
       "instance": "example",
@@ -147,6 +177,9 @@
       "expires_at": null
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "000000000000000b",
       "name": "Example contact",
       "instance": "example",
@@ -161,6 +194,9 @@
       "expires_at": null
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "000000000000000c",
       "name": "Example contact",
       "instance": "example",
@@ -175,6 +211,9 @@
       "expires_at": null
     },
     {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
       "id": "000000000000000d",
       "name": "Example contact",
       "instance": "example",

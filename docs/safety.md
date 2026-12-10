@@ -231,9 +231,15 @@ keeps reports `SHAFT_LOCATION_DAYS` (default 7), and deletes them all when shari
 ### Contacts
 
 The paired app and the supervisor manage Contacts for the operator. The contact store stays under
-`.supervisor/contacts/` with mode 0700 on the directory and 0600 on its files. Instances receive no Contacts tool or
-data. The supervisor uses public HTTPS mailbox addresses, connects to a checked address, verifies the mailbox's
-certificate, and refuses redirects. The operators compare the six-digit code before pairing becomes active.
+`.supervisor/contacts/` with mode 0700 on the directory and 0600 on its files. The supervisor uses public HTTPS mailbox
+addresses, connects to a checked address, verifies the mailbox's certificate, and refuses redirects. The operators
+compare the six-digit code before pairing becomes active.
+
+The reader makes one tool-free model call with a fixed instruction, the card, and up to 20 exchanged messages.
+Its model provider receives that context. The reader has no instance context. A draft can be deceptive, and approving
+it without reading it sends the deception to the contact. The operator can pass one incoming message to the
+instance's inbox. It is labelled as an outsider's text and can still try to steer the instance. Passing a message does
+not wake the instance. See [Contacts](integrations.md#contacts).
 
 ## Broker
 

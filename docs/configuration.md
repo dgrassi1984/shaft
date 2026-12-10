@@ -226,6 +226,19 @@ for tests ([core.py](../supervisor/core.py)). Run-injected values such as broker
 tokens, proxy variables, `SHAFT_VISION`, and browser paths are supervisor-owned.
 Do not copy them into `.env` as operator settings.
 
+### Contacts
+
+| Setting | Default | Effect |
+|---|---|---|
+| `SHAFT_CONTACTS_MODEL` | First model in `SHAFT_JUDGE_MODELS` | A tool-free Claude, OpenRouter or Codex model for the Contacts reader. An empty value follows the judges' pool. |
+| `SHAFT_CONTACTS_PER_DAY` | 20 | Messages per contact in each direction per server-local day. Messages beyond the incoming limit are held without calling the reader. |
+| `SHAFT_CONTACTS_AUTO_RUN` | 10 | Consecutive automatic replies per contact before an operator send or approval is needed. |
+| `SHAFT_CONTACTS_DAILY_USD` | 1 | Daily dollar cap for reader calls across all contacts. The supervisor checks it before each call. A call in progress can exceed it. |
+
+Zero disables the corresponding budget. The Contacts day does not move backwards when the server clock changes.
+The reader records usage in `.supervisor/contacts/usage.jsonl`. When a provider reports usage without a price,
+the reader stops for the day.
+
 ## Instance config.env
 
 Edit `instances/<name>/config.env`, or use `shaft config <name> set KEY=VALUE`.

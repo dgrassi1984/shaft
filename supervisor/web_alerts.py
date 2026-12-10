@@ -60,6 +60,13 @@ def event(m: dict) -> dict:
     return out
 
 
+def contact_notice(title: str, count: int = 0, *, mid: str = "") -> None:
+    from . import webpush
+    body = f"{count} automatic {'reply' if count == 1 else 'replies'} today" if count else ""
+    webpush.notify({"title": title, "body": body, "url": "/overview?contacts=1", "standalone": True,
+                    "tag": "contacts-automatic" if count else f"contacts-{mid}"})
+
+
 def forward_new() -> int:
     """Push each message to the operator routed to the web since the last call, in the order they were logged. Starts
     from 'now' the first time (no backlog). Returns how many were pushed."""

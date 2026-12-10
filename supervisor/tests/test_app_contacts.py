@@ -326,7 +326,7 @@ class Routes(ContactAppCase):
             self.assertEqual(step.call_count, 2)
 
 
-class PairingRoutes(ContactAppCase):
+class MailboxCase(ContactAppCase):
     def setUp(self):
         super().setUp()
         self.now = NOW
@@ -406,6 +406,23 @@ class PairingRoutes(ContactAppCase):
         self.assertIsNone(row["invite"])
         return row, channel
 
+    def seed_link(self, *, active=True):
+        link = self.peer_invite()
+        channel = contacts_link.parse_invite(link)["c"]
+        remote = self.mailbox.channels[channel]
+        remote["keys"]["b"] = self.admin["public"]
+        remote["hello"]["a"] = "example hello"
+        pairing = {"transport": self.admin, "peer": {"transport": remote["keys"]["a"], "sign": self.admin["public"],
+                                                    "kem": self.peer._crypto("keys", kind="x25519")["public"]},
+                   "epoch": KEY, "signing": self.admin}
+        if active:
+            remote["confirm"].update(a="peer signature", b="own signature")
+            pairing.update(confirm="own signature", peer_confirm="peer signature")
+        ident = self.seed("active" if active else "pairing", side="accepted", pairing=pairing, channel=channel)
+        return ident, channel
+
+
+class PairingRoutes(MailboxCase):
     def test_accept_and_compare(self):
         self.compare(accepted=True)
 
@@ -432,21 +449,6 @@ class PairingRoutes(ContactAppCase):
         self.poll()
         current = self.state()
         self.assertEqual((current["id"], current["state"], current["code"]), (ident, "active", None))
-
-    def seed_link(self, *, active=True):
-        link = self.peer_invite()
-        channel = contacts_link.parse_invite(link)["c"]
-        remote = self.mailbox.channels[channel]
-        remote["keys"]["b"] = self.admin["public"]
-        remote["hello"]["a"] = "example hello"
-        pairing = {"transport": self.admin, "peer": {"transport": remote["keys"]["a"], "sign": self.admin["public"],
-                                                    "kem": self.peer._crypto("keys", kind="x25519")["public"]},
-                   "epoch": KEY, "signing": self.admin}
-        if active:
-            remote["confirm"].update(a="peer signature", b="own signature")
-            pairing.update(confirm="own signature", peer_confirm="peer signature")
-        ident = self.seed("active" if active else "pairing", side="accepted", pairing=pairing, channel=channel)
-        return ident, channel
 
     def test_invite_and_compare(self):
         row, _ = self.compare()

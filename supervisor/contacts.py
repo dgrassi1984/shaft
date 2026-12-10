@@ -133,7 +133,7 @@ def _snapshots():
         raise
 
 
-def _view(contact, row):
+def _view(contact, row, summary=None):
     pairing = load(row["pairing"]) if row else {}
     code = invite = reason = None
     if row and row["state"] in ("retiring", "stopped"):
@@ -152,7 +152,8 @@ def _view(contact, row):
         state = "joining"
     else:
         state, reason = "ended", "lost"
-    return {**{key: contact[key] for key in ("id", "name", "instance", "card", "side", "mailbox", "created_at")},
+    return {"level": contact.get("level", "approve"), "waiting": 0, "last_at": None, **(summary or {}),
+            **{key: contact[key] for key in ("id", "name", "instance", "card", "side", "mailbox", "created_at")},
             "state": state, "code": code, "invite": invite, "reason": reason, "expires_at": pairing.get("expires")}
 
 
@@ -184,6 +185,8 @@ def _setting_up():
 
 
 def listing():
+    from . import contacts_messages
+
     global _last_snapshot
     data = _data()
     snapshots = _snapshots()
@@ -198,10 +201,11 @@ def listing():
     else:
         _last_snapshot = directory, snapshots
     rows = []
+    summaries = contacts_messages.summaries()
     for contact in data["contacts"].values():
         row = _row_for(snapshots, contact)
         if _visible(contact, row):
-            rows.append(_view(contact, row))
+            rows.append(_view(contact, row, summaries.get(contact["id"])))
     return {"ready": installed, "setting_up": setting_up,
             "problem": None if setting_up or installed else data.get("setup_problem"),
             "can_invite": mailbox is not None, "mailbox": mailbox["origin"] if mailbox else None,
@@ -295,6 +299,11 @@ def _fields(data, *, editing=False):
         fields["instance"] = instance
     if not editing or "card" in data:
         fields["card"] = _text(data.get("card", ""), "The card", 4000)
+    if not editing or "level" in data:
+        level = data.get("level", "approve") if editing else "approve"
+        if level not in ("approve", "card"):
+            raise Refused("The Contacts level must be approve or card.")
+        fields["level"] = level
     return fields
 
 
@@ -364,7 +373,7 @@ def invite(data):
         _check_work(store, row)
         row = next((item for item in store["contacts"].values()
                     if item.get("creating") and item["mailbox"] == mailbox["origin"] and item["from"] == name
-                    and all(item[key] == value for key, value in fields.items())), row)
+                    and all(item.get(key, "approve" if key == "level" else None) == value for key, value in fields.items())), row)
         row.update(creating=True, **{"from": name})
         store["contacts"][row["id"]] = row
     _create(row, PRESS_WAIT)
@@ -535,6 +544,8 @@ def remove(ident):
 
 
 def _forget(contact):
+    from . import contacts_messages
+
     ident = contact["id"]
 
     def guard():
@@ -543,11 +554,14 @@ def _forget(contact):
 
     _link(guard).remove(contact.get("handle", ident))
     with _store() as data:
+        contacts_messages.forget(ident)
         data["contacts"].pop(ident, None)
     _log(ident, "removed")
 
 
-def _step(contact, now):
+def _step(contact, now, *, read_messages=False):
+    from . import contacts_messages
+
     ident = contact["id"]
     snapshots = _snapshots() or {}
     row = _row_for(snapshots, contact)
@@ -563,8 +577,14 @@ def _step(contact, now):
         elif contact.get("pending_link"):
             _accept(contact)
         elif row and row["state"] == "active":
-            result = _work_link(ident).sync(row["channel"])
+            contacts_messages._flush(ident)
+            try:
+                result = _work_link(ident).sync(row["channel"])
+            finally:
+                contacts_messages._copy(ident, row["channel"], now)
             activity = bool(result["received"] or result["more"])
+            if read_messages:
+                contacts_messages.read_pending(ident)
         elif row and row["channel"]:
             _work_link(ident).pairing_step(row["channel"])
     except (Busy, Refused):
@@ -587,7 +607,8 @@ def _step(contact, now):
         retry = min(MAX_BACKOFF, max(PAIR_INTERVAL, stored.get("retry", 0) * 2)) if failed else 0
         delay = (IDLE_INTERVAL if after["state"] == "active" and stored.get("recent_until", 0) <= now
                  else PAIR_INTERVAL)
-        stored.update(retry=retry, next_poll=now + (retry or delay))
+        next_poll = stored.get("next_poll")
+        stored.update(retry=retry, next_poll=now + (retry or delay) if next_poll != 0 or failed else 0)
 
 
 def _due(data, contact, row, now, interactive):
@@ -596,11 +617,13 @@ def _due(data, contact, row, now, interactive):
     if data["stopped"] or contact.get("blocked") or contact["instance"] not in core.instance_names():
         return False
     state = _view(contact, row)["state"]
-    if now < contact.get("last_poll", 0) + SCREEN_INTERVAL:
+    last = contact.get("last_poll", 0)
+    if last <= now < last + SCREEN_INTERVAL:
         return False
+    due = now < last or now >= contact.get("next_poll", 0)
     if interactive:
-        return state in PAIRING and (not contact.get("retry") or now >= contact.get("next_poll", 0))
-    return now >= contact.get("next_poll", 0) and (
+        return state in PAIRING and (not contact.get("retry") or due)
+    return due and (
         state in PAIRING or state == "active" or contact.get("creating") or (row and row["state"] == "retiring")
     )
 
@@ -621,7 +644,10 @@ def _run_pass(interactive):
                 continue
             current["last_poll"] = now
             current["next_poll"] = now + PAIR_INTERVAL
-        _step(current, now)
+        _step(current, now, read_messages=not interactive)
+    if not interactive:
+        from . import contacts_messages
+        contacts_messages.send_alerts()
 
 
 def busy():

@@ -1192,16 +1192,37 @@ def _latest(req: Request) -> Response:
 def _contacts_json(result=None, *, invitation=None):
     from . import contacts
 
-    def row(value):
-        return {**value, "created_at": stamp(value["created_at"]), "expires_at": stamp(value["expires_at"])}
-
     data = contacts.listing()
-    data["contacts"] = [row(value) for value in data["contacts"]]
+    data["contacts"] = [_contact_row(value) for value in data["contacts"]]
     if result is not None:
-        data["contact"] = row(result)
+        data["contact"] = _contact_row(result)
     if invitation is not None:
         data["invitation"] = invitation
     return data
+
+
+def _contact_row(value):
+    return {**value, **{key: stamp(value[key]) for key in ("created_at", "expires_at", "last_at")}}
+
+
+def _contact_messages(req: Request, ident: str, act: str | None = None, mid: str | None = None) -> Response:
+    from . import contacts, contacts_messages
+
+    body = _body(req) if act else {}
+    try:
+        if act:
+            contacts_messages.action(ident, act, body, mid)
+        data = contacts_messages.listing(ident, req.query.get("before") if not act else None)
+    except contacts_messages.Conflict as exc:
+        raise Refusal(409, exc.code, str(exc), **exc.extra) from None
+    except contacts.Refused as exc:
+        raise Refusal(409, "refused", str(exc)) from None
+    except Exception:
+        raise Refusal(500, "internal", "Could not read or update Contacts messages.") from None
+    data["contact"] = _contact_row(data["contact"])
+    for row in data["messages"]:
+        row["at"] = stamp(row["at"])
+    return _json(200, data) if act else _etagged(req, data)
 
 
 def _contacts(req: Request) -> Response:
@@ -2542,6 +2563,10 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/push/latest", {"GET": _latest}),
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
     (r"/contacts", {"GET": _contacts}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/messages", {"GET": _contact_messages}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>send)", {"POST": _contact_messages}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/messages/(?P<mid>[0-9a-f]{16})/"
+     r"(?P<act>approve|reject|draft|dismiss|pass)", {"POST": _contact_messages}),
     (r"/contacts/(?P<act>setup|invite|open|accept|stop)", {"POST": _contact_action}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>confirm|edit|block|unblock|remove)", {"POST": _contact_action}),
     (r"/approvals", {"GET": _approvals}),

@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS outgoing (
     handle TEXT NOT NULL, seq BLOB NOT NULL, envelope BLOB NOT NULL,
     PRIMARY KEY (handle, seq)
 );
+CREATE TABLE IF NOT EXISTS queued_text (
+    handle TEXT NOT NULL, id TEXT NOT NULL, seq BLOB NOT NULL, taken REAL,
+    PRIMARY KEY (handle, id), UNIQUE (handle, seq)
+);
 CREATE TABLE IF NOT EXISTS received (
     handle TEXT NOT NULL, seq BLOB NOT NULL, envelope BLOB NOT NULL,
     id TEXT NOT NULL, body TEXT, at TEXT, ack_pending INTEGER NOT NULL,
@@ -445,6 +449,7 @@ class ContactsLink:
                 self._retire(db, row, load(row["pairing"]), row["reason"] or fallback)
             with db:
                 db.execute("DELETE FROM outgoing WHERE handle = ?", (row["handle"],))
+                db.execute("DELETE FROM queued_text WHERE handle = ?", (row["handle"],))
                 db.execute("DELETE FROM received WHERE handle = ?", (row["handle"],))
                 db.execute("DELETE FROM channels WHERE handle = ?", (row["handle"],))
 
@@ -601,9 +606,17 @@ class ContactsLink:
             raise ContactsError("Contacts channel is not active")
 
     def queue_text(self, channel, text):
+        return self._queue_text(channel, text)
+
+    def _queue_text(self, channel, text, *, ident=None):
         plaintext = {"t": "text", "body": _text(text), "at": datetime.now(timezone.utc).isoformat()}
         with self._db() as db:
             row = self._row(db, channel)
+            if ident is not None:
+                saved = db.execute("SELECT seq FROM queued_text WHERE handle = ? AND id = ?",
+                                   (row["handle"], ident)).fetchone()
+                if saved:
+                    return _number(saved["seq"])
             self._active(row)
             pairing = load(row["pairing"])
             seq = sequence(_number(row["last_put"]) + 1)
@@ -613,6 +626,8 @@ class ContactsLink:
                 raise ContactsError("Contacts envelope exceeds the relay body limit")
             with db:
                 db.execute("INSERT INTO outgoing VALUES (?, ?, ?)", (row["handle"], seq_bytes(seq), envelope))
+                if ident is not None:
+                    db.execute("INSERT INTO queued_text (handle, id, seq) VALUES (?, ?, ?)", (row["handle"], ident, seq_bytes(seq)))
                 db.execute("UPDATE channels SET last_put = ? WHERE handle = ?", (seq_bytes(seq), row["handle"]))
             return seq
 
@@ -629,6 +644,8 @@ class ContactsLink:
                     return
                 raise
             with db:
+                db.execute("UPDATE queued_text SET taken=? WHERE handle=? AND seq=?",
+                           (time.time(), row["handle"], pending["seq"]))
                 db.execute("DELETE FROM outgoing WHERE handle = ? AND seq = ?", (row["handle"], pending["seq"]))
 
     def _store_batch(self, db, row, pairing, messages):
@@ -794,15 +811,21 @@ class ContactsLink:
                      db.execute("SELECT seq FROM received WHERE handle = ? ORDER BY seq", (handle,)))
         return _uncovered(((seq, seq) for seq in sequences), highest)
 
+    @staticmethod
+    def _send_ranges(db, row):
+        handle = row["handle"]
+        pending, first = db.execute("SELECT count(*), min(seq) FROM outgoing WHERE handle = ?", (handle,)).fetchone()
+        receipt = load(row["pairing"]).get("receipt", {"max": 0, "confirmed": [], "missing": []})
+        highest = max(receipt["max"], _number(first) - 1 if first else _number(row["last_put"]))
+        sent = {key: [tuple(span) for span in receipt[key]] for key in ("confirmed", "missing")}
+        sent["unconfirmed"] = list(_uncovered(_merge_ranges(sent["confirmed"], sent["missing"]), highest))
+        return pending, sent
+
     def status(self, channel):
         with self._db() as db:
             row = self._row(db, channel)
             handle = row["handle"]
-            pending, first = db.execute("SELECT count(*), min(seq) FROM outgoing WHERE handle = ?", (handle,)).fetchone()
-            receipt = load(row["pairing"]).get("receipt", {"max": 0, "confirmed": [], "missing": []})
-            highest = max(receipt["max"], _number(first) - 1 if first else _number(row["last_put"]))
-            sent = {key: [tuple(span) for span in receipt[key]] for key in ("confirmed", "missing")}
-            sent["unconfirmed"] = list(_uncovered(_merge_ranges(sent["confirmed"], sent["missing"]), highest))
+            pending, sent = self._send_ranges(db, row)
             messages = [{"seq": _number(message["seq"]), "id": message["id"], "body": message["body"], "at": message["at"]}
                         for message in db.execute("SELECT seq, id, body, at FROM received WHERE handle = ? AND body IS NOT NULL ORDER BY seq",
                                                   (handle,))]

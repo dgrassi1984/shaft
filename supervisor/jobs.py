@@ -753,7 +753,11 @@ def quiet_jobs(name: str) -> set[str]:
 
 
 def inbox_can_wake(name: str, file: str, quiet: set[str] | None = None) -> bool:
-    """Job mail counts unless its plugin is currently declared quiet. Other and unknown mail counts."""
+    """Passed Contacts text and mail from declared quiet jobs do not trigger wakes."""
+    from .messages import CONTACT_INBOX
+
+    if CONTACT_INBOX.fullmatch(file):
+        return False
     match = re.fullmatch(r"\d{8}-\d{6}-\d{6}-from-job-(.+)\.md", file)
     return match is None or match[1] not in (quiet_jobs(name) if quiet is None else quiet)
 

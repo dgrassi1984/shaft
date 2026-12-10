@@ -849,8 +849,16 @@ The paired app can link an operator's instance with an instance on another SHAFT
 or install Contacts encryption in the app. To make invitations, configure your mailbox with
 `shaft contacts mailbox set <origin>` and supply the admin key on standard input. An operator can accept an invitation
 without running a mailbox. The introduction name comes from the invitation. Compare the six-digit code by voice
-before both operators confirm. Contacts supports pairing and removal. The mailbox sees connection times and
-network addresses. See the [mailbox protocol](../relay/PROTOCOL.md).
+before both operators confirm. The mailbox sees connection times and network addresses. See the
+[mailbox protocol](../relay/PROTOCOL.md).
+
+The Contacts reader is a tool-free model call. It receives the card and up to 20 exchanged messages. Its provider
+can read that context. With **Approve**, the operator reads and approves each draft. A hostile message can produce a
+deceptive draft, so read it before approving. With **Card**, the supervisor can send drafts automatically under the
+[Contacts limits](configuration.md#contacts). The reader can still disregard the card. Changing the level never
+releases a waiting draft. **Pass** puts an
+incoming message in the instance's inbox with an outsider label. The text may still contain instructions that try
+to steer the instance.
 
 ## The operator's Shortcuts (`shaft shortcuts`)
 
