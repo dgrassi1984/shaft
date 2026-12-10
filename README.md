@@ -233,6 +233,7 @@ The developer path, from a terminal. It needs no local model, only cloud API key
   your tailnet. [Native app guide](apps/shaft/README.md) and [app API contract](docs/app-api.md).
 - **Voice mode** on iPhone, iPad and Mac, and in [CarPlay](apps/shaft/iOS/CarPlay/README.md). The apps also offer
   [composer dictation](apps/shaft/README.md#dictation) and [message read-aloud](docs/app-api.md#17-voices).
+  An Apple Silicon server can supply [voices for voice mode and read-aloud](docs/integrations.md#voices-from-the-server).
 - **Apple Watch** connects through the iPhone. [Watch app](apps/shaft/README.md#the-apple-watch-app).
 - **Share sheet** sends text and files from other apps on iPhone and iPad.
   [Share from another app](apps/shaft/iOS/README.md#share-from-another-app).

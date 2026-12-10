@@ -50,17 +50,17 @@ final class ReadAloudRequests {
         lookup = Task {
             _ = try? await client.voices(instance)
             finish(mine, id: id, source: source, identifier: identifier(client, instance, language), language: language,
-                   screen: screen)
+                   screen: screen, client: client)
         }
         timeout = Task {
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             finish(mine, id: id, source: source, identifier: identifier(client, instance, language), language: language,
-                   screen: screen)
+                   screen: screen, client: client)
         }
     }
 
     private func finish(_ mine: Int, id: String, source: String, identifier: String?,
-                        language: VoiceLanguage, screen: ChatScreenModel) {
+                        language: VoiceLanguage, screen: ChatScreenModel, client: APIClient) {
         guard generation == mine else { return }
         generation += 1
         lookup?.cancel()
@@ -69,7 +69,8 @@ final class ReadAloudRequests {
         timeout = nil
         requested = nil
         guard !screen.showVoice, voiceOwners.isEmpty else { owner = nil; return }
-        ReadAloudPlayer.shared.toggle(id: id, markdown: source, voiceIdentifier: identifier, language: language)
+        ReadAloudPlayer.shared.toggle(id: id, markdown: source, voiceIdentifier: identifier, language: language,
+                                      client: client)
     }
 
     func stop(owner screen: ChatScreenModel? = nil) {

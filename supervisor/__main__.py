@@ -2116,6 +2116,12 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("listen", help="SHAFT's meeting transcription worker (launchd service)")
     p.add_argument("action", choices=["on", "off", "status"])
     p.add_argument("--force", action="store_true", help="on/off even if a meeting is processing")
+    p = sub.add_parser("speech", help="server voices for the apps (Apple Silicon)")
+    speech_sub = p.add_subparsers(dest="action", required=True)
+    q = speech_sub.add_parser("on", help="set up Pocket and optionally ZONOS")
+    q.add_argument("--zonos", action="store_true", help="also install ZONOS3-Mini")
+    speech_sub.add_parser("off", help="turn both engines off and keep their files")
+    speech_sub.add_parser("status", help="show the speech engines' state and model sizes")
     p = sub.add_parser("autonomy", help="the autonomous schedule (SHAFT's scheduler service): on, off, status; "
                                         "restart: once its runs end, cutting none (a deploy)")
     p.add_argument("action", choices=["on", "off", "status", "serve", "restart"])
@@ -2633,6 +2639,9 @@ def _dispatch(args, parser) -> int:
         return autonomy.service("model", args.action)
     if args.cmd == "listen":
         return cmd_listen(args.action, args.force)
+    if args.cmd == "speech":
+        from . import speech_setup
+        return speech_setup.command(args.action, getattr(args, "zonos", False))
     if args.cmd == "embed":
         return autonomy.service(args.cmd, args.action)
     if args.cmd == "top":
