@@ -2308,16 +2308,21 @@ def calendar_proposals_body(rows: list[dict], selected: str = "") -> Html:
                  was=h(' (was {old})', old=approval["was_when"]) if approval["was_when"] else "") if approval["when"] else ""
         details = join(h('<p class="wrap">{line}</p>', line=line)
                        for line in approval["changes"] + approval["warnings"])
-        expires = approval["expires_at"]
+        people = ', '.join(approval["notified"]) or "none recorded"
+        told = expiry = Html("")                   # a decided card says who was told, and no longer when it expires
+        if approval["state"] == "pending":
+            told = h('<p>Who would be told: {people}</p>', people=people)
+            expiry = h('<p>Expires: <time datetime="{at}">{local}</time></p>', at=approval["expires_at"],
+                       local=datetime.fromisoformat(approval["expires_at"]).astimezone().strftime("%Y-%m-%d %H:%M %Z"))
+        elif approval["state"] == "approved":
+            told = h('<p>Google notified {people}</p>', people=people)
         return h('<article class="panel approval" id="{pid}"{target}><h3 class="wrap">{headline}</h3>'
                  '<p class="wrap">{title}</p>{when}{details}<p>{instance} · {calendar}</p>'
-                 '<p>Who would be told: {people}</p><p>Expires: <time datetime="{expires}">{local}</time></p>'
-                 '{decision}</article>',
+                 '{told}{expiry}{decision}</article>',
                  pid=pid, target=Html(" data-approval-target") if pid == selected else "",
                  headline=approval["headline"], title=approval["title"], when=when, details=details,
                  instance=approval["instance"], calendar=approval["calendar"],
-                 people=', '.join(approval["notified"]) or "none recorded", expires=expires,
-                 local=datetime.fromisoformat(expires).astimezone().strftime("%Y-%m-%d %H:%M %Z"), decision=decision)
+                 told=told, expiry=expiry, decision=decision)
 
     pending, recent = calendar_proposals.review_rows(rows)
     if selected and all(row["id"] != selected for row in recent + pending):

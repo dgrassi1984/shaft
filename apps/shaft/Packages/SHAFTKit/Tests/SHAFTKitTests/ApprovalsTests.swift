@@ -30,7 +30,7 @@ struct ApprovalsTests {
         let approval = try #require(answer.approvals.first)
         #expect(answer.pending == 1)
         #expect(approval.id == Self.id)
-        #expect(approval.state == .pending && approval.action == .move)
+        #expect(approval.state == .pending && approval.action == "move")
         #expect(approval.wasWhen == nil && approval.decidedAt == nil)
         #expect(approval.expiresAt == SHAFTJSON.parseStamp("2026-12-11T16:00:00+01:00"))
         #expect(approval.changes == ["Description: Agenda\nReview the schedule"])

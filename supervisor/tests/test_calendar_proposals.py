@@ -98,6 +98,9 @@ class ProposalTest(write.WriteCase):
         self.assertEqual(self.cal.requests, before)
         self.assertIn('declined', self.inbox())
         self.assertEqual(self.rows()[-1]['outcome'], 'declined')
+        # The operator's chat showed every decision as the same words, "calendar approval".
+        shown = [json.loads(line).get('shown') for line in (self.sup / 'messages.jsonl').read_text().splitlines()]
+        self.assertTrue(shown[-1].startswith('Declined: ') and proposals.view(row)['title'] in shown[-1], shown)
 
     def test_expiry_lazy_and_action_sends_nothing(self):
         with mock.patch.object(proposals, 'PROPOSAL_HOURS', 0):

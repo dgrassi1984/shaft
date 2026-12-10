@@ -24,6 +24,7 @@ public enum NotificationContent {
         return reminder
     }
 
+    /// The approval a notification asks for: the payload's `approval`, for Approve/Decline and the tap.
     public static func approval(from userInfo: [AnyHashable: Any]) -> String? {
         guard let approval = userInfo["approval"] as? String, !approval.isEmpty else { return nil }
         return approval
@@ -45,14 +46,7 @@ public enum NotificationContent {
     /// What to show for a push about `instance`: the newest queued event for it. Nil on any failure. `session` is for
     /// tests; the extension's own is ephemeral, with `timeout` on the whole fetch.
     public static func fetch(instance: String?, cid: String? = nil, meeting: String? = nil, reminder: String? = nil,
-                             store: any CredentialStore,
-                             timeout: TimeInterval = 20, session: URLSession? = nil) async -> Filled? {
-        await fetch(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
-                    approval: nil, store: store, timeout: timeout, session: session)
-    }
-
-    public static func fetch(instance: String?, cid: String? = nil, meeting: String? = nil, reminder: String? = nil,
-                             approval: String?, store: any CredentialStore,
+                             approval: String? = nil, store: any CredentialStore,
                              timeout: TimeInterval = 20, session: URLSession? = nil) async -> Filled? {
         guard let credential = try? store.load() else { return nil }
         let own: URLSession? = session == nil ? {
@@ -73,13 +67,8 @@ public enum NotificationContent {
     /// from another instance's chat would be wrong, so the title stays alone. A push about a meeting shows only that
     /// meeting's event.
     public static func choose(_ latest: PushLatest, instance: String?, cid: String? = nil,
-                              meeting: String? = nil, reminder: String? = nil) -> Filled? {
-        choose(latest, instance: instance, cid: cid, meeting: meeting, reminder: reminder, approval: nil)
-    }
-
-    public static func choose(_ latest: PushLatest, instance: String?, cid: String? = nil,
-                              meeting: String? = nil, reminder: String? = nil, approval: String?) -> Filled? {
-        if let approval {
+                              meeting: String? = nil, reminder: String? = nil, approval: String? = nil) -> Filled? {
+        if let approval {   // an approval's push shows only its own event, and no buttons without its text
             guard let event = latest.events.last(where: { $0.approval == approval }),
                   !event.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             var filled = Filled(title: event.title, body: event.body, badge: latest.badge, instance: nil)
@@ -123,6 +112,7 @@ public enum NotificationContent {
         /// The reminder the event is about: kept in `userInfo["reminder"]`, with the reminder category's actions.
         public var reminder: String? = nil
         public var reminderAt: String? = nil
+        /// The approval the event asks for: kept in `userInfo["approval"]`, with the approval category's actions.
         public var approval: String? = nil
 
         public init(title: String, body: String, badge: Int, instance: String?, cid: String? = nil) {

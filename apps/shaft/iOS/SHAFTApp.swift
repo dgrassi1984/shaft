@@ -183,8 +183,21 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return await MainActor.run { AppModel.presentation(for: instance, cid: cid, visibleChat: model.visibleChat) }
     }
 
+    /// With the completion handler, not the `async` form: UIKit takes the app's snapshot inside that handler and ends
+    /// the app when it is not on the main thread, and the `async` form calls it from wherever the method returned. Every
+    /// notification tapped, and every button of one, crashed the app right after it was handled.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            didReceive response: UNNotificationResponse) async {
+                                            didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        nonisolated(unsafe) let response = response
+        nonisolated(unsafe) let completionHandler = completionHandler
+        Task {
+            await respond(to: response)
+            await MainActor.run { completionHandler() }
+        }
+    }
+
+    private nonisolated func respond(to response: UNNotificationResponse) async {
         let userInfo = response.notification.request.content.userInfo
         let instance = NotificationContent.instance(from: userInfo)
         let cid = NotificationContent.cid(from: userInfo)

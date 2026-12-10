@@ -8,10 +8,6 @@ public struct Approval: Codable, Sendable, Equatable, Identifiable {
         case pending, approved, declined, expired, failed
     }
 
-    public enum Action: String, Codable, Sendable {
-        case create, move, respond
-    }
-
     public enum Decision: String, Sendable {
         case approve, decline, overreach
     }
@@ -19,7 +15,8 @@ public struct Approval: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let instance: String
     public let state: State
-    public let action: Action
+    /// create, move or respond; a string, so a kind added by a newer server does not hide the whole list.
+    public let action: String
     public let headline: String
     public let title: String
     public let when: String
@@ -49,6 +46,7 @@ struct ApprovalResponse: Codable, Sendable {
     let approval: Approval
 }
 
+/// The approval counts `GET /app/v1/instances` carries: the sidebar's badge and the strip in the instance's chat.
 public struct ApprovalCounts: Codable, Sendable, Equatable {
     public let pending: Int
     public let byInstance: [String: Int]
@@ -118,6 +116,8 @@ public final class ApprovalsStore {
     }
 }
 
+/// An approval's notification: Approve and Decline, each asking a locked device to unlock first, because approving
+/// sends something to other people.
 public enum ApprovalNotification {
     public static let category = "shaft.approval"
 

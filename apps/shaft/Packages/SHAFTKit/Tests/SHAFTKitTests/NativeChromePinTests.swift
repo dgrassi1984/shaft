@@ -487,4 +487,17 @@ struct NativeChromePinTests {
         #expect(source.contains("if !inheritedSize.isAccessibilitySize, let size ="))
     }
 
+    /// Bug (2026-12-10): a notification tapped on the iPhone, or a button of one, crashed the app. The `async` form of
+    /// `didReceive` calls UIKit's handler off the main thread, where UIKit takes the app's snapshot and aborts.
+    @Test func theIPhoneAnswersANotificationOnTheMainThread() throws {
+        let source = try shared("iOS/SHAFTApp.swift")
+        #expect(!source.contains("didReceive response: UNNotificationResponse) async"))
+        #expect(source.contains("await MainActor.run { completionHandler() }"))
+    }
+
+    /// Bug (2026-12-10): in a LazyVStack an approved card moved to Recent with its buttons and spinner still showing.
+    @Test func approvalCardsAreNotLazy() throws {
+        let source = try shared("Shared/Approvals/ApprovalsScreen.swift")
+        #expect(!source.contains("LazyVStack("))
+    }
 }

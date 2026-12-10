@@ -92,8 +92,10 @@ def _outcome(row):
                                  "approved_by": row.get('approved_by'), "outcome": row['state'],
                                  "answer": row['outcome'], "submitted": False}) + '\n')
     try:   # decided and audited already: an instance that is gone (deleted) must not undo that
+        approval = view(row)             # what the operator's chat shows of it: the decision, in the words he decided on
         messages.deliver_background(row['instance'], f"Calendar proposal {row['id']} {row['state']}: "
-                                    f"{row['summary']}\n{row['outcome']}", shown='calendar approval', settled=True)
+                                    f"{row['summary']}\n{row['outcome']}", settled=True,
+                                    shown=f"{row['state'].capitalize()}: {approval['headline']} · {approval['title']}")
     except Exception as e:
         core.log(f"calendar proposal {row['id']}: outcome not delivered to {row['instance']}: {e}")
 
@@ -149,8 +151,10 @@ def view(row):
         warnings.append('Google omitted attendees. The notification recipients may be incomplete.')
     state = row['state']
     outcome = row.get('outcome')
-    result = ('Approved.' if state == 'approved' else
-              outcome if state != 'pending' and isinstance(outcome, str) else '')
+    if state in ('approved', 'declined'):   # his own decision, told back to him; the outcome is worded for the instance
+        result = f"{state.capitalize()}{' as over-reach' if row.get('reason') == 'over-reach' else ''}."
+    else:
+        result = outcome if state != 'pending' and isinstance(outcome, str) else ''
     return dict(id=row['id'], instance=row['instance'], state=state, action=action, headline=headline,
                 title=after.get('summary') or '(no title)', when=when if when != '?' else '',
                 was_when=was_when if was_when != '?' else None,

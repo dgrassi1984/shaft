@@ -120,12 +120,7 @@ public final class AppModel {
 
     /// Open the destination named by a notification tap.
     public func notificationTapped(instance: String?, cid: String? = nil, meeting: String? = nil,
-                                   reminder: String? = nil) {
-        notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder, approval: nil)
-    }
-
-    public func notificationTapped(instance: String?, cid: String? = nil, meeting: String? = nil,
-                                   reminder: String? = nil, approval: String?) {
+                                   reminder: String? = nil, approval: String? = nil) {
         if let approval { openApproval = approval }
         else if let reminder { openReminder = reminder }
         else if let meeting { openMeeting = meeting }
