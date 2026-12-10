@@ -252,7 +252,7 @@ final class ChatScreenModel {
     }
 
     func selectPinnedCard(_ card: PinnedCard) {
-        selecting = Selecting(text: card.body, card: card.id)
+        selecting = Selecting(text: RenderedText.plain(card.body), card: card.id)
     }
 
     func pinnedCardTitle(_ id: String) -> String? {

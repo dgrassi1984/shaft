@@ -33,6 +33,13 @@ struct PinnedCardsBar: View {
         .background(Color.canvas)
     }
 
+    /// A finger's target around the chip, which is drawn smaller.
+    #if os(iOS)
+    private static let target: CGFloat = 44
+    #else
+    private static let target: CGFloat = 32
+    #endif
+
     private func chip(_ card: PinnedCard) -> some View {
         let open = card.id == shown.openID
         let changed = shown.hasUpdate(card)
@@ -50,8 +57,9 @@ struct PinnedCardsBar: View {
             .font(Design.Text.pill)
             .foregroundStyle(Color.textPrimary)
             .padding(.horizontal, Design.Space.s12)
-            .frame(minHeight: Design.Header.height)
+            .frame(minHeight: Design.Space.s24 + Design.Space.s8)
             .background(open ? Color.rowSelected : Color.elevated, in: Capsule())
+            .frame(minHeight: Self.target)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -66,35 +74,31 @@ private struct OpenPinnedCard: View {
     let card: PinnedCard
     let bodyLimit: CGFloat
     @Environment(ChatScreenModel.self) private var screen
-    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The body's own height: the card is as tall as its text, up to `bodyLimit`, and scrolls past it. A `maxHeight`
+    /// alone took the whole limit for three lines.
+    @State private var bodyHeight: CGFloat?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Design.Space.s4) {
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Design.Space.s4))
-                : AnyLayout(HStackLayout(alignment: .top, spacing: Design.Space.s8))
-            layout {
-                VStack(alignment: .leading, spacing: Design.Space.s4) {
-                    Text(card.title)
-                        .font(.headline)
-                        .lineLimit(3)
-                        .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Design.Space.s8) {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Its title is on the chip, just above.
                     Text("Updated \(Stamp.short(card.updated))")      // a live relative time would redraw the chat each second
                         .font(Design.Text.metadata)
                         .foregroundStyle(Color.textSecondary)
-                        .accessibilityLabel(Text("Updated \(Stamp.full(card.updated))"))
+                        .accessibilityLabel(Text("\(card.title), updated \(Stamp.full(card.updated))"))
+                        .accessibilityAddTraits(.isHeader)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 controls
             }
-            .padding(.horizontal, Design.Space.s12)
-            .padding(.top, Design.Space.s4)
+            .padding(.leading, Design.Space.s12)
 
-            ViewThatFits(in: .vertical) {
-                markdown
-                ScrollView { markdown }
+            ScrollView {
+                markdown.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
             }
-            .frame(maxHeight: bodyLimit)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(bodyHeight ?? bodyLimit, bodyLimit))
         }
         .foregroundStyle(Color.textPrimary)
         .elevatedBlock()
@@ -105,7 +109,7 @@ private struct OpenPinnedCard: View {
             .readingTextSize()
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Design.Space.s12)
-            .padding(.bottom, Design.Space.s4)
+            .padding(.bottom, Design.Space.s12)
             .environment(\.openURL, OpenURLAction { url in
                 if let path = ChatLink.document(url) {
                     screen.openDocument(path)
