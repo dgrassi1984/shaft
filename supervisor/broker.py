@@ -945,12 +945,13 @@ def resolve_public(host: str, port: int) -> list[str]:
         raise BlockedAddress(f"cannot resolve {host}: {e}") from e
     if not infos:
         raise BlockedAddress(f"cannot resolve {host}")
+    from .egress import is_public_ip
     granted = (host.lower().rstrip("."), port) in _granted.get()
     for info in infos:
         ip = ipaddress.ip_address(info[4][0].split("%")[0])
         if granted and any(ip.version == net.version and ip in net for net in TAILNET_NETS):
             continue
-        if not ip.is_global:
+        if not is_public_ip(ip):
             raise BlockedAddress(f"{host} resolves to non-public address {ip}")
     return list(dict.fromkeys(info[4][0] for info in infos))
 

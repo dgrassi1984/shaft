@@ -1,76 +1,13 @@
 import SHAFTKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
 enum ContactSheetRoute: Hashable {
     case invite, paste, accept(ContactInvitationLink), contact(String)
-}
-
-@MainActor
-@Observable
-final class ContactsStore {
-    let client: APIClient
-    private(set) var response: ContactsResponse?
-    private(set) var refreshing = false
-    private(set) var busy = false
-    private(set) var loadError: String?
-    var actionError: String?
-    private var etag: String?
-    private var writeRevision = 0
-    private var reads = 0
-
-    init(client: APIClient) {
-        self.client = client
-    }
-
-    var pollInterval: Duration? {
-        if response?.contacts.contains(where: { $0.state.isPairing }) == true { return .seconds(3) }
-        if response?.settingUp == true { return .seconds(1) }
-        return .seconds(30)
-    }
-
-    func refresh() async {
-        guard !busy else { return }
-        // The newest read wins. One that waited for an earlier read would end with nothing when the pane is built
-        // again and the earlier read's task is cancelled.
-        reads += 1
-        let read = reads
-        refreshing = true
-        defer { if read == reads { refreshing = false } }
-        let revision = writeRevision
-        do {
-            let result = try await client.contacts(etag: etag)
-            guard !Task.isCancelled, revision == writeRevision, read == reads else { return }
-            if case let .value(answer, tag) = result {
-                response = answer
-                etag = tag
-            }
-            loadError = nil
-        } catch {
-            guard !Task.isCancelled, revision == writeRevision, read == reads else { return }
-            let api = APIError.from(error)
-            loadError = api?.status == 404
-                ? String(localized: "Contacts needs a newer SHAFT server. Update it in Settings → Server.")
-                : api?.message ?? error.localizedDescription
-        }
-    }
-
-    func apply(_ action: (APIClient) async throws -> ContactsResponse) async -> ContactsResponse? {
-        guard !busy else { return nil }
-        writeRevision += 1
-        busy = true
-        actionError = nil
-        defer { busy = false }
-        do {
-            let answer = try await action(client)
-            response = answer
-            etag = nil
-            loadError = nil
-            return answer
-        } catch {
-            actionError = APIError.from(error)?.message ?? error.localizedDescription
-            return nil
-        }
-    }
 }
 
 struct ContactsSettingsPane: View {
@@ -261,19 +198,108 @@ struct ContactInvitationPresenter: ViewModifier {
     let session: SHAFTSession?
     @Binding var pending: ContactInvitationLink?
     var enabled = true
+    @State private var presentation = ContactInvitationPresentation()
+    @State private var host = ContactInvitationHost()
+
+    private var canPresent: Bool {
+        enabled && session?.isPaired == true && session?.isDemo == false
+    }
+
+    private struct Request: Equatable {
+        let link: ContactInvitationLink?
+        let sheetID: ContactInvitationPresentation.Item.ID?
+    }
 
     func body(content: Content) -> some View {
-        content.sheet(isPresented: Binding(get: {
-            enabled && pending != nil && session?.isPaired == true && session?.isDemo == false
-        }, set: { presented in
-            if enabled, !presented, session?.isPaired == true, session?.isDemo == false { pending = nil }
-        })) {
-            if let pending, let instances = session?.store {
-                ContactsSettingsPane(instances: instances, isDemo: false, initialRoute: .accept(pending)) {
-                    self.pending = nil
+        let item = presentation.item
+        let request = Request(link: canPresent ? pending : nil, sheetID: item?.id)
+        content
+            .background(ContactInvitationAnchor(host: host))
+            .sheet(item: Binding(get: { presentation.item }, set: { value in
+                if value == nil, let item { presentation.dismiss(item.id) }
+            })) { item in
+                if let instances = session?.store {
+                    ContactInvitationContent(instances: instances, id: item.id, presentation: $presentation,
+                                             pending: $pending)
+                        .id(ObjectIdentifier(instances))
                 }
-                .id(pending)
-                .id(ObjectIdentifier(instances))
+            }
+            .task(id: request) {
+                guard let link = request.link else { return }
+                // Only check the host while a pending invitation is waiting for another presentation to finish.
+                while !Task.isCancelled, pending == link {
+                    if presentation.receive(link, hostAvailable: host.available) { return }
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                }
+            }
+    }
+}
+
+@MainActor
+private final class ContactInvitationHost {
+    #if os(macOS)
+    weak var view: NSView?
+
+    var available: Bool {
+        guard let window = view?.window else { return false }
+        return window.attachedSheet == nil
+    }
+    #elseif os(iOS)
+    weak var view: UIView?
+
+    var available: Bool {
+        guard let root = view?.window?.rootViewController else { return false }
+        return !hasPresentation(root)
+    }
+
+    private func hasPresentation(_ controller: UIViewController) -> Bool {
+        if controller.presentedViewController != nil { return true }
+        return controller.children.contains { hasPresentation($0) }
+    }
+    #endif
+}
+
+#if os(macOS)
+private struct ContactInvitationAnchor: NSViewRepresentable {
+    let host: ContactInvitationHost
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        host.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+#elseif os(iOS)
+private struct ContactInvitationAnchor: UIViewRepresentable {
+    let host: ContactInvitationHost
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        host.view = view
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+#endif
+
+private struct ContactInvitationContent: View {
+    let instances: InstancesStore
+    let id: ContactInvitationPresentation.Item.ID
+    @Binding var presentation: ContactInvitationPresentation
+    @Binding var pending: ContactInvitationLink?
+
+    var body: some View {
+        if let item = presentation.item, item.id == id {
+            ContactsSettingsPane(instances: instances, isDemo: false, initialRoute: .accept(item.link)) {
+                presentation.dismiss(id, link: item.link)
+            }
+            .id(item.link)
+            .onAppear {
+                if pending == item.link { pending = nil }
             }
         }
     }

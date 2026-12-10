@@ -14,10 +14,12 @@ from supervisor.tests.contacts_relay import Mailbox
 
 
 def contacts_python():
-    interpreter = Path(os.environ.get("SHAFT_CONTACTS_PYTHON", contacts_setup.python()))
-    if not interpreter.is_file():
-        raise AssertionError("Contacts test interpreter missing. Build .venv-contacts or set SHAFT_CONTACTS_PYTHON.")
-    return interpreter
+    """The interpreter with the encryption library: a fresh worktree's first run installs it (a few seconds, uv)."""
+    if named := os.environ.get("SHAFT_CONTACTS_PYTHON"):
+        return Path(named)
+    if not contacts_setup.python().is_file():
+        contacts_setup.setup()
+    return contacts_setup.python()
 
 
 class ContactsLocalTest(unittest.TestCase):

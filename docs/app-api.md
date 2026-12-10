@@ -2324,10 +2324,11 @@ else null); accepting an invitation needs none. `stopped` is the switch that hol
 | `waiting` | This operator confirmed; the other has not. | six digits | null |
 | `active` | Both confirmed. | null | null |
 | `blocked` | This operator blocked it. | null | null |
-| `ended` | Over; `reason` is `expired`, `used` (someone else used the link), `declined` (this operator's no, or the other's), `changed` (a key did not match: somebody may be in the middle), `restored` (a server went back to an older copy), `removed` (the other side removed it) or `lost`. | null | null |
+| `ended` | Over; `reason` is `expired`, `used` (someone else used the link), `declined` (this operator's no, or the other's), `changed` (a key did not match: somebody may be in the middle), `restored` (the channel shows signs of a restore or a reused message sequence), `removed` (the other side removed it) or `lost`. | null | null |
 
 `side` is `invited` (this operator made the link) or `accepted`. The name is the operator's own label for the contact.
 `expires_at` is null when the deadline is unknown locally.
+During `compare` and `waiting`, the server polls until the mailbox ends pairing or up to one hour past the local deadline.
 
 ### `POST /app/v1/contacts/<action>`
 
@@ -2337,8 +2338,8 @@ with a sentence to show; a mailbox that cannot be reached is `502 mailbox`.
 | Request | Body | Does |
 |---|---|---|
 | `setup` | none | installs the library in the background |
-| `invite` | `{name, instance, card?, from?}` | makes a link valid for 24 hours; `from` (at most 60 characters) is how the link introduces this operator |
-| `open` | `{link}` | reads a link without using it: adds `invitation: {from, mailbox}`. `from` is only what the link says: show it as not verified |
+| `invite` | `{name, instance, card?, from?}` | makes a link valid for 23 hours and 50 minutes to allow for clock skew. `from` (at most 60 characters) is how the link introduces this operator |
+| `open` | `{link}` | reads a link without using it and adds `invitation: {from, mailbox}`. The server cleans `from` for display. It is an unverified name supplied by the link. |
 | `accept` | `{link, name, instance, card?}` | uses the link |
 | `stop` | `{stopped}` | holds or releases every contact |
 | `<id>/confirm` | `{same}` | the operator compared the code: true confirms, false ends the contact on both sides |

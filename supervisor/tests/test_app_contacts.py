@@ -2,6 +2,7 @@
 from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
 import fcntl
 import io
+from itertools import chain, repeat
 import json
 import os
 from pathlib import Path
@@ -14,12 +15,12 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from supervisor import app_api, autonomy, contacts, contacts_link, contacts_setup, core, watch, web
 from supervisor.__main__ import main
 from supervisor.contacts_link import ContactsLink
-from supervisor.contacts_wire import b64, dump, seq_bytes
+from supervisor.contacts_wire import b64, dump, load, seq_bytes
 from supervisor.tests.contacts_relay import Mailbox
 from supervisor.tests.test_app_api import write_or_check_fixtures
 from supervisor.tests.test_contacts_link import contacts_python
@@ -82,6 +83,10 @@ class ContactAppCase(unittest.TestCase):
         self.assertEqual(reply["code"], code)
         self.assertTrue(reply["message"])
         return reply["message"]
+
+    def busy_snapshot(self):
+        return patch.object(contacts, "_snapshots", wraps=contacts._snapshots,
+                            side_effect=chain((None,), repeat(DEFAULT)))
 
     def seed(self, state, *, ident="0123456789abcdef", side="invited", pairing=None, reason=None, blocked=False,
              channel=None):
@@ -155,6 +160,26 @@ class Routes(ContactAppCase):
             reply = self.request_json("/open", {"link": example_link(n="Example introduction")})
             self.assertEqual(reply["invitation"], {"from": "Example introduction", "mailbox": ORIGIN})
             self.assertEqual(self.request_json("/open", {"link": example_link()})["invitation"]["from"], None)
+
+    def test_invite_literals_check_embedded_ipv4(self):
+        for ip in ("64:ff9b::a00:1", "::a00:1", "2002:a00:1::", "2001:0:808:808:0:ffff:f5ff:fffe"):
+            with self.subTest(ip=ip):
+                self.refusal("/open", {"link": example_link(f"https://[{ip}]")})
+        origin = "https://[64:ff9b::808:808]"
+        opened = self.request_json("/open", {"link": example_link(origin)})["invitation"]
+        self.assertEqual(opened["mailbox"], origin)
+
+    def test_open_cleans_the_introduction_name(self):
+        for raw, clean in (("  A\n\t \u202eB\u200b\u034f\u00a0C  ", "A B C"), ("\u200b\n", None)):
+            with self.subTest(raw=raw):
+                opened = self.request_json("/open", {"link": example_link(n=raw)})["invitation"]
+                self.assertEqual(opened["from"], clean)
+
+    def test_block_retries_a_busy_snapshot(self):
+        ident = self.seed("active")
+        with self.busy_snapshot():
+            row = self.request_json(f"/{ident}/block", {})["contact"]
+        self.assertEqual(row["state"], "blocked")
 
     def test_edit_block_stop_and_file_modes_through_cli(self):
         ident = self.seed("active")
@@ -408,7 +433,9 @@ class PairingRoutes(ContactAppCase):
         channel = contacts_link.parse_invite(link)["c"]
         remote = self.mailbox.channels[channel]
         remote["keys"]["b"] = self.admin["public"]
-        pairing = {"transport": self.admin, "peer": {"transport": remote["keys"]["a"], "sign": self.admin["public"]},
+        remote["hello"]["a"] = "example hello"
+        pairing = {"transport": self.admin, "peer": {"transport": remote["keys"]["a"], "sign": self.admin["public"],
+                                                    "kem": self.peer._crypto("keys", kind="x25519")["public"]},
                    "epoch": KEY, "signing": self.admin}
         if active:
             remote["confirm"].update(a="peer signature", b="own signature")
@@ -418,7 +445,107 @@ class PairingRoutes(ContactAppCase):
 
     def test_invite_and_compare(self):
         row, _ = self.compare()
-        self.assertEqual(row["expires_at"], app_api.stamp(NOW + 86400))
+        self.assertEqual(row["expires_at"], app_api.stamp(NOW + 85800))
+
+    def test_invite_leaves_ten_minutes_for_clock_skew(self):
+        self.mailbox.clock_offset = -1
+        row = self.local_invite()
+        self.assertEqual(row["expires_at"], app_api.stamp(NOW + 85800))
+
+    def test_compare_polls_past_local_expiry_until_mailbox_expires(self):
+        row, channel = self.compare()
+        deadline = self.mailbox.channels[channel]["expires"]
+        self.mailbox.clock_offset = -30
+        self.now = deadline
+        self.mailbox.seen.clear()
+        self.poll()
+        self.assertEqual((self.state()["state"], self.state()["code"]), ("compare", row["code"]))
+        self.assertEqual([(method, path) for method, path, *_ in self.mailbox.seen],
+                         [("GET", f"/v1/channels/{channel}")])
+        self.now = deadline + 30
+        self.poll()
+        self.assertEqual((self.state()["state"], self.state()["reason"]), ("ended", "expired"))
+
+    def test_waiting_expires_after_one_hour_without_mailbox(self):
+        row, channel = self.compare()
+        self.request_json(f"/{row['id']}/confirm", {"same": True})
+        deadline = self.mailbox.channels[channel]["expires"]
+        self.down = True
+        self.now = deadline + 3599
+        self.assertEqual(self.state()["state"], "waiting")
+        self.poll()
+        self.assertEqual((self.state()["state"], self.state()["reason"]), ("ended", "expired"))
+
+    def test_confirm_retries_a_busy_snapshot(self):
+        ident, _ = self.seed_link(active=False)
+        with self.busy_snapshot():
+            row = self.request_json(f"/{ident}/confirm", {"same": True})["contact"]
+        self.assertEqual(row["state"], "waiting")
+
+    def test_hello_and_confirm_retry_state_conflicts(self):
+        invited = self.local_invite()
+        channel = self.peer.accept_invite(invited["invite"])
+        path = f"/v1/channels/{channel}"
+
+        def not_ready(kind):
+            def refuse(_status, _body):
+                self.mailbox.channels[channel][kind]["a"] = None
+                return 409, {"error": "state"}
+            return refuse
+
+        self.mailbox.hook("PUT", path + "/hello", not_ready("hello"))
+        self.poll()
+        self.assertEqual(self.state()["state"], "compare")
+        self.poll()
+        self.peer.pairing_step(channel)
+        self.mailbox.hook("PUT", path + "/confirm", not_ready("confirm"))
+        waiting = self.request_json(f"/{invited['id']}/confirm", {"same": True})["contact"]
+        self.assertEqual(waiting["state"], "waiting")
+        self.poll()
+        self.peer.confirm(channel, True)
+        self.poll()
+        self.assertEqual(self.state()["state"], "active")
+        for suffix in ("/hello", "/confirm"):
+            first, retry = [raw for method, seen, headers, raw in self.mailbox.seen
+                            if (method, seen) == ("PUT", path + suffix) and headers["X-Shaft-Side"] == "a"]
+            self.assertEqual(first, retry)
+
+    def test_confirm_byte_conflict_ends_as_changed(self):
+        row, channel = self.compare()
+        self.mailbox.channels[channel]["confirm"]["a"] = b64(bytes(64))
+        # A stale status read omits the already stored confirmation.
+        self.mailbox.hook("GET", f"/v1/channels/{channel}", lambda status, body: (status, {**body, "confirm_a": None}))
+        ended = self.request_json(f"/{row['id']}/confirm", {"same": True})["contact"]
+        self.assertEqual((ended["state"], ended["reason"]), ("ended", "changed"))
+
+    def test_relay_sequence_conflict_ends_as_restored(self):
+        ident, channel = self.seed_link()
+        link = contacts._link()
+        self.assertEqual(link.queue_text(channel, "new message"), 1)
+        remote = self.mailbox.channels[channel]
+        remote["slots"]["a"][1] = (b"different stored bytes", self.now)
+        remote["last_put"]["b"] = 1
+        contacts._step(contacts._data()["contacts"][ident], self.now)
+        self.assertEqual((self.state()["state"], self.state()["reason"]), ("ended", "restored"))
+
+    def test_received_signed_sequence_conflict_ends_as_restored(self):
+        row, channel = self.compare()
+        self.request_json(f"/{row['id']}/confirm", {"same": True})
+        self.peer.confirm(channel, True)
+        self.poll()
+        link = contacts._link()
+        self.peer.queue_text(channel, "first message")
+        self.peer.sync(channel)
+        self.assertEqual(link.sync(channel)["received"], 1)
+        with self.peer._db() as db:
+            pairing = load(self.peer._row(db, channel)["pairing"])
+        duplicate = self.peer._crypto("seal_message", side="b", epoch=pairing["epoch"], seq=1,
+                                      plaintext={"t": "text", "body": "different", "at": "2026-12-10T09:00:00Z"},
+                                      kem=pairing["peer"]["kem"], sign=pairing["signing"]["private"])
+        self.mailbox.transform_messages(channel, lambda _items: [dump(duplicate).decode()])
+        contacts._step(contacts._data()["contacts"][row["id"]], self.now)
+        self.assertEqual((self.state()["state"], self.state()["reason"]), ("ended", "restored"))
+        self.assertEqual([msg["body"] for msg in link.status(channel)["messages"]], ["first message"])
 
     def test_decline_locally_and_log_only_ids_and_states(self):
         ident, channel = self.seed_link(active=False)
@@ -560,11 +687,14 @@ class PublicMailbox(unittest.TestCase):
     def test_dns_lookup_is_pinned_and_tls_uses_the_mailbox_name(self):
         public = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
         private = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
-        client = contacts_link.http.client.HTTPSConnection("mailbox.example", timeout=1)
-        client._create_connection = contacts_link._connect_public
+        link = ContactsLink(Path.cwd() / "unused.db")
         with patch.object(socket, "getaddrinfo", side_effect=[public, private]) as dns, \
-                patch.object(socket, "socket") as socket_factory, patch.object(client, "_context") as tls:
-            client.connect()
+                patch.object(socket, "socket") as socket_factory, \
+                patch.object(contacts_link.http.client.ssl, "_create_default_https_context") as context:
+            tls = context.return_value
+            tls.wrap_socket.return_value.makefile.return_value = io.BytesIO(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"ready\":true}")
+            self.assertEqual(link._request(ORIGIN, "GET", "/v1/channels/example"), {"ready": True})
         dns.assert_called_once_with("mailbox.example", 443, type=socket.SOCK_STREAM)
         socket_factory.return_value.connect.assert_called_once_with(("8.8.8.8", 443))
         tls.wrap_socket.assert_called_once_with(socket_factory.return_value, server_hostname="mailbox.example")

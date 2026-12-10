@@ -19,5 +19,8 @@ suite fails in ways that look like real breakage.
    mkdir -p .supervisor
    ```
 
+The Contacts tests also need `.venv-contacts` (the encryption library). Their first run in a worktree installs it with
+`uv`; `SHAFT_CONTACTS_PYTHON` names another interpreter that has it.
+
 Nothing else is needed. Never copy or link `.env`, `instances/` or the real `.supervisor/` into a worktree to run the
 tests: they need none of these, and a test that reaches real data is a bug.

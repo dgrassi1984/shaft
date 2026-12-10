@@ -21,6 +21,7 @@ SCREEN_INTERVAL = 3
 IDLE_INTERVAL = 600
 RECENT_WINDOW = MAX_BACKOFF = 3600
 PRESS_WAIT = 15        # an operator's press waits this long for a mailbox check already running
+COMPARE_EXPIRY_GRACE = 3600
 REASONS = {
     "invitation expired": "expired",
     "invitation already redeemed": "used",
@@ -32,6 +33,8 @@ REASONS = {
     "relay rejected pairing data": "changed",
     "relay transport or confirmation changed": "changed",
     "local state was restored. Pair again.": "restored",
+    "relay message sequence conflict. Pair again.": "restored",
+    "received message sequence conflict. Pair again.": "restored",
     "peer removed": "removed",
 }
 REFUSALS = {
@@ -137,7 +140,7 @@ def _view(contact, row):
         state, reason = "ended", REASONS.get(row["reason"], "lost")
     elif row and row["state"] == "active":
         state = "blocked" if contact.get("blocked") else "active"
-    elif pairing.get("expires", float("inf")) <= time.time() and "confirm" not in pairing:
+    elif time.time() >= pairing.get("expires", float("inf")) + (COMPARE_EXPIRY_GRACE if "epoch" in pairing else 0):
         state, reason = "ended", "expired"
     elif "epoch" in pairing:
         state = "waiting" if "confirm" in pairing else "compare"
@@ -483,7 +486,15 @@ def confirm(ident, same):
 
 
 def _check_state(contact, states, message):
-    row = _row_for(_snapshots() or {}, contact)
+    snapshots = _snapshots()
+    for _ in range(5):
+        if snapshots is not None:
+            break
+        time.sleep(0.02)
+        snapshots = _snapshots()
+    if snapshots is None:
+        raise Refused("Contacts state is busy. Try again.")
+    row = _row_for(snapshots, contact)
     if not row or _view(contact, row)["state"] not in states:
         raise Refused(message)
     return row["channel"]

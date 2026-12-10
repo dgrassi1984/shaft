@@ -1,0 +1,69 @@
+import SHAFTKit
+import Testing
+
+struct ContactsTests {
+    @MainActor
+    @Test func rebuiltPaneLoadsWhilePreviousReadIsCancelled() async {
+        let server = SetupStub()
+        let firstStarted = Gate()
+        let firstReply = Gate()
+        let secondStarted = Gate()
+        let secondReply = Gate()
+        let requests = Probes()
+        let body = #"{"ready":true,"setting_up":false,"can_invite":false,"stopped":false,"contacts":[]}"#
+        server.answer { _ in
+            requests.add()
+            if requests.count == 1 {
+                return .init(200, body, hold: {
+                    firstStarted.open()
+                    await firstReply.wait()
+                })
+            }
+            return .init(200, body, hold: {
+                secondStarted.open()
+                await secondReply.wait()
+            })
+        }
+        let store = ContactsStore(client: APIClient(credential: server.credential, session: server.session))
+        let original = Task { await store.refresh() }
+        await firstStarted.wait()
+        #expect(store.refreshing)
+
+        let cancelOriginal = Task {
+            await secondStarted.wait()
+            original.cancel()
+            firstReply.open()
+            secondReply.open()
+        }
+        await store.refresh()
+        secondStarted.open() // Release the canceller if the rebuilt pane skipped its read.
+        await cancelOriginal.value
+        await original.value
+
+        #expect(server.requests.map(\.path) == ["/app/v1/contacts", "/app/v1/contacts"])
+        #expect(store.response?.ready == true)
+        #expect(store.loadError == nil)
+        #expect(!store.refreshing)
+    }
+
+    @Test func newestInvitationWaitsAndReplacesTheOpenLink() throws {
+        let first = try #require(ContactInvitationLink("shaft://invite#first"))
+        let second = try #require(ContactInvitationLink("shaft://invite#second"))
+        let third = try #require(ContactInvitationLink("shaft://invite#third"))
+        var presentation = ContactInvitationPresentation()
+
+        #expect(!presentation.receive(first, hostAvailable: false))
+        #expect(!presentation.receive(second, hostAvailable: false))
+        #expect(presentation.item == nil)
+        #expect(presentation.receive(second, hostAvailable: true))
+        let shown = try #require(presentation.item)
+        #expect(shown.link == second)
+
+        #expect(presentation.receive(third, hostAvailable: false))
+        presentation.dismiss(shown.id, link: second)
+        #expect(presentation.item?.id == shown.id)
+        #expect(presentation.item?.link == third)
+        presentation.dismiss(shown.id, link: third)
+        #expect(presentation.item == nil)
+    }
+}

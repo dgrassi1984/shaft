@@ -71,12 +71,6 @@ class UnsafeOrigin(ValueError):
     pass
 
 
-def _public_ip(ip):
-    if isinstance(ip, IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return ip.is_global and not ip.is_multicast
-
-
 def _origin(value, allow_http):
     if not isinstance(value, str) or not re.fullmatch(r"https?://[A-Za-z0-9.\[\]:-]+", value):
         raise ValueError("invalid relay origin")
@@ -91,7 +85,7 @@ def _origin(value, allow_http):
         except ValueError:
             pass
         else:
-            if not _public_ip(literal):
+            if not egress.is_public_ip(literal):
                 raise UnsafeOrigin("Contacts mailboxes must use public addresses.")
     return url
 
@@ -119,6 +113,7 @@ def parse_invite(link, *, allow_http=False):
         if (not isinstance(name, str) or len(name) > 60
                 or any(0xD800 <= ord(char) <= 0xDFFF for char in name)):
             raise ValueError("invalid Contacts invitation name")
+        invite["n"] = " ".join(_text(name).split()) or None
     origin = invite["r"]
     if origin != _origin_text(_origin(origin, allow_http)) or page not in (f"{origin}/i", "shaft://invite"):
         raise ValueError("invalid Contacts invitation origin")
@@ -142,8 +137,6 @@ def _connect_public(endpoint, timeout, source_address):
         if isinstance(exc.__cause__, socket.gaierror) or str(exc).startswith("cannot resolve"):
             raise OSError("Contacts mailbox DNS lookup failed") from None
         raise UnsafeOrigin("Contacts mailboxes must use public addresses.") from None
-    if not all(_public_ip(ip_address(address.split("%")[0])) for address in addresses):
-        raise UnsafeOrigin("Contacts mailboxes must use public addresses.")
     for address in addresses:
         family = socket.AF_INET6 if ":" in address else socket.AF_INET
         client = socket.socket(family, socket.SOCK_STREAM)
@@ -294,7 +287,7 @@ class ContactsLink:
                 try:
                     client.request(method, path, body=body or None, headers=headers)
                     response = client.getresponse()
-                    if not (200 <= response.status < 300 or response.status in (401, 410)):
+                    if not (200 <= response.status < 300 or response.status in (401, 409, 410)):
                         raise RelayError(response.status)
                     raw = response.read(RESPONSE_LIMIT + 1)
                 except (OSError, http.client.HTTPException):
@@ -306,11 +299,11 @@ class ContactsLink:
             try:
                 value = load(raw)
             except (ValueError, RecursionError):
-                if response.status in (401, 410):
+                if response.status in (401, 409, 410):
                     raise RelayError(response.status) from None
                 raise ContactsError("Contacts relay returned invalid JSON") from None
-            if response.status == 410:
-                exc = RelayError(410)
+            if response.status in (409, 410):
+                exc = RelayError(response.status)
                 reason = value.get("error") if isinstance(value, dict) else None
                 if isinstance(reason, str):
                     exc.reason = reason
@@ -359,7 +352,8 @@ class ContactsLink:
             row = db.execute("SELECT * FROM channels WHERE handle = ?", (request_id,)).fetchone()
             if row is None:
                 pairing = self._new_pairing(b64(secrets.token_bytes(32)))
-                pairing["expires"] = int(time.time()) + lifetime
+                # The mailbox applies its 24-hour limit using its own clock.
+                pairing["expires"] = int(time.time()) + min(lifetime, 86400 - 600)
                 with db:
                     db.execute("INSERT INTO channels(handle, origin, side, state, pairing) VALUES (?, ?, 'a', 'creating', ?)",
                                (request_id, origin, dump(pairing)))
@@ -552,8 +546,10 @@ class ContactsLink:
         except RelayError as exc:
             if exc.status in (404, 410):
                 self._stop(db, row, self._gone_reason(exc))
-            elif exc.status == 409:
+            elif exc.status == 409 and exc.reason == "conflict":
                 self._retire(db, row, pairing, "relay rejected pairing data")
+            elif exc.status == 409 and exc.reason == "state":
+                return
             raise
         with db:
             self._save(db, row, pairing)

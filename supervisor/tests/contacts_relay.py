@@ -193,8 +193,8 @@ class Mailbox:
             return 200, self._status(channel)
         if method == "PUT" and route in (["hello"], ["confirm"]):
             kind = route[0]
-            if kind == "hello" and (side != "a" or "redeemed" not in channel):
-                return self.error(409, "pairing")
+            if not channel["keys"].get("b") or (kind == "confirm" and channel["hello"]["a"] is None):
+                return self.error(409, "state")
             unb64(value[kind], 64 if kind == "confirm" else None)
             old = channel[kind][side]
             if old is not None and old != value[kind]:

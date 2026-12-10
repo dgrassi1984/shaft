@@ -29,9 +29,11 @@ struct IOSRoot: View {
         .sheet(isPresented: $settings) {
             SettingsView(session: model.session)
                 .environment(model)
-                .modifier(ContactInvitationPresenter(session: model.session, pending: $pendingInvitation))
         }
-        .modifier(ContactInvitationPresenter(session: model.session, pending: $pendingInvitation, enabled: !settings))
+        .modifier(ContactInvitationPresenter(session: model.session, pending: $pendingInvitation,
+                                             enabled: !settings))
+        // A link opened while Settings shows would wait unseen behind it.
+        .onChange(of: pendingInvitation) { _, link in if link != nil { settings = false } }
         // No chats shown (pairing, a server too old, a start that failed): a recording started from Siri or Shortcuts
         // stays in sight, with Stop, over whatever shows instead.
         .modifier(RecordingInset(recorder: recorder, place: $place, active: !showsChats))

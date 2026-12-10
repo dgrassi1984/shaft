@@ -111,7 +111,7 @@ struct ContactDetail: View {
         case .used: "Someone else used the invitation."
         case .declined: "The invitation was declined."
         case .changed: "The codes did not match or a key changed. Someone may have been in the middle."
-        case .restored: "A server was restored from an older copy."
+        case .restored: "A server may have been restored from an older copy. Pair again."
         case .removed: "The other person removed this contact."
         case .lost: "The server lost the connection to this contact."
         case .unknown, nil: "The server did not give a known reason."
