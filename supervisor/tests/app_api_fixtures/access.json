@@ -39,6 +39,7 @@
   "claude_notes": true,
   "reminders": false,
   "event_threads": false,
+  "event_threads_quiet": false,
   "location": false,
   "shortcuts": [
     {

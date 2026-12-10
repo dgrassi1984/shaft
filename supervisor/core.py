@@ -1162,6 +1162,10 @@ def set_event_threads_enabled(name: str, on: bool) -> None:
     _update_tool_settings(name, event_threads=True if on else None)
 
 
+def event_threads_quiet(name: str) -> bool:
+    return _tool_settings(name).get("event_threads_quiet") is True
+
+
 def location_enabled(name: str) -> bool:
     """Whether the operator lets this instance see his location as his iPhone and Mac share it (location.py); off by
     default."""

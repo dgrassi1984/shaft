@@ -121,7 +121,8 @@ struct VoiceSessionOrderTests {
                                    transcriber: PushedTranscriber(), speech: speech, sounds: NoSounds())
         try await session.start()
         #expect(speech.selectedIdentifier == Self.malcolm)
-        #expect(server.requests.map(\.path) == ["/app/v1/voices/example", "/app/v1/voices/example"])
+        let lookups = server.requests.map(\.path).filter { !$0.hasSuffix("/voice/warm") }       // sent beside the lookup
+        #expect(lookups == ["/app/v1/voices/example", "/app/v1/voices/example"])
         await session.end()
     }
 
@@ -199,8 +200,20 @@ struct VoiceSessionOrderTests {
         try await waitFor("the second turn's answer spoken") { speech.said.contains("New words.") }
         try await Task.sleep(for: .milliseconds(300))
         let paths = server.requests.map { $0.path.components(separatedBy: "/").last ?? "" }
-            .filter { $0 != "tundra" }                           // the voices lookup
+            .filter { $0 != "tundra" && $0 != "warm" }           // the voices lookup and the warm-up
         return (speech.said, paths)
+    }
+
+    /// Bug (2026-12-10): the first turn of a voice session waited 8 to 14 s for the instance to be made ready.
+    @Test func openingVoiceModeAsksTheServerToReadyThisConversation() async throws {
+        let server = StubServer { _ in .json(202, "{\"warming\":true}") }
+        let session = VoiceSession(client: server.client, instance: "example", cid: "web-1", instanceName: "Example",
+                                   language: .it, transcriber: PushedTranscriber(), speech: LoggedSpeech(), sounds: NoSounds())
+        try await session.start()
+        try await waitFor("the warm-up asked") {
+            server.requests.contains { $0.path == "/app/v1/chat/example/voice/warm" }
+        }
+        await session.end()
     }
 
     /// Bug: the first turn's send answered after you had talked over it, and its completion started following the

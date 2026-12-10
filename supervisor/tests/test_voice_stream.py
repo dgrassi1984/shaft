@@ -55,6 +55,9 @@ class ScriptApi:
 
     def __init__(self):
         self.requests, self.script, self.written = [], [chunk({"content": "Typed answer."}), chunk({}, "stop"), DONE], {}
+        self.warm_hold = threading.Event()
+        self.warm_finished = threading.Event()
+        self.warm_headers = None
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -64,9 +67,14 @@ class ScriptApi:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.requests.append((self.path, body))
-                if self.path == "/v1/chat/interject":
-                    data = b'{"interjected": true}'
-                    self.send_response(202)
+                if self.path in ("/v1/chat/interject", "/v1/chat/warm"):
+                    warming = self.path.endswith("/warm")
+                    if warming:
+                        fake.warm_headers = self.headers
+                        fake.warm_hold.wait(5)
+                        fake.warm_finished.set()
+                    data = b'{"warming": true}' if warming else b'{"interjected": true}'
+                    self.send_response(200 if warming else 202)
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)
@@ -90,6 +98,7 @@ class ScriptApi:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self):
+        self.warm_hold.set()
         for piece in self.script:
             if isinstance(piece, threading.Event):
                 piece.set()
@@ -159,6 +168,62 @@ class VoiceTest(AppTest):
 
     def user_items(self) -> list[dict]:
         return [i for i in self.get("/app/v1/chat/wisp")["items"] if i["type"] == "user"]
+
+
+class VoiceWarmAdmissionTest(AppTest):
+    def test_voice_off_refuses_warming(self):
+        """Bug guarded: the warm route starts a voice process even though voice is off."""
+        with mock.patch.object(web_chat, "warm_voice") as warm:
+            response = self.api("/app/v1/chat/wisp/voice/warm", "POST", {})
+            self.assertEqual(response.status, 409, response.body)
+            self.assertEqual(json.loads(response.body)["error"]["code"], "refused")
+            warm.assert_not_called()
+
+    def test_warming_missing_main_or_thread_does_not_create_one(self):
+        """Bug guarded: opening voice on an empty Main falls back to another thread or creates a chat."""
+        (self.inst / "wisp/config.env").write_text("VOICE_MODE=on\n")
+        existing = web_chat.new_thread("wisp", ME)
+        with mock.patch.object(web_chat, "warm_voice") as warm:
+            for body in ({}, {"cid": "from"}, {"cid": "web-missing"}):
+                with self.subTest(body=body):
+                    response = self.api("/app/v1/chat/wisp/voice/warm", "POST", body)
+                    self.assertEqual(response.status, 200, response.body)
+                    self.assertEqual(json.loads(response.body), {"warming": False, "why": "there is no open chat"})
+            warm.assert_not_called()
+        self.assertIsNone(web_chat.from_chat("wisp"))
+        self.assertEqual([chat["id"] for chat in web_chat.chats("wisp")], [existing["id"]])
+
+
+class VoiceWarmTest(VoiceTest):
+    def test_opening_voice_returns_before_warming_and_leaves_the_chat_untouched(self):
+        """Bug guarded: opening voice waits for prompt construction, sends a turn or changes the chat."""
+        (self.inst / "wisp/config.env").write_text("VOICE_MODE=on\n")
+        chat = web_chat.new_thread("wisp", ME, "Voice")
+        other = web_chat.new_thread("wisp", ME, "Other")
+        cid = chat["id"]
+        path = self.sup / "web" / "chats" / f"{cid}.json"
+        before = path.read_bytes()
+        api_headers = web_chat._headers(chat)
+        try:
+            response = self.api("/app/v1/chat/wisp/voice/warm", "POST", {"cid": cid})
+            self.assertEqual(response.status, 202, response.body)
+            self.assertEqual(json.loads(response.body), {"warming": True})
+            self.wait_for(lambda: self.fake.warm_headers, what="the warm request")
+            self.assertFalse(self.fake.warm_finished.is_set())
+            self.assertEqual({k: self.fake.warm_headers[k] for k in api_headers}, api_headers)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertIsNone(web_chat.stream_of(cid))
+            self.assertFalse(web_chat.replying(cid))
+            webpush.notify.assert_not_called()
+        finally:
+            self.fake.warm_hold.set()
+        (warm,) = self.fake.bodies("/v1/chat/warm")
+        self.assertEqual(warm["model"], "wisp")
+        self.assertIn(other["id"], warm["messages"][0]["content"])
+        self.sent(self.send(text="spoken", mid="warm-1", voice="1", cid=cid))
+        self.wait_idle(cid)
+        (turn,) = self.fake.bodies()
+        self.assertEqual(warm["messages"], [m for m in turn["messages"] if m["role"] == "system"])
 
 
 # -- C1: the voice flag ------------------------------------------------------------------------------------------------

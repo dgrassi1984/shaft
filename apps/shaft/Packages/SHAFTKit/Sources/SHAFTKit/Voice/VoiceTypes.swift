@@ -27,8 +27,8 @@ public enum VoiceClock {
 
 /// The voice settings. Defaults are the plan's; M3 tunes them from a real session.
 public struct VoiceTuning: Sendable, Equatable, Codable {
-    /// Silence after the transcriber's last final result that ends your turn (with `autoSend`). 0.8 s cut people off
-    /// mid-thought in the car (2026-12-02): pauses to think run longer than that.
+    /// How long you pause before your turn ends (with `autoSend`). 0.8 s cut people off mid-thought in the car
+    /// (2026-12-02): pauses to think run longer than that.
     public var endpointS: TimeInterval
     /// Your turn is sent when you pause (`endpointS`). Off: only Send sends it, however long you pause.
     public var autoSend: Bool
@@ -80,11 +80,29 @@ public struct TranscriptEvent: Sendable, Equatable {
     public var text: String
     public var isFinal: Bool
     public var at: TimeInterval
+    /// The audio it transcribes, from when to when on VoiceClock; nil when the source does not say.
+    public var audio: ClosedRange<TimeInterval>?
+    /// Each piece of `text` (about a word) with when it was said, on VoiceClock; empty when the source does not say
+    /// (a volatile result never does).
+    public var words: [Word]
 
-    public init(text: String, isFinal: Bool, at: TimeInterval) {
+    public struct Word: Sendable, Equatable {
+        public var text: String
+        public var said: ClosedRange<TimeInterval>
+
+        public init(text: String, said: ClosedRange<TimeInterval>) {
+            self.text = text
+            self.said = said
+        }
+    }
+
+    public init(text: String, isFinal: Bool, at: TimeInterval, audio: ClosedRange<TimeInterval>? = nil,
+                words: [Word] = []) {
         self.text = text
         self.isFinal = isFinal
         self.at = at
+        self.audio = audio
+        self.words = words
     }
 }
 

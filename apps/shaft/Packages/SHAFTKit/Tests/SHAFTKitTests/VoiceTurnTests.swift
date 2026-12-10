@@ -33,11 +33,11 @@ private let waitingPhase = "waiting: tundra is pausing its cycle for you (live-2
 
 // MARK: - Scripted inputs (invented text)
 
-private func vol(_ text: String, _ at: TimeInterval) -> VoiceInput {
-    .transcript(TranscriptEvent(text: text, isFinal: false, at: at))
+private func vol(_ text: String, _ at: TimeInterval, _ audio: ClosedRange<TimeInterval>? = nil) -> VoiceInput {
+    .transcript(TranscriptEvent(text: text, isFinal: false, at: at, audio: audio))
 }
-private func fin(_ text: String, _ at: TimeInterval) -> VoiceInput {
-    .transcript(TranscriptEvent(text: text, isFinal: true, at: at))
+private func fin(_ text: String, _ at: TimeInterval, _ audio: ClosedRange<TimeInterval>? = nil) -> VoiceInput {
+    .transcript(TranscriptEvent(text: text, isFinal: true, at: at, audio: audio))
 }
 private func tick(_ at: TimeInterval) -> VoiceInput { .tick(at: at) }
 private func started(_ id: Int, _ at: TimeInterval) -> VoiceInput { .speechStarted(id: id, at: at) }
@@ -157,14 +157,15 @@ struct VoiceTurnTests {
                                            .state(.thinking)])
     }
 
-    @Test func aVolatileResultUnchangedForThreeEndpointsCountsAsFinalAndItsLateFinalIsNotHeardTwice() {
+    @Test func aVolatileResultWithNoNewWordsCountsAsFinalAndItsLateFinalIsNotHeardTwice() {
         var turn = makeTurn()
         _ = turn.handle(.start(at: 0))
         #expect(turn.handle(vol("turn on the lights", 1.0)) == [.state(.userTalking),
                                                                  .showTranscript("turn on the lights")])
         #expect(turn.handle(vol("turn on the lights", 2.0)) == [])     // unchanged: the wait does not restart
-        #expect(turn.handle(tick(3.3)) == [])
-        #expect(turn.handle(tick(3.5)) == [.send(text: "turn on the lights"), .showTranscript(""),
+        #expect(turn.handle(vol("turn on the lights.", 2.5)) == [.showTranscript("turn on the lights.")])   // nor a full stop
+        #expect(turn.handle(tick(2.7)) == [])
+        #expect(turn.handle(tick(2.9)) == [.send(text: "turn on the lights."), .showTranscript(""),
                                            .state(.thinking)])
         // The transcriber's own final for the same words comes late: not a second turn, not a barge-in.
         #expect(turn.handle(fin("Turn on the lights.", 3.6)) == [])
@@ -172,7 +173,88 @@ struct VoiceTurnTests {
         #expect(turn.state == .thinking)
     }
 
-    /// Bug (M2 end-to-end): a stale volatile was sent after endpointS × 3, then the transcriber's late final with the
+    /// Bug (2026-12-10): the transcriber confirms an Italian sentence 2.8 to 4.7 s after its last word, and the end of
+    /// the turn waited for that, then `endpointS` more: every spoken turn left 4.5 to 6 s late. The results below are
+    /// the ones it gave for this sentence, with the times they came.
+    @Test func theTurnEndsFromYourLastWordsNotFromTheTranscribersLateFinal() {
+        var turn = makeTurn(.it, tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), vol("Cosa ho in agenda", 1.1), vol("Cosa ho in agenda oggi pomeriggio", 1.9))
+        let sent = stride(from: 2.0, through: 8.0, by: 0.1).first { at in
+            turn.handle(tick(at)).contains(.send(text: "Cosa ho in agenda oggi pomeriggio"))
+        }
+        #expect(sent.map { $0 <= 4.5 } == true, "\(String(describing: sent))")
+        #expect(turn.handle(fin("Cosa ho in agenda oggi pomeriggio?", 4.9)) == [])
+        #expect(turn.state == .thinking)
+    }
+
+    /// A pause as long as `endpointS` shows as a second more between two volatile results: still your turn.
+    @Test func aPauseToThinkBetweenTwoVolatileResultsDoesNotEndTheTurn() {
+        var turn = makeTurn(.it, tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), vol("Metti la riunione con Marco", 2.0))
+        #expect(turn.handle(tick(4.4)) == [])
+        _ = turn.handle(vol("Metti la riunione con Marco e poi avvisa anche Giulia", 4.45))
+        #expect(turn.handle(tick(6.9)) == [])
+        #expect(turn.handle(tick(7.0)).first == .send(text: "Metti la riunione con Marco e poi avvisa anche Giulia"))
+    }
+
+    /// Bug guarded: sent from its volatile result, a turn whose late final corrects a word ("nove", then "9") was heard
+    /// as new speech: the reply just started was stopped and the same sentence went again.
+    @Test func aLateFinalThatCorrectsATurnAlreadySentIsNotNewSpeech() {
+        var turn = makeTurn(.it)
+        _ = turn.run(.start(at: 0), vol("chiama Marco alle nove", 1.0, 0...2))
+        #expect(turn.handle(tick(2.9)).first == .send(text: "chiama Marco alle nove"))
+        #expect(turn.handle(vol("Chiama Marco alle 9", 3.0, 0...3)) == [])
+        #expect(turn.handle(fin("Chiama Marco alle 9.", 4.0, 0...4)) == [])
+        #expect(turn.state == .thinking)
+        // Speech after that audio is yours again, however much it sounds like it.
+        #expect(turn.handle(fin("Chiama Marco.", 6.0, 5...6)).contains(.showTranscript("Chiama Marco.")))
+    }
+
+    /// Bugs (review, 2026-12-10): a final that corrected the sent turn's last word into two ("Giampaolo", "Gian Paolo")
+    /// left a word that stopped the reply; one that corrected it before the turn went started the wait again.
+    @Test func aFinalsOwnWordTimesTellACorrectionFromNewSpeech() {
+        func words(_ pieces: (String, ClosedRange<TimeInterval>)...) -> [TranscriptEvent.Word] {
+            pieces.map { .init(text: $0.0, said: $0.1) }
+        }
+        var turn = makeTurn(.it)
+        _ = turn.run(.start(at: 0), vol("Avvisa Giampaolo", 2.0, 0...2), tick(3.9))
+        #expect(turn.state == .thinking)
+        #expect(turn.handle(.transcript(TranscriptEvent(
+            text: "Avvisa Gian Paolo.", isFinal: true, at: 5, audio: 0...4.5,
+            words: words(("Avvisa", 0.2...0.8), (" Gian", 0.8...1.1), (" Paolo.", 1.1...1.6))))) == [])
+        #expect(turn.state == .thinking)
+
+        var slow = makeTurn(.it, tuning: VoiceTuning(endpointS: 3))
+        _ = slow.run(.start(at: 0), vol("alle nove", 1.0, 0...1))
+        _ = slow.handle(.transcript(TranscriptEvent(text: "Alle 9.", isFinal: true, at: 3.4, audio: 0...3.4,
+                                                    words: words(("Alle", 0.2...0.5), (" 9.", 0.5...0.9)))))
+        #expect(slow.handle(tick(4.8)) == [])
+        #expect(slow.handle(tick(5.0)).first == .send(text: "Alle 9."))
+    }
+
+    /// Bug (review, 2026-12-10): words said again after a mute, or after the sent ones, were taken for the late result
+    /// of the sent ones: a "basta" did not stop the reply.
+    @Test func theSameWordsSaidAgainAreHeard() {
+        for muted in [false, true] {
+            var turn = makeTurn(.it)
+            _ = turn.run(.start(at: 0), vol("basta", 1.0, 0...1), tick(2.9), draft("Va bene, allora ti racconto.", 3.0), started(1, 3.1))
+            #expect(turn.state == .speaking)
+            if muted { _ = turn.run(.mute(true, at: 3.2), .mute(false, at: 3.4)) }
+            #expect(turn.handle(fin("Basta.", 6.0, 5...6)).contains(.stopReply))
+        }
+    }
+
+    /// Words said after the turn went, in a result that still carries the turn's own: only they are new.
+    @Test func wordsAddedToTheSameResultAfterTheTurnWentAreATurnOfTheirOwn() {
+        var turn = makeTurn(.it)
+        _ = turn.run(.start(at: 0), vol("Chiama Marco alle nove", 1.0, 0...2), tick(2.9))
+        #expect(turn.handle(vol("Chiama Marco alle nove anzi", 3.0, 0...4)).contains(.showTranscript("anzi")))
+        #expect(turn.handle(vol("Chiama Marco alle nove, anzi alle dieci", 3.5, 0...5)) == [.showTranscript("anzi alle dieci")])
+        #expect(turn.handle(tick(5.4)).first == .send(text: "anzi alle dieci"))
+        #expect(turn.handle(fin("Chiama Marco alle nove, anzi alle dieci.", 6.0, 0...6)) == [])
+    }
+
+    /// Bug (M2 end-to-end): a stale volatile was sent after a wait, then the transcriber's late final with the
     /// missing words was taken as new speech and sent whole — the same sentence twice.
     @Test func aLateFinalThatExtendsATurnAlreadySentCountsOnlyItsNewWords() {
         var turn = makeTurn()

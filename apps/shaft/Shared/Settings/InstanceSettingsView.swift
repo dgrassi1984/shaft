@@ -533,6 +533,11 @@ private struct InstanceAccessSection: View {
                 grantToggle("Event threads", symbol: "calendar.badge.clock", grant: "event_threads",
                             isOn: access.eventThreads == true,
                             note: "Each relevant event on its calendars opens as a thread it prepares, a day ahead.")
+                if access.eventThreads == true, let quiet = access.eventThreadsQuiet {
+                    grantToggle("Only when there's something to add", symbol: "text.bubble", grant: "event_threads_quiet",
+                                isOn: quiet,
+                                note: "An event's thread appears once the instance has written something in it.")
+                }
             }
             if access.reminders != nil {
                 grantToggle("Reminders", symbol: "checklist", grant: "reminders", isOn: access.reminders == true,

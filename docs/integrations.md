@@ -369,6 +369,12 @@ asked in the thread, by a supervisor note nobody waits on, for a brief (the peop
 documents, earlier meetings, open points, what to decide), which it sends there with `send_message(conversation=…)`.
 You write in the thread as in any other.
 
+With **Only when there's something to add** on (`shaft event-threads <name> quiet on`), a new event thread
+stays out of the sidebar until the instance sends a message there, the operator writes there, or the operator
+pins it. The instance can read the thread and leave it alone if there is nothing to add. Supervisor notes about
+the event do not reveal it or notify the operator. Turning the option off shows hidden open threads for events
+still to end. Turning Event threads off keeps the quiet setting for the next time Event threads are enabled.
+
 The sidebar lists the upcoming event threads right after the pinned ones, by start, with a calendar mark and the
 start time; once over, a thread joins the rest (by its last update, or on top of them while they are in hand order). A moved event shows its new time and the
 instance is told in the thread; a cancelled or declined one is marked cancelled, and told. `SHAFT_EVENT_THREADS_KEEP_H`

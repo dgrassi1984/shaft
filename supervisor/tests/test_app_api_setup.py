@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from supervisor import (actions, app_api, calendar, cloudllm, core, drive_presets, google, mail, mind, opconfig,
-                        planchannel, setup, shortcuts, web_chat, web_config)
+                        event_threads, planchannel, setup, shortcuts, web_chat, web_config)
 from supervisor.tests.test_app_api import AppTest, write_or_check_fixtures
 from supervisor.tests.test_web import ME
 from supervisor.tests.test_web_local import LocalTest
@@ -149,6 +149,8 @@ class SetupTest(LocalTest):
                 hook()
         if args[0] == "claude-notes":
             core.set_claude_notes(args[1], args[2] == "on")
+        if args[:1] == ["event-threads"] and args[2:3] == ["quiet"]:
+            event_threads.set_quiet(args[1], args[3] == "on")
         if args[0] == "gdrive" and args[2] == "grant":
             core.set_gdrive_grants(args[1], [{"account": args[3], "reach": "all" if "--all" in args else "own"}])
         return True, "done"
@@ -642,7 +644,9 @@ class AccessTest(SetupTest):
         got = self.get("/app/v1/access/wisp")
         self.assertEqual(got, {"instance": "wisp", "folders": [], "folder": None, "browser": {"installed": "1.64.0", "run": True},
                                "web_search": False, "telegram": False, "mail": [], "calendar": [], "drive": [],
-                               "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False, "event_threads": False, "location": False, "shortcuts": [], "shortcuts_available": [],
+                               "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
+                               "event_threads": False, "event_threads_quiet": False,
+                               "location": False, "shortcuts": [], "shortcuts_available": [],
                                "shortcuts_problem": "Shortcuts is not on this computer (macOS only)",
                                "tailnet": {"hosts": [], "not_live": [], "problem": None, "editable": True},
                                "google_accounts": []})
@@ -805,6 +809,14 @@ class AccessTest(SetupTest):
         self.assertTrue(self.get("/app/v1/access/wisp")["claude_notes"])
         self.grant(grant="claude", action="revoke")
         self.assertFalse(self.get("/app/v1/access/wisp")["claude_notes"])
+
+    def test_quiet_grant_and_revoke_leave_event_threads_off_and_return_the_new_field(self):
+        for action, op, enabled in (("grant", "on", True), ("revoke", "off", False)):
+            r = self.grant(grant="event_threads_quiet", action=action)
+            self.assertEqual(r.status, 200, r.body)
+            self.assertEqual(self.verbs()[-1], ["event-threads", "wisp", "quiet", op])
+            self.assertIs(json.loads(r.body)["event_threads_quiet"], enabled)
+            self.assertIs(self.get("/app/v1/access/wisp")["event_threads"], False)
 
     def test_browser_installs_once_and_needs_run(self):
         self.browser_version = None
