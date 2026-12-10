@@ -11,21 +11,51 @@ public enum WatchTurn {
     /// chat. Returns the server's confirmation; throws its refusal or the transport error.
     public static func send(_ text: String, mid: String, to instance: String,
                             client: APIClient) async throws -> SendResponse {
-        try await client.send(instance, OutgoingMessage(mid: mid, text: text, mode: .now, voice: true))
+        try await send(text, mid: mid, to: instance, client: client, mailboxKeyID: nil)
     }
 
-    /// The reply started by a send answered with `chat`: followed to its end. The send starts the reply before it
-    /// answers (§6.1), so a stream with nothing to follow (`409`) means the reply already ended: then it is the last
-    /// message the instance wrote in that chat. Nil only when the chat holds no reply at all.
+    static func send(_ text: String, mid: String, to instance: String, client: APIClient,
+                     mailboxKeyID: String?) async throws -> SendResponse {
+        try await client.send(instance, OutgoingMessage(mid: mid, text: text, mode: .now, voice: true),
+                              mailboxKeyID: mailboxKeyID)
+    }
+
+    /// Follow only the reply associated with this send. A queued or late turn may have to wait for its own reply.
     public static func reply(to mid: String, in instance: String, chat: String?, client: APIClient,
                              fallback: VoiceLanguage) async throws -> WatchReplyPayload? {
-        if let (text, failure) = try await follow(instance, cid: chat, client: client) {
-            return await payload(text, failure: failure, instance: instance, mid: mid, client: client,
-                                 fallback: fallback)
+        let ref = chat == "from" ? ChatRef.from : chat.map(ChatRef.earlier) ?? .current
+        while case .value(let feed, _) = try await client.feed(instance, ref: ref, all: true, watch: false) {
+            let items = feed.content?.items ?? []
+            let turn = items.compactMap { item -> UserItem? in
+                guard case .user(let user) = item, user.mid == mid || user.watchMids?.contains(mid) == true
+                else { return nil }
+                return user
+            }.first
+            let replies = items.compactMap { item -> AssistantItem? in
+                if case .assistant(let reply) = item { return reply }
+                return nil
+            }
+            // Older feeds have only the user mid and turn order. A marked late interjection belongs after
+            // the answer it missed. An unmarked interjection on an older server has no reliable association.
+            let byPosition = turn.flatMap { user in
+                guard !user.interjected || user.after != nil else { return nil as AssistantItem? }
+                return replies.first { $0.k > (user.after ?? user.k) }
+            }
+            if let reply = replies.first(where: { $0.watchMids?.contains(mid) == true })
+                ?? byPosition.flatMap({ $0.watchMids == nil ? $0 : nil }) {
+                return await payload(reply.content, failure: reply.failure?.detail, instance: instance, mid: mid,
+                                     client: client, fallback: fallback)
+            }
+            if feed.reply?.watchMids?.contains(mid) == true, let id = feed.reply?.streamId,
+               let (text, failure) = try await follow(instance, cid: chat, client: client, exactReply: id) {
+                return await payload(text, failure: failure, instance: instance, mid: mid, client: client,
+                                     fallback: fallback)
+            }
+            guard feed.reply != nil, turn != nil || feed.content?.queued.contains(where: { $0.mid == mid }) == true
+            else { return nil }
+            try await Task.sleep(for: .milliseconds(500))
         }
-        guard case .value(let feed, _) = try await client.feed(instance, cid: chat, watch: false),
-              let text = lastWritten(in: feed) else { return nil }
-        return await payload(text, failure: nil, instance: instance, mid: mid, client: client, fallback: fallback)
+        return nil
     }
 
     /// The reply still running in `instance`'s current chat, followed to its end; else the last message the instance
@@ -54,13 +84,14 @@ public enum WatchTurn {
     /// The reply stream to its end: the `answer` text (`""` when it had none) and the `end` event's failure. Nil when
     /// the stream carried no event (`409 not_replying`).
     private static func follow(_ instance: String, cid: String?,
-                               client: APIClient) async throws -> (String, String?)? {
+                               client: APIClient, exactReply: String? = nil) async throws -> (String, String?)? {
         var answer: String?
         var failure: String?
         var events = 0
         // watch: false: the iPhone follows this reply for the watch; its push must still come (the notification the
         // watch mirrors is the fallback when the relay can't deliver).
-        for try await event in client.followReply(instance, cid: cid, watch: false) {
+        for try await event in client.followReply(instance, after: 0, reply: exactReply, cid: cid, watch: false,
+                                                 reconnects: 3, delay: .milliseconds(500), exact: exactReply != nil) {
             events += 1
             switch event.type {
             case .answer: answer = event.text ?? ""

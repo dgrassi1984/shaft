@@ -450,6 +450,7 @@ enum FixtureShape {
         }
         if has("error") { return roundTrip(ErrorBody.self) }
         if has("device", "secret") { return roundTrip(PairResponse.self) }
+        if keys == ["id", "key"] { return roundTrip(MailboxKey.self) }
         if has("push") { return roundTrip(PushRegisterResponse.self) }
         if has("on", "reason", "problem") { return roundTrip(PushStatus.self) }
         if has("unread", "badge") { return roundTrip(SeenResponse.self) }

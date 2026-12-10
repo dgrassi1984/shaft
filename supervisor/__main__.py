@@ -1166,14 +1166,16 @@ def cmd_reminders(target: str | None, action: str | None) -> int:
 
     def show(name: str) -> None:
         c = reminders.counts(name)
+        active = c["open"] + c["undated_open"]
         print(f"{name}: reminders " + ("on" if reminders_enabled(name) else "off")
-              + (f" — {c['open']} active, {c['due']} due" if c["open"] else ""))
+              + (f" — {active} active, {c['due']} due" if active else ""))
 
     if not target:
         for name in instance_names():
             show(name)
         for r in reminders.listing(status="active"):
-            print(f"  {r['id']} [{r['status']}] {r['instance'] or 'operator'}: {r['title']} — fires {r['fire_at']}")
+            when = f"fires {r['fire_at']}" if r["fire_at"] is not None else "no date"
+            print(f"  {r['id']} [{r['status']}] {r['instance'] or 'operator'}: {r['title']} — {when}")
         return 0
     instance_root(target)
     if action:

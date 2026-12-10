@@ -813,8 +813,9 @@ SHORTCUT_INPUT_BYTES = 50_000_000
 _REMINDER_ID = {"type": "string", "description": "the reminder's id (r-YYYYMMDD-xxxxxxxx), from reminder_list"}
 SPECS["reminder_create"] = _spec(
     "reminder_create", "Reminders are for the operator only. Set one for something he must do, decide or be told "
-    "at that moment. When it falls due, the supervisor always notifies him on his devices, puts a note in your inbox "
-    "and wakes you. He may complete, snooze or edit it in the app (reminder_list shows what he did). "
+    "about. Omit due_at for something to do with no set time. It stays in his list and never notifies him. "
+    "Give a time whenever the thing has one. When it falls due, the supervisor notifies him and tells you. "
+    "He may complete, snooze or edit it in the app (reminder_list shows what he did). "
     "Never use reminders for your own follow-ups, such as checking that a job ran, re-reading something later "
     "or tracking your own next steps. Keep those in your goals or notes, or record a commitment with commit_to "
     "when you promised the work. Your cycles pick them up. At most 5 per run and 50 active.",
@@ -823,15 +824,16 @@ SPECS["reminder_create"] = _spec(
                 "(2026-12-01T09:00:00+01:00) or with timezone"},
      "timezone": {"type": "string", "description": "IANA zone for a due_at without offset; default the Mac's"},
      "body": {"type": "string", "description": "details, at most 2000 characters"}},
-    ["title", "due_at"])
+    ["title"])
 SPECS["reminder_list"] = _spec(
     "reminder_list", "List reminders you set for the operator and reminders the operator linked to you. "
-    "Active reminders are ordered by fire time. Finished reminders show who finished them.",
+    "Active reminders with a fire time come first, followed by those with no date. "
+    "Finished reminders show who finished them.",
     {"status": {"type": "string", "enum": ["active", "all", "open", "snoozed", "done", "cancelled"],
                 "description": "default active"}}, [])
 SPECS["reminder_update"] = _spec(
     "reminder_update", "Change the title, body or due time of an active reminder you set for the operator. "
-    "It fires again at the new due time.",
+    "It fires at the new due time. Pass an empty string for due_at to remove the time.",
     {"id": _REMINDER_ID, "title": S, "body": S, "due_at": S, "timezone": S},
     ["id"])
 SPECS["reminder_complete"] = _spec(
@@ -3618,8 +3620,15 @@ class Broker:
     @staticmethod
     def _reminder_line(verb: str, row: dict) -> str:
         when = row["fire_at"]
+        if when is None:
+            return f"Reminder {row['id']} {verb}: {row['title']!r}, no date. The operator is not notified."
         return (f"Reminder {row['id']} {verb}: {row['title']!r}, fires {when}."
                 + (" The operator is notified then." if row["notify_operator"] else ""))
+
+    @staticmethod
+    def _reminder_list_line(row: dict) -> str:
+        when = f"fires {row['fire_at']}" if row["fire_at"] is not None else "no date"
+        return f"- {row['id']} [{row['status']}] {row['title']} — {when}"
 
     def _reminder_list(self, status: str = "active") -> str:
         from . import reminders
@@ -3628,7 +3637,7 @@ class Broker:
             return f"No {status or 'active'} reminders."
         out = []
         for r in rows:
-            line = f"- {r['id']} [{r['status']}] {r['title']} — fires {r['fire_at']}"
+            line = self._reminder_list_line(r)
             line += ", made by the operator" if r["created_by"] == "operator" else ""
             # Made before every reminder notified the operator: it still reaches only you when it falls due.
             line += ", does not notify the operator (an older one)" if not r["notify_operator"] else ""
@@ -4557,12 +4566,11 @@ class ReplayBroker(Broker):
         from . import reminders
         reminders._text(title, "title", reminders.TITLE_CHARS, True)
         reminders._text(body, "body", reminders.BODY_CHARS)
-        at = reminders.parse_time(due_at, timezone or None, self.as_of.astimezone())
-        reminders._check_due(at, self.as_of.astimezone())
+        at = reminders._due_stamp(due_at, timezone or None, self.as_of.astimezone())
         self._tag("simulated: not saved")
         import secrets as _secrets
         row = {"id": f"r-{self.as_of:%Y%m%d}-{_secrets.token_hex(4)}", "title": " ".join(str(title).split()),
-               "fire_at": at.isoformat(timespec="seconds"), "notify_operator": True}
+               "fire_at": at, "notify_operator": True}
         return self._reminder_line("set", row)
 
     def _replay_reminders(self) -> list[dict]:
@@ -4586,7 +4594,7 @@ class ReplayBroker(Broker):
             raise reminders.Refused(f"status must be active, all or one of {', '.join(reminders.STATUSES)}")
         rows = [r for r in self._replay_reminders() if status == "all" or (
             r["status"] in reminders.ACTIVE if status == "active" else r["status"] == status)]
-        return "\n".join(f"- {r['id']} [{r['status']}] {r['title']} — fires {r['fire_at']}" for r in rows) \
+        return "\n".join(self._reminder_list_line(r) for r in rows) \
             or f"No {status} reminders."
 
     def _replay_active(self, id: str) -> dict:   # noqa: A002
@@ -4602,9 +4610,12 @@ class ReplayBroker(Broker):
         return row
 
     def _reminder_update(self, id: str = "", title=None, body=None, due_at=None, timezone: str = "") -> str:  # noqa: A002
+        from . import reminders
         row = self._replay_active(id)
+        if due_at is not None:
+            row = {**row, "fire_at": reminders._due_stamp(due_at, timezone or None, self.as_of.astimezone())}
         self._tag("simulated: not saved")
-        return f"Reminder {row['id']} updated."
+        return self._reminder_line("updated", row)
 
     def _reminder_complete(self, id: str = "", note: str = "") -> str:   # noqa: A002
         from . import reminders

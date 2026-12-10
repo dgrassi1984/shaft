@@ -4,12 +4,15 @@ sending by `mid` once, unread marks and the badge, and every route. It also writ
 decodes (supervisor/tests/app_api_fixtures/, SHAFT_UPDATE_FIXTURES=1 rewrites them)."""
 from __future__ import annotations
 
+import base64
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import os
 import re
 import shutil
 import socket
+import stat
 import tempfile
 import threading
 import time
@@ -20,7 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 from supervisor import apns, app_api, autonomy, commitments, core, dashboard, docs, feedback, messages, metrics, panel, projects, web
-from supervisor import listen_setup, web_chat, web_seen, webpush, reply_links, outcomes
+from supervisor import listen_setup, mailbox, redact, web_chat, web_seen, webpush, reply_links, outcomes
 from supervisor.tests.test_web import HOST, ME, WebTest, live_snap, snap
 
 FIXTURES = Path(__file__).resolve().parent / "app_api_fixtures"
@@ -999,6 +1002,56 @@ class LongPollTest(AppTest):
 
 # -- sending (§6) and the chat's actions (§7) ----------------------------------------------------------------------------
 class SendTest(AppTest):
+    def test_watch_mid_in_closed_chat_does_not_send_twice_after_recent_ids_roll_over(self):
+        self.chat([])
+        first = self.send(text="Original", mid="watch-original", cid=CID)
+        self.assertEqual(first.status, 200, first.body)
+        chat = web_chat.load(CID)
+        chat.update(state="ended", reply=None, mids=[])
+        web_chat.save(chat)
+
+        replay = self.send(text="Duplicate", mid="watch-original")
+        self.assertEqual(replay.status, 200, replay.body)
+        self.assertEqual(json.loads(replay.body)["chat"], CID)
+        self.assertEqual([t["shown"] for t in web_chat.load(CID)["turns"]], ["Original"])
+        self.assertIsNone(web_chat.from_chat("wisp"))
+
+    def test_exact_watch_stream_refuses_a_newer_reply(self):
+        self.chat([], state="replying", reply={"started": "2026-11-03T13:58:40"})
+        relay = web_chat.Relay(CID)
+        relay.watch_mids = ["watch-new"]
+        relay.close_stream("A newer answer.", None)
+        with (mock.patch.dict(web_chat._streams, {CID: relay}),
+              mock.patch.dict(web_chat._relays, {CID: relay})):
+            stream = f"/app/v1/chat/wisp/stream?cid={CID}&reply=old"
+            self.error(self.api(stream + "&exact_reply=1"), 409, "not_replying")
+            response = self.api(stream)
+            self.assertEqual(response.status, 200, response.body)
+            self.assertIn(b"A newer answer.", b"".join(response.stream))
+
+    def test_watch_interjection_missed_by_the_running_reply_belongs_to_the_followup(self):
+        turns = [turn("user", "2026-11-03T13:58:40", "First", mid="watch-first"),
+                 turn("user", "2026-11-03T13:58:50", "Late", mid="watch-late", interjected=True)]
+        self.chat(turns, state="replying", reply={"asked": [0], "turn_start": 1, "interjections": 1})
+        first = web_chat.Relay(CID)
+        first.watch_mids = ["watch-first"]
+        first.upto = 1
+        with mock.patch.dict(web_chat._relays, {CID: first}):
+            web_chat._finish(first, "First answer", [], None, 0)
+        feed = self.get(f"/app/v1/chat/wisp/{CID}")
+        self.assertEqual(feed["items"][1]["mid"], "watch-late")
+        self.assertEqual(feed["items"][1]["after"], 2)
+        self.assertEqual(feed["items"][2]["watch_mids"], ["watch-first"])
+
+        later = web_chat.Relay(CID)
+        later.watch_mids = ["watch-late"]
+        later.upto = 3
+        with mock.patch.dict(web_chat._relays, {CID: later}):
+            self.assertEqual(self.get(f"/app/v1/chat/wisp/{CID}")["reply"]["watch_mids"], ["watch-late"])
+            web_chat._finish(later, "Late answer", [], None, 0)
+        answer = self.get(f"/app/v1/chat/wisp/{CID}")["items"][-1]
+        self.assertEqual((answer["watch_mids"], answer["content"]), (["watch-late"], "Late answer"))
+
     def test_reply_identity_is_stored_once_and_counts_without_a_quote(self):
         ts = datetime.now().isoformat(timespec="seconds")
         self.message(ts, "stable.md", "Keep this?", read=True)
@@ -1518,6 +1571,117 @@ class PushTest(AppTest):
         self.assertEqual(webpush._queue(), queued)
 
 
+class MailboxTest(AppTest):
+    path = "/app/v1/mailbox/key"
+
+    status_path = "/app/v1/mailbox"
+
+    def test_off_by_default_and_can_switch_on_and_off(self):
+        stored = self.sup / "web" / mailbox.FILENAME
+        self.assertEqual(self.get(self.status_path), {"on": False})
+        self.error(self.api(self.path), 404, "off")
+        self.assertFalse(stored.exists())
+        self.error(self.api(self.status_path, method="POST", data={"on": 1}), 400, "bad_request")
+        self.assertEqual(self.get(self.status_path, method="POST", data={"on": True}), {"on": True})
+        self.assertEqual(self.get(self.status_path), {"on": True})
+        key = self.get(self.path)
+        self.assertEqual(self.get(self.status_path, method="POST", data={"on": False}), {"on": False})
+        self.assertFalse(stored.exists())
+        self.error(self.api(self.path), 404, "off")
+        self.get(self.status_path, method="POST", data={"on": True})
+        self.assertNotEqual(self.get(self.path)["key"], key["key"])
+
+    def test_courier_send_refuses_a_disabled_or_rotated_key_without_affecting_ordinary_send(self):
+        self.get(self.status_path, method="POST", data={"on": True})
+        old = self.get(self.path)["id"]
+        self.get(self.status_path, method="POST", data={"on": False})
+        self.error(self.send(mid="watch-off", mailbox_key_id=old), 409, "off")
+        self.assertIsNone(web_chat.from_chat("wisp"))
+
+        self.get(self.status_path, method="POST", data={"on": True})
+        key = self.get(self.path)["id"]
+        self.error(self.send(mid="watch-rotated", mailbox_key_id=old), 409, "off")
+        self.assertIsNone(web_chat.from_chat("wisp"))
+
+        self.assertEqual(self.send(mid="watch-current", mailbox_key_id=key).status, 200)
+        # Disabling the mailbox does not affect a send through the ordinary iPhone road.
+        self.get(self.status_path, method="POST", data={"on": False})
+        self.chat([])
+        self.assertEqual(self.send(mid="watch-iphone", cid=CID).status, 200)
+
+    def test_concurrent_enables_share_one_private_key_and_redact_it(self):
+        stored = self.sup / "web" / mailbox.FILENAME
+        self.assertFalse(stored.exists())
+        ready = threading.Barrier(2)
+
+        def request():
+            ready.wait(timeout=5)
+            return self.api(self.status_path, method="POST", data={"on": True})
+
+        with (mock.patch.object(mailbox, "_replace_key", wraps=mailbox._replace_key) as replace_key,
+              ThreadPoolExecutor(max_workers=2) as pool):
+            first, second = list(pool.map(lambda _: request(), range(2)))
+            replace_key.assert_called_once_with(stored)
+        for response in (first, second):
+            self.assertEqual(json.loads(response.body), {"on": True})
+        first = self.api(self.path)
+        self.assertEqual(first.status, 200)
+        self.assertEqual(first.headers["Cache-Control"], "no-store")
+        key = json.loads(first.body)
+        self.assertEqual(set(key), {"id", "key"})
+        self.assertRegex(key["id"], r"^[0-9a-f]{8}$")
+        self.assertEqual(len(base64.b64decode(key["key"], validate=True)), 32)
+        self.assertEqual(json.loads(stored.read_text()), key)
+        self.assertEqual(stat.S_IMODE(stored.stat().st_mode), 0o600)
+        self.assertEqual(redact.scrub(first.body.decode(), redact.secret_values(env={})),
+                         (json.dumps({"id": key["id"], "key": "[redacted:SHAFT_MAILBOX_KEY]"}), 1))
+
+    def test_requires_native_bearer(self):
+        cookie = self.paired()
+        for path, method in ((self.path, "GET"), (self.status_path, "GET"), (self.status_path, "POST")):
+            data = {"on": True} if method == "POST" else None
+            self.error(self.api(path, method=method, data=data, bearer=False), 401, "unpaired")
+            self.error(self.api(path, method=method, data=data, bearer=False, cookie=cookie), 401, "unpaired")
+            self.error(self.api(path, method=method, data=data, bearer=f"Bearer {cookie.partition('=')[2]}"),
+                       401, "unpaired")
+        self.assertFalse((self.sup / "web" / mailbox.FILENAME).exists())
+
+    def test_unpair_leaves_the_mailbox_off(self):
+        dev, secret = self.pair_app("mac-app", "macos")
+        self.get("/app/v1/unpair", method="POST")
+        other = f"Bearer {dev}.{secret}"
+        self.assertEqual(self.get(self.status_path, bearer=other), {"on": False})
+        self.error(self.api(self.path, bearer=other), 404, "off")
+
+    def test_unpair_replaces_the_key_and_refuses_the_removed_device(self):
+        dev, secret = self.pair_app("mac-app", "macos")
+        other = f"Bearer {dev}.{secret}"
+        self.get(self.status_path, method="POST", data={"on": True})
+        old = self.get(self.path)
+        self.get("/app/v1/unpair", method="POST")
+        self.error(self.api(self.path), 401, "unpaired")
+        new = self.get(self.path, bearer=other)
+        self.assertNotEqual(old["id"], new["id"])
+        self.assertNotEqual(old["key"], new["key"])
+        self.assertEqual(web.unpair("unknown-device"), 0)
+        self.assertEqual(self.get(self.path, bearer=other), new)
+        browser = web.device_from_cookie(self.paired())[0]
+        self.assertEqual(web.unpair(browser), 1)
+        self.assertNotEqual(self.get(self.path, bearer=other)["id"], new["id"])
+
+    def test_a_device_removed_after_bearer_validation_cannot_read_the_replacement(self):
+        self.get(self.status_path, method="POST", data={"on": True})
+        check_bearer = app_api.device
+
+        def unpair_after_check(req):
+            dev = check_bearer(req)
+            web.unpair(dev)
+            return dev
+
+        with mock.patch.object(app_api, "device", side_effect=unpair_after_check):
+            self.error(self.api(self.path), 401, "unpaired")
+
+
 # -- the fixtures the Swift side decodes (§13.5) -------------------------------------------------------------------------
 class FixturesTest(AppTest):
     """Representative answers, serialised by the server itself: SHAFTKit's tests decode every one. A checked-in
@@ -1719,6 +1883,10 @@ class FixturesTest(AppTest):
                 mock.patch.object(web.secrets, "token_urlsafe", return_value="fixture-secret"):
             self.keep("pair", self.get("/app/v1/pair", method="POST", bearer=False,
                                        data={"link": link, "platform": "ios"}))
+        with (mock.patch.object(mailbox.secrets, "token_hex", return_value="01234567"),
+              mock.patch.object(mailbox.secrets, "token_bytes", return_value=bytes(32))):
+            self.get("/app/v1/mailbox", method="POST", data={"on": True})
+            self.keep("mailbox-key", self.get("/app/v1/mailbox/key"))
         self.keep("send", json.loads(self.send(text="Fixture message.", cid=CID).body))
         with mock.patch.object(feedback.secrets, "token_hex", return_value="0" * 24):
             self.keep("feedback-response", self.get("/app/v1/feedback/wisp", method="POST",
@@ -1791,7 +1959,7 @@ class FixturesTest(AppTest):
     def check(self) -> None:
         names = {"idle", "live", "live-partial", "queued", "quotes", "attachments", "sent", "feedback", "failed",
                  "earlier", "ended", "cleared", "instances", "threads", "docs", "doc-comments", "artifacts", "artifact-page", "pin", "push-latest", "errors", "pair", "chats",
-                 "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from"}
+                 "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from", "mailbox-key"}
         self.assertEqual(set(self.out), names)
         write_or_check_fixtures(self, self.out)
 
