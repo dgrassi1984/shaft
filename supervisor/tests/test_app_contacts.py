@@ -1,5 +1,6 @@
 """Contacts app contract and polling, with real link state and a mailbox in process."""
 from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
+import fcntl
 import io
 import json
 import os
@@ -376,6 +377,16 @@ class PairingRoutes(ContactAppCase):
 
     def test_accept_and_compare(self):
         self.compare(accepted=True)
+
+    def test_confirm_waits_for_a_running_mailbox_check(self):
+        """A press while the background check held the link was refused as busy."""
+        ident, _ = self.seed_link(active=False)
+        fd = os.open(self.sup / "contacts" / "links.db.lock", os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        timer = threading.Timer(0.5, os.close, (fd,))
+        timer.start()
+        self.addCleanup(timer.join)
+        self.assertEqual(self.request_json(f"/{ident}/confirm", {"same": True})["contact"]["state"], "waiting")
 
     def test_confirm_waits_for_peer(self):
         ident, channel = self.seed_link(active=False)

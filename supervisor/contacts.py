@@ -20,6 +20,7 @@ PAIR_INTERVAL = 60
 SCREEN_INTERVAL = 3
 IDLE_INTERVAL = 600
 RECENT_WINDOW = MAX_BACKOFF = 3600
+PRESS_WAIT = 15        # an operator's press waits this long for a mailbox check already running
 REASONS = {
     "invitation expired": "expired",
     "invitation already redeemed": "used",
@@ -106,10 +107,10 @@ def _store():
             _write(path / "operator.json", data)
 
 
-def _link(guard=None):
+def _link(guard=None, wait=0):
     link = ContactsLink(_dir() / "links.db")
     link._guard = guard
-    link._wait_for_lock = False
+    link._lock_wait = wait
     return link
 
 
@@ -333,11 +334,11 @@ def _check_work(data, contact):
         raise Refused("Choose an existing instance for this contact.")
 
 
-def _work_link(ident):
+def _work_link(ident, wait=0):
     def guard():
         data = _data()
         _check_work(data, _contact(data, ident))
-    return _link(guard)
+    return _link(guard, wait)
 
 
 def _result(ident):
@@ -363,20 +364,20 @@ def invite(data):
                     and all(item[key] == value for key, value in fields.items())), row)
         row.update(creating=True, **{"from": name})
         store["contacts"][row["id"]] = row
-    _create(row)
+    _create(row, PRESS_WAIT)
     result = _result(row["id"])
     if result:
         _log(row["id"], result["state"])
     return result
 
 
-def _create(contact):
+def _create(contact, wait=0):
     mailbox = _read(_dir() / "mailbox.json")
     if not mailbox or mailbox["origin"] != contact["mailbox"]:
         raise Refused("The mailbox for this invitation is no longer configured.")
     ident = contact["id"]
     try:
-        _work_link(ident).create_invite(mailbox["origin"], mailbox["admin_key"], request_id=ident)
+        _work_link(ident, wait).create_invite(mailbox["origin"], mailbox["admin_key"], request_id=ident)
     except Busy as exc:
         raise Refused(str(exc)) from None
     except UnsafeOrigin as exc:
@@ -410,17 +411,17 @@ def accept(data):
         _check_work(store, row)
         row.update(handle=handle, pending_link=data["link"])
         store["contacts"][row["id"]] = row
-    _accept(row)
+    _accept(row, PRESS_WAIT)
     result = _result(row["id"])
     if result:
         _log(row["id"], result["state"])
     return result
 
 
-def _accept(contact):
+def _accept(contact, wait=0):
     ident = contact["id"]
     try:
-        _work_link(ident).accept_invite(contact["pending_link"])
+        _work_link(ident, wait).accept_invite(contact["pending_link"])
     except Busy as exc:
         raise Refused(str(exc)) from None
     except UnsafeOrigin as exc:
@@ -458,7 +459,7 @@ def confirm(ident, same):
     contact = _contact(_data(), ident)
     channel = _check_state(contact, {"compare", "waiting"}, "There is no code to confirm for this contact.")
     try:
-        _work_link(ident).confirm(channel, same)
+        _work_link(ident, PRESS_WAIT).confirm(channel, same)
     except (Busy, NotPairing) as exc:
         raise Refused(str(exc)) from None
     except UnsafeOrigin as exc:

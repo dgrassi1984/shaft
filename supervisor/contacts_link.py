@@ -209,7 +209,7 @@ def _merge_ranges(*groups):
 
 class ContactsLink:
     _guard = None
-    _wait_for_lock = True
+    _lock_wait = None       # seconds to wait for another process's work; None: as long as it takes
 
     def __init__(self, database, *, crypto_python=None, allow_http=False, timeout=10):
         self.database = Path(database)
@@ -234,10 +234,15 @@ class ContactsLink:
         # SQLite locks the database itself. Hold a separate lock across transactions and HTTP calls.
         lock = self.database.with_name(self.database.name + ".lock")
         with self._private_file(lock) as fd:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | (0 if self._wait_for_lock else fcntl.LOCK_NB))
-            except BlockingIOError:
-                raise Busy("Contacts is busy. Try again shortly.") from None
+            deadline = None if self._lock_wait is None else time.monotonic() + self._lock_wait
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | (0 if deadline is None else fcntl.LOCK_NB))
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise Busy("Contacts is busy. Try again shortly.") from None
+                    time.sleep(0.05)
             if self._guard:
                 self._guard()
             with self._private_file(self.database):
