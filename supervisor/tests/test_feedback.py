@@ -84,6 +84,7 @@ class FeedbackRouteTest(WebTest):
             patch.start()
             self.addCleanup(patch.stop)
         for patch in (mock.patch.object(web_chat, "_docs_now", return_value={}),
+                      mock.patch("supervisor.autonomy.event_wake"),
                       mock.patch.object(web_chat, "_start"),
                       mock.patch.object(web_chat, "log"),
                       mock.patch("supervisor.doc_comments.take_notices", return_value=[]),
@@ -121,6 +122,57 @@ class FeedbackRouteTest(WebTest):
         self.assertEqual(r.status, 200, r.body)
         self.assertEqual(feedback.items()[0]["reply_sha"], feedback.reply_sha("server message"))
         self.assertEqual(feedback.items()[0]["target"], {"kind": "message", "file": "note.md"})
+
+    def test_cycle_feedback_uses_the_stored_text_and_sends_both_thumbs_to_the_inbox(self):
+        self.open()
+        ts = "2026-12-10T09:00:00"
+        day = self.inst / "wisp/memory/episodes/2026-12-10.jsonl"
+        day.parent.mkdir(parents=True)
+        goal = "Check totals " + "g" * 300
+        outcome = "Found the discrepancy " + "o" * 300
+        day.write_text(json.dumps({"kind": "live", "ts": ts, "intent": {"goal": goal},
+                                   "finish": {"what_happened": outcome}}) + "\n")
+        for thumb, emoji, why in (("up", "👍", "good"), ("down", "👎", "wrong")):
+            with self.subTest(thumb=thumb):
+                fid = self.rated(thumb, kind="cycle", ts=ts, reply_text="forged", reply_sha="forged",
+                                 reply_ts="forged")
+                item = feedback.by_target("wisp")[f"cycle:{ts}"]
+                self.assertEqual(item["target"], {"kind": "cycle", "ts": ts})
+                self.assertEqual(item["reply_ts"], ts)
+                self.assertEqual(item["reply_sha"], feedback.reply_sha(f"Goal: {goal}\nWhat happened: {outcome}"))
+                refused = self.post(op="unpend", id=fid)
+                self.assertEqual(refused.status, 409)
+                self.assertIn(b"That feedback is not pending in a chat.", refused.body)
+                sent = self.sent(fid, reason="Check this", kind="chat", ts="forged")
+                self.assertEqual(sent["sent"]["via"], "inbox")
+                note = messages.history()[-1]
+                self.assertIn(f"{emoji} on your cycle of 2026-12-10 09:00", note["text"])
+                self.assertIn(f"(memory/episodes/2026-12-10.jsonl, ts {ts})", note["text"])
+                quote = note["text"].split("«")[1].split("»")[0]
+                self.assertEqual(quote, f"Goal: {goal[:138]}…\nWhat happened: {outcome[:138]}…")
+                self.assertLessEqual(len(quote), 300)
+                self.assertIn(f"What was {why}: Check this.", note["text"])
+                self.assertEqual(note["shown"], f"{emoji} feedback on its cycle of 09:00")
+                self.assertIn(note["text"], (self.inst / "wisp/inbox" / note["file"]).read_text())
+                cleared = self.post(op="clear", id=sent["id"])
+                self.assertEqual(cleared.status, 200, cleared.body)
+                self.assertEqual(feedback.items("wisp"), [])
+        self.assertEqual(len(self.inbox()), 2)
+        self.assertNotIn("pending_feedback", web_chat.load("web-abc"))
+
+    def test_other_instances_cycles_and_bad_timestamps_are_refused(self):
+        ts = "2026-12-10T09:00:00"
+        other = self.inst / "other"
+        (other / "shaft").mkdir(parents=True)
+        (other / ".git").touch()
+        day = other / "memory/episodes/2026-12-10.jsonl"
+        day.parent.mkdir(parents=True)
+        day.write_text(json.dumps({"kind": "sleep", "ts": ts, "content": "other journal"}) + "\n")
+        for invalid in (ts, "2026-12-10T09:01:00", "../other/memory/episodes/2026-12-10"):
+            refused = self.post(op="rate", kind="cycle", ts=invalid, thumb="up")
+            self.assertEqual(refused.status, 409, refused.body)
+            self.assertIn(b"That cycle does not belong to this instance.", refused.body)
+        self.assertEqual(feedback.items(), [])
 
     def test_bad_targets_refused(self):
         for name, fields in [("wisp", dict(kind="chat", cid="web-abc", k="0")),

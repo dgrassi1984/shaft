@@ -15,17 +15,6 @@ final class ChatScreenModel {
         var doc = ""
     }
 
-    /// A thumb that needs its reason: down (What was wrong?) or Send… on a kept one.
-    struct RatingTarget: Identifiable, Equatable {
-        let id = UUID()
-        var k: Int?
-        var file: String?
-        var thumb: String
-        /// The rating to send (Send…), nil for a new thumbs down.
-        var ratingID: String?
-        var reason: String
-    }
-
     enum LatestPill: Equatable {
         case latest
         case newBelow
@@ -208,35 +197,21 @@ final class ChatScreenModel {
 
     // MARK: Ratings (§9)
 
-    /// Thumbs up saves at once; thumbs down asks why first (What was wrong?). A lit thumb tapped again clears it.
     func thumb(_ thumb: String, k: Int? = nil, file: String? = nil, current: Rating?) {
-        if let current, current.thumb == thumb {
-            Task { await chat.clearRating(current.id) }
-            return
-        }
-        if thumb == "up" {
-            Task { await chat.rate(k: k, file: file, thumb: "up") }
-        } else {
-            rating = RatingTarget(k: k, file: file, thumb: "down", ratingID: nil, reason: "")
-        }
+        if let target = ratingActions(k: k, file: file).tap(thumb, current: current) { rating = target }
     }
 
     /// Send… on a kept rating: the sheet with its reason filled in.
     func sendRating(_ current: Rating, k: Int? = nil, file: String? = nil) {
-        rating = RatingTarget(k: k, file: file, thumb: current.thumb, ratingID: current.id, reason: current.reason)
+        rating = ratingActions(k: k, file: file).sending(current)
     }
 
-    /// The reason sheet's answer: `send` delivers it, else it is kept.
-    func finishRating(_ target: RatingTarget, reason: String, send: Bool) async {
-        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        var id = target.ratingID
-        if id == nil {
-            id = await chat.rate(k: target.k, file: target.file, thumb: target.thumb, reason: trimmed.isEmpty ? nil : trimmed)
-        }
-        if send, let id {
-            await chat.sendRating(id, reason: target.ratingID != nil && trimmed != target.reason ? trimmed : nil)
-        }
-        rating = nil
+    private func ratingActions(k: Int?, file: String?) -> RatingActions {
+        RatingActions(
+            rate: { [chat] thumb, reason in await chat.rate(k: k, file: file, thumb: thumb, reason: reason) },
+            clear: { [chat] id in await chat.clearRating(id) },
+            send: { [chat] id, reason in await chat.sendRating(id, reason: reason) }
+        )
     }
 
     // MARK: Retry (§4.4)
