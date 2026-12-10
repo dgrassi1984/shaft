@@ -23,6 +23,8 @@ public final class AppModel {
     public var openMeeting: String?
     /// The reminder a notification tap asked for: the Reminders screen opens on it, then sets this to nil.
     public var openReminder: String?
+    /// The approval a notification tap asked for. The screen consumes it after saving the card to highlight.
+    public var openApproval: String?
     /// The chat on screen while the app is in front (its thread's `cid`, `"from"`, or nil for the current chat), nil
     /// otherwise: a notification about it shows no banner.
     public var visibleChat: ChatTarget?
@@ -116,11 +118,16 @@ public final class AppModel {
         return [.banner, .list, .sound, .badge]
     }
 
-    /// A notification was tapped: open the meeting it is about, else the chat it is about (its thread when it names
-    /// one).
+    /// Open the destination named by a notification tap.
     public func notificationTapped(instance: String?, cid: String? = nil, meeting: String? = nil,
                                    reminder: String? = nil) {
-        if let reminder { openReminder = reminder }
+        notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder, approval: nil)
+    }
+
+    public func notificationTapped(instance: String?, cid: String? = nil, meeting: String? = nil,
+                                   reminder: String? = nil, approval: String?) {
+        if let approval { openApproval = approval }
+        else if let reminder { openReminder = reminder }
         else if let meeting { openMeeting = meeting }
         else if let instance { openChat = ChatTarget(instance: instance, cid: cid) }
     }
@@ -168,6 +175,26 @@ public final class AppModel {
         content.body = reason
         content.sound = .default
         let notification = UNNotificationRequest(identifier: "reminder-failed-" + reminder, content: content, trigger: nil)
+        try? await UNUserNotificationCenter.current().add(notification)
+    }
+
+    public func actOnApprovalNotification(_ approval: String, actionIdentifier: String) async {
+        guard let act = ApprovalNotification.action(actionIdentifier) else { return }
+        let reason: String
+        do {
+            guard let client = session?.store?.client else { throw APIError.notPaired }
+            let changed = try await client.approval(approval, act)
+            guard let failure = changed.failureReason else { return }
+            reason = failure
+        } catch {
+            reason = APIError.from(error)?.message ?? "The request was interrupted. Open Approvals to check it."
+        }
+        let content = UNMutableNotificationContent()
+        content.title = act == .approve ? "Approval failed" : "Decline failed"
+        content.body = reason
+        content.sound = .default
+        content.userInfo["approval"] = approval
+        let notification = UNNotificationRequest(identifier: "approval-failed-" + approval, content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(notification)
     }
 

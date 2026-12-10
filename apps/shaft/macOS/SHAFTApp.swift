@@ -199,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         #endif
         model.registerForRemoteNotifications = { NSApplication.shared.registerForRemoteNotifications() }
-        Task { await ReminderNotification.install() }
+        Task { await ApprovalNotification.install() }
         if MacDevSession.asksForNotifications {
             Task {
                 // APNs may change the token: register at every launch (§11.1).
@@ -254,7 +254,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
-        let instance = NotificationContent.instance(from: userInfo)
+        let instance = NotificationContent.approval(from: userInfo) == nil
+            ? NotificationContent.instance(from: userInfo) : nil
         let cid = NotificationContent.cid(from: userInfo)
         let model = model
         return await MainActor.run { AppModel.presentation(for: instance, cid: cid, visibleChat: model.visibleChat) }
@@ -268,8 +269,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let cid = NotificationContent.cid(from: userInfo)
         let meeting = NotificationContent.meeting(from: userInfo)
         let reminder = NotificationContent.reminder(from: userInfo)
+        let approval = NotificationContent.approval(from: userInfo)
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
+            if let approval, response.notification.request.content.categoryIdentifier == ApprovalNotification.category,
+               ApprovalNotification.action(response.actionIdentifier) != nil {
+                await model.actOnApprovalNotification(approval, actionIdentifier: response.actionIdentifier)
+                return
+            }
             if let reminder, ReminderNotification.action(response.actionIdentifier) != nil {
                 await actOnReminder(reminder, response.actionIdentifier, NotificationContent.reminderAt(from: userInfo))
                 return
@@ -281,7 +288,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return
         }
         await MainActor.run {
-            model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder)
+            model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
+                                    approval: approval)
             // A meeting's or a reminder's shows in the main window's detail pane (MacChats); a chat's opens that chat.
             state.bringForward()
         }

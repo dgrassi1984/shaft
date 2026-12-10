@@ -138,7 +138,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Task {
             // APNs may change the token: register at every launch (§11.1).
             model.registerForRemoteNotifications = { UIApplication.shared.registerForRemoteNotifications() }
-            await ReminderNotification.install()
+            await ApprovalNotification.install()
             if await model.requestNotifications() { application.registerForRemoteNotifications() }
         }
         return true
@@ -176,7 +176,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
-        let instance = NotificationContent.instance(from: userInfo)
+        let instance = NotificationContent.approval(from: userInfo) == nil
+            ? NotificationContent.instance(from: userInfo) : nil
         let cid = NotificationContent.cid(from: userInfo)
         let model = model
         return await MainActor.run { AppModel.presentation(for: instance, cid: cid, visibleChat: model.visibleChat) }
@@ -189,8 +190,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let cid = NotificationContent.cid(from: userInfo)
         let meeting = NotificationContent.meeting(from: userInfo)
         let reminder = NotificationContent.reminder(from: userInfo)
+        let approval = NotificationContent.approval(from: userInfo)
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
+            if let approval, response.notification.request.content.categoryIdentifier == ApprovalNotification.category,
+               ApprovalNotification.action(response.actionIdentifier) != nil {
+                await actOnApproval(approval, response.actionIdentifier)
+                return
+            }
             if let reminder, ReminderNotification.action(response.actionIdentifier) != nil {
                 await actOnReminder(reminder, response.actionIdentifier, NotificationContent.reminderAt(from: userInfo))
                 return
@@ -201,7 +208,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             await sendAnswer(request, instance: instance)
             return
         }
-        await MainActor.run { model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder) }
+        await MainActor.run {
+            model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
+                                     approval: approval)
+        }
+    }
+
+    private func actOnApproval(_ approval: String, _ action: String) async {
+        let background = BackgroundTask(name: "Approval action")
+        let send = Task { await model.actOnApprovalNotification(approval, actionIdentifier: action) }
+        background.onExpiration = { send.cancel() }
+        defer { background.end() }
+        await send.value
     }
 
     private func actOnReminder(_ reminder: String, _ action: String, _ firedFor: String?) async {
