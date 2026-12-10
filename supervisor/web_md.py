@@ -65,7 +65,7 @@ def _anchor(url: str, inner: str) -> str:
 
 def _trim_bare_url(url: str) -> tuple[str, str]:
     tail = ""
-    while url and (url[-1] in ".,;:!?'\"" or (url[-1] == ")" and url.count("(") < url.count(")"))):
+    while url and (url[-1] in ".,;:!?'\"’”»…" or (url[-1] == ")" and url.count("(") < url.count(")"))):
         url, tail = url[:-1], url[-1] + tail
     return url, tail
 

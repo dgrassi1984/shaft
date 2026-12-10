@@ -64,6 +64,7 @@ class NeverMarkupTest(unittest.TestCase):
                          '**Visit** &lt;b&gt;\n(<a href="http://example.com/a(b)?x=1&amp;y=2" '
                          'rel="noopener noreferrer" target="_blank">http://example.com/a(b)?x=1&amp;y=2</a>). '
                          'mailto:a@example.com')
+        self.assertIn('>https://example.com/a</a>”.', web_md.linkify("“https://example.com/a”."))
 
 
 class BlocksTest(unittest.TestCase):

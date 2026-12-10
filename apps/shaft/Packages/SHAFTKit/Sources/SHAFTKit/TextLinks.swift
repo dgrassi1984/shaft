@@ -1,12 +1,13 @@
 import Foundation
 
+/// The web addresses in plain text, found by the rule the web pages use (`web_md.linkify`): a written-out http(s)
+/// address, without the punctuation that ends its sentence. Not NSDataDetector: it misses an address with a user name,
+/// and then every address after it.
 public enum TextLinks {
-    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-    // The detector skips HTTP URLs with user info.
-    private static let userInfo = try? NSRegularExpression(
-        pattern: #"(?i)(?<![\w/@])https?://[^\s/<>?#@]+@[^\s<>]+"#
-    )
+    private static let address = try? NSRegularExpression(pattern: #"(?<![\w/@="'])https?://[^\s<>]+"#,
+                                                          options: .caseInsensitive)
 
+    /// The text unchanged, its addresses as links.
     public static func attributed(_ text: String) -> AttributedString {
         var result = AttributedString(text)
         for (range, url) in matches(in: text) {
@@ -17,57 +18,34 @@ public enum TextLinks {
         return result
     }
 
+    /// The distinct addresses, in order.
     public static func urls(in texts: String...) -> [URL] {
         var seen = Set<URL>()
         return texts.flatMap { matches(in: $0).map(\.url) }.filter { seen.insert($0).inserted }
     }
 
+    /// Where the link goes: its real host, whatever a user name before it says.
     public static func label(for url: URL) -> String {
-        let host = url.host() ?? ""
-        return host.lowercased().hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        let host = url.host(percentEncoded: false) ?? ""
+        let short = host.dropFirst(4)
+        return host.lowercased().hasPrefix("www.") && short.contains(".") ? String(short) : host
     }
 
     private static func matches(in text: String) -> [(range: Range<String.Index>, url: URL)] {
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        let explicit = userInfo?.matches(in: text, range: range) ?? []
-        let detected = (detector?.matches(in: text, range: range) ?? []).filter { match in
-            !explicit.contains { NSIntersectionRange($0.range, match.range).length > 0 }
-        }
-        return (explicit + detected).sorted { $0.range.location < $1.range.location }.compactMap { match in
+        let whole = NSRange(text.startIndex..<text.endIndex, in: text)
+        return (address?.matches(in: text, range: whole) ?? []).compactMap { match in
             guard let range = Range(match.range, in: text) else { return nil }
-            let detectedURL = match.url
-            if let detectedURL {
-                let scheme = detectedURL.scheme?.lowercased()
-                guard scheme == "http" || scheme == "https" else { return nil }
-            }
-            let source = text[range]
-            let trimmed = trimPunctuation(source)
-            let url: URL?
-            if trimmed == source, let detectedURL {
-                url = detectedURL
-            } else {
-                let address = trimmed.lowercased()
-                let prefix = address.hasPrefix("http://") || address.hasPrefix("https://") ? "" : "http://"
-                url = URL(string: prefix + trimmed)
-            }
-            guard let url, let host = url.host(), !host.isEmpty else { return nil }
-            return (trimmed.startIndex..<trimmed.endIndex, url)
+            let found = trimmed(text[range])
+            guard let url = URL(string: String(found)), let host = url.host(), !host.isEmpty else { return nil }
+            return (found.startIndex..<found.endIndex, url)
         }
     }
 
-    private static func trimPunctuation(_ source: Substring) -> Substring {
-        var excessClosings = source.reduce(0) { count, character in
-            if character == ")" { return count + 1 }
-            if character == "(" { return count - 1 }
-            return count
-        }
+    private static func trimmed(_ source: Substring) -> Substring {
         var result = source
-        while let last = result.last {
-            if last == ")", excessClosings > 0 {
-                excessClosings -= 1
-            } else if !".,;:!?'\"".contains(last) {
-                break
-            }
+        while let last = result.last,
+              ".,;:!?'\"’”»…".contains(last)
+                || last == ")" && result.count(where: { $0 == "(" }) < result.count(where: { $0 == ")" }) {
             result = result.dropLast()
         }
         return result

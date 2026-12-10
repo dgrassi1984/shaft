@@ -230,6 +230,7 @@ private struct ReminderRow: View {
                         .tint(Color.brand)
                 }
                 linkControl(links)
+                    .font(.footnote)
                 metadata
                 #if os(iOS)
                 openThreadButton
@@ -313,20 +314,13 @@ private struct ReminderRow: View {
         }
     }
 
+    /// One entry per link, named by its host; links to the same host show their whole addresses.
     private func linkActions(_ links: [URL]) -> some View {
-        let byHost = Dictionary(grouping: links) { TextLinks.label(for: $0).lowercased() }
+        let hosts = links.map { TextLinks.label(for: $0) }
         return ForEach(links, id: \.self) { url in
             let host = TextLinks.label(for: url)
-            let peers = byHost[host.lowercased()] ?? []
-            let path = url.path()
-            let label = if peers.count <= 1 {
-                host
-            } else if peers.contains(where: { $0 != url && $0.path() == path }) {
-                url.absoluteString
-            } else {
-                host + (path.isEmpty ? "/" : path)
-            }
-            openLinkButton(url, title: "Open \(label)")
+            let shared = hosts.count { $0 == host } > 1
+            openLinkButton(url, title: "Open \(shared ? url.absoluteString : host)")
         }
     }
 

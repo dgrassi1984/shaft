@@ -54,7 +54,7 @@ struct NativeChromePinTests {
         let row = source[start.lowerBound..<end.lowerBound]
         #expect(row.contains("Text(TextLinks.attributed(reminder.title))"))
         #expect(row.contains("Text(TextLinks.attributed(body))"))
-        #expect(row.contains("linkControl(links)\n                metadata"))
+        #expect(row.contains("linkControl(links)\n"))
         #expect(row.contains("openURL(url)"))
     }
 

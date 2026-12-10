@@ -33,10 +33,10 @@ struct TextLinksTests {
     }
 
     @Test func onlyWebAddressesWithHostsAreLinked() {
-        let text = "mailto:example@example.com javascript:alert(1) custom://example.invalid? tel:+1-800-555-0100 https:/// www.example.com"
+        let text = "mailto:example@example.com javascript:alert(1) custom://example.invalid? tel:+1-800-555-0100 https:/// HTTPS://www.example.com"
         let linked = TextLinks.attributed(text)
         #expect(String(linked.characters) == text)
-        #expect(linked.runs.compactMap { $0.link?.absoluteString } == ["http://www.example.com"])
+        #expect(linked.runs.compactMap { $0.link?.absoluteString } == ["HTTPS://www.example.com"])
     }
 
     @Test func theLabelUsesTheHostAfterUserInfo() throws {
@@ -45,6 +45,18 @@ struct TextLinksTests {
         #expect(url.absoluteString == "https://bank.com@evil.com")
         #expect(TextLinks.label(for: url) == "evil.com")
         #expect(TextLinks.attributed(text).runs.compactMap(\.link) == [url])
+    }
+
+    /// Bug (found in review, 2026-12-10): NSDataDetector found nothing after an address with a user name.
+    @Test func anAddressWithAUserNameDoesNotHideTheNext() {
+        let urls = TextLinks.urls(in: "https://evil.com@example.com/a then https://example.org/b")
+        #expect(urls.map(\.absoluteString) == ["https://evil.com@example.com/a", "https://example.org/b"])
+    }
+
+    @Test func labelsKeepAHostThatIsOnlyWwwAndCurlyQuotesEndAnAddress() {
+        let urls = TextLinks.urls(in: "“https://www.com”, l’indirizzo https://example.com/a’.")
+        #expect(urls.map(\.absoluteString) == ["https://www.com", "https://example.com/a"])
+        #expect(urls.map(TextLinks.label(for:)) == ["www.com", "example.com"])
     }
 
     @Test func plainTextStaysPlain() {
