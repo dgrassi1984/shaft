@@ -201,7 +201,8 @@ class Routes(ContactAppCase):
                 row = self.request_json()["contacts"][0]
                 self.assertEqual((row["id"], row["state"], row["code"]), (ident, "compare", "922774"))
                 self.screen_tick.assert_called_once_with(interactive=True)
-                self.refusal(f"/{ident}/confirm", {"same": True})
+                with patch.object(contacts, "PRESS_WAIT", 0.1):
+                    self.refusal(f"/{ident}/confirm", {"same": True})
                 self.assertIsNone(child.poll())
             finally:
                 child.stdin.close()
