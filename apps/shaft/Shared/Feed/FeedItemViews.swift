@@ -335,9 +335,14 @@ struct AnswerFooter: View {
                 #endif
                 if rateable {
                     // Always here, on every message and answer: never only on hover or in a menu (2026-11-04).
-                    ThumbButton(thumb: "up", rating: rating, k: k, file: file)
-                    ThumbButton(thumb: "down", rating: rating, k: k, file: file)
-                    if let rating { RatingState(rating: rating, k: k, file: file).padding(.leading, Design.Space.s4) }
+                    ThumbButton(thumb: "up", rating: rating) { screen.thumb("up", k: k, file: file, current: rating) }
+                    ThumbButton(thumb: "down", rating: rating) {
+                        screen.thumb("down", k: k, file: file, current: rating)
+                    }
+                    if let rating {
+                        RatingState(rating: rating) { screen.sendRating(rating, k: k, file: file) }
+                            .padding(.leading, Design.Space.s4)
+                    }
                 }
                 #if os(macOS)
                 // After the thumbs: hidden, they keep their room, which must not open a gap before the thumbs.
@@ -410,13 +415,11 @@ struct HoverActions: View {
 struct ThumbButton: View {
     let thumb: String
     let rating: Rating?
-    let k: Int?
-    let file: String?
-    @Environment(ChatScreenModel.self) private var screen
+    let action: () -> Void
 
     var body: some View {
         let lit = rating?.thumb == thumb
-        Button { screen.thumb(thumb, k: k, file: file, current: rating) } label: {
+        Button(action: action) {
             QuietIcon(symbol: "hand.thumbs\(thumb)\(lit ? ".fill" : "")", colour: lit ? .brand : .textTertiary)
         }
         .buttonStyle(.plain)
@@ -429,9 +432,7 @@ struct ThumbButton: View {
 /// "sent 14:06", "waiting for your next message", or Send… for a rating kept and not sent.
 struct RatingState: View {
     let rating: Rating
-    let k: Int?
-    let file: String?
-    @Environment(ChatScreenModel.self) private var screen
+    let send: () -> Void
 
     var body: some View {
         if let sent = rating.sent {
@@ -439,7 +440,7 @@ struct RatingState: View {
         } else if rating.pending {
             Text("goes with your next message").font(Design.Text.metadata).foregroundStyle(Color.textTertiary)
         } else {
-            Button { screen.sendRating(rating, k: k, file: file) } label: {
+            Button(action: send) {
                 Text("Send…").font(Design.Text.pill).foregroundStyle(Color.brand).quietHitArea()
             }
             .buttonStyle(.plain)

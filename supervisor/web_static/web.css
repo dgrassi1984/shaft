@@ -1003,6 +1003,8 @@ main { container: page / inline-size; }
 
 /* Feedback uses the message's actions and a native dialog, like What's new. */
 .feedback { display: inline-flex; align-items: center; gap: 2px; }
+.cycle-outcome .feedback { flex-wrap: wrap; }
+.cycle-outcome { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 /* On a sent card the thumbs sit in its header, beside Reply on the right, not in the middle of the line. */
 .turn .who .feedback { float: right; margin-left: .25rem; }
 .turn .who .feedback .icon { float: none; margin-left: 0; }

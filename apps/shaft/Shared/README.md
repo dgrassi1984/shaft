@@ -118,3 +118,8 @@ stays as written, and UTC-midnight due dates display as dates in UTC. Claims are
 system's pill. Missing, unreadable and loading states have separate lines. Projects (open ones with their health
 against deadline and budgets, then closed ones with their evidence) sit collapsed above Goals. Goals, improvement plans, and sleep or
 reflection content use `MarkdownText`, the renderer in `Markdown/MarkdownView.swift`.
+
+On servers that support cycle feedback, the list and detail show thumbs for every cycle kind. Thumbs up saves
+immediately. Thumbs down opens the panel's reason sheet, where you can send it, keep it, or cancel. Tap a lit
+thumb to clear the rating. **Send…** opens the reason sheet for a kept rating. Sent ratings show the time and go
+to the instance's inbox for its next cycle.

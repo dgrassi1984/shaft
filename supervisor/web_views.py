@@ -1037,6 +1037,8 @@ def _cycle_day_label(value: str, today: date) -> str:
 
 
 def cycles_page(name: str, plan: dict, days: dict, filt: str, names: list[str], csrf: str) -> Html:
+    from . import feedback
+    ratings = feedback.by_target(name)
     done = []
     today = date.today()
     if days["judge_error"]:
@@ -1059,8 +1061,9 @@ def cycles_page(name: str, plan: dict, days: dict, filt: str, names: list[str], 
                                           (row["delivered"], "sent to you")] if show]
             body.append([link(f"/i/{q(name)}/transcripts?ts={q(row['id'])}", row["ts"][11:16]),
                          h('<span class="clip wrap">{goal}</span>', goal=goal),
-                         _cycle_outcome(kind, row["verdict"], row["claim"]), " · ".join(tags)])
-        done.append(table(["Time", "Goal", "Outcome", "Tags"], body, cls="cycles-done"))
+                         _cycle_outcome(kind, row["verdict"], row["claim"]), " · ".join(tags),
+                         _feedback_buttons(name, {"kind": "cycle", "ts": row["id"]}, ratings)])
+        done.append(table(["Time", "Goal", "Outcome", "Tags", "Feedback"], body, cls="cycles-done"))
     if not days["days"]:
         done.append(h('<p class="dim">{empty}</p>',
                       empty="no cycles match this filter" if filt else "no cycles yet"))
@@ -1074,9 +1077,11 @@ def cycles_page(name: str, plan: dict, days: dict, filt: str, names: list[str], 
 
 
 def cycle_page(name: str, cycle: dict, names: list[str], csrf: str) -> Html:
+    from . import feedback
     back = link(f"/i/{q(name)}/transcripts", "← Cycles")
     raw = link(f"/i/{q(name)}/transcript?id={q(cycle['where'])}", "Raw transcript")
     kind = cycle["kind"]
+    thumbs = _feedback_buttons(name, {"kind": "cycle", "ts": cycle["id"]}, feedback.by_target(name))
     planned = cycle["planned"]
     goal = _cycle_top_value(planned.get("goal")) if planned else None
     body = [h('<p>{back} · {raw}</p><h2 class="wrap">{title}</h2><p class="dim">{ts}</p>',
@@ -1085,6 +1090,7 @@ def cycle_page(name: str, cycle: dict, names: list[str], csrf: str) -> Html:
     run_fields = [("Tool calls", "tool_calls"), ("Ended by", "ended_by")]
     if kind != "cycle":
         content = cycle["content"]
+        body.append(h('<p class="cycle-outcome">{feedback}</p>', feedback=thumbs))
         body.append(section("Content", markdown(content) if content else h('<p class="dim">no content recorded</p>')))
         details = rows([(label, _cycle_value(did[key])) for label, key in run_fields])
     else:
@@ -1092,7 +1098,8 @@ def cycle_page(name: str, cycle: dict, names: list[str], csrf: str) -> Html:
         judge = result["judge"]
         nxt = left["next_action"]
         verdict = judge["verdict"] if judge else None
-        body.append(h('<p>{outcome}</p>', outcome=_cycle_outcome(kind, verdict, result["claim"])))
+        body.append(h('<p class="cycle-outcome">{outcome}{feedback}</p>',
+                      outcome=_cycle_outcome(kind, verdict, result["claim"]), feedback=thumbs))
         if happened := _cycle_top_value(did["what_happened"]):
             body.append(section("What happened", h('<p class="wrap">{text}</p>', text=happened)))
         if judge:
@@ -1842,11 +1849,11 @@ def _feedback_buttons(name: str, target: dict, ratings: dict) -> Html:
 
 
 def _thumbs(name: str, target: dict, item: dict | None) -> Html:
-    """The thumbs on a reply or a message, lit as its rating (a feedback item, or web_chat.build's `rating`) has it."""
+    """The thumbs on a reply, message or cycle, lit according to its rating."""
     from . import feedback
     item = item or {}
     fields = ({"kind": "chat", "cid": target["chat"], "k": target["k"]} if target["kind"] == "chat"
-              else {"kind": "message", "file": target["file"]})
+              else target)
     return h('<span class="feedback" data-feedback-name="{n}" data-feedback-target="{target}" '
              'data-feedback-id="{id}" data-feedback-reason="{reason}" data-feedback-thumb="{thumb}">{buttons}{send}</span>',
              n=name, target=json.dumps(fields), id=item.get("id", ""), reason=item.get("reason", ""),

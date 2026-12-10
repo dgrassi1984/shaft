@@ -1758,7 +1758,7 @@ def cmd_trial(args) -> int:
 
 def cmd_feedback(name: str | None, days: int | None) -> int:
     """Show current operator ratings without delivering them to an instance."""
-    from . import feedback, web_chat
+    from . import cycles, feedback, web_chat
     if name is not None and name not in instance_names():
         print(f"no instance named {name!r}", file=sys.stderr)
         return 1
@@ -1770,13 +1770,17 @@ def cmd_feedback(name: str | None, days: int | None) -> int:
         print("No feedback.")
         return 0
     logged = None
-    print("When | Instance | Thumb | Sent | Reply | Reason")
+    print("When | Instance | Thumb | Sent | Text | Reason")
     for row in rows:
         target, text = row["target"], "(gone)"
         if target["kind"] == "chat":
             chat = web_chat.load(target["chat"])
             if chat and chat["instance"] == row["instance"] and target["k"] < len(chat["turns"]):
                 text = chat["turns"][target["k"]].get("content") or "(gone)"
+        elif target["kind"] == "cycle":
+            record = cycles.cycle(row["instance"], target["ts"])
+            if record is not None:
+                text = cycles.rating_text(record)
         else:
             if logged is None:
                 logged = messages.history()
