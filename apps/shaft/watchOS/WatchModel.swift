@@ -2,8 +2,7 @@ import Foundation
 import Observation
 import WatchConnectivity
 
-/// What the watch app knows and does. Everything goes through the iPhone (WatchProtocol.swift): the watch has no
-/// network of its own and holds no credential.
+/// The watch records locally. Its conversations and recording transfers go through the iPhone (WatchProtocol.swift).
 @MainActor
 @Observable
 final class WatchModel: NSObject {
@@ -25,17 +24,28 @@ final class WatchModel: NSObject {
     private(set) var loadingList = false
     private(set) var phase: [String: Phase] = [:]
     let speaker = WatchSpeaker()
+    let meetings = WatchMeetings()
 
     /// The last message sent to each instance, kept for Retry: the same `mid`, so a retry never sends twice.
     private var lastSent: [String: (text: String, mid: String)] = [:]
 
     func activate() {
+        meetings.scan()
         guard WCSession.isSupported() else {
             listProblem = "This watch can't talk to an iPhone."
             return
         }
         WCSession.default.delegate = self
         WCSession.default.activate()
+    }
+
+    /// watchOS woke the app for something the iPhone queued (a receipt, a reply): stay until it is taken.
+    func receiveInBackground() async {
+        activate()
+        for _ in 0..<40 where WCSession.default.activationState != .activated || WCSession.default.hasContentPending {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        }
+        await Task.yield()
     }
 
     func phase(of instance: String) -> Phase { phase[instance] ?? .idle }
@@ -61,6 +71,19 @@ final class WatchModel: NSObject {
     /// The instance a Debug run opened by itself (`SHAFT_WATCH_SAY`), for the list to show.
     private(set) var devOpen: String?
 
+    private(set) var devMeetingOpen = false
+
+    /// `SHAFT_WATCH_RECORD=<seconds>` opens Meetings and uses the Record button's path. Zero leaves it running.
+    func runDevRecordingIfAsked() async {
+        guard !devMeetingOpen, let raw = ProcessInfo.processInfo.environment["SHAFT_WATCH_RECORD"],
+              let seconds = Int(raw), seconds >= 0 else { return }
+        devMeetingOpen = true
+        await meetings.start(stopping: speaker)
+        guard seconds > 0, let started = meetings.started else { return }
+        do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+        if meetings.started == started { meetings.stop() }
+    }
+
     /// `SHAFT_WATCH_SAY=<text>` (Debug builds, `SIMCTL_CHILD_SHAFT_WATCH_SAY` through simctl): open the first instance
     /// and send that text as if dictated, once. A simulator's dictation sheet can't be driven from a script; the rest
     /// of the turn (the iPhone's send, the reply pushed back, the speech) is the real path.
@@ -68,7 +91,7 @@ final class WatchModel: NSObject {
     /// Store screenshot (AppStore/take-screenshots.sh).
     private func runDevTurnIfAsked() {
         let environment = ProcessInfo.processInfo.environment
-        guard devOpen == nil, let first = instances.first else { return }
+        guard !devMeetingOpen, devOpen == nil, let first = instances.first else { return }
         if let say = environment["SHAFT_WATCH_SAY"], !say.isEmpty {
             devOpen = first
             send(say, to: first)
@@ -130,7 +153,7 @@ final class WatchModel: NSObject {
             return
         }
         phase[reply.instance] = .reply(reply)
-        speaker.speak(reply)
+        if !meetings.recordingAudio { speaker.speak(reply) }
     }
 
     private func ask(_ request: WatchRequest, then: @escaping @MainActor (WatchAnswer) -> Void) {
@@ -159,7 +182,10 @@ extension WatchModel: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState,
                              error: (any Error)?) {
         Task { @MainActor in
-            if activationState == .activated { self.refreshInstances() }
+            if activationState == .activated {
+                self.meetings.scan()
+                self.refreshInstances()
+            }
         }
     }
 
@@ -170,13 +196,29 @@ extension WatchModel: WCSessionDelegate {
         }
     }
 
+    nonisolated func sessionCompanionAppInstalledDidChange(_ session: WCSession) {
+        Task { @MainActor in self.meetings.scan() }
+    }
+
+    nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: (any Error)?) {
+        guard let metadata = fileTransfer.file.metadata, let transfer = WatchMeetingTransfer(metadata) else { return }
+        let message = error?.localizedDescription
+        Task { @MainActor in self.meetings.transferFinished(name: transfer.name, error: message) }
+    }
+
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        guard let reply = WatchReplyPayload(message) else { return }
-        Task { @MainActor in self.received(reply) }
+        receive(message)
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        guard let reply = WatchReplyPayload(userInfo) else { return }
-        Task { @MainActor in self.received(reply) }
+        receive(userInfo)
+    }
+
+    private nonisolated func receive(_ dictionary: [String: Any]) {
+        if let receipt = WatchMeetingReceipt(dictionary) {
+            Task { @MainActor in self.meetings.received(receipt) }
+        } else if let reply = WatchReplyPayload(dictionary) {
+            Task { @MainActor in self.received(reply) }
+        }
     }
 }

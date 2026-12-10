@@ -304,6 +304,7 @@ targets:
     platform: iOS
     sources:
       - path: iOSTests
+      - path: iOS/Meetings/DeviceMeetingCapture.swift
       - path: iOS/Meetings/IOSMeetingAudio.swift
       - path: iOS/Meetings/IOSMeetingRecorder.swift
       - path: Packages/SHAFTKit/Tests/SHAFTKitTests/StubServer.swift
@@ -440,10 +441,9 @@ targets:
       properties:
         keychain-access-groups: [$(SHAFT_KEYCHAIN_GROUP)]
 
-  # The Apple Watch app: talk to an instance from the wrist. watchOS runs no VPN, so the watch can't reach the server
-  # on the tailnet: it holds no credential and asks the iPhone app (iOS/WatchRelay.swift) over WatchConnectivity.
-  # The message types are SHAFTKit's WatchProtocol.swift, compiled in as a file (SHAFTKit itself is not built for
-  # watchOS). Its version is stamped as the iPhone app's: iOS refuses a companion watch app whose version differs.
+  # The Apple Watch app records the watch microphone and hands the file to the iPhone app over WatchConnectivity.
+  # Its conversations use the same relay: the watch holds no server credential. It compiles the shared capture and
+  # Foundation files directly. The iPhone and watch versions match so iOS accepts the embedded app.
   SHAFT-watchOS:
     type: application
     platform: watchOS
@@ -451,6 +451,10 @@ targets:
     sources:
       - path: watchOS
         excludes: ["**/*.md"]
+      - path: iOS/Meetings/DeviceMeetingCapture.swift
+      - path: iOS/Meetings/IOSMeetingAudio.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Meetings/MeetingSidecar.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchMeetingPending.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchProtocol.swift
       # The shared catalog's AppIcon has a watchOS image (watch-1024.png, opaque): App Store Connect refuses an upload
       # whose watch app names no CFBundleIconName.
@@ -467,6 +471,8 @@ targets:
         # HTTPS and Keychain use only the operating system's exempt encryption.
         ITSAppUsesNonExemptEncryption: false
         CFBundleDisplayName: SHAFT
+        NSMicrophoneUsageDescription: SHAFT uses the microphone to record in-person meetings on your Apple Watch.
+        UIBackgroundModes: [audio]
         WKApplication: true
         WKCompanionAppBundleIdentifier: $(SHAFT_BUNDLE_PREFIX).shaft
     postBuildScripts:

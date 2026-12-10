@@ -145,3 +145,56 @@ public struct WatchReplyPayload: Equatable, Sendable {
         failure = dictionary["failure"] as? String
     }
 }
+
+/// Metadata on the audio file the watch sends to the iPhone with `WCSession.transferFile`.
+public struct WatchMeetingTransfer: Equatable, Sendable {
+    public static let kind = "shaft.watch.meeting"
+    public let name: String
+    public let sidecar: Data
+
+    public init(name: String, sidecar: Data) {
+        self.name = name
+        self.sidecar = sidecar
+    }
+
+    public var dictionary: [String: Any] {
+        ["kind": Self.kind, "name": name, "sidecar": sidecar]
+    }
+
+    public init?(_ dictionary: [String: Any]) {
+        guard dictionary["kind"] as? String == Self.kind, let name = dictionary["name"] as? String,
+              Self.isAudioName(name), let sidecar = dictionary["sidecar"] as? Data else { return nil }
+        self.init(name: name, sidecar: sidecar)
+    }
+
+    static func isAudioName(_ name: String) -> Bool {
+        name.hasSuffix(".caf") && !name.hasPrefix(".") && !name.contains("..")
+            && !name.contains("/") && !name.contains("\\") && !name.utf8.contains(0)
+    }
+}
+
+/// The iPhone app saved the recording locally, or says why it could not. Only success releases the watch's copy.
+public struct WatchMeetingReceipt: Equatable, Sendable {
+    public static let kind = "shaft.watch.meeting.receipt"
+    public let name: String
+    public let error: String?
+
+    public init(name: String, error: String? = nil) {
+        self.name = name
+        self.error = error
+    }
+
+    public var dictionary: [String: Any] {
+        var out: [String: Any] = ["kind": Self.kind, "name": name]
+        if let error { out["error"] = error }
+        return out
+    }
+
+    public init?(_ dictionary: [String: Any]) {
+        guard dictionary["kind"] as? String == Self.kind, let name = dictionary["name"] as? String,
+              WatchMeetingTransfer.isAudioName(name) else { return nil }
+        let error = dictionary["error"] as? String
+        guard dictionary["error"] == nil || error != nil else { return nil }
+        self.init(name: name, error: error)
+    }
+}

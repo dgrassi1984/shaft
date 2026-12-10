@@ -16,7 +16,7 @@ the web service's JSON API, `/app/v1` ([app-api.md](../../docs/app-api.md)), ove
 | `macOSTests/` | `SHAFTMacTests`: the Mac's Markdown text (`MarkdownAttributed`) and its text views' menu items, with no window |
 | `NotificationService/` | the extension both platforms build: it fetches the notification's body |
 | `MeetingWidgets/` | the iOS extension for the meeting Live Activity and recording controls |
-| `watchOS/` | the Apple Watch app: talk to an instance from the wrist, through the iPhone app (below) |
+| `watchOS/` | the Apple Watch app: record meetings on the watch and talk to instances through the iPhone (below) |
 | `DevServer/` | `fixture_server.py`: the real `/app/v1` over throwaway data, to drive the apps without the live service (below) |
 | `ScreenshotTests/` | `SHAFTScreenshots`: a UI test that drives the iOS demo and writes the App Store screenshots ([AppStore/README.md](AppStore/README.md)) |
 | `AppStore/` | the App Store listing: text, screenshots, the support and privacy pages, and the scripts that make them |
@@ -362,10 +362,17 @@ back with its language, the instance's voice for it and the sentences to speak. 
 message and gives it a short while; a reply that outlasts it still comes as the usual notification, and opening the
 instance on the watch again fetches it (`latest`).
 
+**Record Meeting** uses the watch microphone, even with no iPhone connection. The watch keeps the recording
+until the iPhone app confirms it saved it. The iPhone then uploads it to the paired server.
+[Record on Apple Watch](../../docs/meetings.md#record-on-apple-watch).
+
 The iPhone Air simulator is paired with an Apple Watch simulator (`xcrun simctl list pairs`). The iOS build embeds the
 watch app; install it on both and launch the iPhone app first. The watch's dictation sheet can't be scripted, so a Debug
 build takes the first turn from `SHAFT_WATCH_SAY` (through simctl, `SIMCTL_CHILD_SHAFT_WATCH_SAY`): it opens the first
 instance and sends that text as if dictated; `SHAFT_WATCH_OPEN=1` opens the first instance without sending anything.
+`SHAFT_WATCH_RECORD=<seconds>` opens Meetings and starts recording through the same path as **Record**.
+It stops after that many seconds. Use `0` to leave it recording. The simulators do not carry `transferFile`, so a
+recording stays on the simulated watch: the hand-over to the iPhone needs real devices.
 
 ```bash
 # Working directory: apps/shaft/, after the iOS simulator build above; the iPhone app paired with the fixture server

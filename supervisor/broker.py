@@ -1120,6 +1120,8 @@ class Broker:
         self.token = secrets.token_hex(16)
         self._project_charges = []
         self.calls = 0
+        self.begun = False                      # the run asked for a model answer, or a tool but `record`, which only
+                                                # reads and which a sleep's preparation asks (runner._unbegun)
         self.counts: dict[str, int] = {}
         self.thread_reads: dict[str, tuple[int, str]] = {}   # thread id -> what read_thread saw (web_chat.thread_mark)
         self.channel = None
@@ -1251,6 +1253,8 @@ class Broker:
             def do_POST(self):
                 if not self._authorised():
                     return
+                if self.path != "/tools/record":
+                    broker.begun = True
                 broker._observe_ledger()   # before serving: a row written by the step that led here is copied (#21)
                 from . import ledger
                 token = ledger.charges.set(broker._project_charges)
