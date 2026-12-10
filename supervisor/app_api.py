@@ -104,6 +104,10 @@ def _reply(reply: dict | None) -> dict | None:
     return reply and {**reply, "started": stamp(reply["started"])}
 
 
+def _card_json(card: dict) -> dict:
+    return {**card, **{key: stamp(card[key]) for key in ("created", "updated", "closed_at")}}
+
+
 def to_json(model: dict) -> dict:
     """A chat's model (web_chat.build) as the apps get it (§4.2): its times stamped (stamp), each file's `path` made
     its URL (file_url)."""
@@ -114,6 +118,8 @@ def to_json(model: dict) -> dict:
     if out["chat"]:
         out["chat"].update(created=stamp(out["chat"]["created"]), ended=stamp(out["chat"]["ended"]),
                            cleared=stamp(out["chat"]["cleared"]))
+    if "cards" in out:
+        out["cards"] = [_card_json(card) for card in out["cards"]]
     for it in out["items"]:
         it["ts"] = stamp(it["ts"])
         if it.get("answer"):
@@ -603,22 +609,54 @@ def _chats(req: Request, n: str) -> Response:
 
 
 # -- sending (§6) and the chat's actions (§7) -------------------------------------------------------------------------
+def _card_action(name: str, data: dict) -> dict:
+    from . import pinned_cards, web_chat
+    cid, card_id, op = (_str(data, key) for key in ("cid", "id", "op"))
+    if not cid or not pinned_cards.ID.fullmatch(card_id) or op not in ("close", "reopen"):
+        raise Refusal(400, "bad_request", "Send a chat cid, a card id and op close or reopen.")
+    with web_chat._inst_lock(name):
+        chat = _chat_of(name, cid)
+        with web_chat._lock(chat["id"]):
+            chat = _chat_of(name, chat["id"])
+            if chat["state"] == "ended":
+                raise Refusal(409, "refused", "That thread has ended.")
+            try:
+                card = (pinned_cards.close(name, chat["id"], card_id, "operator") if op == "close"
+                        else pinned_cards.reopen(name, chat["id"], card_id))
+            except pinned_cards.Refused as e:
+                if str(e).startswith("no card with id "):
+                    raise Refusal(404, "not_found", str(e)) from None
+                raise Refusal(409, "refused", str(e)) from None
+    with web_chat.chat_saved:
+        web_chat.chat_saved.notify_all()
+    return card
+
+
+def _card(req: Request, n: str) -> Response:
+    return _json(200, {"card": _card_json(_card_action(n, _body(req)))})
+
+
 def quote_text(text: str, quotes: list[dict]) -> str:
     """The ↩ Reply cards made into the message, exactly as the web's composer writes them (web.js quoteText and
-    takeQuote), so both clients send the same text: each quote's lines as "> " lines (with "> (from notes/docs/<doc>)"
-    first when it was quoted from a document), its answer after it; when any is answered the text goes first, else
+    takeQuote), so both clients send the same text: each quote's lines as "> " lines (with where it is from first, when
+    quoted from a document or a pinned card), its answer after it; when any is answered the text goes first, else
     last; the non-empty pieces joined by a blank line."""
     if not quotes:
         return text
     pairs, answered = [], False
     for q in quotes:
-        quoted = (f"> (from notes/docs/{q['doc']})\n" if q["doc"] else "") + "\n".join(
-            f"> {line}".rstrip() for line in re.split(r"\r?\n", q["quote"].strip()))
+        quoted = _quote_lines(q)
         answer = q["answer"].strip()
         pairs.append(f"{quoted}\n\n{answer}" if answer else quoted)
         answered = answered or bool(answer)
     rest = text.strip()
     return "\n\n".join(p for p in ([rest, *pairs] if answered else [*pairs, rest]) if p)
+
+
+def _quote_lines(q: dict) -> str:
+    source = q.get("source") or (f"from notes/docs/{q['doc']}" if q.get("doc") and not q.get("card") else "")
+    return (f"> ({source})\n" if source else "") + "\n".join(
+        f"> {line}".rstrip() for line in re.split(r"\r?\n", q["quote"].strip()))
 
 
 def _quotes(raw: str) -> list[dict]:
@@ -627,10 +665,33 @@ def _quotes(raw: str) -> list[dict]:
     except ValueError:
         quotes = None
     if not isinstance(quotes, list) or not all(
-            isinstance(q, dict) and all(isinstance(q.get(k, ""), str) for k in ("quote", "answer", "doc"))
+            isinstance(q, dict) and all(isinstance(q.get(k, ""), str) for k in ("quote", "answer", "doc", "card"))
             and isinstance(q.get("quote"), str) for q in quotes):
-        raise Refusal(400, "bad_request", "quotes is a JSON list of {quote, answer, doc}.")
-    return [{"quote": q["quote"], "answer": q.get("answer", ""), "doc": q.get("doc", "")} for q in quotes]
+        raise Refusal(400, "bad_request", "quotes is a JSON list of {quote, answer, doc, card}.")
+    return [{key: q.get(key, "") for key in ("quote", "answer", "doc", "card")} for q in quotes]
+
+
+def _resolve_card_quotes(name: str, cid: str, quotes: list[dict]) -> None:
+    ids = {q["card"] for q in quotes if q.get("card")}
+    sources = _card_quote_sources(name, cid, ids)
+    for q in quotes:
+        if q.get("card"):
+            q["source"] = sources.get(q["card"], "")
+
+
+def _card_quote_sources(name: str, cid: str, ids: set[str]) -> dict[str, str]:
+    from . import pinned_cards, web_chat
+    if not ids:
+        return {}
+    try:
+        chat = web_chat.target(name, cid, writing=False)
+        if not chat:
+            return {}
+        rows = pinned_cards.active(name, chat["id"]) + pinned_cards.closed(name, chat["id"])
+    except (OSError, ValueError, web_chat.Refused):
+        return {}
+    return {row["id"]: f"from the card «{' '.join(row['title'].splitlines())}», {row['id']}"
+            for row in rows if row["id"] in ids}
 
 
 def _send(req: Request, n: str) -> Response:
@@ -657,7 +718,9 @@ def _send(req: Request, n: str) -> Response:
     key_id = fields.get("mailbox_key_id")
     if key_id is not None and (mode != "now" or not mid.startswith("watch-")):
         raise Refusal(400, "bad_request", "A mailbox key id is for a Watch send.")
-    text = quote_text(fields.get("text", ""), _quotes(fields.get("quotes", "")))
+    quotes = _quotes(fields.get("quotes", ""))
+    _resolve_card_quotes(n, fields.get("cid", ""), quotes)
+    text = quote_text(fields.get("text", ""), quotes)
     login = _login(req)
     context = {"looking": fields["looking"]} if "looking" in fields else {}
     try:
@@ -2500,6 +2563,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/services/(?P<service>api|scheduler)/(?P<act>restart)", {"POST": _service_action}),
     (r"/services/(?P<service>scheduler)/(?P<act>cancel)", {"POST": _service_action}),
     (rf"/chat/{N}", {"GET": _feed}),
+    (rf"/chat/{N}/card", {"POST": _card}),
     (rf"/chat/{N}/answer", {"POST": _answer}),
     (rf"/chat/{N}/send", {"POST": _send}),
     (rf"/chat/{N}/stream", {"GET": _stream}),

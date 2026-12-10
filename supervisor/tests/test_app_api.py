@@ -877,6 +877,54 @@ class FeedTest(AppTest):
                                 "excerpt": "What did October look like?", "messages": 1}])
 
 
+class PinnedCardTest(AppTest):
+    def test_from_card_action_updates_the_feed_without_saving_the_chat(self):
+        from supervisor import pinned_cards
+        chat = web_chat.from_chat("wisp", create=True)
+        cid = chat["id"]
+        pinned_cards.pin("wisp", cid, "plan", "Plan", "First step")
+        before = self.get("/app/v1/from/wisp")
+        self.assertIsNone(before["cards"][0]["closed_at"])
+        self.assertEqual(before["cards"][0]["created"], app_api.stamp(pinned_cards.active("wisp", cid)[0]["created"]))
+        path, data = "/app/v1/chat/wisp/card", {"cid": "from", "id": "plan", "op": "close"}
+        with mock.patch.object(web_chat, "save") as save, mock.patch.object(web_chat.chat_saved, "notify_all") as wake:
+            closed = self.get(path, method="POST", data=data)["card"]
+            save.assert_not_called()
+            wake.assert_called_once()
+        after = self.get("/app/v1/chat/wisp")
+        self.assertNotEqual(before["version"], after["version"])
+        self.assertEqual(after["cards"], [closed])
+        self.assertEqual(closed["closed_at"], app_api.stamp(pinned_cards.closed("wisp", cid)[0]["closed_at"]))
+        self.assertEqual(closed["updated"], closed["closed_at"])
+        self.assertEqual(closed["closed_by"], "operator")
+        for i in range(4):
+            pinned_cards.pin("wisp", cid, f"card-{i}", "Plan", "Step")
+        blocked = self.error(self.api(path, "POST", {**data, "op": "reopen"}), 409, "refused")
+        self.assertIn("four cards are already pinned", blocked["message"])
+        self.error(self.api(path, "POST", {**data, "id": "missing"}), 404, "not_found")
+        self.error(self.api(path, "POST", {**data, "cid": "web-missing"}), 404, "not_found")
+        self.error(self.api(path, "POST", {**data, "op": []}), 400, "bad_request")
+        self.error(self.api(path, "POST", {**data, "id": "bad id"}), 400, "bad_request")
+        pinned_cards.close("wisp", cid, "card-0", "instance")
+        reopened = self.get(path, method="POST", data={**data, "op": "reopen"})["card"]
+        self.assertEqual((reopened["state"], reopened["closed_at"]), ("active", None))
+        thread = web_chat.new_thread("wisp", "")
+        thread["state"] = "ended"
+        web_chat.save(thread)
+        self.error(self.api(path, "POST", {**data, "cid": thread["id"]}), 409, "refused")
+
+    def test_card_quotes_resolve_the_title_in_the_destination_chat(self):
+        from supervisor import pinned_cards
+        chat = web_chat.from_chat("wisp", create=True)
+        pinned_cards.pin("wisp", chat["id"], "plan", "Plan", "First step")
+        pieces = [{"quote": " first\r\nsecond  ", "answer": " Yes ", "card": "plan"},
+                  {"quote": "plain", "card": "missing"}]
+        response = self.send(text="Before", cid="from", quotes=json.dumps(pieces))
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(web_chat.load(chat["id"])["turns"][-1]["shown"],
+                         "Before\n\n> (from the card «Plan», plan)\n> first\n> second\n\nYes\n\n> plain")
+
+
 class LongPollTest(AppTest):
     def test_held_poll_without_at_does_not_undo_away(self):
         """A held poll without at re-marked watching after away and suppressed native push."""
@@ -1815,7 +1863,14 @@ class FixturesTest(AppTest):
         # idle: a plain answered chat
         idle = self.chat(turns + [turn("assistant", "2026-11-03T14:06:40", "October is done: 214 accounts.",
                                        activity=["run report --month 2026-10"])], mids=mids)
+        from supervisor import pinned_cards
+        with mock.patch.object(web_chat, "_now", return_value="2026-11-03T14:06:40"):
+            pinned_cards.pin("wisp", CID, "example", "Example", "## Current step")
+            pinned_cards.pin("wisp", CID, "old", "Earlier step", "Done.")
+            pinned_cards.close("wisp", CID, "old", "operator")
         self.keep("idle", self.get(f"/app/v1/chat/wisp/{CID}"))
+        # The other scenarios reuse the thread id and describe independent conversations.
+        (self.sup / "web" / "cards" / f"{CID}.json").unlink()
         # failed: the contract's failed reply with a safe Retry, a stopped one and an unsafe one
         failed = turns + [
             turn("assistant", "2026-11-03T14:06:40", "", note="error: CloudError: OpenRouter HTTP 502 (tools_ran=false)",

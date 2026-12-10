@@ -751,6 +751,16 @@ def _post(req: Request, dev: str) -> Response:
             error = json.loads(e.response.body)["error"]
             return _html(e.response.status, web_pages.h("<p>{t}</p>", t=error["message"]))
         return _html(200, web_pages.h("<p>{t}</p>", t=result["said"]))
+    if m := re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/card", req.path):
+        from . import app_api
+        if m[1] not in _names():
+            return _not_found(req.path)
+        try:
+            card = app_api._card_action(m[1], req.form())
+        except app_api.Refusal as e:
+            error = json.loads(e.response.body)["error"]
+            return _html(e.response.status, web_pages.h("<p>{t}</p>", t=error["message"]))
+        return _html(200, web_pages.h("<p>{t}</p>", t="Card closed" if card["state"] == "closed" else "Card reopened"))
     if m := re.match(r"^/chat/([A-Za-z0-9_-]+)/send$", req.path):
         from . import web_chat, reply_links
         if m[1] not in _names():
@@ -770,7 +780,7 @@ def _post(req: Request, dev: str) -> Response:
             else:            # the thread it was written in (the plain page names the thread it shows): answered there
                 extra["cid"] = fields.get("cid") or fields.get("thread") or ""
             _, said = send(m[1], (req.headers.get("tailscale-user-login") or "").lower(),
-                                    fields.get("text", ""), files, mid=fields.get("mid", ""), **extra)
+                           fields.get("text", ""), files, mid=fields.get("mid", ""), **extra)
             reply_links.record(m[1], fields.get("in_reply_to"),
                                f"send:{m[1]}:{fields.get('mid') or secrets.token_hex(16)}", client="web")
         except web_chat.Refused as e:
@@ -1020,7 +1030,7 @@ def _get(req: Request, csrf: str) -> Response | None:
         at = _page_ms(req.headers.get("x-shaft-at"))   # as a thread's feed: watched while on screen, not when covered
         (web_chat.unwatch if req.headers.get("x-shaft-watching") == "0" else web_chat.watching)(
             m[1], req.device, at, cid="from")
-        return _html(200, v.feed_html(web_chat.from_feed(m[1], whole=qs.get("all") == "1"), from_feed=True))
+        return _html(200, v.chat_fragment(web_chat.from_feed(m[1], whole=qs.get("all") == "1"), from_feed=True))
     if m := re.match(r"^/fragment/chat/([A-Za-z0-9_-]+)/header$", path):
         if m[1] not in names:
             return None
@@ -1044,7 +1054,7 @@ def _get(req: Request, csrf: str) -> Response | None:
             at = _page_ms(req.headers.get("x-shaft-at"))
             (web_chat.unwatch if req.headers.get("x-shaft-watching") == "0" else web_chat.watching)(
                 m[1], req.device, at, cid="from")
-            return _html(200, v.feed_html(web_chat.from_feed(m[1], whole=qs.get("all") == "1"), from_feed=True))
+            return _html(200, v.chat_fragment(web_chat.from_feed(m[1], whole=qs.get("all") == "1"), from_feed=True))
         chat = web_chat.load(qs["id"])
         if not chat or chat.get("instance") != m[1]:
             return None
@@ -1057,8 +1067,8 @@ def _get(req: Request, csrf: str) -> Response | None:
             else:
                 web_chat.watching(m[1], req.device, at, cid=(chat or {}).get("id"))
         archived = bool(qs.get("id")) and bool(chat) and chat.get("state") == "ended"
-        return _html(200, v.chat_feed(m[1], chat, _sent_during(m[1], chat, archived),
-                                      archived=archived, whole=qs.get("all") == "1"))
+        return _html(200, v.chat_fragment(web_chat.build(m[1], chat, _sent_during(m[1], chat, archived),
+                                             archived=archived, whole=qs.get("all") == "1")))
     if m := re.match(r"^/fragment/chat/([A-Za-z0-9_-]+)/live$", path):
         # The running reply's activity, polled on its own (W12): it changes every second, and inside the feed it
         # changed the feed's ETag on every poll — the whole conversation rendered and sent again each 1.5 s.

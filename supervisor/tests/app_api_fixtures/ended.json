@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "e9609e6ba57daf73",
+  "version": "c3d8e9a126b45603",
   "live": "",
   "reply": null,
   "chat": {
@@ -225,6 +225,7 @@
       "ts": "2026-11-03T14:30:00+01:00"
     }
   ],
+  "cards": [],
   "queued": [],
   "pending_feedback": [],
   "pending_edits": [],

@@ -1110,9 +1110,11 @@ def _from_window(items: list[tuple]) -> list[tuple]:
 def _pinned(chat: dict | None) -> list[dict]:
     """The chat's pinned cards (pinned_cards), active first. A store that cannot be read is logged and shows none: the
     chat itself still opens and replies, and the instance's card tools say what is wrong."""
+    if not chat or not chat.get("instance"):
+        return []
     from . import pinned_cards
     try:
-        return pinned_cards.public(chat["instance"], chat["id"]) if chat else []
+        return pinned_cards.public(chat["instance"], chat["id"])
     except (OSError, ValueError) as e:
         log(f"{chat['instance']}: pinned cards of {chat['id']} not shown ({e})")
         return []

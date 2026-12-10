@@ -399,6 +399,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `archived` † | bool | a past chat (`<cid>` of an ended chat): read-only, nothing in it acts on the current chat |
 | `earlier` † | int | turns left out of a topic or items left out of Main or a cleared chat (§4.1). 0 with `all=1` or a short chat |
 | `items` † | list | the conversation in time order (§4.4) |
+| `cards` † | list | active pinned cards in creation order, then up to ten closed cards, most recently closed first |
 | `queued` † | list | messages queued for after the reply (§4.7) |
 | `pending_feedback` † | list | thumbs down waiting for the operator's next message (§4.8) |
 | `pending_edits` † | list of str | documents the operator changed that the instance hears of with the next message (`notes/docs/`-relative paths) |
@@ -406,7 +407,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `last` † | timestamp or null | the newest item from the instance (an answer or a message it sent): what unread compares (§12); in a cleared chat, since its last clear |
 | `can_stop` † | bool | a reply runs and this is not an archived chat |
 | `can_end` † | bool | a topic is open, idle and has turns. Always false for Main |
-| `can_clear` † | bool | the chat (Main or an open thread) is idle and something was said since its last clear (Clear conversation, §7.4) |
+| `can_clear` † | bool | the chat (Main or an open thread) is idle and has an active card or something was said since its last clear (§7.4) |
 
 `chat`:
 
@@ -421,6 +422,19 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 
 With `chat` null (no Main yet), `items` holds only what the instance sent (as the HTML's empty chat does), and the
 app shows "Chat with <n>".
+
+`cards[]` entries have these fields in both Main and thread feeds.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | str | card ID within this conversation |
+| `title`, `body` | str | one-line title and Markdown body |
+| `open` | str | path under `notes/artifacts/` or `notes/docs/`, or `""` |
+| `rev` | int | card revision, starting at 1 |
+| `state` | str | `"active"` or `"closed"` |
+| `created`, `updated` | timestamp | creation and last change (§1.6) |
+| `closed_at` | timestamp or null | when the card was closed |
+| `closed_by` | str or null | `"operator"`, `"instance"`, or `"clear"` |
 
 ### 4.3 Revisions
 
@@ -652,6 +666,7 @@ the instance sent, a Next-cycle message, and a failed reply with a safe Retry.
                  "retry": {"text": "Rerun the report for October.", "retry_of": 3, "confirm": null}, "links": []},
      "docs": [], "answered": [], "opened": [], "rating": null, "last": true}
   ],
+  "cards": [],
   "queued": [],
   "pending_feedback": [],
   "pending_edits": [],
@@ -676,7 +691,7 @@ The same chat while a reply runs, with a message queued (full):
   "archived": false, "earlier": 0, "items": [/* the items above, but the Retry folded u2 and a3 into one `retried` line (key a3), then its u4 */],
   "queued": [{"key": "queue-9d3e0f2a-6b1c-4a7d-8e5f-3c2b1a0d9e8f", "mid": "9d3e0f2a-6b1c-4a7d-8e5f-3c2b1a0d9e8f",
               "text": "And send me the totals.", "attachments": []}],
-  "pending_feedback": [], "pending_edits": [], "mids": [/* the three above, u4's and the queued one's */],
+  "cards": [], "pending_feedback": [], "pending_edits": [], "mids": [/* the three above, u4's and the queued one's */],
   "last": "2026-11-03T14:06:40+01:00",
   "can_stop": true, "can_end": false, "can_clear": true
 }
@@ -765,7 +780,7 @@ The web's `/chat/<n>/send` path (`web_chat.send`, `queue`, `background`), multip
   | `text` | str | what the operator wrote below the quotes; may be `""` |
   | `mid` | str | required message id (§1.3). Reusing it avoids a second delivery while the server still knows the original send. A repeat can return an already sent status. A background retry of a message already delivered in chat returns `chat: null` and `file: null` |
   | `mode` | str | `now` (default): a new reply, or an interjection while one runs ("Send now"). `queue`: after the running reply (sent now when idle). `background`: to the inbox for its next cycle, no reply now |
-  | `quotes` | str | JSON list of `{quote, answer, doc}` (↩ Reply cards), `[]` or absent for none. `quote`: the selected text as shown; `answer`: its own answer, may be `""`; `doc`: the `notes/docs/`-relative path when it was quoted from a document, else `""` |
+  | `quotes` | str | JSON list of `{quote, answer, doc, card}`, or absent for no quotes. `quote` is the quoted text. `answer` is its own answer. `doc` is the path relative to `notes/docs/`. `card` is the ID of a pinned card in the destination chat. Only `quote` is required. Omit unused fields or send `""`. |
   | `looking` | str | Optional JSON object with `slug`, `slide` and `selected` (up to 20 objects with `el`, `kind` and `label`). A valid context precedes the instance’s copy of the message. Malformed or stale context is ignored and logged. |
   | `in_reply_to` | str | optional stable `file` identity of the delivered `sent` item being answered. Accepted sends append statistics-only evidence to `.supervisor/reply-links.jsonl`. Unknown, malformed or wrong-instance identities are ignored and logged; they never refuse a send. Absent leaves the send unchanged. |
   | `retry_of` | str | `retry.retry_of` of a failed reply (§4.4), with `mode=now` only; the text must be `retry.text` |
@@ -786,8 +801,10 @@ These links have no grade, probation or reward consumers.
 
 - **The quotes become the message's text** on the server, exactly as the web's composer writes them (`web.js`
   `quoteText`, `takeQuote`), so both clients send the same text:
-  - each quote: `"> (from notes/docs/<doc>)\n"` when it has a `doc`, then each line of `quote.strip()` (split on
-    `\n`) as `"> " + line`, trailing spaces trimmed;
+  - Each quote starts with `> (from the card «Title», id)` when it names a stored card, or
+    `> (from notes/docs/<doc>)` when it names a document alone. The server reads the card title from the destination
+    chat and joins any lines with spaces. An unknown card ID gives a plain quote. Each following line of
+    `quote.strip()` starts with `> `, with trailing spaces trimmed.
   - with its answer: `quote + "\n\n" + answer.strip()`;
   - the message: when any quote has an answer, `text` first, then the quotes; else the quotes first, then `text`; the
     non-empty pieces joined with `"\n\n"`.
@@ -1002,6 +1019,15 @@ An unknown instance answers `404 not_found`.
 `{"cid": str, "title": str}`: rename an open thread. Titles use the same normalization as `/new`.
 Response 200: `{"said": "thread renamed"}`. Blank titles and ended threads answer `409 refused`.
 An unknown instance or a chat that does not belong to it answers `404 not_found`.
+
+### 7.9 `POST /app/v1/chat/<n>/card`
+
+Send `{"cid": str, "id": str, "op": "close"|"reopen"}`. Use `"from"` for Main.
+The 200 response is `{"card": {...}}` with the same card fields and timestamps as the feed (§4.2).
+Closing records `"operator"` in `closed_by`. Reopening clears both closure fields.
+
+An invalid body returns `400 bad_request`. An unknown chat or card returns `404 not_found`.
+An ended chat or a reopen when four cards are already active returns `409 refused`.
 
 ## 8. Files
 

@@ -57,14 +57,21 @@
     box._t = setTimeout(() => { box.textContent = text; }, 50);
   }
 
-  function toast(text, bad) {
+  function toast(text, bad, undo) {
     const box = region("toast", "status");
     box.setAttribute("role", bad ? "alert" : "status");
     box.setAttribute("aria-live", bad ? "assertive" : "polite");
     box.textContent = text;
     box.className = bad ? "bad show" : "show";
+    if (undo) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Undo";
+      button.addEventListener("click", undo, { once: true });
+      box.append(" · ", button);
+    }
     clearTimeout(box._t);
-    box._t = setTimeout(() => { box.className = ""; }, bad ? 10000 : 5000);
+    box._t = setTimeout(() => { box.className = ""; box.textContent = ""; }, undo ? 6000 : bad ? 10000 : 5000);
   }
 
   document.addEventListener("click", async (ev) => {
@@ -219,8 +226,21 @@
   // it, "sending…", for good. An item holding the selection is not replaced: false then, and the caller asks again.
   function morph(el, html) {
     const next = new DOMParser().parseFromString(`<!doctype html><body>${html}`, "text/html").body;
+    // The pinned cards arrive with the feed and are mounted above its scroll box.
+    const slot = el.dataset.follow && el.closest?.(".chat")?.querySelector("[data-card-slot]");
+    const nodes = [...next.children];
+    let cardsComplete = true;
+    if (slot) {
+      const incoming = nodes[0]?.hasAttribute?.("data-card-slot") ? nodes.shift() : null;
+      cardsComplete = morphChildren(slot, incoming ? [...incoming.children] : []);
+      syncPinnedCards(slot);
+    }
+    return morphChildren(el, nodes) && cardsComplete;
+  }
+
+  function morphChildren(el, next) {
     const children = [...el.children];
-    const arrived = new Set([...next.children].map(n => n.dataset.mid).filter(Boolean));
+    const arrived = new Set(next.map(n => n.dataset.mid).filter(Boolean));
     const sending = new Set(children.filter(c => c.classList.contains("sending") && !c.dataset.done
       && !arrived.has(c.dataset.mid)));
     const keyed = new Map(children.filter(c => !c.classList.contains("sending") && c.dataset.k)
@@ -229,7 +249,7 @@
     const kept = new Set();
     let complete = true;
     let cursor = el.firstElementChild;
-    [...next.children].forEach(n => {
+    next.forEach(n => {
       const cur = keyed.get(n.dataset.k);
       // The stage has its own poll. Its key changes only when a different artifact is picked.
       const src = cur?.hasAttribute?.("data-art-stage") ? cur._src : n.outerHTML;
@@ -239,6 +259,8 @@
         node = document.importNode(n, true);
         node._src = src;
         if (cur) {
+          if (cur.dataset.cardId) node.hidden = cur.hidden;
+          if (cur.dataset.cardChat) node._cardChipScroll = cur.scrollLeft;
           // Keep the live answer form, including picks, Other, and the id used for a retry.
           const answer = cur.querySelector("form[data-answer]");
           const nextAnswer = node.querySelector("form[data-answer]");
@@ -254,7 +276,7 @@
           // Where each scrolling part was, and whether at its end: one at the end follows what is added (a reply's
           // activity), one scrolled up stays where its reader left it
           const scrolls = new Map([...cur.querySelectorAll("[data-scroll-key]")].map(d => [d.dataset.scrollKey,
-            { top: d.scrollTop, end: d.scrollTop + d.clientHeight >= d.scrollHeight - 4 }]));
+            { top: d.scrollTop, left: d.scrollLeft, end: !cur.dataset.cardId && d.scrollTop + d.clientHeight >= d.scrollHeight - 4 }]));
           // Restore after insertion: detached elements have no scrollable layout.
           node._scrolls = scrolls;
           const clocks = new Map([...cur.querySelectorAll(".elapsed[data-since]")].map(d => [d.dataset.since, d.textContent]));
@@ -276,6 +298,10 @@
       if (cur && cur !== node) cur.remove();
       cursor = node.nextElementSibling;
       kept.add(node);
+      if (node._cardChipScroll !== undefined) {
+        node.scrollLeft = node._cardChipScroll;
+        delete node._cardChipScroll;
+      }
       if (node._answerFocus) {
         node._answerFocus.focus({preventScroll: true});
         delete node._answerFocus;
@@ -283,7 +309,10 @@
       if (node._scrolls) {
         node.querySelectorAll("[data-scroll-key]").forEach(d => {
           const was = node._scrolls.get(d.dataset.scrollKey);
-          if (was) d.scrollTop = was.end ? d.scrollHeight : was.top;
+          if (was) {
+            d.scrollTop = was.end ? d.scrollHeight : was.top;
+            d.scrollLeft = was.left;
+          }
         });
         delete node._scrolls;
       }
@@ -296,6 +325,85 @@
     sending.forEach(c => el.appendChild(c));          // kept last, until the server's turn replaces it
     return complete;
   }
+
+  const pinnedStateKey = "shaft.pinned-cards";
+  function pinnedHistory() {
+    try {
+      const data = JSON.parse(localStorage.getItem(pinnedStateKey));
+      if (Array.isArray(data)) return data.filter(item => Array.isArray(item) && typeof item[0] === "string")
+        .slice(-64);
+    } catch (e) { /* storage disabled or invalid */ }
+    return [];
+  }
+  function syncPinnedCards(slot, toggle) {
+    const row = slot.querySelector("[data-card-chat]");
+    if (!row) return;
+    const chat = row.dataset.cardChat;
+    const history = pinnedHistory();
+    if (slot._cardChat !== chat) {
+      const saved = history.find(([cid]) => cid === chat)?.[1];
+      slot._cardChat = chat;
+      slot._cardOpen = typeof saved?.open === "string" ? saved.open : null;
+      slot._cardSeen = new Map(Array.isArray(saved?.seen) ? saved.seen.slice(-34)
+        .filter(item => Array.isArray(item) && typeof item[0] === "string" && Number.isInteger(item[1])) : []);
+    }
+    const seen = slot._cardSeen;
+    const chips = [...row.querySelectorAll("[data-card-chip]")];
+    const panels = [...slot.querySelectorAll("[data-card-id]")];
+    const fresh = chips.filter(chip => !seen.has(chip.dataset.cardChip));
+    if (toggle) slot._cardOpen = slot._cardOpen === toggle ? null : toggle;
+    if (!panels.some(panel => panel.dataset.cardId === slot._cardOpen)) {
+      slot._cardOpen = window.matchMedia("(min-width: 768px)").matches ? fresh.at(-1)?.dataset.cardChip || null : null;
+    }
+    for (const panel of panels) {
+      panel.hidden = panel.dataset.cardId !== slot._cardOpen;
+      if (!panel.hidden) seen.set(panel.dataset.cardId, Number(panel.dataset.cardRev));
+    }
+    for (const chip of chips) {
+      const id = chip.dataset.cardChip;
+      const rev = seen.get(id) || 0;
+      seen.delete(id);
+      seen.set(id, rev);
+      chip.setAttribute("aria-expanded", String(id === slot._cardOpen));
+      chip.querySelector(".card-dot").hidden = rev === Number(chip.dataset.cardRev);
+    }
+    const saved = { open: slot._cardOpen, seen: [...seen].slice(-34) };
+    slot._cardSeen = new Map(saved.seen);
+    try {
+      localStorage.setItem(pinnedStateKey, JSON.stringify([...history.filter(([cid]) => cid !== chat),
+        [chat, saved]].slice(-64)));
+    } catch (e) { /* state remains in the current page */ }
+  }
+
+  document.addEventListener("click", async ev => {
+    const chip = ev.target.closest?.("[data-card-chip]");
+    if (chip) syncPinnedCards(chip.closest("[data-card-slot]"), chip.dataset.cardChip);
+    const button = ev.target.closest?.("[data-card-op]");
+    if (!button || button.disabled) return;
+    const { cardOp, cardUrl, cid, id } = button.dataset;
+    const change = async op => {
+      button.disabled = true;
+      const ctl = new AbortController();
+      const limit = setTimeout(() => ctl.abort(), POLL_LIMIT_MS);
+      try {
+        const response = await fetch(cardUrl, { method: "POST", credentials: "same-origin", signal: ctl.signal,
+          headers: { "X-CSRF-Token": csrf(), "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ cid, id, op }) });
+        if (pairAgain(response)) return;
+        const message = textOf(await response.text());
+        if (!response.ok) { toast(message, true); return; }
+        if (op === "close") toast(message, false, () => change("reopen"));
+        else toast(message);
+        document.dispatchEvent(new Event("shaft:refresh"));
+      } catch (e) {
+        toast(`Could not change the card: ${e.message}`, true);
+      } finally {
+        clearTimeout(limit);
+        button.disabled = false;
+      }
+    };
+    await change(cardOp);
+  });
 
   function poll(el) {
     const every = Number(el.dataset.every || 2000);
@@ -345,10 +453,11 @@
           el.dataset.etagUrl = url;
           if (body !== el.dataset.last) {               // unchanged: nothing replaced, nothing collapsed
             const focused = document.activeElement;
-            const controls = 'button, a[href], summary';
+            const controls = 'button, a[href], summary, [data-card-scroll]';
             const focusKey = n => n.dataset.focus || n.getAttribute("href")
               || (n.closest("form[data-post]") || { dataset: {} }).dataset.post;
-            const restoreFocus = focused && el.contains(focused) && focused.matches(controls);
+            const focusScope = (el.dataset.follow && el.closest?.(".chat")) || el;
+            const restoreFocus = focused && focusScope.contains(focused) && focused.matches(controls);
             const key = restoreFocus ? focusKey(focused) : null;
             const open = new Set([...el.querySelectorAll("details[data-key][open]")].map(d => d.dataset.key));
             const hover = new Set([...el.querySelectorAll("details[data-key][open]")].filter(d => d._hover).map(d => d.dataset.key));
@@ -378,9 +487,10 @@
               if (hover.has(d.dataset.key)) d._hover = true;
               if (shut.has(d.dataset.key)) d.open = false;
             });
-            if (restoreFocus) {
-              const target = [...el.querySelectorAll(controls)].find(n => key && focusKey(n) === key)
-                || el.querySelector('details[data-key] summary');
+            if (restoreFocus && document.activeElement !== focused) {
+              const target = [...focusScope.querySelectorAll(controls)].find(n => key && focusKey(n) === key)
+                || (focused.closest("[data-card-id], [data-card-chat]") ? focusScope.querySelector("[data-card-chip]")
+                  || document.querySelector(".chatmenu summary") : el.querySelector('details[data-key] summary'));
               if (target) target.focus({ preventScroll: true });
             }
             if (following && follower) toBottom(follower);
@@ -1455,6 +1565,7 @@
       if (copyByHand(text)) why = "";
     }
     if (why) { toast(`Not copied: ${why}`, true); return; }
+    if (button.hasAttribute?.("data-card-copy")) { toast("Copied"); return; }
     clearTimeout(button._copied);
     button.innerHTML = icons.check;
     button._copied = setTimeout(() => { button.innerHTML = icons.copy; }, 1200);
@@ -1586,16 +1697,18 @@
     return b;
   }
 
-  function quotable() {                         // the selection, when it lies inside one message of a chat feed
+  function quotable() {
     const s = window.getSelection();
     if (!s || s.isCollapsed || !s.rangeCount) return null;
     const range = s.getRangeAt(0);
     const node = range.commonAncestorContainer;
     const host = (node.nodeType === 1 ? node : node.parentElement);
-    const feed = host && host.closest(".feed, .docview");
+    const feed = host && host.closest(".feed, .docview, .pinned-card");
     const composer = document.querySelector("form.composer textarea[name=text]");
     if (!feed || !composer || !s.toString().trim()) return null;
-    return { text: s.toString(), range, composer, doc: feed.dataset.doc || "" };
+    const card = feed.dataset.cardId ? feed : null;
+    if (card && (card.hidden || !card.querySelector("[data-card-reply]"))) return null;
+    return { text: s.toString(), range, composer, doc: feed.dataset.doc || "", card: card?.dataset };
   }
 
   function placeQuoteButton() {
@@ -1629,7 +1742,7 @@
     }
     // Not on a phone or tablet: its keyboard would cover half the chat just as the next piece to quote is looked for;
     // a tap on the field brings it.
-    quoteText(q.text, q.composer, q.doc, !touchOnly());
+    quoteText(q.text, q.composer, q.doc, !touchOnly(), null, q.card);
   }
   // A quote waits above the field as a card, not as "> " lines typed into it (iPhone review I17), with its own answer
   // field: several quotes in one message could not each be answered (one shared field after all of them). A quote is
@@ -1673,7 +1786,8 @@
       const shown = document.createElement("button");
       shown.type = "button";
       shown.className = "quotetext";
-      shown.textContent = quote.q.replace(/^> ?/gm, "").trim();
+      const display = quote.q.replace(/^> \((from the card «.*»), [a-z0-9-]+\)\n/, "$1\n");     // its id is for the instance
+      shown.textContent = display.replace(/^> ?/gm, "").trim();
       shown.setAttribute("aria-expanded", "false");
       shown.addEventListener("click", () => {
         const expanded = shown.classList.toggle("expanded");
@@ -1703,8 +1817,9 @@
     }));
     chips.querySelectorAll("textarea.quoteanswer").forEach(answer => grow(answer));
   }
-  function quoteText(text, box, doc = "", focus = true, inReplyTo = null) {
-    const from = doc ? `> (from notes/docs/${doc})\n` : "";     // a quote from a document names it
+  function quoteText(text, box, doc = "", focus = true, inReplyTo = null, card = null) {
+    const title = card?.cardTitle.replace(/[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]+/g, " ");
+    const from = card ? `> (from the card «${title}», ${card.cardId})\n` : doc ? `> (from notes/docs/${doc})\n` : "";     // a quote from a document names it
     const quoted = from + text.trim().split(/\r?\n/).map(l => `> ${l}`.trimEnd()).join("\n");
     const form = box.closest("form[data-draft]");
     const quotes = form._quotes || [];
@@ -1740,6 +1855,8 @@
   document.addEventListener("click", (ev) => {
     const b = ev.target.closest && ev.target.closest("[data-reply-message]");
     const box = document.querySelector("form.composer textarea[name=text]");
+    const card = ev.target.closest?.("[data-card-reply]")?.closest("[data-card-id]");
+    if (card && box) quoteText(card.dataset.raw, box, "", !touchOnly(), null, card.dataset);
     if (b && box) quoteText(b.closest("[data-raw]").dataset.raw, box, "", true, b.dataset?.replyMessage);   // one tap to answer it: the keyboard comes, on a phone too
   });
   // Retry sends the message that failed again, in one tap when the failed request cannot have run anything
@@ -4053,6 +4170,10 @@
       navigator.serviceWorker.register("/sw.js").catch(() => { /* not over https, or refused: the page works */ });
     }
     syncArtifacts();
+    document.querySelectorAll("[data-card-slot]").forEach(slot => {
+      for (const card of slot.children) card._src = card.outerHTML;
+      syncPinnedCards(slot);
+    });
     document.querySelectorAll("[data-poll]").forEach(poll);
     document.querySelectorAll("[data-follow]").forEach(el => { decorate(el); openFeed(el); syncQueue(el); });
     unreadState();                                  // after openFeed: what it scrolled past is now seen
