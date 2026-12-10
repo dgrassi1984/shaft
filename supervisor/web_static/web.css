@@ -1249,9 +1249,18 @@ details.pendingnotes > summary { display: inline-flex; padding: 0; border: 0; ba
 iframe.artifact { display: block; width: 100%; height: calc(100dvh - 12rem); min-height: 24rem; margin-top: .5rem;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 [data-art-frame]:has(iframe[data-art-kind="deck"]), .artstage:has(iframe[data-deck-preview]) { container-type: inline-size; }
-iframe.artifact[data-art-kind="deck"] { min-height: calc(56.25cqw + 11rem); }
+/* A slide as wide as the frame, with the thumbnails and the bar under it: never past the window's end */
+iframe.artifact[data-art-kind="deck"] { height: min(calc(56.25cqw + 13rem), calc(100dvh - 17rem)); min-height: 22rem; }
 [data-art-frame]:has(iframe[hidden]), .artstage:has(iframe[data-art-kind="deck"]) [data-html-download] { display: none; }
-[data-art-stage]:not(:has(iframe[data-art-kind="deck"])) [data-fullscreen] { display: none; }
+/* A deck presents from its own bar, which is its full screen, and leaves it the same way: nothing around the slide */
+.artstage:has(iframe[data-art-kind="deck"]) [data-fullscreen], .artstage.is-full:has(iframe[data-art-kind="deck"]) .artbar { display: none; }
+.artstage.is-full:has(iframe[data-art-kind="deck"]) { padding: 0; background: #000; }
+.artstage.is-full iframe.artifact[data-art-kind="deck"] { border: 0; border-radius: 0; }
+/* The speaker's window (?presenter=1): the notes fill it */
+html.deckpresenter { overflow: hidden; }
+html.deckpresenter .artstage { position: fixed; inset: 0; z-index: 60; background: var(--bg); }
+html.deckpresenter .artstage .artbar { display: none; }
+html.deckpresenter iframe.artifact[data-art-kind="deck"] { height: 100dvh; margin: 0; border: 0; border-radius: 0; }
 .drawerswitch { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; margin-bottom: .6rem; }
 .drawerswitch .closedocs { margin-left: auto; }
 .drawerswitch [aria-pressed="true"] { border-color: var(--accent); background: var(--hover); }

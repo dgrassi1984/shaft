@@ -192,15 +192,14 @@ def _artifact_poll(name: str, chosen: str, part: str, live: Html) -> Html:
              u=url, tag=etag(str(live).encode()), live=live, frame=Html(" data-art-frame") if part == "frame" else "")
 
 
-def _artifact_stage(name: str, frame: Html, chosen: str, drawer: bool = False, deck: bool = False) -> Html:
+def _artifact_stage(name: str, frame: Html, chosen: str, drawer: bool = False) -> Html:
     if not chosen:
         return frame
     attrs = h(' data-k="artifact-{s}" data-art-stage', s=chosen) if drawer else ""
     fullscreen = Html('<button type="button" data-fullscreen="artstage" aria-pressed="false">Full screen</button>')
     if drawer:
-        button = h('{full}<a class="button" href="/i/{n}/artifacts?a={s}" target="_blank" '
-                   'rel="noopener" data-popout>Pop out</a>',
-                   n=q(name), s=q(chosen), full=fullscreen if deck else "")
+        button = h('<a class="button" href="/i/{n}/artifacts?a={s}" target="_blank" '
+                   'rel="noopener" data-popout>Pop out</a>', n=q(name), s=q(chosen))
     else:
         # Full screen acts on the stage, so the frame keeps its sandbox and can refresh in place.
         button = h('{full}<a class="button" data-html-download href="/i/{n}/artifact?a={s}&amp;download=1" '
@@ -237,7 +236,7 @@ def artifact_drawer(name: str, listing: list[dict], chosen: str, shown: dict | N
     picker = h('<div data-k="artifact-picker">{picker}</div>',
                picker=problem or artifacts_list(name, listing, chosen))
     stage = (_artifact_stage(name, _artifact_poll(name, chosen, "frame", artifact_frame(name, shown, chosen)),
-                             chosen, drawer=True, deck=bool(shown and shown.get("kind") == "deck"))
+                             chosen, drawer=True)
              if chosen else Html(""))
     notes = Html("")
     if chosen:

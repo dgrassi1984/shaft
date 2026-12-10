@@ -4,7 +4,7 @@
   const words = {
     slides: "Slides", stage: "Current slide", nextSlide: "Next slide", previous: "Previous slide", next: "Next slide",
     all: "All slides", back: "Back to slide", notes: "Notes", noNotes: "No speaker notes.", noNext: "No next slide.",
-    present: "Present", presentNotes: "Present with notes", leave: "Exit presenter view", reset: "Reset timer",
+    present: "Present", presentNotes: "Present with notes", leave: "Exit presenter view", exit: "Stop presenting", reset: "Reset timer",
     elapsed: "Elapsed time", clock: "Current time", comment: "Comment", slideComment: "Comment on slide",
     skipped: "Skipped", empty: "No slides.", changed: "The commented object changed.", thread: "Comment thread",
     comments: "Open comments", slide: "Slide", imagePending: "Image pending", badChart: "This chart could not be drawn.",
@@ -77,8 +77,18 @@
   }
 
   const originalText = new WeakMap();
+  // A chart is named by what it shows, never by its JSON: the operator reads it in the comment, and it still names
+  // the chart after its numbers change.
+  function chartWords(source) {
+    try {
+      const {series, labels} = JSON.parse(source);
+      return `${series.map(s => s.name).filter(Boolean).join(", ")} (${labels.join(", ")})`;
+    } catch { return ""; }
+  }
+
   function exactOf(node, kind) {
-    return clip(text(node.getAttribute("alt")) || text(originalText.get(node) ?? node.textContent) || kind, 2000);
+    const words = originalText.get(node) ?? node.textContent;
+    return clip(text(node.getAttribute("alt")) || text(kind === "chart" ? chartWords(words) : words) || kind, 2000);
   }
 
   function resolveAnchor(root, anchor) {
@@ -2732,7 +2742,8 @@
     ui.outline = node("div", "deck-outline");
     ui.comment = button(words.comment, () => askComment(false), "deck-object-comment");
     ui.overlay.append(ui.hover, ui.outline, ui.comment);
-    ui.stage.append(ui.current.el, ui.empty, ui.overlay);
+    ui.exit = button(words.exit, event => { event.stopPropagation(); leavePresent(); }, "deck-exit", "✕");
+    ui.stage.append(ui.current.el, ui.empty, ui.overlay, ui.exit);
     ui.rail = node("nav", "deck-rail");
     ui.rail.setAttribute("aria-label", words.slides);
     ui.footer = node("div", "deck-footer");

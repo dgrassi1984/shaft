@@ -271,6 +271,9 @@
         }
       }
       if (node !== cursor) el.insertBefore(node, cursor);
+      // What it replaces goes at once: left in place, the next item kept would be moved over it, and moving an
+      // artifact's frame reloads it (a deck saved by hand went back to its first slide).
+      if (cur && cur !== node) cur.remove();
       cursor = node.nextElementSibling;
       kept.add(node);
       if (node._answerFocus) {
@@ -4024,6 +4027,8 @@
     setStageFullscreen(fullStage, false);
   }, true);
 
+  if (new URL(location.href).searchParams.get("presenter") === "1")
+    document.documentElement.classList.toggle("deckpresenter", true);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
 })();

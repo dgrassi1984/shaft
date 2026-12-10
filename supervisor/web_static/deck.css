@@ -276,6 +276,22 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   :scope[data-mode="present"] .deck-stage { touch-action: none; }
   :scope[data-mode="present"] .deck-stage:focus-visible { outline: none; }
   :scope[data-mode="present"] .deck-stage-viewport { inset: 0; }
+  /* The way out where there is no Esc key: it shows with the pointer or a touch, and goes with them. */
+  .deck-exit { display: none; }
+  :scope[data-mode="present"] .deck-exit {
+    display: block;
+    position: absolute;
+    top: max(12px, env(safe-area-inset-top));
+    right: max(12px, env(safe-area-inset-right));
+    z-index: 2;
+    min-width: 44px;
+    border-color: transparent;
+    border-radius: 22px;
+    background: #0009;
+    color: #fff;
+    transition: opacity .2s ease;
+  }
+  :scope[data-mode="present"].hide-cursor .deck-exit:not(:focus-visible) { opacity: 0; pointer-events: none; }
   :scope.hide-cursor, :scope.hide-cursor * { cursor: none; }
 
   :scope[data-mode="presenter"] {

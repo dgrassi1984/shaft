@@ -133,6 +133,6 @@ out.
 
 `el` is the element's `id` when it has one, else its path of child positions from the section (`2/0/1`, from 0, the
 `<aside>` not counted). A comment's anchor carries `slide`, `el`, `kind` (`text`, `image`, `table`, `chart`,
-`drawing`, `group`, or `slide` for the whole slide) and `exact`, the object's words (or its `alt`, or its kind when it
-has none), at most 2000 characters. When the path no longer leads to an object with those words, the one object of the
+`drawing`, `group`, or `slide` for the whole slide) and `exact`, the object's words (its `alt`, a chart's series and
+labels, or its kind when it has none), at most 2000 characters. When the path no longer leads to an object with those words, the one object of the
 slide with the same words is taken; with none or several, the marker sits on the slide and says the object changed.

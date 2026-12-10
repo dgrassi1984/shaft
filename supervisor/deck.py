@@ -223,7 +223,7 @@ def _chart(text: str) -> str:
     if chart.keys() - {"type", "labels", "series", "colors", "legend", "unit", "max"} or any(
             row.keys() - {"name", "values"} for row in series):
         raise ValueError
-    return json.dumps(chart, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+    return text.strip()                 # as written: an edit by hand must not show up as a rewritten chart
 
 
 class _Slide(HTMLParser):
@@ -412,8 +412,11 @@ class _Slide(HTMLParser):
             self.say("missing or unclosed slide markup")
         while self.stack:
             self._end()
+        # The notes go back where they were when only white space follows, so cleaning a slide leaves its file as it was.
+        at = self.note_start if self.note and not "".join(
+            x if isinstance(x, str) else "<" for x in self.out[self.note_start:]).strip() else len(self.out)
         parts = []
-        for item in self.out + self.note:
+        for item in self.out[:at] + self.note + self.out[at:]:
             if isinstance(item, str):
                 parts.append(item)
             else:
