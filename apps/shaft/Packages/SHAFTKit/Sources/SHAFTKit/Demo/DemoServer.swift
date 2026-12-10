@@ -605,6 +605,7 @@ private final class DemoState: @unchecked Sendable {
                                        "counts": ["cycles": 3, "yes": 3, "partial": 0, "no": 0, "none": 0, "judged": 3, "for_you": 1, "delivered": 1, "fell_short": 0],
                                        "rows": goals.enumerated().reversed().map { index, goal in
                     ["id": String(index), "kind": "cycle", "goal": goal, "claim": "yes", "verdict": "yes",
+                     "rateable": true, "rating": NSNull(),
                      "delivered": index == 2, "origin": "operator", "at": DemoData.stamp(now.addingTimeInterval(Double(index - 3) * 1800))] as [String: Any]
                 }]], "judge_error": ""])
             case ("GET", "voices") where parts.count == 2,

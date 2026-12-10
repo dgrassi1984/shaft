@@ -4,6 +4,7 @@ import SwiftUI
 struct CyclesPanel: View {
     @Environment(ChatScreenModel.self) private var screen
     @Environment(\.scenePhase) private var scenePhase
+    @State private var rating: RatingTarget?
     /// Owned by the side panel, so it outlives a switch to another segment.
     let cycles: CyclesStore
 
@@ -43,7 +44,9 @@ struct CyclesPanel: View {
                             Text("\(day.skippedLines) unreadable lines skipped").foregroundStyle(Color.warning)
                         }
                         ForEach(day.rows) { row in
-                            NavigationLink(value: row.id) { CycleRowView(row: row, judged: cycles.judgeError.isEmpty) }
+                            NavigationLink(value: row.id) {
+                                CycleRowView(row: row, judged: cycles.judgeError.isEmpty, target: $rating)
+                            }
                         }
                     } header: {
                         VStack(alignment: .leading, spacing: Design.Space.s4) {
@@ -65,7 +68,7 @@ struct CyclesPanel: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .navigationDestination(for: String.self) { id in
-                CycleDetailView(id: id)
+                CycleDetailView(id: id, target: $rating)
                     .environment(cycles)
                     .environment(screen)
             }
@@ -81,9 +84,25 @@ struct CyclesPanel: View {
             .inspectorPage()
             #endif
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if let error = cycles.ratingError { ratingFailure(error) } }
+        .sheet(item: $rating) { target in RatingSheet(target: target, instance: cycles.instance, cycle: true) }
         .environment(cycles)
         .task { await cycles.refresh() }
         .onChange(of: scenePhase) { if scenePhase == .active { Task { await cycles.refresh() } } }
+    }
+
+    /// A thumb that was not kept, said under the list and the detail: a line in the list is off screen once scrolled.
+    private func ratingFailure(_ error: APIError) -> some View {
+        HStack(spacing: Design.Space.s8) {
+            Text(error.message).font(.footnote).foregroundStyle(Color.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { cycles.dismissRatingError() } label: { QuietIcon(symbol: "xmark") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, Design.Space.s12)
+        .padding(.vertical, Design.Space.s8)
+        .background(Color.elevated)
     }
 
     private var filterMenu: some View {
@@ -183,16 +202,31 @@ struct CycleRowView: View {
     let row: CycleRow
     /// False when the verdicts could not be read: no outcome is shown rather than a claim dressed as one.
     let judged: Bool
+    @Binding var target: RatingTarget?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Text(row.goal ?? row.kind.capitalizedFirst).lineLimit(2)
-            HStack(spacing: Design.Space.s8) {
-                if judged { CycleOutcomeMark(outcome: CycleOutcome(row)) }
-                Text(meta).font(Design.Text.metadata).foregroundStyle(Color.textSecondary).lineLimit(1)
+        HStack(alignment: .bottom, spacing: Design.Space.s4) {
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Text(row.goal ?? row.kind.capitalizedFirst).lineLimit(2)
+                ViewThatFits(in: .horizontal) {
+                    metadata(compact: false).fixedSize(horizontal: true, vertical: false)
+                    metadata(compact: true)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if row.rateable == true {
+                CycleRatingControls(ts: row.id, rating: row.rating, target: $target)
+                    .fixedSize()
             }
         }
-        .accessibilityElement(children: .combine)
+    }
+
+    private func metadata(compact: Bool) -> some View {
+        HStack(spacing: Design.Space.s4) {
+            if judged { CycleOutcomeMark(outcome: CycleOutcome(row), compact: compact) }
+            Text(meta).font(Design.Text.metadata).foregroundStyle(Color.textSecondary).lineLimit(1)
+        }
     }
 
     private var meta: String {
@@ -204,20 +238,54 @@ struct CycleRowView: View {
     }
 }
 
+struct CycleRatingControls: View {
+    let ts: String
+    let rating: Rating?
+    @Binding var target: RatingTarget?
+    @Environment(CyclesStore.self) private var cycles
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ThumbButton(thumb: "up", rating: rating) { tap("up") }
+            ThumbButton(thumb: "down", rating: rating) { tap("down") }
+            if let rating {
+                RatingState(rating: rating) { target = actions.sending(rating) }
+                    .padding(.leading, Design.Space.s4)
+            }
+        }
+        .disabled(cycles.ratingInFlight(ts))
+    }
+
+    private func tap(_ thumb: String) {
+        if let sheet = actions.tap(thumb, current: rating) { target = sheet }
+    }
+
+    private var actions: RatingActions {
+        RatingActions(
+            rate: { thumb, reason in await cycles.rate(ts: ts, thumb: thumb, reason: reason) },
+            clear: { id in await cycles.clearRating(id, ts: ts) },
+            send: { id, reason in await cycles.sendRating(id, ts: ts, reason: reason) }
+        )
+    }
+}
+
 /// The one outcome mark: the judge's verdict, or the instance's claim said as unchecked.
 struct CycleOutcomeMark: View {
     let outcome: CycleOutcome
+    var compact = false
 
     var body: some View {
         if outcome != .none {
             HStack(spacing: Design.Space.s4) {
                 Image(systemName: outcome.symbol)
-                Text(outcome.label)
+                if !compact { Text(outcome.label) }
             }
             .font(Design.Text.metadata)
             .foregroundStyle(tone)
             .lineLimit(1)
             .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(outcome.label)
         }
     }
 

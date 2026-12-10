@@ -5,6 +5,7 @@ import SwiftUI
 /// field under Details.
 struct CycleDetailView: View {
     let id: String
+    @Binding var target: RatingTarget?
     @Environment(CyclesStore.self) private var cycles
 
     var body: some View {
@@ -43,6 +44,9 @@ struct CycleDetailView: View {
                     if readable { CycleOutcomeMark(outcome: outcome) }
                     Text(meta(detail)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                 }
+                if detail.rateable == true {
+                    CycleRatingControls(ts: id, rating: detail.rating, target: $target)
+                }
             }
             if let error = detail.result?.judgeError, !error.isEmpty {
                 Text("verdicts could not be read: \(error)").foregroundStyle(Color.danger)
@@ -70,6 +74,9 @@ struct CycleDetailView: View {
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 Text(detail.kind.capitalizedFirst).font(.headline)
                 if let at = detail.at { Text(Stamp.full(at)).font(Design.Text.metadata).foregroundStyle(Color.textSecondary) }
+                if detail.rateable == true {
+                    CycleRatingControls(ts: id, rating: detail.rating, target: $target)
+                }
             }
             if let content = detail.content { MarkdownText(source: content) } else { Text("nothing recorded") }
         }
