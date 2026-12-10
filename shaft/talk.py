@@ -12,7 +12,8 @@ Two front ends share one conversation loop:
        heard{text} (`answer` only: a message the operator sent while I was replying, now in my reply — PLAN-interject.md)
 
 `answer` replies once for the supervisor's API; `answer --loop` (answer_loop) is a voice session's process, kept for
-the whole conversation: one request per stdin line, each answered as `answer` does and closed by request_done.
+the whole conversation: one request per stdin line, each warming the session or answering a turn and closed by
+request_done.
 """
 from __future__ import annotations
 
@@ -331,6 +332,49 @@ class Interjections:
         return new
 
 
+def _answer_toolbox(cfg, state: State, talk_id: str) -> Toolbox:
+    toolbox = Toolbox(state.root)
+    toolbox.conversation_when = clock.now()
+    toolbox.commit_source = "talk" if cfg.COMMITMENTS == "on" else ""
+    toolbox.commit_talk_id = talk_id
+    return toolbox
+
+
+def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dict | None) -> str:
+    app = request.get("client") or "an app"
+    voice = request.get("voice") is True
+    app_rules = "\n\n".join(_text(m.get("content")) for m in request.get("messages", []) if m.get("role") == "system")
+    specs = toolbox.specs()
+
+    def made_of(at) -> str:
+        return json.dumps([voice, app, app_rules, specs, prompts.sources(state, cfg, at)], default=str)
+
+    if held is not None and "at" in held and held.get("kept") == made_of(held["at"]):
+        return held["system"]
+
+    at = clock.now() if held is not None else None
+    mode = prompts.API_MODE.format(operator=cfg.OPERATOR_NAME, app=app,
+                                   since="" if held is not None else since_last_talk(state, cfg.OPERATOR_NAME))
+    mode += prompts.conversation_orders({t["function"]["name"] for t in specs})
+    mode += prompts.reply_budget(cfg)
+    if voice:
+        mode += prompts.VOICE_NOTE
+    system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
+    if app_rules.strip():
+        system += (f"\n\n## Instructions from the app {cfg.OPERATOR_NAME} is using (often generic; follow them "
+                   "only where they do not conflict with who you are)\n\n" + app_rules.strip())
+    if held is None:
+        unwritten = recovery.unwritten_context(state, cfg.OPERATOR_NAME, exclude=toolbox.commit_talk_id)
+        if unwritten:
+            system += "\n\n## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten
+    else:
+        kept = made_of(at)
+        if "journal" in held:   # a rebuilt prompt already shows the journal up to now
+            held["journal"] = len(state.journal_entries())
+        held.update(at=at, kept=kept, system=system)
+    return system
+
+
 def answer(cfg, state: State, client: Client, request: dict, held: dict | None = None) -> None:
     """One reply for an OpenAI-compatible client (via the supervisor's API): the client sends the
     whole conversation each time; I answer as myself and log the new turn.
@@ -340,7 +384,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     episodes of the turn say `voice`. Anything else is a typed turn, unchanged.
 
     `held`: what one process keeps between the replies of a voice session (answer_loop, PLAN-voice §7). Its system
-    prompt is built at the first reply and kept as it is, so the model's session is kept too (the supervisor's Codex
+    prompt is built during warm-up or at the first reply and kept as it is, so the model's session is kept too (the Codex
     channel keys it on the system prompt and the tools). It is written again — and that model session starts again —
     whenever what it is made of changed: the app, its rules, spoken or typed, the tools and their descriptions (the
     standing orders are in record_order's), and every file it shows (prompts.sources: goals, facts, self-model,
@@ -354,37 +398,9 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     view = JsonView()
     talk_id = str(request.get("talk_id") or uuid.uuid4().hex[:12])
     app = request.get("client") or "an app"
-    toolbox = Toolbox(state.root)
-    toolbox.conversation_when = clock.now()
-    toolbox.commit_source = "talk" if cfg.COMMITMENTS == "on" else ""
-    toolbox.commit_talk_id = talk_id
-    app_rules = "\n\n".join(_text(m.get("content")) for m in request.get("messages", []) if m.get("role") == "system")
-    def made_of(at) -> str:
-        return json.dumps([voice, app, app_rules, toolbox.specs(), prompts.sources(state, cfg, at)], default=str)
-    # One parse of the episode history for all of this (surprises.parsed_once): it was ~15 s on a large history.
-    with surprises.parsed_once():
-        if held is not None and "at" in held and held.get("kept") == made_of(held["at"]):
-            system = held["system"]
-        else:
-            at = clock.now() if held is not None else None
-            mode = prompts.API_MODE.format(operator=cfg.OPERATOR_NAME, app=app,
-                                           since="" if held is not None else since_last_talk(state, cfg.OPERATOR_NAME))
-            mode += prompts.conversation_orders({t["function"]["name"] for t in toolbox.specs()})
-            mode += prompts.reply_budget(cfg)
-            if voice:
-                mode += prompts.VOICE_NOTE
-            system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
-            if app_rules.strip():
-                system += (f"\n\n## Instructions from the app {cfg.OPERATOR_NAME} is using (often generic; follow them "
-                           "only where they do not conflict with who you are)\n\n" + app_rules.strip())
-            if held is None:
-                unwritten = recovery.unwritten_context(state, cfg.OPERATOR_NAME, exclude=talk_id)   # this one: `dialogue`
-                if unwritten:
-                    system += "\n\n## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten
-            else:
-                if "journal" in held:   # written again mid-conversation: its journal section shows what came till now
-                    held["journal"] = len(state.journal_entries())
-                held.update(at=at, kept=made_of(at), system=system)
+    toolbox = _answer_toolbox(cfg, state, talk_id)
+    with surprises.parsed_once(keep=held is not None):
+        system = _answer_prompt(cfg, state, toolbox, request, held)
         dialogue = [{"role": m["role"], "content": _text(m.get("content"))}
                     for m in request.get("messages", []) if m.get("role") in ("user", "assistant")]
         if not dialogue or dialogue[-1]["role"] != "user":
@@ -459,11 +475,11 @@ REQUEST_DONE = "request_done"   # answer_loop: one request's reply is over (answ
 def answer_loop(cfg, state: State, client: Client, inp=None) -> None:
     """The replies of one voice session of the supervisor's API (`answer --loop`, PLAN-voice §7): one process for the
     whole conversation, so its model session, its memory index and its broker stay up between replies. Each stdin
-    line is one request, answered as `answer` does, then `request_done`; EOF or {"type": "end"} ends it. The
-    supervisor holds the instance only while a reply runs: a cycle may run in a pause, so whatever it changes is read
-    again at the next reply (State reads files; memory's caches check their files; _turn_context). SIGINT stops the
-    reply in progress (a client's Stop); one that comes after its reply ended is ignored. An error the reply did not
-    handle is reported and ends the process: the next reply starts a new one."""
+    line warms the prompt and memory index or answers as `answer` does, then emits `request_done`.
+    EOF or {"type": "end"} ends it. The supervisor holds the instance during each request. A cycle may run in a
+    pause, so the next reply checks for changes (State reads files, caches check revisions and _turn_context runs).
+    SIGINT stops the request in progress. A late SIGINT while waiting for the next request is ignored. A failed
+    warm-up leaves the process usable. An unhandled reply error ends it so the next reply starts a new process."""
     inp = inp or sys.stdin
     held: dict = {}
     view = JsonView()
@@ -482,14 +498,25 @@ def answer_loop(cfg, state: State, client: Client, inp=None) -> None:
             continue
         if request.get("type") == "end":
             break
+        warming = request.get("type") == "warm"
         try:
-            answer(cfg, state, client, request, held)
+            if not warming:
+                answer(cfg, state, client, request, held)
+            elif "at" not in held:
+                prepared: dict = {}
+                toolbox = _answer_toolbox(cfg, state, str(request.get("talk_id") or ""))
+                with surprises.parsed_once(keep=True):
+                    _answer_prompt(cfg, state, toolbox, request, prepared)
+                memory.search(state.root, "conversation")
+                held = prepared
         except KeyboardInterrupt:           # stopped outside a model call (_respond handles those)
             view.interrupted()
         except Exception as e:
             view.error(f"{type(e).__name__}: {e}")
-            view._emit(type=REQUEST_DONE)
-            raise
+            if not warming:
+                view._emit(type=REQUEST_DONE)
+                raise
+            print(f"voice warm-up: {type(e).__name__}: {e}", file=sys.stderr)
         view._emit(type=REQUEST_DONE)
 
 
