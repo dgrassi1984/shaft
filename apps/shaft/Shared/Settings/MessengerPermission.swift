@@ -42,7 +42,7 @@ struct MessengerPermission: View {
                 Button("Check again") { request = .check }
                 if request != nil { ProgressView().controlSize(.small) }
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.bordered)
             .disabled(request != nil)
         }
         .task(id: request) {
