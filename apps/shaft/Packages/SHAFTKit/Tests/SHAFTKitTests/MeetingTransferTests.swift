@@ -159,10 +159,40 @@ struct MeetingTransferTests {
         let deadline = ContinuousClock.now + .seconds(3)
         while sent(server)[2] == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         transfer.active = true
+        await transfer.reconcile(with: server.client)
         await pass.value
         #expect(uploader.state == .done("m-example"))
         #expect(sent(server)[2] == ["ij", "ij"])
         #expect(chunkFiles().isEmpty)
+    }
+
+    /// A pairing forgotten while iOS still held its chunks: they are not sent again with the old credential.
+    @Test func anotherPairingStopsWhatWasOnItsWay() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let audio = try recording()
+        let server = StubServer { request in
+            var response = Self.answer(request)
+            if request.method == "PUT" { response.beforeReply = { try? await Task.sleep(for: .seconds(30)) } }
+            return response
+        }
+        let transfer = transfer()
+        let uploader = MeetingUploader(client: server.client, audioURL: audio, transfer: transfer)
+        let pass = Task { await uploader.upload(create) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while sent(server).count < 3, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        pass.cancel()
+        await pass.value
+        transfer.active = true
+        await transfer.reconcile(with: StubServer { Self.answer($0) }.client)
+        let emptied = ContinuousClock.now + .seconds(3)
+        while !chunkFiles().isEmpty, ContinuousClock.now < emptied { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(chunkFiles().isEmpty)
+        #expect(server.requests.filter { $0.method == "PUT" }.count == 3)
+    }
+
+    @Test func theSameAudioIsTheSameMeeting() {
+        let hash = "72399361da6a7754fec986dca5b7cbaf1c810a28ded4abaf56b2106d06cb78b0"
+        #expect(MeetingUploader.clientId(for: hash)?.uuidString == "72399361-DA6A-7754-FEC9-86DCA5B7CBAF")
     }
 
     /// Hosts whose one misbehaving answer was given.

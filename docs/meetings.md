@@ -39,7 +39,8 @@ Tap **Stop** to save the recording and send it to the paired SHAFT server over t
 shows upload progress and errors. The upload goes on when you leave SHAFT or lock the iPhone, also after iOS ends the
 app: iOS sends the audio itself and wakes SHAFT to finish the meeting. A recording stopped from the Lock Screen is
 sent by SHAFT for the few seconds iOS gives it, then by iOS when it sees fit; opening SHAFT sends the rest at once.
-Closing SHAFT in the app switcher stops an upload until you open it again. The app keeps a
+If the server cannot be reached when you stop, or when the last audio has arrived, opening SHAFT sends or finishes the
+meeting. Closing SHAFT in the app switcher stops an upload until you open it again. The app keeps a
 confirmed recording on the device for seven days and prunes it on a later foreground pass.
 
 ## Record on Apple Watch

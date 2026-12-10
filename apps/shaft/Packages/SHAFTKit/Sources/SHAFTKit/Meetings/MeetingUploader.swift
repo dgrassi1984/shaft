@@ -85,7 +85,7 @@ public final class MeetingUploader {
             }
             record = saved
         } else {
-            record = UploadRecord(clientId: UUID(), size: totalBytes, sha256: sizeAndDigest.sha256)
+            record = UploadRecord(clientId: Self.clientId(for: sizeAndDigest.sha256), size: totalBytes, sha256: sizeAndDigest.sha256)
             try Self.save(record, at: recordURL)
         }
 
@@ -229,6 +229,15 @@ public final class MeetingUploader {
     private static func backoff(_ delay: inout Int) async throws {
         try await Task.sleep(for: .seconds(delay))
         delay = min(delay * 2, 60)
+    }
+
+    /// The same audio is the same meeting, whenever it is sent: the Apple Watch may send a recording again after this
+    /// device has pruned it with its upload record, and the server answers a known id with the meeting it has.
+    nonisolated static func clientId(for sha256: String) -> UUID? {
+        let hex = Array(sha256.prefix(32))
+        guard hex.count == 32 else { return nil }
+        let groups = [0..<8, 8..<12, 12..<16, 16..<20, 20..<32].map { String(hex[$0]) }
+        return UUID(uuidString: groups.joined(separator: "-"))
     }
 
     nonisolated private static func fingerprint(_ url: URL) async throws -> (size: Int, sha256: String) {

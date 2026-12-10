@@ -6,49 +6,54 @@ import Foundation
 ///
 /// The system may put off what an app queues from the background ("discretionary"), for hours. So from the background the
 /// uploader first sends chunks itself for the short while iOS lets the app run (`sendsDirectly`) and leaves only the rest
-/// here, and what was queued from the background is queued again, to go at once, when the app comes back on screen.
+/// here, and what was queued from the background is queued again, to go at once, when the app comes back on screen
+/// (`reconcile`). Background sessions follow redirects without asking: the server has no such answer for a chunk.
 @MainActor
 public final class MeetingTransfer: NSObject {
     /// The app is on screen.
-    public var active = false {
-        didSet { if active, !oldValue { Task { await expedite() } } }
-    }
+    public var active = false
 
     private let folder: URL
     private let directTime: Duration
     private var directUntil = ContinuousClock.now
     private var batch: Batch?
     private var bodies: [Int: Data] = [:]
+    private var eventsDelivered = false
+    private var waitingForEvents: CheckedContinuation<Void, Never>?
     private let configuration: URLSessionConfiguration
     private lazy var session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
 
     /// The chunks one `send` waits for.
     private struct Batch {
         let meeting: String
-        var waiting: Set<Int>
+        /// Each chunk not yet there, and the attempt whose end counts: an earlier one, cancelled, may still report.
+        var waiting: [Int: String]
         var outcomes: [(index: Int, error: APIError?)] = []
         var wake: CheckedContinuation<Void, Never>?
     }
 
-    /// A task's `taskDescription`: which chunk it carries, and whether it was queued from the background.
+    /// A task's `taskDescription`: which chunk it carries, in which attempt (its file's name), and whether it was queued
+    /// from the background.
     private struct Label {
         let meeting: String
         let index: Int
-        var deferred: Bool
+        let deferred: Bool
+        let attempt: String
 
-        init(meeting: String, index: Int, deferred: Bool) {
+        init(meeting: String, index: Int, deferred: Bool, attempt: String = UUID().uuidString) {
             self.meeting = meeting
             self.index = index
             self.deferred = deferred
+            self.attempt = attempt
         }
 
         init?(_ text: String?) {
             let parts = (text ?? "").split(separator: "/")
-            guard parts.count == 3, let index = Int(parts[1]) else { return nil }
-            self.init(meeting: String(parts[0]), index: index, deferred: parts[2] == "deferred")
+            guard parts.count == 4, let index = Int(parts[1]) else { return nil }
+            self.init(meeting: String(parts[0]), index: index, deferred: parts[2] == "deferred", attempt: String(parts[3]))
         }
 
-        var text: String { "\(meeting)/\(index)/\(deferred ? "deferred" : "now")" }
+        var text: String { "\(meeting)/\(index)/\(deferred ? "deferred" : "now")/\(attempt)" }
     }
 
     public static func background(identifier: String) -> URLSessionConfiguration {
@@ -83,12 +88,17 @@ public final class MeetingTransfer: NSObject {
     func send(_ chunks: [Int], of meeting: String, client: APIClient, read: (Int) throws -> Data,
               arrived: (Int) -> Void) async throws {
         guard batch == nil else { throw CancellationError() }
-        batch = Batch(meeting: meeting, waiting: Set(chunks))
+        batch = Batch(meeting: meeting, waiting: [:])
         defer { batch = nil }
-        let running = Set(await session.allTasks.filter { $0.state == .running || $0.state == .suspended }
-            .compactMap { Label($0.taskDescription) }.filter { $0.meeting == meeting }.map(\.index))
+        let tasks = await session.allTasks
         try Task.checkCancellation()
-        for index in chunks where !running.contains(index) && batch?.outcomes.contains(where: { $0.index == index }) == false {
+        for task in tasks where task.state == .running || task.state == .suspended {
+            guard let label = Label(task.taskDescription), label.meeting == meeting, chunks.contains(label.index),
+                  batch?.waiting[label.index] == nil else { continue }
+            batch?.waiting[label.index] = label.attempt
+            task.resume()   // the app may have been ended between making the task and starting it
+        }
+        for index in chunks where batch?.waiting[index] == nil {
             try start(index, of: meeting, client: client, data: read(index))
         }
         var delay = 1
@@ -100,7 +110,7 @@ public final class MeetingTransfer: NSObject {
             }
             batch?.outcomes.removeFirst()
             guard let error = outcome.error else {
-                batch?.waiting.remove(outcome.index)
+                batch?.waiting[outcome.index] = nil
                 arrived(outcome.index)
                 continue
             }
@@ -121,6 +131,7 @@ public final class MeetingTransfer: NSObject {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // A background upload reads a file, and reads it after the app is gone.
         try data.write(to: file(label), options: .atomic)
+        batch?.waiting[index] = label.attempt
         queue(client.meetingChunkRequest(meeting, index: index, length: data.count), label)
     }
 
@@ -130,20 +141,36 @@ public final class MeetingTransfer: NSObject {
         task.resume()
     }
 
-    /// The app is on screen: what was queued from the background goes now.
-    private func expedite() async {
-        for task in await session.allTasks where task.state == .running {
-            guard active, var label = Label(task.taskDescription), label.deferred, let request = task.originalRequest,
-                  FileManager.default.fileExists(atPath: file(label).path) else { continue }
-            label.deferred = false
-            // Out of the old task's description, so its end is nobody's news and leaves the chunk's file alone.
-            task.taskDescription = nil
+    /// The app came on screen, or was paired: what is on its way for another pairing stops, and what was queued from the
+    /// background goes now.
+    public func reconcile(with client: APIClient) async {
+        for task in await session.allTasks where task.state == .running || task.state == .suspended {
+            guard let label = Label(task.taskDescription), let request = task.originalRequest else { continue }
+            guard client.sends(request) else {
+                task.cancel()
+                continue
+            }
+            let now = Label(meeting: label.meeting, index: label.index, deferred: false)
+            guard active, label.deferred, (try? FileManager.default.moveItem(at: file(label), to: file(now))) != nil
+            else { continue }
+            if batch?.meeting == label.meeting, batch?.waiting[label.index] == label.attempt {
+                batch?.waiting[label.index] = now.attempt
+            }
             task.cancel()
-            queue(request, label)
+            queue(request, now)
         }
     }
 
-    private func file(_ label: Label) -> URL { folder.appending(path: "\(label.meeting)-\(label.index)") }
+    /// iOS woke the app for this session: returns once it told everything that happened meanwhile.
+    public func deliverEvents() async {
+        _ = session   // made again under its identifier, it gets the events
+        if !eventsDelivered {
+            await withCheckedContinuation { waitingForEvents = $0 }
+        }
+        eventsDelivered = false
+    }
+
+    private func file(_ label: Label) -> URL { folder.appending(path: label.attempt) }
 
     private func wait() async {
         await withTaskCancellationHandler {
@@ -166,7 +193,7 @@ public final class MeetingTransfer: NSObject {
         let body = bodies.removeValue(forKey: task.taskIdentifier) ?? Data()
         guard let label = Label(task.taskDescription) else { return }
         try? FileManager.default.removeItem(at: file(label))
-        guard batch?.meeting == label.meeting, batch?.waiting.contains(label.index) == true else { return }
+        guard batch?.meeting == label.meeting, batch?.waiting[label.index] == label.attempt else { return }
         var failure: APIError?
         do {
             if let error { throw error }
@@ -189,5 +216,13 @@ extension MeetingTransfer: URLSessionDataDelegate {
 
     public nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         MainActor.assumeIsolated { ended(task, error: error) }
+    }
+
+    public nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        MainActor.assumeIsolated {
+            eventsDelivered = true
+            waitingForEvents?.resume()
+            waitingForEvents = nil
+        }
     }
 }

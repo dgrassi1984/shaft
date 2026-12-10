@@ -146,7 +146,10 @@ final class IOSMeetingRecorder {
         self.foreground = foreground
         transfer?.active = foreground
         if returned { capture.tryResume() }
-        if use(client) || returned { requestUpload() }
+        let changed = use(client)
+        guard changed || returned else { return }
+        if let client, let transfer { Task { await transfer.reconcile(with: client) } }
+        requestUpload()
     }
 
     /// Send what is saved, and return when nothing is left to do: a recording came from the watch, or iOS finished

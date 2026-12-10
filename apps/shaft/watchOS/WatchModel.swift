@@ -39,6 +39,15 @@ final class WatchModel: NSObject {
         WCSession.default.activate()
     }
 
+    /// watchOS woke the app for something the iPhone queued (a receipt, a reply): stay until it is taken.
+    func receiveInBackground() async {
+        activate()
+        for _ in 0..<40 where WCSession.default.activationState != .activated || WCSession.default.hasContentPending {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        }
+        await Task.yield()
+    }
+
     func phase(of instance: String) -> Phase { phase[instance] ?? .idle }
 
     func refreshInstances() {

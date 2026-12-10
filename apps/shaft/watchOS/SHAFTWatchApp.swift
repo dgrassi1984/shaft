@@ -19,5 +19,6 @@ struct SHAFTWatchApp: App {
                     #endif
                 }
         }
+        .backgroundTask(.watchConnectivity) { await model.receiveInBackground() }
     }
 }

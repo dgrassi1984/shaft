@@ -22,6 +22,12 @@ public extension APIClient {
         return request
     }
 
+    /// Whether a request made earlier is this pairing's.
+    internal func sends(_ request: URLRequest) -> Bool {
+        request.value(forHTTPHeaderField: "Authorization") == credential.bearer
+            && request.url?.host() == credential.baseURL.host()
+    }
+
     private static func chunkPath(_ id: String, _ index: Int) -> String { "/app/v1/meetings/\(id)/chunk/\(index)" }
 
     func meetingUploadStatus(_ id: String) async throws -> UploadStatus {

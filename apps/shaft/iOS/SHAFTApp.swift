@@ -84,12 +84,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     lazy var meetings = IOSMeetingRecorder(
         audio: SystemMeetingAudio(settings: IOSMeetingRecorder.recordingSettings), audioUse: .shared,
         device: { UIDevice.current.name },
-        transfer: MeetingTransfer(configuration: MeetingTransfer.background(identifier: AppDelegate.uploads)),
+        transfer: meetingTransfer,
         holdAwake: {
             let task = BackgroundTask(name: "Meeting upload")
             return { task.end() }
         },
         startActivity: SystemMeetingActivity.start)
+    private let meetingTransfer = MeetingTransfer(configuration: MeetingTransfer.background(identifier: AppDelegate.uploads))
     /// The background URL session the recordings' chunks go through.
     private static let uploads = (Bundle.main.bundleIdentifier ?? "shaft") + ".meeting-uploads"
     var meetingClient: APIClient? {
@@ -142,7 +143,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// iOS sent the last chunk of a recording while the app was suspended or ended, and woke it: finish the meeting.
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
-        guard identifier == Self.uploads, let client = meetingClient else { return completionHandler() }
+        guard identifier == Self.uploads else { return completionHandler() }
         var done: (() -> Void)? = completionHandler
         let task = BackgroundTask(name: "Meeting upload finished")
         task.onExpiration = {
@@ -150,7 +151,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             done = nil
         }
         Task {
-            await meetings.upload(client: client)
+            await meetingTransfer.deliverEvents()
+            if let client = meetingClient { await meetings.upload(client: client) }
             done?()
             done = nil
             task.end()

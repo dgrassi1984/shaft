@@ -71,14 +71,17 @@ final class DeviceMeetingCapture {
         let file = folder.appendingPathComponent("\(Self.stamp.string(from: now()))-\(UUID().uuidString.prefix(8).lowercased()).\(Self.recordingExtension)")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let input = try audio.start(at: file)
-            let sidecar = MeetingSidecar(started: now(), mode: "inperson", inputDevice: input, device: device)
+            // Beside the audio from its first byte: the watch can't hand over a recording without its details.
+            var sidecar = MeetingSidecar(started: now(), mode: "inperson", inputDevice: "Microphone", device: device)
+            try sidecar.save(for: file)
+            sidecar.inputDevice = try audio.start(at: file)
             try sidecar.save(for: file)
             recording = Recording(file: file, sidecar: sidecar)
             onStart?(sidecar.started)
         } catch {
             audio.stop()
             try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: MeetingSidecar.url(for: file))
             problem = "Could not start recording. \(error.localizedDescription)"
         }
     }
