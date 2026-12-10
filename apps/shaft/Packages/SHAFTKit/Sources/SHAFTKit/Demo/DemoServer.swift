@@ -178,6 +178,7 @@ private final class DemoState: @unchecked Sendable {
     private var eventStart: Date { now.addingTimeInterval(2 * 3600) }
     private var eventEnd: Date { eventStart.addingTimeInterval(3600) }
     private var eventThreadsEnabled: Set<String> = ["ada"]
+    private var eventThreadsQuiet: Set<String> = []
     private var tailnetHosts: [String: Set<TailnetHost>] = [:]
     private var feeds: [String: [String: Any]] = [:]
     private var order: [String: [String]] = [:]
@@ -264,6 +265,7 @@ private final class DemoState: @unchecked Sendable {
         return ["instance": name, "browser": ["run": false], "web_search": false, "telegram": false,
                 "mail": [], "calendar": [], "drive": [], "chat": [], "google_accounts": [],
                 "event_threads": eventThreadsEnabled.contains(name),
+                "event_threads_quiet": eventThreadsQuiet.contains(name),
                 "tailnet": ["hosts": hosts, "not_live": [], "problem": NSNull(), "editable": true]]
     }
 
@@ -379,6 +381,13 @@ private final class DemoState: @unchecked Sendable {
                 switch json["action"] as? String {
                 case "grant": eventThreadsEnabled.insert(name)
                 case "revoke": eventThreadsEnabled.remove(name)
+                default: return .unavailable
+                }
+                return .json(accessJSON(name))
+            case ("POST", "access") where parts.count == 2 && json["grant"] as? String == "event_threads_quiet":
+                switch json["action"] as? String {
+                case "grant": eventThreadsQuiet.insert(name)
+                case "revoke": eventThreadsQuiet.remove(name)
                 default: return .unavailable
                 }
                 return .json(accessJSON(name))

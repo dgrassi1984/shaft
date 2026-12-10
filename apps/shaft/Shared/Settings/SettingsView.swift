@@ -77,7 +77,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     /// What search finds the pane by, besides its title: the names of what it holds.
     var keywords: [String] {
         switch self {
-        case .general: ["version", "updates", "update", "privacy", "policy", "about", "sparkle"]
+        case .general: ["version", "updates", "update", "privacy", "policy", "about", "sparkle",
+                        "close", "thread", "confirm", "ask"]
         case .appearance: ["theme", "dark", "light", "text", "size", "font", "typeface", "serif", "rounded", "width",
                            "column", "spacing", "compact", "roomy"]
         case .notifications: ["push", "alerts", "permission", "apns"]
@@ -303,6 +304,7 @@ extension View {
 /// The app itself: its version and privacy policy, and on the Mac its own updates (shown before pairing too).
 private struct GeneralPane: View {
     let session: SHAFTSession?
+    @AppStorage(CloseConfirmation.storageKey) private var confirmsClose = true
     #if os(macOS)
     @Environment(\.appUpdates) private var updates
     #endif
@@ -324,6 +326,15 @@ private struct GeneralPane: View {
                 // App Review asks for the privacy policy inside the app as well as on the listing.
                 Link("Privacy policy", destination: SettingsView.privacyPolicy)
                     .foregroundStyle(Color.brand)
+            }
+            .listRowBackground(Color.elevated)
+            Section {
+                Toggle("Ask before closing a thread", isOn: $confirmsClose)
+            } header: {
+                Text("Threads")
+            } footer: {
+                Text("Off, Close Thread ends it at once. It still writes up its journal, and the thread stays in Earlier chats.")
+                    .foregroundStyle(Color.textSecondary)
             }
             .listRowBackground(Color.elevated)
             #if os(macOS)

@@ -71,6 +71,8 @@ public struct VoiceTurn: Sendable {
     private var heard = Heard()
     /// A volatile result that was taken as final; the transcriber's own final for the same words is not heard twice.
     private var promoted: String?
+    /// The audio `promoted` covers ends here (nil: the source does not say).
+    private var promotedUntil: TimeInterval?
 
     private var reply = Reply()
     private var chunker: any SpeechChunking
@@ -183,7 +185,10 @@ public struct VoiceTurn: Sendable {
         case .mute(let on, _):
             guard on != muted else { return }
             muted = on
-            if on { abandonTurn() }
+            if on {
+                abandonTurn()
+                forgetPromoted()       // the transcriber starts again: its late final for those words never comes
+            }
         case .submit(let at):
             submit(at: at)
         case .autoSend(let on, _):
@@ -203,7 +208,9 @@ public struct VoiceTurn: Sendable {
     private struct Heard {
         var finals: [String] = []
         var volatile = ""
-        var volatileChangedAt: TimeInterval = 0
+        /// Where the audio of `volatile` ends.
+        var volatileUntil: TimeInterval?
+        /// When its words last changed.
         var lastSpeechAt: TimeInterval = 0
         /// Started while the instance thought or spoke.
         var interrupting = false
@@ -218,32 +225,45 @@ public struct VoiceTurn: Sendable {
     private mutating func hear(_ event: TranscriptEvent) {
         guard !muted, state != .ended else { return }
         var text = event.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let promoted, heard.isEmpty {
+        if let promoted {
+            // Later results for the audio of a turn already sent (or of its first part): only words said since are
+            // new. Heard whole, the turn would go twice (M2 end-to-end: "…by the" then "…by the door?").
+            let sameAudio = promotedUntil.flatMap { until in event.audio.map { $0.lowerBound < until } }
             let words = Self.normalized(text)
-            if words.isEmpty || words == promoted {
-                if event.isFinal { self.promoted = nil }
+            if sameAudio == true {
+                // The transcriber may have corrected a word in it ("alle nove", then "alle 9"): not new either. A
+                // final says when each word was said; a volatile is compared with the words already sent.
+                text = event.words.isEmpty ? Self.after(promoted, in: text)
+                    : event.words.filter { $0.said.lowerBound >= promotedUntil ?? 0 }.map(\.text).joined()
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if event.isFinal { forgetPromoted() }
+                if text.isEmpty && heard.isEmpty { return }
+            } else if sameAudio == nil, words.isEmpty || words == promoted {
+                if event.isFinal { forgetPromoted() }
                 return
-            }
-            self.promoted = nil
-            // The transcriber's late final for a turn already sent, with words the volatile lacked: only those words
-            // are new. Sent whole, the turn would go twice (M2 end-to-end: "…by the" then "…by the door?").
-            if words.hasPrefix(promoted + " ") {
-                text = Self.dropping(promoted.split(separator: " ").count, wordsOf: text)
+            } else {
+                forgetPromoted()
+                if sameAudio == nil, words.hasPrefix(promoted + " ") {
+                    text = Self.dropping(promoted.split(separator: " ").count, wordsOf: text)
+                }
             }
         }
         let wasEmpty = heard.isEmpty
+        // The transcriber adds a full stop, and confirms its words as final, seconds after you stopped (Italian,
+        // 2026-12-10: the final came 2.8 to 4.7 s after the last word): only new words say you are still talking.
+        let newWords = Self.normalized(text) != Self.normalized(heard.volatile)
         if event.isFinal {
             heard.volatile = ""
             if !text.isEmpty {
                 heard.finals.append(text)
-                heard.lastSpeechAt = event.at
+                // The last word's own time when known: a correction ("nove", now "9") is no sign of you talking.
+                let saidUntil = event.words.last.map { $0.said.upperBound + Self.volatileEveryS } ?? event.at
+                if newWords { heard.lastSpeechAt = min(event.at, saidUntil) }
             }
         } else if text != heard.volatile {
             heard.volatile = text
-            if !text.isEmpty {
-                heard.volatileChangedAt = event.at
-                heard.lastSpeechAt = event.at
-            }
+            heard.volatileUntil = event.audio?.upperBound
+            if !text.isEmpty && newWords { heard.lastSpeechAt = event.at }
         }
         if wasEmpty && !heard.isEmpty && !heard.visible {
             heard.interrupting = state == .thinking || state == .speaking
@@ -303,11 +323,7 @@ public struct VoiceTurn: Sendable {
         if !heard.visible {
             if state == .thinking || state == .speaking { bargeIn(at: at) } else { becomeVisible() }
         }
-        if !heard.volatile.isEmpty {
-            promoted = Self.normalized(heard.volatile)
-            heard.finals.append(heard.volatile)
-            heard.volatile = ""
-        }
+        if !heard.volatile.isEmpty { promoteVolatile() }
         if heard.interrupting && Self.isStopWord(heard.finalText) {
             stop(at: at)
             return
@@ -315,8 +331,13 @@ public struct VoiceTurn: Sendable {
         sendTurn(at: at)
     }
 
-    /// The end-of-turn rule (with `autoSend`): `endpointS` of silence after the last final result; a volatile result
-    /// unchanged for `endpointS × 3` counts as final.
+    /// The transcriber's volatile results come about once a second: a pause of `endpointS` shows as up to this much
+    /// longer between two of them.
+    static let volatileEveryS: TimeInterval = 1
+
+    /// The end-of-turn rule (with `autoSend`): `endpointS` without new words once the transcriber's last result is
+    /// final; while it is volatile, `volatileEveryS` more, and then it counts as final. Waiting for the final itself
+    /// and then `endpointS` made every Italian turn go 4.5 to 6 s after its last word (2026-12-10).
     private mutating func endTurnIfDue(at: TimeInterval) {
         guard !heard.isEmpty || heard.visible else { return }
         if heard.isEmpty {
@@ -328,10 +349,8 @@ public struct VoiceTurn: Sendable {
         // kept, "okay" and a later "right" made two words and stopped the reply).
         guard autoSend || !heard.visible else { return }
         if !heard.volatile.isEmpty {
-            guard at - heard.volatileChangedAt >= tuning.endpointS * 3 else { return }
-            promoted = Self.normalized(heard.volatile)
-            heard.finals.append(heard.volatile)
-            heard.volatile = ""
+            guard at - heard.lastSpeechAt >= tuning.endpointS + Self.volatileEveryS else { return }
+            promoteVolatile()
             if heard.interrupting && Self.isStopWord(heard.finalText) {
                 stop(at: at)
                 return
@@ -340,6 +359,19 @@ public struct VoiceTurn: Sendable {
             guard at - heard.lastSpeechAt >= tuning.endpointS else { return }
         }
         sendTurn(at: at)
+    }
+
+    /// The volatile result counts as final.
+    private mutating func promoteVolatile() {
+        promoted = [promoted, Self.normalized(heard.volatile)].compactMap { $0 }.joined(separator: " ")
+        promotedUntil = heard.volatileUntil
+        heard.finals.append(heard.volatile)
+        heard.volatile = ""
+    }
+
+    private mutating func forgetPromoted() {
+        promoted = nil
+        promotedUntil = nil
     }
 
     /// What was heard is your turn: sent, unless it was only a backchannel or echo while it replied.
@@ -693,6 +725,16 @@ public struct VoiceTurn: Sendable {
             tokens = tokens.dropFirst()
         }
         return tokens.joined(separator: " ")
+    }
+
+    /// What `text` says after the words of `sent`, a result for the same audio that may have corrected some of them.
+    /// Where `sent` ends is found by its last word, near its old place; a last word that changed, by the count alone.
+    static func after(_ sent: String, in text: String) -> String {
+        let old = sent.split(separator: " "), new = normalized(text).split(separator: " ")
+        guard let last = old.last else { return text }
+        let near = new.indices.filter { new[$0] == last && abs($0 + 1 - old.count) <= 2 }
+        let end = near.min { abs($0 + 1 - old.count) < abs($1 + 1 - old.count) }
+        return dropping(end.map { $0 + 1 } ?? old.count, wordsOf: text)
     }
 
     static func wordCount(_ text: String) -> Int {

@@ -25,6 +25,7 @@ away cannot be undone by a held poll without `at`.
 The stream (§6.1): GET /app/v1/chat/<n>/stream?after= is Server-Sent Events of the running reply, from the relay's own
 memory (web_chat.Relay.events), on its own thread of the same server for as long as the reply runs (web.Handler._pour).
 Held, it counts as watching the chat.
+POST /app/v1/chat/<n>/voice/warm prepares the conversation's voice process in the background (§6.2).
 """
 from __future__ import annotations
 
@@ -809,6 +810,24 @@ def _stream(req: Request, n: str) -> Response:
                 _held[n] -= 1
     return Response(200, b"", {"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store"},
                     stream=pour())
+
+
+def _voice_warm(req: Request, n: str) -> Response:
+    from . import core, opconfig, web_chat
+    if opconfig.voice_mode(core.instance_config(n)) != "on":
+        log(f"{n}: voice session not warmed (voice mode is off)")
+        raise Refusal(409, "refused", "Voice mode is off for this instance.")
+    cid = _str(_body(req), "cid", "")
+    try:
+        chat = web_chat.target(n, cid, writing=False)
+    except web_chat.Refused:
+        chat = None
+    if not chat or chat.get("state") == "ended":
+        why = "there is no open chat"
+        log(f"{n}: voice session not warmed ({why})")
+        return _json(200, {"warming": False, "why": why})
+    threading.Thread(target=web_chat.warm_voice, args=(chat,), daemon=True).start()
+    return _json(202, {"warming": True})
 
 
 # -- files (§8) -------------------------------------------------------------------------------------------------------
@@ -1914,7 +1933,8 @@ def _setup_hello(req: Request, n: str) -> Response:
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
-                "reminders": set(), "event_threads": set(), "location": set(), "tailnet": {"what"}}
+                "reminders": set(), "event_threads": set(), "event_threads_quiet": set(), "location": set(),
+                "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -1946,8 +1966,9 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [["claude-notes", n, "on" if action == "grant" else "off"]]
     if grant == "reminders":
         return [["reminders", n, "on" if action == "grant" else "off"]]
-    if grant == "event_threads":
-        return [["event-threads", n, "on" if action == "grant" else "off"]]
+    if grant in ("event_threads", "event_threads_quiet"):
+        return [["event-threads", n, *(["quiet"] if grant == "event_threads_quiet" else []),
+                 "on" if action == "grant" else "off"]]
     if grant == "location":
         return [["location", n, "on" if action == "grant" else "off"]]
     if grant == "shortcut":
@@ -2255,6 +2276,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/answer", {"POST": _answer}),
     (rf"/chat/{N}/send", {"POST": _send}),
     (rf"/chat/{N}/stream", {"GET": _stream}),
+    (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),
     (rf"/chat/{N}/(?P<act>new|rename|unqueue|uncycle|stop|end|clear|seen|away)", {"POST": _action}),
     (rf"/chat/{N}/{CID}", {"GET": _feed}),
     (rf"/chats/{N}", {"GET": _chats}),

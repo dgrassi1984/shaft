@@ -512,7 +512,7 @@ struct ChatScreen: View {
                 }
             }
             if chat.content?.canEnd == true {
-                Button { screen.confirmingEnd = true } label: {
+                Button { screen.askToEnd() } label: {
                     Label("Close thread", systemImage: "flag.checkered")      // the menu hyphenated a longer one
                 }
             }

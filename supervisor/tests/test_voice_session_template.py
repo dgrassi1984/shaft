@@ -11,11 +11,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "template"))
-from shaft import config, talk   # noqa: E402
+from shaft import commitments, config, projects, surprises, talk   # noqa: E402
 from shaft.llm import Client     # noqa: E402
 from shaft.state import State    # noqa: E402
 
@@ -106,6 +107,159 @@ class WarmPromptTest(unittest.TestCase):
         self.assertIn("ORCHARD-NOTE", system[1])
         self.assertNotIn("It is now", bodies[1]["messages"][-1]["content"])
         self.assertEqual(bodies[1]["messages"][-1]["content"].split("\n\n")[0], "And tomorrow?")
+
+
+class WarmPreparationTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="shaft-warm-prep-")))
+        for folder in ("self", "memory/episodes", "inbox"):
+            (self.root / folder).mkdir(parents=True)
+        self.at = datetime(2026, 12, 10, 12)
+        self.enterContext(mock.patch.dict(os.environ, {"SHAFT_ROOT": str(self.root)}, clear=True))
+        self.enterContext(mock.patch.dict(surprises._SLIM, clear=True))
+        self.enterContext(mock.patch.object(talk.clock, "now", return_value=self.at))
+        self.out = self.enterContext(mock.patch("sys.stdout", new_callable=io.StringIO))
+        self.err = self.enterContext(mock.patch("sys.stderr", new_callable=io.StringIO))
+        self.respond = self.enterContext(mock.patch.object(talk, "_respond", return_value=None))
+        self.client = mock.Mock(spec=Client)
+        self.cfg = config.load(self.root, {"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake"})
+        self.state = State(self.root)
+
+    def write_day(self, day, *rows):
+        path = self.state.episodes_dir / f"{day}.jsonl"
+        path.write_text("".join(json.dumps({"ts": day + "T10:00:00", **row}) + "\n" for row in rows))
+        return path
+
+    def events(self):
+        return [json.loads(line)["type"] for line in self.out.getvalue().splitlines()]
+
+    def test_slim_history_preserves_the_prompt_fingerprint_and_unwritten_context(self):
+        """Bug guarded: dropping episode fields changes the displayed history or invalidates the kept prompt."""
+        opened = datetime(2026, 12, 9, 9)
+        project = projects.open_project(self.root, {"name": "Orchard map", "success": "Map the north row",
+                                                     "deadline": "2026-12-12"}, opened).split()[1]
+        delivery = commitments.DELIVERED + " " + "x" * 800
+        self.write_day("2026-12-09",
+                       {"kind": "live", "reasoning": "private trace", "intent": {"project": project},
+                        "project_usage": {"calls": 2, "usd": 0.1},
+                        "finish": {"surprises": [{"observed": "Orchard frost"}]},
+                        "tools": [{"tool": "run", "result": "ERROR extra payload"},
+                                  {"tool": "send_message", "result": "ERROR no delivery"},
+                                  {"tool": "send_message", "result": delivery, "args": "extra payload"}]},
+                       {"kind": "sleep"},
+                       {"kind": "talk", "talk_id": "closed", "role": "assistant", "content": "Already written up"},
+                       {"kind": "talk_summary", "talk_id": "closed"},
+                       {"kind": "talk", "talk_id": "open", "role": "assistant", "content": "Unwritten transcript"})
+        (self.root / commitments.FILE).write_text(json.dumps({
+            "event": "made", "id": "c1209-0930-1", "at": "2026-12-09T09:30:00", "due": "2026-12-12T12:00:00",
+            "source": "cycle", "sourced": True, "made_to": "operator", "promise": "Send the map",
+            "criterion": "The operator has the map",
+        }) + "\n")
+        req = request(ASKED)
+        toolbox = talk._answer_toolbox(self.cfg, self.state, req["talk_id"])
+        rendered = []
+        for keep in (False, True):
+            held = {}
+            with surprises.parsed_once(keep=keep):
+                system = talk._answer_prompt(self.cfg, self.state, toolbox, req, held)
+                user_context = talk._turn_context(self.cfg, self.state, req["talk_id"], held)
+                with surprises.parsed_once():
+                    live = surprises.episodes(self.root)[0]
+                if keep:
+                    self.assertNotIn("reasoning", live)
+                    self.assertEqual(live["tools"], [{"tool": "send_message", "result": delivery[:300]}])
+                    live["kind"] = "changed"
+                    self.assertEqual(surprises.episodes(self.root)[0]["kind"], "live")
+            rendered.append((system, held["kept"], user_context))
+        self.assertEqual(*rendered)
+        system, kept, user_context = rendered[1]
+        for marker in ("Orchard map", "calls 2/", "Orchard frost", "(to operator,", "Send the map"):
+            self.assertIn(marker, system)
+            self.assertIn(marker, kept)
+        self.assertIn("Unwritten transcript", user_context)
+        self.assertNotIn("Already written up", user_context)
+        self.assertEqual(surprises.episodes(self.root)[0]["reasoning"], "private trace")
+
+    def test_second_spoken_turn_reads_only_the_changed_day_and_forgets_deleted_days(self):
+        """Bug guarded: every spoken turn opens all days again, or deleted days stay in the warm cache."""
+        old = self.write_day("2026-12-08", {"kind": "sleep"})
+        removed = self.write_day("2026-12-09", {"kind": "sleep"})
+        changed = self.write_day("2026-12-10", {"kind": "sleep"})
+        read_text = Path.read_text
+        reads = []
+
+        def read(path, *args, **kwargs):
+            if path.parent == self.state.episodes_dir:
+                reads.append(path)
+            return read_text(path, *args, **kwargs)
+
+        held = {}
+        with mock.patch.object(Path, "read_text", read):
+            talk.answer(self.cfg, self.state, self.client, request(ASKED), held)
+            self.assertEqual(set(reads), {old, removed, changed})
+            removed.unlink()
+            reads.clear()
+            talk.answer(self.cfg, self.state, self.client, request(AGAIN), held)
+        self.assertEqual(set(reads), {changed})
+        self.assertNotIn(removed, surprises._SLIM)
+
+    def test_typed_answer_keeps_no_episode_parse_and_voice_note_is_spoken_only(self):
+        """Bug guarded: typed replies keep the warm parse or get the spoken opening instruction."""
+        self.write_day("2026-12-09", {"kind": "sleep"})
+        talk.answer(self.cfg, self.state, self.client, {**request(ASKED), "voice": False})
+        self.assertEqual((surprises._REUSING, surprises._PARSED, surprises._SLIM), (0, {}, {}))
+        typed = self.respond.call_args.args[3][0]["content"]
+        talk.answer(self.cfg, self.state, self.client, request(ASKED), {})
+        spoken = self.respond.call_args.args[3][0]["content"]
+        self.assertNotIn(talk.prompts.VOICE_NOTE, typed)
+        self.assertIn(talk.prompts.VOICE_NOTE, spoken)
+
+    def test_warm_builds_once_without_replying_or_consuming_first_turn_context(self):
+        """Bug guarded: warm starts a model reply, rebuilds on the first turn, or consumes first-turn context."""
+        self.state.append_journal("Cycle: checked the orchard", "Pruned two trees.")
+        inbox = self.root / "inbox" / "example.md"
+        inbox.write_text("From: operator\n\nCheck the orchard.")
+        past = self.write_day("2026-12-09",
+                              {"kind": "talk", "talk_id": "prior", "role": "assistant", "content": "Unwritten reply"})
+        with mock.patch.object(talk.prompts, "system_prompt", wraps=talk.prompts.system_prompt) as build, \
+                mock.patch.object(talk.memory, "search", wraps=talk.memory.search) as search, \
+                mock.patch.object(talk.prompts, "location_line", return_value="The operator is in Rome.") as location:
+            def lines():
+                warm = json.dumps({**request([]), "type": "warm"})
+                yield warm
+                self.assertEqual(self.events(), ["request_done"])
+                self.respond.assert_not_called()
+                self.assertEqual(self.client.mock_calls, [])
+                self.assertEqual(list(self.state.episodes_dir.glob("*.jsonl")), [past])
+                self.assertEqual(len(self.state.journal_entries()), 1)
+                self.assertTrue(inbox.is_file())
+                location.assert_not_called()
+                search.assert_called_once_with(self.root, "conversation")
+                yield warm
+                search.assert_called_once()
+                yield json.dumps(request(ASKED))
+                yield ""
+
+            talk.answer_loop(self.cfg, self.state, self.client, mock.Mock(readline=mock.Mock(side_effect=lines())))
+        build.assert_called_once()
+        self.respond.assert_called_once()
+        first = self.respond.call_args.args[3][-1]["content"]
+        for marker in ("Cycle: checked the orchard", "You have 1 unread message(s)", "Unwritten reply",
+                       "The operator is in Rome."):
+            self.assertIn(marker, first)
+
+    def test_failed_or_interrupted_warm_can_retry_without_a_partial_prompt(self):
+        """Bug guarded: failed warm kills the process, misses request_done, or skips preparation on retry."""
+        warm = {**request([]), "type": "warm"}
+        inp = io.StringIO("".join(json.dumps(item) + "\n" for item in (warm, warm, warm, request(ASKED))))
+        with mock.patch.object(talk.memory, "search", side_effect=[RuntimeError("index failed"),
+                                                                  KeyboardInterrupt, [], []]) as search:
+            talk.answer_loop(self.cfg, self.state, self.client, inp)
+        self.assertIn("index failed", self.err.getvalue())
+        self.assertEqual(self.events(), ["error", "request_done", "interrupted", "request_done", "request_done",
+                                         "ready", "request_done"])
+        self.assertEqual(search.call_count, 4)
+        self.respond.assert_called_once()
 
 
 class KeptPromptFreshnessTest(unittest.TestCase):
