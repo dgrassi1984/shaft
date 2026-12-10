@@ -866,7 +866,8 @@ SPECS["card_close"] = _spec(
     "card_close", "Close a pinned card in this chat or a web thread you have read.", {"id": S, "conversation": S},
     ["id"])
 SPECS["card_list"] = _spec(
-    "card_list", "List active and recently closed cards in this chat or a web thread you have read.",
+    "card_list", "List the active and recently closed cards of this chat or of another of your web threads (an open "
+    "one must have been read first, with read_thread).",
     {"conversation": S}, [])
 CARD_TOOLS = ("card_pin", "card_close", "card_list")
 
