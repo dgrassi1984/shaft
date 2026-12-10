@@ -42,6 +42,17 @@ while True:
     if req.get("type") == "end":
         break
     n += 1
+    with Path(".tmp/requests.jsonl").open("a") as f:
+        f.write(json.dumps(req) + "\n")
+    if req.get("type") == "warm":
+        if Path(".tmp/hold-warm").exists():
+            end = time.monotonic() + 5
+            while Path(".tmp/hold-warm").exists() and time.monotonic() < end:
+                time.sleep(0.01)
+        if Path(".tmp/legacy-agent").exists():
+            emit(type="error", message="no user message")
+        emit(type="request_done")
+        continue
     text = req["messages"][-1]["content"]
     try:
         emit(type="ready", name="wisp", pid=pid)
@@ -301,12 +312,17 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
 
     def setUp(self):
         WarmFixture.setUp(self)
+        for target, attr, value in ((api, "TALKS", self.sup / "api_talks.json"), (api.core, "SUP_DIR", self.sup)):
+            p = mock.patch.object(target, attr, value)
+            p.start()
+            self.addCleanup(p.stop)
         base.ApiTest.setUp(self)
         self.roots = self.tmp / "instances"      # the API's instance_root and runner's agree
         (self.roots / "shaft").mkdir(exist_ok=True)
         self.paused = False
         for target, attr, value in ((api, "instance_root", lambda n: self.roots / n),
-                                    (api, "paused", lambda n: self.paused)):
+                                    (api, "paused", lambda n: self.paused),
+                                    (api, "busy_with", runner.busy_with), (api, "log", self.logged.append)):
             p = mock.patch.object(target, attr, value)
             p.start()
             self.addCleanup(p.stop)
@@ -348,6 +364,93 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
     def session(self) -> runner.Warm:
         (s,) = api.Handler.voice.sessions.values()
         return s
+
+    def prepare(self, messages=()) -> dict:
+        with self.post("/chat/warm", {"model": self.name, "messages": list(messages)}) as r:
+            return json.load(r)
+
+    def test_preparing_reuses_one_process_and_the_same_system_prompt_for_the_first_turn(self):
+        """Bug guarded: starting cold on the first spoken turn, or warming the wrong prompt."""
+        system = [{"role": "system", "content": "Open threads"}, {"role": "system", "content": "Main"}]
+        self.assertEqual(self.prepare(system), {"warming": True})
+        pid = self.session().proc.pid
+        self.assertFalse(api.TALKS.exists())
+        with mock.patch.object(api, "spawn_recover") as recover:
+            api.Handler.conversations.write_up_idle()
+            recover.assert_not_called()
+        self.assertFalse(runner.is_busy(self.name))
+        spoken = self.content(self.turn([*system, {"role": "user", "content": "hello"}]))
+        self.assertEqual(spoken, f"pid {pid} turn 2: hello")
+        self.assertEqual(len(self.launched), 1)
+        warm, turn = [json.loads(line) for line in (self.root / ".tmp/requests.jsonl").read_text().splitlines()]
+        self.assertEqual(warm, {"type": "warm", "messages": [*system, {"role": "system", "content": api.LAST_STEP_NOTE}],
+                                "talk_id": turn["talk_id"], "voice": True, "client": turn["client"]})
+        self.assertEqual(warm["messages"], [m for m in turn["messages"] if m["role"] == "system"])
+
+    def test_preparing_while_a_cycle_holds_the_instance_neither_waits_nor_pauses_it(self):
+        """Bug guarded: bringing up voice mode interrupts an autonomous cycle."""
+        with runner.run_lock(self.name, wait=False, kind="live"), mock.patch.object(runner, "Reply") as reply, \
+                mock.patch.object(runner, "request_yield") as ask_yield:
+            self.assertEqual(self.prepare(), {"warming": False, "why": "the instance or voice session is busy"})
+            reply.assert_not_called()
+            ask_yield.assert_not_called()
+            self.assertTrue(runner.busy_with(self.name).startswith("live"))
+        self.assertEqual(self.launched, [])
+
+    def test_preparing_skips_paused_instances_and_disabled_sessions(self):
+        """Bug guarded: opening voice mode starts a process even when warm sessions are unavailable."""
+        self.paused = True
+        self.assertEqual(self.prepare(), {"warming": False, "why": "the instance is paused"})
+        self.paused = False
+        with mock.patch.object(api, "VOICE_SESSION_IDLE_S", 0):
+            self.assertEqual(self.prepare(), {"warming": False, "why": "warm sessions are off"})
+        self.assertEqual(api.Handler.voice.sessions, {})
+        self.assertEqual(self.launched, [])
+
+    def test_preparing_twice_does_not_send_another_request_and_the_idle_sweep_still_ends_it(self):
+        """Bug guarded: opening voice again rebuilds the prompt, or an unused warm process never expires."""
+        self.assertEqual(self.prepare(), {"warming": True})
+        self.assertEqual(self.prepare(), {"warming": False, "why": "the voice session is already running"})
+        self.assertEqual(len((self.root / ".tmp/requests.jsonl").read_text().splitlines()), 1)
+        with mock.patch.object(api, "VOICE_SESSION_IDLE_S", 0):
+            api.Handler.voice.sweep()
+        self.assertEqual(api.Handler.voice.sessions, {})
+        self.assertFalse(api.TALKS.exists())
+
+    def test_a_spoken_turn_arriving_during_preparation_uses_the_same_process(self):
+        """Bug guarded: the queued reply and warm-up deadlock, or the reply starts another process."""
+        hold = self.root / ".tmp/hold-warm"
+        hold.touch()
+        requests = self.root / ".tmp/requests.jsonl"
+        prepared, turns = [], []
+        prewarm = threading.Thread(target=lambda: prepared.append(self.prepare()), daemon=True)
+        spoken = threading.Thread(target=lambda: turns.append(self.turn([{"role": "user", "content": "hello"}])),
+                                  daemon=True)
+        prewarm.start()
+        try:
+            self.assertTrue(wait_for(lambda: requests.exists() and requests.stat().st_size, 3))
+            pid = self.session().proc.pid
+            spoken.start()
+            self.assertTrue(wait_for(lambda: self.session().talk_id in api.Handler.live.running(), 1))
+            self.assertEqual(self.prepare(), {"warming": False, "why": "the conversation has a reply running or queued"})
+        finally:
+            hold.unlink()
+        prewarm.join(3)
+        spoken.join(3)
+        self.assertEqual(prepared, [{"warming": True}])
+        self.assertEqual(self.content(turns[0]), f"pid {pid} turn 2: hello")
+        self.assertNotIn("another conversation", str(turns))
+        self.assertEqual(len(self.launched), 1)
+
+    def test_an_old_agents_warm_error_is_logged_and_the_spoken_turn_still_works(self):
+        """Bug guarded: an old agent's no-user error reaches the chat or poisons the next request."""
+        (self.root / ".tmp/legacy-agent").touch()
+        self.assertEqual(self.prepare(), {"warming": False, "why": "the agent rejected the warm-up"})
+        self.assertIn(f"{self.name}: voice session not warmed (the agent rejected the warm-up)", self.logged)
+        pid = self.session().proc.pid
+        spoken = self.turn([{"role": "user", "content": "hello"}])
+        self.assertEqual(self.content(spoken), f"pid {pid} turn 2: hello")
+        self.assertNotIn("no user message", str(spoken))
 
     def test_two_spoken_turns_of_a_conversation_are_answered_by_one_process(self):
         """Bug guarded (M0): each spoken turn a fresh process, memory read and Codex session — 6 s a turn."""

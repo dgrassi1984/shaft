@@ -1070,6 +1070,18 @@ def _api_messages(chat: dict) -> list[dict]:
     return prefix + items
 
 
+def warm_voice(chat: dict) -> None:
+    """Prepare the voice process with the system part of the next reply's request."""
+    name = chat["instance"]
+    try:
+        messages = [m for m in _api_messages(chat) if m["role"] == "system"]
+        status, body = _post(chat, "warm", {"model": name, "messages": messages}, timeout=120)   # it answers once ready
+        if status != 200:
+            log(f"{name}: voice session not warmed (API {status}: {body.get('error', {}).get('message', '')})")
+    except (Refused, OSError, http.client.HTTPException) as e:
+        log(f"{name}: voice session not warmed ({e})")
+
+
 def routed(name: str, cid: str | None, history: list[dict] | None = None) -> list[dict]:
     """The message rows routed into thread `cid` (messages.record's `thread`): its instance's answers sent from a cycle
     for work queued there (send_message's conversation), and the operator's notes for the next cycle written there."""

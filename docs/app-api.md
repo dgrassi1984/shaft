@@ -90,7 +90,7 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 | 403 | `local_only` | A tailnet device called an instance deletion (§3.3) or setup route (§18) that requires loopback | — |
 | 404 | `not_found` | No such route, instance, chat, turn, attachment, document | — |
 | 405 | `method` | The route exists, the method does not | — |
-| 409 | `refused` | Malformed comment post or thread ids, unavailable ratings, or a settings writer, service command, setup verb (§18) or action that refused the request: `web_chat.Refused`, `doc_comments.Refused`, `docs.Refused`, `voices.Refused` (§17), a feedback `ValueError`. The message says why ("it is still replying: stop the reply first") | `POST /setup/instance`: `done`, the steps already completed (§18.1) |
+| 409 | `refused` | Voice mode off (§6.2), malformed comment post or thread ids, unavailable ratings, or a settings writer, service command, setup verb (§18) or action that refused the request: `web_chat.Refused`, `doc_comments.Refused`, `docs.Refused`, `voices.Refused` (§17), a feedback `ValueError`. The message says why ("it is still replying: stop the reply first") | `POST /setup/instance`: `done`, the steps already completed (§18.1) |
 | 409 | `not_replying` | The stream (§6.1) with no reply running and nothing buffered after `after` | — |
 | 409 | `stale` | A document save or delete with an old `sha`, or a setting save with an old `expect` | Documents: `sha`, `diff` (§10.4). Settings: `settings`, the fresh settings (§15) |
 | 409 | `busy` | An API restart would interrupt a run or reply; the message is the service guard's reason | — |
@@ -894,6 +894,18 @@ data: {"seq": 9, "type": "end", "reply": "3f0c9e21a4b7d658", "failure": null}
 A voice turn: send with `voice=1` and `mode=now`, then open the stream with no `after` once the send has answered.
 The send starts the reply before it answers, so the stream has it. When the send was an interjection, the stream is
 the reply already running: continue it with the `reply` and `after` you hold.
+
+### 6.2 `POST /app/v1/chat/<n>/voice/warm` — prepare the voice session
+
+Call when the operator opens voice mode. The server prepares the conversation's process and prompt in the background.
+The chat stays as it was.
+
+- **Auth:** §1.2.
+- **Body:** `{"cid": str}`, with optional thread id. Omit `cid` for Main.
+- **Response 202:** `{"warming": true}`. The server accepted the request. It skips preparation if the instance is
+  busy or paused, warm sessions are off, or this conversation already has a warm process or a reply in flight.
+- **Response 200:** `{"warming": false, "why": str}` if there is no open chat to prepare.
+- **Errors:** `400 bad_request` for an invalid body, `409 refused` when voice mode is off for the instance.
 
 ## 7. Chat actions
 
