@@ -540,11 +540,17 @@
     });
     const suffix = data.unit?.replace(/["\\]/g, char => "\\" + char);
     const format = suffix ? `0.##"${suffix}"` : undefined;
-    return {type, series, options: {...pos, altText, chartColors, chartColorsOpacity: opacity * 100,
+    const font = pt(24 * Math.min(1, (pos.w || Infinity) / inch(360), (pos.h || Infinity) / inch(240)));
+    const axisColor = "DAE0E8";
+    return {type, series, options: {...pos, altText, chartColors,
+      chartColorsOpacity: opacity * (type === "area" ? 20 : 100),
       barDir: horizontal ? "bar" : "col", barGrouping: stacked ? "stacked" : "clustered",
-
-      showLegend: data.legend !== false, legendPos: "b", legendFontSize: pt(23),
-      catAxisLabelFontSize: pt(23), valAxisLabelFontSize: pt(23),
+      catAxisOrientation: horizontal ? "maxMin" : "minMax", catAxisCrossesAt: horizontal ? "max" : undefined,
+      showLegend: data.legend !== false, legendPos: round && pos.w >= 1.4 * pos.h ? "r" : "b", legendFontSize: font,
+      catAxisLabelFontSize: font, valAxisLabelFontSize: font,
+      catAxisLineColor: axisColor, valAxisLineColor: axisColor, catAxisLineSize: .5, valAxisLineSize: .5,
+      valGridLine: {color: axisColor, size: .5},
+      lineSize: pt(4), lineDataSymbol: "circle", lineDataSymbolSize: pt(10),
       valAxisMaxVal: round ? undefined : data.max, valAxisLabelFormatCode: format, dataLabelFormatCode: format,
     }};
   }
@@ -761,6 +767,22 @@
           return properties;
         });
       });
+      if (fixed !== xml) {
+        zip.file(file.name, fixed);
+        changed = true;
+      }
+    }
+    // PptxGenJS emits area series fills, but its series-coloured line option applies only to line and radar charts.
+    for (const file of zip.file(/^ppt\/charts\/chart\d+\.xml$/)) {
+      const xml = await file.async("string");
+      const fixed = xml.replace(/<c:areaChart>[\s\S]*?<\/c:areaChart>/g, area =>
+        area.replace(/<c:ser>[\s\S]*?<\/c:ser>/g, series =>
+          series.replace(/<c:spPr>([\s\S]*?)<\/c:spPr>/, (properties, children) => {
+            const fill = children.match(/<a:solidFill><a:srgbClr val="([\dA-F]{6})"/i);
+            if (!fill || children.includes("<a:ln")) return properties;
+            return `<c:spPr>${children}<a:ln w="25400" cap="rnd"><a:solidFill><a:srgbClr val="${fill[1]}"/>` +
+              "</a:solidFill><a:round/></a:ln></c:spPr>";
+          })));
       if (fixed !== xml) {
         zip.file(file.name, fixed);
         changed = true;

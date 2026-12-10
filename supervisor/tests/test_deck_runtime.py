@@ -19,7 +19,8 @@ class DeckRuntimeTests(unittest.TestCase):
             input=f"""const assert = require("node:assert/strict");
 require({json.dumps(str(RUNTIME))});
 const {{chartTicks, elementPath, childPath, atPath, findElement, resolveAnchor, diffState,
-  filterInline, mergeEdits, pushUndo, conflictDecision, snapAxis}} = globalThis.__shaftDeckTest;
+  filterInline, hasInlineText, headingText, chartLayout, projectedState, mergeEdits, pushUndo,
+  conflictDecision, snapAxis}} = globalThis.__shaftDeckTest;
 {body}
 """,
             capture_output=True, text=True, timeout=5,
@@ -32,6 +33,50 @@ assert.deepEqual(chartTicks(0, 17), [0, 5, 10, 15, 20]);
 assert.deepEqual(chartTicks(-3, 5), [-4, -2, 0, 2, 4, 6]);
 assert.deepEqual(chartTicks(0, 0.23), [0, 0.05, 0.1, 0.15, 0.2, 0.25]);
 assert.deepEqual(chartTicks(0, 0), [0, 0.2, 0.4, 0.6, 0.8, 1]);
+""")
+
+    def test_chart_layout_reserves_space_for_legend_by_aspect_ratio(self):
+        self.run_js("""
+const wide = chartLayout(1200, 400, true, 6, true);
+assert.equal(wide.font, 24);
+assert.equal(wide.plotHeight, 400);
+assert.equal(wide.plotWidth, 894);
+assert.equal(wide.columns, 1);
+assert.equal(wide.legendX, 894);
+assert.equal(wide.legendY, 110);
+const tall = chartLayout(400, 900, true, 6, true);
+assert.equal(tall.font, 24);
+assert.equal(tall.plotWidth, 400);
+assert.equal(tall.plotHeight, 792);
+assert.equal(tall.columns, 2);
+assert.equal(tall.legendY, 810);
+const small = chartLayout(180, 120, false, 1, false);
+assert.deepEqual([small.font, small.plotWidth, small.plotHeight, small.rows], [12, 180, 120, 0]);
+""")
+
+    def test_slide_title_uses_first_heading_outside_notes(self):
+        self.run_js("""
+const heading = (textContent, notes = false) => ({textContent, closest: () => notes ? {} : null});
+const root = (...headings) => ({querySelectorAll: selector => {
+  assert.equal(selector, "h1, h2, h3, h4");
+  return headings;
+}});
+assert.equal(headingText(root(heading("Notes heading", true), heading("  First\x20  heading  "), heading("Later"))),
+  "First heading");
+assert.equal(headingText(root(heading("Notes heading", true))), "");
+""")
+
+    def test_host_state_preserves_the_slide_and_layout_of_the_active_editor(self):
+        self.run_js("""
+const slide = (id, html, sha) => ({id, html, sha});
+const visible = {title: "Old", css: "old CSS", size: "16:9", order: ["a", "b"],
+  slides: [slide("a", "seen draft", "v1"), slide("b", "before", "v1")]};
+const host = {title: "New", css: "new CSS", size: "4:3", order: ["b"], slides: [slide("b", "after", "v2")]};
+const editor = {key: "slide:a", slide: "a", path: "0", visible};
+const whileEditing = projectedState(host, {slides: {a: "rebased draft"}}, editor);
+assert.deepEqual(whileEditing, {...host, css: "old CSS", size: "16:9", order: ["a", "b"],
+  slides: [slide("b", "after", "v2"), slide("a", "seen draft", "v1")]});
+assert.deepEqual(projectedState(host, {slides: {}}), host);
 """)
 
     def test_object_paths_and_moved_comments(self):
@@ -87,6 +132,8 @@ assert.deepEqual(filterInline(item, n => n.attributes.href,
     {tag: "a", attrs: {}, children: ["unsafe link"]},
     {tag: "span", attrs: {}, children: ["new"]}, {tag: "br", attrs: {}, children: []}],
 ]);
+assert.equal(hasInlineText(filterInline(e("p", [e("br", []), e("b", [t("\xa0")])]), () => {}, () => {})[0]), false);
+assert.equal(hasInlineText(filterInline(e("p", [e("b", [t("text")])]), () => {}, () => {})[0]), true);
 """)
 
     def test_snap_picks_nearest_alignment_within_tolerance(self):

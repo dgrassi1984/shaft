@@ -161,6 +161,24 @@ writePptx(file).then(data => process.stdout.write(data), error => {
                     fmt = chart.find(".//c:valAx/c:numFmt", NS)
                     self.assertEqual(fmt.get("formatCode"), '0.##" kg"')
                     self.assertIsNotNone(chart.find(".//c:valAx/c:scaling/c:max[@val='8']", NS))
+                    grid = chart.find(".//c:valAx/c:majorGridlines/c:spPr/a:ln", NS)
+                    self.assertEqual(grid.get("w"), "6350")
+                    self.assertIsNotNone(grid.find("a:solidFill/a:srgbClr[@val='DAE0E8']", NS))
+                    for axis in ("catAx", "valAx"):
+                        self.assertIsNotNone(chart.find(f".//c:{axis}/c:spPr/a:ln/a:solidFill/a:srgbClr[@val='DAE0E8']", NS))
+                if i == 2:
+                    self.assertIsNotNone(chart.find(".//c:catAx/c:scaling/c:orientation[@val='maxMin']", NS))
+                    self.assertEqual([label.text for label in chart.findall(".//c:cat//c:pt/c:v", NS)], ["A", "B"])
+                if kind == "line":
+                    marker = chart.find(".//c:lineChart/c:ser/c:marker", NS)
+                    self.assertIsNotNone(marker.find("c:symbol[@val='circle']", NS))
+                    self.assertIsNotNone(marker.find("c:size[@val='5']", NS))
+                if kind == "area":
+                    series = chart.find(".//c:areaChart/c:ser/c:spPr", NS)
+                    self.assertIsNotNone(series.find("a:solidFill/a:srgbClr[@val='2457C5']/a:alpha[@val='20000']", NS))
+                    self.assertIsNotNone(series.find("a:ln[@w='25400']/a:solidFill/a:srgbClr[@val='2457C5']", NS))
+                if kind in ("pie", "doughnut"):
+                    self.assertIsNotNone(chart.find(".//c:legend/c:legendPos[@val='r']", NS))
             self.assertIsNotNone(root.find(".//p:cNvPr[@descr='Native doughnut']", NS))
             ids = [node.get("id") for node in root.findall(".//p:cNvPr", NS)]
             self.assertEqual(len(ids), len(set(ids)))

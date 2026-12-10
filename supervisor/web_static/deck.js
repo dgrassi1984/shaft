@@ -22,6 +22,8 @@
   const text = value => (value || "").trim().replace(/\s+/g, " ");
   const clip = (value, limit) => Array.from(value.slice(0, limit * 2)).slice(0, limit).join("");
   const elements = node => Array.from(node.children).filter(child => child.localName !== "aside");
+  const headingText = root => text(Array.from(root.querySelectorAll("h1, h2, h3, h4"))
+    .find(heading => !heading.closest("aside"))?.textContent);
 
   function elementPath(root, node) {
     if (!root.contains(node)) return null;
@@ -130,6 +132,25 @@
     return segments;
   }
 
+  function hasInlineText(parts) {
+    return parts.some(part => string(part) ? Boolean(text(part)) : hasInlineText(part.children));
+  }
+
+  function chartLayout(width, height, round, names, legend) {
+    const font = 24 * Math.min(1, width / 360, height / 240);
+    const side = legend && round && width >= height * 1.4;
+    const gap = font * .75;
+    const rowHeight = font * 1.25;
+    const legendWidth = side ? Math.min(width * .36, 12 * font) : width - 2 * gap;
+    const columns = side ? 1 : Math.min(4, names, Math.max(1, Math.floor(legendWidth / (6 * font))));
+    const rows = legend ? Math.min(Math.ceil(names / columns),
+      Math.max(1, Math.floor(height * (side ? .9 : .28) / rowHeight))) : 0;
+    const plotWidth = side ? width - legendWidth - gap : width;
+    const plotHeight = side ? height : height - rows * rowHeight - (rows ? gap : 0);
+    return {font, columns, rows, rowHeight, plotWidth, plotHeight, legendWidth,
+      legendX: side ? plotWidth : gap, legendY: side ? (height - rows * rowHeight) / 2 : plotHeight + gap};
+  }
+
   const metadata = ["order", "skipped", "title"];
   const equalEdit = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   function mergeEdits(older, newer) {
@@ -184,7 +205,7 @@
 
   if (typeof document === "undefined") {
     globalThis.__shaftDeckTest = {chartTicks, elementPath, childPath, atPath, findElement, resolveAnchor, diffState,
-      filterInline, mergeEdits, pushUndo, conflictDecision, snapAxis};
+      filterInline, hasInlineText, headingText, chartLayout, projectedState, mergeEdits, pushUndo, conflictDecision, snapAxis};
     return;
   }
 
@@ -295,14 +316,14 @@
     return chart;
   }
 
-  function shortLabel(label, width) {
+  function shortLabel(label, width, font) {
     const chars = Array.from(label);
-    const limit = Math.max(2, Math.floor(width / 13));
+    const limit = Math.max(2, Math.floor(width / (font * .55)));
     return chars.length > limit ? chars.slice(0, limit - 1).join("") + "…" : label;
   }
 
   function chartText(svg, x, y, label, width, align = "start") {
-    const short = shortLabel(label, width);
+    const short = shortLabel(label, width, Number(svg.getAttribute("font-size")));
     const el = svgNode(svg, "text", {x, y, "text-anchor": align, "dominant-baseline": "middle"}, short);
     if (short !== label) svgNode(el, "title", {}, label);
   }
@@ -311,7 +332,7 @@
     svgNode(svg, "line", {x1, x2, y1, y2, stroke, "stroke-width": 2});
   }
 
-  function cartesian(svg, chart, color, bottom) {
+  function cartesian(svg, chart, color, {font, plotWidth, plotHeight}) {
     const horizontal = chart.type === "hbar";
     const stacked = chart.type === "stacked";
     const {labels, series} = chart;
@@ -334,8 +355,10 @@
     const format = new Intl.NumberFormat("en", {maximumSignificantDigits: 5});
     const tickText = value => (value && (Math.abs(value) >= 1e7 || Math.abs(value) < 1e-3) ?
       value.toExponential(1) : format.format(value)) + unit;
-    const left = horizontal ? 222 : Math.min(205, 24 + 13 * Math.max(...ticks.map(tick => tickText(tick).length)));
-    const right = 960, top = 27;
+    const longest = (horizontal ? labels : ticks.map(tickText)).reduce((max, label) => Math.max(max, label.length), 0);
+    const left = Math.min(plotWidth * .28, font * (1 + .55 * longest));
+    const right = plotWidth - font * (horizontal ? 1.65 : .75);
+    const top = font * .8, bottom = plotHeight - font * 1.65;
     const low = ticks[0], high = ticks.at(-1);
     const divisor = Math.max(Math.abs(low), Math.abs(high));
     const fraction = value => (value / divisor - low / divisor) / (high / divisor - low / divisor);
@@ -350,17 +373,17 @@
       const stroke = tick === 0 ? "#8f9dad" : undefined;
       if (horizontal) {
         chartLine(svg, v, top, v, bottom, stroke);
-        chartText(svg, v, bottom + 21, tickText(tick), (right - left) / ticks.length - 8, "middle");
+        chartText(svg, v, bottom + font * .9, tickText(tick), (right - left) / ticks.length, "middle");
       } else {
         chartLine(svg, left, v, right, v, stroke);
-        chartText(svg, left - 12, v, tickText(tick), left - 18, "end");
+        chartText(svg, left - font / 2, v, tickText(tick), left - font * .75, "end");
       }
     }
-    const labelStep = Math.max(1, Math.ceil((horizontal ? 28 : 88) / span));
+    const labelStep = Math.max(1, Math.ceil(font * (horizontal ? 1.2 : 3.65) / span));
     labels.forEach((label, i) => {
       if (i % labelStep !== 0) return;
-      if (horizontal) chartText(svg, left - 12, at(i), label, left - 18, "end");
-      else chartText(svg, at(i), bottom + 21, label, span * labelStep - 10, "middle");
+      if (horizontal) chartText(svg, left - font / 2, at(i), label, left - font * .75, "end");
+      else chartText(svg, at(i), bottom + font * .9, label, span * labelStep - font * .4, "middle");
     });
 
     if (chart.type === "line" || chart.type === "area") {
@@ -398,57 +421,62 @@
     });
   }
 
-  function circular(svg, chart, color, bottom) {
+  function circular(svg, chart, color, {font, plotWidth, plotHeight}) {
     const values = chart.series[0].values.map(value => Math.max(0, value));
     const max = values.reduce((a, b) => Math.max(a, b), 0);
     const parts = values.map(value => max ? value / max : 0);
     const total = parts.reduce((a, b) => a + b, 0);
-    const radius = Math.max(30, (bottom - 14) / 2);
+    const cx = plotWidth / 2, cy = plotHeight / 2;
+    const radius = Math.min(cx, cy) - font * .3;
     const ring = chart.type === "doughnut";
     const line = ring ? radius * .44 : radius;
     const r = radius - line / 2, circumference = 2 * Math.PI * r;
     let offset = 0;
-    svgNode(svg, "circle", {cx: 500, cy: bottom / 2, r, fill: "none", stroke: "#e1e6ed", "stroke-width": line});
+    svgNode(svg, "circle", {cx, cy, r, fill: "none", stroke: "#e1e6ed", "stroke-width": line});
     parts.forEach((part, i) => {
       if (!part) return;
       const length = part / total * circumference;
-      const slice = svgNode(svg, "circle", {cx: 500, cy: bottom / 2, r, fill: "none", stroke: color(i),
+      const slice = svgNode(svg, "circle", {cx, cy, r, fill: "none", stroke: color(i),
         "stroke-width": line, "stroke-dasharray": `${length} ${circumference}`, "stroke-dashoffset": -offset,
-        transform: `rotate(-90 500 ${bottom / 2})`});
+        transform: `rotate(-90 ${cx} ${cy})`});
       svgNode(slice, "title", {}, `${chart.labels[i]} · ${values[i]}${chart.unit || ""}`);
       offset += length;
     });
   }
 
+  const chartSizes = new WeakMap();
   function drawChart(box) {
-    const source = box.textContent;
-    const drawing = document.createDocumentFragment();
-    const svg = svgNode(drawing, "svg", {viewBox: "0 0 1000 540", role: "img", class: "deck-chart",
-      fill: "#263448", "font-size": 23, "font-family": "system-ui"});
+    if (!box.isConnected) return;
+    const style = getComputedStyle(box);
+    const width = box.clientWidth - numberOf(style.paddingLeft) - numberOf(style.paddingRight);
+    const height = box.clientHeight - numberOf(style.paddingTop) - numberOf(style.paddingBottom);
+    if (width <= 0 || height <= 0) return;
+    const size = `${width} ${height}`;
+    if (chartSizes.get(box) === size) return;
+    chartSizes.set(box, size);
     try {
-      const chart = parseChart(source);
-      svg.setAttribute("aria-label", box.getAttribute("aria-label") || `${words.chart} · ${chart.series.map(s => s.name).join(", ")}`);
+      const chart = parseChart(originalText.get(box));
       const round = chart.type === "pie" || chart.type === "doughnut";
       const names = round ? chart.labels : chart.series.map(s => s.name);
+      const layout = chartLayout(width, height, round, names.length, chart.legend !== false);
+      const {font, columns, rows, rowHeight, legendWidth, legendX, legendY} = layout;
+      const drawing = document.createDocumentFragment();
+      const svg = svgNode(drawing, "svg", {viewBox: `0 0 ${size}`, role: "img", class: "deck-chart",
+        fill: "#263448", "font-size": font, "font-family": "system-ui"});
+      svg.setAttribute("aria-label", box.getAttribute("aria-label") || `${words.chart} · ${chart.series.map(s => s.name).join(", ")}`);
       const color = i => {
         const chosen = chart.colors?.[i];
         return chosen && CSS.supports("color", chosen) ? chosen : palette[i % palette.length];
       };
-      const columns = Math.min(4, names.length);
-      const legend = chart.legend !== false;
-      const rows = legend ? Math.min(5, Math.ceil(names.length / columns)) : 0;
-      const legendTop = 522 - rows * 30;
-      if (round) circular(svg, chart, color, legendTop);
-      else cartesian(svg, chart, color, legendTop - 34);
-      if (legend) {
-        const width = 952 / columns;
-        names.slice(0, rows * columns).forEach((name, i) => {
-          const x = 24 + i % columns * width, y = legendTop + 26 + Math.floor(i / columns) * 30;
-          svgNode(svg, "rect", {x, y: y - 8, width: 16, height: 16, rx: 3, fill: color(i)});
-          chartText(svg, x + 24, y, i === rows * columns - 1 && i < names.length - 1 ?
-            `${name} (+${names.length - i - 1})` : name, width - 32);
-        });
-      }
+      if (round) circular(svg, chart, color, layout);
+      else cartesian(svg, chart, color, layout);
+      const columnWidth = legendWidth / columns;
+      names.slice(0, rows * columns).forEach((name, i) => {
+        const x = legendX + i % columns * columnWidth, y = legendY + (Math.floor(i / columns) + .5) * rowHeight;
+        svgNode(svg, "rect", {x, y: y - font / 3, width: font * 2 / 3, height: font * 2 / 3, rx: 3, fill: color(i)});
+        chartText(svg, x + font, y, i === rows * columns - 1 && i < names.length - 1 ?
+          `${name} (+${names.length - i - 1})` : name, columnWidth - font * 1.35);
+      });
       box.replaceChildren(drawing);
     } catch {
       box.replaceChildren(node("span", "deck-chart-error", words.badChart));
@@ -470,6 +498,14 @@
   const small = () => matchMedia("(width < 760px), (pointer: coarse)").matches;
   const editable = () => model.can.edit && model.mode === "edit";
 
+  const slideTitles = new WeakMap();
+  function slideTitle(slide) {
+    if (!slide) return "";
+    const root = sourceOf(slide);
+    if (!slideTitles.has(root)) slideTitles.set(root, headingText(root));
+    return slideTitles.get(root);
+  }
+
   // Project the document and interaction state before touching the DOM.
   function viewOf({state, slides, order, skipped, slide, mode, selection, notes, threads, fragment}) {
     const playable = order.filter(id => !skipped.has(id));
@@ -485,6 +521,7 @@
     return {
       slides, order, skipped, open, notes, fragment, canPresent: playable.length > 0,
       mode, slide, index: order.indexOf(slide) + 1, count: order.length, title: state.title,
+      slideTitle: slideTitle(slides.get(slide)),
       selected: selection ? [{el: selection.el, kind: selection.kind, label: selection.label}] : [],
       position, total: sequence.length, previous: sequence[position - 1] || null,
       next: sequence[position + 1] || null, width: state.size === "4:3" ? 1440 : 1920, height: 1080,
@@ -534,22 +571,19 @@
 
   function sourceOf(slide) {
     const cached = model.sources.get(slide.id);
-    if (cached?.slide === slide) return cached.root;
+    if (cached?.slide.html === slide.html) return cached.root;
     const root = parseSection(slide);
     model.sources.set(slide.id, {slide, root});
     return root;
   }
 
   function prepareSlide(slide, decorative) {
-    const root = model.can.edit ? sourceOf(slide).cloneNode(true) : parseSection(slide);
+    const root = sourceOf(slide).cloneNode(true);
     const notes = root.lastElementChild?.localName === "aside" ? root.lastElementChild : null;
     const noteText = notes?.textContent.trim() || "";
     notes?.remove();
     root.classList.add("slide-root");
-    if (!root.hasAttribute("aria-label")) {
-      const heading = root.querySelector("h1, h2, h3, h4");
-      root.setAttribute("aria-label", text(heading?.textContent) || slide.id);
-    }
+    if (!root.hasAttribute("aria-label")) root.setAttribute("aria-label", slideTitle(slide) || slide.id);
     root.inert = decorative;
     // The host follows links. The DOM target stays local for browser-native link actions.
     for (const link of root.querySelectorAll("a[href], a[xlink\\:href]")) {
@@ -562,20 +596,33 @@
       for (let ancestor = chart; ancestor && !originalText.has(ancestor); ancestor = ancestor.parentElement)
         originalText.set(ancestor, ancestor.textContent);
     }
-    for (const chart of charts) drawChart(chart);
+    for (const chart of charts) chart.replaceChildren();
     const images = Array.from(root.querySelectorAll("img[src]")).filter(el => imagePath(el.getAttribute("src")))
       .map(el => ({el, path: el.getAttribute("src"), title: el.getAttribute("title")}));
     images.forEach(showImage);
     const fragments = Array.from(root.querySelectorAll(".fragment")).map(el => ({
       el, opacity: el.style.getPropertyValue("opacity"), priority: el.style.getPropertyPriority("opacity"),
     }));
-    return {root, images, fragments, noteText};
+    return {root, images, fragments, noteText, charts};
+  }
+
+  function observeCharts(charts) {
+    for (const chart of charts) {
+      resize.observe(chart);
+      drawChart(chart);
+    }
+  }
+
+  function unobserveCharts(root) {
+    for (const chart of root.querySelectorAll("x-chart")) resize.unobserve(chart);
   }
 
   function mount(slot, slide, view, decorative = false) {
-    if (slot.slide !== slide?.id || slot.html !== slide?.html) {
+    const remount = slot.slide !== slide?.id || slot.html !== slide?.html;
+    if (remount) {
       slot.slide = slide?.id;
       slot.html = slide?.html;
+      unobserveCharts(slot.el);
       slot.el.replaceChildren();
       slot.frame = null;
       slot.scale = null;
@@ -597,6 +644,7 @@
       slot.frame.style.height = `${view.height}px`;
       fit(slot);
     }
+    if (remount && slot.frame) observeCharts(slot.charts);
   }
 
   function updateFragments(view) {
@@ -612,7 +660,7 @@
   function anchorFor(root, el) {
     const kind = el === root ? "slide" : objectKind(el);
     return {slide: model.slide, el: elementPath(root, el) || model.slide,
-      kind, exact: exactOf(el, kind)};
+      kind, exact: (kind === "slide" && clip(slideTitle(model.slides.get(model.slide)), 2000)) || exactOf(el, kind)};
   }
 
   function choose(el) {
@@ -758,7 +806,7 @@
           const target = atPath(root, path);
           if (!target) return false;
           target.replaceChildren();
-          inlineContent(target, groups[0]);
+          if (hasInlineText(groups[0])) inlineContent(target, groups[0]);
           let previous = target;
           for (const group of groups.slice(1)) {
             const item = node("li");
@@ -1168,7 +1216,8 @@
     if (kind === "image" && model.images.size) action("Replace image", imagePanel, "Replace");
     for (const [label, operation, icon] of [["Bring forward", "forward", "↑"], ["Send backward", "back", "↓"],
       ["Duplicate", "duplicate", "Duplicate"], ["Delete", "delete", "Delete"]]) {
-      action(label, () => { if (finishText()) changeObject(operation); }, icon, "deck-arrange");
+      action(label, () => { if (finishText()) changeObject(operation); }, icon,
+        operation === "delete" ? "" : "deck-arrange");
     }
   }
 
@@ -1182,9 +1231,9 @@
       position(ui.handles, x - box.left, y - box.top);
       ui.handles.style.width = px(width);
       ui.handles.style.height = px(height);
+      ui.comment.hidden = true;                 // the tools start with it
       if (!small()) {
         // Never over the object: a second click on it must reach the object, not a button.
-        ui.comment.hidden = true;
         ui.tools.style.maxWidth = px(box.width - 8);
         const toolsWidth = ui.tools.offsetWidth, toolsHeight = ui.tools.offsetHeight, gap = 12;
         const top = y - box.top, above = top - toolsHeight - gap, below = top + height + gap;
@@ -1332,7 +1381,8 @@
       const entry = pins.get(thread.id);
       entry.target = target || ui.current.frame;
       entry.button.textContent = thread.n;
-      const label = `${words.thread} ${thread.n}${target ? "" : ` · ${words.changed}`}`;
+      const label = `${words.thread} ${thread.n}${view.slideTitle ? ` · ${view.slideTitle}` : ""}` +
+        (target ? "" : ` · ${words.changed}`);
       entry.button.title = label;
       entry.button.setAttribute("aria-label", label);
     }
@@ -1347,18 +1397,22 @@
       model.order.filter(item => model.markedSlides.has(item)) : [id];
   }
 
+  function markSlide(id, extend = false) {
+    if (extend) {
+      const from = model.order.indexOf(slideAnchor || model.slide), to = model.order.indexOf(id);
+      const first = from < 0 ? to : from;
+      model.markedSlides = new Set(model.order.slice(Math.min(first, to), Math.max(first, to) + 1));
+    } else {
+      if (model.markedSlides.has(id)) model.markedSlides.delete(id);
+      else model.markedSlides.add(id);
+      slideAnchor = id;
+    }
+    refresh();
+  }
+
   function clickThumbnail(event, id) {
     if (model.can.edit && model.mode === "grid" && (event.metaKey || event.ctrlKey || event.shiftKey)) {
-      if (event.shiftKey) {
-        const from = model.order.indexOf(slideAnchor || model.slide), to = model.order.indexOf(id);
-        const first = from < 0 ? to : from;
-        model.markedSlides = new Set(model.order.slice(Math.min(first, to), Math.max(first, to) + 1));
-      } else {
-        if (model.markedSlides.has(id)) model.markedSlides.delete(id);
-        else model.markedSlides.add(id);
-        slideAnchor = id;
-      }
-      refresh();
+      markSlide(id, event.shiftKey);
       return;
     }
     slideAnchor = id;
@@ -1380,6 +1434,7 @@
 
   function slideAction(id, action) {
     if (!model.can.edit || presenting() || !finishText()) return;
+    const focused = document.activeElement?.closest(".deck-thumbnail-wrap");
     const ids = slideSelection(id);
     const order = model.order.slice(), skipped = new Set(model.skipped);
     const changes = {slides: {}};
@@ -1429,6 +1484,10 @@
     changes.order = order;
     changes.skipped = order.filter(item => skipped.has(item));
     if (!queueEdit(changes)) return;
+    if (focused && !focused.isConnected) {
+      (thumbnails.get(model.slide)?.tile ||
+        (matchMedia("(width < 760px)").matches ? ui.more : ui.all)).focus({preventScroll: true});
+    }
     if (next) goTo(next);
     if (action === "add") {
       setMode("edit");
@@ -1441,7 +1500,12 @@
     const ids = id ? slideSelection(id) : [];
     const options = [menuButton("Add slide after", () => slideAction(id, "add"))];
     if (id) {
+      if (model.mode === "grid")
+        options.unshift(menuButton(model.markedSlides.has(id) ? "Deselect slide" : "Select slide", () => markSlide(id)));
       options.push(menuButton("Duplicate", () => slideAction(id, "duplicate")));
+      if (model.order.indexOf(ids[0]) > 0) options.push(menuButton("Move earlier", () => shiftSlides(id, -1)));
+      if (model.order.indexOf(ids.at(-1)) < model.order.length - 1)
+        options.push(menuButton("Move later", () => shiftSlides(id, 1)));
       if (ids.some(item => !model.skipped.has(item))) options.push(menuButton("Skip", () => slideAction(id, "skip")));
       if (ids.some(item => model.skipped.has(item))) options.push(menuButton("Unskip", () => slideAction(id, "unskip")));
       options.push(menuButton("Delete", () => slideAction(id, "delete")));
@@ -1468,44 +1532,57 @@
 
   function thumbnailEvents(item, id) {
     const {tile, wrap, menu} = item;
-    let press, openFromPress = false;
+    let press, pointerType, openFromPress = false;
     const stop = () => { clearTimeout(press?.timer); press = null; };
+    const openFromTouch = () => {
+      stop();
+      if (openFromPress) return;
+      openFromPress = true;
+      slideMenu(id, menu);
+    };
     wrap.addEventListener("contextmenu", event => {
       if (!model.can.edit) return;
       event.preventDefault();
-      slideMenu(id, menu);
+      if (event.pointerType === "touch" || event.pointerType === "pen" || press || openFromPress)
+        openFromTouch();
+      else slideMenu(id, menu);
     });
     tile.addEventListener("click", event => {
-      if (!openFromPress) return;
+      if (!openFromPress || event.detail === 0) return;
       openFromPress = false;
+      event.preventDefault();
       event.stopImmediatePropagation();
     }, true);
     tile.addEventListener("pointerdown", event => {
       openFromPress = false;
-      if (!model.can.edit || event.pointerType === "mouse") return;
-      press = {x: event.clientX, y: event.clientY, timer: setTimeout(() => {
-        openFromPress = true;
-        slideMenu(id, menu);
-      }, 500)};
+      pointerType = event.pointerType;
+      item.dragByPointer = pointerType === "mouse";
+      tile.draggable = Boolean(model.can.edit) && item.dragByPointer;
+      stop();
+      if (!model.can.edit || !event.isPrimary || pointerType === "mouse") return;
+      press = {x: event.clientX, y: event.clientY, timer: setTimeout(openFromTouch, 500)};
     });
     tile.addEventListener("pointermove", event => {
       if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) stop();
     });
     for (const name of ["pointerup", "pointercancel", "pointerleave"]) tile.addEventListener(name, stop);
     tile.addEventListener("dragstart", event => {
-      if (!model.can.edit || small()) { event.preventDefault(); return; }
+      if (!model.can.edit || (pointerType && pointerType !== "mouse") || openFromPress || !event.dataTransfer) {
+        event.preventDefault();
+        return;
+      }
       stop();
       draggedSlides = slideSelection(id);
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData("text/plain", id);
     });
     tile.addEventListener("dragend", () => { draggedSlides = null; });
-    tile.addEventListener("dragover", event => {
+    wrap.addEventListener("dragover", event => {
       if (!draggedSlides || draggedSlides.includes(id)) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
     });
-    tile.addEventListener("drop", event => {
+    wrap.addEventListener("drop", event => {
       if (!draggedSlides) return;
       event.preventDefault();
       const rect = tile.getBoundingClientRect();
@@ -1539,6 +1616,7 @@
       intersection.unobserve(item.tile);
       clearTimeout(item.highlight);
       if (item.slot) resize.unobserve(item.preview);
+      unobserveCharts(item.preview);
       item.wrap.remove();
       thumbnails.delete(id);
     }
@@ -1551,14 +1629,17 @@
       item.tile.classList.toggle("is-marked", model.can.edit && view.mode === "grid" && model.markedSlides.has(id));
       if (model.can.edit && view.mode === "grid") item.tile.setAttribute("aria-pressed", String(model.markedSlides.has(id)));
       else item.tile.removeAttribute("aria-pressed");
-      item.tile.draggable = Boolean(model.can.edit) && !small();
+      item.tile.draggable = Boolean(model.can.edit) &&
+        (item.dragByPointer ?? matchMedia("(any-pointer: fine)").matches);
       item.menu.hidden = !model.can.edit;
-      item.menu.setAttribute("aria-label", `Actions for slide ${i + 1}`);
+      const title = slideTitle(view.slides.get(id));
+      const slideLabel = `${words.slide} ${i + 1}${title ? ` · ${title}` : ""}`;
+      item.menu.setAttribute("aria-label", `Actions for ${slideLabel}`);
       if (id === view.slide) item.tile.setAttribute("aria-current", "true");
       else item.tile.removeAttribute("aria-current");
       const label = `${i + 1}${skipped ? ` · ${words.skipped}` : ""}${count ? ` · 💬 ${count}` : ""}`;
       if (item.label.textContent !== label) item.label.textContent = label;
-      item.tile.setAttribute("aria-label", `${words.slide} ${i + 1}${skipped ? ` · ${words.skipped}` : ""}` +
+      item.tile.setAttribute("aria-label", slideLabel + (skipped ? ` · ${words.skipped}` : "") +
         (count ? ` · ${words.comments} ${count}` : ""));
       item.preview.style.aspectRatio = `${view.width} / ${view.height}`;
       if (item.slot) mount(item.slot, view.slides.get(id), view, true);
@@ -1584,7 +1665,7 @@
     const editing = view.mode === "edit";
     ui.rail.hidden = view.mode === "present" || presenter;
     ui.stage.hidden = view.mode === "grid";
-    ui.bar.hidden = view.mode === "present";
+    ui.footer.hidden = view.mode === "present";
     ui.side.hidden = !presenter && !(editing && view.notes);
     ui.upNext.hidden = !presenter;
     ui.presentNotes.hidden = !editing;
@@ -1594,11 +1675,14 @@
     ui.notesToggle.hidden = !editing;
     ui.notesToggle.setAttribute("aria-expanded", String(editing && view.notes));
     ui.all.hidden = presenter;
+    ui.more.hidden = presenter;
     ui.all.textContent = view.mode === "grid" ? words.back : words.all;
     ui.all.setAttribute("aria-label", ui.all.textContent);
     ui.leave.hidden = !presenter;
     ui.slideComment.hidden = !editing;
     ui.slideComment.disabled = !view.slide;
+    ui.slideComment.setAttribute("aria-label", view.slideTitle ? `${words.slideComment} · ${view.slideTitle}` : words.slideComment);
+    ui.stage.setAttribute("aria-label", view.slideTitle ? `${words.stage} · ${view.slideTitle}` : words.stage);
     const editingChrome = Boolean(model.can.edit) && (editing || view.mode === "grid");
     ui.title.hidden = !editingChrome;
     if (editor?.el !== ui.title && ui.title.value !== view.title) ui.title.value = view.title;
@@ -1606,6 +1690,7 @@
     ui.addSlide.hidden = !editingChrome || Boolean(view.total);
     ui.exports.hidden = !editingChrome;
     ui.history.hidden = !model.can.history || presenter || view.mode === "present";
+    ui.more.classList.toggle("has-overflow", editingChrome || !ui.history.hidden);
     ui.previous.disabled = !view.previous;
     ui.next.disabled = !view.next;
     ui.present.disabled = !view.canPresent;
@@ -1626,10 +1711,11 @@
     updatePins(view);
     placeOverlays();
     updateSaveUI();
-    if (lastAnnouncement !== view.slide) {
-      lastAnnouncement = view.slide;
-      ui.live.textContent = slide ? `${words.slide} ${view.index} / ${view.count} · ${ui.current.root.getAttribute("aria-label")}` :
-        words.empty;
+    const announcement = slide ? `${words.slide} ${view.index} / ${view.count}${view.slideTitle ? ` · ${view.slideTitle}` : ""}` :
+      words.empty;
+    if (lastAnnouncement !== announcement) {
+      lastAnnouncement = announcement;
+      ui.live.textContent = announcement;
     }
   }
 
@@ -1637,8 +1723,8 @@
     const view = viewOf(model);
     render(view, changed);
     if (initial) send("ready");
-    const {mode, slide, index, count, title, selected} = view;
-    send("view", {mode, slide: slide || "", index, count, title, selected});
+    const {mode, slide, index, count, title, slideTitle, selected} = view;
+    send("view", {mode, slide: slide || "", index, count, title, slideTitle, selected});
   }
 
   function presenting() {
@@ -1710,7 +1796,10 @@
 
   function setMode(mode) {
     if (mode === model.mode) return;
-    if (!finishText()) return;
+    if (!finishText()) {
+      editor.afterComposition = () => setMode(mode);
+      return;
+    }
     closePanel();
     const wasPresenting = presenting();
     if (!wasPresenting) {
@@ -1736,12 +1825,17 @@
     if (!presenting()) [ui.rail.scrollLeft, ui.rail.scrollTop] = scroll[mode];
     if (mode === "grid") {
       keepThumbnailVisible();
-      (thumbnails.get(model.slide)?.tile || ui.all).focus({preventScroll: true});
+      (thumbnails.get(model.slide)?.tile ||
+        (matchMedia("(width < 760px)").matches ? ui.more : ui.all)).focus({preventScroll: true});
     } else ui.stage.focus({preventScroll: true});
     wakePointer();
   }
 
   function askPresent(notes) {
+    if (!finishText()) {
+      editor.afterComposition = () => askPresent(notes);
+      return;
+    }
     if (!model.order.some(id => !model.skipped.has(id))) return;
     const hosted = window.parent !== window || window.webkit?.messageHandlers?.shaftDeck;
     setMode(notes && !hosted ? "presenter" : "present");
@@ -1781,11 +1875,13 @@
 
   const slideKey = id => `slide:${id}`;
   const editKeys = edit => [...Object.keys(edit.slides).map(slideKey), ...metadata.filter(key => Object.hasOwn(edit, key))];
-  const slideField = key => key.startsWith("slide:") ? key.slice(6) : null;
-  const getField = (edit, key) => {
+  function slideField(key) {
+    return key.startsWith("slide:") ? key.slice(6) : null;
+  }
+  function getField(edit, key) {
     const id = slideField(key);
     return id ? Object.hasOwn(edit.slides, id) ? edit.slides[id] : undefined : edit[key];
-  };
+  }
   function setField(edit, key, value) {
     const id = slideField(key);
     if (id) {
@@ -1802,22 +1898,25 @@
     return fingerprint ? slide?.sha ?? "none" : slide?.html ?? null;
   }
 
-  function projectedState() {
-    const host = saving.host;
+  function projectedState(host, draft, editor, chartEdit) {
     const slides = new Map(host.slides.map(slide => [slide.id, slide]));
     const state = {...host};
     const editing = editor || chartEdit;
     const active = editing?.visible;
-    if (active && getField(saving.draft, editing.key) === undefined) {
+    for (const [id, html] of Object.entries(draft.slides)) {
+      if (html === null) slides.delete(id);
+      else if (html !== slides.get(id)?.html) slides.set(id, {id, html, sha: slides.get(id)?.sha || "none"});
+    }
+    for (const key of metadata) if (Object.hasOwn(draft, key)) state[key] = draft[key];
+    if (active && (editor || getField(draft, editing.key) === undefined)) {
       const id = slideField(editing.key);
       if (id) slides.set(id, active.slides.find(slide => slide.id === id));
       else state[editing.key] = active[editing.key];
     }
-    for (const [id, html] of Object.entries(saving.draft.slides)) {
-      if (html === null) slides.delete(id);
-      else if (html !== slides.get(id)?.html) slides.set(id, {id, html, sha: slides.get(id)?.sha || "none"});
+    if (editor?.path !== undefined) {
+      state.css = active.css;
+      state.size = active.size;
     }
-    for (const key of metadata) if (Object.hasOwn(saving.draft, key)) state[key] = saving.draft[key];
     state.slides = [...slides.values()];
     if (active && slideField(editing.key) && !state.order.includes(editing.slide)) {
       state.order = state.order.slice();
@@ -1827,7 +1926,7 @@
   }
 
   function renderDraft(path) {
-    applyState(projectedState());
+    applyState(projectedState(saving.host, saving.draft, editor, chartEdit));
     if (path !== undefined) {
       choose(atPath(ui.current.root, path));
       refresh();
@@ -1865,7 +1964,7 @@
     pruneUndo(keys);
     saving.host = state;
     for (const [key, conflict] of saving.conflicts) conflict.other = stateField(state, key);
-    applyState(projectedState(), initial);
+    applyState(projectedState(saving.host, saving.draft, editor, chartEdit), initial);
   }
 
   function queueEdit(changes, {key, base = saving.host, history = true, path} = {}) {
@@ -2129,7 +2228,7 @@
     }
     if (typingKey(event)) return;
     if (model.can.edit && !presenting()) {
-      const tile = event.target.closest?.(".deck-thumbnail-wrap")?.querySelector(".deck-thumbnail");
+      const tile = event.target.closest?.(".deck-thumbnail");
       const command = event.metaKey || event.ctrlKey;
       if (command && !event.altKey && key.toLowerCase() === "z") {
         event.preventDefault();
@@ -2141,9 +2240,20 @@
         shiftSlides(tile.dataset.slide, key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1);
         return;
       }
-      if (model.mode === "grid" && !command && !event.altKey && key === "Delete" && (tile || model.markedSlides.size)) {
+      if (tile && (key === "ContextMenu" || (key === "F10" && event.shiftKey))) {
         event.preventDefault();
-        slideAction(tile?.dataset.slide ?? [...model.markedSlides][0], "delete");
+        const {menu} = thumbnails.get(tile.dataset.slide);
+        slideMenu(tile.dataset.slide, menu);
+        return;
+      }
+      if (model.mode === "grid" && tile && !event.altKey && key === " ") {
+        event.preventDefault();
+        if (!event.repeat) markSlide(tile.dataset.slide, event.shiftKey);
+        return;
+      }
+      if (model.mode === "grid" && tile && !command && !event.altKey && key === "Delete") {
+        event.preventDefault();
+        slideAction(tile.dataset.slide, "delete");
         return;
       }
       const target = selectedElement();
@@ -2153,7 +2263,8 @@
           beginText(editTarget(target));
           return;
         }
-        if (!small() && (command && key.toLowerCase() === "d" || !command && ["Delete", "[", "]"].includes(key))) {
+        if ((!command && key === "Delete") ||
+            (!small() && (command && key.toLowerCase() === "d" || !command && ["[", "]"].includes(key)))) {
           event.preventDefault();
           changeObject(command ? "duplicate" : key === "Delete" ? "delete" : key === "[" ? "back" : "forward");
           return;
@@ -2261,7 +2372,8 @@
     if (!finishText()) return;
     model.notes = !model.notes;
     refresh();
-    if (!model.notes && ui.side.contains(document.activeElement)) ui.notesToggle.focus();
+    if (!model.notes && ui.side.contains(document.activeElement))
+      (matchMedia("(width < 760px)").matches ? ui.more : ui.notesToggle).focus();
   }
 
   function updateSaveUI() {
@@ -2270,12 +2382,17 @@
     ui.redo.disabled = !saving.redo.length;
     const status = saving.reason || (pending || saving.flight ? "Saving…" : saving.saved ? "Saved" : "");
     if (ui.status.textContent !== status) ui.status.textContent = status;
+    ui.saveLine.hidden = !status || !model.can.edit || presenting();
+    ui.saveLine.classList.toggle("is-active", Boolean(saving.reason || pending || saving.flight));
     ui.retry.hidden = !saving.reason || Boolean(saving.conflicts.size);
     ui.conflicts.hidden = !model.can.edit || !saving.conflicts.size;
     const signature = JSON.stringify([...saving.conflicts]);
     if (ui.conflicts.signature === signature) return;
     ui.conflicts.signature = signature;
-    for (const slot of ui.conflicts.slots || []) resize.unobserve(slot.el);
+    for (const slot of ui.conflicts.slots || []) {
+      resize.unobserve(slot.el);
+      unobserveCharts(slot.el);
+    }
     ui.conflicts.slots = [];
     ui.conflicts.replaceChildren();
     for (const [key, {mine, other}] of saving.conflicts) {
@@ -2325,15 +2442,16 @@
       const frame = node("div", "deck-canvas");
       frame.style.width = px(view.width);
       frame.style.height = px(view.height);
-      const {root, noteText} = prepareSlide(view.slides.get(id), true);
+      const {root, noteText, charts: boxes} = prepareSlide(view.slides.get(id), true);
       frame.append(root);
       parent.append(frame);
+      observeCharts(boxes);
       const charts = new Map();
       if (kind === "pptx") for (const link of root.querySelectorAll("a[href]")) {
         const href = links.get(link);
         if (allowedLink(href)) link.setAttribute("href", href);
       }
-      if (kind === "pptx") for (const chart of root.querySelectorAll("x-chart")) {
+      if (kind === "pptx") for (const chart of boxes) {
         try { charts.set(chart, parseChart(originalText.get(chart))); }
         catch { /* Leave an invalid chart drawn as its error message. */ }
       }
@@ -2356,8 +2474,10 @@
       if (!finishText()) throw new Error("Finish entering text before exporting.");
       const view = viewOf(model);
       if (kind === "pdf") {
+        if (nativePrintTimer !== undefined) return;
+        beforePrint();
         if (window.webkit?.messageHandlers?.shaftDeck) {
-          beforePrint();
+          nativePrintTimer = setTimeout(printed, 60000);
           send("print");
         } else window.print();
         return;
@@ -2385,6 +2505,7 @@
         if (!sections.length) throw new Error("There are no slides to export.");
         await document.fonts?.ready;
         await Promise.all(sections.flatMap(section => Array.from(section.querySelectorAll("img"), img => img.decode())));
+        for (const chart of layout.querySelectorAll("x-chart")) drawChart(chart);
         data = kind === "pptx" ? await exporter.pptx({sections, slides, width: view.width, height: view.height,
           title: view.title, lang: document.documentElement.lang}) :
           await exporter.png(sections[0], view.width, view.height);
@@ -2393,9 +2514,13 @@
       const title = clip(view.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-").trim(), 120) || "Deck";
       send("file", {name: `${title}${kind === "png" ? `-${view.slide}` : ""}.${kind}`, mime: mimeTypes[kind], data, to});
     } catch (error) {
+      if (kind === "pdf") printed();
       send("failed", {what: kind, reason: error?.message || String(error)});
     } finally {
-      layout?.remove();
+      if (layout) {
+        unobserveCharts(layout);
+        layout.remove();
+      }
     }
   }
 
@@ -2404,6 +2529,49 @@
       ["This slide as PNG", "png", "save"], ["HTML", "html", "save"]];
     if (model.can.google) choices.splice(1, 0, ["Google Slides", "pptx", "google"]);
     openPanel(anchor, choices.map(([label, kind, to]) => menuButton(label, () => void exportDeck(kind, to))));
+  }
+
+  function renameMenu() {
+    const base = saving.bases.get("title") || saving.host;
+    const input = field("input", "Deck title", model.state.title);
+    input.maxLength = 120;
+    const form = node("form", "deck-panel-actions");
+    const save = button("Rename", () => {});
+    save.type = "submit";
+    form.append(input, save);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const title = clip(input.value.trim(), 120);
+      if (!title) return;
+      closePanel(true);
+      queueEdit({slides: {}, title}, {base, key: "title"});
+    });
+    openPanel(ui.more, [form]);
+  }
+
+  function moreMenu() {
+    const items = [];
+    const narrow = matchMedia("(width < 760px)").matches;
+    if (narrow && !ui.all.hidden) items.push(menuButton(ui.all.textContent, () => ui.all.click()));
+    if (narrow && !ui.notesToggle.hidden) items.push(menuButton(words.notes, toggleNotes));
+    if (!ui.controls.hidden) {
+      const add = menuButton("Add slide", () => slideAction(model.slide, "add"));
+      add.disabled = model.order.length >= 300;
+      items.push(add);
+      if (narrow) {
+        const redo = menuButton("Redo", () => undo(true));
+        redo.disabled = ui.redo.disabled;
+        items.push(redo, menuButton("Export", () => exportMenu(ui.more)));
+      }
+    }
+    if (!ui.history.hidden) items.push(menuButton("History", () => send("history")));
+    if (!ui.controls.hidden) items.push(menuButton("Rename", renameMenu));
+    if (narrow && !ui.presentNotes.hidden) {
+      const present = menuButton(words.presentNotes, () => askPresent(true));
+      present.disabled = ui.presentNotes.disabled;
+      items.push(present);
+    }
+    openPanel(ui.more, items);
   }
 
   function editEvents() {
@@ -2456,6 +2624,7 @@
       if (active.finish) setTimeout(() => {
         if (editor !== active) return;
         finishText();
+        active.afterComposition?.();
         if (document.hidden) flushSave();
       }, 0);
     });
@@ -2503,13 +2672,16 @@
     ui.status = node("span", "deck-save-status");
     ui.status.setAttribute("role", "status");
     ui.retry = button("Try again", () => { saving.reason = ""; flushSave(); updateSaveUI(); });
-    ui.controls.append(ui.undo, ui.redo, ui.status, ui.retry);
-    ui.exports = button("Export", () => exportMenu(ui.exports));
+    ui.controls.append(ui.undo, ui.redo);
+    ui.saveLine = node("div", "deck-save-line");
+    ui.saveLine.append(ui.status, ui.retry);
+    ui.footer.prepend(ui.saveLine);
+    ui.exports = button("Export", () => exportMenu(ui.exports), "deck-wide");
     ui.exports.setAttribute("aria-haspopup", "true");
-    ui.history = button("History", () => send("history"));
-    ui.addSlide = button("Add slide", () => slideAction(null, "add"));
-    ui.bar.insertBefore(ui.addSlide, ui.present);
-    for (const control of [ui.title, ui.controls, ui.exports, ui.history]) ui.bar.insertBefore(control, ui.present);
+    ui.history = button("History", () => send("history"), "deck-medium-overflow");
+    ui.addSlide = button("Add slide", () => slideAction(null, "add"), "deck-medium-overflow");
+    ui.redo.classList.add("deck-wide");
+    for (const control of [ui.addSlide, ui.title, ui.controls, ui.exports, ui.history]) ui.bar.insertBefore(control, ui.more);
     ui.notesEdit = field("textarea", "Speaker notes");
     ui.notesSection.insertBefore(ui.notesEdit, ui.presentNotes);
     ui.menu = node("div", "deck-menu");
@@ -2524,7 +2696,10 @@
 
   function buildUI() {
     resize = new ResizeObserver(entries => {
-      for (const {target} of entries) fit(observed.get(target));
+      for (const {target} of entries) {
+        if (target.localName === "x-chart") drawChart(target);
+        else if (observed.has(target)) fit(observed.get(target));
+      }
       placeOverlays();
     });
     intersection = new IntersectionObserver(entries => {
@@ -2538,6 +2713,7 @@
           mount(item.slot, view.slides.get(id), view, true);
         } else if (item.slot) {
           resize.unobserve(item.preview);
+          unobserveCharts(item.preview);
           item.preview.replaceChildren();
           item.slot = null;
         }
@@ -2559,18 +2735,22 @@
     ui.stage.append(ui.current.el, ui.empty, ui.overlay);
     ui.rail = node("nav", "deck-rail");
     ui.rail.setAttribute("aria-label", words.slides);
+    ui.footer = node("div", "deck-footer");
     ui.bar = node("nav", "deck-bar");
+    ui.footer.append(ui.bar);
     ui.bar.setAttribute("aria-label", words.stage);
     ui.previous = button(words.previous, () => step(-1), "deck-arrow", "←");
     ui.next = button(words.next, () => step(1), "deck-arrow", "→");
     ui.count = node("span", "deck-count");
-    ui.all = button(words.all, () => setMode(model.mode === "grid" ? "edit" : "grid"));
-    ui.notesToggle = button(words.notes, toggleNotes);
+    ui.all = button(words.all, () => setMode(model.mode === "grid" ? "edit" : "grid"), "deck-wide");
+    ui.notesToggle = button(words.notes, toggleNotes, "deck-wide");
     ui.notesToggle.setAttribute("aria-controls", "shaft-deck-notes");
     ui.present = button(words.present, () => askPresent(false), "deck-primary");
+    ui.more = button("More", moreMenu, "deck-more");
+    ui.more.setAttribute("aria-haspopup", "true");
     ui.slideComment = button(words.slideComment, () => askComment(true), "", words.comment);
     ui.leave = button(words.leave, leavePresent);
-    ui.bar.append(ui.previous, ui.next, ui.count, ui.all, ui.notesToggle, ui.slideComment, ui.present, ui.leave);
+    ui.bar.append(ui.previous, ui.next, ui.count, ui.all, ui.notesToggle, ui.slideComment, ui.more, ui.present, ui.leave);
     ui.side = node("aside", "deck-side");
     ui.upNext = node("div", "deck-next");
     ui.upNext.append(node("h2", "", words.nextSlide));
@@ -2582,7 +2762,7 @@
     ui.notesSection.tabIndex = 0;
     ui.notesSection.setAttribute("aria-label", words.notes);
     ui.note = node("p");
-    ui.presentNotes = button(words.presentNotes, () => askPresent(true));
+    ui.presentNotes = button(words.presentNotes, () => askPresent(true), "deck-wide");
     ui.notesSection.append(node("h2", "", words.notes), ui.note, ui.presentNotes);
     ui.times = node("div", "deck-times");
     ui.elapsed = node("span");
@@ -2596,7 +2776,7 @@
     ui.live = node("div", "deck-live");
     ui.live.setAttribute("role", "status");
     ui.live.setAttribute("aria-live", "polite");
-    ui.app.append(ui.stage, ui.rail, ui.side, ui.bar, ui.live);
+    ui.app.append(ui.stage, ui.rail, ui.side, ui.footer, ui.live);
     buildEditUI();
     ui.print = node("div", "deck-print");
     document.body.append(ui.app, ui.print);
@@ -2613,19 +2793,28 @@
     window.addEventListener("resize", keepThumbnailVisible);
   }
 
-  function beforePrint() {
+  let nativePrintTimer;
+  function printed() {
+    clearTimeout(nativePrintTimer);
+    nativePrintTimer = undefined;
+    unobserveCharts(ui.print);
     ui.print.replaceChildren();
-    const layout = node("div", "deck-export-layout");
-    document.body.append(layout);
-    const slides = exportSections("pdf", viewOf(model), layout);
-    for (const {section} of slides) for (const el of [section, ...section.querySelectorAll("*")]) {
-      if (getComputedStyle(el).boxShadow !== "none") {
-        el.classList.add("deck-print-outline");
-        el.style.setProperty("box-shadow", "none", "important");
+  }
+
+  function beforePrint() {
+    if (ui.print.childElementCount) return;
+    ui.print.classList.add("is-preparing");
+    try {
+      const slides = exportSections("pdf", viewOf(model), ui.print);
+      for (const {section} of slides) for (const el of [section, ...section.querySelectorAll("*")]) {
+        if (getComputedStyle(el).boxShadow !== "none") {
+          el.classList.add("deck-print-outline");
+          el.style.setProperty("box-shadow", "none", "important");
+        }
       }
+    } finally {
+      ui.print.classList.remove("is-preparing");
     }
-    ui.print.append(...layout.children);
-    layout.remove();
   }
 
   function start() {
@@ -2637,12 +2826,14 @@
     }
     htmlShell = document.documentElement.cloneNode(true);
     buildUI();
-    window.shaftDeck = {receive};
+    window.shaftDeck = {receive, printed};
     window.addEventListener("message", event => {
       if (window.parent !== window && event.source === window.parent) receive(event.data);
     });
     window.addEventListener("beforeprint", beforePrint);
-    window.addEventListener("afterprint", () => ui.print.replaceChildren());
+    window.addEventListener("afterprint", () => {
+      if (nativePrintTimer === undefined) printed();
+    });
     let state;
     try { state = JSON.parse(document.getElementById("shaft-deck")?.textContent || "null"); }
     catch { state = null; }
