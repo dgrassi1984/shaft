@@ -15,7 +15,8 @@ from . import core
 
 def access(name: str) -> dict:
     """{instance, folders: [{label, path}], folder, browser: {installed, run}, web_search, telegram, mail, calendar, drive, chat, meetings, meetings_unfiled,
-    claude_notes, reminders, event_threads, shortcuts, shortcuts_available, shortcuts_problem, google_accounts}: meetings lists granted filed accounts
+    claude_notes, reminders, event_threads, event_threads_quiet, shortcuts, shortcuts_available, shortcuts_problem,
+    google_accounts}: meetings lists granted filed accounts
     when present; claude_notes is whether its inbox takes notes from the operator's Claude sessions; shortcuts are the
     granted Shortcuts ({id, name, present}), shortcuts_available this Mac's ({id, name}) and shortcuts_problem why
     they could not be listed, or null; tailnet {hosts: [{host, port, keys}], not_live, problem, editable} (§18.6)."""
@@ -38,6 +39,7 @@ def access(name: str) -> dict:
             **({"meetings": filed} if filed else {}),
             "meetings_unfiled": {"account": None} in a["meetings"],
             "claude_notes": a["claude_notes"], "reminders": a["reminders"], "event_threads": a["event_threads"],
+            "event_threads_quiet": a["event_threads_quiet"],
             "location": a["location"],
             "shortcuts": a["shortcuts"], "shortcuts_available": a["shortcuts_available"],
             "shortcuts_problem": a["shortcuts_problem"],

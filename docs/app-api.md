@@ -1904,6 +1904,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `claude_notes` | bool | its inbox takes notes from the operator's Claude sessions (`shaft claude-notes`, integrations.md "Notes from your Claude sessions") |
 | `reminders` | bool | the instance may make and manage its reminders |
 | `event_threads` | bool | its relevant calendar events open as threads it prepares (needs a calendar grant) |
+| `event_threads_quiet` | bool | new event threads stay hidden until the instance sends a message there, the operator writes there, or the operator pins them. Applies while `event_threads` is on |
 | `location` | bool | the instance sees the operator's location as the iPhone and Mac apps share it (§22) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
@@ -1927,6 +1928,7 @@ object:
 | `shortcut` | `what` (a shortcut's identifier or name) | `shortcuts <n> grant|revoke <what>`; a name not on the Mac: `409 refused` |
 | `reminders` | None | `reminders <n> on` for grant and `reminders <n> off` for revoke |
 | `event_threads` | None | `event-threads <n> on` for grant and `event-threads <n> off` for revoke |
+| `event_threads_quiet` | None | `event-threads <n> quiet on` for grant and `event-threads <n> quiet off` for revoke |
 | `location` | None | `location <n> on` for grant and `location <n> off` for revoke |
 | `tailnet` | `what` (`host:port`; revoke: optional) | `tailnet <n> grant|revoke <what>`, edited in the settings file with compare-and-set on what the verb read; revoke without `what`: `tailnet <n> off`. A `what` that is not `host:port`: `400 bad_request` |
 

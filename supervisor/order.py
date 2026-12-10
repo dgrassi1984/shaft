@@ -166,14 +166,14 @@ def thread_order_rev(name: str) -> int:
 
 def _open(name: str) -> list[dict]:
     from . import web_chat
-    return [c for c in web_chat.chats(name) if c.get("state") != "ended"]
+    return [c for c in web_chat._all_chats(name) if not web_chat.is_from(c) and c.get("state") != "ended"]
 
 
 def set_thread_pin(name: str, cid: str, on: bool) -> dict:
     """Pin a thread (to the top of its instance's threads) or unpin it, for every device; either is idempotent. Only an
     open thread can be pinned; pins of threads closed since are dropped as the list is written. Main is the instance's
     own row, always above its threads: it has no pin."""
-    from . import web_chat
+    from . import event_threads, web_chat
     path = _thread_pins_path(name)
     with web_chat._inst_lock(name), _lock:
         if cid in ("from", "current", ""):
@@ -187,11 +187,13 @@ def set_thread_pin(name: str, cid: str, on: bool) -> dict:
             ids.insert(0, cid)                  # pinned again (another device): it keeps its place
         elif not on:
             ids = [i for i in ids if i != cid]
-        if ids == data["ids"]:
-            return data
-        out = {"rev": data["rev"] + 1, "ids": ids}
-        _write(path, out)
-        return out
+        out = data
+        if ids != data["ids"]:
+            out = {"rev": data["rev"] + 1, "ids": ids}
+            _write(path, out)
+    if on or cid in data["ids"]:
+        event_threads.reveal_pin(name, cid)
+    return out
 
 
 def _move(path: Path, ids: list[str], cid: str, after: str | None) -> dict:
