@@ -302,7 +302,7 @@ For instances in `SHAFT_ACTION_INSTANCES` (default: none), the [action classes](
 preserve the initial calendar behavior: changes that tell nobody run directly; supplied attendees, invitations,
 incomplete attendee lists and RSVPs require proposals. An over-reach can make direct changes require approval or
 make a staged class refused. `shaft actions <name>` shows class state, history and proposals; `restore <class>`
-restores the initial rule. All classes share the existing `/calendar/proposals` queue, expiry and approval checks.
+restores the initial rule. All classes share the same queue, expiry and approval checks. The queue opens in **Approvals** in the SHAFT app or web UI.
 Other instances keep their current calendar behavior.
 
 An instance you pick may read the calendars you pick, one per grant, with full
@@ -337,8 +337,9 @@ Start must precede end, and both must be within 92 days of now. All-day dates us
 exclusive end date. Date-times need an offset or IANA time zone; otherwise SHAFT uses
 the calendar's zone. Direct writes use `sendUpdates=none` and require no attendees
 other than the operator. Supplied attendees, invitations, incomplete attendee lists,
-and RSVPs need operator approval through `/calendar/proposals`. The outcome reaches
-the instance's inbox. The default daily limit is 20 submitted write attempts per
+and RSVPs need a decision in **Approvals** in the SHAFT app or web UI. The instance's current message route
+chooses Telegram or a device push. The outcome reaches the instance's inbox. The default daily limit is 20
+submitted write attempts per
 instance (`SHAFT_CALENDAR_WRITES_PER_DAY`; 0 disables writes). Reads and writes share
 the 30-call per-run limit. Trial replays cannot write.
 Sources: `supervisor/broker.py`, `CALENDAR_WRITE_TOOLS` and `Broker._calendar_write`;

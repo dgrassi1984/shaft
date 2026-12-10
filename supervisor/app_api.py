@@ -333,11 +333,11 @@ def _instances(req: Request) -> Response:
                      "unread_threads": sum(v for cid, v in conversations[n].items() if cid != "from"),
                      "next_cycle": web._next_cycle(n),
                      "voice_mode": opconfig.voice_mode(core.instance_config(n))})
-    from . import reminders
+    from . import calendar_proposals, reminders
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
                           "badge": sum(unread.values()), "pins": order.pins(names),
                           "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)},
-                          "meetings": meetings.counts()})
+                          "meetings": meetings.counts(), "approvals": calendar_proposals.counts()})
 
 
 def _etagged(req: Request, data: dict) -> Response:
@@ -1228,7 +1228,7 @@ def _push_status(req: Request) -> Response:
 
 def _latest(req: Request) -> Response:
     """What the notification shows: the events queued for this device (webpush.take), with the chat each opens."""
-    from . import web_seen, webpush
+    from . import calendar_proposals, web_seen, webpush
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query, keep_blank_values=True)
     instance = query.get("instance", [None])[0]
     if instance is not None and not NAME_RE.fullmatch(instance):
@@ -1240,11 +1240,15 @@ def _latest(req: Request) -> Response:
     reminder = query.get("reminder", [None])[0]
     if reminder is not None and not REMINDER_ID.fullmatch(reminder):
         raise Refusal(400, "bad_request", "reminder must be a reminder id.")
+    approval = query.get("approval", [None])[0]
+    if approval is not None and not calendar_proposals.ID.fullmatch(approval):
+        raise Refusal(400, "bad_request", "approval must be an approval id.")
     events = [{**e, "instance": m[1] if (m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/(?:chat|from)",
                                                        urllib.parse.urlsplit(e.get("url", "")).path)) else None,
                **({"meeting": mid} if (mid := webpush.meeting_of(e)) else {}),
-               **({"reminder": rid, "reminder_at": e.get("reminder_at")} if (rid := reminder_of(e)) else {})}
-              for e in webpush.take(req.device, instance=instance, meeting=meeting, reminder=reminder)]
+               **({"reminder": rid, "reminder_at": e.get("reminder_at")} if (rid := reminder_of(e)) else {}),
+               **({"approval": pid} if (pid := calendar_proposals.approval_of(e)) else {})}
+              for e in webpush.take(req.device, instance=instance, meeting=meeting, reminder=reminder, approval=approval)]
     return _json(200, {"events": events, "badge": web_seen.badge(req.device)})
 
 
@@ -1274,6 +1278,33 @@ def _forget_location(req: Request) -> Response:
     log(f"{_who(req)}: operator deleted the location reports")
     forgotten = location.forget()
     return _json(200, {"forgotten": forgotten, **location.state(web._names())})
+
+
+# -- approvals --------------------------------------------------------------------------------------------------------
+
+def _approvals(req: Request) -> Response:
+    from . import calendar_proposals
+    pending, recent = calendar_proposals.review_rows(calendar_proposals.listing())
+    return _etagged(req, {"approvals": [calendar_proposals.view(row) for row in pending + recent],
+                          "pending": len(pending)})
+
+
+def _approval_action(req: Request, pid: str, act: str) -> Response:
+    from . import calendar_proposals
+    _body(req)
+    try:
+        if act == "overreach":
+            row = calendar_proposals.reject(pid, 'over-reach')
+        else:
+            row = calendar_proposals.decide(pid, act == "approve")
+    except calendar_proposals.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except ValueError as e:
+        raise Refusal(409, "refused", str(e)) from None
+    if row["state"] == "expired":
+        raise Refusal(409, "refused", row["outcome"])
+    log(f"{_who(req)}: operator {act} approval {pid}: {row['state']}")
+    return _json(200, {"approval": calendar_proposals.view(row)})
 
 
 # -- reminders --------------------------------------------------------------------------------------------------------
@@ -2504,6 +2535,8 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/push/status", {"GET": _push_status}),
     (r"/push/latest", {"GET": _latest}),
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
+    (r"/approvals", {"GET": _approvals}),
+    (r"/approvals/(?P<pid>[0-9a-f]{32})/(?P<act>approve|decline|overreach)", {"POST": _approval_action}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),
     (r"/setup/instance", {"POST": _setup_instance}),

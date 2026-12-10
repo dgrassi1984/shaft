@@ -561,11 +561,22 @@ public final class APIClient: Sendable {
     }
 
     /// With `meeting`, only that meeting's events are taken: another meeting's or chat's stay queued for their own push.
-    func pushLatest(instance: String?, meeting: String?, reminder: String? = nil) async throws -> PushLatest {
-        let query = meeting.map { [URLQueryItem(name: "meeting", value: $0)] }
+    func pushLatest(instance: String?, meeting: String?, reminder: String? = nil, approval: String? = nil)
+        async throws -> PushLatest {
+        let query = approval.map { [URLQueryItem(name: "approval", value: $0)] }
+            ?? meeting.map { [URLQueryItem(name: "meeting", value: $0)] }
             ?? reminder.map { [URLQueryItem(name: "reminder", value: $0)] }
             ?? instance.map { [URLQueryItem(name: "instance", value: $0)] } ?? []
         return try await get("/app/v1/push/latest", query: query)
+    }
+
+    public func approvals(etag: String? = nil) async throws -> Conditional<ApprovalsResponse> {
+        try await conditionalGet("/app/v1/approvals", etag: etag)
+    }
+
+    public func approval(_ id: String, _ decision: Approval.Decision) async throws -> Approval {
+        let answer: ApprovalResponse = try await post("/app/v1/approvals/\(id)/\(decision.rawValue)", json: EmptyBody())
+        return answer.approval
     }
 
     // MARK: Cycles (§16)
