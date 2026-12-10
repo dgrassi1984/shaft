@@ -177,6 +177,11 @@ final class VoiceScreenModel {
         session?.submit()
     }
 
+    /// Add to the reply under way (Add, in the car or on the screen).
+    func add() {
+        session?.add()
+    }
+
     /// Send on a pause, or only on Send: saved for this device, and the running session follows at once.
     func setAutoSend(_ on: Bool) {
         guard on != autoSend else { return }
@@ -489,6 +494,7 @@ private struct VoicePanel: View {
             VoiceTuningButton()
             if model.phase == .running, let session = model.session {
                 VoiceSendButton(model: model, session: session, compact: true)
+                VoiceAddButton(model: model, session: session, compact: true)
                 VoiceMuteButton(model: model, session: session, compact: true)
             }
             VoiceEndButton(compact: true, end: end)

@@ -204,6 +204,50 @@ struct VoiceSessionOrderTests {
         return (speech.said, paths)
     }
 
+    /// Bug (review, 2026-12-10): something added before the first turn's send had answered left its reply unfollowed, and
+    /// the reply answering the addition too.
+    @Test(arguments: [false, true])
+    func anAdditionBeforeTheFirstSendAnswersLeavesBothRepliesFollowed(additionFails: Bool) async throws {
+        let gate = Gate()
+        let server = StubServer { _ in .json(404, "{}") }
+        server.setAnswer { request in
+            let path = request.path, body = String(decoding: request.body, as: UTF8.self)
+            if path.hasSuffix("/send") {
+                let first = body.contains("first question")
+                var answer = StubServer.Response.json(additionFails && !first ? 503 : 200,
+                                                      #"{"said":"sent to tundra","chat":"web-1","file":null}"#)
+                if first { answer.beforeReply = { await gate.wait() } }
+                return answer
+            }
+            if path.hasSuffix("/stream") {
+                // The reply after the first one, asked for with it in hand, is the addition's.
+                return request.query("reply") == "aaaaaaaaaaaaaaaa" ? events("bbbbbbbbbbbbbbbb", "New words.")
+                                                                  : events("aaaaaaaaaaaaaaaa", "Old words.")
+            }
+            return .json(404, #"{"error":{"code":"not_found","message":"no such route"}}"#)
+        }
+        let transcriber = PushedTranscriber(), speech = LoggedSpeech()
+        let session = VoiceSession(client: server.client, instance: "tundra", instanceName: "Tundra", language: .en,
+                                   tuning: VoiceTuning(endpointS: 0.3, workingSound: false),
+                                   transcriber: transcriber, speech: speech, sounds: NoSounds())
+        try await session.start()
+        defer { Task { await session.end() } }
+        transcriber.say("What is the first question?")
+        try await waitFor("thinking") { session.state == .thinking }
+        transcriber.say("Add that it is for Rome.")
+        try await waitFor("you talking") { session.state == .userTalking }
+        session.submit()
+        try await Task.sleep(for: .milliseconds(200))
+        gate.release()
+        try await waitFor("the first reply spoken") { speech.said.contains("Old words.") }
+        if additionFails {
+            try await waitFor("the failure said") { speech.said.contains("I could not add that.") }
+        } else {
+            try await waitFor("the addition's answer spoken") { speech.said.contains("New words.") }
+        }
+        #expect(!server.requests.contains { $0.path.hasSuffix("/stop") })
+    }
+
     /// Bug (2026-12-10): the first turn of a voice session waited 8 to 14 s for the instance to be made ready.
     @Test func openingVoiceModeAsksTheServerToReadyThisConversation() async throws {
         let server = StubServer { _ in .json(202, "{\"warming\":true}") }

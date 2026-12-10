@@ -93,6 +93,10 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// The system stopped the engine and the players were stopped for it, and the restart handlers have not run since:
     /// kept across a start that failed, so the start that succeeds still runs them.
     private var playersDropped = false
+    /// The speech waits where it is (`holdSpeech`), and whether it was let go while the engine was not running: the next
+    /// start plays it on.
+    private var speechHeld = false
+    private var speechToResume = false
     /// Tests: this many engine starts fail before one is tried for real.
     var failingStarts = 0
     /// System notifications and restart handlers run here, one at a time and never on the thread that posted them or
@@ -172,9 +176,21 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             engine.stop()
             running = false
             interrupted = false
+            speechHeld = false
+            speechToResume = false
             #if os(iOS)
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             #endif
+        }
+    }
+
+    /// Pause the speech player in place, or let it play on: at once, or with a call under way once the engine runs again.
+    func holdSpeech(_ on: Bool) {
+        lock.withLock {
+            guard on != speechHeld else { return }
+            speechHeld = on
+            speechToResume = !on && !(running && engine.isRunning)
+            if on { speechPlayer.pause() } else if !speechToResume { speechPlayer.play() }
         }
     }
 
@@ -281,7 +297,8 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// is gone), so their owners see they must queue again. True when there was one.
     private func stopDroppedPlayers() -> Bool {
         var any = false
-        for player in [speechPlayer, workingPlayer, earconPlayer] where player.isPlaying {
+        for player in [speechPlayer, workingPlayer, earconPlayer]
+            where player.isPlaying || (player === speechPlayer && (speechHeld || speechToResume)) {
             player.stop()
             any = true
         }
@@ -342,6 +359,10 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             try engine.start()
         } catch {
             throw VoiceAudioError.engineFailed(error.localizedDescription)
+        }
+        if speechToResume {
+            speechToResume = false
+            speechPlayer.play()
         }
     }
 

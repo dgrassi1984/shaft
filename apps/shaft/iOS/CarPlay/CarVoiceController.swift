@@ -3,7 +3,7 @@ import SHAFTKit
 import UIKit
 
 /// One voice conversation on the car's screen: a voice control template over the list, driven by a
-/// `VoiceScreenModel` (the one the iPhone's voice screen uses), with Mute, Send and End as its buttons, and EN/IT and
+/// `VoiceScreenModel` (the one the iPhone's voice screen uses), with Mute, Send or Add, and End as its buttons, and EN/IT and
 /// Auto/Manual (whether a pause sends your turn, or only Send) in the bar.
 ///
 /// The screen says only the state, in a few words: nothing to read while driving. A start that fails becomes an alert
@@ -219,7 +219,8 @@ final class CarVoiceController {
         return made
     }
 
-    /// Mute, Send (while listening) and End, in that order. When the car takes fewer, End stays first, then Send.
+    /// Mute, Send (while listening) or Add (while it thinks or speaks), and End, in that order. When the car takes
+    /// fewer, End stays first, then Send or Add.
     @available(iOS 26.4, *)
     private func buttons(_ state: CarVoiceState) -> [CPButton] {
         var buttons: [CPButton] = []
@@ -229,6 +230,12 @@ final class CarVoiceController {
                 CarMain.run { self?.model.submit() }
             }
             button.title = "Send"
+            send = button
+        } else if state.canAdd {
+            let button = CPButton(image: CarVoiceImages.button("plus.bubble.fill")) { @Sendable [weak self] _ in
+                CarMain.run { self?.model.add() }
+            }
+            button.title = "Add"
             send = button
         }
         if state.canMute {

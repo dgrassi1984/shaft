@@ -105,6 +105,11 @@ private final class RecordingSpeech: SpeechOutput, @unchecked Sendable {
         inner.stopAll()
     }
 
+    func hold(_ on: Bool) {
+        log.add(on ? "hold on" : "hold off")
+        inner.hold(on)
+    }
+
     private func text(_ id: Int) -> String { lock.withLock { texts[id] ?? "?" } }
 }
 
@@ -300,6 +305,33 @@ final class VoiceSessionEndToEndTests: XCTestCase {
         let answer = try XCTUnwrap(log.first("queue The garden gate is open."), "the new turn's answer was not spoken")
         XCTAssertGreaterThan(answer, stop)
         print("e2e barge-in:", log.all.map { String(format: "%.2f %@", $0.at - log.all[0].at, $0.what) })
+    }
+
+    /// Words that begin with "add" while it speaks: the speech waits and goes on from there, nothing is stopped or
+    /// lost, and what you said reaches the server in the same conversation.
+    func testAddingWhileItSpeaksHoldsTheSpeechAndGoesOn() async throws {
+        let log = Log()
+        let (session, client) = try await session([
+            (try spoken("Tell me the long story now."), at: 0.5),
+            (try spoken("Add that the lantern is by the door."), at: 10),
+        ], log: log)
+        defer { Task { await session.end() } }
+        try await wait(90, "the whole story spoken, then the answer to what was added") {
+            log.first("finish Lantern number 10 ") != nil && log.first("finish The lantern is beside the door.") != nil
+        }
+        let what = log.all.map(\.what)
+        XCTAssertNil(log.first("stopAll"), "\(what)")
+        XCTAssertEqual(what.filter { $0.hasPrefix("hold ") }, ["hold on", "hold off"])
+        for n in 1...10 {
+            XCTAssertEqual(what.filter { $0.hasPrefix("finish Lantern number \(n) ") }.count, 1, "sentence \(n) once")
+        }
+        let on = try XCTUnwrap(log.first("hold on")), off = try XCTUnwrap(log.first("hold off"))
+        XCTAssertTrue(log.all.allSatisfy { !($0.what.hasPrefix("finish ") && $0.at > on + 0.1 && $0.at < off) },
+                      "nothing plays while you talk: \(what)")
+        let turns = try await spokenTurns(client)
+        XCTAssertEqual(turns.count, 2, "\(turns.map(\.text))")
+        XCTAssertTrue(turns.last?.text.lowercased().hasPrefix("add") ?? false, "\(turns.last?.text ?? "")")
+        print("e2e add:", log.all.map { String(format: "%.2f %@", $0.at - log.all[0].at, $0.what) })
     }
 }
 #endif
