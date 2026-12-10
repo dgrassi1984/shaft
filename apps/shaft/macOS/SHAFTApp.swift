@@ -311,6 +311,9 @@ struct MacSettings: View {
         }
         .environment(model)
         .environment(\.appUpdates, updates)
+        #if DEBUG
+        .environment(\.contactsDevRequest, state.contactsDevRequest)
+        #endif
         .containerBackground(Color.canvas, for: .window)
     }
 }

@@ -10,6 +10,8 @@ import SwiftUI
 struct IOSRoot: View {
     let model: AppModel
     let recorder: IOSMeetingRecorder
+    @Binding var pendingInvitation: ContactInvitationLink?
+    @State private var settings = false
     @State private var place = SidebarPlace.chat
 
     /// Whether SessionRoot shows the chats, where each navigation stack holds the bar itself.
@@ -21,9 +23,15 @@ struct IOSRoot: View {
 
     var body: some View {
         SessionRoot(model: model) { session, store in
-            ChatsLayout(session: session, store: store, recorder: recorder, place: $place)
+            ChatsLayout(session: session, store: store, recorder: recorder, place: $place, settings: $settings)
                 .task { await VoiceReporter.atLaunch(client: store.client) }
         }
+        .sheet(isPresented: $settings) {
+            SettingsView(session: model.session)
+                .environment(model)
+                .modifier(ContactInvitationPresenter(session: model.session, pending: $pendingInvitation))
+        }
+        .modifier(ContactInvitationPresenter(session: model.session, pending: $pendingInvitation, enabled: !settings))
         // No chats shown (pairing, a server too old, a start that failed): a recording started from Siri or Shortcuts
         // stays in sight, with Stop, over whatever shows instead.
         .modifier(RecordingInset(recorder: recorder, place: $place, active: !showsChats))
@@ -43,12 +51,12 @@ struct ChatsLayout: View {
     let recorder: IOSMeetingRecorder
     /// What shows where the chat does: the chat, Meetings or Reminders.
     @Binding var place: SidebarPlace
+    @Binding var settings: Bool
     @Environment(AppModel.self) private var model
     @AppStorage("chat.last") private var last = ""
     @State private var selection: ChatSelection?
     @State private var path: [ArchivedRoute] = []
     @State private var switching = false
-    @State private var settings = false
     @State private var meetingsAfterSwitcher = false
     @State private var remindersAfterSwitcher = false
     /// A pinned artifact tapped in the switcher: asked for once the switcher has gone, so its sheet can show.
@@ -74,7 +82,6 @@ struct ChatsLayout: View {
         }
         .environment(shell)
         .environment(\.chatCovered, switching || settings || place != .chat)
-        .sheet(isPresented: $settings) { SettingsView(session: session) }
         .onChange(of: model.openReminder) { _, reminder in if reminder != nil { switching = false } }
         .onChange(of: model.openMeeting) { _, meeting in if meeting != nil { switching = false } }
         // Whatever set it (the sidebar, a notification, the recording pill): an earlier chat pushed over the last

@@ -1,0 +1,133 @@
+import Foundation
+
+/// The list and the flattened responses to Contacts actions (app API §24).
+public struct ContactsResponse: Codable, Sendable {
+    public let ready: Bool
+    public let settingUp: Bool
+    public let problem: String?
+    public let canInvite: Bool
+    public let mailbox: String?
+    public let stopped: Bool
+    public let contacts: [Contact]
+    public let contact: Contact?
+    public let invitation: ContactInvitationPreview?
+}
+
+public struct Contact: Codable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let instance: String
+    public let card: String
+    public let side: String
+    public let state: ContactState
+    public let code: String?
+    public let invite: String?
+    public let expiresAt: Date?
+    public let mailbox: String
+    public let reason: ContactEndReason?
+    public let createdAt: Date
+}
+
+public enum ContactState: String, Codable, Sendable {
+    case invited, joining, compare, waiting, active, blocked, ended, unknown
+
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+
+    public var isPairing: Bool {
+        switch self {
+        case .invited, .joining, .compare, .waiting: true
+        default: false
+        }
+    }
+}
+
+public enum ContactEndReason: String, Codable, Sendable {
+    case expired, used, declined, changed, restored, removed, lost, unknown
+
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+public struct ContactInvitationPreview: Codable, Sendable {
+    public let from: String?
+    public let mailbox: String
+}
+
+/// This checks only the URL shape. The paired server interprets the opaque fragment.
+public struct ContactInvitationLink: Hashable, Sendable {
+    public let text: String
+
+    public init?(_ pasted: String) {
+        let text = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.contains(where: \.isWhitespace),
+              let parts = URLComponents(string: text),
+              parts.percentEncodedFragment?.isEmpty == false,
+              let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.query == nil else { return nil }
+        switch parts.scheme?.lowercased() {
+        case "https" where parts.percentEncodedPath == "/i": break
+        case "shaft" where host.lowercased() == "invite" && parts.path.isEmpty && parts.port == nil: break
+        default: return nil
+        }
+        self.text = text
+    }
+}
+
+extension APIClient {
+    public func contacts(etag: String? = nil) async throws -> Conditional<ContactsResponse> {
+        try await conditionalGet("/app/v1/contacts", etag: etag)
+    }
+
+    public func setupContacts() async throws -> ContactsResponse {
+        try await contactAction("setup")
+    }
+
+    public func inviteContact(name: String, instance: String, card: String, from: String?) async throws -> ContactsResponse {
+        var body = ["name": name, "instance": instance, "card": card]
+        body["from"] = from
+        return try await post("/app/v1/contacts/invite", json: body)
+    }
+
+    public func openContactInvitation(_ link: ContactInvitationLink) async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/open", json: ["link": link.text])
+    }
+
+    public func acceptContact(_ link: ContactInvitationLink, name: String, instance: String, card: String)
+        async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/accept",
+                       json: ["link": link.text, "name": name, "instance": instance, "card": card])
+    }
+
+    public func stopContacts(_ stopped: Bool) async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/stop", json: ["stopped": stopped])
+    }
+
+    public func confirmContact(_ id: String, same: Bool) async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/\(id)/confirm", json: ["same": same])
+    }
+
+    public func editContact(_ id: String, name: String, instance: String, card: String) async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/\(id)/edit", json: ["name": name, "instance": instance, "card": card])
+    }
+
+    public func blockContact(_ id: String) async throws -> ContactsResponse {
+        try await contactAction("\(id)/block")
+    }
+
+    public func unblockContact(_ id: String) async throws -> ContactsResponse {
+        try await contactAction("\(id)/unblock")
+    }
+
+    public func removeContact(_ id: String) async throws -> ContactsResponse {
+        try await contactAction("\(id)/remove")
+    }
+
+    private func contactAction(_ action: String) async throws -> ContactsResponse {
+        let path = "/app/v1/contacts/\(action)"
+        let (data, _) = try await send(makeRequest("POST", path), path: path)
+        return try Self.decode(data, path: path)
+    }
+}

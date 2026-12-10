@@ -12,11 +12,13 @@ struct SHAFTApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AppTheme.storageKey) private var rawTheme = AppTheme.system.rawValue
 
+    @State private var pendingInvitation: ContactInvitationLink?
+
     private var meetingClient: APIClient? { delegate.meetingClient }
 
     var body: some Scene {
         WindowGroup {
-            IOSRoot(model: delegate.model, recorder: delegate.meetings)
+            IOSRoot(model: delegate.model, recorder: delegate.meetings, pendingInvitation: $pendingInvitation)
                 .environment(delegate.locationSharing)
                 .onChange(of: scenePhase, initial: true) {
                     updateMeetingUploads()
@@ -26,9 +28,20 @@ struct SHAFTApp: App {
                     updateMeetingUploads()
                     delegate.locationSharing.updateSession()
                 }
+                #if DEBUG
+                .task {
+                    if let link = ProcessInfo.processInfo.environment["SHAFT_DEV_CONTACT_LINK"] {
+                        pendingInvitation = ContactInvitationLink(link)
+                    }
+                }
+                #endif
                 .preferredColorScheme(AppTheme.stored(rawTheme).colorScheme)
                 // shaft://chat/<instance>: the chat a notification tap opens, from a link or a shortcut.
                 .onOpenURL { url in
+                    if url.scheme?.lowercased() == "shaft", url.host?.lowercased() == "invite" {
+                        if let link = ContactInvitationLink(url.absoluteString) { pendingInvitation = link }
+                        return
+                    }
                     let target = AppLinks.target(in: url)
                     delegate.model.notificationTapped(instance: target?.instance, cid: target?.cid)
                 }

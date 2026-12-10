@@ -72,6 +72,8 @@ import SwiftUI
 ///     appearance light|dark         draw the app in that appearance (the system's stays as it is)
 ///     pref <key> <value>            a preference (an @AppStorage key, such as appearance.font serif) for this run only:
 ///                                   in memory, never written to the app's saved preferences
+///     contacts pane|invite|paste|accept <link>|detail <id>|compare [id]|share [id]
+///                                   open Contacts and optionally a sheet, without pressing a write action
 ///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, instances,
 ///                                   server, supervisor, serverKeys, device), drawn off screen at 760×560 to <name>.png
 ///                                   (SHAFT_DEV_SETTINGS_HEIGHT sets a taller window); instancesettingsshot <instance>
@@ -105,7 +107,11 @@ enum MacDevDriver {
             try? await Task.sleep(for: .seconds(4))
             for step in steps {
                 let (verb, rest) = split(step)
-                log("\(verb) \(rest)")
+                if verb == "contacts", split(rest).0 == "accept" {
+                    log("contacts accept")
+                } else {
+                    log("\(verb) \(rest)")
+                }
                 await run(verb, rest, state: state, model: model, delegate: delegate, dir: dir)
                 try? await Task.sleep(for: .milliseconds(700))
             }
@@ -449,6 +455,35 @@ enum MacDevDriver {
             UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
             NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
             log("pref \(key) = \(UserDefaults.standard.string(forKey: key) ?? "-")")
+        case "contacts":
+            guard let store = model.session?.store, let openSettings = state.openDevSettings else {
+                return log("contacts: no paired Settings window")
+            }
+            let (page, value) = split(rest)
+            let route: ContactSheetRoute?
+            switch page {
+            case "", "pane": route = nil
+            case "invite": route = .invite
+            case "paste": route = .paste
+            case "accept":
+                guard let link = ContactInvitationLink(value) else { return log("contacts: invalid invitation link") }
+                route = .accept(link)
+            case "detail", "compare", "share":
+                if !value.isEmpty {
+                    route = .contact(value)
+                } else {
+                    let wanted: ContactState = page == "share" ? .invited : .compare
+                    guard case let .value(answer, _) = try? await store.client.contacts(),
+                          let contact = answer.contacts.first(where: { $0.state == wanted }) else {
+                        return log("contacts: no matching contact")
+                    }
+                    route = .contact(contact.id)
+                }
+            default: return log("contacts: unknown sheet")
+            }
+            UserDefaults.standard.set(SettingsPane.contacts.rawValue, forKey: SettingsPane.storageKey)
+            state.contactsDevRequest.show(route)
+            openSettings()
         case "settingsshot", "instancesettingsshot":
             // Settings (or an instance's: `instancesettingsshot <instance> <pane> | <name>`) drawn in a window of its
             // own, off every screen: nothing comes in front of the operator's work.
