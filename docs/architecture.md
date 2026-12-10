@@ -243,8 +243,8 @@ report and exponential backoff.
 
 ### Mail, calendar, Google Chat, and meeting watches
 
-`supervisor/watch.py` polls granted mail labels, calendars, and Google Chat accounts in a background thread
-without a model. `WATCH_MAIL`, `WATCH_CALENDAR`, and `WATCH_GCHAT` select `off`, `inbox`, or `wake`.
+`supervisor/watch.py` polls granted mail labels, calendars, Google Chat accounts, and Signal and WhatsApp conversations
+in a background thread without a model. `WATCH_MAIL`, `WATCH_CALENDAR`, `WATCH_GCHAT`, and `WATCH_MESSENGER` select `off`, `inbox`, or `wake`.
 Each pass rechecks the operator's grants. Cursor updates follow inbox delivery, so a crash
 can repeat a notice rather than lose it. Wake requests use the scheduler's existing idle
 and pause checks. `WATCH_MEETINGS` uses the same modes and delivers the first page when a granted meeting

@@ -1391,7 +1391,7 @@ plugin grants or global settings (those are §15.4's).
 | `operator_name` | `{"value": str}` |
 | `voice_mode` | `{"value": str, "choices": ["on", "off"]}`: `VOICE_MODE`, `"off"` when its `config.env` has none |
 | `voice_effort` | `{"value": str, "choices": [str] or null}`: `VOICE_REASONING_EFFORT`, the reasoning effort on spoken turns. `""` (also when not set) means its `effort`. Choices are `""` and the effort choices; null when those are |
-| `watch_mail`, `watch_calendar`, `watch_gchat`, `watch_meetings` | Each has `{"value": str, "choices": ["off", "inbox", "wake"]}`. Defaults to `"off"`. |
+| `watch_mail`, `watch_calendar`, `watch_gchat`, `watch_messenger`, `watch_meetings` | Each has `{"value": str, "choices": ["off", "inbox", "wake"]}`. Defaults to `"off"`. |
 
 Each model choice names its `backend` (`opconfig.backend`): a subscription plan SHAFT drives through its own CLI
 (`codex`, `claudecode` for Claude Code, `grok`, `antigravity`), a cloud API billed per call (`openrouter`, `claude`,
@@ -1432,7 +1432,7 @@ the same write and reports each reset in `notes`. The fresh settings include the
 | `operator_name` | `opconfig.set_values` | `next run` |
 | `voice_mode` | `opconfig.set_values`; only `on` or `off`, else `409 refused` | `now` |
 | `voice_effort` | `opconfig.set_values`; only `""` or an effort choice, else `409 refused` | `next run` |
-| `watch_mail`, `watch_calendar`, `watch_gchat`, `watch_meetings` | `opconfig.set_values` | `now` |
+| `watch_mail`, `watch_calendar`, `watch_gchat`, `watch_messenger`, `watch_meetings` | `opconfig.set_values` | `now` |
 
 Cloud-cap null means the per-instance override is off, matching `shaft limits ... off`. The configured supervisor
 default cap still applies. It does not mean unlimited cloud spending.
@@ -1887,6 +1887,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `calendar` | [{`account`, `calendar`, `name`, `write`: bool}] | calendars by id, with their title when granted |
 | `drive` | [{`account`, `reach`}] | `reach` `own` or `all` |
 | `chat` | [{`account`}] | Google Chat accounts |
+| `messengers` | [{`app`, `name`, `state`, `problem`: str or null, `all`: bool, `chats`: [{`id`, `name`}]}] | Signal and WhatsApp on the server's Mac. `app`: `signal` or `whatsapp`; `state`: `ready`, `absent` (not set up there), `needs-app`, `needs-disk-access`, `needs-keychain`, `timeout` or `failed`; `problem`: what to do, in words, null when ready; `all`: every conversation is granted; `chats`: the conversations granted one by one, as named then |
 | `meetings` | [{`account`}] (optional) | Accounts whose published meeting transcripts the instance may read. Omitted when there are no filed-account grants. |
 | `meetings_unfiled` | boolean | Whether the instance may read published unfiled meetings. |
 | `claude_notes` | bool | its inbox takes notes from the operator's Claude sessions (`shaft claude-notes`, integrations.md "Notes from your Claude sessions") |
@@ -1910,6 +1911,7 @@ object:
 | `calendar` | `alias`, `what` (`primary`, a title or an id), `writable` | `calendar <n> grant|revoke <alias> <what>`; a writable grant first resolves `what` to the calendar's id once (`calendar.grant_id`; unresolvable: `409 refused`, nothing granted), then runs `grant` and `grant-write` with that id, so a concurrent grant on the same account never receives this request's write; `writable` revoke: `revoke-write` |
 | `drive` | `alias`, `all` | `gdrive <n> grant <alias> [--all]` / `revoke <alias>` |
 | `chat` | `alias` | `gchat <n> grant|revoke <alias>` |
+| `messenger` | `app`, and either `what` (a conversation's id, §18.7) or `all` (`true`) | `messenger <n> grant|revoke <app> <what>|--all`; an archive that cannot be read: `409 refused` with what to do |
 | `meetings` | Either `alias` or `"unfiled": true` | `meetings grant` or `meetings revoke` uses the alias or `--unfiled`. |
 | `claude` | | `claude-notes <n> on`; revoke: `claude-notes <n> off` |
 | `shortcut` | `what` (a shortcut's identifier or name) | `shortcuts <n> grant|revoke <what>`; a name not on the Mac: `409 refused` |
@@ -1934,6 +1936,11 @@ What a mail or calendar grant may name, read live from Google with the operator'
 `calendar.calendars`). `labels`: the label names, sorted. `calendars`: `{id, title, primary, access}`, primary first.
 An account that is not logged in, or whose login lacks `gmail.readonly` / `calendar.readonly`, is `409 refused` with
 the command that fixes it; Google's own error (`Google answered HTTP …`) is `409 refused` too.
+
+`GET /messengers/<app>/chats` (`app`: `signal` or `whatsapp`) lists what a messenger grant may name: `{app, chats: [{id,
+name, kind: "dm"|"group", last: "YYYY-MM-DD HH:MM" or null}]}`, most recent first. `409 refused` says what the app still
+needs. `POST /messengers/signal/allow` opens macOS's Keychain prompt on the server's Mac and answers at once with `said`;
+the person there chooses Always Allow, and `messengers` in the access object then reads `ready`.
 
 The account itself is not made through a route: the Mac app's setup wizard runs `shaft google client google --json`
 (the Desktop app client's JSON on stdin) and `shaft google login google <address> --client google --json` as local

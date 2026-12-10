@@ -11,11 +11,12 @@ import io
 import json
 import shutil
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from supervisor import (actions, app_api, calendar, cloudllm, core, drive_presets, google, mail, mind, opconfig,
+from supervisor import (actions, app_api, calendar, cloudllm, core, drive_presets, google, mail, messages_reader, mind, opconfig,
                         planchannel, setup, shortcuts, web_chat, web_config)
 from supervisor.tests.test_app_api import AppTest, write_or_check_fixtures
 from supervisor.tests.test_web import ME
@@ -124,6 +125,10 @@ class SetupTest(LocalTest):
                 code = tailnet.command(args[1], args[2], args[3] if len(args) > 3 else None)
             lines = out.getvalue().strip().splitlines()
             return code == 0, lines[-1] if lines else ""
+        if args[0] == "messenger":   # the real verb too
+            from supervisor.__main__ import main
+            with contextlib.redirect_stdout(io.StringIO()):
+                return main(args) == 0, ""
         if args[0] == "share":
             if args[2] == "off":
                 core.remove_shared_folder(args[1], args[3] if len(args) == 4 else None)
@@ -642,7 +647,11 @@ class AccessTest(SetupTest):
         got = self.get("/app/v1/access/wisp")
         self.assertEqual(got, {"instance": "wisp", "folders": [], "folder": None, "browser": {"installed": "1.64.0", "run": True},
                                "web_search": False, "telegram": False, "mail": [], "calendar": [], "drive": [],
-                               "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False, "event_threads": False, "location": False, "shortcuts": [], "shortcuts_available": [],
+                               "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False, "event_threads": False, "location": False, "messengers": [
+                                   {"app": app, "name": name, "state": "needs-app", "all": False, "chats": [],
+                                    "problem": messages_reader.PROBLEMS["needs-app"]}
+                                   for app, name in (("signal", "Signal"), ("whatsapp", "WhatsApp"))],
+                               "shortcuts": [], "shortcuts_available": [],
                                "shortcuts_problem": "Shortcuts is not on this computer (macOS only)",
                                "tailnet": {"hosts": [], "not_live": [], "problem": None, "editable": True},
                                "google_accounts": []})
@@ -675,6 +684,52 @@ class AccessTest(SetupTest):
                 self.error(self.grant(grant="tailnet", action="grant", what=what), 400, "bad_request")
         self.error(self.grant(grant="tailnet", action="grant"), 400, "bad_request")
         self.assertEqual(self.calls, [])
+
+    def messengers(self):
+        """The two archives of test_messengers behind the routes; nothing of this Mac's."""
+        from supervisor.tests.test_messengers import FakeReader
+        fake = FakeReader()
+        self.enterContext(mock.patch.object(messages_reader, "call", fake.call))
+        return fake
+
+    def test_a_messenger_grant_is_one_conversation_or_every_one(self):
+        self.messengers()
+        for body, want in (({"action": "grant", "what": "1"}, ["grant", "whatsapp", "1"]),
+                           ({"action": "revoke", "what": "1"}, ["revoke", "whatsapp", "1"]),
+                           ({"action": "grant", "all": True}, ["grant", "whatsapp", "--all"])):
+            self.calls.clear()
+            r = self.grant(grant="messenger", app="whatsapp", **body)
+            self.assertEqual(r.status, 200, r.body)
+            self.assertEqual(self.verbs(), [["messenger", "wisp", *want]])
+        shown = self.get("/app/v1/access/wisp")["messengers"][1]
+        self.assertEqual((shown["state"], shown["problem"], shown["all"], shown["chats"]), ("ready", None, True, []))
+        self.calls.clear()
+        for body in ({"app": "whatsapp"}, {"app": "whatsapp", "what": "1", "all": True}, {"app": "telegram", "what": "1"},
+                     {"what": "1"}, {"app": "whatsapp", "what": "--all"}, {"app": "whatsapp", "all": False}):
+            with self.subTest(body=body):
+                self.error(self.grant(grant="messenger", action="grant", **body), 400, "bad_request")
+        self.assertEqual(self.calls, [])
+
+    def test_the_conversations_a_grant_may_name_carry_no_number(self):
+        fake = self.messengers()
+        r = self.api("/app/v1/messengers/whatsapp/chats")
+        self.assertEqual([(c["id"], c["name"], c["kind"]) for c in json.loads(r.body)["chats"]],
+                         [("1", "Bruno Example", "dm"), ("2", "Family", "group")])
+        self.assertNotIn(b"39001", r.body)
+        fake.down["whatsapp-query"] = "needs-disk-access"
+        err = self.error(self.api("/app/v1/messengers/whatsapp/chats"), 409, "refused")
+        self.assertIn("Full Disk Access", err["message"])
+        self.assertEqual(self.api("/app/v1/messengers/telegram/chats").status, 404)
+
+    def test_allowing_signal_asks_once_and_answers_at_once(self):
+        asked, go = [], threading.Event()
+        self.enterContext(mock.patch.object(messages_reader, "status", lambda: {"signal": "needs-keychain", "whatsapp": "ready"}))
+        self.enterContext(mock.patch.object(messages_reader, "allow_signal", lambda: (asked.append(1), go.wait(10))))
+        for _ in range(2):                  # a second tap while the Mac's window is open asks nothing more
+            self.assertEqual(self.api("/app/v1/messengers/signal/allow", "POST", {}).status, 200)
+        go.set()
+        with app_api._asking:               # free again once the person answered
+            self.assertEqual(len(asked), 1)
 
     def test_each_grant_runs_its_verb(self):
         folder = tempfile.mkdtemp(prefix="shaft-share-")
@@ -1038,6 +1093,10 @@ class SetupFixturesTest(SetupTest):
         core.store_secret(self.inst / "wisp", "box-ro", "fixture-secret", ["box.tail-net.ts.net"])
         core.SETTINGS_FILE.write_text('SHAFT_TAILNET_GRANTS={"wisp": ["box.tail-net.ts.net:443", "lab.tail-net.ts.net:8443"]}\n')
         lights = {"id": "BBBBBBBB-0000-4000-8000-000000000002", "name": "Lights"}
+        core.set_messenger_grants("wisp", [{"app": "whatsapp", "chat": "77@g.us", "id": "2", "name": "Family"},
+                                           {"app": "signal", "chat": "*", "id": "*", "name": "*"}])
+        self.enterContext(mock.patch.object(messages_reader, "status", return_value={
+            "signal": "needs-keychain", "whatsapp": "ready"}))
         with mock.patch.object(shortcuts, "available", return_value=[reminder, lights]):
             out["access"] = self.get("/app/v1/access/wisp")
         with mock.patch.object(mail, "labels", return_value={"Assistant": "L1", "Receipts": "L2"}):

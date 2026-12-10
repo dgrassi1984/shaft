@@ -67,6 +67,11 @@ All Google credentials stay with the supervisor; the broker checks the grant on 
   Colleagues' messages reach model providers and can carry injected instructions. Revoke deletes downloaded copies
   under `gchat/`, but memories remain. A Workspace admin can see and block the OAuth client. See the
   [four accepted risks](docs/integrations.md#the-chat-risks-you-accept).
+- **Operator Signal and WhatsApp:** read-only, per conversation or per app. The supervisor reads the desktop apps'
+  archives on its Mac through the SHAFT app, which needs Full Disk Access and Signal's Keychain item. Any program running
+  as you could start the app's reader; an instance's sandbox stops it. Other people's private messages reach model
+  providers and can carry injected instructions. Revoke deletes downloaded copies under `messenger/`, but memories
+  remain. See the [accepted risks](docs/integrations.md#the-signal-and-whatsapp-risks-you-accept).
 - **Meeting recordings and voiceprints:** The supervisor stores audio and voiceprints on its Mac. The paired
   app can request an audio clip for speaker review. Instances receive only text under a meeting grant, and each
   transcript page identifies the participants as its speakers. Transcript text can reach the instance's model.

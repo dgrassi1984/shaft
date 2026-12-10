@@ -40,6 +40,29 @@
   "reminders": false,
   "event_threads": false,
   "location": false,
+  "messengers": [
+    {
+      "app": "signal",
+      "name": "Signal",
+      "state": "needs-keychain",
+      "problem": "SHAFT may not read Signal yet: allow it in an instance's Access settings (or with `shaft messenger --allow signal`) and choose Always Allow in the window macOS opens on this Mac",
+      "all": true,
+      "chats": []
+    },
+    {
+      "app": "whatsapp",
+      "name": "WhatsApp",
+      "state": "ready",
+      "problem": null,
+      "all": false,
+      "chats": [
+        {
+          "id": "2",
+          "name": "Family"
+        }
+      ]
+    }
+  ],
   "shortcuts": [
     {
       "id": "AAAAAAAA-0000-4000-8000-000000000001",

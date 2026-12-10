@@ -227,6 +227,12 @@ shaft gchat <name> grant <alias>
 shaft gchat <name> revoke <alias>
 shaft gchat <name> off
 shaft gchat [name]
+shaft messenger <name> grant signal|whatsapp <conversation>|--all
+shaft messenger <name> revoke signal|whatsapp [<conversation>|--all]
+shaft messenger <name> off
+shaft messenger [name]
+shaft messenger --chats signal|whatsapp
+shaft messenger --allow signal
 shaft claude-notes [<name> [on|off]]
 shaft shortcuts --available
 shaft shortcuts <name> grant|revoke <shortcut>
@@ -261,6 +267,12 @@ Google Chat grants cover every conversation on the account, read-only. Grant che
 Revoking an account deletes its local `gchat/<alias>/` downloads; `off` revokes all Chat grants and deletes `gchat/`.
 Both take effect on the next Chat call and report deletion failures. Memories remain.
 See [operator Google Chat access](integrations.md#the-operators-google-chat-shaft-gchat) for setup, tools, watch, and risks.
+
+Signal and WhatsApp grants name one conversation, by its handle or exact name, or with `--all` every conversation of the
+app. `--chats` lists yours with their handles. `--allow signal` opens macOS's Keychain prompt on this Mac. A grant is
+refused when the app's archive cannot be read, with what to do. `revoke <app>` without a conversation removes every grant
+of that app. Revokes take effect on the next call and delete the conversations' downloads under `messenger/`. See
+[Signal and WhatsApp](integrations.md#signal-and-whatsapp-shaft-messenger) for setup, tools, watch, and risks.
 
 `shaft claude-notes <name> on|off` lets the operator's own Claude sessions leave notes in an instance's inbox (off by
 default; alone it lists every instance). `shaft mcp install` registers SHAFT's local MCP server with Claude Code (user

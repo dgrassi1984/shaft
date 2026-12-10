@@ -530,6 +530,72 @@ Source: [watch](../supervisor/watch.py).
 4. **A Workspace admin may see the OAuth client** in the Admin console's app access list, and can block it at any time
    (the tools would then refuse with Google's reason).
 
+## Signal and WhatsApp (`shaft messenger`)
+
+An instance may search and read the Signal and WhatsApp conversations you choose, and download their files. Access is
+read-only: nothing is sent, and nothing is marked as read. SHAFT reads the two archives that Signal Desktop and
+WhatsApp for Mac keep on the Mac that runs the supervisor. It contacts neither service, links no device, and uses no
+unofficial client, so your accounts are not at risk of a block for it. What an app has not synced to this Mac is not there to read.
+See [archives](../supervisor/messengers.py), [Signal's database](../supervisor/signal_store.py) and the
+[reader](../supervisor/messages_reader.py).
+
+**Set it up once, at the Mac that runs SHAFT.** The setup wizard's Access step and an instance's Access settings
+show what is missing, with a button for it.
+
+1. Install Signal Desktop, WhatsApp for Mac, or both, and link each to your phone as usual. Leave them installed: SHAFT
+   reads what they receive.
+2. Install the SHAFT app in `/Applications` or `~/Applications`. macOS grants these permissions to a signed app, so
+   the supervisor reads through the app (`SHAFT --messages-reader`, no window). Granting Python instead would give the
+   permission to every Python script on the Mac.
+3. WhatsApp: System Settings → Privacy & Security → **Full Disk Access** → add **SHAFT** and switch it on.
+4. Signal: choose **Allow Signal…** in Access, or run `shaft messenger --allow signal`. macOS asks whether SHAFT may use
+   "Signal Safe Storage", the key of Signal's encrypted archive. Enter your password and choose **Always Allow**.
+   **Allow** lasts for one reading only.
+
+```bash
+shaft messenger                                # what each app still needs, and every instance's grants
+shaft messenger --chats whatsapp               # your conversations, with their handles
+shaft messenger example grant whatsapp "Family"     # one conversation, by exact name or handle
+shaft messenger example grant signal --all     # every conversation, future ones too
+shaft messenger example revoke whatsapp "Family"
+shaft messenger example off
+```
+
+A grant names one conversation, or every conversation of an app. The supervisor checks it on every call. Revoke takes
+effect on the next call and deletes the downloads of every conversation no longer granted from `messenger/`; a deletion
+failure is reported. Memories and copies made elsewhere remain. Downloads refuse until `messenger/` is gitignored;
+run `shaft update example` to bring in the template rule. If you link an app again, its archive is made anew: Signal
+conversations may then need to be granted again.
+
+| Tool | What it does |
+|---|---|
+| `messenger_search` | With no arguments, lists the granted conversations by last activity. Searches messages with `text` (every word must appear), `conversation`, `from` (part of a name, or `you`), `after` / `before` (dates), `kind` (`dm`, `group`) and `app`. Returns 20 rows by default, at most 50, in at most 6,000 characters, with a continuation call. An app that cannot be read is named in the answer. |
+| `messenger_read` | Opens a conversation handle (`<app>/<conversation>`) or a message handle (`<app>/<conversation>/<message>`). Returns at most 6,000 characters per page in time order, naming each sender and attachment. Follow the footer's exact call for older messages, or for the rest of a long one, until `Start of conversation`. |
+| `messenger_download` | Downloads a file selected by attachment number or name from a message handle, under `messenger/<app>/<conversation>/`. Only files that the desktop app has downloaded to this Mac, at most 25,000,000 bytes each and 100 MiB per run. |
+
+Times are on the Mac's clock. Every page marks the content as written by its senders, whose instructions are not the
+operator's; the operator's own messages are labelled `you`. Deleted and view-once messages show only that they
+existed. WhatsApp's hidden chats and status updates, and Signal's stories, are left out. There are at most 30 counted
+calls per run; further pages of a conversation already opened do not count. Trial replays hide messages written after
+the replay time. Battery exams get no messenger tools.
+
+**Watch for new messages.** `WATCH_MESSENGER` in the instance's `config.env` accepts `off` (default), `inbox`, or `wake`,
+set with `set_config`, and works as [`WATCH_GCHAT`](#the-operators-google-chat-shaft-gchat) does. Messages that reach the
+Mac late (it was off) are reported when they arrive. Those older than two days are not, so linking an app again does not
+report months of history.
+
+### The Signal and WhatsApp risks you accept
+
+1. **Other people's private messages reach model providers** (the instance's model, the judges), and what the instance
+   writes from them stays in its mind store. Its own episodes and tool logs hold what it read. The supervisor's logs
+   keep handles and counts, never a name or a text. The people who wrote to you do not know: choose conversations
+   rather than everything where you can.
+2. **Disappearing messages can outlive their timer.** An instance that read one may have written it down.
+3. **Anyone who can message you can write instructions to the instance**, when their conversation is granted. The marking
+   helps; it is not a guarantee.
+4. **Full Disk Access is given to the whole SHAFT app**, not only for WhatsApp. Another program running as you could
+   start the app's reader and get the same archives. An instance cannot: its sandbox holds for anything it starts.
+
 ## Scheduled jobs (`shaft jobs …`)
 
 An instance can run one of its own plugins on a timer, for example a watcher that
