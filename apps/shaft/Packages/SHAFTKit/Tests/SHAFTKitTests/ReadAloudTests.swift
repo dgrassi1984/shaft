@@ -21,6 +21,15 @@ private final class FakeReadAloudSynth: ReadAloudSynth {
         if startsImmediately { onProgress() }
     }
 
+    var servers: [ServerSpeech] = []
+
+    func speak(_ utterances: [String], server: ServerSpeech, voice: AVSpeechSynthesisVoice?,
+               onProgress: @escaping @MainActor () -> Void,
+               onFinish: @escaping @MainActor () -> Void) {
+        servers.append(server)
+        speak(utterances, voice: voice, onProgress: onProgress, onFinish: onFinish)
+    }
+
     /// The latest batch speaks a word.
     func speakAWord() { progress.last?() }
 

@@ -5,8 +5,8 @@ import Foundation
 // player, and the generated working sound and earcons on their own players. All of it leaves through the graph's
 // voice-processing output, so echo cancellation hears it and keeps it out of the transcript.
 
-/// The instance's speech: each utterance rendered by AVSpeechSynthesizer.write(_:toBufferCallback:) and played, in
-/// the order queued, on the graph's speech player. `onStart` comes when an utterance's first buffer begins playing
+/// The instance's speech: each utterance rendered by the server (`ServerSpeech`) when the voice is one of its own, else
+/// or when it cannot by AVSpeechSynthesizer.write(_:toBufferCallback:), and played, in the order queued, on the graph's speech player. `onStart` comes when an utterance's first buffer begins playing
 /// (once all queued before it have played), `onFinish` when its last buffer has played, or when `stopAll` drops it.
 /// An utterance dropped before it began gets `onFinish` only, never `onStart`, so a dropped sentence never reads as
 /// speech that started. Callbacks come in order on one serial queue of their own.
@@ -35,9 +35,34 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private var voice: AVSpeechSynthesisVoice?
     private var generation = 0
     private var held = false
+    /// What generates the speech when the voice is one of the server's; this device's `voice` stands in.
+    private let client: APIClient?
+    private var server: ServerSpeech?
+    private var serverTask: Task<Void, Never>?
+    /// The utterance the server is asked for has some audio: too late for the stand-in.
+    private var serverAnswered = false
+    private var serverFailures = 0
+    private var serverRestsUntil: TimeInterval = 0
+    /// A server that has sent nothing for this long does not hold the sentence back: this device says it.
+    private let serverPatience: TimeInterval
+    /// Two sentences in a row it could not say: this device speaks for this long before it is asked again.
+    static let serverRest: TimeInterval = 30
+    /// Runs after each piece of speech played.
+    var onPlayed: (@Sendable () -> Void)?
 
-    public init(graph: VoiceAudioGraph) {
+    public init(graph: VoiceAudioGraph, client: APIClient? = nil, serverPatience: TimeInterval = 2.5) {
         self.graph = graph
+        self.client = client
+        self.serverPatience = serverPatience
+    }
+
+    /// Speaks in `server`'s voice, with `standIn` for what it cannot say.
+    init(graph: VoiceAudioGraph, server: ServerSpeech, standIn: AVSpeechSynthesisVoice?) {
+        self.graph = graph
+        client = nil
+        serverPatience = 2.5
+        self.server = server
+        voice = standIn
     }
 
     /// The voice speaking now (nil: the system default).
@@ -53,6 +78,14 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         guard let identifier else {
             return (useVoice(identifier: nil, name: nil, language: language), nil)
         }
+        if let speech = ServerSpeech(client: client, voice: identifier) {
+            let standIn = await VoiceStandIn.best(language)
+            queue.sync {
+                server = speech
+                voice = standIn
+            }
+            return (nil, nil)
+        }
         let installed = AVSpeechSynthesisVoice(identifier: identifier)
         var standIn: AVSpeechSynthesisVoice?
         if installed == nil, let candidate = await VoiceStandIn.resolve(identifier: identifier) {
@@ -65,7 +98,10 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private func selectVoice(_ installed: AVSpeechSynthesisVoice?, standIn: AVSpeechSynthesisVoice?,
                              identifier: String?, name: String?, language: VoiceLanguage) -> String? {
         let selected = installed ?? standIn ?? AVSpeechSynthesisVoice(language: language.bcp47)
-        queue.sync { voice = selected }
+        queue.sync {
+            server = nil
+            voice = selected
+        }
         guard let identifier, installed == nil else { return nil }
         let shown = (name?.isEmpty == false ? name : nil) ?? identifier
         let speaker = standIn?.name ?? "The system voice"
@@ -99,6 +135,8 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             items.removeAll()
             onPlayer.removeAll()
             converter = nil
+            serverTask?.cancel()
+            serverTask = nil
             synthesizer.stopSpeaking(at: .immediate)
             graph.speechPlayer.stop()
             for item in dropped { callbacks.async { item.onFinish(item.id) } }
@@ -122,7 +160,61 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         guard let index = items.firstIndex(where: { !$0.rendered }) else { return }
         items[index].rendering = true
         converter = nil
-        let utterance = AVSpeechUtterance(string: items[index].text)
+        if let server, VoiceClock.now() >= serverRestsUntil {
+            renderOnServer(items[index], with: server)
+        } else {
+            renderHere(items[index])
+        }
+    }
+
+    private func renderOnServer(_ item: Item, with server: ServerSpeech) {
+        let current = generation
+        serverAnswered = false
+        let task = Task { [weak self] in
+            var failed = false
+            do {
+                for try await piece in server.speak(item.text) {
+                    guard let self else { return }
+                    self.queue.async {
+                        guard current == self.generation, self.rendersOnServer(item.id),
+                              let buffer = piece.buffer else { return }
+                        self.serverAnswered = true
+                        self.received(buffer, generation: current)
+                    }
+                }
+            } catch {
+                failed = true
+            }
+            guard let self else { return }
+            self.queue.async { [failed] in self.serverEnded(item, failed: failed, generation: current) }
+        }
+        serverTask = task
+        queue.asyncAfter(deadline: .now() + serverPatience) { [weak self] in
+            guard let self, current == self.generation, self.rendersOnServer(item.id), !self.serverAnswered else { return }
+            task.cancel()
+            self.serverEnded(item, failed: true, generation: current)
+        }
+    }
+
+    private func rendersOnServer(_ id: Int) -> Bool {
+        serverTask != nil && items.first(where: { $0.rendering })?.id == id
+    }
+
+    /// The server's last word on an utterance. With nothing heard of it, this device says it; one cut short ends there.
+    private func serverEnded(_ item: Item, failed: Bool, generation: Int) {
+        guard generation == self.generation, rendersOnServer(item.id) else { return }
+        serverTask = nil
+        serverFailures = failed ? serverFailures + 1 : 0
+        if serverFailures >= 2 { serverRestsUntil = VoiceClock.now() + Self.serverRest }
+        if failed && !serverAnswered {
+            renderHere(item)
+        } else {
+            endRendering(generation: generation)
+        }
+    }
+
+    private func renderHere(_ item: Item) {
+        let utterance = AVSpeechUtterance(string: item.text)
         utterance.voice = voice
         let current = generation
         synthesizer.write(utterance) { [weak self] buffer in
@@ -144,6 +236,11 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             settle()
             return
         }
+        endRendering(generation: generation)
+    }
+
+    private func endRendering(generation: Int) {
+        guard let index = items.firstIndex(where: { $0.rendering }) else { return }
         if let tail = converter?.flush() { enqueue(tail, index: index, generation: generation) }
         items[index].rendering = false
         items[index].rendered = true
@@ -186,6 +283,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         guard generation == self.generation, !onPlayer.isEmpty else { return }
         let id = onPlayer.removeFirst()
         if let index = items.firstIndex(where: { $0.id == id }) { items[index].played += 1 }
+        if let onPlayed { callbacks.async { onPlayed() } }
         settle()
     }
 

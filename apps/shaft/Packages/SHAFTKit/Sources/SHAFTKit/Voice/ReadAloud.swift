@@ -24,6 +24,10 @@ public protocol ReadAloudSynth: AnyObject {
     func speak(_ utterances: [String], voice: AVSpeechSynthesisVoice?,
                onProgress: @escaping @MainActor () -> Void,
                onFinish: @escaping @MainActor () -> Void)
+    /// The same in a voice of the server's, with `voice` for what it cannot say.
+    func speak(_ utterances: [String], server: ServerSpeech, voice: AVSpeechSynthesisVoice?,
+               onProgress: @escaping @MainActor () -> Void,
+               onFinish: @escaping @MainActor () -> Void)
     func stop()
 }
 
@@ -31,6 +35,10 @@ public protocol ReadAloudSynth: AnyObject {
 public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private var pending: [AVSpeechUtterance] = []
+    /// A reading in a voice of the server's: what plays it, and how many utterances it has left.
+    private var output: EngineSpeechOutput?
+    private var graph: VoiceAudioGraph?
+    private var left = 0
     private var onProgress: (@MainActor () -> Void)?
     private var onFinish: (@MainActor () -> Void)?
     #if os(iOS)
@@ -66,7 +74,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
         Task { @MainActor [weak self] in
-            guard let self, !self.pending.isEmpty else { return }
+            guard let self, !self.pending.isEmpty || self.output != nil else { return }
             self.stop()
         }
     }
@@ -85,6 +93,46 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             return utterance
         }
         pending = batch
+        start()
+    }
+
+    public func speak(_ utterances: [String], server: ServerSpeech, voice: AVSpeechSynthesisVoice?,
+                      onProgress: @escaping @MainActor () -> Void,
+                      onFinish: @escaping @MainActor () -> Void) {
+        stop()
+        self.onProgress = onProgress
+        self.onFinish = onFinish
+        guard !utterances.isEmpty else { finish(); return }
+        let graph = VoiceAudioGraph(playbackOnly: true)
+        let output = EngineSpeechOutput(graph: graph, server: server, standIn: voice)
+        self.graph = graph
+        self.output = output
+        left = utterances.count
+        self.texts = utterances
+        output.onPlayed = { [weak self, weak output] in
+            Task { @MainActor in if let self, self.output === output { self.onProgress?() } }
+        }
+        start()
+    }
+
+    /// The texts a reading in a server voice starts with, once the audio session is ready.
+    private var texts: [String] = []
+
+    private func begin() {
+        for utterance in pending { synthesizer.speak(utterance) }
+        guard let output else { return }
+        for (id, text) in texts.enumerated() {
+            output.speak(id: id, text: text, onStart: { _ in }, onFinish: { [weak self, weak output] _ in
+                Task { @MainActor in
+                    guard let self, let output, self.output === output else { return }
+                    self.left -= 1
+                    if self.left == 0 { self.finish() }
+                }
+            })
+        }
+    }
+
+    private func start() {
         #if os(iOS)
         guard ownsSession || IOSAudioUse.shared.claim(.readAloud) else { finish(); return }
         ownsSession = true
@@ -104,7 +152,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             Task { @MainActor in self.sessionReady(ready, for: reading) }
         }
         #else
-        for utterance in batch { synthesizer.speak(utterance) }
+        begin()
         #endif
     }
 
@@ -113,7 +161,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         guard starting == reading else { return }
         starting = nil
         guard ready else { finish(); return }
-        for utterance in pending { synthesizer.speak(utterance) }
+        begin()
     }
 
     private func deactivateSession() {
@@ -180,6 +228,11 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
 
     private func finish() {
         pending.removeAll()
+        texts.removeAll()
+        output?.stopAll()
+        output = nil
+        graph?.stop()
+        graph = nil
         onProgress = nil
         #if os(iOS)
         starting = nil
@@ -211,8 +264,9 @@ public final class ReadAloudPlayer {
 
     /// Read `markdown` in `language` with the voice `voiceIdentifier`, its closest installed stand-in,
     /// or the system voice for `language`. The caller passes the instance's voice mode settings so messages
-    /// are read in the same voice.
-    public func toggle(id: String, markdown: String, voiceIdentifier: String?, language: VoiceLanguage) {
+    /// are read in the same voice, and the `client` a voice of the server's is asked through.
+    public func toggle(id: String, markdown: String, voiceIdentifier: String?, language: VoiceLanguage,
+                       client: APIClient? = nil) {
         let wasPlaying = playing == id
         stop()
         guard !wasPlaying else { return }
@@ -223,7 +277,13 @@ public final class ReadAloudPlayer {
         let mine = generation
         playing = id
         armWatchdog(for: mine)
-        if let voiceIdentifier, installed == nil, VoiceStandIn.locale(of: voiceIdentifier) != nil {
+        if let server = ServerSpeech(client: client, voice: voiceIdentifier) {
+            Task { [weak self] in
+                let standIn = await VoiceStandIn.best(language)
+                guard let self, self.generation == mine else { return }
+                self.speak(utterances, server: server, voice: standIn, mine: mine)
+            }
+        } else if let voiceIdentifier, installed == nil, VoiceStandIn.locale(of: voiceIdentifier) != nil {
             Task { [weak self] in
                 let candidate = await VoiceStandIn.resolve(identifier: voiceIdentifier)
                 guard let self, self.generation == mine else { return }
@@ -235,16 +295,22 @@ public final class ReadAloudPlayer {
         }
     }
 
-    private func speak(_ utterances: [String], voice: AVSpeechSynthesisVoice?, mine: Int) {
-        synth.speak(utterances, voice: voice, onProgress: { [weak self] in
+    private func speak(_ utterances: [String], server: ServerSpeech? = nil, voice: AVSpeechSynthesisVoice?, mine: Int) {
+        let onProgress: @MainActor () -> Void = { [weak self] in
             guard let self, self.generation == mine else { return }
             self.armWatchdog(for: mine)
-        }, onFinish: { [weak self] in
+        }
+        let onFinish: @MainActor () -> Void = { [weak self] in
             guard let self, self.generation == mine else { return }
             self.watchdog?.cancel()
             self.watchdog = nil
             self.playing = nil
-        })
+        }
+        if let server {
+            synth.speak(utterances, server: server, voice: voice, onProgress: onProgress, onFinish: onFinish)
+        } else {
+            synth.speak(utterances, voice: voice, onProgress: onProgress, onFinish: onFinish)
+        }
     }
 
     /// (Re)start the stall countdown for reading `mine`: it stops the reading unless speech shows progress first.

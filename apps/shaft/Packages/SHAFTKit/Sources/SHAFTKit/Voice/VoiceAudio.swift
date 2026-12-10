@@ -72,6 +72,8 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// Voice processing on the microphone (echo cancellation), for a voice session that speaks while it listens. Off
     /// for dictation, which plays nothing: voice processing would duck every other app's sound while you dictate.
     public let echoCancellation: Bool
+    /// Only plays, within an audio session its owner holds (read aloud): no microphone, no session of its own.
+    let playbackOnly: Bool
     let engine = AVAudioEngine()
     let speechPlayer = AVAudioPlayerNode()
     let workingPlayer = AVAudioPlayerNode()
@@ -113,6 +115,14 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     public init(silent: Bool = false, echoCancellation: Bool = true) {
         self.silent = silent
         self.echoCancellation = echoCancellation
+        playbackOnly = false
+        observe()
+    }
+
+    init(playbackOnly: Bool) {
+        silent = false
+        echoCancellation = false
+        self.playbackOnly = playbackOnly
         observe()
     }
 
@@ -196,7 +206,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
 
     /// The input node, for the microphone tap. Never called on a silent graph.
     func microphoneNode() throws -> AVAudioInputNode {
-        if silent { throw VoiceAudioError.silentGraphHasNoMicrophone }
+        if silent || playbackOnly { throw VoiceAudioError.silentGraphHasNoMicrophone }
         try start()
         return engine.inputNode
     }
@@ -332,6 +342,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// Under `lock`. On iOS: the session's category for this graph, made active.
     private func activateSession() throws {
         #if os(iOS)
+        if playbackOnly { return }
         let session = AVAudioSession.sharedInstance()
         do {
             if silent {
@@ -369,7 +380,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// The format the main mixer feeds the output in: the microphone's sample rate, the output's channels (stereo when
     /// the output tells none). Nil on a silent graph, or with no microphone to match.
     func mixerOutputFormat() -> AVAudioFormat? {
-        guard !silent else { return nil }
+        guard !silent, !playbackOnly else { return nil }
         let rate = engine.inputNode.outputFormat(forBus: 0).sampleRate
         guard rate > 0 else { return nil }
         let channels = engine.outputNode.inputFormat(forBus: 0).channelCount
