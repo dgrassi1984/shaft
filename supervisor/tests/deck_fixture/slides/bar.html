@@ -1,0 +1,12 @@
+<section id="bar">
+  <h2>Supplies by station</h2>
+  <div class="columns">
+    <div><h3>Gloves and tools</h3>
+      <x-chart id="supplies">{"type":"bar","labels":["North","South","Fence","Herbs"],"series":[{"name":"Gloves","values":[12,16,8,7]},{"name":"Tools","values":[5,8,4,4]}],"max":20,"colors":["#2f6b5b","#bb542b"]}</x-chart>
+    </div>
+    <div><h3>Watering cans</h3>
+      <x-chart>{"type":"hbar","labels":["North beds","South beds","Fence beds","Herb boxes"],"series":[{"name":"Cans","values":[3,6,2,4]}],"legend":false}</x-chart>
+    </div>
+  </div>
+  <aside>Compare the stations and move spare supplies to the new beds.</aside>
+</section>

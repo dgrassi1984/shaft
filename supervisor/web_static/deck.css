@@ -1,0 +1,293 @@
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+@scope (.deck-app) to (.slide-root) {
+  :scope {
+    --deck-bg: #f6f6f4;
+    --deck-panel: #fff;
+    --deck-text: #1d1d1b;
+    --deck-dim: #6b6b66;
+    --deck-line: #e2e2dc;
+    --deck-accent: #2457c5;
+    --deck-tint: #eaf0ff;
+    --deck-primary-text: #fff;
+    color-scheme: light;
+    color: var(--deck-text);
+    background: var(--deck-bg);
+    font: 15px/1.45 system-ui, sans-serif;
+    height: 100%;
+    display: grid;
+    grid-template: "rail stage" minmax(0, 1fr) "bar bar" auto / 184px minmax(0, 1fr);
+  }
+  @media (prefers-color-scheme: dark) {
+    :scope {
+      --deck-bg: #141413;
+      --deck-panel: #1e1e1c;
+      --deck-text: #ecece8;
+      --deck-dim: #9a9a93;
+      --deck-line: #33332f;
+      --deck-accent: #a4baff;
+      --deck-tint: #272f46;
+      --deck-primary-text: #141413;
+      color-scheme: dark;
+    }
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  :focus-visible { outline: 2px solid var(--deck-accent); outline-offset: -2px; }
+  button {
+    background: var(--deck-panel);
+    color: var(--deck-text);
+    border: 1px solid var(--deck-line);
+    border-radius: 6px;
+    min-height: 44px;
+    padding: 0 12px;
+    font: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--deck-accent); }
+  button:disabled { opacity: .48; cursor: default; }
+  .deck-primary { color: var(--deck-primary-text); background: var(--deck-accent); border-color: transparent; }
+
+  .deck-stage {
+    grid-area: stage;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    touch-action: pan-y;
+  }
+  .deck-stage-viewport { position: absolute; inset: 20px; }
+  .deck-stage-viewport > .deck-canvas { box-shadow: 0 1px 5px #0003; }
+  .deck-stage:focus-visible { outline: none; }
+  .deck-stage:focus-visible > .deck-stage-viewport > .deck-canvas { box-shadow: 0 0 0 2px var(--deck-accent); }
+  .deck-empty { padding: 8px 14px; color: var(--deck-dim); }
+  .deck-overlay { position: absolute; inset: 0; pointer-events: none; }
+  .deck-hover, .deck-outline {
+    position: absolute;
+    border: 1px solid #4779ff;
+    box-shadow: 0 0 0 1px #fff9 inset;
+  }
+  .deck-outline { border-width: 2px; }
+  .deck-object-comment, .deck-pin { position: absolute; pointer-events: auto; }
+  .deck-object-comment { min-height: 36px; border-color: var(--deck-accent); z-index: 1; }
+  .deck-pin {
+    padding: 0 5px;
+    border: 2px solid var(--deck-panel);
+    border-radius: 24px;
+    height: 34px;
+    min-height: 34px;
+    min-width: 34px;
+    color: var(--deck-primary-text);
+    background: var(--deck-accent);
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+  .deck-pin:focus-visible { outline: 2px solid var(--deck-panel); outline-offset: -5px; }
+
+  .deck-rail {
+    grid-area: rail;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 10px;
+    border-right: 1px solid var(--deck-line);
+    background: var(--deck-panel);
+  }
+  .deck-thumbnail {
+    flex: none;
+    width: 100%;
+    padding: 4px;
+    text-align: left;
+    border-color: transparent;
+    transition: background-color .25s ease, border-color .25s ease, box-shadow .25s ease;
+  }
+  .deck-thumbnail.is-current, .deck-thumbnail.is-changed {
+    background: var(--deck-tint);
+    border-color: var(--deck-accent);
+  }
+  .deck-thumbnail.is-changed { box-shadow: inset 0 0 0 1px var(--deck-accent); }
+  .deck-thumbnail-preview { display: block; position: relative; overflow: hidden; background: var(--deck-bg); }
+  .deck-thumbnail.is-skipped .deck-thumbnail-preview { opacity: .45; }
+  .deck-thumbnail-label { display: block; padding: 4px 2px 0; font-size: 13px; color: var(--deck-dim); }
+  .deck-bar {
+    grid-area: bar;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px;
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--deck-line);
+    background: var(--deck-panel);
+  }
+  .deck-arrow { min-width: 44px; padding: 0 8px; font-size: 20px; }
+  .deck-count { text-align: center; padding: 0 5px; min-width: 65px; font-variant-numeric: tabular-nums; }
+  .deck-bar .deck-primary { margin-inline-start: auto; }
+  .deck-live {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  :scope[data-mode="edit"]:has(> .deck-side:not([hidden])) {
+    grid-template: "rail stage side" minmax(0, 1fr) "bar bar bar" auto / 184px minmax(0, 1fr) minmax(208px, 26%);
+  }
+  :scope[data-mode="grid"] { grid-template: "rail" minmax(0, 1fr) "bar" auto / minmax(0, 1fr); }
+  :scope[data-mode="grid"] .deck-rail {
+    align-content: start;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(236px, 46%), 1fr));
+    gap: 12px;
+    border: 0;
+    padding: 16px;
+  }
+  :scope[data-mode="grid"] .deck-thumbnail { align-self: start; }
+
+  :scope[data-mode="present"] { grid-template: "stage" minmax(0, 1fr) / minmax(0, 1fr); background: #000; color-scheme: dark; }
+  :scope[data-mode="present"] .deck-stage { touch-action: none; }
+  :scope[data-mode="present"] .deck-stage:focus-visible { outline: none; }
+  :scope[data-mode="present"] .deck-stage-viewport { inset: 0; }
+  :scope.hide-cursor, :scope.hide-cursor * { cursor: none; }
+
+  :scope[data-mode="presenter"] {
+    grid-template: "stage side" minmax(0, 1fr) "bar bar" auto / minmax(0, 1fr) minmax(220px, 38%);
+  }
+  .deck-side {
+    grid-area: side;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    gap: 12px;
+    padding: 16px;
+    overflow: auto;
+    background: var(--deck-panel);
+    border-left: 1px solid var(--deck-line);
+  }
+  .deck-side h2 { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--deck-dim); }
+  .deck-notes { overflow-wrap: anywhere; }
+  .deck-notes p { white-space: pre-wrap; margin: 0 0 12px; }
+  .deck-next-viewport { height: min(28vh, 300px); position: relative; }
+  .deck-next-viewport:empty { display: none; }
+  .deck-times { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .deck-times span:last-child { margin-inline-start: auto; color: var(--deck-dim); }
+  :scope[data-mode="presenter"] .deck-notes p { font-size: clamp(20px, 2.8vw, 36px); }
+
+  @media (width < 760px) {
+    :scope {
+      grid-template: "stage" minmax(0, 1fr) "rail" auto "bar" auto / minmax(0, 1fr);
+    }
+    :scope[data-mode="edit"]:has(> .deck-side:not([hidden])) {
+      grid-template: "stage" minmax(0, 1fr) "side" minmax(0, 25%) "rail" auto "bar" auto / minmax(0, 1fr);
+    }
+    .deck-stage-viewport { inset: 8px; }
+    .deck-rail {
+      flex-direction: row;
+      border-right: 0;
+      border-top: 1px solid var(--deck-line);
+      padding: 5px 8px;
+    }
+    .deck-thumbnail { width: 105px; }
+    .deck-bar { gap: 4px; padding: 6px; }
+    .deck-bar button { padding: 0 9px; font-size: 14px; }
+    .deck-bar .deck-arrow { min-width: 40px; }
+    .deck-count { min-width: 48px; padding: 0 2px; font-size: 14px; }
+    :scope[data-mode="grid"] .deck-thumbnail { width: 100%; }
+    .deck-side { padding: 10px; border-left: 0; border-top: 1px solid var(--deck-line); }
+    :scope[data-mode="presenter"] {
+      grid-template: "stage" minmax(0, 1fr) "side" minmax(0, 1.15fr) "bar" auto / minmax(0, 1fr);
+    }
+    .deck-next-viewport { height: min(18vh, 180px); }
+  }
+  @media (pointer: coarse) {
+    .deck-object-comment, .deck-pin { min-height: 44px; }
+    .deck-pin { min-width: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .deck-thumbnail { transition: none; }
+  }
+}
+
+.deck-canvas {
+  all: initial;
+  position: absolute;
+  display: block;
+  top: 50%;
+  left: 50%;
+  overflow: hidden;
+  isolation: isolate;
+  contain: strict;
+  transform: translate(-50%, -50%) scale(var(--deck-scale, 1));
+  background: #fff;
+  color: #172235;
+  color-scheme: light;
+  direction: ltr;
+  unicode-bidi: isolate;
+  font: 32px/1.35 system-ui, sans-serif;
+  --deck-bg: initial;
+  --deck-panel: initial;
+  --deck-text: initial;
+  --deck-dim: initial;
+  --deck-line: initial;
+  --deck-accent: initial;
+  --deck-tint: initial;
+  --deck-primary-text: initial;
+}
+
+@scope (.slide-root) {
+  /* The section is the canvas whatever deck.css says of it: its padding never pushes it past the slide's edge. */
+  :scope {
+    position: relative;
+    display: flow-root;
+    box-sizing: border-box !important;
+    width: 100% !important;
+    height: 100% !important;
+    margin: 0 !important;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  h1, h2, h3, h4, p, ul, ol, blockquote, pre, figure { margin: 0 0 .45em; }
+  h1 { font-size: 96px; line-height: 1.06; }
+  h2 { font-size: 64px; line-height: 1.12; }
+  h3 { font-size: 44px; line-height: 1.2; }
+  h4 { font-size: 36px; }
+  p, li { font-size: 32px; }
+  table { border-collapse: collapse; font-size: 30px; }
+  th, td { padding: 12px 20px; border-bottom: 2px solid #d6dbe2; text-align: start; }
+  th { font-weight: 650; }
+  a { color: #2457c5; }
+  img { max-width: 100%; }
+  .deck-image-pending { background: #e7e9ed; }
+  x-chart { display: block; width: 100%; height: 560px; }
+  x-chart > .deck-chart { display: block; width: 100%; height: 100%; }
+  .deck-chart-error { display: block; padding: 24px; color: #8b2828; background: #fff3f1; }
+}
+
+.deck-print { display: none; }
+@media print {
+  html, body { width: auto; height: auto; overflow: visible; }
+  .deck-app { display: none; }
+  .deck-print { display: block; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .deck-print > .deck-canvas {
+    position: relative;
+    inset: auto;
+    transform: none;
+    break-inside: avoid;
+    break-after: page;
+    /* TODO: Chrome-printed slide box shadows render badly in Apple's PDF viewer. */
+  }
+  .deck-print > .deck-canvas:last-child { break-after: auto; }
+}
+
+.deck-app[data-mode="present"].hide-cursor .deck-stage .slide-root,
+.deck-app[data-mode="present"].hide-cursor .deck-stage .slide-root * { cursor: none !important; }

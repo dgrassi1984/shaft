@@ -73,6 +73,10 @@ From the page:
 | `thread` | `id` | a comment marker was chosen |
 | `present` | `on`, `notes` | asks for the whole screen, and for the notes window when `notes` |
 | `link` | `href` | an http(s) or mailto link was followed |
+| `edit` | `id`, `edit` | an edit to save (below). One at a time: the next waits for its answer |
+| `history` | | the operator asked for earlier versions |
+| `file` | `name`, `mime`, `data` (base64), `to` (`save` or `google`) | an export the page made |
+| `failed` | `what`, `reason` | an export it could not make |
 
 To the page:
 
@@ -83,6 +87,46 @@ To the page:
 | `threads` | `threads` | the comment threads: `[{id, state, anchor, n}]` |
 | `go` | `slide` or `index`, optional `el` | |
 | `mode` | `mode` | |
+| `can` | `edit`, `history`, `google` (bools) | what this host offers; without it the page only shows |
+| `saved` | `id`, `state` | the edit is in the files |
+| `refused` | `id`, `reason`, `state` | it is not; `state` is the deck as it is now, absent when the host could not reach it |
+| `export` | `kind`: `pptx`, `html`, `png`, `pdf`, `to` | make this file. `pdf` on the web prints; the apps print the page themselves |
+
+## Editing
+
+One shape covers every edit, undo included: `{"base": {"deck": "<sha>", "slides": {"<id>": "<sha>"}}, "slides": {"<id>":
+"<section …>" or null}, "order": […], "skipped": […], "title": "…"}`. Every field but `base` is optional; `null`
+deletes a slide; a new slide is an id the deck does not have, with `"none"` as its base sha. `base` names the sha of
+`deck.json` (the state's `sha`) when `order`, `skipped` or `title` is there or a slide is added or deleted, and of
+every slide in `slides`. `POST /app/v1/artifacts/<n>/deck` with `{slug, …}` writes all of it or nothing:
+
+- a base that is not the file's sha any more answers `409 changed` with the state as it is now: nobody's work is
+  overwritten unseen;
+- what is written is the cleaned section, so a file never holds what the page would not show.
+
+The instance is told at its next message or cycle which slides the operator changed, with the difference, and that
+those changes are to be kept.
+
+The page edits the slide as written, not as drawn: a chart stays its JSON, an image its `images/` path.
+
+## What the operator is looking at
+
+A chat message sent while a deck is open beside the chat carries `looking`: `{slug, slide, selected: [{el, kind,
+label}]}`, shown as a chip in the composer that can be removed. The instance reads it before the message: the slide's
+file, its place in the deck and the selected objects. So "this slide" and "this box" mean something.
+
+## Earlier versions
+
+The supervisor keeps the versions of each deck outside the instance's folder, with who made each change. `GET
+/app/v1/artifacts/<n>/deck/versions?slug=` lists them, `GET …/deck/version?slug=&version=` is one state, and `POST
+…/deck/restore` `{slug, version, slide?}` puts back one slide or the whole deck, as an edit of the operator's.
+
+## Export
+
+The page makes the PowerPoint file by measuring the slides as drawn: text, shapes, tables and charts stay editable;
+gradients behind text and drawings become pictures. Google Slides gets that same file, uploaded to the operator's
+Drive by the supervisor with Google's conversion. PDF is the page printed, one slide a page. Skipped slides are left
+out.
 
 ## Naming an object
 
