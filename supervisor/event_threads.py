@@ -158,15 +158,18 @@ def _when(entry: dict) -> str:
 def _prepare_text(entry: dict) -> str:
     cid = entry["cid"]
     who = ", ".join(entry.get("people") or []) or "?"
+    visible = ("This thread is theirs for that event: they will read it before it and may write here."
+               if not entry.get("hidden") else "The operator sees this thread only if you write in it.")
+    fallback = ("If you find nothing worth the operator's time, send nothing and end your work."
+                if entry.get("hidden") else "If it needs no preparation, say so in one line.")
     return (f"Event thread. The operator has «{entry['title']}» on {_when(entry)} with {who} (event {entry['handle']}, "
-            f"calendar {entry['where']}). This thread is theirs for that event: they will read it before it and may "
-            "write here.\n\n"
+            f"calendar {entry['where']}). {visible}\n\n"
             "Prepare it now. Read the event (calendar_event), then look, with the tools you have, for what they need "
             "to walk in ready: the people and the last exchanges with them (mail, chat), the documents it is about "
             "(Drive, shared folders), earlier meetings with them (meeting_search), your own notes and commitments. "
             f"Then read_thread(id='{cid}') and send_message(to='operator', conversation='{cid}') with a short brief: "
             "who they are and what it is about, where things stand, the open points, what they may want to decide or "
-            "ask, and links. Say what you could not check. If it needs no preparation, say so in one line. Nobody is "
+            f"ask, and links. Say what you could not check. {fallback} Nobody is "
             "waiting on an answer now.")
 
 
@@ -185,9 +188,15 @@ def _restored_text(entry: dict) -> str:
             f"brief yet, prepare it as asked above (conversation='{entry['cid']}').")
 
 
-def _tell(name: str, entry: dict, text: str, shown: str) -> bool:
+def _tell(name: str, entry: dict, text: str, shown: str, *, preparing: bool = False) -> bool:
     """A settled note to the instance in the event's thread; False (logged) when it could not be left."""
-    from . import messages
+    from . import messages, web_chat
+    if entry.get("hidden") and not preparing:
+        chat = web_chat.load(entry["cid"])
+        if _without_writers(name, {entry["cid"]}, [chat] if chat else []):
+            text += " If you have nothing worth adding for the operator, send nothing."
+        else:
+            entry.pop("hidden")
     try:
         messages.deliver_background(name, text, shown=shown, thread=(entry["cid"], entry["title"]), settled=True)
     except Exception as e:
@@ -198,7 +207,8 @@ def _tell(name: str, entry: dict, text: str, shown: str) -> bool:
 
 def _prepare(name: str, entry: dict) -> None:
     """Ask the instance to prepare the thread; one not asked yet is asked again at the next pass."""
-    if _tell(name, entry, _prepare_text(entry), f"📅 {entry['title']} · {_when(entry)} — {name} prepares this thread"):
+    if _tell(name, entry, _prepare_text(entry), f"📅 {entry['title']} · {_when(entry)} — {name} prepares this thread",
+             preparing=True):
         entry.pop("unprepared", None)
     else:
         entry["unprepared"] = True
@@ -238,9 +248,15 @@ def _entry(name: str, g: dict, address: str, ev: dict) -> dict:
             "link": _link(ev), "cancelled": False}
 
 
-def _open(name: str, entry: dict, now: datetime) -> None:
+def _open(name: str, entry: dict, now: datetime, register=None) -> None:
     from . import web_chat
-    chat = web_chat.new_thread(name, "", entry["title"])
+    if register and core.event_threads_enabled(name) and core.event_threads_quiet(name):
+        def hide(cid: str) -> None:
+            entry.update(cid=cid, opened=now.isoformat(timespec="seconds"), hidden=True, unprepared=True)
+            register()
+        chat = web_chat._new_thread(name, "", entry["title"], before_save=hide)
+    else:
+        chat = web_chat.new_thread(name, "", entry["title"])
     entry.update(cid=chat["id"], opened=now.isoformat(timespec="seconds"))
     log(f"event threads: {name}: opened {chat['id']} for «{entry['title']}» ({entry['start']})")
 
@@ -321,19 +337,38 @@ def _noted_in(name: str, cid: str) -> bool:
 
 def sync(name: str, now: datetime | None = None) -> None:
     """One pass for one instance: open, follow and close its event threads."""
+    from . import web_chat
     now = (now or datetime.now()).astimezone()
     found, read = _listing(name, now)
     with _locked(name) as st:
         events = st["events"]
+        hidden = {e["cid"] for e in events.values() if e.get("hidden")}
+        if hidden:
+            chats = web_chat._all_chats(name)
+            still_hidden = _without_writers(name, hidden, chats)
+            revealed = hidden - still_hidden
+            existing = {c["id"] for c in chats}
+            for k, entry in list(events.items()):
+                if entry.get("hidden") and entry["cid"] in revealed:
+                    entry.pop("hidden")
+                elif entry.get("hidden") and entry["cid"] not in existing:
+                    # The process can stop after registering a quiet thread but before saving its chat.
+                    del events[k]
         for k, (g, address, ev) in found.items():
             rel = relevant(ev, address)
             fresh = _entry(name, g, address, ev)
             entry = events.get(k)
             if entry is None:
                 if rel and datetime.fromisoformat(fresh["end"]) > now:
+                    def register() -> None:
+                        # Publish the hidden id before the chat file exists, even for lock-free list readers.
+                        before = json.dumps(st, sort_keys=True)
+                        events[k] = fresh
+                        _save(_path(name), st, before)
+
                     try:
-                        _open(name, fresh, now)
-                    except Exception as e:   # nothing kept: tried again at the next pass, the other events go on
+                        _open(name, fresh, now, register)
+                    except Exception as e:   # tried again at the next pass, the other events go on
                         log(f"event threads: {name}: «{fresh['title']}» not opened: {type(e).__name__}: {e}")
                         continue
                     events[k] = fresh
@@ -351,7 +386,8 @@ def sync(name: str, now: datetime | None = None) -> None:
                     and datetime.fromisoformat(entry["end"]) > now:
                 _prepare(name, entry)
             _tidy(name, entry, now)
-            if datetime.fromisoformat(entry["end"]) < now - timedelta(days=FORGET_DAYS):
+            # A hidden archive still needs its id suppressed in Earlier chats.
+            if not entry.get("hidden") and datetime.fromisoformat(entry["end"]) < now - timedelta(days=FORGET_DAYS):
                 del events[k]
 
 
@@ -381,9 +417,7 @@ def start() -> threading.Event:
 _cache: dict[str, tuple[tuple, dict]] = {}
 
 
-def index(name: str) -> dict[str, dict]:
-    """{thread id: {start, end, cancelled, link}} of the instance's event threads, for rows and their order. Read
-    again only when the state file changes."""
+def _entries(name: str) -> dict:
     try:
         path = _path(name)
     except ValueError:
@@ -392,11 +426,56 @@ def index(name: str) -> dict[str, dict]:
     hit = _cache.get(name)
     if hit and hit[0] == stamp:
         return hit[1]
-    out = {e["cid"]: {"start": e["start"], "end": e["end"], "cancelled": bool(e.get("cancelled")),
-                      "link": e.get("link") or None}
-           for e in _read(path)["events"].values() if e.get("cid") and not e.get("closed")}
+    out = _read(path)["events"]
     _cache[name] = (stamp, out)
     return out
+
+
+def index(name: str) -> dict[str, dict]:
+    """{thread id: {start, end, cancelled, link}} of the instance's event threads, for rows and their order."""
+    return {e["cid"]: {"start": e["start"], "end": e["end"], "cancelled": bool(e.get("cancelled")),
+                      "link": e.get("link") or None}
+            for e in _entries(name).values() if e.get("cid") and not e.get("closed")}
+
+
+def _without_writers(name: str, ids: set[str], chats: list[dict]) -> set[str]:
+    """A delivered message, a written turn or a pin reveals a quiet thread as soon as it is saved."""
+    from . import messages, order
+    ids = ids - {c["id"] for c in chats if c.get("turns")}
+    if ids:
+        ids.difference_update(order.pinned_threads(name))
+    if ids:
+        ids -= {m["thread"] for m in messages.history() if m.get("thread") in ids
+                and ((m["from"], m["to"]) == (name, "operator")
+                     or ((m["from"], m["to"]) == ("operator", name) and not m.get("settled")))}
+    return ids
+
+
+def hidden_threads(name: str, chats: list[dict]) -> set[str]:
+    ids = {e["cid"] for e in _entries(name).values() if e.get("hidden")}
+    return _without_writers(name, ids, chats) if ids else ids
+
+
+def reveal_pin(name: str, cid: str) -> None:
+    if any(e.get("hidden") and e["cid"] == cid for e in _entries(name).values()):
+        with _locked(name) as state:
+            for entry in state["events"].values():
+                if entry.get("cid") == cid:
+                    entry.pop("hidden", None)
+                    break
+
+
+def set_quiet(name: str, on: bool) -> None:
+    """Change the setting under the same lock used to open threads."""
+    from . import web_chat
+    with _locked(name) as state:
+        if not on:
+            now = datetime.now().astimezone()
+            for entry in state["events"].values():
+                if (entry.get("hidden") and not entry.get("closed") and datetime.fromisoformat(entry["end"]) > now
+                        and (chat := web_chat.load(entry["cid"])) and chat.get("state") != "ended"):
+                    entry.pop("hidden")
+        core._update_tool_settings(name, event_threads_quiet=True if on else None)
 
 
 def upcoming(event: dict | None, now: datetime | None = None) -> bool:

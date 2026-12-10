@@ -1914,7 +1914,8 @@ def _setup_hello(req: Request, n: str) -> Response:
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
-                "reminders": set(), "event_threads": set(), "location": set(), "tailnet": {"what"}}
+                "reminders": set(), "event_threads": set(), "event_threads_quiet": set(), "location": set(),
+                "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -1946,8 +1947,9 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [["claude-notes", n, "on" if action == "grant" else "off"]]
     if grant == "reminders":
         return [["reminders", n, "on" if action == "grant" else "off"]]
-    if grant == "event_threads":
-        return [["event-threads", n, "on" if action == "grant" else "off"]]
+    if grant in ("event_threads", "event_threads_quiet"):
+        return [["event-threads", n, *(["quiet"] if grant == "event_threads_quiet" else []),
+                 "on" if action == "grant" else "off"]]
     if grant == "location":
         return [["location", n, "on" if action == "grant" else "off"]]
     if grant == "shortcut":

@@ -1,12 +1,18 @@
 """Event threads: relevant calendar events open as threads the instance prepares, follow the event, sort after the
 pins by start, close when untouched after the event, and receive the meeting's outcome request."""
+import contextlib
+import io
+import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
-from supervisor import calendar as gcal, core, event_threads as et, messages, order, web_chat
+from supervisor import app_api, broker, calendar as gcal, core, event_threads as et, messages, order
+from supervisor import web, web_alerts, web_chat, web_seen
+from supervisor.tests.test_background_messages import Fixture
 
 ME = "me@example.com"
 NOW = datetime(2026, 12, 4, 9, 0).astimezone()
@@ -51,6 +57,9 @@ class Base(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         p = mock.patch.object(core, "calendar_grants", return_value=[GRANT])
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(core, "secrets_env", return_value={})
         p.start()
         self.addCleanup(p.stop)
 
@@ -104,6 +113,9 @@ class SyncTest(Base):
         self.assertEqual((name, kw["thread"], kw["settled"]), ("wisp", (entry["cid"], "Review e1"), True))
         self.assertIn(f"conversation='{entry['cid']}'", text)
         self.assertIn(gcal.handle("work", "primary", "e1"), text)
+        self.assertIn("If it needs no preparation, say so in one line.", text)
+        self.assertNotIn("hidden", entry)
+        self.assertEqual([c["id"] for c in web_chat.threads("wisp")], [entry["cid"]])
         self.assertEqual(entry["people"], ["Ann"])
         self.sync()                                     # a second pass opens nothing more
         self.assertEqual(len(web_chat.chats("wisp")), 1)
@@ -287,6 +299,151 @@ class SwitchTest(Base):
                                   "cancelled": False, "link": None})
         self.assertEqual(set(row), {"start", "end", "cancelled", "link"})
         self.assertIsNone(app_api._event_row(None))
+
+    def test_cli_quiet_survives_turning_event_threads_off(self):
+        from supervisor import __main__ as cli
+        out = io.StringIO()
+        with mock.patch.object(cli, "instance_root"), mock.patch.object(cli, "log"), contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["event-threads", "wisp"]), 0)
+            self.assertEqual(cli.main(["event-threads", "wisp", "on"]), 0)
+            self.assertEqual(cli.main(["event-threads", "wisp", "quiet", "on"]), 0)
+            self.assertEqual(cli.main(["event-threads", "wisp", "off"]), 0)
+            self.assertTrue(core.event_threads_quiet("wisp"))
+            self.assertEqual(cli.main(["event-threads", "wisp", "quiet", "off"]), 0)
+        self.assertEqual(out.getvalue().splitlines(), [
+            "wisp: event threads off · quiet off", "wisp: event threads on · quiet off",
+            "wisp: event threads on · quiet on", "wisp: event threads off · quiet on",
+            "wisp: event threads off · quiet off"])
+
+
+class QuietTest(unittest.TestCase):
+    def setUp(self):
+        self.f = Fixture()
+        self.f.make(self)
+        self.ev = event()
+        for p in (mock.patch.object(et, "_listing", side_effect=lambda n, now: (
+                      {et.key(self.ev): (GRANT, ME, self.ev)}, {"work/primary"})),
+                  mock.patch.object(core, "calendar_grants", return_value=[GRANT]),
+                  mock.patch.object(core, "instance_names", return_value=["wisp"]),
+                  mock.patch.object(core, "secrets_env", return_value={}),
+                  mock.patch("supervisor.autonomy.event_wake"),
+                  mock.patch("supervisor.channel.route", return_value=("web", "test")),
+                  mock.patch("supervisor.feedback.by_target", return_value={})):
+            p.start()
+            self.addCleanup(p.stop)
+        core.set_event_threads_enabled("wisp", True)
+        et.set_quiet("wisp", True)
+
+    def open(self):
+        et.sync("wisp", NOW)
+        return et._read(et._path("wisp"))["events"][et.key(self.ev)]
+
+    def app_rows(self):
+        return json.loads(app_api._threads(SimpleNamespace(device="test"), "wisp").body)["threads"]
+
+    def test_quiet_thread_is_already_hidden_when_its_chat_file_first_appears(self):
+        save = web_chat.save
+
+        def check_after_save(chat):
+            save(chat)
+            self.assertEqual(web._rail_chats(["wisp"])["wisp"]["threads"], [])
+
+        with mock.patch.object(web_chat, "save", side_effect=check_after_save) as saved:
+            self.open()
+        saved.assert_called_once()
+
+    def test_hidden_from_lists_and_digest_until_a_broker_message_arrives(self):
+        entry = self.open()
+        cid = entry["cid"]
+        self.assertIs(entry["hidden"], True)
+        self.assertEqual(web_chat.chats("wisp"), [])
+        self.assertEqual(self.app_rows(), [])
+        other = web_chat.new_thread("wisp", "", "Regular thread")
+        self.assertNotIn(cid, str(web_chat._api_messages(other)))
+        self.assertEqual(web_chat.feed("wisp", cid)["chat"]["id"], cid)
+
+        cycle = broker.Broker("wisp", self.f.project, {}, self.f.project / "broker.log")
+        read = cycle.call("read_thread", {"id": cid})
+        self.assertTrue(read["ok"], read)
+        self.assertIn("The operator sees this thread only if you write in it.", read["result"])
+        self.assertIn("send nothing and end your work", read["result"])
+        self.assertNotIn("say so in one line", read["result"])
+        sent = cycle.call("send_message", {"to": "operator", "text": "Ask about the timeline.", "conversation": cid})
+        self.assertTrue(sent["ok"], sent)
+        row = next(c for c in self.app_rows() if c["id"] == cid)
+        self.assertTrue(row["unread"])
+        self.assertIn(cid, str(web_chat._api_messages(other)))
+        self.assertIn(cid, [c["id"] for c in web._rail_chats(["wisp"])["wisp"]["threads"]])
+        self.assertNotIn("hidden", self.open())
+        self.assertIn(cid, [c["id"] for c in web_chat.threads("wisp")])
+
+    def test_settled_prepare_move_cancel_and_recording_notes_never_list_push_or_count(self):
+        with (mock.patch("supervisor.webpush.notify") as notify,
+              mock.patch("supervisor.webpush.can_wake", return_value=False),
+              mock.patch.object(core, "meetings_grants", return_value=[{"account": "work"}])):
+            web_alerts.forward_new()                   # subscribe before any notes are written
+            entry = self.open()
+            self.ev = event(start=NOW + timedelta(hours=5))
+            self.open()
+            self.ev["status"] = "cancelled"
+            self.open()
+            self.assertEqual(et.meeting_ready({"id": "m1", "account": "work", "event_key": et.key(self.ev)}), ["wisp"])
+            self.assertEqual(web_alerts.forward_new(), 0)
+            notify.assert_not_called()
+        prepare, moved, cancelled, ready = messages.history()
+        self.assertIn("Event thread.", prepare["text"])
+        for row, text in ((moved, "Event moved"), (cancelled, "Event cancelled"), (ready, "is ready")):
+            self.assertIn(text, row["text"])
+            self.assertIn("send nothing", row["text"])
+        self.assertTrue(all(row["settled"] and row["thread"] == entry["cid"] for row in messages.history()))
+        self.assertEqual(web_chat.pending_notes("wisp"), [])
+        self.assertEqual(web_seen.unread_conversations("test", "wisp"), {"from": False})
+        self.assertEqual(web_seen.badge("test"), 0)
+        self.assertEqual(self.app_rows(), [])
+
+    def test_operator_message_reveals_even_if_taken_back(self):
+        cid = self.open()["cid"]
+        file, _ = web_chat.background("wisp", ME, "What should I ask?", [], cid=cid)
+        self.assertEqual([c["id"] for c in self.app_rows()], [cid])
+        messages.cancel("wisp", file)
+        self.assertEqual([c["id"] for c in self.app_rows()], [cid])
+
+    def test_operator_turn_from_a_direct_link_reveals_before_the_reply(self):
+        cid = self.open()["cid"]
+        with mock.patch.object(web_chat, "_start") as start:
+            web_chat.send("wisp", ME, "What should I ask?", [], cid=cid)
+        start.assert_called_once_with(cid)
+        row, = self.app_rows()
+        self.assertEqual((row["id"], row["state"], row["unread"]), (cid, "replying", False))
+
+    def test_pin_reveals_permanently_even_after_unpin(self):
+        cid = self.open()["cid"]
+        order.set_thread_pin("wisp", cid, True)
+        self.assertTrue(self.app_rows()[0]["pinned"])
+        order.set_thread_pin("wisp", cid, False)
+        self.assertEqual([c["id"] for c in self.app_rows()], [cid])
+
+    def test_switching_quiet_off_reveals_only_open_threads_for_events_still_to_end(self):
+        cid = self.open()["cid"]
+        clock = datetime.fromisoformat(self.ev["end"]["dateTime"])
+        with mock.patch.object(et, "datetime", wraps=datetime) as time:
+            time.now.return_value = clock
+            et.set_quiet("wisp", False)
+            self.assertEqual(self.app_rows(), [])
+            time.now.return_value = clock - timedelta(minutes=1)
+            et.set_quiet("wisp", False)
+        self.assertEqual([c["id"] for c in self.app_rows()], [cid])
+        et.set_quiet("wisp", True)
+        self.assertEqual([c["id"] for c in self.app_rows()], [cid])
+
+    def test_tidy_closes_untouched_hidden_threads_without_archiving_them_in_the_list(self):
+        cid = self.open()["cid"]
+        end = datetime.fromisoformat(self.ev["end"]["dateTime"])
+        with mock.patch.object(web_chat, "_post", return_value=(404, {"error": {"type": "not_found"}})):
+            et.sync("wisp", end + timedelta(hours=et.KEEP_H))
+        self.assertEqual(web_chat.load(cid)["state"], "ended")
+        et.sync("wisp", end + timedelta(days=et.FORGET_DAYS + 1))
+        self.assertEqual(web_chat.chats("wisp"), [])
 
 
 class ReviewFixesTest(Base):

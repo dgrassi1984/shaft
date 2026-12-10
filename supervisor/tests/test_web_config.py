@@ -99,6 +99,13 @@ class ConfigActionsTest(ActionsTest):
             self.assertIn(why, body)
         self.assertNothingRan()
 
+    def test_quiet_switch_posts_the_quiet_verb_instead_of_disabling_event_threads(self):
+        for value in ("on", "off"):
+            status, body = self.post("event-threads-quiet", name="wisp", op=value)
+            self.assertEqual(status, 200, body)
+        self.assertEqual([r[1] for r in self.ran], [
+            ["event-threads", "wisp", "quiet", "on"], ["event-threads", "wisp", "quiet", "off"]])
+
     def test_the_cli_refusing_reads_once(self):
         self.result = (False, "refused: LLM_MODEL changed since you looked: it is now 'x' (you saw 'y')")
         status, body = self.post("config-set", name="wisp", key="LLM_MODEL", value="z", saw="y", saw_set="1")
@@ -196,6 +203,15 @@ class ConfigPagesTest(ActionsTest):
             body = self.page("/i/wisp/access")
         for href in ("/i/wisp/config", "/i/wisp/drive", "/i/wisp/access"):
             self.assertIn(f'href="{href}"', body)
+
+    def test_quiet_switch_is_only_offered_while_event_threads_are_on(self):
+        with mock.patch.object(web_config, "access", return_value=dict(ACCESS, event_threads_quiet=True)) as access:
+            self.assertNotIn('data-post="/action/event-threads-quiet"', self.page("/i/wisp/access"))
+            access.return_value["event_threads"] = True
+            body = self.page("/i/wisp/access")
+        self.assertIn("Only when there's something to add: <b>on</b>", body)
+        self.assertIn("An event's thread appears once the instance has written something in it.", body)
+        self.assertIn('data-post="/action/event-threads-quiet"', body)
 
     def test_access_without_google_accounts(self):
         # No account signed in and no grant left on one (a logged-out alias holding grants keeps its panel instead)
