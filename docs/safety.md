@@ -57,8 +57,10 @@ egress proxy. Its environment is an allow-list (`sandbox.ENV_ALLOW`: `PATH`, `HO
 When **Apple Watch without iPhone** is on, SHAFTKit seals Watch message requests and answers with AES-GCM
 before storing them in the operator's private iCloud database. CloudKit can see the item kind, id, key id and
 creation date. Authentication covers all of them and the payload, so none can be changed and an old request can't be
-passed off as new. The Watch subscription's alert says “SHAFT replied”.
-Meeting recordings travel through WatchConnectivity.
+passed off as new. Completed dictated replies use the authenticated `reply` kind and trigger the Watch
+subscription's “SHAFT replied” alert. Other answers use `answer`. The Watch keeps the sealed envelope until
+iCloud confirms the upload. The Mac keeps sealed answers in Application Support until it removes the requests
+from iCloud. Meeting recordings travel through WatchConnectivity.
 
 The supervisor stores the shared key in a mode-0600 file beside the paired-device store. The mailbox starts off.
 Turning it on issues the key and turning it off deletes the server's copy. Paired native apps can fetch it

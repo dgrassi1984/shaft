@@ -25,10 +25,16 @@ extension APIClient {
     /// ignores the parameter and streams its one chat).
     public func replyStream(_ instance: String, after: Int = 0, reply: String? = nil,
                             cid: String? = nil, watch: Bool = true) -> AsyncThrowingStream<ChatStreamEvent, Error> {
+        replyStream(instance, after: after, reply: reply, cid: cid, watch: watch, exact: false)
+    }
+
+    private func replyStream(_ instance: String, after: Int, reply: String?, cid: String?, watch: Bool,
+                             exact: Bool) -> AsyncThrowingStream<ChatStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    try await self.pourReplyStream(instance, after: after, reply: reply, cid: cid, watch: watch) {
+                    try await self.pourReplyStream(instance, after: after, reply: reply, cid: cid, watch: watch,
+                                                   exact: exact) {
                         continuation.yield($0)
                     }
                     continuation.finish()
@@ -58,7 +64,7 @@ extension APIClient {
     /// `followReply` with its retry policy open, for tests.
     func followReply(_ instance: String, after: Int, reply: String?, cid: String? = nil, watch: Bool = true,
                      reconnects: Int,
-                     delay: Duration) -> AsyncThrowingStream<ChatStreamEvent, Error> {
+                     delay: Duration, exact: Bool = false) -> AsyncThrowingStream<ChatStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 var held = (reply: reply, after: after)
@@ -67,7 +73,11 @@ extension APIClient {
                     var progressed = false
                     do {
                         for try await event in self.replyStream(instance, after: held.after, reply: held.reply,
-                                                                cid: cid, watch: watch) {
+                                                                cid: cid, watch: watch, exact: exact) {
+                            if exact, event.reply != reply {
+                                continuation.finish()
+                                return
+                            }
                             if event.reply != held.reply {
                                 held = (event.reply, 0)       // a newer reply than the one held: all of it is new
                             }
@@ -104,11 +114,12 @@ extension APIClient {
 
     /// Open the stream and hand each event to `yield` as its blank line arrives. Returns after `end` or on `409
     /// not_replying`; throws `APIError` (or `CancellationError`) otherwise.
-    private func pourReplyStream(_ instance: String, after: Int, reply: String?, cid: String?, watch: Bool,
+    private func pourReplyStream(_ instance: String, after: Int, reply: String?, cid: String?, watch: Bool, exact: Bool,
                                  yield: (ChatStreamEvent) -> Void) async throws {
         let path = "/app/v1/chat/\(instance)/stream"
         var query = [URLQueryItem(name: "after", value: String(after))]
         if let reply { query.append(URLQueryItem(name: "reply", value: reply)) }
+        if exact { query.append(URLQueryItem(name: "exact_reply", value: "1")) }
         if let cid { query.append(URLQueryItem(name: "cid", value: cid)) }
         if !watch { query.append(URLQueryItem(name: "watch", value: "0")) }
         var request = makeRequest("GET", path, query: query)

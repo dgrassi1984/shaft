@@ -925,6 +925,56 @@ class LongPollTest(AppTest):
 
 # -- sending (§6) and the chat's actions (§7) ----------------------------------------------------------------------------
 class SendTest(AppTest):
+    def test_watch_mid_in_closed_chat_does_not_send_twice_after_recent_ids_roll_over(self):
+        self.chat([])
+        first = self.send(text="Original", mid="watch-original", cid=CID)
+        self.assertEqual(first.status, 200, first.body)
+        chat = web_chat.load(CID)
+        chat.update(state="ended", reply=None, mids=[])
+        web_chat.save(chat)
+
+        replay = self.send(text="Duplicate", mid="watch-original")
+        self.assertEqual(replay.status, 200, replay.body)
+        self.assertEqual(json.loads(replay.body)["chat"], CID)
+        self.assertEqual([t["shown"] for t in web_chat.load(CID)["turns"]], ["Original"])
+        self.assertIsNone(web_chat.from_chat("wisp"))
+
+    def test_exact_watch_stream_refuses_a_newer_reply(self):
+        self.chat([], state="replying", reply={"started": "2026-11-03T13:58:40"})
+        relay = web_chat.Relay(CID)
+        relay.watch_mids = ["watch-new"]
+        relay.close_stream("A newer answer.", None)
+        with (mock.patch.dict(web_chat._streams, {CID: relay}),
+              mock.patch.dict(web_chat._relays, {CID: relay})):
+            stream = f"/app/v1/chat/wisp/stream?cid={CID}&reply=old"
+            self.error(self.api(stream + "&exact_reply=1"), 409, "not_replying")
+            response = self.api(stream)
+            self.assertEqual(response.status, 200, response.body)
+            self.assertIn(b"A newer answer.", b"".join(response.stream))
+
+    def test_watch_interjection_missed_by_the_running_reply_belongs_to_the_followup(self):
+        turns = [turn("user", "2026-11-03T13:58:40", "First", mid="watch-first"),
+                 turn("user", "2026-11-03T13:58:50", "Late", mid="watch-late", interjected=True)]
+        self.chat(turns, state="replying", reply={"asked": [0], "turn_start": 1, "interjections": 1})
+        first = web_chat.Relay(CID)
+        first.watch_mids = ["watch-first"]
+        first.upto = 1
+        with mock.patch.dict(web_chat._relays, {CID: first}):
+            web_chat._finish(first, "First answer", [], None, 0)
+        feed = self.get(f"/app/v1/chat/wisp/{CID}")
+        self.assertEqual(feed["items"][1]["mid"], "watch-late")
+        self.assertEqual(feed["items"][1]["after"], 2)
+        self.assertEqual(feed["items"][2]["watch_mids"], ["watch-first"])
+
+        later = web_chat.Relay(CID)
+        later.watch_mids = ["watch-late"]
+        later.upto = 3
+        with mock.patch.dict(web_chat._relays, {CID: later}):
+            self.assertEqual(self.get(f"/app/v1/chat/wisp/{CID}")["reply"]["watch_mids"], ["watch-late"])
+            web_chat._finish(later, "Late answer", [], None, 0)
+        answer = self.get(f"/app/v1/chat/wisp/{CID}")["items"][-1]
+        self.assertEqual((answer["watch_mids"], answer["content"]), (["watch-late"], "Late answer"))
+
     def test_reply_identity_is_stored_once_and_counts_without_a_quote(self):
         ts = datetime.now().isoformat(timespec="seconds")
         self.message(ts, "stable.md", "Keep this?", read=True)
@@ -1463,6 +1513,24 @@ class MailboxTest(AppTest):
         self.error(self.api(self.path), 404, "off")
         self.get(self.status_path, method="POST", data={"on": True})
         self.assertNotEqual(self.get(self.path)["key"], key["key"])
+
+    def test_courier_send_refuses_a_disabled_or_rotated_key_without_affecting_ordinary_send(self):
+        self.get(self.status_path, method="POST", data={"on": True})
+        old = self.get(self.path)["id"]
+        self.get(self.status_path, method="POST", data={"on": False})
+        self.error(self.send(mid="watch-off", mailbox_key_id=old), 409, "off")
+        self.assertIsNone(web_chat.from_chat("wisp"))
+
+        self.get(self.status_path, method="POST", data={"on": True})
+        key = self.get(self.path)["id"]
+        self.error(self.send(mid="watch-rotated", mailbox_key_id=old), 409, "off")
+        self.assertIsNone(web_chat.from_chat("wisp"))
+
+        self.assertEqual(self.send(mid="watch-current", mailbox_key_id=key).status, 200)
+        # Disabling the mailbox does not affect a send through the ordinary iPhone road.
+        self.get(self.status_path, method="POST", data={"on": False})
+        self.chat([])
+        self.assertEqual(self.send(mid="watch-iphone", cid=CID).status, 200)
 
     def test_concurrent_enables_share_one_private_key_and_redact_it(self):
         stored = self.sup / "web" / mailbox.FILENAME

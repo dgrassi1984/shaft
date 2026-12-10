@@ -22,7 +22,7 @@ struct MailboxTests {
             (.request, .request(.send(instance: "wisp", text: secretText, mid: "m-1"))),
             (.request, .request(.latest(instance: "wisp"))),
             (.answer, .answer(requestID: requestID, .immediate(WatchAnswer(instances: ["wisp"], reply: reply)))),
-            (.answer, .answer(requestID: requestID, .pushed(reply))),
+            (.reply, .answer(requestID: requestID, .pushed(reply))),
             (.audio, .audio(piece)),
             (.recordingEnd, .recordingEnd(end)),
         ]
@@ -40,6 +40,35 @@ struct MailboxTests {
             #expect(decoded.sealed.range(of: Data("bplist00".utf8)) == nil)
         }
     }
+
+    @Test func onlyCompletedDictationUsesTheAuthenticatedReplyKind() throws {
+        let key = try MailboxKey(id: "01234567", bytes: Data(repeating: 1, count: 32))
+        let id = UUID()
+        let latest = WatchReplyPayload(instance: "wisp", mid: nil, text: "Result.", spoken: [],
+                                       language: "en-US", voice: nil)
+        var dictated = latest
+        dictated.mid = "watch-dictated"
+        let list = try MailboxCrypto.seal(.answer(requestID: id, .immediate(WatchAnswer(instances: ["wisp"]))),
+                                         with: key)
+        let read = try MailboxCrypto.seal(.answer(requestID: id, .immediate(WatchAnswer(reply: latest))), with: key)
+        let reply = try MailboxCrypto.seal(.answer(requestID: id, .pushed(dictated)), with: key)
+        #expect(list.kind == .answer)
+        #expect(read.kind == .answer)
+        #expect(reply.kind == .reply)
+        let forged = MailboxEnvelope(kind: .reply, id: read.id, keyID: read.keyID, created: read.created,
+                                     sealed: read.sealed)
+        #expect(throws: MailboxCrypto.Failure.damagedItem) { try MailboxCrypto.open(forged, with: key) }
+    }
+
+    #if os(macOS)
+    @Test func macCloudKitIsUnavailableWithoutItsSignedServiceEntitlement() {
+        let containers = ["iCloud.example.shaft"]
+        #expect(CloudMailbox.entitledCloudKitContainers(services: nil, containers: containers).isEmpty)
+        #expect(CloudMailbox.entitledCloudKitContainers(services: ["CloudDocuments"], containers: containers).isEmpty)
+        #expect(CloudMailbox.entitledCloudKitContainers(services: ["CloudKit"], containers: nil).isEmpty)
+        #expect(CloudMailbox.entitledCloudKitContainers(services: ["CloudKit"], containers: containers) == containers)
+    }
+    #endif
 
     @Test func refusesTamperedCiphertextAndMetadata() throws {
         let key = try MailboxKey(id: "01234567", bytes: Data(repeating: 1, count: 32))

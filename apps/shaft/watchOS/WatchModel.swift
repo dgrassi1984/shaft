@@ -18,6 +18,11 @@ final class WatchModel: NSObject {
         case reply(WatchReplyPayload)
         /// It could not be sent or followed: why, and whether Retry sends the same message again.
         case failed(String, retry: Bool)
+
+        var isWaiting: Bool {
+            if case .waiting = self { return true }
+            return false
+        }
     }
 
     private(set) var instances: [String] = []
@@ -32,10 +37,11 @@ final class WatchModel: NSObject {
     private var mailboxPoll: Task<Void, Never>?
     private var mailboxToken: Data?
     private var mailboxSubscribed = false
-    private var mailboxSubscribing = false
+    private var mailboxSubscriptionAttempted = false
     private var mailboxProblem: String?
     private var takenAnswers: Set<UUID> = []
-    private var uncertainUploads: Set<UUID> = []
+    private var uploads: Set<UUID> = []
+    private var mailboxSignIn = WatchMailboxSignIn()
     private var pending = WatchModel.restorePending()
     private var answers: [UUID: @MainActor (WatchAnswer) -> Void] = [:]
     private static let pendingKey = "watchMailboxPending"
@@ -148,8 +154,11 @@ final class WatchModel: NSObject {
             if case .send(let target, _) = $0.target { return target == instance }
             return false
         }) { return }
-        ask(.latest(instance: instance)) { [weak self] answer in
-            guard let self, self.phase(of: instance) == before, let reply = answer.reply else { return }
+        let mid = before.isWaiting ? lastSent[instance]?.mid : nil
+        let request = mid.map { WatchRequest.latestTurn(instance: instance, mid: $0) } ?? .latest(instance: instance)
+        ask(request) { [weak self] answer in
+            guard let self, self.phase(of: instance) == before, let reply = answer.reply,
+                  mid == nil || reply.mid == mid else { return }
             self.phase[instance] = .reply(reply)
         }
     }
@@ -166,7 +175,10 @@ final class WatchModel: NSObject {
         ask(.send(instance: instance, text: text, mid: mid)) { [weak self] answer in
             guard let self, self.lastSent[instance]?.mid == mid else { return }
             // The reply may have been pushed before this answer (or its error) arrived: keep it then.
-            guard case .sending = self.phase(of: instance) else { return }
+            switch self.phase(of: instance) {
+            case .sending, .failed: break
+            default: return
+            }
             if let error = answer.error {
                 self.phase[instance] = .failed(error, retry: true)
             } else {
@@ -213,8 +225,10 @@ final class WatchModel: NSObject {
     func mailboxScene(active: Bool) {
         mailboxActive = active
         if active {
-            // Recover requests after a restart. No message text is stored in preferences.
+            mailboxSignIn.becameActive()
+            mailboxSubscriptionAttempted = false
             prunePending()
+            queueUnconfirmedUploads()
             startMailboxPoll()
         } else {
             mailboxPoll?.cancel()
@@ -232,17 +246,17 @@ final class WatchModel: NSObject {
         mailboxToken = nil
         mailboxProblem = nil
         takenAnswers.removeAll()
-        uncertainUploads.removeAll()
+        uploads.removeAll()
         do { try WatchMailboxKeychain.write(key) }
         catch { mailboxProblem = error.localizedDescription }
         prunePending()
-        updateMailboxStatus()
+        queueUnconfirmedUploads()
         startMailboxPoll()
     }
 
     private func askMailbox(_ request: WatchRequest, key: MailboxKey,
                             then: @escaping @MainActor (WatchAnswer) -> Void) {
-        guard let mailbox else {
+        guard mailbox != nil else {
             then(.failed("The Watch mailbox is missing its iCloud configuration."))
             return
         }
@@ -254,41 +268,52 @@ final class WatchModel: NSObject {
             return
         }
         let entry = WatchMailboxPending(envelope: envelope, request: request)
-        // Reopening a screen can ask again while the first answer is still in iCloud.
-        if let waiting = pending.values.first(where: { $0.target == entry.target }) {
-            if !uncertainUploads.contains(waiting.id) {
-                answers[waiting.id] = then
-                startMailboxPoll()
-                return
-            }
-            forgetPending(waiting.id)
+        // A retry can reuse a saved request, even if its first CloudKit put had an uncertain result.
+        let waiting = pending.values.first { $0.target == entry.target }
+        let existing = waiting?.id ?? entry.id
+        if waiting == nil { pending[entry.id] = entry }
+        answers[existing] = then
+        if pending[existing]?.envelope != nil {
+            if waiting != nil { pending[existing]?.pollStarted = Date() }
+            uploads.insert(existing)
         }
-        pending[entry.id] = entry
-        answers[entry.id] = then
         savePending()
-        mailboxProblem = nil
-        updateMailboxStatus()
-        if !mailboxSubscribed, !mailboxSubscribing {
-            mailboxSubscribing = true
-            Task {
-                await subscribe(mailbox)
-                mailboxSubscribing = false
-            }
+        if mailboxSignIn.canPoll {
+            mailboxProblem = nil
+        } else if let mailboxProblem {
+            then(.failed(mailboxProblem))
         }
-        Task {
-            guard mailboxKey == key, pending[entry.id] != nil else { return }
+        updateMailboxStatus()
+        startMailboxPoll()
+    }
+
+    private func queueUnconfirmedUploads() {
+        let now = Date()
+        for entry in pending.values where entry.envelope != nil {
+            pending[entry.id]?.pollStarted = now
+            uploads.insert(entry.id)
+        }
+        savePending()
+    }
+
+    private func uploadPending(_ mailbox: CloudMailbox, key: MailboxKey) async throws {
+        for id in uploads {
+            guard var entry = pending[id], entry.envelope != nil, entry.keyID == key.id else {
+                uploads.remove(id)
+                continue
+            }
             do {
-                try await mailbox.put(envelope)
+                try await entry.upload(using: mailbox)
+                pending[id]?.envelope = entry.envelope
+                savePending()
             } catch {
-                guard mailboxKey == key, pending[entry.id] != nil else { return }
-                // A failed save can still have reached iCloud. Keep its id so a late answer can be taken.
-                uncertainUploads.insert(entry.id)
-                answers[entry.id]?(.failed(error.localizedDescription))
+                try Task.checkCancellation()
+                // A failed save can still have reached iCloud. Keep the sealed request and accept a late answer.
+                take(.immediate(.failed(error.localizedDescription)), for: entry, callback: answers[id])
+                if (error as? MailboxUnavailable)?.requiresSignIn == true { throw error }
                 mailboxProblem = error.localizedDescription
             }
-            guard mailboxKey == key else { return }
-            updateMailboxStatus()
-            startMailboxPoll()
+            uploads.remove(id)
         }
     }
 
@@ -310,26 +335,32 @@ final class WatchModel: NSObject {
     }
 
     private func startMailboxPoll() {
-        guard mailboxActive, mailboxPoll == nil, let mailbox, let key = mailboxKey else { return }
+        guard mailboxActive, mailboxSignIn.canPoll, mailboxPoll == nil, let mailbox, let key = mailboxKey else { return }
         mailboxPoll = Task {
             defer { if !Task.isCancelled { mailboxPoll = nil } }
             repeat {
                 var delay: TimeInterval = 2
                 do {
-                    try await fetchAnswers(mailbox, key: key)
                     mailboxProblem = nil
+                    try await uploadPending(mailbox, key: key)
+                    try await fetchAnswers(mailbox, key: key)
+                    if !pending.isEmpty, !mailboxSubscribed, !mailboxSubscriptionAttempted {
+                        mailboxSubscriptionAttempted = true
+                        Task { await subscribe(mailbox) }
+                    }
                 } catch {
                     if Task.isCancelled { return }
                     mailboxProblem = error.localizedDescription
+                    mailboxSignIn.record(error)
                     delay = max(delay, (error as? MailboxUnavailable)?.retryAfter ?? 0)
                 }
                 updateMailboxStatus()
-                guard let deadline = pending.values.map(\.pollUntil).max(), deadline.timeIntervalSinceNow > 0 else {
-                    return
-                }
+                guard mailboxSignIn.canPoll else { return }
+                if !uploads.isEmpty { continue }
+                guard let deadline = WatchMailboxPending.pollDeadline(pending.values, after: Date()) else { return }
                 do { try await Task.sleep(for: .seconds(min(delay, max(0, deadline.timeIntervalSinceNow)))) }
                 catch { return }
-                if deadline.timeIntervalSinceNow <= 0 {
+                if uploads.isEmpty, WatchMailboxPending.pollDeadline(pending.values, after: Date()) == nil {
                     updateMailboxStatus()
                     return
                 }
@@ -346,9 +377,11 @@ final class WatchModel: NSObject {
         }
         let changes = try await mailbox.changes(since: mailboxToken)
         try Task.checkCancellation()
-        for envelope in changes.items where envelope.kind == .answer && envelope.keyID == key.id {
-            guard case .answer(let requestID, let answer)? = try? MailboxCrypto.open(envelope, with: key),
-                  let entry = pending[requestID], entry.matches(.answer(requestID: requestID, answer)) else { continue }
+        for envelope in changes.items where envelope.keyID == key.id
+            && (envelope.kind == .answer || envelope.kind == .reply) {
+            guard let item = try? MailboxCrypto.open(envelope, with: key),
+                  case .answer(let requestID, let answer) = item,
+                  let entry = pending[requestID], entry.matches(item) else { continue }
             let callback = answers[requestID]
             forgetPending(requestID)
             take(answer, for: entry, callback: callback)
@@ -377,6 +410,10 @@ final class WatchModel: NSObject {
                 else { instances = value.instances; listProblem = nil }
             case .latest(let instance):
                 if case .idle = phase(of: instance), let reply = value.reply { phase[instance] = .reply(reply) }
+            case .latestTurn(let instance, let mid):
+                if lastSent[instance]?.mid == mid, phase(of: instance).isWaiting, let reply = value.reply {
+                    phase[instance] = .reply(reply)
+                }
             case .send(let instance, let mid):
                 if lastSent[instance] == nil || lastSent[instance]?.mid == mid, let error = value.error {
                     phase[instance] = .failed(error, retry: lastSent[instance] != nil)
@@ -388,8 +425,10 @@ final class WatchModel: NSObject {
     private func updateMailboxStatus() {
         if pending.isEmpty {
             mailboxStatus = nil
+        } else if let mailboxProblem {
+            mailboxStatus = mailboxProblem
         } else if pending.values.contains(where: { $0.pollUntil.timeIntervalSinceNow > 0 }) {
-            mailboxStatus = mailboxProblem ?? "Through iCloud…"
+            mailboxStatus = "Through iCloud…"
         } else {
             mailboxStatus = "The reply will show when you open SHAFT again."
         }
@@ -399,7 +438,8 @@ final class WatchModel: NSObject {
         for entry in pending.values where entry.keyID != mailboxKey?.id || -entry.created.timeIntervalSinceNow > 7 * 24 * 3600 {
             let callback = answers[entry.id]
             forgetPending(entry.id)
-            callback?(.failed("This Watch mailbox request is no longer available."))
+            take(.immediate(.failed("This Watch mailbox request is no longer available.")), for: entry,
+                 callback: callback)
         }
         updateMailboxStatus()
     }
@@ -407,7 +447,7 @@ final class WatchModel: NSObject {
     private func forgetPending(_ id: UUID) {
         pending[id] = nil
         answers[id] = nil
-        uncertainUploads.remove(id)
+        uploads.remove(id)
         savePending()
     }
 

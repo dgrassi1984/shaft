@@ -255,11 +255,16 @@ public final class APIClient: Sendable {
 
     /// Send a message (multipart, §6). The same `mid` again answers as the first send did, never sending twice.
     public func send(_ instance: String, _ message: OutgoingMessage) async throws -> SendResponse {
+        try await send(instance, message, mailboxKeyID: nil)
+    }
+
+    func send(_ instance: String, _ message: OutgoingMessage, mailboxKeyID: String?) async throws -> SendResponse {
         let path = "/app/v1/chat/\(instance)/send"
         var form = MultipartForm()
         form.addField("text", message.text)
         form.addField("mid", message.mid)
         form.addField("mode", message.mode.rawValue)
+        if let mailboxKeyID { form.addField("mailbox_key_id", mailboxKeyID) }
         if !message.quotes.isEmpty {
             let quotes = try Self.encode(message.quotes, path: path)
             form.addField("quotes", String(decoding: quotes, as: UTF8.self))

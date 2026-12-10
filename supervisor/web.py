@@ -38,6 +38,7 @@ The web UI adds no authority: what it shows comes from the supervisor's own read
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -246,6 +247,15 @@ def mailbox_key(dev: str, platforms: tuple[str, ...]) -> dict[str, str] | None:
     with mailbox.device_lock(_store("devices.json").parent):
         _check_mailbox_device(dev, platforms)
         return mailbox.read_key(_store(mailbox.FILENAME))
+
+
+@contextlib.contextmanager
+def mailbox_send(dev: str, platforms: tuple[str, ...], key_id: str):
+    """Keep revocation and key rotation ordered with acceptance of a courier send."""
+    with mailbox.device_lock(_store("devices.json").parent):
+        _check_mailbox_device(dev, platforms)
+        current = mailbox.read_key(_store(mailbox.FILENAME))
+        yield current is not None and current["id"] == key_id
 
 
 class MailboxUnpaired(Exception):

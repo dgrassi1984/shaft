@@ -676,6 +676,8 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
         if t["role"] == "user":
             items.append({"key": f"u{k}", "type": "user", "k": k, "ts": t["ts"],
                           "text": t.get("shown", t.get("content", "")), "mid": t.get("mid") or None,
+                          **({"after": t["after"]} if "after" in t and _watch_mids([t]) else {}),
+                          **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                           "interjected": bool(t.get("interjected")),
                           "via": "voice" if t.get("via") == "voice" else None,
                           "attachments": _attachments(t.get("attachments"), f"chat/{chat['id']}/{k}"),
@@ -684,6 +686,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                           "feedback": list(t.get("feedback") or [])})
             continue
         items.append({"key": f"a{k}", "type": "assistant", "k": k, "ts": t["ts"], "content": t.get("content") or "",
+                      **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                       "activity": list(t.get("activity") or []), "incomplete": bool(t.get("content") and t.get("note")),
                       "failure": failure(name, t, archived or _turn_cleared(chat, k), k, turns[k - 1] if k else None),
                       "docs": [{"path": d["path"], "created": bool(d.get("created"))} for d in t.get("docs") or []],
@@ -702,7 +705,11 @@ def reply_of(chat: dict | None) -> dict | None:
     if not chat or chat.get("state") != "replying":
         return None
     r = chat.get("reply") or {}
-    return {"started": r.get("started") or "", "activity": list(r.get("activity") or []), "answer": r.get("answer") or ""}
+    relay = _relays.get(chat["id"])
+    watch = ({"stream_id": relay.id, "watch_mids": relay.watch_mids}
+             if relay and relay.watch_mids and relay.ended is None else {})
+    return {"started": r.get("started") or "", "activity": list(r.get("activity") or []),
+            "answer": r.get("answer") or "", **watch}
 
 
 def sent_mids(chat: dict | None, sent: list[dict]) -> list[str]:
@@ -765,7 +772,8 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
                              and chat["turns"]),
              "can_clear": bool(chat and not archived and chat["state"] not in ("replying", "ended")
                                and _clearable(items, chat))}
-    model["version"] = _rev({**model, "reply": reply and {"started": reply["started"]}})
+    model["version"] = _rev({**model, "reply": reply and {k: v for k, v in reply.items()
+                                                         if k not in ("activity", "answer")}})
     model["live"] = _rev({"activity": reply["activity"], "answer": reply["answer"]}) if reply else ""
     # Internal seen tie-breaker, over the whole feed; keep it out of the public JSON and its revisions.
     model["last_count"] = last_count(chat, sent)
@@ -933,6 +941,14 @@ def _deliver_pending_feedback(chat: dict) -> None:
     chat.pop("pending_feedback", None)
 
 
+def _turn_mids(turn: dict) -> list[str]:
+    return turn.get("watch_mids", []) + ([turn["mid"]] if turn.get("mid") else [])
+
+
+def _watch_mids(turns) -> list[str]:
+    return [mid for turn in turns for mid in _turn_mids(turn) if mid.startswith("watch-")]
+
+
 def _flush_queue(chat: dict) -> bool:
     """#70: the queued messages become one user turn (in order, attachments combined), with the document edits and
     comment notices that were waiting, taken now; the caller starts the reply. True when there was something."""
@@ -943,6 +959,8 @@ def _flush_queue(chat: dict) -> bool:
     turn = {"role": "user", "content": "\n\n".join(t["content"] for t in queued),
             "shown": "\n\n".join(t.get("shown", "") for t in queued), "ts": _now(),
             "attachments": [a for t in queued for a in t.get("attachments", [])]}
+    if mids := _watch_mids(queued):
+        turn["watch_mids"] = mids
     if queued[-1].get("via") == "voice":           # the reply is heard as the latest message was said
         turn["via"] = "voice"
     _take_feedback(chat, turn)
@@ -1248,6 +1266,7 @@ class Relay:
         self.changed = threading.Condition()
         self.ended: float | None = None                # time.monotonic() when `end` went in
         self.answered_operator = False                 # it ended well, answering something the operator wrote (_finish)
+        self.watch_mids: list[str] = []             # turns that started this reply
         self.upto: int | None = None                   # how many turns its request was built from (_run)
 
     def emit(self, kind: str, **fields) -> None:
@@ -1321,6 +1340,7 @@ def _run(relay: Relay) -> None:
         chat = load(cid)
         sent = chat["reply"].get("interjections", 0)
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
+        relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
     try:
         relay.conn = conn = _api_conn(3600)
         body = {"model": chat["instance"], "messages": _api_messages(chat), "stream": True}
@@ -1490,6 +1510,14 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         missed = accepted[max(0, heard):] if heard is not None and ended_well else []
         late = [t for t in interjected if (ended_well and t.get("refused")) or any(t is m for m in missed)]
         unheard = len(late)
+        # Exclude late turns and interjections that the API did not hear before an error or stop.
+        during = chat["turns"][reply.get("turn_start", assistant_index):assistant_index]
+        if relay.watch_mids or _watch_mids(during):
+            excluded = {id(t) for t in late + (accepted[max(0, heard or 0):] if not ended_well else [])}
+            covered = [t for t in interjected if not t.get("refused") and id(t) not in excluded]
+            covered += [t for t in during if t.get("refused")
+                        and all(t is not other for other in interjected)]
+            chat["turns"][assistant_index]["watch_mids"] = relay.watch_mids + _watch_mids(covered)
         for t in late:
             t["after"] = assistant_index          # read after this answer, by the reply that answers it (_dialogue)
         queued = _flush_queue(chat)
@@ -1804,6 +1832,11 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
         # named is checked: that one may have ended since.
         if found := next((t for t in open_chats(name) if _in_chat(t, mid)), None):
             return found, f"already sent to {name}"
+        if mid.startswith("watch-"):
+            # The bounded recent mids list can drop an old id. Closed chats keep their turns.
+            if found := next((c for c in _all_chats(name) if c["state"] == "ended"
+                              and (_in_chat(c, mid) or any(mid in _turn_mids(t) for t in c["turns"]))), None):
+                return found, f"already sent to {name}"
         c = target(name, cid, login)
         if messages.sent_mid(name, mid):          # the same message, sent for its next cycle before its answer was lost
             return c or {}, f"already sent to {name} for its next cycle"

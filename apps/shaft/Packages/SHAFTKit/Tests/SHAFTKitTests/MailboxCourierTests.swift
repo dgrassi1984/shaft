@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import Testing
 @testable import SHAFTKit
 
@@ -25,7 +24,7 @@ private actor MemoryMailbox: MailboxTransport {
     func setOutage(_ outage: MailboxUnavailable?) { self.outage = outage }
 
     func put(_ item: MailboxEnvelope) throws {
-        if failAnswer, item.kind == .answer {
+        if failAnswer, item.kind == .answer || item.kind == .reply {
             failAnswer = false
             throw MailboxUnavailable("The connection dropped.")
         }
@@ -61,8 +60,13 @@ struct MailboxCourierTests {
         .data(try! JSONEncoder().encode(key))
     }
 
-    private func courier(_ transport: MemoryMailbox, _ server: StubServer) -> MailboxCourier {
-        MailboxCourier(transport: transport, client: server.client, language: { _ in .en })
+    private func newAnswerDirectory() -> URL {
+        FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    }
+
+    private func courier(_ transport: MemoryMailbox, _ server: StubServer, directory: URL) -> MailboxCourier {
+        MailboxCourier(transport: transport, client: server.client, language: { _ in .en },
+                       answerDirectory: directory)
     }
 
     @Test func deskListsInstancesAndReadsLatest() async throws {
@@ -82,17 +86,16 @@ struct MailboxCourierTests {
         #expect(answer?.reply?.text == "It's ready.")
     }
 
-    @Test func savesTheAnswerBeforeDeletingTheRequestAndReplaysTheSameMidAfterFailure() async throws {
-        let delivered = Mutex(Set<String>())
+    @Test func failedAnswerPutAcrossCourierRestartNeverSendsTheTurnTwice() async throws {
+        let directory = newAnswerDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let feed = try WatchTurnTests.runningFeed(mid: "watch-example")
         let server = StubServer { request in
             switch request.path {
             case "/app/v1/mailbox/key": return Self.keyReply
             case "/app/v1/chat/tundra/send":
-                let body = String(decoding: request.body, as: UTF8.self)
-                let mid = body.components(separatedBy: "name=\"mid\"\r\n\r\n").last?
-                    .components(separatedBy: "\r\n").first ?? ""
-                delivered.withLock { _ = $0.insert(mid) }
                 return .json(200, #"{"said":"Sent.","chat":"web-1","file":null}"#)
+            case "/app/v1/chat/tundra/web-1": return .json(200, feed)
             case "/app/v1/chat/tundra/stream": return .events(WatchTurnTests.stream("A letter."))
             default: return .json(200, #"{"voices": {}, "proposals": [], "available": {}}"#)
             }
@@ -100,17 +103,23 @@ struct MailboxCourierTests {
         let request = try MailboxCrypto.seal(.request(Self.request), with: Self.key, created: Self.now)
         let zone = MemoryMailbox([request])
         await zone.failNextAnswer()
-        let first = courier(zone, server)
+        let first = courier(zone, server, directory: directory)
         #expect(await first.poll(now: { Self.now }) == 3)
         await first.waitForRequests()
         #expect(await zone.operations == [])
         #expect(first.state == .problem("The connection dropped."))
-        let restarted = courier(zone, server)
+        let cache = directory.appending(path: request.id.uuidString + ".json")
+        let cached = try Data(contentsOf: cache)
+        #expect(cached.range(of: Data("A letter.".utf8)) == nil)
+        let restarted = courier(zone, server, directory: directory)
         #expect(await restarted.poll(now: { Self.now }) == 3)
         await restarted.waitForRequests()
-        #expect(await zone.operations == [.put(.answer), .delete(request.id)])
-        #expect(server.requests.filter { $0.path == "/app/v1/chat/tundra/send" }.count == 2)
-        #expect(delivered.withLock { $0 } == ["watch-example"])
+        #expect(await zone.operations == [.put(.reply), .delete(request.id)])
+        let sends = server.requests.filter { $0.path == "/app/v1/chat/tundra/send" }
+        #expect(sends.count == 1)
+        let sent = try #require(sends.first)
+        #expect(String(decoding: sent.body, as: UTF8.self).contains("name=\"mailbox_key_id\"\r\n\r\n01234567"))
+        #expect(!FileManager.default.fileExists(atPath: cache.path))
         let changes = try await zone.changes(since: nil)
         let answer = try #require(changes.items.first)
         guard case .answer(let requestID, .pushed(let reply)) = try MailboxCrypto.open(answer, with: Self.key)
@@ -120,22 +129,25 @@ struct MailboxCourierTests {
         #expect(reply.mid == "watch-example")
     }
 
-    @Test func refusesAnOldRequestAndRemovesExpiredAndForeignItems() async throws {
+    @Test func refusesAnOldRequestAndLeavesAnotherServersItemsUntilExpiry() async throws {
+        let directory = newAnswerDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let server = StubServer { _ in Self.keyReply }
         let old = try MailboxCrypto.seal(.request(Self.request), with: Self.key,
                                          created: Self.now.addingTimeInterval(-3601))
-        let expired = try MailboxCrypto.seal(.request(Self.request), with: Self.key,
-                                             created: Self.now.addingTimeInterval(-8 * 24 * 3600))
         let foreignKey = try MailboxKey(id: "76543210", bytes: Data(repeating: 2, count: 32))
+        let expired = try MailboxCrypto.seal(.request(Self.request), with: foreignKey,
+                                             created: Self.now.addingTimeInterval(-8 * 24 * 3600))
         let foreign = try MailboxCrypto.seal(.request(Self.request), with: foreignKey, created: Self.now)
         let zone = MemoryMailbox([old, expired, foreign])
-        let courier = courier(zone, server)
+        let courier = courier(zone, server, directory: directory)
         #expect(await courier.poll(now: { Self.now }) == 3)
         await courier.waitForRequests()
         #expect(server.requests.allSatisfy { $0.path == "/app/v1/mailbox/key" })
-        #expect(await zone.operations == [.delete(expired.id), .delete(foreign.id), .put(.answer), .delete(old.id)])
+        #expect(await zone.operations == [.delete(expired.id), .put(.answer), .delete(old.id)])
         let changes = try await zone.changes(since: nil)
-        let answer = try #require(changes.items.first)
+        #expect(changes.items.contains(foreign))
+        let answer = try #require(changes.items.first { $0.kind == .answer })
         guard case .answer(let requestID, .immediate(let value)) = try MailboxCrypto.open(answer, with: Self.key)
         else { Issue.record("Expected a refusal."); return }
         #expect(requestID == old.id)
@@ -145,7 +157,7 @@ struct MailboxCourierTests {
     @Test func backoffGrowsToFiveMinutesHonorsCloudRetryAndResetsAfterSuccess() async throws {
         let server = StubServer { _ in Self.keyReply }
         let zone = MemoryMailbox()
-        let courier = courier(zone, server)
+        let courier = courier(zone, server, directory: newAnswerDirectory())
         await zone.setOutage(MailboxUnavailable("iCloud is busy."))
         for delay: TimeInterval in [15, 30, 60, 120, 240, 300, 300] {
             #expect(await courier.poll(now: { Self.now }) == delay)
@@ -158,6 +170,53 @@ struct MailboxCourierTests {
         #expect(courier.state == .waiting)
         await zone.setOutage(MailboxUnavailable("iCloud is busy."))
         #expect(await courier.poll(now: { Self.now }) == 15)
+    }
+
+    @Test func anOffMailboxChecksTheServerAgainInFiveMinutes() async {
+        let server = StubServer { _ in .json(404, #"{"error":{"code":"off","message":"Off"}}"#) }
+        let zone = MemoryMailbox()
+        let courier = courier(zone, server, directory: newAnswerDirectory())
+        #expect(await courier.poll(now: { Self.now }) == 300)
+        #expect(courier.state == .off)
+        #expect(server.requests.map(\.path) == ["/app/v1/mailbox/key"])
+    }
+
+    @Test func watchQuitBeforePutResendsTheOriginalSealedEnvelopeAndDate() async throws {
+        let original = try MailboxCrypto.seal(.request(Self.request), with: Self.key,
+                                              created: Self.now.addingTimeInterval(-3601))
+        let data = try JSONEncoder().encode(WatchMailboxPending(envelope: original, request: Self.request))
+        #expect(data.range(of: Data("What arrived?".utf8)) == nil)
+
+        var restored = try JSONDecoder().decode(WatchMailboxPending.self, from: data)
+        restored.pollStarted = Self.now
+        let zone = MemoryMailbox()
+        try await restored.upload(using: zone)
+        #expect(try await zone.changes(since: nil).items == [original])
+        #expect(restored.envelope == nil)
+        #expect(restored.pollUntil == Self.now.addingTimeInterval(120))
+    }
+
+    @Test func pendingCreatedDuringTheLastWaitExtendsThePollingDeadline() throws {
+        let first = try MailboxCrypto.seal(.request(Self.request), with: Self.key, created: Self.now)
+        let secondTime = Self.now.addingTimeInterval(119)
+        let second = try MailboxCrypto.seal(.request(Self.request), with: Self.key, created: secondTime)
+        let before = WatchMailboxPending(envelope: first, request: Self.request)
+        let added = WatchMailboxPending(envelope: second, request: Self.request)
+        let wake = Self.now.addingTimeInterval(120)
+        #expect(WatchMailboxPending.pollDeadline([before], after: wake) == nil)
+        #expect(WatchMailboxPending.pollDeadline([before, added], after: wake) == secondTime.addingTimeInterval(120))
+    }
+
+    @Test func watchStopsPollingAfterSignOutUntilTheNextActivation() {
+        var signIn = WatchMailboxSignIn()
+        signIn.record(MailboxUnavailable("Offline"))
+        #expect(signIn.canPoll)
+        signIn.record(MailboxUnavailable("Sign in to iCloud", requiresSignIn: true))
+        #expect(!signIn.canPoll)
+        signIn.record(MailboxUnavailable("Offline"))
+        #expect(!signIn.canPoll)
+        signIn.becameActive()
+        #expect(signIn.canPoll)
     }
 
     @Test func matchesOnlyTheRequestsAnswerAndKeepsItsDeadlineAcrossLaunches() throws {

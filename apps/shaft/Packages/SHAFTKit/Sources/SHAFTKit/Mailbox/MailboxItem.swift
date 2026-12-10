@@ -19,7 +19,7 @@ public struct MailboxEnvelope: Codable, Equatable, Sendable {
 
 public enum MailboxItem: Equatable, Sendable {
     public enum Kind: String, Codable, Sendable {
-        case request, answer, audio, recordingEnd
+        case request, answer, reply, audio, recordingEnd
     }
 
     public enum Answer: Equatable, Sendable {
@@ -64,6 +64,7 @@ public enum MailboxItem: Equatable, Sendable {
     public var kind: Kind {
         switch self {
         case .request: .request
+        case .answer(_, .pushed(let reply)) where reply.mid != nil && !reply.text.isEmpty: .reply
         case .answer: .answer
         case .audio: .audio
         case .recordingEnd: .recordingEnd
@@ -92,11 +93,12 @@ public enum MailboxItem: Equatable, Sendable {
         case .request:
             guard let request = WatchRequest(dictionary) else { return nil }
             self = .request(request)
-        case .answer:
+        case .answer, .reply:
             guard let id = dictionary["requestID"] as? String, let requestID = UUID(uuidString: id) else { return nil }
-            if let answer = dictionary["answer"] as? [String: Any] {
+            if kind == .answer, let answer = dictionary["answer"] as? [String: Any] {
                 self = .answer(requestID: requestID, .immediate(WatchAnswer(answer)))
-            } else if let reply = dictionary["reply"] as? [String: Any], let payload = WatchReplyPayload(reply) {
+            } else if let reply = dictionary["reply"] as? [String: Any], let payload = WatchReplyPayload(reply),
+                      kind == .answer || (payload.mid != nil && !payload.text.isEmpty) {
                 self = .answer(requestID: requestID, .pushed(payload))
             } else {
                 return nil

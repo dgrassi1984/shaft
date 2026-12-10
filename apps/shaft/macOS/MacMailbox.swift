@@ -12,6 +12,7 @@ final class MacMailbox {
     private(set) var state: MailboxCourier.State = .off
 
     private let cloud = CloudMailbox()
+    var canEnable: Bool { cloud != nil && !changing }
     private var client: APIClient?
     private var polling: Task<Void, Never>?
     private var courier: MailboxCourier?
@@ -38,7 +39,7 @@ final class MacMailbox {
     }
 
     func setEnabled(_ on: Bool) async {
-        guard let client, !changing else { return }
+        guard let client, canEnable else { return }
         changing = true
         stopPolling()
         let problem: String?
@@ -57,9 +58,17 @@ final class MacMailbox {
         if let problem { state = .problem(problem) }
     }
 
+    func refreshIfOff() {
+        guard let client, !enabled, canEnable else { return }
+        stopPolling()
+        startPolling(client)
+    }
+
     private func startPolling(_ client: APIClient) {
         guard let cloud else {
-            state = .problem("This Mac app is missing its iCloud configuration.")
+            state = .problem(CloudMailbox.hasCloudKitEntitlement
+                             ? "This Mac app is missing its iCloud configuration."
+                             : "This Mac app was built without iCloud.")
             return
         }
         let courier = MailboxCourier(transport: cloud, client: client, language: { VoicePreferences.language(for: $0) })
@@ -108,7 +117,7 @@ struct WatchMailboxRow: View {
             Toggle("Apple Watch without iPhone", isOn: Binding(
                 get: { mailbox.enabled },
                 set: { on in Task { await mailbox.setEnabled(on) } }))
-                .disabled(mailbox.changing)
+                .disabled(!mailbox.canEnable)
             Text("Keep SHAFT open on this Mac and use the same iCloud account on both devices. SHAFT encrypts messages before sending them to iCloud.")
                 .font(.footnote)
                 .foregroundStyle(Color.textSecondary)
@@ -127,5 +136,6 @@ struct WatchMailboxRow: View {
             .font(.footnote)
             .foregroundStyle(Color.textSecondary)
         }
+        .onAppear { mailbox.refreshIfOff() }
     }
 }

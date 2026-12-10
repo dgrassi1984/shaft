@@ -1,5 +1,8 @@
 import CloudKit
 import Foundation
+#if os(macOS)
+import Security
+#endif
 
 /// Only sealed envelopes enter the private database. The change token belongs to this zone.
 public actor CloudMailbox: MailboxTransport {
@@ -12,9 +15,28 @@ public actor CloudMailbox: MailboxTransport {
     private var retryUntil = Date.distantPast
     private var retryMessage = ""
 
+    #if os(macOS)
+    public static var hasCloudKitEntitlement: Bool { !cloudKitContainers.isEmpty }
+
+    private static var cloudKitContainers: [String] {
+        guard let task = SecTaskCreateFromSelf(nil) else { return [] }
+        let services = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-services" as CFString, nil)
+        let containers = SecTaskCopyValueForEntitlement(
+            task, "com.apple.developer.icloud-container-identifiers" as CFString, nil)
+        return entitledCloudKitContainers(services: services as? [String], containers: containers as? [String])
+    }
+
+    static func entitledCloudKitContainers(services: [String]?, containers: [String]?) -> [String] {
+        services?.contains("CloudKit") == true ? containers ?? [] : []
+    }
+    #endif
+
     public init?(bundle: Bundle = .main) {
         guard let id = bundle.object(forInfoDictionaryKey: "SHAFTCloudContainer") as? String,
               id.hasPrefix("iCloud.") else { return nil }
+        #if os(macOS)
+        guard Self.cloudKitContainers.contains(id) else { return nil }
+        #endif
         containerID = id
     }
 
@@ -32,7 +54,8 @@ public actor CloudMailbox: MailboxTransport {
             } catch let error as CKError where error.code == .serverRecordChanged {
                 // A replay of this item can keep the previously saved envelope.
                 guard let existing = error.userInfo[CKRecordChangedErrorServerRecordKey] as? CKRecord,
-                      existing["kind"] as? String == item.kind.rawValue,
+                      let kind = existing["kind"] as? String,
+                      kind == item.kind.rawValue || (item.kind == .reply && kind == "answer"),
                       existing["keyID"] as? String == item.keyID else { throw error }
             }
         }
@@ -84,12 +107,17 @@ public actor CloudMailbox: MailboxTransport {
 
     public func subscribeToAnswers() async throws {
         try await inZone { _ in
-            let id = "shaft-watch-mailbox-answers"
+            do {
+                _ = try await database.deleteSubscription(withID: "shaft-watch-mailbox-answers")
+            } catch let error as CKError where error.code == .unknownItem {
+                // Older clients may never have installed it.
+            }
+            let id = "shaft-watch-mailbox-replies"
             do {
                 _ = try await database.subscription(for: id)
             } catch let error as CKError where error.code == .unknownItem {
                 let subscription = CKQuerySubscription(
-                    recordType: Self.recordType, predicate: NSPredicate(format: "kind == %@", "answer"),
+                    recordType: Self.recordType, predicate: NSPredicate(format: "kind == %@", MailboxItem.Kind.reply.rawValue),
                     subscriptionID: id, options: [.firesOnRecordCreation])
                 subscription.zoneID = zone.zoneID
                 let notification = CKSubscription.NotificationInfo()
@@ -154,11 +182,11 @@ public actor CloudMailbox: MailboxTransport {
                 message = "The Watch mailbox is temporarily unavailable in iCloud."
             default: message = "iCloud could not complete the Watch mailbox operation."
             }
-            if delay > 0 {
+            if delay > 0 && error.code != .notAuthenticated {
                 retryUntil = max(retryUntil, Date().addingTimeInterval(delay))
                 retryMessage = message
             }
-            throw MailboxUnavailable(message, retryAfter: delay)
+            throw MailboxUnavailable(message, retryAfter: delay, requiresSignIn: error.code == .notAuthenticated)
         }
     }
 }

@@ -575,7 +575,10 @@ the last one (what came before is `earlier`).
 | `answer` | str | live | the answer so far, Markdown, as it streams; `""` before the first word (show the typing dots) |
 
 The reply's Stop is `POST /app/v1/chat/<n>/stop` (§7.2), offered when `can_stop`. When the reply ends, the answer
-becomes an `assistant` item and `version` moves.
+becomes an `assistant` item and `version` moves. For Watch turns, the running reply can include
+`stream_id` and `watch_mids` for the messages that started it. A completed assistant item can include
+`watch_mids` for the messages it answered. A user item can include `after`, the index of the reply it missed,
+or `watch_mids` if it combines queued Watch messages.
 
 ### 4.7 Queued messages
 
@@ -2297,7 +2300,12 @@ hex digits. The key is 32 random bytes in standard Base64. While off, returns `4
 same native bearer and leaves the stored key as it found it.
 
 All paired native apps receive the same key. While the mailbox is on, unpairing a device replaces the key.
-Paired apps can fetch the replacement using this route.
+Paired apps can fetch the replacement using this route. The Mac courier includes `mailbox_key_id` in the
+multipart send (§6) for the `watch-` message it opened. The server checks the key and accepts the send under
+the same lock as disabling or rotating the mailbox. A disabled mailbox or a stale key returns `409 off`.
+
+To follow a specific reply, pass its `stream_id` as `reply` with `exact_reply=1` on the stream route (§6.1).
+The stream returns `409 not_replying` if that reply is no longer available.
 
 ## Appendix A. Implementation notes
 

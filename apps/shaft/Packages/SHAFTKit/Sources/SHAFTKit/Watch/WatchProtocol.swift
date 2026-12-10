@@ -14,12 +14,14 @@ public enum WatchRequest: Equatable, Sendable {
     case send(instance: String, text: String, mid: String)
     /// The reply still running in `instance`'s chat, else the last message it wrote there.
     case latest(instance: String)
+    case latestTurn(instance: String, mid: String)
 
     public var dictionary: [String: Any] {
         switch self {
         case .instances: ["op": "instances"]
         case .send(let instance, let text, let mid): ["op": "send", "instance": instance, "text": text, "mid": mid]
         case .latest(let instance): ["op": "latest", "instance": instance]
+        case .latestTurn(let instance, let mid): ["op": "latest", "instance": instance, "mid": mid]
         }
     }
 
@@ -33,7 +35,11 @@ public enum WatchRequest: Equatable, Sendable {
             self = .send(instance: instance, text: text, mid: mid)
         case "latest":
             guard let instance = dictionary["instance"] as? String, !instance.isEmpty else { return nil }
-            self = .latest(instance: instance)
+            if let mid = dictionary["mid"] as? String, !mid.isEmpty {
+                self = .latestTurn(instance: instance, mid: mid)
+            } else {
+                self = .latest(instance: instance)
+            }
         default:
             return nil
         }

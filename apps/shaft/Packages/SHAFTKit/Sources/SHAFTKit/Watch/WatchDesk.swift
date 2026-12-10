@@ -7,6 +7,14 @@ public enum WatchDesk {
         _ request: WatchRequest, client: APIClient, language: (String) -> VoiceLanguage,
         answer: (WatchAnswer) -> Void
     ) async -> WatchReplyPayload? {
+        await handle(request, client: client, language: language, mailboxKeyID: nil, answer: answer)
+    }
+
+    @MainActor
+    static func handle(
+        _ request: WatchRequest, client: APIClient, language: (String) -> VoiceLanguage,
+        mailboxKeyID: String?, answer: (WatchAnswer) -> Void
+    ) async -> WatchReplyPayload? {
         switch request {
         case .instances:
             do {
@@ -21,7 +29,7 @@ public enum WatchDesk {
         case .send(let instance, let text, let mid):
             let sent: SendResponse
             do {
-                sent = try await WatchTurn.send(text, mid: mid, to: instance, client: client)
+                sent = try await WatchTurn.send(text, mid: mid, to: instance, client: client, mailboxKeyID: mailboxKeyID)
             } catch {
                 answer(.failed(WatchTurn.describe(error)))
                 return nil
@@ -36,6 +44,13 @@ public enum WatchDesk {
                 return failure("\(instance) wrote no reply.", instance: instance, mid: mid, language: fallback)
             } catch {
                 return failure(WatchTurn.describe(error), instance: instance, mid: mid, language: language(instance))
+            }
+        case .latestTurn(let instance, let mid):
+            do {
+                answer(WatchAnswer(reply: try await WatchTurn.reply(to: mid, in: instance, chat: nil,
+                                                                    client: client, fallback: language(instance))))
+            } catch {
+                answer(.failed(WatchTurn.describe(error)))
             }
         case .latest(let instance):
             do {

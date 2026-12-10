@@ -171,6 +171,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         AppTheme.stored(rawTheme).apply()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        mailbox.refreshIfOff()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         mailbox.observe(model)
         // A recording whose upload did not finish (the app quit, no server) goes out once the session has opened.

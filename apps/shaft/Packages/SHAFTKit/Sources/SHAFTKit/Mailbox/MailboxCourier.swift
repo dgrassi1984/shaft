@@ -15,6 +15,8 @@ public final class MailboxCourier {
     private let transport: any MailboxTransport
     private let client: APIClient
     private let language: (String) -> VoiceLanguage
+    private let answerDirectory: URL
+    private var unsavedAnswers: [UUID: MailboxEnvelope] = [:]
     private var key: MailboxKey?
     private var token: Data?
     private var nextFullScan = Date.distantPast
@@ -26,10 +28,18 @@ public final class MailboxCourier {
     private var workBackoff: TimeInterval = 0
     private var retryWorkAt = Date.distantPast
 
-    public init(transport: any MailboxTransport, client: APIClient, language: @escaping (String) -> VoiceLanguage) {
+    public convenience init(transport: any MailboxTransport, client: APIClient,
+                            language: @escaping (String) -> VoiceLanguage) {
+        self.init(transport: transport, client: client, language: language, answerDirectory:
+                  URL.applicationSupportDirectory.appending(path: "SHAFT/WatchMailboxAnswers", directoryHint: .isDirectory))
+    }
+
+    init(transport: any MailboxTransport, client: APIClient, language: @escaping (String) -> VoiceLanguage,
+         answerDirectory: URL) {
         self.transport = transport
         self.client = client
         self.language = language
+        self.answerDirectory = answerDirectory
     }
 
     /// One poll. The caller waits the returned interval before polling again.
@@ -49,7 +59,7 @@ public final class MailboxCourier {
                 lastPickup = nil
                 state = .off
                 backoff = 0
-                return 15
+                return 300
             }
             onEnabled(true)
             if key != current {
@@ -63,28 +73,22 @@ public final class MailboxCourier {
             let fullScan = token == nil || start >= nextFullScan
             let alreadyQueued = Set(requests.keys)
             let changes = try await transport.changes(since: fullScan ? nil : token)
-            if !changes.items.isEmpty { lastItem = now() }
-            if changes.items.contains(where: { $0.keyID != current.id }) {
-                // A Watch may have picked up a rotated key while this poll was reading iCloud.
-                let latest = try await client.mailboxKey()
-                try Task.checkCancellation()
-                if latest != current {
-                    stop()
-                    return 3
-                }
-            }
+            if changes.items.contains(where: { $0.keyID == current.id }) { lastItem = now() }
             for item in changes.items {
                 try Task.checkCancellation()
                 let date = now()
-                if item.keyID != current.id || date.timeIntervalSince(item.created) > 7 * 24 * 3600 {
-                    try await transport.delete(item.id)
-                } else if item.kind == .request && !alreadyQueued.contains(item.id) {
+                if date.timeIntervalSince(item.created) > 7 * 24 * 3600 {
+                    try await deleteRequest(item.id)
+                } else if item.keyID == current.id && item.kind == .request && !alreadyQueued.contains(item.id) {
                     requests[item.id] = item
                 }
             }
             try Task.checkCancellation()
             token = changes.token
-            if fullScan { nextFullScan = start.addingTimeInterval(3600) }
+            if fullScan {
+                pruneAnswers(now: Date())
+                nextFullScan = start.addingTimeInterval(3600)
+            }
             backoff = 0
             let remaining = retryWorkAt.timeIntervalSince(now())
             if remaining > 0 { return remaining }
@@ -141,38 +145,89 @@ public final class MailboxCourier {
     }
 
     private func handle(_ envelope: MailboxEnvelope, key: MailboxKey, now: () -> Date) async throws {
-        guard case .request(let request) = try? MailboxCrypto.open(envelope, with: key) else {
-            // A damaged record must not prevent later requests from being picked up.
-            try await transport.delete(envelope.id)
-            return
-        }
-        // Confirm the key after fetching CloudKit changes, before acting on a queued message.
-        let current = try await client.mailboxKey()
-        try Task.checkCancellation()
-        guard current == key else { return }
         let age = now().timeIntervalSince(envelope.created)
         if age > 7 * 24 * 3600 {
-            try await transport.delete(envelope.id)
+            try await deleteRequest(envelope.id)
             return
         }
-        var immediate = WatchAnswer()
-        let reply: WatchReplyPayload?
-        if age > 3600 {
-            immediate = .failed("This Watch request is more than an hour old. Send it again if you still need it.")
-            reply = nil
+        let cached = try readAnswer(envelope.id)
+        let answer: MailboxEnvelope
+        if let cached {
+            guard cached.keyID == key.id else { return }
+            answer = cached
         } else {
-            reply = await WatchDesk.handle(request, client: client, language: language, answer: { immediate = $0 })
+            guard case .request(let request) = try? MailboxCrypto.open(envelope, with: key) else {
+                // A damaged record must not prevent later requests from being picked up.
+                try await deleteRequest(envelope.id)
+                return
+            }
+            let current = try await client.mailboxKey()
+            try Task.checkCancellation()
+            guard current == key else { return }
+            var immediate = WatchAnswer()
+            let reply: WatchReplyPayload?
+            if age > 3600 {
+                immediate = .failed("This Watch request is more than an hour old. Send it again if you still need it.")
+                reply = nil
+            } else {
+                reply = await WatchDesk.handle(request, client: client, language: language, mailboxKeyID: key.id,
+                                               answer: { immediate = $0 })
+                // A cancelled follow can return a failure. Keep a completed reply even if the poller just stopped.
+                if reply?.text.isEmpty != false { try Task.checkCancellation() }
+            }
+            let item = MailboxItem.answer(requestID: envelope.id, reply.map(MailboxItem.Answer.pushed)
+                                         ?? .immediate(immediate))
+            // The same request always names the same answer, even if the app quit before deleting the request.
+            var id = envelope.id.uuid
+            id.6 ^= 0x80  // leave the v4 UUID space used by requests
+            answer = try MailboxCrypto.seal(item, with: key, id: UUID(uuid: id), created: now())
+            unsavedAnswers[envelope.id] = answer
+        }
+        if unsavedAnswers[envelope.id] != nil {
+            try FileManager.default.createDirectory(at: answerDirectory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(answer).write(to: answerFile(envelope.id), options: .atomic)
+            unsavedAnswers[envelope.id] = nil
         }
         let latest = try await client.mailboxKey()
         try Task.checkCancellation()
         guard latest == key else { return }
-        let answer = reply.map(MailboxItem.Answer.pushed) ?? .immediate(immediate)
-        let item = MailboxItem.answer(requestID: envelope.id, answer)
-        // The same request always names the same answer, even if the app quit before deleting the request.
-        var id = envelope.id.uuid
-        id.6 ^= 0x80  // leave the v4 UUID space used by requests
-        try await transport.put(MailboxCrypto.seal(item, with: key, id: UUID(uuid: id)))
+        try await transport.put(answer)
         try Task.checkCancellation()
-        try await transport.delete(envelope.id)
+        try await deleteRequest(envelope.id)
+    }
+
+    private func answerFile(_ id: UUID) -> URL {
+        answerDirectory.appending(path: id.uuidString + ".json")
+    }
+
+    private func readAnswer(_ id: UUID) throws -> MailboxEnvelope? {
+        if let answer = unsavedAnswers[id] { return answer }
+        do {
+            return try JSONDecoder().decode(MailboxEnvelope.self, from: Data(contentsOf: answerFile(id)))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        }
+    }
+
+    private func deleteRequest(_ id: UUID) async throws {
+        try await transport.delete(id)
+        unsavedAnswers[id] = nil
+        do {
+            try FileManager.default.removeItem(at: answerFile(id))
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            // The request had no cached answer.
+        }
+    }
+
+    private func pruneAnswers(now: Date) {
+        // A crash between deleting the CloudKit request and removing its local answer can leave an orphan.
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        let files = try? FileManager.default.contentsOfDirectory(at: answerDirectory, includingPropertiesForKeys: keys)
+        for file in files ?? [] where file.pathExtension == "json" {
+            if let date = try? file.resourceValues(forKeys: Set(keys)).contentModificationDate,
+               now.timeIntervalSince(date) > 7 * 24 * 3600 {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
     }
 }

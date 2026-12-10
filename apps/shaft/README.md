@@ -365,9 +365,11 @@ To send messages away from your iPhone, turn on **Apple Watch without iPhone** i
 Keep SHAFT open on the paired Mac and sign in to the same iCloud account on the Mac and Apple Watch. After enabling
 it, open SHAFT on your iPhone with the Watch nearby so it can share the mailbox key. The Watch sends sealed
 requests through your private iCloud database. The Mac app picks them up, talks to the server and writes back
-sealed answers. After two minutes the Watch pauses polling until SHAFT opens again. If you grant notification
-permission, the Watch subscribes to an alert that says “SHAFT replied”. The Mac refuses requests over an hour
-old and removes records over seven days old or sealed for a different key while it runs.
+sealed answers. The Watch retries unconfirmed uploads when SHAFT opens again, using the original request date.
+After two minutes the Watch pauses polling until SHAFT opens again. If you grant notification permission, a
+completed dictated reply can show the alert “SHAFT replied”. Opening a chat or refreshing the instance list
+does not send an alert. The Mac refuses requests over an hour old. It leaves records for other keys alone
+until they are seven days old.
 
 For a signed build, enable CloudKit for the Mac and Watch App IDs, share the `iCloud.<bundle-prefix>.shaft`
 container between them, and enable push for the Watch App ID. In the production container, deploy the `Item`

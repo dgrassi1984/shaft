@@ -20,9 +20,16 @@ public struct MailboxUnavailable: LocalizedError, Sendable {
     public let message: String
     public let retryAfter: TimeInterval
 
+    public let requiresSignIn: Bool
+
     public init(_ message: String, retryAfter: TimeInterval = 0) {
+        self.init(message, retryAfter: retryAfter, requiresSignIn: false)
+    }
+
+    init(_ message: String, retryAfter: TimeInterval = 0, requiresSignIn: Bool) {
         self.message = message
         self.retryAfter = retryAfter
+        self.requiresSignIn = requiresSignIn
     }
 
     public var errorDescription: String? { message }
