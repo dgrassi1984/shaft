@@ -20,6 +20,7 @@ public final class MeetingUploader {
 
     private let client: APIClient
     private let audioURL: URL
+    private let transfer: MeetingTransfer?
     private static var activeRecordings: Set<URL> = []
 
     private struct UploadRecord: Codable {
@@ -45,8 +46,10 @@ public final class MeetingUploader {
         }
     }
 
-    public init(client: APIClient, audioURL: URL) {
+    /// With `transfer` (iPhone and iPad) the chunks keep going while the app is suspended; without it they go from here.
+    public init(client: APIClient, audioURL: URL, transfer: MeetingTransfer? = nil) {
         self.client = client
+        self.transfer = transfer
         self.audioURL = audioURL.standardizedFileURL
     }
 
@@ -160,17 +163,50 @@ public final class MeetingUploader {
         updateProgress()
         let file = try FileHandle(forReadingFrom: audioURL)
         defer { try? file.close() }
-        for index in 0..<count where !received.contains(index) {
-            try Task.checkCancellation()
+        func read(_ index: Int) throws -> Data {
             let offset = index * chunkSize
             let length = min(chunkSize, totalBytes - offset)
             try file.seek(toOffset: UInt64(offset))
             guard let data = try file.read(upToCount: length), data.count == length else {
                 throw LocalError.audioChanged
             }
-            _ = try await retry { try await client.putMeetingChunk(id, index: index, data: data) }
+            return data
+        }
+        var missing = (0..<count).filter { !received.contains($0) }
+        while let index = missing.first {
+            try Task.checkCancellation()
+            let limit = transfer?.sendsDirectly
+            if let transfer, limit == nil {
+                return try await transfer.send(missing, of: id, client: client, read: read) { index in
+                    bytesSent += min(chunkSize, totalBytes - index * chunkSize)
+                    updateProgress()
+                }
+            }
+            let data = try read(index)
+            guard try await put(id, index: index, data: data, within: limit) else { continue }
+            missing.removeFirst()
             bytesSent += data.count
             updateProgress()
+        }
+    }
+
+    /// Send one chunk from the app. False when `limit` ran out first: the request is given up.
+    private func put(_ id: String, index: Int, data: Data, within limit: Duration?) async throws -> Bool {
+        let request = Task { try await retry { try await client.putMeetingChunk(id, index: index, data: data) } }
+        var expired = false
+        let clock = limit.map { limit in
+            Task {
+                try await Task.sleep(for: limit)
+                expired = true
+                request.cancel()
+            }
+        }
+        defer { clock?.cancel() }
+        do {
+            _ = try await withTaskCancellationHandler { try await request.value } onCancel: { request.cancel() }
+            return true
+        } catch where expired && !Task.isCancelled {
+            return false
         }
     }
 
@@ -213,7 +249,7 @@ public final class MeetingUploader {
         return (size, digest)
     }
 
-    private static let recordExtension = "shaft-upload"
+    nonisolated static let recordExtension = "shaft-upload"
 
     private static func loadRecord(at url: URL) throws -> UploadRecord? {
         do {

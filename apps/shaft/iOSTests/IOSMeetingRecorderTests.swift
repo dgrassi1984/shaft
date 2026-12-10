@@ -354,6 +354,104 @@ struct IOSMeetingRecorderTests {
         #expect(recorder.lastSent == "m-example")
     }
 
+    @Test func aWatchRecordingUploadsFromTheBackgroundWithItsDevice() async throws {
+        let fixture = Fixture()
+        try acceptWatchRecording(in: fixture, ended: true)
+        let server = StubServer { Self.watchUploadAnswer($0) }
+        await fixture.recorder.upload(client: server.client)
+
+        let create = try #require(server.requests.first { $0.method == "POST" && $0.path == "/app/v1/meetings" }?.json)
+        #expect(create["device"] as? String == "Apple Watch")
+        #expect(fixture.recorder.lastSent == "m-example")
+    }
+
+    /// 2026-12-10: leaving SHAFT during an upload cancelled it until the app was opened again.
+    @Test func leavingTheScreenDoesNotStopAnUpload() async throws {
+        let fixture = Fixture()
+        try acceptWatchRecording(in: fixture, ended: true)
+        let recorder = fixture.recorder
+        let path = "/app/v1/meetings/m-example/chunk/0"
+        let server = StubServer { request in
+            var response = Self.watchUploadAnswer(request)
+            if request.path == path { response.beforeReply = { try? await Task.sleep(for: .milliseconds(300)) } }
+            return response
+        }
+        let client = server.client
+        recorder.updateUploadContext(foreground: true, client: client)
+        let pass = try #require(recorder.uploadTask)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !server.requests.contains(where: { $0.path == path }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        recorder.updateUploadContext(foreground: false, client: client)
+        #expect(!pass.isCancelled)
+        await pass.value
+        #expect(recorder.lastSent == "m-example")
+        #expect(server.requests.filter { $0.path == path }.count == 1)
+    }
+
+    @Test func anotherPairingStopsTheUpload() async throws {
+        let fixture = Fixture()
+        try acceptWatchRecording(in: fixture, ended: true)
+        let server = StubServer { Self.watchUploadAnswer($0) }
+        fixture.recorder.updateUploadContext(foreground: true, client: server.client)
+        let pass = try #require(fixture.recorder.uploadTask)
+        fixture.recorder.updateUploadContext(foreground: true, client: nil)
+        #expect(pass.isCancelled)
+        await pass.value
+        #expect(fixture.recorder.lastSent == nil)
+    }
+
+    @Test func anUnfinishedWatchSidecarKeepsTheWatchStartAndMarksTheCut() async throws {
+        let fixture = Fixture()
+        try acceptWatchRecording(in: fixture, ended: false)
+        let server = StubServer { Self.watchUploadAnswer($0) }
+        await fixture.recorder.upload(client: server.client)
+
+        let create = try #require(server.requests.first { $0.method == "POST" && $0.path == "/app/v1/meetings" }?.json)
+        let sidecar = try #require(create["sidecar"] as? [String: Any])
+        #expect(sidecar["started"] as? String == "1970-01-01T00:02:03Z")
+        #expect(sidecar["ended"] != nil)
+        #expect(sidecar["problems"] as? [String] == ["The app stopped before the recording ended."])
+        #expect(create["device"] as? String == "Apple Watch")
+        #expect(fixture.recorder.lastSent == "m-example")
+    }
+
+    private func acceptWatchRecording(in fixture: Fixture, ended: Bool) throws {
+        try FileManager.default.createDirectory(at: fixture.folder, withIntermediateDirectories: true)
+        let source = fixture.folder.appendingPathComponent("incoming.caf")
+        let start = Date(timeIntervalSince1970: 123)
+        var sidecar = MeetingSidecar(started: start, mode: "inperson", inputDevice: "Microphone", device: "Apple Watch")
+        if ended {
+            sidecar.ended = start.addingTimeInterval(10)
+            try Data("before".utf8).write(to: source)
+        } else {
+            var settings = IOSMeetingRecorder.recordingSettings
+            settings[AVSampleRateKey] = 16_000
+            let audio = try AVAudioFile(forWriting: source, settings: settings)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 16_000))
+            buffer.frameLength = 16_000
+            buffer.floatChannelData?[0].update(repeating: 0, count: 16_000)
+            try audio.write(from: buffer)
+        }
+        try sidecar.save(for: source)
+        let details = MeetingSidecar.url(for: source)
+        let transfer = WatchMeetingTransfer(name: "meeting.caf", sidecar: try Data(contentsOf: details))
+        try WatchMeetingInbox.accept(source, transfer: transfer, into: fixture.folder)
+        try FileManager.default.removeItem(at: details)
+    }
+
+    private nonisolated static func watchUploadAnswer(_ request: StubServer.Request) -> StubServer.Response {
+        switch (request.method, request.path) {
+        case ("POST", "/app/v1/meetings"):
+            return .json(201, #"{"id":"m-example","chunk_size":1048576,"received":[]}"#)
+        case ("PUT", "/app/v1/meetings/m-example/chunk/0"):
+            return .json(200, #"{"received":[0]}"#)
+        default:
+            return answer(request, retry: true)
+        }
+    }
+
     private nonisolated static func answer(_ request: StubServer.Request, retry: Bool) -> StubServer.Response {
         let detail = "/app/v1/meetings/m-example"
         switch (request.method, request.path) {

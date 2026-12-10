@@ -36,8 +36,27 @@ The iPhone records IMA4 audio in a `.caf` file (24 kHz, about 0.7 MB a minute): 
 recording, the file stays readable up to that moment and is sent at the next launch, marked as cut short.
 
 Tap **Stop** to save the recording and send it to the paired SHAFT server over the tailnet. Meetings
-shows upload progress and errors. Open SHAFT again to resume a pending upload. The app keeps a
+shows upload progress and errors. The upload goes on when you leave SHAFT or lock the iPhone, also after iOS ends the
+app: iOS sends the audio itself and wakes SHAFT to finish the meeting. A recording stopped from the Lock Screen is
+sent by SHAFT for the few seconds iOS gives it, then by iOS when it sees fit; opening SHAFT sends the rest at once.
+Closing SHAFT in the app switcher stops an upload until you open it again. The app keeps a
 confirmed recording on the device for seven days and prunes it on a later foreground pass.
+
+## Record on Apple Watch
+
+The first time you open SHAFT on the watch, it asks for the microphone. Tap **Record Meeting**. Tell the people in the
+meeting that you are recording, then tap **Record**. The watch records its microphone in mono at 16 kHz, in a µ-law `.caf` file (about 1 MB a minute). Recording works with the iPhone out of reach or unpaired. The screen shows elapsed time and the
+microphone level, and says **Paused** during an interruption: a call or Siri took the microphone and the watch taps
+your wrist. watchOS gives it back only to an app on screen, so raise your wrist and open SHAFT to go on. The recording
+goes on while the wrist is down. While recording, Talk and Play are unavailable. Replies still appear on screen.
+
+Tap **Stop** to save. The watch queues the file when the iPhone app is available and keeps it until the iPhone app
+confirms it saved a copy. **Pending Recordings** shows transfer progress or a problem. The delivered message
+means the transfer finished. If it stays there, open SHAFT on the iPhone or tap **Send Again** on the watch.
+**Delete** removes the watch copy after confirmation.
+
+The iPhone uploads the saved file to its paired server as **Apple Watch**, in the background as its own recordings. If
+the watch app ended during a recording, the iPhone uses the original start time and marks readable audio as cut short.
 
 ## Choose the microphone on the Mac
 

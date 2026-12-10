@@ -15,60 +15,15 @@ protocol IOSMeetingActivity: AnyObject {
 @MainActor
 @Observable
 final class IOSMeetingRecorder {
-    private struct Sidecar: Codable {
-        struct Gap: Codable {
-            let start: TimeInterval
-            let end: TimeInterval
-            let reason: String
-            /// How long the gap lasted on the clock: paused time is absent from the file, so `start` and `end` can be
-            /// the same audio position (review 2026-11-27: a ten-minute call read as a gap of no length).
-            var wallSeconds: TimeInterval? = nil
-
-            enum CodingKeys: String, CodingKey {
-                case start, end, reason
-                case wallSeconds = "wall_seconds"
-            }
-        }
-
-        let started: Date
-        var ended: Date?
-        let mode: String
-        var inputDevice: String
-        var duration: TimeInterval?
-        var gaps: [Gap] = []
-        var problems: [String] = []
-
-        enum CodingKeys: String, CodingKey {
-            case started, ended, mode, duration, gaps, problems
-            case inputDevice = "input_device"
-        }
-    }
-
-    private struct Recording {
-        let file: URL
-        var sidecar: Sidecar
-        var interruption: (start: TimeInterval, deadline: ContinuousClock.Instant, began: Date)?
-
-        mutating func endGap(at audioTime: TimeInterval, now: Date) {
-            guard let interruption else { return }
-            // Paused time is absent from the file, so both ends may mark the same audio position: the clock time
-            // says how long it lasted.
-            sidecar.gaps.append(.init(start: interruption.start, end: max(interruption.start, audioTime),
-                                      reason: "Audio session interruption",
-                                      wallSeconds: max(0, now.timeIntervalSince(interruption.began))))
-            self.interruption = nil
-        }
-    }
-
-    private(set) var starting = false
-    private(set) var problem: String?
+    var starting: Bool { capture.starting }
+    var problem: String? { claimProblem ?? capture.problem }
     /// A recording stopped early and the operator has not opened Meetings since: the chat keeps a banner for it.
     private(set) var problemUnseen = false
-    private var recording: Recording?
-    var started: Date? { recording?.sidecar.started }
-    var interrupted: Bool { recording?.interruption != nil }
+    private var claimProblem: String?
+    var started: Date? { capture.started }
+    var interrupted: Bool { capture.interrupted }
     /// The microphone's level while recording (0–1), polled by the meter.
-    var level: Float { recording == nil ? 0 : audio.level }
+    var level: Float { capture.level }
 
     private(set) var uploader: MeetingUploader?
     private(set) var uploadProblem: String?
@@ -77,164 +32,80 @@ final class IOSMeetingRecorder {
 
     /// Recordings are IMA4 in CAF, which survives the app being ended mid-recording; .m4a files from older builds
     /// are still sent.
-    static let recordingExtension = "caf"
+    static let recordingExtension = DeviceMeetingCapture.recordingExtension
     static let audioExtensions: Set<String> = ["caf", "m4a"]
     static let recordingSettings: [String: Any] = [
         AVFormatIDKey: kAudioFormatAppleIMA4, AVSampleRateKey: 24_000, AVNumberOfChannelsKey: 1
     ]
 
-    @ObservationIgnored private let audio: any IOSMeetingAudio
+    @ObservationIgnored private let capture: DeviceMeetingCapture
     @ObservationIgnored private let audioUse: IOSAudioUse
-    @ObservationIgnored private let folder: URL
+    nonisolated static let folder = DeviceMeetingCapture.folder
+    @ObservationIgnored let folder: URL
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let device: @MainActor () -> String
-    @ObservationIgnored private let interruptionLimit: Duration
-    @ObservationIgnored private let retryInterval: Duration
     @ObservationIgnored private let notify: @MainActor (String) -> Void
-    @ObservationIgnored private let startActivity: @MainActor (Date) -> (any IOSMeetingActivity)?
     @ObservationIgnored private var activity: (any IOSMeetingActivity)?
     /// The activity just ended, until its end has reached the system.
     @ObservationIgnored private var endingActivity: (any IOSMeetingActivity)?
-    @ObservationIgnored private var interruptionTask: Task<Void, Never>?
     @ObservationIgnored private var client: APIClient?
+    @ObservationIgnored private let transfer: MeetingTransfer?
+    /// Asks iOS for time to run until the closure it returns is called: an upload pass may go on after the app left the
+    /// screen, or start without it.
+    @ObservationIgnored private let holdAwake: @MainActor () -> (@MainActor () -> Void)
     @ObservationIgnored private var foreground = false
     @ObservationIgnored private var scanRequested = false
     @ObservationIgnored private(set) var uploadTask: Task<Void, Never>?
 
     init(audio: any IOSMeetingAudio, audioUse: IOSAudioUse,
-         folder: URL = URL.applicationSupportDirectory.appending(path: "SHAFT/Meetings", directoryHint: .isDirectory),
+         folder: URL = IOSMeetingRecorder.folder,
          now: @escaping @MainActor () -> Date = { Date() }, device: @escaping @MainActor () -> String,
          interruptionLimit: Duration = .seconds(3 * 3600), retryInterval: Duration = .seconds(1),
+         transfer: MeetingTransfer? = nil, holdAwake: @escaping @MainActor () -> (@MainActor () -> Void) = { {} },
          notify: @escaping @MainActor (String) -> Void = IOSMeetingRecorder.postNotification,
          startActivity: @escaping @MainActor (Date) -> (any IOSMeetingActivity)? = { _ in nil }) {
         self.notify = notify
-        self.startActivity = startActivity
-        self.audio = audio
+        self.transfer = transfer
+        self.holdAwake = holdAwake
         self.audioUse = audioUse
         self.folder = folder
         self.now = now
         self.device = device
-        self.interruptionLimit = interruptionLimit
-        self.retryInterval = retryInterval
-        audio.onEvent = { [weak self] in self?.handle($0) }
+        capture = DeviceMeetingCapture(audio: audio, folder: folder, now: now,
+                                       interruptionLimit: interruptionLimit, retryInterval: retryInterval)
+        capture.onStart = { [weak self] date in self?.activity = startActivity(date) }
+        capture.onInterruption = { [weak self] in self?.activity?.setInterrupted($0) }
+        capture.onFinish = { [weak self] _, sidecar, problem in
+            self?.finished(sidecar, problem: problem)
+        }
     }
 
     func start() async {
-        guard recording == nil, !starting else { return }
+        guard started == nil, !starting else { return }
         guard audioUse.claim(.meeting) else {
-            problem = switch audioUse.owner {
+            claimProblem = switch audioUse.owner {
             case .readAloud: "Read-aloud is still stopping. Tap Record again in a moment."
             case .dictation: "Stop dictating before recording a meeting."
             default: "End voice mode before recording a meeting."
             }
             return
         }
-        starting = true
-        problem = nil
+        claimProblem = nil
         problemUnseen = false
-        defer {
-            starting = false
-            if recording == nil { audioUse.release(.meeting) }
-        }
-        guard await audio.requestPermission() else {
-            problem = "Microphone access is off. Allow SHAFT to use the microphone in Settings."
-            return
-        }
-        let file = folder.appendingPathComponent("\(Self.stamp.string(from: now()))-\(UUID().uuidString.prefix(8).lowercased()).\(Self.recordingExtension)")
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let input = try audio.start(at: file)
-            let started = now()
-            recording = Recording(file: file, sidecar: Sidecar(started: started, mode: "inperson", inputDevice: input))
-            activity = startActivity(started)
-        } catch {
-            audio.stop()
-            try? FileManager.default.removeItem(at: file)
-            problem = "Could not start recording. \(error.localizedDescription)"
-        }
+        await capture.start()
+        if started == nil { audioUse.release(.meeting) }
     }
 
-    func stop() {
-        finish()
-    }
+    func stop() { capture.stop() }
 
-    var uploadsInForeground: Bool { foreground }
-
-    private func handle(_ event: IOSMeetingAudioEvent) {
-        guard var recording else { return }
-        switch event {
-        case .interrupted:
-            guard !interrupted else { return }
-            // A phone call holds the microphone for as long as it lasts: wait for it (review 2026-11-27: after 30 s
-            // the rest of the meeting was not recorded), up to the limit.
-            recording.interruption = (audio.currentTime, ContinuousClock.now + interruptionLimit, now())
-            self.recording = recording
-            audio.pause()
-            activity?.setInterrupted(true)
-            interruptionTask = Task { [weak self, retryInterval] in
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: retryInterval) } catch { return }
-                    guard let self else { return }
-                    self.tryResume()
-                }
-            }
-        case .interruptionEnded(let shouldResume):
-            if shouldResume { tryResume() }
-        case .routeChanged(let input, let stillRecording):
-            let time = max(audio.currentTime, recording.interruption?.start ?? 0)
-            let note = "Audio input disconnected. Current input: \(input)."
-            recording.sidecar.inputDevice = input
-            recording.sidecar.gaps.append(.init(start: time, end: time, reason: note))
-            recording.sidecar.problems.append(note)
-            self.recording = recording
-            if stillRecording { problem = note }
-            else { finish(problem: "The microphone stopped recording after the input changed.") }
-        case .failed(let problem):
-            finish(problem: problem)
-        }
-    }
-
-    private func tryResume() {
-        guard var recording, let interruption = recording.interruption else { return }
-        // Past the limit the meeting is over, even if the microphone is free again (review 2026-11-27: an app
-        // suspended for hours resumed the old meeting when brought back).
-        guard ContinuousClock.now < interruption.deadline else {
-            finish(problem: "The microphone could not resume recording after an audio interruption.")
-            return
-        }
-        guard (try? audio.resume()) == true else { return }
-        recording.endGap(at: audio.currentTime, now: now())
-        self.recording = recording
-        activity?.setInterrupted(false)
-        interruptionTask?.cancel()
-        interruptionTask = nil
-    }
-
-    private func finish(problem failure: String? = nil) {
-        guard var recording else { return }
-        let ended = now()
-        recording.endGap(at: audio.currentTime, now: ended)
-        interruptionTask?.cancel()
-        interruptionTask = nil
-        audio.stop()
+    private func finished(_ sidecar: MeetingSidecar, problem stoppedEarly: String?) {
         audioUse.release(.meeting)
-        self.recording = nil
-        recording.sidecar.ended = ended
-        if let failure { recording.sidecar.problems.append(failure) }
-        problem = failure.map { "Recording stopped early. \($0)" }
-        activity?.end(at: ended, problem: problem)
+        activity?.end(at: sidecar.ended ?? now(), problem: stoppedEarly)
         endingActivity = activity
         activity = nil
-        if let problem {
+        if let stoppedEarly {
             problemUnseen = true
-            if !foreground { notify(problem) }
-        }
-
-        do {
-            try Self.save(recording.sidecar, for: recording.file)
-        } catch {
-            problem = [problem, "Could not save recording details. \(error.localizedDescription)"]
-                .compactMap { $0 }.joined(separator: " ")
+            if !foreground { notify(stoppedEarly) }
         }
         if client == nil { uploadProblem = "Pair with SHAFT to send this recording." }
         requestUpload()
@@ -244,7 +115,7 @@ final class IOSMeetingRecorder {
     func deleteDamaged(_ file: URL) {
         guard damagedRecordings.contains(file) else { return }
         try? FileManager.default.removeItem(at: file)
-        try? FileManager.default.removeItem(at: Self.sidecarURL(file))
+        try? FileManager.default.removeItem(at: MeetingSidecar.url(for: file))
         damagedRecordings.removeAll { $0 == file }
     }
 
@@ -269,24 +140,44 @@ final class IOSMeetingRecorder {
                                                                      content: content, trigger: nil))
     }
 
+    /// Leaving the screen stops nothing: iOS goes on with the chunks it was given (MeetingTransfer).
     func updateUploadContext(foreground: Bool, client: APIClient?) {
-        if !foreground || self.client !== client {
+        let returned = foreground && !self.foreground
+        self.foreground = foreground
+        transfer?.active = foreground
+        if returned { capture.tryResume() }
+        if use(client) || returned { requestUpload() }
+    }
+
+    /// Send what is saved, and return when nothing is left to do: a recording came from the watch, or iOS finished
+    /// sending chunks. Either can start the app with no scene to give it its client.
+    func upload(client: APIClient) async {
+        _ = use(client)
+        requestUpload()
+        while let pass = uploadTask { await pass.value }
+    }
+
+    /// Another client is another pairing: what is on its way to the old one stops. True when it changed.
+    private func use(_ client: APIClient?) -> Bool {
+        guard self.client !== client else { return false }
+        if self.client != nil {
             scanRequested = false
             uploadTask?.cancel()
+            if let transfer { Task { await transfer.cancelAll() } }
         }
-        if foreground, !self.foreground { tryResume() }
-        self.foreground = foreground
         self.client = client
-        requestUpload()
+        return true
     }
 
     private func requestUpload() {
-        guard foreground else { return }
         scanRequested = true
         guard uploadTask == nil else { return }
         uploadTask = Task {
+            let release = holdAwake()
+            transfer?.passStarted()
             defer {
                 uploadTask = nil
+                release()
                 if scanRequested { requestUpload() }
             }
             while scanRequested, !Task.isCancelled {
@@ -309,13 +200,13 @@ final class IOSMeetingRecorder {
             try? MeetingUploader.pruneUploaded(in: folder)
             if client != nil { uploadProblem = nil }
             var damaged: [URL] = []
-            var pending: [(URL, Sidecar)] = []
+            var pending: [(URL, MeetingSidecar)] = []
             for file in files {
                 try Task.checkCancellation()
-                guard file != recording?.file else { continue }
+                guard file != capture.file else { continue }
                 guard manager.fileExists(atPath: file.path) else {
                     // pruneUploaded owns the audio and upload record. The app owns the sidecar.
-                    try? manager.removeItem(at: Self.sidecarURL(file))
+                    try? manager.removeItem(at: MeetingSidecar.url(for: file))
                     continue
                 }
                 guard let sidecar = try finishedSidecar(for: file) else {
@@ -334,25 +225,22 @@ final class IOSMeetingRecorder {
         } catch where !Task.isCancelled {
             uploadProblem = "Could not read saved recordings. \(error.localizedDescription)"
         } catch {
-            // The next foreground pass resumes from the uploader's saved chunk indices.
+            // The next pass resumes from the uploader's saved chunk indices.
         }
     }
 
-    private func finishedSidecar(for file: URL) throws -> Sidecar? {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let data = try? Data(contentsOf: Self.sidecarURL(file))
-        let existing = data.flatMap { try? decoder.decode(Sidecar.self, from: $0) }
+    private func finishedSidecar(for file: URL) throws -> MeetingSidecar? {
+        let existing = try? MeetingSidecar.read(for: file)
         if let existing, existing.ended != nil { return existing }
         try? MeetingFiles.trimPartialPacket(of: file)
         guard let duration = try? Self.playableDuration(of: file) else { return nil }
         let dates = try? file.resourceValues(forKeys: [.creationDateKey])
         let started = existing?.started ?? dates?.creationDate ?? now()
-        var recovered = existing ?? Sidecar(started: started, mode: "inperson", inputDevice: "Microphone")
+        var recovered = existing ?? MeetingSidecar(started: started, mode: "inperson", inputDevice: "Microphone")
         recovered.ended = started.addingTimeInterval(duration)
         recovered.duration = duration
         recovered.problems.append("The app stopped before the recording ended.")
-        try Self.save(recovered, for: file)
+        try recovered.save(for: file)
         return recovered
     }
 
@@ -368,15 +256,9 @@ final class IOSMeetingRecorder {
         return buffer.frameLength > 0 ? duration : nil
     }
 
-    private static func save(_ sidecar: Sidecar, for file: URL) throws {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(sidecar).write(to: sidecarURL(file), options: .atomic)
-    }
-
-    private func send(_ file: URL, sidecar: Sidecar, client: APIClient) async {
+    private func send(_ file: URL, sidecar: MeetingSidecar, client: APIClient) async {
         let started = sidecar.started
-        let uploader = MeetingUploader(client: client, audioURL: file)
+        let uploader = MeetingUploader(client: client, audioURL: file, transfer: transfer)
         self.uploader = uploader
         defer { self.uploader = nil }
         let aliases = try? await client.meetingAccountAliases()
@@ -384,9 +266,9 @@ final class IOSMeetingRecorder {
         let account = aliases?.count == 1 ? aliases?.first : nil
         let create = MeetingCreate(title: "",  // the server names it from the calendar, else by date
                                    mode: "inperson", started: started, ended: sidecar.ended,
-                                   device: device(), ext: file.pathExtension, account: account)
+                                   device: sidecar.device ?? device(), ext: file.pathExtension, account: account)
         do {
-            try await uploader.upload(create, sidecarJSON: Data(contentsOf: Self.sidecarURL(file)))
+            try await uploader.upload(create, sidecarJSON: Data(contentsOf: MeetingSidecar.url(for: file)))
         } catch {
             uploadProblem = "Could not read recording details. \(error.localizedDescription)"
             return
@@ -397,15 +279,4 @@ final class IOSMeetingRecorder {
         default: break
         }
     }
-
-    private static func sidecarURL(_ file: URL) -> URL {
-        file.deletingPathExtension().appendingPathExtension("json")
-    }
-
-    private static let stamp: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd'T'HH-mm-ss"
-        return formatter
-    }()
 }

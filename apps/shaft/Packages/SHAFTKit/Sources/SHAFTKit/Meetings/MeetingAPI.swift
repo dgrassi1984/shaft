@@ -6,15 +6,23 @@ public extension APIClient {
     }
 
     func putMeetingChunk(_ id: String, index: Int, data: Data) async throws -> [Int] {
-        let path = "/app/v1/meetings/\(id)/chunk/\(index)"
-        var request = makeRequest("PUT", path)
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        request.setValue(String(data.count), forHTTPHeaderField: "Content-Length")
+        let path = Self.chunkPath(id, index)
+        var request = meetingChunkRequest(id, index: index, length: data.count)
         request.httpBody = data
         let (body, _) = try await send(request, path: path)
         let result: MeetingChunkReceipt = try Self.decode(body, path: path)
         return result.received
     }
+
+    /// `putMeetingChunk` without its body, for an upload from a file (MeetingTransfer).
+    internal func meetingChunkRequest(_ id: String, index: Int, length: Int) -> URLRequest {
+        var request = makeRequest("PUT", Self.chunkPath(id, index))
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue(String(length), forHTTPHeaderField: "Content-Length")
+        return request
+    }
+
+    private static func chunkPath(_ id: String, _ index: Int) -> String { "/app/v1/meetings/\(id)/chunk/\(index)" }
 
     func meetingUploadStatus(_ id: String) async throws -> UploadStatus {
         try await get("/app/v1/meetings/\(id)/upload")

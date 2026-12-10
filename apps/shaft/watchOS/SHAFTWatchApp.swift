@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// The Apple Watch app: talk to an instance from the wrist. It reaches the server only through the iPhone app
-/// (iOS/WatchRelay.swift), which holds the pairing.
+/// Records meetings and talks to instances from the wrist. The iPhone app holds the server pairing.
 @main
 struct SHAFTWatchApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model = WatchModel()
 
     var body: some Scene {
@@ -11,6 +11,13 @@ struct SHAFTWatchApp: App {
             InstanceListView()
                 .environment(model)
                 .task { model.activate() }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    guard phase == .active else { return }
+                    model.meetings.becameActive()
+                    #if DEBUG
+                    Task { await model.runDevRecordingIfAsked() }
+                    #endif
+                }
         }
     }
 }
