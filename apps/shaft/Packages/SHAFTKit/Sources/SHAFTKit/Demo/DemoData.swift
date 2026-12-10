@@ -85,6 +85,17 @@ enum DemoData {
          "re": NSNull(), "rating": NSNull()]
     }
 
+    private static func readingCard(at: Date) -> [String: Any] {
+        ["id": "demo-books", "title": "Weekend reading", "body": """
+         | Book | Author |
+         | --- | --- |
+         | The Glass Orchard | Mira Crane |
+         | A Map of Quiet Rivers | Julian Reed |
+         | The Lantern Index | Nell Vale |
+         """, "open": "", "rev": 1, "created": stamp(at), "updated": stamp(at),
+         "state": "active", "closed_by": NSNull(), "closed_at": NSNull()]
+    }
+
     static func feed(_ name: String, cid: String, title: String, at: Date) -> [String: Any] {
         let items: [[String: Any]]
         if name == "wisp" {
@@ -109,7 +120,9 @@ enum DemoData {
         }
         return ["instance": name, "partial": false, "version": "1", "live": "", "reply": NSNull(),
                 "chat": ["id": cid, "title": title, "state": "idle", "created": stamp(at.addingTimeInterval(-1200)), "ended": NSNull()],
-                "archived": false, "earlier": 0, "items": items, "queued": [], "pending_feedback": [],
+                "archived": false, "earlier": 0, "items": items,
+                "cards": name == "wisp" && cid == "wisp-chat" ? [readingCard(at: at.addingTimeInterval(-240))] : [],
+                "queued": [], "pending_feedback": [],
                 "pending_edits": [], "mids": items.compactMap { $0["mid"] as? String }, "last": stamp(at.addingTimeInterval(-180)),
                 "can_stop": false, "can_end": true, "can_clear": true]
     }

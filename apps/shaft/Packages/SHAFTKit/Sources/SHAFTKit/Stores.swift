@@ -635,6 +635,9 @@ public final class ChatStore {
     /// A folder from the composer's Folder… is being shared or looked up: its mention is not in the draft yet.
     public private(set) var sharingFolders = false
 
+    private var pendingCards: [String: PinnedCard] = [:]
+    private var confirmedCards: [String: PinnedCard] = [:]
+
     @ObservationIgnored private weak var owner: InstancesStore?
     @ObservationIgnored private let watchFlag = WatchFlag()
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -676,6 +679,36 @@ public final class ChatStore {
     }
 
     public var content: FeedContent? { feed?.content }
+
+    public var activeCards: [PinnedCard] { cards.filter { $0.state == "active" } }
+
+    public var closedCards: [PinnedCard] {
+        let closed = cards.filter { $0.state == "closed" }.sorted {
+            ($0.closedAt ?? $0.updated) > ($1.closedAt ?? $1.updated)
+        }
+        return Array(closed.prefix(10))
+    }
+
+    private var cards: [PinnedCard] {
+        var cards = content?.cards ?? []
+        for confirmed in confirmedCards.values {
+            if let index = cards.firstIndex(where: { $0.id == confirmed.id }) {
+                cards[index] = confirmed
+            } else {
+                cards.append(confirmed)
+            }
+        }
+        for pending in pendingCards.values {
+            if let index = cards.firstIndex(where: { $0.id == pending.id }) {
+                cards[index].state = pending.state
+                cards[index].closedBy = pending.closedBy
+                cards[index].closedAt = pending.closedAt
+            } else {
+                cards.append(pending)
+            }
+        }
+        return cards
+    }
 
     /// Whether the chat is on screen now (`watch`, §4): false while a sheet covers it. Read at each request; use
     /// `setWatching` to have the change reach the server at once.
@@ -743,6 +776,12 @@ public final class ChatStore {
         case .feed(let feed):
             let moved = self.feed != nil && self.feed?.version != feed.version
             self.feed = feed
+            // The poll can deliver a snapshot taken before the POST completed.
+            if let cards = feed.content?.cards, !confirmedCards.isEmpty {
+                confirmedCards = confirmedCards.filter { id, confirmed in
+                    cards.contains { $0.id == id && $0.rev < confirmed.rev }
+                }
+            }
             connection = .live
             if let mids = feed.content?.mids, !isEarlier {
                 owner?.outbox.reconcile(instance: instance, mids: mids)
@@ -934,7 +973,14 @@ public final class ChatStore {
     /// A ↩ Reply card: `quote` with an empty answer (`doc`: the document it came from). Returns its index.
     @discardableResult
     public func addQuote(_ quote: String, doc: String = "") -> Int {
-        draft.quotes.append(Quote(quote: quote, doc: doc))
+        addQuote(quote, doc: doc, card: nil)
+    }
+
+    @discardableResult
+    public func addQuote(_ quote: String, doc: String = "", card: String?) -> Int {
+        var entry = Quote(quote: quote, doc: doc)
+        entry.card = card
+        draft.quotes.append(entry)
         return draft.quotes.count - 1
     }
 
@@ -998,6 +1044,37 @@ public final class ChatStore {
     }
 
     // MARK: Actions (§7)
+
+    public func closeCard(_ id: String) async {
+        await setCardClosed(id, closed: true)
+    }
+
+    public func reopenCard(_ id: String) async {
+        await setCardClosed(id, closed: false)
+    }
+
+    private func setCardClosed(_ id: String, closed: Bool) async {
+        guard !isEarlier, let client, let chatID, pendingCards[id] == nil,
+              var card = cards.first(where: { $0.id == id && $0.state == (closed ? "active" : "closed") }) else { return }
+        card.state = closed ? "closed" : "active"
+        card.closedBy = closed ? "operator" : nil
+        card.closedAt = closed ? Date() : nil
+        pendingCards[id] = card
+        defer { pendingCards[id] = nil }
+        do {
+            let confirmed = try await client.setCardClosed(instance, cid: chatID, id: id, closed: closed)
+            let feedRevision = content?.cards.first { $0.id == id }?.rev
+            let feedHasChange = feedRevision.map { $0 >= confirmed.rev } ?? false
+            confirmedCards[id] = feedHasChange ? nil : confirmed
+            said = nil
+            actionError = nil
+            reconnectIfWaiting()
+        } catch {
+            guard let error = APIError.from(error) else { return }
+            actionError = error
+            owner?.report(error)
+        }
+    }
 
     public func unqueue(_ mid: String) async {
         let name = instance
