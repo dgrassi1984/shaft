@@ -237,7 +237,10 @@ def status() -> dict[str, str]:
     """What each app's history needs before it can be read. Never a prompt, and never an exception."""
     try:
         found = json.loads(call("status"))
-        return {app: str(found[app]) for app in ("signal", "whatsapp")}
+        states = {app: str(found[app]) for app in ("signal", "whatsapp")}
+        if any(state.startswith("needs-") for state in states.values()):
+            close()      # macOS remembers a refusal for the process it was given to: the next look asks anew
+        return states
     except ReaderError as e:
         return {app: e.code for app in ("signal", "whatsapp")}
     except (ValueError, KeyError, TypeError):

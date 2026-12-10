@@ -678,6 +678,20 @@ for line in sys.stdin:
         self.assertIn("Full Disk Access", str(e.exception))
         self.assertNotEqual(json.loads(self.ask())["pid"], first)
 
+    def test_a_permission_given_since_is_seen_at_the_next_look(self):
+        """macOS refuses a process for its whole life: a status kept by one reader showed WhatsApp as missing Full Disk
+        Access long after it was given (2026-12-10)."""
+        exe = self.app / "Contents/MacOS/SHAFT"
+        exe.write_text(exe.read_text().replace('    body = (b"z"', """    if r["op"] == "status":
+        given = os.path.exists(sys.argv[0] + ".given") if "known" not in globals() else known
+        known = given
+        body = json.dumps({"signal": "ready", "whatsapp": "ready" if given else "needs-disk-access"}).encode()
+        sys.stdout.buffer.write(json.dumps({"ok": True, "bytes": len(body)}).encode() + b"\\n" + body); sys.stdout.buffer.flush(); continue
+    body = (b"z\""""))
+        self.assertEqual(messages_reader.status()["whatsapp"], "needs-disk-access")
+        exe.with_name("SHAFT.given").write_text("")
+        self.assertEqual(messages_reader.status()["whatsapp"], "ready")
+
     def test_a_silent_reader_is_stopped(self):
         with self.assertRaises(messages_reader.ReaderError) as e:
             self.ask("hang", timeout=0.3)

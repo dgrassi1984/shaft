@@ -860,6 +860,9 @@ private struct MessengerAccountAccess: View {
     let setGrants: ([AccessGrant]) -> Void
     let refresh: () async throws -> Bool
 
+    /// Years of conversations can be many hundreds: the recent ones, then the search.
+    private static let shownAtOnce = 30
+
     @State private var chats: [MessengerChats.Chat]?
     @State private var error: String?
     @State private var query = ""
@@ -916,8 +919,12 @@ private struct MessengerAccountAccess: View {
         ForEach(unlisted) { chat in
             chatToggle(id: chat.id, name: chat.name, symbol: "bubble.left", last: nil)
         }
-        ForEach(shown.filter { !granted.contains($0.id) }) { chat in
+        let others = shown.filter { !granted.contains($0.id) }
+        ForEach(others.prefix(Self.shownAtOnce)) { chat in
             chatToggle(chat)
+        }
+        if others.count > Self.shownAtOnce {
+            AccessNote("\(others.count - Self.shownAtOnce) more: search by name to find them.")
         }
     }
 
