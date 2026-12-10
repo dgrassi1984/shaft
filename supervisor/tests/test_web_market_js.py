@@ -1,5 +1,4 @@
 """PWA market correctness regressions, running the shipped handlers in Node."""
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -7,13 +6,12 @@ from pathlib import Path
 from supervisor import web_pages
 from supervisor.tests.test_web_review_js import function
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
-NODE = shutil.which("node")
 STATIC = Path(__file__).resolve().parents[1] / "web_static"
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class MarketJsTest(unittest.TestCase):
     def node(self, script, source):
         result = subprocess.run([NODE, "-e", script, source], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)

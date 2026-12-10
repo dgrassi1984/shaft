@@ -386,6 +386,10 @@ class StageTimedOut(Exception):
         self.stage, self.seconds, self.tail = stage, seconds, tail
 
 
+class _SharedLockTimedOut(StageTimedOut):
+    """The shared part could not start within the limit."""
+
+
 STOP_GRACE_S = 2   # how long a timed-out stage has to exit on SIGTERM before its whole process group is killed
 
 
@@ -518,6 +522,13 @@ def _python_id() -> str:
     return f"{real}:{st.st_size}:{st.st_mtime_ns}"
 
 
+def _test_env() -> dict[str, str]:
+    """Keep the caller's tool search path and drop settings specific to how it launched SHAFT."""
+    from .gate_suite import CALLER_ENV, UNDER_TEST
+
+    return {k: v for k, v in os.environ.items() if k not in CALLER_ENV and k != UNDER_TEST}
+
+
 def _env_id(env: dict) -> str:
     """The settings the tests see (SHAFT_*), not the instance the gate checks: one digest."""
     import hashlib
@@ -580,8 +591,8 @@ def _shared_lock(tree: Path, timeout_s: int, stage: str):
                 break
             except BlockingIOError:
                 if time.monotonic() > deadline:
-                    raise StageTimedOut(stage, timeout_s, "waiting for another gate's run of the shared part on "
-                                                          "this commit\n") from None
+                    raise _SharedLockTimedOut(stage, timeout_s, "waiting for another gate's run of the shared part on "
+                                                                "this commit\n") from None
                 time.sleep(0.2)
         yield
 
@@ -682,7 +693,8 @@ def _part(part: str, tree: Path, env: dict, timeout_s: int, label: str) -> tuple
     # The cut section is for the failures: the timings line (kilobytes of test names) stays in the full log only.
     err = "".join(l for l in p.stderr.splitlines(keepends=True) if not l.startswith(gate_suite.TIMES))
     section = head + _test_output(err)
-    return ok, section, p.stderr, (r["tests_run"] if r is not None else None), seconds
+    reported = r is not None and r["part"] == part and p.returncode == (0 if r["ok"] else 1)
+    return ok, section, p.stderr, (r["tests_run"] if reported else None), seconds
 
 
 def _log(msg: str) -> None:
@@ -697,7 +709,8 @@ def _log(msg: str) -> None:
 
 def _shared_part(tree: Path, label: str, env: dict, timeout_s: int, max_age_s: float) -> tuple[bool, str, str, bool]:
     """The shared part, under the commit's lock: from a record of this key no older than `max_age_s`, else run, and
-    recorded when it passes with tests run. (passed, section, whole stderr, whether it ran now)."""
+    recorded when it passes with tests run. (passed, section, whole stderr, whether tests failed without runner
+    errors)."""
     key = shared_key(tree, env)
     with _shared_lock(tree, timeout_s, f"supervisor invariants ({label}), shared part"):
         if (rec := recorded_pass(tree, key, max_age_s)):
@@ -718,7 +731,9 @@ def _shared_part(tree: Path, label: str, env: dict, timeout_s: int, max_age_s: f
             _log(f"gate: the shared supervisor tests on {label} ran no test: nothing recorded")
         else:   # a pass recorded earlier no longer holds: a failed refresh must not leave it for the gates (Codex, M2)
             record_path(tree, key).unlink(missing_ok=True)
-        return ok, section, full, True
+        # A runner error can accompany ordinary test failures, for example when a worker dies mid-suite.
+        tests_failed = not ok and bool(ran) and not any(line.startswith("gate_suite: ") for line in full.splitlines())
+        return ok, section, full, tests_failed
 
 
 def warm(timeout_s: int = GATE_TIMEOUT_S) -> int:
@@ -732,7 +747,7 @@ def warm(timeout_s: int = GATE_TIMEOUT_S) -> int:
         tree, label = committed_tree()
         if not (tree / SPLIT_RUNNER).is_file():
             raise RuntimeError(f"the committed tree {tree} has no {SPLIT_RUNNER}")
-        env = {k: v for k, v in os.environ.items() if k != "SHAFT_UNDER_TEST"}   # the key gates compute
+        env = _test_env()
         ok, section, full, _ = _shared_part(tree, label, env, shared_limit(timeout_s)[0], WARM_REFRESH_S)
     except StageTimedOut as t:
         _log(f"gate: warm-up of the shared supervisor tests on {label} FAILED: {t}")
@@ -768,7 +783,7 @@ def budget(timeout_s: int = GATE_TIMEOUT_S) -> int:
     tree, label = committed_tree()
     # No instance under test: the invariants then read the tree's template/ and run the template's own cases too (every
     # CONFIDENCE_MODE, TemplateMeasurement), which they skip for an instance (Codex review).
-    env = {k: v for k, v in os.environ.items() if k != "SHAFT_UNDER_TEST"}
+    env = _test_env()
     limit, how, runs = shared_limit(timeout_s)
     print(f"gate budget on {label}: the instance part within {timeout_s // BUDGET_SHARE}s of the {timeout_s}s stage "
           f"limit, the shared part within its limit, no test over {TEST_BUDGET_S}s, {GATE_WORKERS} workers")
@@ -803,28 +818,31 @@ def budget(timeout_s: int = GATE_TIMEOUT_S) -> int:
     return 0 if within else 1
 
 
-def _supervisor_tests(instance_root: Path, tree: Path, label: str,
-                      timeout_s: int) -> tuple[str, str, list[str] | None, list[str] | None, StageTimedOut | None]:
+def _supervisor_tests(
+    instance_root: Path, tree: Path, label: str, timeout_s: int
+) -> tuple[str, str, list[str] | None, list[str] | None, StageTimedOut | None, bool]:
     """The supervisor's own tests against this instance: the shared part from its
     record when this commit's passed already, else run (and recorded when it passes) within shared_limit; then the
     instance part, every time. (the section for the output, the whole output for the kept log, the shared part's
-    failing tests, the instance part's, the shared part's timeout): None for a part that passed, its failing names
-    (maybe none) for one that failed. A shared part out of time says nothing of the change (it never reads it), so
+    failing tests, the instance part's, the shared part's timeout, whether only the shared tests failed or timed out
+    and the instance part ran tests and passed): None for a part that passed, its failing names (maybe none) for one
+    that failed. A shared part out of time says nothing of the change (it never reads it), so
     the checks that do read it still run (#243): their verdict decides whether the change is held or reverted."""
     if not (tree / SPLIT_RUNNER).is_file():
         raise RuntimeError(f"the committed tree {tree} has no {SPLIT_RUNNER}: the supervisor's tests cannot be split")
-    env = {**os.environ, "SHAFT_UNDER_TEST": str(instance_root)}
+    env = {**_test_env(), "SHAFT_UNDER_TEST": str(instance_root)}
     limit, how, _ = shared_limit(timeout_s)
     late = None
     try:
-        shared_ok, shared, shared_full, _ = _shared_part(tree, label, env, limit, TREE_IDLE_S)
+        shared_ok, shared, shared_full, shared_failed = _shared_part(tree, label, env, limit, TREE_IDLE_S)
     except StageTimedOut as t:
         _log(f"gate: {instance_root}: {t} (its limit: {how})")
         late, shared_ok, shared_full = t, True, t.tail
+        shared_failed = not isinstance(t, _SharedLockTimedOut)
         shared = f"-- shared part: {t}; its limit: {how} --\n" + (t.tail + "\n" if t.tail else "")
-    inst_ok, inst, inst_full, _, _ = _part("instance", tree, env, timeout_s, label)
+    inst_ok, inst, inst_full, inst_ran, _ = _part("instance", tree, env, timeout_s, label)
     return (shared + inst, shared_full + inst_full, None if shared_ok else failing_tests(shared_full),
-            None if inst_ok else failing_tests(inst_full), late)
+            None if inst_ok else failing_tests(inst_full), late, shared_failed and inst_ok and bool(inst_ran))
 
 
 def instance_part_failures(instance_root: Path, timeout_s: int = GATE_TIMEOUT_S) -> list[str] | None:
@@ -835,7 +853,7 @@ def instance_part_failures(instance_root: Path, timeout_s: int = GATE_TIMEOUT_S)
         tree, label = committed_tree()
         if not (tree / SPLIT_RUNNER).is_file():
             return None
-        ok, _, full, _, _ = _part("instance", tree, {**os.environ, "SHAFT_UNDER_TEST": str(instance_root)},
+        ok, _, full, _, _ = _part("instance", tree, {**_test_env(), "SHAFT_UNDER_TEST": str(instance_root)},
                                   timeout_s, label)
     except Exception as e:   # StageTimedOut included: no answer, never a guess
         _log(f"gate: the instance part on {instance_root} could not be run for comparison: {type(e).__name__}: {e}")
@@ -854,9 +872,12 @@ class Output(str):
     fails there too is the baseline's). `refused`: profile infrastructure is unavailable; no check failed and the
     caller must leave the change unsettled. `waits`: the only failure was the shared part running out of its limit
     and every check of the change passed — the caller holds the change on the code instead of taking it off (#243).
-    Other failed gates keep nothing."""
+    `shared_only`: shared tests failed or timed out after starting, and all instance-side checks ran and passed.
+    Only the operator's template update uses it. `failed_checks`: all failed checks, for the update's report."""
     refused = False   # profile infrastructure unavailable: leave the change unsettled, never a failed check
     waits = False     # only the shared part's clock failed: hold the change on the code (#243)
+    shared_only = False
+    failed_checks: tuple[str, ...] = ()
     own_only = False  # the instance's own tests are the only check that failed (a template merge compares them, #243)
     own_signatures: dict[str, str] | None = None  # from the original, uncut own-test report
     secret_leak = False  # settlement skips copies of candidate bytes containing credentials
@@ -914,8 +935,8 @@ def own_tests_failures(instance_root: Path, home: Path, env_root: Path, data_roo
         py = pyenv.python(env_root)
         tmp = safe_mkdir(instance_root, ".tmp")
         prof = _test_profile(instance_root, home, env_root, data_root)
-        passed, _, whole = _instance_tests(instance_root, prof, sandbox.agent_env(os.environ, TMPDIR=str(tmp),
-                                                                                  SHAFT_PYTHON=py), py, timeout_s)
+        env = sandbox.agent_env(_test_env(), TMPDIR=str(tmp), SHAFT_PYTHON=py)
+        passed, _, whole = _instance_tests(instance_root, prof, env, py, timeout_s)
     except Exception as e:   # StageTimedOut included: no answer, never a guess
         _log(f"gate: the instance's own tests on {instance_root} could not be run for comparison: "
              f"{type(e).__name__}: {e}")
@@ -1018,6 +1039,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
     full: list[str] = []   # each stage uncut, in step with outputs, kept in a file when the gate fails (keep_log)
     baseline: list[str] = []      # the supervisor's side failed: why, one line each
     shared_late = False           # the shared part ran out of its limit (#243)
+    shared_only = False           # the shared part alone failed, and the instance part passed
     candidate: list[str] = []     # a check that reads the change failed: which
     failing: list[str] = []
     recheck: list[str] = []
@@ -1043,7 +1065,8 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
         tmp = safe_mkdir(instance_root, ".tmp")       # UnsafePath when the instance made .tmp a link: a failed gate
         step = "the gate"
         prof = _test_profile(instance_root, home, env_root, data_root)
-        section, sup_full, shared_bad, inst_bad, late = _supervisor_tests(instance_root, tree, label, timeout_s)
+        section, sup_full, shared_bad, inst_bad, late, shared_only = _supervisor_tests(
+            instance_root, tree, label, timeout_s)
         outputs.append(f"== supervisor invariants ({label}) ==\n" + section)
         full.append(f"== supervisor invariants ({label}) ==\n" + sup_full)
         if late is not None:   # the shared part's clock: the supervisor's side, never the change's (#243)
@@ -1059,7 +1082,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
             recheck = inst_bad
         ok &= shared_bad is None and inst_bad is None
 
-        env = sandbox.agent_env(os.environ, TMPDIR=str(tmp), SHAFT_PYTHON=py)
+        env = sandbox.agent_env(_test_env(), TMPDIR=str(tmp), SHAFT_PYTHON=py)
         if (instance_root / "plugins").is_dir():
             plug = _stage("plugins", sandbox.wrap(prof, [py, "-E", "-s", "-m", "shaft.plugin_runner", "--check"]),
                           min(PLUGIN_CHECK_S, timeout_s), cwd=instance_root, env=env)
@@ -1114,6 +1137,10 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
     out = Output("\n".join(outputs), cause, "; ".join(candidate or baseline), list(dict.fromkeys(failing)),
                  recheck if only_recheck else ())
     out.waits = shared_late and len(baseline) == 1 and not candidate
+    # One baseline line is the shared part's own: an error of the gate after it adds another, a failed check of the
+    # instance a candidate.
+    out.shared_only = shared_only and len(baseline) == 1 and not candidate
+    out.failed_checks = (*candidate, *baseline)
     out.own_only = candidate == ["my own tests fail"] and not baseline
     if out.own_only:
         out.own_signatures = _comparison_signatures(whole)

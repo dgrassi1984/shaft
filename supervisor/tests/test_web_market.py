@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -10,9 +9,8 @@ from pathlib import Path
 from supervisor import web_actions, web_pages, web_views
 from supervisor.tests.test_web_touch import CSS, JS, block
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
-NODE = shutil.which("node")
 PHONE = "(max-width: 720px), (pointer: coarse) and (max-height: 520px)"
 LIVE = {"name": "wisp", "model": "m", "state": "idle"}
 
@@ -105,7 +103,7 @@ class ComposerTest(unittest.TestCase):
         self.assertIn('<div class="emptychat" data-k="empty"><p class="big">Chat with wisp</p>', page)
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class LongPressTest(unittest.TestCase):
     """The send arrow's long press: a tap opened the menu after sending (found live in the simulator, 2026-10-27)."""
     SCRIPT = r'''

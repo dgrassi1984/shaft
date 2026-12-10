@@ -22,6 +22,20 @@ public enum ServiceRestart {
     /// How long (in 1 s tries) the app waits for the restarted web service to answer.
     public static let reconnectTries = 90
 
+    /// The fallback for a local server that predates the restart route. Require its live checkout to match the
+    /// Installer's, just as a new deploy does.
+    public static func restartLocal(installer: Installer, client: APIClient,
+                                    reachable: @MainActor () async -> Bool) async throws -> Bool {
+        guard case .project(let project) = await ServerLocation.of(client),
+              ServerUpdater.same(project, installer.configuration.server.path) else { return false }
+        let telegram = installer.configuration.home
+            .appending(path: "Library/LaunchAgents/com.shaft.telegram.plist")
+        var services = ["api", "scheduler", "web"]
+        if FileManager.default.fileExists(atPath: telegram.path) { services.append("telegram") }
+        try await restart(services, run: { try await installer.shaft($0) }, reachable: reachable)
+        return true
+    }
+
     /// Restart `services` (names from `not_live`), then wait for the web service when it was one of them. `progress`
     /// says what is being done now.
     public static func restart(_ services: [String], run: Run, reachable: @MainActor () async -> Bool,

@@ -494,6 +494,107 @@ class QueuedUpdateTest(UpdateCase):
         self.assertIsNone(core.update_queued("x"))
 
 
+class UpdateSharedFailureTest(UpdateCase):
+    """2026-12-10: a shared SHAFT test failed on one Mac and rolled back every retry of a valid template merge."""
+
+    def setUp(self):
+        import json
+        from unittest import mock
+        from supervisor import gate_suite
+
+        super().setUp()
+        self.gate.stop()
+        gate = self.cli.gate
+        (self.project / gate.SPLIT_RUNNER).parent.mkdir()
+        (self.project / gate.SPLIT_RUNNER).touch()
+        self.enterContext(mock.patch.object(gate, "committed_tree", return_value=(self.project, "example")))
+        self.enterContext(mock.patch.object(gate, "_test_profile", return_value=self.project / "profile"))
+        for folder in ("plugins", "tests"):
+            (self.root / folder).mkdir()
+        self.template_change("template: example")
+        self.before = git(self.root, "rev-parse", "HEAD")
+        self.shared = "ERROR: test_shared (supervisor.tests.test_example.Example.test_shared)"
+        self.failed = {"shared": self.shared}
+
+        def stage(stage, argv, seconds, *, input=None, **_):
+            part = argv[argv.index("supervisor.gate_suite") + 1] if input else stage
+            failure = self.failed.get(part)
+            if isinstance(failure, Exception):
+                raise failure
+            stdout = (gate_suite.REPORT + json.dumps({"part": part, "tests_run": 1, "ok": not failure,
+                                                     "nonce": input.strip()}) if input else "")
+            return subprocess.CompletedProcess(argv, int(bool(failure)), stdout,
+                                               (failure + "\n" if failure else "") + "x" * 1000)
+
+        self.enterContext(mock.patch.object(gate, "_stage", side_effect=stage))
+
+    def test_shared_failure_keeps_the_merge_and_names_the_test_and_log(self):
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertNotEqual(git(self.root, "rev-parse", "HEAD"), self.before)
+        self.assertIn("1 shared SHAFT test fails on this Mac", out)
+        self.assertIn(self.shared.removeprefix("ERROR: "), out)
+        path, = (self.project / ".supervisor" / "gate-logs").glob("*.log")
+        self.assertIn(str(path), out)
+        self.assertIn(self.shared, path.read_text())
+
+    def test_shared_timeout_keeps_the_merge(self):
+        self.failed["shared"] = self.cli.gate.StageTimedOut("shared part", 300)
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertNotEqual(git(self.root, "rev-parse", "HEAD"), self.before)
+        self.assertIn("shared SHAFT tests ran out of time", out)
+
+    def test_shared_failure_with_any_instance_side_failure_rolls_back(self):
+        for part, check in (("instance", "tests that read the instance"), ("plugins", "plugins check"),
+                            ("instance tests", "instance's own tests")):
+            with self.subTest(part=part):
+                self.failed[part] = "FAIL: test_candidate (test_example.Example.test_candidate)"
+                code, out = self.update()
+                failed = self.failed.pop(part)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.before)
+                self.assertIn(check, out.splitlines()[0])
+                self.assertIn(self.shared, out.split("\n" + "x" * 10, 1)[0])
+                if part != "plugins":
+                    self.assertIn(failed, out.split("\n" + "x" * 10, 1)[0])
+
+    def test_a_gate_error_after_a_shared_failure_rolls_back(self):
+        self.failed["plugins"] = OSError("could not start plugins")
+        code, out = self.update()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.before)
+        self.assertIn("the gate itself failed", out.splitlines()[0])
+
+    def test_a_shared_runner_error_with_a_test_failure_rolls_back(self):
+        self.failed["shared"] += "\ngate_suite: a worker died"
+        code, out = self.update()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.before)
+
+    def test_an_instance_without_plugins_or_tests_keeps_the_merge_too(self):
+        """It has no such check to fail: the supervisor's tests that read its code ran and passed."""
+        (self.root / "plugins").rmdir()
+        (self.root / "tests").rmdir()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertNotEqual(git(self.root, "rev-parse", "HEAD"), self.before)
+
+    def test_2026_12_10_deploy_can_receive_a_gate_output_from_the_previous_release(self):
+        from unittest import mock
+
+        class OldOutput(str):
+            cause = "baseline"
+            why = "the shared supervisor tests fail"
+            failing = ("ERROR: test_shared (test_example.Example.test_shared)",)
+
+        with mock.patch.object(self.cli.gate, "run_tests", return_value=(False, OldOutput("test output"))):
+            code, out = self.update()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.before)
+        self.assertIn(OldOutput.failing[0], out)
+
+
 class UpdateKeepsUncommittedWorkTest(UpdateCase):
     """Regression (2026-10-13): a merged template that failed the gate was rolled back with `reset --hard`,
     which also threw away every uncommitted edit in the instance's worktree — wisp and kiln both had an

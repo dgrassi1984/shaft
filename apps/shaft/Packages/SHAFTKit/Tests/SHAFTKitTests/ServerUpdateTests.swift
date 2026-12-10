@@ -296,6 +296,50 @@ struct ServerUpdaterTests {
         #expect(finished == 1)
     }
 
+    /// 2026-12-10: the update could spend minutes in the gate with only "Updating…" on screen.
+    @Test func anUpdateShowsProgressUntilItsStepReports() async throws {
+        try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
+        let shaft = ScriptedShaft([
+            ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.60.0","latest":"v0.61.0","template_tag":true}"#),
+        ])
+        let (output, sink) = AsyncStream<String>.makeStream()
+        let updater = ServerUpdater(repository: repository, checkout: checkout, run: { args, onLine in
+            if args.contains("--check") { return try await shaft.run(args, onLine) }
+            for await line in output { onLine?(line) }
+            return ProcessResult(status: 0, stdout: Data(), stderr: Data())
+        }, locate: { .project(checkout.path) }, verified: SeenCheckout().store, reachable: { true })
+        defer { sink.finish() }
+
+        func waitFor(_ condition: () -> Bool) async throws {
+            for _ in 0..<100 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+
+        updater.checkForUpdate()
+        await updater.finished()
+        updater.update()
+        #expect(updater.runningDetail == "Updating v0.61.0…")
+        let detail = "Updating example (1 of 1) with the new template (about 4 minutes)"
+        let progress = #"{"progress":"update","detail":"\#(detail)"}"#
+        #expect(DeployRow.parse(progress) == nil)
+        sink.yield(progress)
+        try await waitFor { updater.runningDetail == detail }
+        #expect(updater.runningDetail == detail)
+        #expect(updater.rows.isEmpty)
+
+        sink.yield(row("update"))
+        try await waitFor { updater.rows.first?.step == "update" }
+        #expect(updater.phase == .running)
+        #expect(updater.rows.map(\.step) == ["update"])
+        #expect(updater.runningDetail == "Updating v0.61.0…")
+        sink.yield(row("verify"))
+        sink.finish()
+        await updater.finished()
+        #expect(updater.phase == .done)
+    }
+
     @Test func aWaitingServicesStepOffersRetryWithServicesOnly() async {
         let first = allSteps.map { row($0) } + [row("services", detail: "waiting: alpha (1 open conversation)",
                                                     extra: #","waiting":true"#)]

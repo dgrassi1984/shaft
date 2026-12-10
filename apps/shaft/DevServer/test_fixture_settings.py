@@ -110,6 +110,25 @@ class FixtureSettingsTest(unittest.TestCase):
                 self.assertEqual(request("/app/v1/version")[0], 401)   # still the device check first
                 fixture.act(base, web, chat, messages, push, "version", [])
                 self.assertEqual(api("/app/v1/version")["api"], app_api.API_VERSION)
+                restart = "/app/v1/server/restart"
+                self.assertEqual(api(restart)["state"], "idle")
+                accepted = api(restart, "POST")
+                self.assertEqual(accepted["state"], "running")
+                self.assertEqual(api(restart, "POST", expected=409)["error"]["code"], "restarting")
+                done = api(restart)
+                self.assertEqual(done["state"], "done")
+                self.assertNotEqual(done["pid"], accepted["pid"])
+                fixture.act(base, web, chat, messages, push, "server-restart", ["fail", "Fixture failure."])
+                self.assertEqual(api(restart, "POST")["state"], "running")
+                failed = api(restart)
+                self.assertEqual((failed["state"], failed["error"]), ("failed", "Fixture failure."))
+                fixture.act(base, web, chat, messages, push, "server-restart", ["missing"])
+                for method in ("GET", "POST"):
+                    self.assertEqual(api(restart, method, expected=404)["error"]["code"], "not_found")
+                    self.assertEqual(request(restart, method)[0], 401)
+                fixture.act(base, web, chat, messages, push, "server-restart", [])
+                self.assertEqual(api(restart, "POST")["state"], "running")
+                self.assertEqual(api(restart)["state"], "done")
                 # Access › Tailnet hosts and the Supervisor pane: the real verbs on this folder's settings file
                 core.store_secret(core.INSTANCES / "tundra", "lab-readonly", "fixture-not-a-secret", ["lab.tail-net.ts.net"])
                 core.SETTINGS_FILE.write_text(

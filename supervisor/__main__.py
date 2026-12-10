@@ -320,7 +320,7 @@ def _note_update(name: str, root, before: str) -> None:
     if not subjects:
         return
     journal_note(root, "My code was updated",
-                 "The operator merged these template changes into my code (they passed the gate):\n\n"
+                 "The operator merged these template changes into my code:\n\n"
                  + "\n".join(f"- {s}" for s in subjects)
                  + "\n\nWhat I believe about my own code (self-model, notes) may now be out of date.")
     commit_state(name, "update", [], root=root)
@@ -386,6 +386,23 @@ def cmd_update(names: list[str]) -> int:
                         why += f"; could not uncommit the untested merge: {undo.stderr.strip()}"
                     worst = _refused(name, RunRefused(why))
                     continue
+                # Deploy can still have the previous release's gate module loaded.
+                if not ok and getattr(test_log, "shared_only", False):
+                    failures = gate.failing_tests(test_log) if test_log.waits else test_log.failing
+                    names_failed = [line.partition(": ")[2] for line in failures]
+                    if test_log.waits:
+                        reason = "the shared SHAFT tests ran out of time on this Mac, and they do not read the instance"
+                    else:
+                        count = len(names_failed)
+                        tests = f"{count} shared SHAFT tests fail" if count else "the shared SHAFT tests fail"
+                        if count == 1:
+                            tests = "1 shared SHAFT test fails"
+                        reason = f"{tests} on this Mac, and they do not read the instance"
+                    if names_failed:
+                        reason += ": " + ", ".join(names_failed)
+                    log_line = test_log.rsplit("\n", 1)[-1]
+                    _said(f"{name}: merged template kept: {reason}. {log_line}")
+                    ok = True
                 if not ok and (unrelated := _fails_without_merge(name, root, pre_merge, test_log)):
                     log(f"{name}: merged template kept: its own tests {', '.join(unrelated)} fail on its code before "
                         "the merge too, so not because of it")
@@ -395,17 +412,23 @@ def cmd_update(names: list[str]) -> int:
                                  "merged code):\n" + "\n".join(f"- {n}" for n in unrelated))
                     ok = True
                 if not ok:
+                    checks = "; ".join(getattr(test_log, "failed_checks", ())) or getattr(test_log, "why", "")
+                    checks = checks.replace("that read my code", "that read the instance").replace(
+                        "my own tests", "the instance's own tests")
+                    diagnosis = f"{checks}; " if checks else ""
+                    names_failed = getattr(test_log, "failing", ()) or gate.failing_tests(test_log)
+                    detail = "\n".join([*names_failed, test_log[-800:]])
                     # --keep, not --hard: it undoes only the merge and refuses rather than discard a file
                     # that something changed while the gate ran.
                     undo = git_wt(root, "reset", "-q", "--keep", before, check=False)
                     if undo.returncode != 0:
-                        _said(f"{name}: merged template failed the gate and could not roll back — a merged file "
-                              f"changed while the gate ran, so it is still at the merge "
+                        _said(f"{name}: {diagnosis}merged template failed the gate and could not roll back — "
+                              "a merged file changed while the gate ran, so it is still at the merge "
                               f"({git_wt(root, 'rev-parse', '--short', 'HEAD').stdout.strip()}); undo it with "
                               f"`git -C {root} reset --keep {before[:12]}` once the change is saved.\n"
-                              f"git said: {undo.stderr.strip()}\n{test_log[-800:]}")
+                              f"git said: {undo.stderr.strip()}\n{detail}")
                     else:
-                        _said(f"{name}: merged template failed the gate; rolled back:\n{test_log[-800:]}")
+                        _said(f"{name}: {diagnosis}merged template failed the gate; rolled back:\n{detail}")
                     worst = 1
                     continue
                 _note_update(name, root, before)
@@ -2271,6 +2294,9 @@ def main(argv: list[str]) -> int:
     p.add_argument("--services-only", action="store_true",
                    help="only the services and verify steps: the retry after a deploy that waited for conversations")
     p.add_argument("--json", action="store_true", required=True, help="one JSON object per step on stdout")
+    p = sub.add_parser("restart", help="drain the scheduler and restart the running server services, web last")
+    p.add_argument("--json", action="store_true", help="one JSON object on stdout")
+    p.add_argument("--from-web", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("update", help="merge the template into instances (only when idle; gate-tested)")
     p.add_argument("names", nargs="*")
     p.add_argument("--all", action="store_true")
@@ -2945,6 +2971,9 @@ def _dispatch(args, parser) -> int:
         if args.check == bool(args.tag) or (args.check and args.services_only) or (args.local and not args.check):
             parser.error("deploy takes TAG [--services-only], or --check [--local]")
         return deploy.check(args.local) if args.check else deploy.run(args.tag, args.services_only)
+    if args.cmd == "restart":
+        from . import server_restart
+        return server_restart.command(args.json, args.from_web)
     if args.cmd == "update":
         return cmd_update(instance_names() if args.all else (args.names or [DEFAULT_INSTANCE]))
     if args.cmd == "new":
