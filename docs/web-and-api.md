@@ -104,6 +104,25 @@ The web client sends the UTF-8 percent-encoded title in `X-Shaft-Thread-Title`. 
 the talk id and returns `X-Shaft-Talk` on completions. A non-streamed answer also carries `talk_id`, so an idempotent
 replay can return the same header. Cached answers from before this field was added have no talk header.
 `supervisor.web_chat._api_messages` prepends a short system digest of the other open threads in their saved order.
+#### Pinned cards
+
+An instance can keep up to four short Markdown cards pinned at the top of a chat, such as the table of three books a
+search found. Chips under the header name them and one card opens at a time. In a new chat the newest card opens by
+itself on a Mac, a wide iPad and a wide browser window; on a phone it stays a chip, with a dot when it is new or has
+changed. **Reply** quotes the whole card, a selection quotes part of it (**Select text** in the apps), and **×** closes
+it, with Undo. Closed cards can be reopened from the chat's ⋯ menu. Clear conversation closes them; an ended thread
+shows them read-only. Telegram, the watch and CarPlay do not show cards.
+
+`supervisor/pinned_cards.py` keeps them in `.supervisor/web/cards/<chat id>.json`, apart from the chat's own file, which
+only the web service writes. The broker's tools are `card_pin` (create, or replace by the same id), `card_close` and
+`card_list`. In a reply they act on that reply's chat. From a cycle, or for another thread, they name it with
+`conversation`, and the thread must have been read first, as for `send_message` below. A card the operator closed is
+refused to `card_pin` unless it says `reopen`, which is for when the operator asks for it back. Each reply's request
+tells the instance the active cards in full and the last ones the operator closed (`web_chat._pinned_note`), as a
+system message, so no turn or episode keeps an old copy.
+
+#### Reading and answering threads
+
 The broker's `read_thread` tool lists open threads followed by the 20 newest ended threads. With an id, it returns
 that instance's thread as text: the last 12,000 characters, never starting after the operator's latest message, with
 each of the instance's own items cut at 3,000. Trial replays cannot use it.
