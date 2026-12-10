@@ -1,38 +1,148 @@
 import SwiftUI
 
-/// The instances, as the iPhone lists them. Tap one to talk to it.
+/// Record from the wrist or choose an instance to talk to.
 struct InstanceListView: View {
+    private enum Destination: Hashable {
+        case meetings
+        case talk(String)
+    }
+
     @Environment(WatchModel.self) private var model
-    @State private var path: [String] = []
+    @State private var path: [Destination] = []
 
     var body: some View {
         NavigationStack(path: $path) {
-            Group {
-                if model.instances.isEmpty {
-                    VStack(spacing: 8) {
-                        if model.loadingList {
-                            ProgressView()
-                        } else {
-                            Text(model.listProblem ?? "Asking your iPhone…")
-                                .font(.footnote)
-                                .multilineTextAlignment(.center)
-                            Button("Try again") { model.refreshInstances() }
-                        }
+            List {
+                NavigationLink(value: Destination.meetings) {
+                    VStack(alignment: .leading) {
+                        Text("Record Meeting")
+                        MeetingElapsed(meetings: model.meetings)
                     }
-                } else {
-                    List(model.instances, id: \.self) { name in
-                        NavigationLink(name, value: name)
-                    }
+                }
+                ForEach(model.instances, id: \.self) { name in
+                    NavigationLink(name, value: Destination.talk(name))
+                }
+                if model.loadingList {
+                    ProgressView()
+                } else if model.listProblem != nil || model.instances.isEmpty {
+                    Text(model.listProblem ?? "Asking your iPhone…")
+                        .font(.footnote)
+                    Button("Try again") { model.refreshInstances() }
                 }
             }
             .navigationTitle("SHAFT")
-            .navigationDestination(for: String.self) { name in TalkView(instance: name) }
+            .navigationDestination(for: Destination.self) { destination in
+                switch destination {
+                case .meetings: WatchMeetingView()
+                case .talk(let name): TalkView(instance: name)
+                }
+            }
+        }
+        .sheet(isPresented: Binding(get: { model.meetings.offersMicrophone },
+                                    set: { if !$0 { answerMicrophone(allow: false) } })) {
+            ScrollView {
+                VStack(spacing: 10) {
+                    Image(systemName: "mic.fill").font(.title2).foregroundStyle(.red).accessibilityHidden(true)
+                    Text("Record meetings from your wrist").font(.headline)
+                    Text("SHAFT needs the microphone on this watch. It listens only while you record.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("Continue") { answerMicrophone(allow: true) }.buttonStyle(.borderedProminent)
+                    Button("Not Now") { answerMicrophone(allow: false) }
+                }
+                .multilineTextAlignment(.center)
+            }
         }
         #if DEBUG
         .onChange(of: model.devOpen) { _, name in
-            if let name { path = [name] }
+            if let name { path = [.talk(name)] }
+        }
+        .onChange(of: model.devMeetingOpen, initial: true) { _, open in
+            if open { path = [.meetings] }
         }
         #endif
+    }
+
+    private func answerMicrophone(allow: Bool) {
+        guard model.meetings.offersMicrophone else { return }
+        Task { await model.meetings.answerMicrophoneOffer(allow: allow) }
+    }
+}
+
+private struct MeetingElapsed: View {
+    let meetings: WatchMeetings
+
+    var body: some View {
+        if let started = meetings.started {
+            HStack {
+                Image(systemName: "record.circle.fill").foregroundStyle(.red)
+                    .accessibilityHidden(true)
+                Text(started, style: .timer)
+                    .monospacedDigit()
+                    .accessibilityLabel("Recording elapsed time")
+                if meetings.interrupted {
+                    Text("Paused").foregroundStyle(.orange)
+                }
+            }
+            .font(.footnote)
+        }
+    }
+}
+
+private struct WatchMeetingView: View {
+    @Environment(WatchModel.self) private var model
+    @State private var deleting: WatchMeetings.Pending?
+
+    var body: some View {
+        let meetings = model.meetings
+        List {
+            if meetings.started != nil {
+                MeetingElapsed(meetings: meetings)
+                TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                    ProgressView(value: Double(meetings.level)).accessibilityLabel("Microphone level")
+                }
+                Button("Stop", systemImage: "stop.fill", role: .destructive) { meetings.stop() }
+            } else {
+                Button("Record", systemImage: "mic.fill") {
+                    Task { await meetings.start(stopping: model.speaker) }
+                }
+                .disabled(meetings.starting)
+            }
+            Text("Tell the people in the meeting that you are recording.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if let problem = meetings.problem {
+                Text(problem).font(.footnote).foregroundStyle(.orange)
+            }
+            if !meetings.pending.isEmpty {
+                Section("Pending Recordings") {
+                    ForEach(meetings.pending) { item in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(item.started?.formatted(date: .abbreviated, time: .shortened) ?? item.id)
+                                .font(.footnote)
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                switch meetings.state(of: item) {
+                                case .waiting: Text("Waiting for your iPhone.")
+                                case .sending(let progress): ProgressView(value: progress) { Text("Sending…") }
+                                case .delivered: Text("On your iPhone. Open SHAFT there if it stays here.")
+                                case .failed(let message): Text(message).foregroundStyle(.orange)
+                                }
+                            }
+                            .font(.footnote)
+                            Button("Send Again") { meetings.sendAgain(item) }
+                                .disabled(!meetings.canSendAgain(item))
+                            Button("Delete", role: .destructive) { deleting = item }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Meetings")
+        .confirmationDialog("Delete this recording?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), titleVisibility: .visible, presenting: deleting) { item in
+            Button("Delete", role: .destructive) { meetings.delete(item) }
+        }
     }
 }
 
@@ -48,9 +158,13 @@ struct TalkView: View {
                     Label("Talk", systemImage: "mic.fill")
                         .frame(maxWidth: .infinity)
                 } onSubmit: { text in
-                    model.send(text, to: instance)
+                    if !model.meetings.recordingAudio { model.send(text, to: instance) }
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(model.meetings.recordingAudio)
+                if model.meetings.recordingAudio {
+                    Text("Stop recording to talk or play replies.").font(.footnote).foregroundStyle(.secondary)
+                }
                 status
             }
         }
@@ -62,9 +176,9 @@ struct TalkView: View {
     @ViewBuilder private var status: some View {
         switch model.phase(of: instance) {
         case .idle:
-            Text("Tap Talk and speak.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            if !model.meetings.recordingAudio {
+                Text("Tap Talk and speak.").font(.footnote).foregroundStyle(.secondary)
+            }
         case .sending(let text):
             Label("Sending…", systemImage: "arrow.up.circle")
                 .font(.footnote)
@@ -85,6 +199,7 @@ struct TalkView: View {
                 }
             }
             .labelStyle(.iconOnly)
+            .disabled(model.meetings.recordingAudio)
             Text(reply.text.isEmpty ? AttributedString("(no words in the reply)") : reply.screenText)
                 .font(.footnote)
             if let failure = reply.failure {

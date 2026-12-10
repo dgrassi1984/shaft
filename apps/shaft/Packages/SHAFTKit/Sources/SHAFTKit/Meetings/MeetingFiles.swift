@@ -3,7 +3,9 @@ import Foundation
 /// What the recorders share about the files they leave behind (docs/meetings.md).
 public enum MeetingFiles {
     /// A CAF recording cut short ends in an open `data` chunk (size -1) whose last packet may be half written; the
-    /// server's decoder refuses that half packet, so it is cut off. Files that are not such a CAF are left alone.
+    /// server's decoder refuses that half packet, so it is cut off. The chunk then gets its real size: without it the
+    /// decoder also refuses the short last read of a µ-law recording (2026-12-10, the Apple Watch's format). Files that
+    /// are not such a CAF are left alone.
     public static func trimPartialPacket(of file: URL) throws {
         let handle = try FileHandle(forUpdating: file)
         defer { try? handle.close() }
@@ -30,6 +32,8 @@ public enum MeetingFiles {
                 guard length == UInt64.max, bytesPerPacket > 0, size > start else { return }
                 let whole = start + (size - start) / bytesPerPacket * bytesPerPacket
                 if whole < size { try handle.truncate(atOffset: whole) }
+                try handle.seek(toOffset: offset + 4)
+                try handle.write(contentsOf: withUnsafeBytes(of: (whole - offset - 12).bigEndian) { Data($0) })
                 return
             }
             guard length != UInt64.max else { return }

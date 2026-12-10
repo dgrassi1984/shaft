@@ -755,6 +755,11 @@ public final class APIClient: Sendable {
             guard let apiError = APIError.from(error), !Task.isCancelled else { throw CancellationError() }
             throw apiError
         }
+        return try checked(data, response, path: path)
+    }
+
+    /// An answer's data when it is one, else the `APIError` it stands for.
+    static func checked(_ data: Data, _ response: URLResponse?, path: String) throws -> (Data, HTTPURLResponse) {
         guard let http = response as? HTTPURLResponse else {
             throw APIError.decoding(path: path, message: "not an HTTP response")
         }

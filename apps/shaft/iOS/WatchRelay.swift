@@ -16,9 +16,13 @@ import WatchConnectivity
 @MainActor
 final class WatchRelay: NSObject {
     private let model: AppModel
+    private let meetings: IOSMeetingRecorder
+    private let uploadMeetings: @MainActor () async -> Void
 
-    init(model: AppModel) {
+    init(model: AppModel, meetings: IOSMeetingRecorder, uploadMeetings: @escaping @MainActor () async -> Void) {
         self.model = model
+        self.meetings = meetings
+        self.uploadMeetings = uploadMeetings
     }
 
     /// Activate the session at launch, so a message that woke the app in the background is delivered.
@@ -65,11 +69,11 @@ final class WatchRelay: NSObject {
                         ?? WatchReplyPayload(instance: instance, mid: mid, text: "", spoken: [],
                                              language: language.bcp47, voice: nil,
                                              failure: "\(instance) wrote no reply.")
-                    Self.push(reply)
+                    Self.push(.reply(reply), over: .default)
                 } catch {
-                    Self.push(WatchReplyPayload(instance: instance, mid: mid, text: "", spoken: [],
-                                                language: VoicePreferences.language(for: instance).bcp47,
-                                                voice: nil, failure: WatchTurn.describe(error)))
+                    Self.push(.reply(WatchReplyPayload(instance: instance, mid: mid, text: "", spoken: [],
+                                                       language: VoicePreferences.language(for: instance).bcp47,
+                                                       voice: nil, failure: WatchTurn.describe(error))), over: .default)
                 }
             }
         case .latest(let instance):
@@ -85,19 +89,29 @@ final class WatchRelay: NSObject {
         }
     }
 
-    /// A reply to the watch: at once while its app is reachable, else queued for when it is.
-    private static func push(_ reply: WatchReplyPayload) {
-        let session = WCSession.default
+    private enum Push: Sendable {
+        case reply(WatchReplyPayload)
+        case receipt(WatchMeetingReceipt)
+
+        var dictionary: [String: Any] {
+            switch self {
+            case .reply(let reply): reply.dictionary
+            case .receipt(let receipt): receipt.dictionary
+            }
+        }
+    }
+
+    /// A reply or receipt to the watch: at once while its app is reachable, else queued for when it is.
+    private nonisolated static func push(_ message: Push, over session: WCSession) {
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
-        let payload = reply.dictionary
         if session.isReachable {
             // Called on WatchConnectivity's queue: @Sendable, never a main-actor closure (Swift 6 traps on that).
-            session.sendMessage(payload, replyHandler: nil) { @Sendable _ in
+            session.sendMessage(message.dictionary, replyHandler: nil) { @Sendable _ in
                 // It went out of reach meanwhile: queue it instead.
-                WCSession.default.transferUserInfo(payload)
+                WCSession.default.transferUserInfo(message.dictionary)
             }
         } else {
-            session.transferUserInfo(payload)
+            session.transferUserInfo(message.dictionary)
         }
     }
 }
@@ -111,6 +125,19 @@ extension WatchRelay: WCSessionDelegate {
     /// The operator switched watches: activate again for the new one.
     nonisolated func sessionDidDeactivate(_ session: WCSession) {
         session.activate()
+    }
+
+    nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        guard let metadata = file.metadata, let transfer = WatchMeetingTransfer(metadata) else { return }
+        do {
+            // WatchConnectivity removes its temporary file as soon as this callback returns.
+            try WatchMeetingInbox.accept(file.fileURL, transfer: transfer, into: meetings.folder)
+        } catch {
+            Self.push(.receipt(.init(name: transfer.name, error: error.localizedDescription)), over: session)
+            return
+        }
+        Self.push(.receipt(.init(name: transfer.name)), over: session)
+        Task { @MainActor in await self.uploadMeetings() }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
