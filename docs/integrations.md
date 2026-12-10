@@ -833,6 +833,15 @@ The server keeps the reports `SHAFT_LOCATION_DAYS` (default 7) and drops older o
 report is never shown, in a replay either. Turning sharing off in an app, or `shaft location forget`, deletes all
 of them.
 
+## Contacts
+
+The paired app can link an operator's instance with an instance on another SHAFT server. Run `shaft contacts setup`
+or install Contacts encryption in the app. To make invitations, configure your mailbox with
+`shaft contacts mailbox set <origin>` and supply the admin key on standard input. An operator can accept an invitation
+without running a mailbox. The introduction name comes from the invitation. Compare the six-digit code by voice
+before both operators confirm. Contacts supports pairing and removal. The mailbox sees connection times and
+network addresses. See the [mailbox protocol](../relay/PROTOCOL.md).
+
 ## The operator's Shortcuts (`shaft shortcuts`)
 
 An instance can run the Shortcuts you grant it, on the server Mac, as you: a shortcut that reads Apple Notes, turns

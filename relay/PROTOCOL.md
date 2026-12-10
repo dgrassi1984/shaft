@@ -109,14 +109,14 @@ sender ignores because `max` only grows.
 | Request | By | Does |
 |---|---|---|
 | `POST /v1/channels` `{request_id, transport, redeem_hash, expires}` | admin | 201 `{channel}`; the same `request_id` gives the same channel |
-| `POST /v1/channels/<c>/redeem` `{auth, transport, hello}` | holder of the link | 200 `{transport_a}`; 409 once redeemed by another key (the same body gets 200 again, any other is refused and the first kept); 410 expired; 401 wrong `auth`, which changes nothing |
+| `POST /v1/channels/<c>/redeem` `{auth, transport, hello}` | holder of the link | 200 `{transport_a}`; 409 once redeemed by another key (the same body gets 200 again, any other is refused and the first kept); 410 if tombstoned (see DELETE); 401 wrong `auth`, which changes nothing |
 | `GET /v1/channels/<c>` | a, b | `{state, transport_a, transport_b, hello_a, hello_b, confirm_a, confirm_b, last_put:{a,b}, last_ack:{a,b}, receipt_a, receipt_b}` (a receipt is `{text, sig}` or null) |
 | `PUT /v1/channels/<c>/hello` `{hello}` | a | once, after redemption; same bytes again: 200; other bytes: 409 |
 | `PUT /v1/channels/<c>/confirm` `{confirm}` | a, b | once each; same bytes again: 200; other bytes: 409 |
 | `PUT /v1/channels/<c>/messages/<seq>` (envelope) | a, b | into the other side's slot; needs both confirms; a new `seq` must be `last_put` + 1 (409 `order`); same bytes again: 200; other bytes: 409; `seq` at or under `last_put` and already gone: 200 `{gone:true}` |
 | `GET /v1/channels/<c>/messages` | a, b | `{messages:[…], more}`: the oldest 20 waiting for the caller, each the exact envelope text it was put with, and `channel`, the same object `GET /v1/channels/<c>` gives: an idle poll is one request |
 | `POST /v1/channels/<c>/ack` `{seqs:[…], receipt:{text, sig}}` | a, b | keeps the receipt as the caller's latest (text at most 2 KiB, not interpreted) and deletes those messages; unknown ones are ignored. A side acknowledges only what it has stored |
-| `DELETE /v1/channels/<c>` | admin, a, b | deletes everything and leaves a tombstone: 410 from then on |
+| `DELETE /v1/channels/<c>` (empty or `{reason:"declined"}`) | admin, a, b | deletes the channel data and leaves a tombstone. Later requests get 410 `declined` for a no, `gone` for an ordinary deletion, `expired` for an invitation deadline, or `lost` for an idle active channel |
 | `GET /i` | anyone | a static page that opens `shaft://invite#…` from its own fragment; the fragment is never sent |
 
 A channel id is `b64(r || HMAC-SHA256(ID_SECRET, r)[:8])` with 16 random bytes `r`: the Worker refuses an id it did not make with

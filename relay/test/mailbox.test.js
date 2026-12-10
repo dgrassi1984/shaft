@@ -194,6 +194,9 @@ test('one atomic redemption, immutable hellos and confirms, and a tombstone', as
   await f.check(200, f.send('DELETE', path, undefined, 'b', { signer }))
   await f.check(410, f.send('DELETE', path, undefined, 'admin'), { error: 'gone' })
   await f.check(410, f.send('POST', path + '/redeem', winner))
+  const declined = await f.create()
+  await f.check(200, f.send('DELETE', declined.path, { reason: 'declined' }, 'a'))
+  await f.check(410, f.send('GET', declined.path, undefined, 'a'), { error: 'declined' })
 })
 
 test('message direction, byte replays, pagination, ack replay, and counters', async t => {
@@ -208,8 +211,9 @@ test('message direction, byte replays, pagination, ack replay, and counters', as
   await f.check(200, f.send('POST', path + '/ack', { seqs: [200], receipt: receipt('opaque') }, 'b'))
   await f.check(200, f.send('PUT', path + '/messages/1', out[0], 'a'))
   await f.check(409, f.send('PUT', path + '/messages/1', out[0], 'a', { raw: JSON.stringify(out[0]) + ' ' }))
-  await f.check(200, f.send('GET', path + '/messages', undefined, 'a'), { messages: [JSON.stringify(back)], more: false })
-  await f.check(200, f.send('GET', path + '/messages', undefined, 'b'), { messages: out.slice(0, 20).map(msg => JSON.stringify(msg)), more: true })
+  const channel = await f.check(200, f.send('GET', path, undefined, 'a'))
+  await f.check(200, f.send('GET', path + '/messages', undefined, 'a'), { messages: [JSON.stringify(back)], more: false, channel })
+  await f.check(200, f.send('GET', path + '/messages', undefined, 'b'), { messages: out.slice(0, 20).map(msg => JSON.stringify(msg)), more: true, channel })
   const ack = { seqs: [1, 2, 19, 19, 1000], receipt: receipt('{"max":19,"missing":[]}') }
   const ackA = { seqs: [], receipt: receipt('receiver a') }
   await f.check(200, f.send('POST', path + '/ack', ackA, 'a'))
@@ -328,7 +332,7 @@ test('invite, message, idle, and tombstone deadlines use the alarm cleanup', asy
   assert.equal((await f.inspect(expiring.id)).alarm, NOW + 10_000)
   const { state, alarm } = await f.inspect(expiring.id, NOW + 10_000)
   assert.deepEqual({ state, alarm }, { state: 'deleted', alarm: NOW + 10_000 + 30 * DAY })
-  await f.check(410, f.send('POST', expiring.path + '/redeem', expiring.redeem))
+  await f.check(410, f.send('POST', expiring.path + '/redeem', expiring.redeem), { error: 'expired' })
   assert.equal((await f.inspect(expiring.id, NOW + 10_000 + 30 * DAY)).state, null)
   await f.check(404, f.send('GET', expiring.path, undefined, 'a'))
   assert.equal((await f.inspect(active.id, NOW + 3_600_000)).alarm, NOW + 14 * DAY)
@@ -365,8 +369,8 @@ test('a runtime restart preserves registry, queued bytes, counters, receipts and
   await f.check(200, f.send('DELETE', deleted.path, undefined, 'a'))
   await f.restart()
   await f.check(201, f.send('POST', '/v1/channels', invite.data, 'admin'), { channel: invite.id })
-  await f.check(200, f.send('GET', path + '/messages', undefined, 'b'), { messages: [JSON.stringify(msg)], more: false })
   const status = await f.check(200, f.send('GET', path, undefined, 'a'))
+  await f.check(200, f.send('GET', path + '/messages', undefined, 'b'), { messages: [JSON.stringify(msg)], more: false, channel: status })
   assert.deepEqual(status.last_put, { a: 2, b: 0 })
   assert.deepEqual(status.receipt_b, ack.receipt)
   await f.check(410, f.send('GET', deleted.path, undefined, 'a'))

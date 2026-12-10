@@ -24,6 +24,11 @@ is granting it to the instance and to anyone who can put text in front of it.
 | Local network | The egress proxy (`supervisor/egress.py`) and the broker's `fetch_page` and `http_request` refuse non-public addresses (localhost, LAN, link-local, tailnet), check the address for every connection and redirect, and connect to the address they checked. The sandbox opens only the supervisor's own local ports. | One opt-in exception: `SHAFT_TAILNET_GRANTS` lets one instance's keyed `http_request` reach named tailnet `host:port` pairs. The granted service sees whatever that key may do there. |
 | Leftover processes | When a run ends, the supervisor ends its process group and any orphan still working in the instance's folder before it settles the run. | A process that starts its own session and leaves that folder is not found; only the sandbox limits it. |
 
+**Contacts.** Pairing is available to the operator through the paired app. The supervisor keeps contact keys and labels
+in its private Contacts store. Mailbox connections use HTTPS to checked public addresses with certificate verification
+and no redirects. A mailbox can observe connection metadata and refuse or delay requests. The operators establish peer
+identity by comparing the code. See the [Contacts protocol](relay/PROTOCOL.md).
+
 ## What it does not protect
 
 - **The public internet is open.** An instance can send anything it has read to any public address, and can act on

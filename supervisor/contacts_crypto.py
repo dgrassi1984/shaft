@@ -7,9 +7,9 @@ import sys
 # Isolated mode drops the script directory; import only our adjacent wire module.
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from contacts_wire import BODY_LIMIT, PREFIX, b64, dump, load, lp, seq_bytes, sequence, side_bytes, unb64
+    from contacts_wire import BODY_LIMIT, PREFIX, b64, comparison_code, dump, load, lp, seq_bytes, sequence, side_bytes, unb64
 else:
-    from .contacts_wire import BODY_LIMIT, PREFIX, b64, dump, load, lp, seq_bytes, sequence, side_bytes, unb64
+    from .contacts_wire import BODY_LIMIT, PREFIX, b64, comparison_code, dump, load, lp, seq_bytes, sequence, side_bytes, unb64
 
 
 def _serve():
@@ -135,7 +135,7 @@ def _serve():
             "open_hello": lambda: hello(q),
             "commitment": lambda: b64(hashlib.sha256(PREFIX + b"commit" + b"".join(map(lp, hello_fields(q["hello"])))).digest()),
             "transcript": lambda: transcript(q),
-            "code": lambda: f'{int.from_bytes(hashlib.sha256(PREFIX + b"code" + unb64(q["epoch"], 32)).digest()[:8], "big") % 1000000:06}',
+            "code": lambda: comparison_code(q["epoch"]),
             "sign_confirm": lambda: confirm(q),
             "verify_confirm": lambda: confirm(q),
             "sign_request": lambda: request(q),

@@ -149,8 +149,8 @@ export class Channel extends DurableObject {
     })
   }
 
-  tombstone(state, now) {
-    const tomb = { id: state.id, state: 'deleted', expiry: now + 30 * DAY, release: true }
+  tombstone(state, now, reason) {
+    const tomb = { id: state.id, state: 'deleted', expiry: now + 30 * DAY, release: true, reason }
     this.sql.exec('DELETE FROM messages')
     this.save(tomb)
     return tomb
@@ -164,7 +164,7 @@ export class Channel extends DurableObject {
       this.sql.exec('DELETE FROM channel')
       return null
     }
-    if (state.expiry <= now) return this.tombstone(state, now)
+    if (state.expiry <= now) return this.tombstone(state, now, state.state === 'active' ? 'lost' : 'expired')
     this.sql.exec('DELETE FROM messages WHERE expires <= ?', now)
     return state
   }
@@ -220,14 +220,14 @@ export class Channel extends DurableObject {
       if (authError) return authError
     } else if (req.op !== 'redeem') {
       return this.update(state => ({
-        state, result: state ? error(410, 'gone') : error(404, 'not_found'),
+        state, result: state ? error(410, state.reason ?? 'gone') : error(404, 'not_found'),
       }))
     }
 
     // WebCrypto yields. Read the current state again before mutating it.
     return this.update((state, now) => {
       if (!state) return { state, result: error(404, 'not_found') }
-      if (state.state === 'deleted') return { state, result: error(410, 'gone') }
+      if (state.state === 'deleted') return { state, result: error(410, state.reason ?? 'gone') }
       const clockError = req.op === 'redeem' ? null : checkClock(req, now)
       if (clockError) return { state, result: clockError }
 
@@ -237,7 +237,7 @@ export class Channel extends DurableObject {
       this.window.count += 1
       const before = JSON.stringify(state)
 
-      if (req.op === 'delete') return { state: this.tombstone(state, now), result: reply(200) }
+      if (req.op === 'delete') return { state: this.tombstone(state, now, req.data?.reason ?? 'gone'), result: reply(200) }
       // Moved at most once a day, for the same reason.
       if (state.state === 'active' && req.op !== 'redeem' && state.expiry < now + 179 * DAY) state.expiry = now + 180 * DAY
       const result = this.apply(state, req, now)
@@ -246,18 +246,22 @@ export class Channel extends DurableObject {
     })
   }
 
+  status(state) {
+    return {
+      state: state.state, transport_a: state.a.transport, transport_b: state.b.transport,
+      hello_a: state.a.hello, hello_b: state.b.hello, confirm_a: state.a.confirm, confirm_b: state.b.confirm,
+      last_put: { a: state.a.put, b: state.b.put }, last_ack: { a: state.a.ack, b: state.b.ack },
+      receipt_a: state.a.receipt ?? null, receipt_b: state.b.receipt ?? null,
+    }
+  }
+
   apply(state, { op, side, seq, raw, data, authHash, fingerprint }, now) {
     if (op === 'redeem') return this.redeem(state, data, authHash, fingerprint)
     const own = state[side]
     const other = state[peer(side)]
     switch (op) {
       case 'status':
-        return reply(200, {
-          state: state.state, transport_a: state.a.transport, transport_b: state.b.transport,
-          hello_a: state.a.hello, hello_b: state.b.hello, confirm_a: state.a.confirm, confirm_b: state.b.confirm,
-          last_put: { a: state.a.put, b: state.b.put }, last_ack: { a: state.a.ack, b: state.b.ack },
-          receipt_a: state.a.receipt ?? null, receipt_b: state.b.receipt ?? null,
-        })
+        return reply(200, this.status(state))
       case 'hello':
       case 'confirm':
         if (!state.b.transport || (op === 'confirm' && !state.a.hello)) return error(409, 'state')
@@ -273,7 +277,8 @@ export class Channel extends DurableObject {
         return this.put(own, side, seq, raw, now)
       case 'list': {
         const rows = this.sql.exec('SELECT raw FROM messages WHERE sender = ? ORDER BY seq LIMIT 21', peer(side)).toArray()
-        return reply(200, { messages: rows.slice(0, 20).map(row => row.raw), more: rows.length > 20 })
+        return reply(200, { messages: rows.slice(0, 20).map(row => row.raw), more: rows.length > 20,
+          channel: this.status(state) })
       }
       case 'ack':
         own.receipt = data.receipt

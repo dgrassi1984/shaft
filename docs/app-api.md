@@ -2327,6 +2327,7 @@ else null); accepting an invitation needs none. `stopped` is the switch that hol
 | `ended` | Over; `reason` is `expired`, `used` (someone else used the link), `declined` (this operator's no, or the other's), `changed` (a key did not match: somebody may be in the middle), `restored` (a server went back to an older copy), `removed` (the other side removed it) or `lost`. | null | null |
 
 `side` is `invited` (this operator made the link) or `accepted`. The name is the operator's own label for the contact.
+`expires_at` is null when the deadline is unknown locally.
 
 ### `POST /app/v1/contacts/<action>`
 
@@ -2454,6 +2455,7 @@ returned when it is not one: the routes answer 404). `whole`: every turn (`?all=
   `feedback-response`, `retried`, `plan`, `cycles`, `cycle`, `stream` (the events of §6.1, as a list).
   `supervisor/tests/test_app_api_setup.py` writes the setup ones (§18) the same way (`write_or_check_fixtures`):
   `setup-instance`, `setup-drives`, `setup-provider`, `setup-check`, `setup-autonomy`, `setup-hello`, `setup-errors`, `access`,
-  `google-labels`, `google-calendars`; `supervisor/tests/test_app_api_settings.py` writes `version` (§19). SHAFTKit reads only this folder, or
+  `google-labels`, `google-calendars`; `supervisor/tests/test_app_api_settings.py` writes `version` (§19).
+  `supervisor/tests/test_app_contacts.py` writes `contacts` (§24) with every state and end reason. SHAFTKit reads only this folder, or
   `SHAFT_APP_API_FIXTURES` when set; it has no copied contract fixtures. Their times are stamped in
   `Europe/Rome` (the test sets `TZ`), so they carry `+01:00`. `errors` maps each code to `{status, body}`.

@@ -1116,6 +1116,60 @@ def _latest(req: Request) -> Response:
     return _json(200, {"events": events, "badge": web_seen.badge(req.device)})
 
 
+# -- contacts ---------------------------------------------------------------------------------------------------------
+def _contacts_json(result=None, *, invitation=None):
+    from . import contacts
+
+    def row(value):
+        return {**value, "created_at": stamp(value["created_at"]), "expires_at": stamp(value["expires_at"])}
+
+    data = contacts.listing()
+    data["contacts"] = [row(value) for value in data["contacts"]]
+    if result is not None:
+        data["contact"] = row(result)
+    if invitation is not None:
+        data["invitation"] = invitation
+    return data
+
+
+def _contacts(req: Request) -> Response:
+    from . import contacts
+    data = _contacts_json()
+    if not data["stopped"] and any(row["state"] in contacts.PAIRING for row in data["contacts"]):
+        contacts.tick(interactive=True)
+    return _etagged(req, data)
+
+
+def _contact_action(req: Request, act: str, ident: str | None = None) -> Response:
+    from . import contacts
+    data = _body(req)
+    result = invitation = None
+    try:
+        if act == "setup":
+            contacts.setup()
+        elif act == "invite":
+            result = contacts.invite(data)
+        elif act == "open":
+            invitation = contacts.open_invitation(data.get("link"))
+        elif act == "accept":
+            result = contacts.accept(data)
+        elif act == "stop":
+            contacts.stop(data.get("stopped"))
+        elif act == "confirm":
+            result = contacts.confirm(ident, data.get("same"))
+        elif act == "edit":
+            result = contacts.edit(ident, data)
+        elif act in ("block", "unblock"):
+            result = contacts.block(ident, act == "block")
+        elif act == "remove":
+            result = contacts.remove(ident)
+    except contacts.Refused as exc:
+        raise Refusal(409, "refused", str(exc)) from None
+    except contacts.MailboxError as exc:
+        raise Refusal(502, "mailbox", str(exc)) from None
+    return _json(200, _contacts_json(result, invitation=invitation))
+
+
 # -- the operator's location (location.py) ----------------------------------------------------------------------------
 def _location(req: Request) -> Response:
     """The last report kept, the instances that see it and the days kept (the apps' Settings › Location)."""
@@ -2359,6 +2413,9 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/push/status", {"GET": _push_status}),
     (r"/push/latest", {"GET": _latest}),
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
+    (r"/contacts", {"GET": _contacts}),
+    (r"/contacts/(?P<act>setup|invite|open|accept|stop)", {"POST": _contact_action}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>confirm|edit|block|unblock|remove)", {"POST": _contact_action}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),
     (r"/setup/instance", {"POST": _setup_instance}),

@@ -1126,6 +1126,39 @@ def cmd_claude_notes(target: str | None, action: str | None) -> int:
     return 0
 
 
+def cmd_contacts(args) -> int:
+    from . import contacts
+    try:
+        if args.action == "setup":
+            contacts.setup(background=False)
+            status = contacts.listing()
+            print(status["problem"] or ("Contacts setup is running." if status["setting_up"] else "Contacts is ready."))
+            return int(bool(status["problem"]))
+        if args.action == "mailbox":
+            if args.mailbox_action == "set":
+                contacts.mailbox_set(args.origin, sys.stdin.readline(128).strip())
+            else:
+                contacts.mailbox_off()
+        elif args.action in ("stop", "resume"):
+            contacts.stop(args.action == "stop")
+        elif args.action == "remove":
+            contacts.remove(args.id)
+        else:
+            status = contacts.listing()
+            setup = "setting up" if status["setting_up"] else "ready" if status["ready"] else "needs setup"
+            print(f"Contacts {setup}, {'stopped' if status['stopped'] else 'running'}.")
+            print(f"Mailbox: {status['mailbox'] or 'off'}")
+            if status["problem"]:
+                print(status["problem"])
+            for row in status["contacts"]:
+                reason = f" ({row['reason']})" if row["reason"] else ""
+                print(f"{row['id']}  {row['state']}{reason}  {row['name']!r}  {row['instance']}")
+    except (contacts.Refused, contacts.MailboxError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_reminders(target: str | None, action: str | None) -> int:
     """Show or change which instances may make and manage reminders (reminders.py); alone, also the active ones."""
     from . import reminders
@@ -2387,6 +2420,16 @@ def main(argv: list[str]) -> int:
                                             "(shaft mcp): '<name> on|off'; alone lists them")
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("on", "off"))
+    p = sub.add_parser("contacts", help="show and manage the operator's Contacts")
+    contact_commands = p.add_subparsers(dest="action")
+    contact_commands.add_parser("setup", help="install Contacts encryption")
+    mailbox = contact_commands.add_parser("mailbox", help="configure an invitation mailbox")
+    mailbox_commands = mailbox.add_subparsers(dest="mailbox_action", required=True)
+    mailbox_commands.add_parser("set", help="set the mailbox origin and read the admin key on stdin").add_argument("origin")
+    mailbox_commands.add_parser("off", help="turn off new invitations from this server")
+    contact_commands.add_parser("stop", help="hold Contacts")
+    contact_commands.add_parser("resume", help="resume Contacts")
+    contact_commands.add_parser("remove", help="remove a contact").add_argument("id")
     p = sub.add_parser("reminders", help="whether an instance may set reminders shown in your apps: '<name> on|off'; "
                                          "alone lists the switches and the active reminders")
     p.add_argument("target", nargs="?", help="an instance")
@@ -2659,6 +2702,8 @@ def _dispatch(args, parser) -> int:
         return cmd_shortcuts(args.target, args.action, args.shortcut, args.available)
     if args.cmd == "claude-notes":
         return cmd_claude_notes(args.target, args.action)
+    if args.cmd == "contacts":
+        return cmd_contacts(args)
     if args.cmd == "reminders":
         return cmd_reminders(args.target, args.action)
     if args.cmd == "event-threads":

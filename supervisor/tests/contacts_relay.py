@@ -102,16 +102,26 @@ class Mailbox:
             return
         active = all(channel["confirm"].values())
         if (not active and now >= channel["expires"]) or (active and now - channel["signed_at"] >= 180 * 86400):
-            self._delete(channel)
+            self._delete(channel, "lost" if active else "expired")
             return
         for slot in channel["slots"].values():
             for seq, (_raw, stamp) in list(slot.items()):
                 if now - stamp >= 14 * 86400:
                     del slot[seq]
 
-    def _delete(self, channel):
+    def _delete(self, channel, reason="gone"):
         channel.clear()
         channel["deleted"] = self.now()
+        channel["reason"] = reason
+
+    @staticmethod
+    def _status(channel):
+        return {
+            "state": "active" if all(channel["confirm"].values()) else "pairing",
+            **{f"transport_{s}": channel["keys"].get(s) for s in ("a", "b")},
+            **{f"{kind}_{s}": channel[kind][s] for kind in ("hello", "confirm", "receipt") for s in ("a", "b")},
+            "last_put": channel["last_put"], "last_ack": channel["last_ack"],
+        }
 
     def _redeem(self, channel, raw, value):
         auth_hash = b64(hashlib.sha256(unb64(value["auth"], 32)).digest())
@@ -154,7 +164,7 @@ class Mailbox:
             if self.now() - channel["deleted"] >= 30 * 86400:
                 del self.channels[ident]
                 return self.error(404, "channel")
-            return self.error(410, "gone")
+            return self.error(410, channel["reason"])
         route = parts[4:]
         redeem = method == "POST" and route == ["redeem"]
         side = headers.get("X-Shaft-Side")
@@ -176,16 +186,11 @@ class Mailbox:
             return self._redeem(channel, raw, value)
         channel["signed_at"] = now
         if method == "DELETE" and not route:
-            self._delete(channel)
+            self._delete(channel, value.get("reason", "gone"))
             return 200, {}
         active = all(channel["confirm"].values())
         if method == "GET" and not route:
-            return 200, {
-                "state": "active" if active else "pairing",
-                **{f"transport_{s}": channel["keys"].get(s) for s in ("a", "b")},
-                **{f"{kind}_{s}": channel[kind][s] for kind in ("hello", "confirm", "receipt") for s in ("a", "b")},
-                "last_put": channel["last_put"], "last_ack": channel["last_ack"],
-            }
+            return 200, self._status(channel)
         if method == "PUT" and route in (["hello"], ["confirm"]):
             kind = route[0]
             if kind == "hello" and (side != "a" or "redeemed" not in channel):
@@ -199,7 +204,7 @@ class Mailbox:
         if method == "GET" and route == ["messages"]:
             slot = channel["slots"][side]
             return 200, {"messages": [slot[seq][0].decode("utf-8") for seq in sorted(slot)[:20]],
-                         "more": len(slot) > 20}
+                         "more": len(slot) > 20, "channel": self._status(channel)}
         if method == "POST" and route == ["ack"]:
             receipt = value["receipt"]
             if (not isinstance(receipt, dict) or set(receipt) != {"text", "sig"} or not isinstance(receipt["text"], str)

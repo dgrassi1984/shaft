@@ -207,6 +207,13 @@ supervisor, never the store; it is told the location is private. The supervisor 
 keeps reports `SHAFT_LOCATION_DAYS` (default 7), and deletes them all when sharing is turned off. See
 [Location](integrations.md#the-operators-location-shaft-location).
 
+### Contacts
+
+The paired app and the supervisor manage Contacts for the operator. The contact store stays under
+`.supervisor/contacts/` with mode 0700 on the directory and 0600 on its files. Instances receive no Contacts tool or
+data. The supervisor uses public HTTPS mailbox addresses, connects to a checked address, verifies the mailbox's
+certificate, and refuses redirects. The operators compare the six-digit code before pairing becomes active.
+
 ## Broker
 
 ### Tools and delivery

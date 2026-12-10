@@ -143,6 +143,7 @@ const inputs = {
   redeem: { auth: binary(32), transport: binary(32), hello },
   hello: { hello },
   confirm: { confirm: binary(64) },
+  delete: { reason: value => value === 'declined' },
   put: {
     v: value => value === 1,
     from: value => value === 'a' || value === 'b',
@@ -159,7 +160,7 @@ export async function parse(request, url, op, seq) {
   if (!(bytes instanceof Uint8Array)) return bytes
   let raw = ''
   let data
-  const schema = inputs[op]
+  const schema = op === 'delete' && !bytes.length ? undefined : inputs[op]
   if (schema) {
     try {
       raw = decoder.decode(bytes)

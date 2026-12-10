@@ -2,13 +2,14 @@
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import fcntl
-from ipaddress import IPv6Address
+from ipaddress import IPv6Address, ip_address
 from itertools import islice
 import http.client
 import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -16,7 +17,7 @@ import time
 import unicodedata
 from urllib.parse import urlsplit
 
-from . import contacts_setup
+from . import contacts_setup, egress
 from .contacts_wire import BODY_LIMIT, RECEIPT_LIMIT, RECEIPT_RANGES, b64, dump, load, seq_bytes, sequence, unb64
 
 SCHEMA = """
@@ -51,9 +52,29 @@ class InvalidCrypto(ContactsError):
 
 
 class RelayError(ContactsError):
+    reason = None
+
     def __init__(self, status):
         self.status = status
         super().__init__(f"Contacts relay returned HTTP {status}")
+
+
+class Busy(ContactsError):
+    pass
+
+
+class NotPairing(ContactsError):
+    pass
+
+
+class UnsafeOrigin(ValueError):
+    pass
+
+
+def _public_ip(ip):
+    if isinstance(ip, IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
 
 
 def _origin(value, allow_http):
@@ -64,6 +85,14 @@ def _origin(value, allow_http):
         raise ValueError("invalid relay origin")
     if url.scheme != "https" and not (allow_http and url.hostname == "127.0.0.1"):
         raise ValueError("Contacts requires HTTPS")
+    if url.scheme == "https":
+        try:
+            literal = ip_address(url.hostname)
+        except ValueError:
+            pass
+        else:
+            if not _public_ip(literal):
+                raise UnsafeOrigin("Contacts mailboxes must use public addresses.")
     return url
 
 
@@ -74,6 +103,59 @@ def _origin_text(url):
     default_port = 443 if url.scheme == "https" else 80
     port = f":{url.port}" if url.port is not None and url.port != default_port else ""
     return f"{url.scheme}://{host}{port}"
+
+
+def parse_invite(link, *, allow_http=False):
+    if not isinstance(link, str) or len(link) > 4096:
+        raise ValueError("invalid Contacts invitation")
+    page, _, fragment = link.partition("#")
+    invite = load(unb64(fragment))
+    fields = {"v", "r", "c", "t", "k"}
+    if (not isinstance(invite, dict) or set(invite) - {"n"} != fields
+            or type(invite["v"]) is not int or invite["v"] != 1):
+        raise ValueError("invalid Contacts invitation")
+    if "n" in invite:
+        name = invite["n"]
+        if (not isinstance(name, str) or len(name) > 60
+                or any(0xD800 <= ord(char) <= 0xDFFF for char in name)):
+            raise ValueError("invalid Contacts invitation name")
+    origin = invite["r"]
+    if origin != _origin_text(_origin(origin, allow_http)) or page not in (f"{origin}/i", "shaft://invite"):
+        raise ValueError("invalid Contacts invitation origin")
+    for key, size in (("c", 24), ("t", 32), ("k", 32)):
+        unb64(invite[key], size)
+    return invite
+
+
+def invite_url(origin, channel, pairing, name=None):
+    value = {"v": 1, "r": origin, "c": channel, "t": pairing["secret"], "k": pairing["commitment"]}
+    if name:
+        value["n"] = name
+    return f"{origin}/i#{b64(dump(value))}"
+
+
+def _connect_public(endpoint, timeout, source_address):
+    host, port = endpoint
+    try:
+        addresses = egress.public_address(host, port)
+    except egress.Refused as exc:
+        if isinstance(exc.__cause__, socket.gaierror) or str(exc).startswith("cannot resolve"):
+            raise OSError("Contacts mailbox DNS lookup failed") from None
+        raise UnsafeOrigin("Contacts mailboxes must use public addresses.") from None
+    if not all(_public_ip(ip_address(address.split("%")[0])) for address in addresses):
+        raise UnsafeOrigin("Contacts mailboxes must use public addresses.")
+    for address in addresses:
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        client = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            client.settimeout(timeout)
+            if source_address:
+                client.bind(source_address)
+            client.connect((address, port))
+            return client
+        except OSError:
+            client.close()
+    raise OSError("Contacts mailbox connection failed")
 
 
 def _text(value):
@@ -126,6 +208,9 @@ def _merge_ranges(*groups):
 
 
 class ContactsLink:
+    _guard = None
+    _wait_for_lock = True
+
     def __init__(self, database, *, crypto_python=None, allow_http=False, timeout=10):
         self.database = Path(database)
         self.crypto_python = Path(crypto_python or contacts_setup.python()).absolute()
@@ -149,7 +234,12 @@ class ContactsLink:
         # SQLite locks the database itself. Hold a separate lock across transactions and HTTP calls.
         lock = self.database.with_name(self.database.name + ".lock")
         with self._private_file(lock) as fd:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | (0 if self._wait_for_lock else fcntl.LOCK_NB))
+            except BlockingIOError:
+                raise Busy("Contacts is busy. Try again shortly.") from None
+            if self._guard:
+                self._guard()
             with self._private_file(self.database):
                 pass
             with closing(sqlite3.connect(self.database, timeout=self.timeout)) as db:
@@ -192,24 +282,34 @@ class ContactsLink:
                                          time=stamp, body=b64(body))
                 headers.update({"X-Shaft-Time": stamp, "X-Shaft-Side": side, "X-Shaft-Sig": signature})
             with closing(connection(url.hostname, url.port, timeout=self.timeout)) as client:
+                if url.scheme == "https":
+                    client._create_connection = _connect_public
+                if self._guard:
+                    self._guard()
                 try:
                     client.request(method, path, body=body or None, headers=headers)
                     response = client.getresponse()
-                    if not (200 <= response.status < 300 or response.status == 401):
+                    if not (200 <= response.status < 300 or response.status in (401, 410)):
                         raise RelayError(response.status)
                     raw = response.read(RESPONSE_LIMIT + 1)
                 except (OSError, http.client.HTTPException):
                     raise ContactsError("Contacts relay connection failed") from None
             if len(raw) > RESPONSE_LIMIT:
                 raise ContactsError("Contacts relay response exceeds the size limit")
-            if response.status != 401 and not raw:
+            if 200 <= response.status < 300 and not raw:
                 return {}
             try:
                 value = load(raw)
             except (ValueError, RecursionError):
-                if response.status == 401:
-                    raise RelayError(401) from None
+                if response.status in (401, 410):
+                    raise RelayError(response.status) from None
                 raise ContactsError("Contacts relay returned invalid JSON") from None
+            if response.status == 410:
+                exc = RelayError(410)
+                reason = value.get("error") if isinstance(value, dict) else None
+                if isinstance(reason, str):
+                    exc.reason = reason
+                raise exc
             if not isinstance(value, dict):
                 raise ContactsError("Contacts relay returned invalid JSON")
             if response.status != 401:
@@ -272,24 +372,12 @@ class ContactsLink:
                 unb64(channel, 24)
                 with db:
                     db.execute("UPDATE channels SET channel = ?, state = 'pairing' WHERE handle = ?", (channel, request_id))
-            token = b64(dump({"v": 1, "r": origin, "c": channel, "t": pairing["secret"], "k": pairing["commitment"]}))
-            return f"{origin}/i#{token}"
+            return invite_url(origin, channel, pairing)
 
     def accept_invite(self, link):
         """Redeem an invitation. The same link resumes a pending redemption."""
-        if not isinstance(link, str) or len(link) > 4096:
-            raise ValueError("invalid Contacts invitation")
-        page, fragment = link.split("#", 1)
-        invite = load(unb64(fragment))
-        if (not isinstance(invite, dict) or set(invite) != {"v", "r", "c", "t", "k"}
-                or type(invite["v"]) is not int or invite["v"] != 1):
-            raise ValueError("invalid Contacts invitation")
+        invite = parse_invite(link, allow_http=self.allow_http)
         origin, channel, secret, commitment = (invite[key] for key in ("r", "c", "t", "k"))
-        if origin != _origin_text(_origin(origin, self.allow_http)) or page not in (f"{origin}/i", "shaft://invite"):
-            raise ValueError("invalid Contacts invitation origin")
-        unb64(channel, 24)
-        unb64(secret, 32)
-        unb64(commitment, 32)
         with self._db() as db:
             row = db.execute("SELECT * FROM channels WHERE channel = ?", (channel,)).fetchone()
             if row is None:
@@ -318,8 +406,9 @@ class ContactsLink:
             response = self._request(row["origin"], "POST", f'/v1/channels/{row["channel"]}/redeem',
                                      dump(pairing["redeem"]))
         except RelayError as exc:
-            if exc.status in (409, 410):
-                self._stop(db, row, "invitation already redeemed" if exc.status == 409 else "invitation expired")
+            if exc.status in (401, 404, 409, 410):
+                reason = "invitation already redeemed" if exc.status == 409 else self._gone_reason(exc)
+                self._stop(db, row, reason)
             raise
         transport = response.get("transport_a")
         unb64(transport, 32)
@@ -337,19 +426,48 @@ class ContactsLink:
     def _retire(self, db, row, pairing, reason):
         self._stop(db, row, reason, "retiring")
         try:
-            self._channel_request(row, pairing, "DELETE")
+            body = dump({"reason": "declined"}) if reason == "operator declined" else b""
+            self._channel_request(row, pairing, "DELETE", body=body)
         except RelayError as exc:
-            if exc.status not in (404, 410):
+            if exc.status not in (404, 410) and not (exc.status == 401 and reason == "operator removed pending redemption"):
                 raise
         self._stop(db, row, reason)
 
-    def _check_remote(self, db, row, pairing):
+    def remove(self, channel):
+        """Retire and erase local link data. Repeating after an interrupted removal is safe."""
+        with self._db() as db:
+            row = db.execute("SELECT * FROM channels WHERE handle = ? OR channel = ?", (channel, channel)).fetchone()
+            if row is None:
+                return
+            if row["channel"] is not None and (row["state"] != "stopped" or row["reason"] in (
+                    "local state was restored. Pair again.", "relay message sequence conflict. Pair again.",
+                    "received message sequence conflict. Pair again.")):
+                fallback = "operator removed pending redemption" if row["state"] == "redeeming" else "operator removed"
+                self._retire(db, row, load(row["pairing"]), row["reason"] or fallback)
+            with db:
+                db.execute("DELETE FROM outgoing WHERE handle = ?", (row["handle"],))
+                db.execute("DELETE FROM received WHERE handle = ?", (row["handle"],))
+                db.execute("DELETE FROM channels WHERE handle = ?", (row["handle"],))
+
+    @staticmethod
+    def _gone_reason(exc):
+        if exc.status == 410:
+            return {"expired": "invitation expired", "declined": "peer declined",
+                    "gone": "peer removed"}.get(exc.reason, "relay channel unavailable")
+        return "relay channel unavailable"
+
+    def _fetch(self, db, row, pairing, suffix=""):
         try:
-            remote = self._channel_request(row, pairing, "GET")
+            remote = self._channel_request(row, pairing, "GET", suffix)
         except RelayError as exc:
             if exc.status in (404, 410):
-                self._stop(db, row, "relay channel unavailable")
+                self._stop(db, row, self._gone_reason(exc))
             raise
+        if self._guard:
+            self._guard()
+        return remote
+
+    def _check_remote(self, db, row, pairing, remote):
         try:
             put = sequence(remote["last_put"][row["side"]], minimum=0)
             ack = sequence(remote["last_ack"][row["side"]], minimum=0)
@@ -358,7 +476,10 @@ class ContactsLink:
         if put > _number(row["last_put"]) or ack > _number(row["last_ack"]):
             self._stop(db, row, "local state was restored. Pair again.")
             raise ContactsError("Contacts local state was restored. Pair again.")
-        return remote
+        own = row["side"]
+        if remote.get("confirm_" + own) is not None and "confirm" not in pairing:
+            self._stop(db, row, "local state was restored. Pair again.")
+            raise ContactsError("Contacts local state was restored. Pair again.")
 
     def _pair(self, db, row, pairing):
         if row["state"] == "retiring":
@@ -371,9 +492,13 @@ class ContactsLink:
             row = self._row(db, row["channel"])
         if row["state"] == "active":
             return
-        remote = self._check_remote(db, row, pairing)
+        remote = self._fetch(db, row, pairing)
+        self._check_remote(db, row, pairing, remote)
         side = row["side"]
         peer = "b" if side == "a" else "a"
+        if remote.get("transport_" + side) != pairing["transport"]["public"]:
+            self._retire(db, row, pairing, "relay transport or confirmation changed")
+            return
         if "epoch" not in pairing:
             sealed = remote.get("hello_" + peer)
             if sealed is None:
@@ -411,6 +536,7 @@ class ContactsLink:
                 self._retire(db, row, pairing, "invalid peer confirmation")
                 return
             pairing["peer_confirmed"] = True
+            pairing["peer_confirm"] = peer_confirm
         try:
             if "post_hello" in pairing:
                 self._channel_request(row, pairing, "PUT", "/hello", dump({"hello": pairing["post_hello"]}))
@@ -419,7 +545,9 @@ class ContactsLink:
                 self._channel_request(row, pairing, "PUT", "/confirm", dump({"confirm": pairing["confirm"]}))
                 pairing["confirm_sent"] = True
         except RelayError as exc:
-            if exc.status in (404, 409, 410):
+            if exc.status in (404, 410):
+                self._stop(db, row, self._gone_reason(exc))
+            elif exc.status == 409:
                 self._retire(db, row, pairing, "relay rejected pairing data")
             raise
         with db:
@@ -449,11 +577,15 @@ class ContactsLink:
             pairing = load(row["pairing"])
             if row["state"] == "stopped":
                 return "stopped"
+            if row["state"] == "active":
+                if yes:
+                    return "active"
+                raise NotPairing("This contact is already active.")
             if not yes or row["state"] == "retiring":
                 self._retire(db, row, pairing, row["reason"] or "operator declined")
                 return "stopped"
             if "epoch" not in pairing:
-                raise ContactsError("Contacts comparison code is not ready")
+                raise NotPairing("Contacts comparison code is not ready.")
             if "confirm" not in pairing:
                 pairing["confirm"] = self._crypto("sign_confirm", side=row["side"], epoch=pairing["epoch"],
                                                    key=pairing["signing"]["private"])
@@ -491,7 +623,7 @@ class ContactsLink:
                 if exc.status == 409:
                     self._stop(db, row, "relay message sequence conflict. Pair again.")
                 elif exc.status in (404, 410):
-                    self._stop(db, row, "relay channel unavailable")
+                    self._stop(db, row, self._gone_reason(exc))
                 if exc.status == 429:
                     return
                 raise
@@ -602,20 +734,42 @@ class ContactsLink:
                 self._save(db, row, pairing)
 
     def sync(self, channel):
-        """Send queued messages, receive and commit one batch, then acknowledge it."""
+        """Poll the channel, send queued messages, then commit and acknowledge the batch."""
         with self._db() as db:
             row = self._row(db, channel)
             self._active(row)
             pairing = load(row["pairing"])
-            remote = self._check_remote(db, row, pairing)
+            batch = self._fetch(db, row, pairing, "/messages")
+            remote = batch.get("channel")
+            if not isinstance(remote, dict):
+                raise ContactsError("invalid Contacts relay channel")
+            self._check_remote(db, row, pairing, remote)
             peer = "b" if row["side"] == "a" else "a"
+            peer_confirm = remote.get("confirm_" + peer)
+            known_confirm = pairing.get("peer_confirm")
+            if known_confirm is None:
+                # Active rows saved before the peer signature was retained still verify it under the fixed key.
+                try:
+                    self._crypto("verify_confirm", side=peer, epoch=pairing["epoch"], key=pairing["peer"]["sign"],
+                                 signature=peer_confirm)
+                except InvalidCrypto:
+                    pass
+                else:
+                    known_confirm = peer_confirm
+            if (remote.get("transport_" + peer) != pairing["peer"]["transport"]
+                    or remote.get("transport_" + row["side"]) != pairing["transport"]["public"]
+                    or remote.get("confirm_" + row["side"]) != pairing["confirm"]
+                    or known_confirm is None or known_confirm != peer_confirm):
+                self._retire(db, row, pairing, "relay transport or confirmation changed")
+                raise ContactsError("Contacts peer keys or confirmation changed. Pair again.")
             self._record_receipt(db, row, pairing, peer, remote.get("receipt_" + peer))
             try:
                 highest = max(sequence(remote["last_put"][peer], minimum=0), _number(row["peer_last_put"]))
             except (KeyError, TypeError, ValueError):
                 raise ContactsError("invalid Contacts relay counters") from None
             self._send_pending(db, row, pairing)
-            batch = self._channel_request(row, pairing, "GET", "/messages")
+            if self._guard:
+                self._guard()
             messages, more = batch.get("messages"), batch.get("more")
             if not isinstance(messages, list) or len(messages) > 20 or type(more) is not bool:
                 raise ContactsError("invalid Contacts relay message batch")
@@ -626,7 +780,7 @@ class ContactsLink:
                 raise ContactsError("Contacts received message sequence conflict. Pair again.") from None
             if more:
                 highest = _number(row["peer_last_put"])
-            else:
+            elif highest != _number(row["peer_last_put"]):
                 with db:
                     db.execute("UPDATE channels SET peer_last_put = ? WHERE handle = ?", (seq_bytes(highest), row["handle"]))
             self._acknowledge(db, row, pairing)

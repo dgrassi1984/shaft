@@ -1,6 +1,7 @@
 """Shared Contacts wire encodings. This module uses only the standard library."""
 import base64
 import binascii
+import hashlib
 import json
 
 PREFIX = b"shaft-contacts/1 "
@@ -28,6 +29,11 @@ def unb64(value, size=None):
 
 def dump(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def comparison_code(epoch):
+    digest = hashlib.sha256(PREFIX + b"code" + unb64(epoch, 32)).digest()
+    return f"{int.from_bytes(digest[:8], 'big') % 1000000:06}"
 
 
 def _pairs(pairs):

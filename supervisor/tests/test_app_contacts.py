@@ -1,0 +1,583 @@
+"""Contacts app contract and polling, with real link state and a mailbox in process."""
+from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from supervisor import app_api, autonomy, contacts, contacts_link, contacts_setup, core, watch, web
+from supervisor.__main__ import main
+from supervisor.contacts_link import ContactsLink
+from supervisor.contacts_wire import b64, dump, seq_bytes
+from supervisor.tests.contacts_relay import Mailbox
+from supervisor.tests.test_app_api import write_or_check_fixtures
+from supervisor.tests.test_contacts_link import contacts_python
+
+ORIGIN = "https://mailbox.example"
+HOST = "server.example"
+OPERATOR = "operator@example.com"
+PREFIX = "/app/v1/contacts"
+FIELDS = {"name": "Example contact", "instance": "example", "card": "Example card"}
+NOW = 1796893200
+KEY = b64(bytes(32))
+
+
+def example_link(origin=ORIGIN, **fields):
+    value = {"v": 1, "r": origin, "c": b64(bytes(24)), "t": KEY, "k": KEY, **fields}
+    return "shaft://invite#" + b64(dump(value))
+
+
+class ContactAppCase(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.cwd())))
+        self.sup = self.root / "server"
+        self.instances = self.root / "agents"
+        (self.instances / "example" / "shaft").mkdir(parents=True)
+        for obj, attr, value in (
+            (core, "SUP_DIR", self.sup), (core, "INSTANCES", self.instances),
+            (web, "SUP_DIR", self.sup), (web, "LOCAL", False),
+        ):
+            self.enterContext(patch.object(obj, attr, value))
+        self.enterContext(patch.object(web, "allowed_logins", return_value={OPERATOR}))
+        self.enterContext(patch.object(web, "allowed_hosts", return_value={HOST}))
+        self.enterContext(patch.object(web, "url", return_value="https://" + HOST))
+        self.enterContext(patch.object(contacts, "ready", return_value=True))
+        self.start_tick = contacts.tick
+        self.screen_tick = self.enterContext(patch.object(contacts, "tick", return_value=False))
+        link = web.new_pairing("test app")
+        request = web.Request("POST", "/app/v1/pair", self.headers(),
+                              dump({"link": link, "platform": "ios"}))
+        response = web.respond(request)
+        self.assertEqual(response.status, 200, response.body)
+        credentials = json.loads(response.body)
+        self.bearer = f"{credentials['device']}.{credentials['secret']}"
+
+    @staticmethod
+    def headers():
+        return {"host": HOST, "tailscale-user-login": OPERATOR}
+
+    def request(self, suffix="", data=None, *, status=200, method=None, headers=None, auth=True):
+        headers = self.headers() | ({"authorization": "Bearer " + self.bearer} if auth else {}) | (headers or {})
+        response = web.respond(web.Request(method or ("POST" if data is not None else "GET"), PREFIX + suffix,
+                                           headers, dump(data) if data is not None else b""))
+        self.assertEqual(response.status, status, response.body)
+        return response
+
+    def request_json(self, *args, **kwargs):
+        return json.loads(self.request(*args, **kwargs).body)
+
+    def refusal(self, suffix, data, status=409, code="refused"):
+        reply = self.request_json(suffix, data, status=status)["error"]
+        self.assertEqual(reply["code"], code)
+        self.assertTrue(reply["message"])
+        return reply["message"]
+
+    def seed(self, state, *, ident="0123456789abcdef", side="invited", pairing=None, reason=None, blocked=False,
+             channel=None):
+        channel = channel or b64(bytes.fromhex(ident).ljust(24, b"\0"))
+        with contacts._store() as data:
+            data["contacts"][ident] = {**FIELDS, "id": ident, "side": side, "mailbox": ORIGIN,
+                                       "created_at": NOW, "blocked": blocked}
+        with contacts._link()._db() as db, db:
+            db.execute("INSERT INTO channels(handle, channel, origin, side, state, reason, pairing) VALUES (?,?,?,?,?,?,?)",
+                       (ident, channel, ORIGIN, "a" if side == "invited" else "b", state, reason, dump(pairing or {})))
+        return ident
+
+
+class Routes(ContactAppCase):
+    def test_auth_etag_and_route_scope(self):
+        self.assertEqual(self.request_json(status=401, auth=False)["error"]["code"], "unpaired")
+        self.request(status=403, headers={"tailscale-user-login": "other@example.com"})
+        self.request(status=403, headers={"host": "other.example"})
+        self.request("/mailbox", {}, status=404)
+        self.request("/setup", status=405)
+        response = self.request()
+        self.assertEqual(json.loads(response.body)["contacts"], [])
+        self.request(status=304, headers={"if-none-match": response.headers["ETag"]})
+
+    def test_setup_survives_reload_excludes_second_install_and_reports_failure(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def install():
+            entered.set()
+            release.wait(2)
+            raise RuntimeError("sensitive installer text")
+
+        with patch.object(contacts, "ready", return_value=False), patch.object(contacts_setup, "setup", side_effect=install) as setup:
+            try:
+                self.assertTrue(self.request_json("/setup", method="POST")["setting_up"])
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(self.request_json()["setting_up"])
+                self.assertTrue(self.request_json("/setup", {})["setting_up"])
+                self.assertEqual(setup.call_count, 1)
+            finally:
+                release.set()
+                thread = next((t for t in threading.enumerate() if t.name == "contacts-setup"), None)
+                if thread:
+                    thread.join(2)
+            reply = self.request_json()
+            self.assertFalse(reply["ready"])
+            self.assertFalse(reply["setting_up"])
+            self.assertIn("Could not install", reply["problem"])
+            self.assertNotIn("sensitive installer text", (self.sup / "supervisor.log").read_text())
+
+    def test_refusals_and_open_without_contacting_mailbox(self):
+        with patch.object(ContactsLink, "_request", side_effect=AssertionError("network")):
+            for origin in ("http://127.0.0.1", "https://127.0.0.1", "https://[::1]", "https://192.168.1.1",
+                           "https://[::ffff:127.0.0.1]", "https://10.0.0.1", "https://169.254.169.254"):
+                with self.subTest(origin=origin):
+                    self.refusal("/open", {"link": example_link(origin)})
+                    self.refusal("/accept", {**FIELDS, "link": example_link(origin)})
+            self.refusal("/open", {"link": example_link(n="x" * 61)})
+            self.refusal("/open", {"link": "invalid"})
+            self.refusal("/invite", FIELDS)
+            self.refusal("/invite", {**FIELDS, "instance": "missing"})
+            self.refusal("/accept", {**FIELDS, "instance": "missing", "link": example_link()})
+            self.refusal("/accept", {**FIELDS, "name": "", "link": example_link()})
+            self.refusal("/accept", {**FIELDS, "card": "x" * 4001, "link": example_link()})
+            self.refusal("/stop", {"stopped": 1})
+            self.refusal("/0123456789abcdef/confirm", {"same": False})
+            self.refusal("/0123456789abcdef/edit", {"name": "Example"})
+            self.refusal("/0123456789abcdef/block", {})
+            self.refusal("/0123456789abcdef/unblock", {})
+            self.refusal("/0123456789abcdef/remove", {})
+            reply = self.request_json("/open", {"link": example_link(n="Example introduction")})
+            self.assertEqual(reply["invitation"], {"from": "Example introduction", "mailbox": ORIGIN})
+            self.assertEqual(self.request_json("/open", {"link": example_link()})["invitation"]["from"], None)
+
+    def test_edit_block_stop_and_file_modes_through_cli(self):
+        ident = self.seed("active")
+        edited = self.request_json(f"/{ident}/edit", {"name": "New example label", "card": "New card"})
+        self.assertEqual(edited["contact"]["name"], "New example label")
+        self.assertEqual(edited["contact"]["card"], "New card")
+        self.refusal(f"/{ident}/edit", {"instance": "missing"})
+        self.assertEqual(self.request_json(f"/{ident}/block", {})["contact"]["state"], "blocked")
+        self.refusal(f"/{ident}/block", {})
+        self.assertEqual(self.request_json(f"/{ident}/unblock", {})["contact"]["state"], "active")
+        self.refusal(f"/{ident}/unblock", {})
+        self.refusal(f"/{ident}/confirm", {"same": False})
+        self.assertTrue(self.request_json("/stop", {"stopped": True})["stopped"])
+        self.assertFalse(self.request_json("/stop", {"stopped": False})["stopped"])
+
+        with patch("sys.stdin", io.StringIO(KEY + "\n")), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["contacts", "mailbox", "set", ORIGIN]), 0)
+            self.assertEqual(main(["contacts", "stop"]), 0)
+            self.assertEqual(main(["contacts"]), 0)
+            self.assertEqual(main(["contacts", "resume"]), 0)
+        self.assertIn(ident, out.getvalue())
+        self.assertNotIn(KEY, out.getvalue())
+        self.assertTrue(self.request_json()["can_invite"])
+        folder = self.sup / "contacts"
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+        with contacts._link()._db():
+            for path in folder.iterdir():
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path.name)
+        self.assertEqual(main(["contacts", "mailbox", "off"]), 0)
+        self.assertFalse(self.request_json()["can_invite"])
+
+    def test_listing_with_another_process_holding_link_lock(self):
+        ident = self.seed("pairing", pairing={"epoch": KEY})
+        lock = str(self.sup / "contacts" / "links.db.lock")
+        program = ("import fcntl, select, sys\n"
+                   "with open(sys.argv[1]) as lock:\n"
+                   " fcntl.flock(lock, fcntl.LOCK_EX)\n"
+                   " print('locked', flush=True)\n"
+                   " select.select([sys.stdin], [], [], 2)\n")
+        with subprocess.Popen([sys.executable, "-IB", "-c", program, lock], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as child:
+            try:
+                self.assertEqual(child.stdout.readline(), b"locked\n")
+                row = self.request_json()["contacts"][0]
+                self.assertEqual((row["id"], row["state"], row["code"]), (ident, "compare", "922774"))
+                self.screen_tick.assert_called_once_with(interactive=True)
+                self.refusal(f"/{ident}/confirm", {"same": True})
+                self.assertIsNone(child.poll())
+            finally:
+                child.stdin.close()
+
+    def test_serialised_contact_states(self):
+        fixtures = (
+            ("pairing", "invited", {"secret": KEY, "commitment": KEY, "expires": NOW + 86400}, None, False),
+            ("pairing", "accepted", {}, None, False),
+            ("pairing", "invited", {"epoch": KEY}, None, False),
+            ("pairing", "accepted", {"epoch": KEY, "confirm": "example"}, None, False),
+            ("active", "invited", {}, None, False),
+            ("active", "accepted", {}, None, True),
+            *(("stopped", "accepted", {}, reason, False) for reason in (
+                "invitation expired", "invitation already redeemed", "peer declined", "invalid peer confirmation",
+                "local state was restored. Pair again.", "peer removed", "relay channel unavailable",
+            )),
+        )
+        for i, (state, side, pairing, reason, blocked) in enumerate(fixtures, 1):
+            self.seed(state, side=side, pairing=pairing, reason=reason, blocked=blocked, ident=f"{i:016x}")
+        contacts.mailbox_set(ORIGIN, KEY)
+        old_tz = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "Europe/Rome"
+            time.tzset()
+            with patch.object(contacts.time, "time", return_value=NOW):
+                payload = self.request_json()
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ")
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+        self.assertEqual([row["state"] for row in payload["contacts"]],
+                         ["invited", "joining", "compare", "waiting", "active", "blocked"] + ["ended"] * 7)
+        self.assertEqual([row["reason"] for row in payload["contacts"][6:]],
+                         ["expired", "used", "declined", "changed", "restored", "removed", "lost"])
+        write_or_check_fixtures(self, {"contacts": payload})
+
+    def test_scheduler_drain_waits_for_contacts(self):
+        request = {"at": NOW, "deadline": NOW + 60}
+        with patch.object(autonomy, "_request_lock", side_effect=nullcontext), \
+                patch.object(autonomy, "restart_request", return_value=request), \
+                patch.object(autonomy, "_write_json"), patch.object(autonomy, "log"), \
+                patch.object(autonomy, "_drain_path", return_value=self.root / "drain.json"), \
+                patch.object(watch, "busy", return_value=False), patch.object(contacts, "busy", return_value=True), \
+                patch.object(autonomy.time, "time", return_value=NOW):
+            drain, state = autonomy.drain_tick({}, None)
+            self.assertEqual((state, drain["waiting"]), ("draining", ["Contacts"]))
+
+    def test_scheduler_cadence_activity_and_error_backoff(self):
+        ident = self.seed("active")
+        now = NOW
+        with patch.object(contacts.time, "time", side_effect=lambda: now), \
+                patch.object(ContactsLink, "sync", return_value={"received": 1, "more": False}) as sync:
+            contacts._run_pass(interactive=False)
+            self.assertEqual(sync.call_count, 1)
+            contacts._run_pass(interactive=True)
+            now += 59
+            contacts._run_pass(interactive=False)
+            self.assertEqual(sync.call_count, 1)
+            now += 1
+            sync.return_value = {"received": 0, "more": False}
+            contacts._run_pass(interactive=False)
+            self.assertEqual(sync.call_count, 2)
+            now += 3540
+            contacts._run_pass(interactive=False)
+            self.assertEqual(sync.call_count, 3)
+            now += 599
+            contacts._run_pass(interactive=False)
+            self.assertEqual(sync.call_count, 3)
+            now += 1
+            sync.side_effect = contacts_link.ContactsError("private failure text")
+            for delay in (60, 120, 240, 480, 960, 1920, 3600, 3600):
+                contacts._run_pass(interactive=False)
+                row = contacts._data()["contacts"][ident]
+                self.assertEqual(row["next_poll"], now + delay)
+                now += delay
+
+    def test_screen_poll_at_most_once_per_three_seconds(self):
+        self.seed("pairing", pairing={"epoch": KEY})
+        now = NOW
+        with patch.object(contacts.time, "time", side_effect=lambda: now), \
+                patch.object(ContactsLink, "pairing_step") as step:
+            contacts._run_pass(interactive=True)
+            self.assertEqual(step.call_count, 1)
+            now += 2
+            contacts._run_pass(interactive=True)
+            self.assertEqual(step.call_count, 1)
+            now += 1
+            contacts._run_pass(interactive=True)
+            self.assertEqual(step.call_count, 2)
+
+
+class PairingRoutes(ContactAppCase):
+    def setUp(self):
+        super().setUp()
+        self.now = NOW
+        self.enterContext(patch.object(contacts_setup, "python", return_value=contacts_python()))
+        self.enterContext(patch.object(contacts.time, "time", side_effect=lambda: self.now))
+        self.peer = ContactsLink(self.root / "peer.db")
+        self.admin = self.peer._crypto("keys", kind="ed25519")
+        self.mailbox = Mailbox(self.peer._crypto, self.admin["public"])
+        self.mailbox.origin = ORIGIN
+        self.down = False
+
+        def dispatch(method, path, body, headers):
+            if self.down:
+                raise OSError("private failure text")
+            raw = body or b""
+            self.mailbox.seen.append((method, path, headers, raw))
+            result = self.mailbox.dispatch(method, path, headers, raw)
+            hooks = self.mailbox.hooks[method, path]
+            if hooks:
+                result = hooks.popleft()(*result)
+            if result is None:
+                raise OSError("response dropped")
+            status, value = result
+            return status, value
+
+        class Client:
+            def __init__(client, host, port, *, timeout):
+                self.assertEqual(host, "mailbox.example")
+
+            def request(self, method, path, body, headers):
+                self.status, self.value = dispatch(method, path, body, headers)
+
+            def getresponse(self):
+                return self
+
+            def read(self, size):
+                return dump(self.value)[:size]
+
+            def close(self):
+                pass
+
+        self.enterContext(patch.object(contacts_link.http.client, "HTTPSConnection", Client))
+
+    def local_invite(self):
+        contacts.mailbox_set(ORIGIN, self.admin["private"])
+        return self.request_json("/invite", {**FIELDS, "from": "Example introduction"})["contact"]
+
+    def peer_invite(self):
+        return self.peer.create_invite(ORIGIN, self.admin["private"], request_id="example")
+
+    def poll(self):
+        self.now += 3
+        contacts._run_pass(interactive=True)
+
+    def state(self):
+        return self.request_json()["contacts"][0]
+
+    def compare(self, *, accepted=False):
+        if accepted:
+            link = self.peer_invite()
+            contact = self.request_json("/accept", {**FIELDS, "link": link})["contact"]
+            channel = contacts_link.parse_invite(link)["c"]
+            self.assertEqual((contact["side"], contact["state"]), ("accepted", "joining"))
+            self.peer.pairing_step(channel)
+            self.poll()
+        else:
+            contact = self.local_invite()
+            self.assertEqual((contact["side"], contact["state"]), ("invited", "invited"))
+            opened = self.request_json("/open", {"link": contact["invite"]})["invitation"]
+            self.assertEqual(opened, {"from": "Example introduction", "mailbox": ORIGIN})
+            channel = self.peer.accept_invite(contact["invite"])
+            self.poll()
+            self.peer.pairing_step(channel)
+        row = self.state()
+        self.assertEqual(row["state"], "compare")
+        self.assertEqual(row["code"], self.peer.code(channel))
+        self.assertIsNone(row["invite"])
+        return row, channel
+
+    def test_accept_and_compare(self):
+        self.compare(accepted=True)
+
+    def test_confirm_waits_for_peer(self):
+        ident, channel = self.seed_link(active=False)
+        row = self.state()
+        self.assertEqual(row["state"], "compare")
+        suffix = f"/{row['id']}/confirm"
+        self.refusal(suffix, {"same": "yes"})
+        waiting = self.request_json(suffix, {"same": True})["contact"]
+        self.assertEqual((waiting["state"], waiting["code"]), ("waiting", row["code"]))
+        self.mailbox.channels[channel]["confirm"]["a"] = self.peer._crypto(
+            "sign_confirm", side="a", epoch=KEY, key=self.admin["private"])
+        self.poll()
+        current = self.state()
+        self.assertEqual((current["id"], current["state"], current["code"]), (ident, "active", None))
+
+    def seed_link(self, *, active=True):
+        link = self.peer_invite()
+        channel = contacts_link.parse_invite(link)["c"]
+        remote = self.mailbox.channels[channel]
+        remote["keys"]["b"] = self.admin["public"]
+        pairing = {"transport": self.admin, "peer": {"transport": remote["keys"]["a"], "sign": self.admin["public"]},
+                   "epoch": KEY, "signing": self.admin}
+        if active:
+            remote["confirm"].update(a="peer signature", b="own signature")
+            pairing.update(confirm="own signature", peer_confirm="peer signature")
+        ident = self.seed("active" if active else "pairing", side="accepted", pairing=pairing, channel=channel)
+        return ident, channel
+
+    def test_invite_and_compare(self):
+        row, _ = self.compare()
+        self.assertEqual(row["expires_at"], app_api.stamp(NOW + 86400))
+
+    def test_decline_locally_and_log_only_ids_and_states(self):
+        ident, channel = self.seed_link(active=False)
+        row = self.state()
+        reply = self.request_json(f"/{ident}/confirm", {"same": False})["contact"]
+        self.assertEqual((reply["state"], reply["reason"], reply["code"]), ("ended", "declined", None))
+        with self.assertRaises(contacts_link.RelayError) as error:
+            self.peer.pairing_step(channel)
+        self.assertEqual((error.exception.status, error.exception.reason), (410, "declined"))
+        text = (self.sup / "supervisor.log").read_text()
+        self.assertIn(row["id"] + " ended", text)
+        for value in (self.admin["private"], row["code"], row["name"], "Example introduction", "shaft://", "/i#"):
+            self.assertNotIn(value, text)
+
+    def test_peer_decline(self):
+        row, channel = self.compare(accepted=True)
+        self.peer.confirm(channel, False)
+        self.poll()
+        reply = self.state()
+        self.assertEqual((reply["id"], reply["state"], reply["reason"]), (row["id"], "ended", "declined"))
+
+    def test_expired_invite(self):
+        link = self.peer_invite()
+        self.now += 86401
+        self.assertIn("expired", self.refusal("/accept", {**FIELDS, "link": link}))
+        self.assertEqual(self.state()["reason"], "expired")
+
+    def test_invite_already_used_by_someone_else(self):
+        link = self.peer_invite()
+        other = ContactsLink(self.root / "other.db")
+        other.accept_invite(link)
+        self.assertIn("already used", self.refusal("/accept", {**FIELDS, "link": link}))
+        self.assertEqual(self.state()["reason"], "used")
+
+    def test_changed_transport(self):
+        ident, channel = self.seed_link()
+
+        def substitute(status, batch):
+            batch["channel"]["transport_a"] = KEY
+            return status, batch
+
+        self.mailbox.hook("GET", f"/v1/channels/{channel}/messages", substitute)
+        contacts._run_pass(interactive=False)
+        self.assertEqual((self.state()["id"], self.state()["reason"]), (ident, "changed"))
+
+    def test_active_idle_sync_one_get_and_database_restore(self):
+        ident, channel = self.seed_link()
+        self.mailbox.seen.clear()
+        before_path = self.root / "backup.db"
+        database = self.sup / "contacts" / "links.db"
+        with closing(sqlite3.connect(database)) as live, closing(sqlite3.connect(before_path)) as backup:
+            live.backup(backup)
+            contacts._link().sync(channel)
+            self.assertEqual([(method, path) for method, path, *_ in self.mailbox.seen],
+                             [("GET", f"/v1/channels/{channel}/messages")])
+            with live:
+                live.execute("UPDATE channels SET last_put = ? WHERE channel = ?", (seq_bytes(1), channel))
+            self.mailbox.channels[channel]["last_put"]["b"] = 1
+            backup.backup(live)
+        contacts._step(contacts._data()["contacts"][ident], self.now)
+        self.assertEqual(self.state()["reason"], "restored")
+
+    def test_peer_removed_channel(self):
+        ident, channel = self.seed_link()
+        self.peer.remove(channel)
+        contacts._run_pass(interactive=False)
+        self.assertEqual(self.state()["reason"], "removed")
+        self.assertEqual(main(["contacts", "remove", ident]), 0)
+
+    def test_lost_channel(self):
+        _, channel = self.seed_link()
+        del self.mailbox.channels[channel]
+        contacts._run_pass(interactive=False)
+        self.assertEqual(self.state()["reason"], "lost")
+
+    def test_failed_remove_is_hidden_and_retried(self):
+        ident, channel = self.seed_link()
+        self.down = True
+        reply = self.request_json(f"/{ident}/remove", {})
+        self.assertEqual(reply["contacts"], [])
+        self.assertEqual(reply["contact"]["reason"], "removed")
+        self.assertIn(ident, contacts._data()["contacts"])
+        self.assertEqual(self.request_json()["contacts"], [])
+        self.down = False
+        self.now += 60
+        contacts._run_pass(interactive=False)
+        self.assertNotIn(ident, contacts._data()["contacts"])
+        self.assertIn("deleted", self.mailbox.channels[channel])
+
+    def test_mailbox_error_and_holding_invite(self):
+        contacts.mailbox_set(ORIGIN, self.admin["private"])
+        self.request_json("/stop", {"stopped": True})
+        self.assertIn("Resume", self.refusal("/invite", FIELDS))
+        self.request_json("/stop", {"stopped": False})
+        self.down = True
+        self.refusal("/invite", FIELDS, status=502, code="mailbox")
+        self.assertNotIn("private failure text", (self.sup / "supervisor.log").read_text())
+
+    def running_tick(self, action):
+        ident, channel = self.seed_link()
+        with contacts._link()._db() as db, db:
+            db.execute("INSERT INTO outgoing VALUES (?, ?, ?)", (ident, seq_bytes(1), b"{}"))
+        self.now += 60
+        self.mailbox.seen.clear()
+        entered, release = threading.Event(), threading.Event()
+
+        def hold(status, body):
+            entered.set()
+            release.wait(2)
+            return status, body
+
+        self.mailbox.hook("GET", f"/v1/channels/{channel}/messages", hold)
+        try:
+            self.assertTrue(self.start_tick())
+            self.assertTrue(entered.wait(2))
+            self.assertTrue(contacts.busy())
+            self.assertFalse(self.start_tick())
+            action(ident)
+        finally:
+            release.set()
+            thread = next((t for t in threading.enumerate() if t.name == "contacts"), None)
+            if thread:
+                thread.join(2)
+        self.assertFalse(contacts.busy())
+        self.assertEqual([verb for verb, *_ in self.mailbox.seen], ["GET"])
+        self.assertEqual(contacts._link().status(channel)["pending"], 1)
+
+    def test_running_tick_honours_stop(self):
+        self.running_tick(lambda _: self.request_json("/stop", {"stopped": True}))
+
+    def test_running_tick_honours_block(self):
+        self.running_tick(lambda ident: self.request_json(f"/{ident}/block", {}))
+
+    def test_running_tick_honours_instance_deletion(self):
+        self.running_tick(lambda _: (self.instances / "example" / "shaft").rmdir())
+
+
+class PublicMailbox(unittest.TestCase):
+    def test_dns_lookup_is_pinned_and_tls_uses_the_mailbox_name(self):
+        public = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
+        private = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+        client = contacts_link.http.client.HTTPSConnection("mailbox.example", timeout=1)
+        client._create_connection = contacts_link._connect_public
+        with patch.object(socket, "getaddrinfo", side_effect=[public, private]) as dns, \
+                patch.object(socket, "socket") as socket_factory, patch.object(client, "_context") as tls:
+            client.connect()
+        dns.assert_called_once_with("mailbox.example", 443, type=socket.SOCK_STREAM)
+        socket_factory.return_value.connect.assert_called_once_with(("8.8.8.8", 443))
+        tls.wrap_socket.assert_called_once_with(socket_factory.return_value, server_hostname="mailbox.example")
+
+    def test_private_or_mixed_dns_answers_are_refused_before_connecting(self):
+        for addresses in (["127.0.0.1"], ["10.0.0.1"], ["8.8.8.8", "192.168.0.1"]):
+            with self.subTest(addresses=addresses):
+                answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443)) for ip in addresses]
+                with patch.object(socket, "getaddrinfo", return_value=answers), patch.object(socket, "socket") as factory:
+                    with self.assertRaises(contacts_link.UnsafeOrigin):
+                        contacts_link._connect_public(("mailbox.example", 443), 1, None)
+                factory.assert_not_called()
+
+    def test_https_redirect_is_refused_without_a_second_request(self):
+        link = ContactsLink(Path.cwd() / "unused.db")
+        with patch.object(contacts_link.http.client, "HTTPSConnection") as https:
+            response = https.return_value.getresponse.return_value
+            response.status = 302
+            response.getheader.return_value = "https://127.0.0.1/"
+            with self.assertRaises(contacts_link.RelayError) as error:
+                link._request(ORIGIN, "GET", "/v1/channels/example/messages")
+            self.assertEqual(error.exception.status, 302)
+            https.assert_called_once_with("mailbox.example", None, timeout=10)
+            https.return_value.request.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
