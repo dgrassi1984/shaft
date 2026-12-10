@@ -1,12 +1,13 @@
 """Frozen requests through the fake Google, real inbox files and protected web actions.
 All projects, grants and notifications belong to fakes; no operator service is contacted.
 """
+import fcntl
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from unittest import mock
 
-from supervisor import broker, calendar_proposals as proposals, core, messages, telegram, web, webpush
+from supervisor import broker, calendar_proposals as proposals, channel, core, messages, telegram, web, webpush
 from supervisor.tests import test_calendar_write as write
 from supervisor.tests import test_calendar as read
 from supervisor.tests import test_web as webtest
@@ -55,6 +56,10 @@ class ProposalTest(write.WriteCase):
         with self.assertRaisesRegex(ValueError, 'already approved'):
             self.decide(row)
         self.assertEqual(len(self.cal.writes), 1)
+
+    def test_broker_names_approvals_in_the_app_and_web(self):
+        text = self.ok(self.broker(), 'calendar_move', self.move_args('external1'))
+        self.assertIn("under Approvals in the SHAFT app or the web UI", text)
 
     def test_create_attendees_propose_then_approve(self):
         args = {**self.args, 'attendees': [{'email': 'guest@example.com'}]}
@@ -200,6 +205,10 @@ class ProposalTest(write.WriteCase):
         for response, status in [('yes', 'accepted'), ('no', 'declined'), ('maybe', 'tentative')]:
             row = self.propose('calendar_respond', {'id': self.handle(read.PRIMARY, 'external1'), 'response': response})
             self.assertEqual(len(self.cal.writes), ['yes', 'no', 'maybe'].index(response))
+            view = proposals.view(row)
+            self.assertEqual(view['headline'], f'Answer {response} to the invitation')
+            self.assertEqual(view['when'], read.gcal.span(row['before']))
+            self.assertIsNone(view['was_when'])
             attendees = row['request']['body']['attendees']
             self.assertEqual(attendees[0]['responseStatus'], status)
             self.assertEqual(attendees[1]['responseStatus'], 'accepted')
@@ -219,23 +228,98 @@ class ProposalTest(write.WriteCase):
         self.assertEqual(self.cal.writes, [])
         self.assertEqual(proposals.listing(), [])
 
-    def test_telegram_link_and_notification_failures_keep_proposal(self):
-        with mock.patch.object(telegram, 'tokens', return_value={'wisp': 'fake-token'}), \
-             mock.patch.object(telegram, 'paired_id', return_value=123), \
-             mock.patch.object(telegram, 'send') as send:
+    def test_web_route_sends_no_telegram_message(self):
+        with mock.patch.object(channel, 'route', return_value=('web', 'test')) as route, \
+             mock.patch.object(telegram, 'tokens', return_value={'wisp': 'fake-token'}), \
+             mock.patch.object(telegram, 'paired_id', return_value=123):
             row = self.propose()
-            self.assertEqual(send.call_args.args[:2], ('fake-token', 123))
-            self.assertIn(row['summary'], send.call_args.args[2])
-            self.assertIn('https://shaft.test/calendar/proposals', send.call_args.args[2])
+        route.assert_called_once_with('wisp')
+        telegram.send.assert_not_called()
+        event = webpush.notify.call_args.args[0]
+        self.assertEqual(event['url'], '/calendar/proposals?proposal=' + row['id'])
+        self.assertEqual(event['title'], 'wisp: approval needed')
+        self.assertIn('Move event\nFocus\n', event['body'])
+        self.assertIn('bob@example.com', event['body'])
+
+    def test_telegram_route_sends_no_push_even_when_telegram_fails(self):
+        with mock.patch.object(channel, 'route', return_value=('telegram', 'test')), \
+             mock.patch.object(telegram, 'tokens', return_value={'wisp': 'fake-token'}), \
+             mock.patch.object(telegram, 'paired_id', return_value=123):
+            row = self.propose()
+            self.assertEqual(telegram.send.call_args.args[:2], ('fake-token', 123))
+            message = telegram.send.call_args.args[2]
+            self.assertIn('Move event\nFocus\n', message)
+            self.assertIn('bob@example.com', message)
+            self.assertIn('https://shaft.test/calendar/proposals?proposal=' + row['id'], message)
             with mock.patch.object(web, 'url', return_value='(tailscale is not running)'):
                 self.propose()
-                self.assertIn('No web URL is configured', send.call_args.args[2])
-            send.side_effect = RuntimeError('Telegram offline')
-            with mock.patch.object(webpush, 'notify', side_effect=RuntimeError('push offline')):
+                self.assertIn('No web URL is configured', telegram.send.call_args.args[2])
+            with mock.patch.object(telegram.send, 'side_effect', RuntimeError('Telegram offline')), \
+                 mock.patch.object(core, 'log') as log:
                 row = self.propose()
+                self.assertTrue(any('Telegram offline' in c.args[0] for c in log.call_args_list))
             self.assertEqual(row['state'], 'pending')
             self.assertEqual(len(proposals.listing()), 3)
+        webpush.notify.assert_not_called()
         self.assertEqual(self.cal.writes, [])
+
+    def test_push_failure_keeps_proposal_without_falling_back(self):
+        with mock.patch.object(channel, 'route', return_value=('web', 'test')), \
+             mock.patch.object(webpush.notify, 'side_effect', RuntimeError('push offline')), \
+             mock.patch.object(core, 'log') as log:
+            row = self.propose()
+        self.assertEqual(row['state'], 'pending')
+        self.assertTrue(any('push offline' in c.args[0] for c in log.call_args_list))
+        telegram.send.assert_not_called()
+
+    def test_view_create_keeps_the_complete_description(self):
+        description = 'First line\n' + 'Long description. ' * 100 + '\nLast line'
+        row = self.propose('calendar_create', {**self.args, 'attendees': [{'email': 'guest@example.com'}],
+                                               'location': 'Room 2', 'description': description})
+        view = proposals.view(row)
+        self.assertEqual(view['headline'], 'Create event and invite guest@example.com')
+        self.assertEqual(view['calendar'], 'work/Operator')
+        self.assertEqual(view['notified'], ['guest@example.com'])
+        self.assertEqual(view['changes'], ['Location: Room 2', 'Description: ' + description])
+        self.assertIsNone(view['was_when'])
+
+    def test_unchanged_time_calendar_move_only_invites_the_new_attendee(self):
+        args = self.move_args('external1', attendees=[{'email': 'guest@example.com'}])
+        original = self.cal.events[read.PRIMARY]['external1']
+        original.update(summary=args['title'], **read.gcal.write_times(
+            args['start'], args['end'], args['timezone'], datetime.now().astimezone()))
+        row = self.propose('calendar_move', args)
+        view = proposals.view(row)
+        self.assertEqual(view['headline'], 'Invite guest@example.com')
+        self.assertIsNone(view['was_when'])
+        self.assertEqual(view['when'], read.gcal.span(original))
+
+    def test_view_time_move_warns_about_others_event_and_omitted_attendees(self):
+        self.cal.events[read.PRIMARY]['external1']['attendeesOmitted'] = True
+        row = self.propose()
+        view = proposals.view(row)
+        self.assertEqual(view['headline'], 'Move event')
+        self.assertEqual(view['title'], 'Focus')
+        self.assertEqual(view['when'], read.gcal.span(row['request']['body']))
+        self.assertEqual(view['was_when'], read.gcal.span(row['before']))
+        self.assertTrue(any('written by' in line.lower() for line in view['warnings']))
+        self.assertTrue(any('Google omitted attendees' in line for line in view['warnings']))
+
+    def test_counts_reads_through_flock_without_writing_or_counting_expired_or_torn_rows(self):
+        journal = self.sup / 'calendar/proposals.jsonl'
+        self.assertEqual(proposals.counts(), {'pending': 0, 'by_instance': {}})
+        self.assertFalse(journal.exists())
+        row = self.propose()
+        expired = {**row, 'id': 'e' * 32, 'expires_at': row['created_at']}
+        journal.write_text(json.dumps(expired) + '\n' + json.dumps(row) + '\n{"id":')
+        before = journal.read_bytes()
+        with journal.open() as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            # Turn any attempt to acquire a second lock into an immediate test failure.
+            flock = fcntl.flock
+            with mock.patch.object(fcntl, 'flock', side_effect=lambda fd, op: flock(fd, op | fcntl.LOCK_NB)):
+                self.assertEqual(proposals.counts(), {'pending': 1, 'by_instance': {'wisp': 1}})
+        self.assertEqual(journal.read_bytes(), before)
 
     def test_trial_replays_never_propose(self):
         b = self.broker()
@@ -249,37 +333,62 @@ class ProposalTest(write.WriteCase):
 
 
 class ProposalWebTest(webtest.WebTest):
-    def setUp(self):
-        super().setUp()
-        patch = mock.patch.object(core, 'SUP_DIR', self.sup)
-        patch.start()
-        self.addCleanup(patch.stop)
+    def test_pending_approvals_appear_above_manage_and_in_the_right_chat(self):
+        from supervisor import web_chat
+
+        with mock.patch.object(proposals, '_notify'):
+            row = proposals.create('wisp', 'calendar_create', {'account': 'home', 'calendar': 'primary'},
+                                   'home/primary', {'body': {'summary': 'Example event'}}, 'Create: Example event',
+                                   ['guest@example.com'], {})
+        cookie = self.paired()
+        with mock.patch.object(web, '_names', return_value=['wisp', 'tundra']), \
+             mock.patch.object(web, '_rail_chats', return_value={}), \
+             mock.patch.object(web_chat, 'SUP_DIR', self.sup), \
+             mock.patch.object(core, 'INSTANCES', self.sup / 'test-instances'):
+            rail = self.req('/fragment/rail', cookie=cookie).body
+            self.assertIn(b'Approvals <span class="badge bad" aria-label="1 pending">1', rail.split(b'class="manage"')[0])
+            self.assertIn(b'>Approvals</a>', rail.split(b'class="manage"')[1])
+            text = b'1 action is waiting for your approval'
+            chat = self.req('/fragment/chat/wisp/header', cookie=cookie)
+            self.assertEqual(chat.status, 200, chat.body)
+            self.assertIn(f'href="/calendar/proposals?proposal={row["id"]}">'.encode() + text, chat.body)
+            self.assertNotIn(text, self.req('/fragment/chat/tundra/header', cookie=cookie).body)
 
     def test_list_and_actions_use_csrf_and_tailnet(self):
-        row = {'id': 'p1', 'instance': 'wisp', 'state': 'pending', 'summary': '<move meeting>',
-               'attendees': ['guest@example.com'], 'expires_at': 'tomorrow', 'outcome': None}
+        pid = 'a' * 32
+        now = datetime.now().astimezone()
+        row = {'id': pid, 'instance': 'wisp', 'state': 'pending', 'tool': 'calendar_create',
+               'request': {'body': {'summary': '<move meeting>'}}, 'before': {},
+               'account': 'home', 'calendar': 'primary', 'attendees': ['guest@example.com'],
+               'created_at': now.isoformat(), 'expires_at': (now + timedelta(hours=1)).isoformat(), 'outcome': None}
         cookie = self.paired()
         with mock.patch.object(proposals, 'listing', return_value=[row]):
-            page = self.req('/calendar/proposals', cookie=cookie)
+            page = self.req('/calendar/proposals?proposal=' + pid, cookie=cookie)
         self.assertEqual(page.status, 200)
-        self.assertIn(b'data-poll="/fragment/calendar-proposals"', page.body)
-        with mock.patch.object(proposals, 'listing', return_value=[row, {**row, 'state': 'declined', 'outcome': 'No'}]):
-            fragment = self.req('/fragment/calendar-proposals', cookie=cookie)
+        self.assertIn(f'data-poll="/fragment/calendar-proposals?proposal={pid}"'.encode(), page.body)
+        approved = {**row, 'id': 'b' * 32, 'state': 'approved', 'outcome': {'raw': 'google body'},
+                    'decided_at': now.isoformat()}
+        with mock.patch.object(proposals, 'listing', return_value=[row, approved]):
+            fragment = self.req('/fragment/calendar-proposals?proposal=' + pid, cookie=cookie)
         self.assertEqual(fragment.status, 200)
         self.assertIn(b'Recent decisions', fragment.body)
-        self.assertIn(b'declined: No', fragment.body)
-        for value in [b'&lt;move meeting&gt;', b'guest@example.com', b'tomorrow',
+        self.assertIn(b'Approved.', fragment.body)
+        self.assertNotIn(b'google body', fragment.body)
+        self.assertIn(f'id="{pid}" data-approval-target'.encode(), fragment.body)
+        for value in [b'&lt;move meeting&gt;', b'guest@example.com', b'home/primary', b'Expires:',
                       b'/action/calendar-approve', b'/action/calendar-decline']:
             self.assertIn(value, page.body)
-        with mock.patch.object(proposals, 'decide', return_value={**row, 'state': 'declined'}) as decide:
+        with mock.patch.object(proposals, 'decide', side_effect=[approved, {**row, 'state': 'declined'}]) as decide:
             for verb in ['approve', 'decline']:
                 path = '/action/calendar-' + verb
                 headers = {'sec-fetch-site': 'same-origin'}
-                self.assertEqual(self.req(path, 'POST', cookie=cookie, body=b'id=p1', headers=headers).status, 403)
-                self.assertEqual(self.req(path, 'POST', cookie=cookie, body=b'id=p1', login=None,
+                self.assertEqual(self.req(path, 'POST', cookie=cookie, body=f'id={pid}'.encode(), headers=headers).status, 403)
+                self.assertEqual(self.req(path, 'POST', cookie=cookie, body=f'id={pid}'.encode(), login=None,
                                           headers={**headers, 'x-csrf-token': self.csrf(cookie)}).status, 403)
                 decide.assert_not_called()
             for verb in ['approve', 'decline']:
-                self.assertEqual(self.req('/action/calendar-' + verb, 'POST', cookie=cookie, body=b'id=p1',
-                                 headers={'sec-fetch-site': 'same-origin', 'x-csrf-token': self.csrf(cookie)}).status, 200)
-            self.assertEqual(decide.call_args_list, [mock.call('p1', True), mock.call('p1', False)])
+                response = self.req('/action/calendar-' + verb, 'POST', cookie=cookie, body=f'id={pid}'.encode(),
+                                    headers={'sec-fetch-site': 'same-origin', 'x-csrf-token': self.csrf(cookie)})
+                self.assertEqual(response.status, 200, response.body)
+                self.assertNotIn(b'google body', response.body)
+            self.assertEqual(decide.call_args_list, [mock.call(pid, True), mock.call(pid, False)])

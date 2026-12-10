@@ -4371,9 +4371,11 @@ class Broker:
             summary += "; attendees: " + ", ".join(a['email'] for a in body['attendees'])
             if original.get('attendees'):
                 summary += " (was " + ", ".join(a.get('email', '?') for a in original['attendees']) + ")"
+        response = None
         if tool == "calendar_respond":
-            summary += "; response: " + next(a['responseStatus'] for a in body['attendees']
-                                             if a.get('email', '').casefold() == address.casefold())
+            response = next(a['responseStatus'] for a in body['attendees']
+                            if a.get('email', '').casefold() == address.casefold())
+            summary += f"; response: {response}"
         if original.get("attendeesOmitted"):
             summary += "; Google omitted attendees: notification recipients may be incomplete"
         if original and not gcal.by_operator(original, address):
@@ -4381,6 +4383,8 @@ class Broker:
         request = {"method": "PATCH" if eid else "POST",
                    "path": gcal._path(grant['calendar'], 'events', *([eid] if eid else [])),
                    "body": body, "etag": original.get("etag"), "sendUpdates": "all"}
+        if response:
+            request['response'] = response
         if action := self._current_action:
             request.update(action_class=action['class'], action=action['id'])
             if action['class'] == 'reversible':
@@ -4390,7 +4394,8 @@ class Broker:
                                       after=body, answer={"proposal": row['id']})
         if original and not gcal.by_operator(original, address):
             self._calendar_attempt['written_by'] = gcal.written_by(original, self._operator())
-        return f"proposed (id {row['id']}): waiting for the operator's approval; you will be told in your inbox"
+        return (f"proposed (id {row['id']}): waiting for the operator's approval; you will be told in your inbox. "
+                "The operator can approve it under Approvals in the SHAFT app or the web UI.")
 
     def _calendar_respond(self, id: str, response: str) -> str:
         from . import calendar as gcal, google

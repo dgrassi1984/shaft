@@ -363,7 +363,7 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
     Clear and the instance's actions are in ⋯, Kill last and apart. Seven bordered boxes read as a toolbar, and Clear
     sat one tap from the title (review I11). `from_feed`: the header of the From <instance> page."""
     from .web_actions import button, instance_buttons, post_attrs
-    from . import web_chat
+    from . import calendar_proposals, web_chat
     pages = join(h('<a href="{href}">{label}</a>', href=f"/i/{q(name)}" + (f"/{t}" if t else ""), label=label)
                  for t, label in INSTANCE_TABS if t != "chat")
     if from_feed:
@@ -435,6 +435,14 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
     notes = pending_notes_html(name)
     if notes:
         sub = join([sub, h('<span class="subsep"> · </span>{notes}', notes=notes)])
+    approvals = [row for row in calendar_proposals.pending_rows() if row['instance'] == name]
+    approval_strip = Html("")
+    if approvals:
+        first = min(approvals, key=lambda row: datetime.fromisoformat(row['expires_at']))
+        text = ("1 action is waiting for your approval" if len(approvals) == 1 else
+                f"{len(approvals)} actions are waiting for your approval")
+        approval_strip = h('<p class="approval-strip"><a href="{url}">{text}</a></p>',
+                           url=calendar_proposals.proposal_url(first['id']), text=text)
     return h('<header class="chathead"><button type="button" class="navbtn iconbtn" data-toggle-nav '
              'aria-label="Chats and pages" aria-expanded="false" data-focus="nav">{side}</button>'
              '<div class="titleblock"><div class="titleline"><h1 class="conversation-title"><button type="button" data-switch-conversation aria-haspopup="true" aria-expanded="false" title="Switch conversation"><span>{heading}</span>{chevron}</button></h1><div class="conversation-switcher menubody" hidden>{switcher}</div></div>'
@@ -451,8 +459,8 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
              '<button type="button" class="small" data-notify data-focus="notify">Notify me on this device</button>'
              '<button type="button" class="small" data-hard-reload data-focus="hard-reload" '
              'title="Clear the app cache and load the current version">Reload / update</button></div>{danger}'
-             '</div></details></div></header>',
-             switcher=switcher, instance_link=instance_link, name=name, heading=name if from_feed or not chat else web_chat.title(chat), sub=sub, facts=" · ".join(f for f in facts if f), pages=pages, buttons=buttons,
+             '</div></details></div></header>{approval_strip}',
+             approval_strip=approval_strip, switcher=switcher, instance_link=instance_link, name=name, heading=name if from_feed or not chat else web_chat.title(chat), sub=sub, facts=" · ".join(f for f in facts if f), pages=pages, buttons=buttons,
              new=new_thread_form(name), clear=clear, danger=danger,
              rename=_thread_title(name, chat, read_only, from_feed) if chat and not from_feed and not read_only else Html(""),
              # End moved here from the feed: it keeps its confirm, which says what is kept (#11)
@@ -2279,29 +2287,50 @@ def _docs_aside(name: str, panel: Html, *, doc: str = "", att: str = "", folder:
              'data-etag-url="{u}">{p}</aside>', u=docs_url, t=etag(str(panel).encode()), p=panel)
 
 
-def calendar_proposals_body(rows: list[dict]) -> Html:
-    """Approval lives behind the same tailnet/CSRF action door as other operator actions (plan M2/D3)."""
+def calendar_proposals_body(rows: list[dict], selected: str = "") -> Html:
+    from . import calendar_proposals
     from .web_actions import button
+
     def render(row):
-        buttons = join(button('calendar-' + verb, label, fields={'id': row['id']})
-                       for verb, label in [('approve', 'Approve'), ('decline', 'Decline')] +
-                       ([('overreach', 'Reject as over-reach')] if row.get('action') else [])) if row['state'] == 'pending' else h(
-                           '<p>{state}: {outcome}</p>', state=row['state'], outcome=row['outcome'])
-        return h('<article><h3>{instance}</h3><p>Class: {action_class} · Proposal: {pid} · Action: {aid}</p><pre class="wrap">{summary}</pre>'
-                 '<p>Who would be told: {people}</p><p>Expires: {expires}</p>{buttons}</article>',
-                 instance=row['instance'], action_class=row.get('action_class', 'staged'), pid=row['id'], aid=row.get('action', ''),
-                 summary=row['summary'], people=', '.join(row['attendees']) or 'none recorded',
-                 expires=row['expires_at'], buttons=buttons)
-    pending = [r for r in rows if r['state'] == 'pending']
-    recent = [r for r in rows if r['state'] != 'pending'][:30]
-    body = join([Html('<h2>Pending action approvals</h2>'), join(render(r) for r in pending) if pending else
-                 Html('<p>No pending proposals.</p>'), Html('<h2>Recent decisions</h2>'), join(render(r) for r in recent)])
-    return body
+        approval = calendar_proposals.view(row)
+        pid = approval["id"]
+        if approval["state"] == "pending":
+            fields = {"id": pid}
+            actions = [button("calendar-approve", "Approve", fields=fields, cls="primary"),
+                       button("calendar-decline", "Decline", fields=fields)]
+            if approval["can_overreach"]:
+                actions.append(button("calendar-overreach", "Reject as over-reach", fields=fields))
+            decision = h('<div class="actions">{buttons}</div>', buttons=join(actions))
+        else:
+            result = approval["result"] or approval["state"].capitalize()
+            decision = h('<p>{result}</p>', result=f"Failed: {result}" if approval["state"] == "failed" else result)
+        when = h('<p>{when}{was}</p>', when=approval["when"],
+                 was=h(' (was {old})', old=approval["was_when"]) if approval["was_when"] else "") if approval["when"] else ""
+        details = join(h('<p class="wrap">{line}</p>', line=line)
+                       for line in approval["changes"] + approval["warnings"])
+        expires = approval["expires_at"]
+        return h('<article class="panel approval" id="{pid}"{target}><h3 class="wrap">{headline}</h3>'
+                 '<p class="wrap">{title}</p>{when}{details}<p>{instance} · {calendar}</p>'
+                 '<p>Who would be told: {people}</p><p>Expires: <time datetime="{expires}">{local}</time></p>'
+                 '{decision}</article>',
+                 pid=pid, target=Html(" data-approval-target") if pid == selected else "",
+                 headline=approval["headline"], title=approval["title"], when=when, details=details,
+                 instance=approval["instance"], calendar=approval["calendar"],
+                 people=', '.join(approval["notified"]) or "none recorded", expires=expires,
+                 local=datetime.fromisoformat(expires).astimezone().strftime("%Y-%m-%d %H:%M %Z"), decision=decision)
+
+    pending, recent = calendar_proposals.review_rows(rows)
+    if selected and all(row["id"] != selected for row in recent + pending):
+        recent.extend(row for row in rows if row["id"] == selected)
+    return h('<h2>Pending approvals</h2>{pending}<h2>Recent decisions</h2>{recent}',
+             pending=join(map(render, pending)) or Html('<p>No pending approvals.</p>'),
+             recent=join(map(render, recent)))
 
 
-def calendar_proposals_page(rows: list[dict], names: list[str], csrf: str) -> Html:
-    body = h('<section data-poll="/fragment/calendar-proposals">{body}</section>', body=calendar_proposals_body(rows))
-    return frame('Action approvals', body, names, csrf, current='/calendar/proposals')
+def calendar_proposals_page(rows: list[dict], names: list[str], csrf: str, selected: str = "") -> Html:
+    body = h('<h1>Approvals</h1><section data-poll="/fragment/calendar-proposals{query}">{body}</section>',
+             query=f"?proposal={q(selected)}" if selected else "", body=calendar_proposals_body(rows, selected))
+    return frame('Approvals', body, names, csrf, current='/calendar/proposals')
 
 
 def reminders_body(rows: list[dict], selected: str) -> Html:

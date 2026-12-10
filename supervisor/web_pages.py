@@ -155,7 +155,7 @@ def page(title: str, body: Html, nav: Html = Html(""), csrf: str = "") -> Html:
 
 # The pages used now and then, under the rail's chats: the one list of them (a second list, passed in and ignored,
 # would have dropped the Settings page from the nav when the two were merged).
-MANAGE = [("/overview", "Overview"), ("/messages", "Messages"), ("/calendar/proposals", "Calendar approvals"), ("/trials", "Trials"), ("/bakeoffs", "Bake-offs"),
+MANAGE = [("/overview", "Overview"), ("/messages", "Messages"), ("/calendar/proposals", "Approvals"), ("/trials", "Trials"), ("/bakeoffs", "Bake-offs"),
           ("/experiments", "Experiments"), ("/costs", "Costs"),
           ("/services", "Services"), ("/settings", "Settings")]
 
@@ -252,7 +252,7 @@ def pinned_rows(names: list[str], current: str = "", thread: str = "") -> Html:
 def rail(names: list[str], current: str = "", snap: dict | None = None, chats: dict | None = None,
          thread: str = "") -> Html:
     """Visible instances and their children retain server order; individual pauses are hidden."""
-    from . import core, reminders, web_seen
+    from . import calendar_proposals, core, reminders, web_seen
     from .web_actions import post_attrs
     from .web_views import pending_notes_html
     live = {i["name"]: i for i in (snap or {}).get("instances", [])}
@@ -309,17 +309,23 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
                           'aria-label="{due} due">{due}</span></a>',
                           current=Html(' class="on" aria-current="page"') if current == "/reminders" else "",
                           tone="bad" if due else "dim", due=due)
+    approval_link = Html("")
+    if pending := calendar_proposals.counts()["pending"]:
+        approval_link = h('<a href="/calendar/proposals"{current}>Approvals <span class="badge bad" '
+                          'aria-label="{pending} pending">{pending}</span></a>',
+                          current=Html(' class="on" aria-current="page"') if current == "/calendar/proposals" else "",
+                          pending=pending)
     alerts = len((snap or {}).get("alerts") or [])
     manage = [h('<a href="{href}" class="{on}">{label}{badge}</a>', href=href, label=label,
                 on="on" if current in (href, href.strip("/")) else "",
                 badge=h(' <span class="badge bad" title="alerts">{n}</span>', n=alerts) if href == "/overview" and alerts else Html(""))
               for href, label in MANAGE]
     return h('{pins}<div class="railheading"><span class="group">Chats</span><button type="button" class="railedit" '
-             'data-rail-edit aria-pressed="false">Edit</button></div>{items}{reminders}'
+             'data-rail-edit aria-pressed="false">Edit</button></div>{items}{reminders}{approvals}'
              '<details class="manage" data-key="manage"{opened}><summary>Manage{chevron}</summary>{manage}{version}</details>'
              '<button type="button" class="whatsnew" data-changelog data-focus="whatsnew" aria-haspopup="dialog">What&#39;s new</button>',
              pins=pinned_rows([n for n in names if not core.paused_alone(n)], current, thread), items=join(items),
-             reminders=reminder_link, manage=join(manage), version=_nav_version(current), chevron=icon("back", 12),
+             reminders=reminder_link, approvals=approval_link, manage=join(manage), version=_nav_version(current), chevron=icon("back", 12),
              opened="" if current.startswith("i:") else Html(" open"))
 
 

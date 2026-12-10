@@ -9,16 +9,39 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
+import urllib.parse
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
 
-from . import core, google
+from . import calendar as gcal, core, google
 from .core import knob, whole
 
 PROPOSAL_HOURS, _ = knob(
     "SHAFT_CALENDAR_PROPOSAL_HOURS", "24", whole, "calendar proposal lifetime in hours",
     group="Runs and conversations", services=("runs", "api", "web", "scheduler"))
+
+
+ID = re.compile(r"[0-9a-f]{32}")
+
+
+class Missing(ValueError):
+    pass
+
+
+def _read_rows(stream, *, log_errors=False):
+    rows = {}
+    for n, line in enumerate(stream, 1):
+        try:
+            if not line.endswith("\n"):
+                raise ValueError("incomplete line")
+            row = json.loads(line)
+            rows[row['id']] = row
+        except (ValueError, TypeError, KeyError):
+            if log_errors and line.strip():
+                core.log(f"calendar proposals: unreadable line {n} in {stream.name} skipped")
+    return rows
 
 
 @contextmanager
@@ -28,16 +51,28 @@ def _journal():
     with path.open("a+") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
         stream.seek(0)
-        rows = {}
-        for n, line in enumerate(stream, 1):
-            if not line.strip():
-                continue
-            try:                      # one torn line (a crash mid-write) must not hide every other proposal
-                row = json.loads(line)
-                rows[row['id']] = row
-            except (ValueError, TypeError, KeyError):
-                core.log(f"calendar proposals: unreadable line {n} in {path} skipped")
-        yield stream, rows
+        yield stream, _read_rows(stream, log_errors=True)
+
+
+def pending_rows():
+    """Read the latest pending snapshots without waiting for a submission or recording expiry."""
+    try:
+        with (core.SUP_DIR / "calendar/proposals.jsonl").open(errors="replace") as stream:
+            rows = _read_rows(stream)
+    except FileNotFoundError:
+        return []
+    now = datetime.now().astimezone()
+    return [row for row in rows.values()
+            if row['state'] == 'pending' and datetime.fromisoformat(row['expires_at']) > now]
+
+
+def counts():
+    by_instance = {}
+    pending = pending_rows()
+    for row in pending:
+        name = row['instance']
+        by_instance[name] = by_instance.get(name, 0) + 1
+    return {"pending": len(pending), "by_instance": by_instance}
 
 
 def _save(stream, row):
@@ -63,29 +98,106 @@ def _outcome(row):
         core.log(f"calendar proposal {row['id']}: outcome not delivered to {row['instance']}: {e}")
 
 
+def proposal_url(pid: str) -> str:
+    return f"/calendar/proposals?proposal={pid}"
+
+
+def approval_of(event: dict) -> str | None:
+    parts = urllib.parse.urlsplit(event.get("url", ""))
+    pid = urllib.parse.parse_qs(parts.query).get("proposal", [""])[0] if parts.path == "/calendar/proposals" else ""
+    return pid if ID.fullmatch(pid) else None
+
+
+def _times(event):
+    points = [gcal._point(event.get(field) or {})[0] for field in ('start', 'end')]
+    return tuple(point.timestamp() if isinstance(point, datetime) else point for point in points)
+
+
+def view(row):
+    request = row['request']
+    before, body = row['before'], request['body']
+    after = {**before, **body}
+    action = row['tool'].removeprefix('calendar_')
+    when = gcal.span(after)
+    moved = action == 'move' and _times(before) != _times(after)
+    was_when = gcal.span(before) if moved else '?'
+    old = {(a.get('email') or '').casefold() for a in before.get('attendees') or []}
+    added = [a['email'] for a in body.get('attendees') or [] if a.get('email') and a['email'].casefold() not in old]
+    invites = 'invite ' + ', '.join(added) if added else ''
+    if action == 'create':
+        headline = 'Create event' + (' and ' + invites if invites else '')
+    elif action == 'respond':
+        # Older proposals recorded the operator's response at the end of the summary.
+        status = request.get('response') or row.get('summary', '').rpartition('; response: ')[2]
+        response = {'accepted': 'yes', 'declined': 'no', 'tentative': 'maybe'}.get(status)
+        headline = f'Answer {response} to the invitation' if response else 'Answer the invitation'
+    elif moved:
+        headline = 'Move event' + (' and ' + invites if invites else '')
+    else:
+        headline = 'Invite ' + ', '.join(added) if added else 'Change event'
+
+    changes = []
+    if action == 'move' and 'summary' in body and body['summary'] != before.get('summary', ''):
+        changes.append(f"Previous title: {before.get('summary') or '(no title)'}")
+    for field in ('location', 'description'):
+        if field in body and body[field] != before.get(field, ''):
+            changes.append(f"{field.title()}: {body[field] or '(cleared)'}")
+    warnings = []
+    if row.get('summary', '').startswith('[written by '):
+        warnings.append(f"Written by {gcal._who(before.get('organizer') or {})}.")
+    if before.get('attendeesOmitted'):
+        warnings.append('Google omitted attendees. The notification recipients may be incomplete.')
+    state = row['state']
+    outcome = row.get('outcome')
+    result = ('Approved.' if state == 'approved' else
+              outcome if state != 'pending' and isinstance(outcome, str) else '')
+    return dict(id=row['id'], instance=row['instance'], state=state, action=action, headline=headline,
+                title=after.get('summary') or '(no title)', when=when if when != '?' else '',
+                was_when=was_when if was_when != '?' else None,
+                changes=changes, calendar=f"{row['account']}/{row.get('calendar_name') or row['calendar']}",
+                notified=row['attendees'], warnings=warnings, can_overreach=bool(row.get('action')),
+                created_at=row['created_at'], expires_at=row['expires_at'], decided_at=row.get('decided_at'),
+                result=result)
+
+
+def review_rows(rows):
+    pending = sorted((row for row in rows if row['state'] == 'pending'),
+                     key=lambda row: datetime.fromisoformat(row['expires_at']))
+    recent = sorted((row for row in rows if row['state'] != 'pending'),
+                    key=lambda row: datetime.fromisoformat(row['decided_at']), reverse=True)
+    return pending, recent[:30]
+
+
 def _notify(row):
-    from . import telegram, web, webpush
-    # Notification failures cannot undo the durable proposal, nor change its tool answer (D3).
+    from . import channel, telegram, web, webpush
+    destination = "operator"
+    # Notification failures cannot undo the saved proposal or change its tool answer.
     try:
-        base = web.url()
-        link = base.rstrip('/') + '/calendar/proposals' if base.startswith('https://') else 'No web URL is configured.'
-        token, owner = telegram.tokens().get(row['instance']), telegram.paired_id()
-        if token and owner is not None:
-            telegram.send(token, owner, f"Calendar proposal {row['id']}\n{row['summary']}\n"
-                          f"Who would be told: {', '.join(row['attendees']) or 'unknown attendees'}\n{link}")
+        destination, _ = channel.route(row['instance'])
+        approval = view(row)
+        url = proposal_url(row['id'])
+        people = ', '.join(approval['notified']) or 'none recorded'
+        body = "\n".join(filter(None, (approval['headline'], approval['title'], approval['when'],
+                                       f"Who would be told: {people}")))
+        title = f"{row['instance']}: approval needed"
+        if destination == 'telegram':
+            token, owner = telegram.tokens().get(row['instance']), telegram.paired_id()
+            if token and owner is not None:
+                base = web.url()
+                link = base.rstrip('/') + url if base.startswith('https://') else 'No web URL is configured.'
+                telegram.send(token, owner, f"{title}\n{body}\n{link}")
+        elif destination == 'web':
+            webpush.notify({'title': title, 'body': body, 'url': url, 'tag': 'calendar-' + row['id']})
     except Exception as e:
-        core.log(f"calendar proposal {row['id']}: Telegram notification failed: {e}")
-    try:
-        webpush.notify({'title': f"{row['instance']}: calendar approval", 'body': row['summary'],
-                        'url': '/calendar/proposals', 'tag': 'calendar-' + row['id']})
-    except Exception as e:
-        core.log(f"calendar proposal {row['id']}: push notification failed: {e}")
+        with suppress(OSError):
+            core.log(f"calendar proposal {row['id']}: {destination} notification failed: {e}")
 
 
 def create(instance, tool, grant, target, request, summary, attendees, before):
     now = datetime.now().astimezone()
     row = dict(id=uuid.uuid4().hex, instance=instance, tool=tool, account=grant['account'],
-               calendar=grant['calendar'], target=target, request=request, summary=summary, attendees=attendees,
+               calendar=grant['calendar'], calendar_name=grant.get('name'), target=target, request=request,
+               summary=summary, attendees=attendees,
                before=before, created_at=now.isoformat(), expires_at=(now + timedelta(hours=PROPOSAL_HOURS)).isoformat(),
                state='pending', outcome=None)
     if 'action_class' in request:
@@ -161,10 +273,14 @@ def _decide(pid, approve, *, secrets=None, reason=''):
     with _journal() as (stream, rows):
         row = rows.get(pid)
         if not row:
-            raise ValueError('no such calendar proposal')
+            raise Missing('No such approval.')
         if row['state'] != 'pending':
             raise ValueError(f"proposal is already {row['state']}")
-        row['decided_at'] = datetime.now().astimezone().isoformat()
+        now = datetime.now().astimezone()
+        expiry = datetime.fromisoformat(row['expires_at'])
+        if expiry <= now:
+            raise ValueError('proposal is already expired')
+        row['decided_at'] = now.isoformat()
         if not approve:
             row.update(state='declined', outcome='Declined by the operator.')
             if reason:
@@ -178,7 +294,7 @@ def _decide(pid, approve, *, secrets=None, reason=''):
             row.update(state='failed', approved_by='operator', outcome='Submission interrupted; do not retry automatically.')
             _save(stream, row)  # claim before any external write; double approval can never send twice
             try:
-                if datetime.fromisoformat(row['expires_at']) <= datetime.now().astimezone():
+                if expiry <= datetime.now().astimezone():
                     row.update(state='expired', outcome='The proposal expired before approval.')
                 else:
                     answer = _submit(row, secrets)
