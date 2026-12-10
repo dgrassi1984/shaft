@@ -443,7 +443,9 @@ class QuietTest(unittest.TestCase):
             et.sync("wisp", end + timedelta(hours=et.KEEP_H))
         self.assertEqual(web_chat.load(cid)["state"], "ended")
         et.sync("wisp", end + timedelta(days=et.FORGET_DAYS + 1))
-        self.assertEqual(web_chat.chats("wisp"), [])
+        # bug (review, 2026-12-10): every list read the whole message log for good after the first quiet event
+        with mock.patch.object(messages, "history", side_effect=AssertionError("read for a closed thread")):
+            self.assertEqual(web_chat.chats("wisp"), [])
 
 
 class ReviewFixesTest(Base):

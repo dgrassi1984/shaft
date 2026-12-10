@@ -675,32 +675,33 @@ class Handler(BaseHTTPRequestHandler):
             why = "the instance is paused"
         else:
             try:
-                # Block a service restart only during preparation. A reserved id alone is never an open conversation.
+                # None starts while a deploy restarts the services. One running never holds a restart up (it ends with
+                # the API): preparing takes seconds, and the barrier gives up after ten.
                 with core.admitting():
                     talk_id = self.conversations.talk_id(model, messages, cid, channel)
-                    request = {**self._request(messages, talk_id, app, voice=True), "type": "warm"}
+                request = {**self._request(messages, talk_id, app, voice=True), "type": "warm"}
 
-                    def skip() -> bool:
-                        nonlocal why
-                        if paused(model):
-                            why = "the instance is paused"
-                        elif talk_id in self.live.running():
-                            why = "the conversation has a reply running or queued"
-                        return why is not None
+                def skip() -> bool:
+                    nonlocal why
+                    if paused(model):
+                        why = "the instance is paused"
+                    elif talk_id in self.live.running():
+                        why = "the conversation has a reply running or queued"
+                    return why is not None
 
-                    def on_event(ev: dict) -> None:
-                        nonlocal why
-                        if ev.get("type") == "error":
-                            why = "the agent rejected the warm-up"
+                def on_event(ev: dict) -> None:
+                    nonlocal why
+                    if ev.get("type") == "error":
+                        why = "the agent rejected the warm-up"
 
-                    if not skip():
-                        session = Handler.voice.get(model, talk_id)
-                        code = session.reply(request, on_event, cancelled=skip)
-                        if code is not None:
-                            why = {Warm.BUSY: "the instance or voice session is busy",
-                                   Warm.ALREADY: "the voice session is already running",
-                                   Warm.CLOSED: "the voice session ended",
-                                   REFUSED: "the supervisor refused to start the agent"}.get(code, "the agent exited")
+                if not skip():
+                    session = Handler.voice.get(model, talk_id)
+                    code = session.reply(request, on_event, cancelled=skip)
+                    if code is not None:
+                        why = {Warm.BUSY: "the instance or voice session is busy",
+                               Warm.ALREADY: "the voice session is already running",
+                               Warm.CLOSED: "the voice session ended",
+                               REFUSED: "the supervisor refused to start the agent"}.get(code, "the agent exited")
             except core.Restarting as e:
                 why = str(e)
             except Exception as e:

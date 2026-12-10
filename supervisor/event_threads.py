@@ -342,7 +342,7 @@ def sync(name: str, now: datetime | None = None) -> None:
     found, read = _listing(name, now)
     with _locked(name) as st:
         events = st["events"]
-        hidden = {e["cid"] for e in events.values() if e.get("hidden")}
+        hidden = {e["cid"] for e in events.values() if e.get("hidden") and not e.get("closed")}
         if hidden:
             chats = web_chat._all_chats(name)
             still_hidden = _without_writers(name, hidden, chats)
@@ -351,7 +351,7 @@ def sync(name: str, now: datetime | None = None) -> None:
             for k, entry in list(events.items()):
                 if entry.get("hidden") and entry["cid"] in revealed:
                     entry.pop("hidden")
-                elif entry.get("hidden") and entry["cid"] not in existing:
+                elif entry.get("hidden") and not entry.get("closed") and entry["cid"] not in existing:
                     # The process can stop after registering a quiet thread but before saving its chat.
                     del events[k]
         for k, (g, address, ev) in found.items():
@@ -452,8 +452,11 @@ def _without_writers(name: str, ids: set[str], chats: list[dict]) -> set[str]:
 
 
 def hidden_threads(name: str, chats: list[dict]) -> set[str]:
-    ids = {e["cid"] for e in _entries(name).values() if e.get("hidden")}
-    return _without_writers(name, ids, chats) if ids else ids
+    """The quiet threads nobody wrote in. One closed so stays hidden for good, without reading the messages again."""
+    hidden = [e for e in _entries(name).values() if e.get("hidden")]
+    closed = {e["cid"] for e in hidden if e.get("closed")}
+    waiting = {e["cid"] for e in hidden} - closed
+    return closed | (_without_writers(name, waiting, chats) if waiting else waiting)
 
 
 def reveal_pin(name: str, cid: str) -> None:

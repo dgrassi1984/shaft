@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from supervisor import api, kill, runner
+from supervisor import api, core, kill, runner
 from supervisor.kill import Proc
 from supervisor.tests import test_api as base
 from supervisor.tests import test_voice_api as voice_api
@@ -430,6 +430,8 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         try:
             self.assertTrue(wait_for(lambda: requests.exists() and requests.stat().st_size, 3))
             pid = self.session().proc.pid
+            with core.restart_barrier(wait_s=1):     # bug (review, 2026-12-10): a deploy gave up on a warm-up after 10 s
+                pass
             spoken.start()
             self.assertTrue(wait_for(lambda: self.session().talk_id in api.Handler.live.running(), 1))
             self.assertEqual(self.prepare(), {"warming": False, "why": "the conversation has a reply running or queued"})
