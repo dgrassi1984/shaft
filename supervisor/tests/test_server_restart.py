@@ -10,7 +10,7 @@ import sys
 from unittest import mock
 
 from supervisor import __main__ as cli
-from supervisor import actions, app_api, autonomy, deploy, runner, server_restart, version, web
+from supervisor import actions, app_api, autonomy, core, deploy, runner, server_restart, version, web
 from supervisor.tests.test_app_api import AppTest, write_or_check_fixtures
 from supervisor.tests.test_web import HOST, ME
 
@@ -28,6 +28,9 @@ class ServerRestartTest(AppTest):
             self.assertTrue(autonomy.restart_request(), "the scheduler drain must be requested first")
             pids[name] += 1
 
+        def new_process(name, old):
+            self.assertEqual((self.touched[-1], pids[name]), (name, old + 1))
+
         for attr, obj, kwargs in (
             ("SUP_DIR", autonomy, {"new": self.sup}),
             ("SUP_DIR", runner, {"new": self.sup}),
@@ -38,6 +41,7 @@ class ServerRestartTest(AppTest):
             ("running", autonomy, {"return_value": True}),
             ("launchd_pid", autonomy, {"side_effect": pids.get}),
             ("_kickstart", deploy, {"side_effect": kickstart}),
+            ("_new_process", deploy, {"side_effect": new_process}),
             ("git", version, {"return_value": subprocess.CompletedProcess([], 0, stdout="")}),
         ):
             p = mock.patch.object(obj, attr, **kwargs)
@@ -81,6 +85,22 @@ class ServerRestartTest(AppTest):
         self.assertEqual(self.get(ROUTE)["state"], "idle")
         self.assertIsNone(autonomy.restart_request())
         self.assertEqual(self.touched, [])
+
+    def test_a_message_that_came_while_the_web_answered_stops_it_before_the_api(self):
+        """The barrier holds new conversations only: a message in an open one registers its reply in between."""
+        with mock.patch.object(runner, "replying", side_effect=[[], ["api-1"]]), \
+                mock.patch.object(core, "instance_names", return_value=["wisp"]):
+            code, said = self.cli()
+        self.assertEqual(code, 1)
+        self.assertIn("wisp is replying", said)
+        self.assertEqual(self.touched, [])
+        self.assertEqual(self.get(ROUTE)["state"], "failed")
+
+    def test_a_service_that_does_not_come_back_is_a_failure_and_the_web_is_left_alone(self):
+        with mock.patch.object(deploy, "_new_process", side_effect=deploy.StepFailed("api: no new process")):
+            self.assertEqual(self.cli(), (1, '{"ok": false, "error": "api: no new process"}\n'))
+        self.assertEqual(self.touched, ["api"])
+        self.assertEqual(self.get(ROUTE)["error"], "api: no new process")
 
     def test_a_reply_still_being_settled_by_the_api_refuses_too(self):
         """The reply is over for its reader, but the API process still holds the instance to commit what it changed."""

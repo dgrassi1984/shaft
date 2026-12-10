@@ -29,7 +29,7 @@ class CandidateBaselineTest(RunTransactionCase):
         self.logged = self.enterContext(mock.patch.object(runner, "log"))
         self.enterContext(mock.patch("supervisor.metrics.start_probation"))
         self.enterContext(mock.patch.object(gate, "committed_tree", return_value=(self.project, "fixture")))
-        self.enterContext(mock.patch.object(gate, "_supervisor_tests", return_value=("", "", None, None, None)))
+        self.enterContext(mock.patch.object(gate, "_supervisor_tests", return_value=("", "", None, None, None, False)))
         self.enterContext(mock.patch.object(sandbox, "wrap", side_effect=lambda profile, argv: argv))
         (self.root / "shaft/plugin_runner.py").write_text("")  # fixture plugin check passes
         (self.root / "tests").mkdir()

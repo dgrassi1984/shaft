@@ -43,7 +43,17 @@ def stale_services() -> list[str]:
     return [name for name in SERVICES if (version.service(name) or {}).get("stale")]
 
 
+def _check_no_reply() -> None:
+    """Refuse while an instance is replying, or the API is still settling what a reply changed (that run dies with the
+    API's process)."""
+    for name in core.instance_names():
+        if runner.replying(name) or (runner.busy_with(name) or "").startswith("api"):
+            raise Refused("busy", f"{name} is replying in a conversation right now. "
+                                  "Try again when that reply finishes.")
+
+
 def _restart_services() -> None:
+    """Each service in turn, the next one only once the new process recorded itself: `done` means they all run."""
     for name in RESTART_ORDER:
         if not autonomy.installed(name) or not autonomy.running(name):
             continue
@@ -53,21 +63,19 @@ def _restart_services() -> None:
                 if code:
                     raise deploy.StepFailed(said or f"Scheduler restart exited {code}.")
         else:
+            if name == "api":
+                # Again: a message in a conversation already open is not held by the barrier, and may have come while
+                # the web service was sending its answer.
+                _check_no_reply()
             old = autonomy.launchd_pid(name)
             deploy._kickstart(name)
-            deploy._replaced(name, old)
-            if old is not None and autonomy.launchd_pid(name) == old:
-                raise deploy.StepFailed(f"The {name} service did not restart.")
+            deploy._new_process(name, old)
 
 
 def _run(accepted) -> None:
     try:
         with deploy._one_at_a_time(), core.restart_barrier():
-            for name in core.instance_names():
-                # Replying, or the API still settling what a reply changed (its run dies with the API's process).
-                if runner.replying(name) or (runner.busy_with(name) or "").startswith("api"):
-                    raise Refused("busy", f"{name} is replying in a conversation right now. "
-                                          "Try again when that reply finishes.")
+            _check_no_reply()
             rec = {"pid": os.getpid(), "state": "running", "at": time.time(), "error": None}
             autonomy._write_json(_path(), rec)
             try:

@@ -543,7 +543,9 @@ public final class APIClient: Sendable {
     }
 
     public func restartServer() async throws -> ServerRestart {
-        try await post("/app/v1/server/restart", json: EmptyBody(), timeout: 15)
+        // The server answers within 60 s (server_restart.START_TIMEOUT_S): giving up earlier would call a restart that
+        // goes on a failure.
+        try await post("/app/v1/server/restart", json: EmptyBody(), timeout: 75)
     }
 
     public func supervisorSettings() async throws -> SupervisorSettingsResponse {
