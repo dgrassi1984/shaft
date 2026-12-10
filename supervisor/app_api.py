@@ -1914,7 +1914,7 @@ def _setup_hello(req: Request, n: str) -> Response:
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
-                "reminders": set(), "event_threads": set(), "location": set(), "tailnet": {"what"}}
+                "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(), "location": set(), "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -1952,6 +1952,15 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [["location", n, "on" if action == "grant" else "off"]]
     if grant == "shortcut":
         return [["shortcuts", n, action, _text(data, "what", 200)]]
+    if grant == "messenger":   # one conversation (what: its id), or (all: true) every one of the app
+        app, every = data.get("app"), data.get("all") is True
+        if app not in ("signal", "whatsapp") or every == ("what" in data):
+            raise Refusal(400, "bad_request", "messenger takes app (signal or whatsapp) and either what (a "
+                                              "conversation's id) or all: true.")
+        what = "" if every else _text(data, "what", 100)
+        if what.startswith("-"):
+            raise Refusal(400, "bad_request", "what is a conversation's id.")
+        return [["messenger", n, action, app, "--all" if every else what]]
     if grant == "tailnet":   # one host:port (what), or on revoke without what every one
         if action == "revoke" and "what" not in data:
             return [["tailnet", n, "off"]]
@@ -2026,6 +2035,39 @@ def _set_access(req: Request, n: str) -> Response:
         label = next((lbl for lbl, held in core.shared_folders(n).items() if str(held) == path), None)
         answer["granted"] = {"label": label, "path": path} if label else None
     return _json(200, answer)
+
+
+def _messenger_chats(req: Request, app: str) -> Response:
+    """The app's conversations, most recent first: what a messenger grant may name (by id)."""
+    from . import messengers
+    try:
+        found = messengers.store(app).conversations()
+    except (messengers.ReaderError, messengers.StoreError) as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return _json(200, {"app": app, "chats": [{"id": c.id, "name": c.name, "kind": c.kind,
+                                              "last": messengers.clock(c.last) if c.last else None} for c in found]})
+
+
+_asking = threading.Lock()
+
+
+def _allow_signal(req: Request) -> Response:
+    """Open macOS's Keychain prompt on the server's Mac, for the person in front of it. Answered at once: the app reads
+    the result from the instance's access."""
+    from . import messages_reader
+
+    def ask() -> None:
+        try:
+            messages_reader.allow_signal()
+        except messages_reader.ReaderError as e:
+            log(f"Signal's key was not allowed: {e.code}")
+        finally:
+            _asking.release()
+    if messages_reader.status()["signal"] != "needs-keychain":
+        return _said("nothing to allow")
+    if _asking.acquire(blocking=False):
+        threading.Thread(target=ask, name="allow-signal", daemon=True).start()
+    return _said("macOS is asking on the Mac that runs SHAFT: choose Always Allow")
 
 
 def _google_account(alias: str, scope: str):
@@ -2296,6 +2338,8 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/setup/hello/{N}", {"POST": _setup_hello}),
     (rf"/setup/autonomy/{N}", {"POST": _setup_autonomy}),
     (rf"/access/{N}", {"GET": _get_access, "POST": _set_access}),
+    (r"/messengers/(?P<app>signal|whatsapp)/chats", {"GET": _messenger_chats}),
+    (r"/messengers/signal/allow", {"POST": _allow_signal}),
     (rf"/google/{ALIAS}/labels", {"GET": _google_labels}),
     (rf"/google/{ALIAS}/calendars", {"GET": _google_calendars}),
 ]

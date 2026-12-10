@@ -46,6 +46,7 @@ CLASSES = ('reversible', 'staged', 'irreversible')
 OPERATOR_TOOLS = {
     'drive_search': 'read', 'drive_read': 'read', 'drive_download': 'read',
     'gchat_search': 'read', 'gchat_read': 'read', 'gchat_download': 'read',
+    'messenger_search': 'read', 'messenger_read': 'read', 'messenger_download': 'read',
     'mail_draft': 'reversible', 'mail_draft_update': 'reversible',
     'mail_search': 'read', 'mail_read': 'read', 'mail_attachment': 'read',
     'calendar_events': 'read', 'calendar_event': 'read',

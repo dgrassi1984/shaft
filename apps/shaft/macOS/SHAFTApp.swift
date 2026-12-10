@@ -4,11 +4,21 @@ import SHAFTKit
 import SwiftUI
 import UserNotifications
 
-/// The Mac app's entry point: the main, Meetings and Settings windows, and the menu commands.
+/// Where the process starts: the server's messages reader (Messages/MessagesReader.swift), which answers and exits before
+/// any window or service of the app exists, or else the app.
+@main
+enum SHAFTMain {
+    @MainActor
+    static func main() {
+        if let status = MessagesReader.run() { exit(status) }
+        SHAFTApp.main()
+    }
+}
+
+/// The Mac app: the main, Meetings and Settings windows, and the menu commands.
 /// The app delegate takes the push token and
 /// notification clicks, hands them to `AppModel`, and keeps the app running with its window closed, so a push still
 /// arrives and a click brings the window back on that chat.
-@main
 struct SHAFTApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
