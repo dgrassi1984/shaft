@@ -595,8 +595,16 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   retries failed updates on the next refresh. In the current chat's Artifacts drawer, comment on a slide or an
   object from the deck. Select a marker to open its thread, or select a thread's quote to go back to the slide.
   **Present** fills the screen. **Present with notes** opens a second window that follows the same slide.
+  Edit in the deck, or open **History** in its bar to preview an earlier version. Restore a slide or the whole deck
+  from that preview. Chats that have ended and the presenter window open decks read-only.
+  **Export** downloads a file or creates a Google Slides presentation in a signed-in account. If several Google
+  accounts are listed, choose one before uploading.
+  While a deck is open beside the chat, the composer shows the current slide and the number of selected objects.
+  Remove the chip to send without that context. The chip reappears when the slide or selection changes.
+  The label on a chat turn links back to the slide.
   Deck edits, history, and export use the same [deck API](app-api.md#1011-edit-a-deck-and-view-its-versions)
   as the native apps, with paired web routes under `/i/<name>/deck`. Web POSTs require the page’s CSRF token.
+  The historical preview loads an iframe at `/i/<name>/artifact?a=<slug>&version=<version>`.
   **Pin** beside the picker pins the artifact to the sidebar: the rail lists pinned artifacts under **Pinned**, above
   the chats, the last pinned first, each opening its instance's chat with the artifact in the drawer (the thread on
   screen when it is that instance's, else Main); ✕ on the row (or

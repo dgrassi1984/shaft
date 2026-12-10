@@ -1248,8 +1248,9 @@ details.pendingnotes > summary { display: inline-flex; padding: 0; border: 0; ba
 /* An instance's artifact (artifacts.py): its page in a sandboxed frame, as tall as the window allows */
 iframe.artifact { display: block; width: 100%; height: calc(100dvh - 12rem); min-height: 24rem; margin-top: .5rem;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-[data-art-frame]:has(iframe[data-art-kind="deck"]) { container-type: inline-size; }
+[data-art-frame]:has(iframe[data-art-kind="deck"]), .artstage:has(iframe[data-deck-preview]) { container-type: inline-size; }
 iframe.artifact[data-art-kind="deck"] { min-height: calc(56.25cqw + 11rem); }
+[data-art-frame]:has(iframe[hidden]), .artstage:has(iframe[data-art-kind="deck"]) [data-html-download] { display: none; }
 [data-art-stage]:not(:has(iframe[data-art-kind="deck"])) [data-fullscreen] { display: none; }
 .drawerswitch { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; margin-bottom: .6rem; }
 .drawerswitch .closedocs { margin-left: auto; }
@@ -1271,6 +1272,18 @@ iframe.artifact[data-art-kind="deck"] { min-height: calc(56.25cqw + 11rem); }
 .artstage.is-full > [data-poll] { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .artstage.is-full iframe.artifact { flex: 1; height: auto; min-height: 0; margin: 0; }
 html.artfull { overflow: hidden; }
+.deck-dialog { box-sizing: border-box; width: min(36rem, calc(100vw - 2rem)); max-height: 85dvh;
+  padding: 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); }
+.deck-dialog::backdrop { background: #0008; }
+.deck-dialog h2 { margin: 0 0 .5rem; }
+.deck-dialog [role="status"]:empty { display: none; }
+.deck-dialog div { display: grid; gap: .4rem; margin-bottom: .6rem; justify-items: start; }
+.deck-dialog li { margin-block: .4rem; overflow-wrap: anywhere; }
+.deck-version-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .5rem 0; }
+.deck-version-bar p { flex-basis: 100%; margin: 0; }
+.deck-looking:not([hidden]) { display: flex; align-items: center; gap: .35rem; align-self: start;
+  width: fit-content; max-width: 100%; margin-bottom: .25rem; padding-left: .5rem; color: var(--dim);
+  border: 1px solid var(--line); border-radius: 8px; font-size: .85rem; overflow-wrap: anywhere; }
 
 /* Access › Model usage */
 .usage-panel { container: usage / inline-size; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

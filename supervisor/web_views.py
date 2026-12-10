@@ -203,11 +203,12 @@ def _artifact_stage(name: str, frame: Html, chosen: str, drawer: bool = False, d
                    n=q(name), s=q(chosen), full=fullscreen if deck else "")
     else:
         # Full screen acts on the stage, so the frame keeps its sandbox and can refresh in place.
-        button = h('{full}<a class="button" href="/i/{n}/artifact?a={s}&amp;download=1" download="{s}.html">Download</a>',
-                   n=q(name), s=q(chosen), full=fullscreen)
+        button = h('{full}<a class="button" data-html-download href="/i/{n}/artifact?a={s}&amp;download=1" '
+                   'download="{s}.html">Download</a>', n=q(name), s=q(chosen), full=fullscreen)
     return h('<div class="artstage" id="artstage"{attrs}><div class="artbar">{button}</div>'
              '<p class="bad" role="status" data-deck-status hidden></p>'
-             '<p class="bad" role="status" data-deck-notes-status hidden></p>{frame}</div>',
+             '<p class="bad" role="status" data-deck-notes-status hidden></p>'
+             '<p role="status" data-deck-export-status hidden></p>{frame}</div>',
              attrs=attrs, button=button, frame=frame)
 
 
@@ -2007,6 +2008,19 @@ def chat_feed(name: str, chat: dict | None, sent: list[dict], archived: bool = F
     return feed_html(web_chat.build(name, chat, sent, archived, whole))
 
 
+def _looking_chips(name: str, looking) -> Html:
+    chips = []
+    for context in looking if isinstance(looking, list) else [looking]:
+        if not isinstance(context, dict) or not context.get("slug") or not context.get("slide"):
+            continue
+        slug, slide = context["slug"], context["slide"]
+        chips.append(h(' <a class="editchip" href="/i/{n}/artifacts?a={a}&amp;slide={s}" '
+                       'data-open-artifact="{slug}" data-open-slide="{slide}" title="{slug} · {slide}">'
+                       'Looking at {label}</a>', n=q(name), a=q(slug), s=q(slide),
+                       slug=slug, slide=slide, label=slide.replace("-", " ").replace("_", " ")))
+    return join(chips)
+
+
 def _user_item(name: str, it: dict, archived: bool = False) -> Html:
     tag = h(' <span class="dim">· during its reply</span>') if it["interjected"] else Html("")
     if it.get("via") == "voice":                 # transcribed speech: it may hold recognition errors
@@ -2020,6 +2034,8 @@ def _user_item(name: str, it: dict, archived: bool = False) -> Html:
         tag = join([tag, _comment_chips(it["comments"], current_chat=name if archived else "")])
     if it["feedback"]:
         tag = join([tag, h(' <span class="editchip">👎 feedback</span>')])
+    if it.get("looking"):
+        tag = join([tag, _looking_chips(name, it["looking"])])
     # A message's actions sit under it, out of sight until wanted: hover or keyboard focus on a computer, long-press
     # or right-click opens them as a menu (web.js msgMenu). Two bordered boxes on every message were bigger than a
     # short one (iPhone review I12). Copy and Reply need text: a comment-only turn's text is empty, the chips are the
@@ -2130,8 +2146,9 @@ def feed_html(model: dict, from_feed: bool = False) -> Html:
             '<button type="submit" class="act small">Cancel</button></form>', n=q(name), mid=t["mid"], cid=chat["id"],
             a=post_attrs("the chat (is it still queued?)"))
         feed.append(h('<div class="turn me" data-k="{key}"{dm}><div class="who">you '
-                      '<span class="dim">queued — sent when this reply ends</span></div>{text}{atts}{cancel}</div>',
+                      '<span class="dim">queued — sent when this reply ends</span>{looking}</div>{text}{atts}{cancel}</div>',
                       key=t["key"], dm=_mid_attr(t["mid"]), text=_my_text(t["text"]), cancel=cancel,
+                      looking=_looking_chips(name, t.get("looking")),
                       atts=join(h('<p class="dim">📎 {n}</p>', n=a["name"]) for a in t["attachments"])))
     for p in model["pending_feedback"]:
         feed.append(h('<div class="turn me" data-k="{key}">'
@@ -2218,6 +2235,8 @@ def _composer(name: str, *, cid: str, draft: str, replying: bool, mids: list[str
         'data-max-file="{mf}" data-max-total="{mt}" data-max-files="{mn}"><input type="hidden" name="mid" value="">'
         '<input type="hidden" name="queue" value=""><input type="hidden" name="background" value="">'
         '<input type="hidden" name="retry_of" value="">{cid}{thread}'
+        '<div class="deck-looking" data-looking hidden><span data-looking-label></span> '
+        '<button type="button" class="small" data-remove-looking aria-label="Remove slide context">×</button></div>'
         '<div class="chips" data-picked></div><div class="cbox">'
         '<label class="pick iconbtn" title="Attach files">{attach}<span class="sr">Attach files</span>'
         '<input type="file" name="files" multiple class="sr-file"></label>'
@@ -2275,8 +2294,9 @@ def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], 
     aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort,
                         archived_id=chat["id"] if (selected or read_only) and chat else "", art=art, thread=thread)
     return chat_frame(name, chat_header(name, live, chat, past, read_only),
-                      h('<div class="chatgrid" data-conversation-docs="{touched}"><div class="chatpage">{b}</div>{a}</div>',
-                        touched=int(bool(in_chat(chat))), b=body, a=aside),
+                      h('<div class="chatgrid" data-conversation-docs="{touched}"{archived}><div class="chatpage">{b}</div>{a}</div>',
+                        touched=int(bool(in_chat(chat))), archived=Html(" data-chat-archived") if read_only else "",
+                        b=body, a=aside),
                       names, csrf, f"/fragment/chat/{q(name)}/header"
                       + thread_query, thread=chat["id"] if selected and chat else "current")
 

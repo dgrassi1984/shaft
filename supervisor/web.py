@@ -1512,6 +1512,15 @@ def _artifact(name: str, qs: dict, dest: str) -> Response:
     if not download and dest != "iframe":
         return Response(403, b"An artifact opens in the Artifacts tab of its instance, never on its own.",
                         {"Content-Type": "text/plain; charset=utf-8"})
+    if "version" in qs and not download:
+        from . import deck_history
+        try:
+            slug = artifacts.slug(qs.get("a", ""))
+            state = deck_history.version(name, slug, qs["version"])
+            return _html(200, deck.assemble(state), {"Content-Security-Policy": deck.header_policy()})
+        except (artifacts.Refused, deck.Refused, OSError) as e:
+            return Response(404, str(e).encode(), {"Content-Type": "text/plain; charset=utf-8",
+                                                   "Content-Security-Policy": ARTIFACT_CSP})
     try:
         page = artifacts.page(name, qs.get("a", ""))
         policy = deck.header_policy() if page["kind"] == "deck" else ARTIFACT_CSP

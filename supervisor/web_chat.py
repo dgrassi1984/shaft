@@ -678,6 +678,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
         if t["role"] == "user":
             items.append({"key": f"u{k}", "type": "user", "k": k, "ts": t["ts"],
                           "text": t.get("shown", t.get("content", "")), "mid": t.get("mid") or None,
+                          **({"looking": t["looking"]} if t.get("looking") else {}),
                           **({"after": t["after"]} if "after" in t and _watch_mids([t]) else {}),
                           **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                           "interjected": bool(t.get("interjected")),
@@ -764,6 +765,7 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
                       "cleared": (chat.get("clears") or [{}])[-1].get("at")} if chat else None,
              "archived": archived, "earlier": 0, "items": items,
              "queued": [{"key": f"queue-{t['mid']}", "mid": t["mid"], "text": t.get("shown", ""),
+                         **({"looking": t["looking"]} if t.get("looking") else {}),
                          "attachments": [{"name": a["name"], "bytes": a.get("bytes", 0)} for a in t.get("attachments", [])]}
                         for t in (chat or {}).get("queued", [])],
              "pending_feedback": pending,

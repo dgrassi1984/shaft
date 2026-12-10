@@ -313,6 +313,8 @@
       if ((hidden && !el.dataset.hidden) || busyIn(el)) { later(every); return; }
       running = true;
       const generation = railGeneration;
+      const artifact = el.hasAttribute?.("data-art-frame") && el.querySelector(DECK_FRAME);
+      const deckRevision = artifact && deckHost(artifact).revision;
       const ctl = new AbortController();
       const limit = setTimeout(() => ctl.abort(), POLL_LIMIT_MS);
       try {
@@ -333,6 +335,7 @@
         const body = await r.text();
         if (r.ok) {
           fails = 0;
+          if (artifact && (deckHost(artifact).writing || deckHost(artifact).revision !== deckRevision)) return;
           // Asked again now: an edit or a selection begun while this refresh was on its way must survive it (Codex)
           if (busyIn(el) || el.dataset.poll !== url || again || (el.classList.contains("rail") && generation !== railGeneration)) return;
           el.dataset.etag = r.headers.get("ETag") || "";
@@ -562,6 +565,7 @@
     const sentMid = mid ? mid.value : "";
     const destination = form._pendingCid !== undefined ? form._pendingCid : pageCid() || "from";
     const payload = new FormData(form);
+    addDeckLooking(form, payload);
     if (form._pendingCid !== undefined) payload.set("cid", form._pendingCid);
     // A document saved, deleted or commented on beside a thread goes to that thread's next message, not the current one
     if (/^\/docs\//.test(form.dataset.post) && pageCid() && !payload.has("cid")) payload.set("cid", pageCid());
@@ -2734,7 +2738,7 @@
     return `shaft.drawer.artifact.${url.pathname}?${url.searchParams.get("id") || ""}`;
   }
 
-  function openArtifact(slug, thread, opener) {
+  function openArtifact(slug, thread, opener, slide = "") {
     const panel = document.getElementById("docs");
     if (!panel) return;
     leaveDoc(() => {
@@ -2744,11 +2748,17 @@
         u.searchParams.set("art", slug);
         if (thread) u.searchParams.set("thread", thread);
         else u.searchParams.delete("thread");
+        if (u === url) {
+          if (slide) u.searchParams.set("slide", slide);
+          else u.searchParams.delete("slide");
+        }
       }
       history.replaceState(null, "", url);
       panel.dataset.poll = poll.pathname + poll.search;
       panel.closest(".chatgrid").classList.remove("docfullscreen");
       showDocs(true, opener);
+      const frame = panel.querySelector(DECK_FRAME);
+      if (frame?.dataset.artSlug === slug) followDeckLink(frame, true);
       refreshDocs();
     });
   }
@@ -2766,6 +2776,7 @@
       p.delete("thread");
       docsPoll(panel, p.get("doc") || "", "", p.get("att") || "", p.get("dir") || "");
       history.replaceState(null, "", url);
+      syncDeckLooking();
       refreshDocs();
     } else {
       let slug = button.dataset.openArtifact;
@@ -2773,7 +2784,7 @@
         try { slug = localStorage.getItem(artifactChoiceKey(new URL(location.href))); }
         catch (e) { /* the first artifact is still available */ }
       }
-      openArtifact(slug || "-", button.dataset.openThread, button);
+      openArtifact(slug || "-", button.dataset.openThread, button, button.dataset.openSlide);
     }
   });
 
@@ -2834,7 +2845,7 @@
 
   function deckHost(frame) {
     if (!deckHosts.has(frame)) deckHosts.set(frame, {
-      version: frame.dataset.artVersion, ready: false, images: new Map(),
+      version: frame.dataset.artVersion, ready: false, images: new Map(), revision: 0,
     });
     return deckHosts.get(frame);
   }
@@ -2843,25 +2854,38 @@
     if (frame.isConnected) frame.contentWindow.postMessage({ shaft: "deck", type, ...fields }, "*");
   }
 
-  async function fetchDeck(frame, path) {
-    const url = new URLSearchParams({ slug: frame.dataset.artSlug });
-    if (path) url.set("path", path);
+  async function deckRequest(frame, action = "", { query = {}, body } = {}) {
+    const slug = frame.dataset.artSlug;
+    const params = new URLSearchParams({ slug, ...query });
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), POLL_LIMIT_MS);
+    const timer = setTimeout(() => ctl.abort(), action === "google" && body ? 120000 : POLL_LIMIT_MS);
     try {
       const instance = encodeURIComponent(frame.dataset.artInstance);
-      const r = await fetch("/i/" + instance + "/deck" + (path ? "/image" : "") + "?" + url, {
+      const url = "/i/" + instance + "/deck" + (action ? "/" + action : "");
+      const r = await fetch(body ? url : url + "?" + params, {
         credentials: "same-origin", cache: "no-store", signal: ctl.signal,
+        ...(body ? { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf() },
+          body: JSON.stringify({ ...body, slug }) } : {}),
       });
-      if (pairAgain(r) || !r.ok) throw new Error("Deck request failed");
-      return await r.json();
+      pairAgain(r);
+      const result = await r.json().catch(() => null);
+      if (!r.ok) {
+        const error = new Error(result?.error?.message || `Deck request failed (HTTP ${r.status}).`);
+        if (r.status === 409 && result?.error?.code === "changed") error.state = result.error.state;
+        throw error;
+      }
+      return result;
     } finally { clearTimeout(timer); }
   }
+
+  const deckStateFor = (frame, state) => state?.slug === frame.dataset.artSlug
+    && typeof state.version === "string" && !!state.version;
 
   async function refreshDeck(frame) {
     const host = deckHost(frame);
     const version = frame.dataset.artVersion;
-    if (!host.ready || host.updating || !frame.isConnected) return;
+    const revision = host.revision;
+    if (!host.ready || host.updating || host.writing || !frame.isConnected) return;
     const status = frame.closest(".artstage").querySelector("[data-deck-status]");
     if (host.version === version) {
       status.hidden = true;
@@ -2869,15 +2893,15 @@
     }
     host.updating = true;
     try {
-      const state = await fetchDeck(frame);
-      if (!frame.isConnected || version !== frame.dataset.artVersion) return;
-      if (state?.version !== version || state.slug !== frame.dataset.artSlug) throw new Error("Deck version changed");
+      const state = await deckRequest(frame);
+      if (!frame.isConnected || revision !== host.revision || version !== frame.dataset.artVersion) return;
+      if (!deckStateFor(frame, state) || state.version !== version) throw new Error("Deck version changed");
       host.version = version;
       status.hidden = true;
       postDeck(frame, "state", { state });
       syncArtifacts();
     } catch (e) {
-      if (frame.isConnected && version === frame.dataset.artVersion) {
+      if (frame.isConnected && revision === host.revision && version === frame.dataset.artVersion) {
         status.textContent = "Could not update the deck. Retrying on the next refresh.";
         status.hidden = false;
       }
@@ -2900,7 +2924,7 @@
       if (!frame.isConnected || version !== host.version) continue;
       host.imageRequest = { path, version };
       try {
-        const image = await fetchDeck(frame, path);
+        const image = await deckRequest(frame, "image", { query: { path } });
         if (version === host.version && image?.path === path && typeof image.sha === "string"
             && /^[0-9a-f]{64}$/.test(image.sha) && typeof image.data === "string"
             && image.data.length <= Math.ceil(4 * 2 ** 20 / 3) * 4 + 32
@@ -2910,6 +2934,312 @@
       } catch (e) { /* A missing or replaced image is left for the runtime's next state. */ }
       finally { host.imageRequest = null; }
     }
+  }
+
+  const deckPresenter = frame => !frame.closest("#docs")
+    && new URL(location.href).searchParams.get("presenter") === "1";
+  const canEditDeck = frame => !frame.dataset.deckPreview && !deckPresenter(frame)
+    && !frame.closest("[data-chat-archived]");
+
+  function postDeckCapabilities(frame) {
+    const preview = !!frame.dataset.deckPreview;
+    const host = deckHost(frame);
+    postDeck(frame, "can", { edit: canEditDeck(frame), history: !preview, google: !!host.google });
+  }
+
+  function acceptDeckWrite(frame, state) {
+    if (!deckStateFor(frame, state)) return;
+    const host = deckHost(frame);
+    host.version = frame.dataset.artVersion = state.version;
+    const status = frame.closest(".artstage")?.querySelector("[data-deck-status]");
+    if (status) status.hidden = true;
+    const { artInstance: name, artSlug: slug } = frame.dataset;
+    markArtifactSeen(name, slug, state.version);
+    syncArtifacts();
+  }
+
+  async function writeDeck(frame, action, body) {
+    const host = deckHost(frame);
+    if (!canEditDeck(frame)) throw new Error("This deck is read-only here.");
+    if (host.writing) throw new Error("A deck change is already being saved.");
+    // Fragment and state requests that overlap a write may still hold the previous version.
+    host.writing = true;
+    host.revision++;
+    try {
+      const state = await deckRequest(frame, action, { body });
+      if (!deckStateFor(frame, state)) throw new Error("The server did not return the saved deck.");
+      acceptDeckWrite(frame, state);
+      return state;
+    } catch (error) {
+      acceptDeckWrite(frame, error.state);
+      throw error;
+    } finally {
+      host.writing = false;
+      host.revision++;
+    }
+  }
+
+  async function saveDeck(frame, id, edit) {
+    try {
+      postDeck(frame, "saved", { id, state: await writeDeck(frame, "", edit) });
+    } catch (error) {
+      const state = error.state;
+      postDeck(frame, "refused", { id, reason: error.message, ...(deckStateFor(frame, state) ? { state } : {}) });
+    }
+  }
+
+  function deckNode(tag, text = "") {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    return node;
+  }
+
+  function deckButton(label, action) {
+    const button = deckNode("button", label);
+    button.type = "button";
+    button.addEventListener("click", action);
+    return button;
+  }
+
+  function deckDialog(frame, title) {
+    const stage = frame.closest(".artstage");
+    if (stage.querySelector("dialog.deck-dialog[open]")) return null;
+    const dialog = deckNode("dialog");
+    dialog.className = "deck-dialog";
+    dialog.setAttribute("aria-label", title);
+    dialog.addEventListener("keydown", ev => ev.stopPropagation());
+    const status = deckNode("p");
+    status.setAttribute("role", "status");
+    const content = deckNode("div");
+    dialog.append(deckNode("h2", title), status, content, deckButton("Close", () => dialog.close()));
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (frame.isConnected && !frame.hidden) frame.focus();
+    });
+    stage.append(dialog);
+    dialog.showModal();
+    return { dialog, status, content };
+  }
+
+  function previewDeckVersion(frame, version, time) {
+    const host = deckHost(frame);
+    const stage = frame.closest(".artstage");
+    const preview = frame.cloneNode(false);
+    const url = new URL(frame.getAttribute("src"), location.href);
+    url.searchParams.set("version", version);
+    preview.src = url.href;
+    preview.dataset.deckPreview = "1";
+    preview.title = "Deck version from " + time;
+    preview.dataset.artVersion = version;
+    const previewHost = deckHost(preview);
+    previewHost.google = host.google;
+    previewHost.accounts = host.accounts;
+    previewHost.go = host.view?.slide ? { slide: host.view.slide } : null;
+    const bar = deckNode("div");
+    bar.className = "deck-version-bar";
+    const status = deckNode("p", "You are looking at the version of " + time + ".");
+    status.setAttribute("role", "status");
+    const endPreview = () => {
+      preview.remove();
+      bar.remove();
+      frame.hidden = false;
+      frame.focus();
+      syncArtifacts();
+      syncDeckLooking();
+    };
+    const back = deckButton("Back to now", endPreview);
+    const restore = async (slideOnly) => {
+      const slide = previewHost.view?.slide;
+      if (slideOnly && !slide) return;
+      if (!window.confirm(slideOnly ? "Restore this slide from " + time + "?" : "Restore the whole deck from " + time + "?")) return;
+      const buttons = [...bar.querySelectorAll("button")];
+      previewHost.restoring = true;
+      buttons.forEach(button => { button.disabled = true; });
+      status.textContent = "Restoring the version of " + time + "…";
+      try {
+        const now = await writeDeck(frame, "restore", { version, ...(slideOnly ? { slide } : {}) });
+        postDeck(frame, "state", { state: now });
+        endPreview();
+      } catch (error) {
+        if (deckStateFor(frame, error.state)) postDeck(frame, "state", { state: error.state });
+        status.textContent = "You are looking at the version of " + time + ". " + error.message;
+      } finally {
+        previewHost.restoring = false;
+        buttons.forEach(button => { button.disabled = false; });
+        if (bar.isConnected) thisSlide.disabled = !previewHost.view?.slide;
+      }
+    };
+    const thisSlide = deckButton("Restore this slide", () => restore(true));
+    const wholeDeck = deckButton("Restore the whole deck", () => restore(false));
+    thisSlide.disabled = wholeDeck.disabled = true;
+    previewHost.restoreSlide = thisSlide;
+    previewHost.restoreDeck = wholeDeck;
+    bar.append(status);
+    if (canEditDeck(frame)) bar.append(thisSlide, wholeDeck);
+    bar.append(back);
+    frame.hidden = true;
+    stage.append(bar, preview);
+    back.focus();
+    syncDeckLooking();
+  }
+
+  async function showDeckHistory(frame) {
+    if (frame.hidden) return;
+    const sheet = deckDialog(frame, "Deck history");
+    if (!sheet) return;
+    const { dialog, status, content } = sheet;
+    status.textContent = "Loading versions…";
+    try {
+      const { versions } = await deckRequest(frame, "versions");
+      if (!dialog.open) return;
+      status.textContent = versions.length ? "" : "No versions yet.";
+      const list = deckNode("ol");
+      content.append(list);
+      for (const row of versions) {
+        const time = new Date(row.at).toLocaleString();
+        const item = deckNode("li");
+        item.append(deckButton(time, () => {
+          dialog.close();
+          previewDeckVersion(frame, row.version, time);
+        }), deckNode("span", " · " + row.by + " · " + (row.slides.join(", ") || "Shared deck files")));
+        list.append(item);
+      }
+    } catch (error) { status.textContent = error.message; }
+  }
+
+  const deckPptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  const deckFileTypes = new Map([[deckPptx, "pptx"], ["text/html", "html"], ["image/png", "png"]]);
+  const deckFileLimit = 100_000_000;
+
+  function deckFileValid({ name, mime, data, to }) {
+    const extension = deckFileTypes.get(mime);
+    if (!extension || !["save", "google"].includes(to) || (to === "google" && mime !== deckPptx)
+        || !deckText(name, 200) || /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) || !name.endsWith("." + extension)
+        || typeof data !== "string" || !data.length || data.length % 4
+        || data.length > Math.ceil(deckFileLimit / 3) * 4) return false;
+    const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+    return data.length * .75 - padding <= deckFileLimit && !/[^A-Za-z0-9+/]/.test(data.slice(0, data.length - padding));
+  }
+
+  async function deckGoogleAccounts(frame) {
+    const { accounts } = await deckRequest(frame, "google");
+    return accounts;
+  }
+
+  async function exportDeckToGoogle(frame, file) {
+    const host = deckHost(frame);
+    if (host.uploading) return;
+    const sheet = deckDialog(frame, "Export to Google Slides");
+    if (!sheet) return;
+    const { dialog, status, content } = sheet;
+    status.textContent = "Loading Google accounts…";
+    const upload = async (account) => {
+      if (host.uploading) return;
+      host.uploading = true;
+      content.replaceChildren();
+      status.textContent = "Creating the Google presentation…";
+      try {
+        const { url } = await deckRequest(frame, "google", { body: {
+          account, title: file.name.slice(0, -".pptx".length), data: file.data,
+        } });
+        if (typeof url !== "string" || !/^https:\/\/docs\.google\.com\/presentation\/d\/[A-Za-z0-9_-]+\/edit$/.test(url))
+          throw new Error("The server did not return a Google Slides link.");
+        const link = deckNode("a", "Open Google Slides");
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener";
+        if (dialog.open) {
+          status.textContent = "Presentation created.";
+          content.append(link);
+          link.focus();
+        } else {
+          const result = frame.closest(".artstage")?.querySelector("[data-deck-export-status]");
+          if (result) {
+            result.replaceChildren(link);
+            result.hidden = false;
+          }
+        }
+      } catch (error) {
+        if (dialog.open) status.textContent = error.message;
+        else toast(error.message, true);
+      } finally { host.uploading = false; }
+    };
+    try {
+      const accounts = await deckGoogleAccounts(frame);
+      if (!dialog.open) return;
+      if (accounts.length === 1) {
+        await upload(accounts[0].alias);
+      } else {
+        status.textContent = accounts.length ? "Choose a Google account." : "No Google accounts. Log in on Access.";
+        for (const { alias, email } of accounts)
+          content.append(deckButton(email && email !== alias ? alias + " · " + email : alias, () => upload(alias)));
+      }
+    } catch (error) { status.textContent = error.message; }
+  }
+
+  function downloadDeckFile({ name, mime, data }) {
+    const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    const link = deckNode("a");
+    link.href = url;
+    link.download = name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
+  function deckLooking() {
+    const frame = document.getElementById("docs")?.querySelector(DECK_FRAME);
+    if (!frame || frame.hidden || !frame.getClientRects().length) return null;
+    const slug = frame.dataset.artSlug;
+    if (new URL(location.href).searchParams.get("art") !== slug) return null;
+    const host = deckHost(frame);
+    const view = host.view;
+    if (!view?.slide || host.lookingRemoved) return null;
+    return { slug, view, host };
+  }
+
+  function addDeckLooking(form, payload) {
+    if (!chatSend(form)) return;
+    const looking = deckLooking();
+    if (looking) {
+      const { slug, view: { slide, selected } } = looking;
+      payload.set("looking", JSON.stringify({ slug, slide, selected }));
+    }
+  }
+
+  function syncDeckLooking() {
+    const chip = document.querySelector("[data-looking]");
+    if (!chip) return;
+    const looking = deckLooking();
+    chip.hidden = !looking;
+    if (!looking) return;
+    const { index, slideTitle, selected } = looking.view;
+    const label = ["Slide " + index, slideTitle, selected.length &&
+      selected.length + (selected.length === 1 ? " object" : " objects")].filter(Boolean).join(" · ");
+    const text = chip.querySelector("[data-looking-label]");
+    if (text.textContent !== label) text.textContent = label;
+  }
+
+  document.addEventListener("click", ev => {
+    if (!ev.target.closest?.("[data-remove-looking]")) return;
+    const looking = deckLooking();
+    if (!looking) return;
+    looking.host.lookingRemoved = true;
+    ev.target.closest("form")?.querySelector("textarea[name=text]")?.focus();
+    syncDeckLooking();
+  });
+
+  function followDeckLink(frame, again = false) {
+    const params = new URL(location.href).searchParams;
+    const slide = params.get("slide");
+    if (!deckSlide(slide) || (params.get("art") || params.get("a")) !== frame.dataset.artSlug) return;
+    const host = deckHost(frame);
+    if (!host.ready || (!again && host.linkSlide === slide)) return;
+    host.linkSlide = slide;
+    postDeck(frame, "go", { slide });
+    if (again) frame.scrollIntoView({ block: "nearest" });
   }
 
   function deckCommentView(frame) {
@@ -2996,11 +3326,25 @@
     if (!frame) return;
     const has = (...names) => fieldsAre(m, ["shaft", "type", ...names]);
     const host = deckHost(frame);
+    const preview = !!frame.dataset.deckPreview;
     if (!host.ready && m.type !== "ready") return;
     switch (m.type) {
       case "ready": {
         if (!has() || host.ready) return;
         host.ready = true;
+        postDeckCapabilities(frame);
+        host.accounts ??= deckGoogleAccounts(frame);
+        host.accounts.then(accounts => {
+          if (host.google || !accounts.length) return;
+          host.google = true;
+          postDeckCapabilities(frame);
+        }).catch(() => { /* Google export stays unavailable until the account list can be read. */ });
+        if (preview) {
+          host.restoreDeck.disabled = false;
+          if (host.go) postDeck(frame, "go", host.go);
+          frame.focus();
+          break;
+        }
         const stage = frame.closest(".artstage");
         const drawer = frame.closest("#docs");
         const bar = drawer && stage.querySelector(".artbar");
@@ -3015,33 +3359,64 @@
         }
         postDeckThreads(frame);
         refreshDeck(frame);
-        if (!drawer && new URL(location.href).searchParams.get("presenter") === "1") {
+        if (deckPresenter(frame)) {
           postDeck(frame, "mode", { mode: "presenter" });
           if (typeof BroadcastChannel !== "undefined") connectDeck(frame, true).channel.postMessage("ready");
         } else if (stage === fullStage) {
           postDeck(frame, "mode", { mode: "present" });
         }
         if (host.go) { postDeck(frame, "go", host.go); delete host.go; }
+        followDeckLink(frame);
         break;
       }
       case "view": {
-        if (!has("mode", "slide", "index", "count", "title", "selected") || !deckModes.has(m.mode)
+        if (!has("mode", "slide", "index", "count", "title", "slideTitle", "selected") || !deckModes.has(m.mode)
             || !Number.isInteger(m.count) || m.count < 0 || m.count > 300 || !Number.isInteger(m.index)
             || !(m.index === 0 && m.slide === "" || m.index >= 1 && m.index <= m.count && deckSlide(m.slide))
-            || !deckText(m.title, 120) || !Array.isArray(m.selected) || m.selected.length > 20
+            || !deckText(m.title, 120) || !deckText(m.slideTitle, 256 * 1024)
+            || !Array.isArray(m.selected) || m.selected.length > 20
             || !Array.from(m.selected).every(s => fieldsAre(s, ["el", "kind", "label"]) && deckElement(s.el)
               && deckKinds.has(s.kind) && deckText(s.label, 100))) return;
-        const previous = host.view?.slide;
-        host.view = { slide: m.slide, index: m.index, title: m.title };
-        syncDeckSlide(frame, m, previous);
+        const previous = host.view;
+        const selected = m.selected.map(({ el, kind, label }) => ({ el, kind, label }));
+        const selection = JSON.stringify(selected.map(({ el, kind }) => JSON.stringify([el, kind])).sort());
+        if (previous?.slide !== m.slide || previous.selection !== selection) host.lookingRemoved = false;
+        const slideTitle = Array.from(m.slideTitle.slice(0, 240)).slice(0, 120).join("");
+        host.view = { slide: m.slide, index: m.index, slideTitle, selected, selection };
+        if (preview) {
+          if (!host.restoring) host.restoreSlide.disabled = !m.slide;
+        } else {
+          syncDeckSlide(frame, m, previous?.slide);
+          syncDeckLooking();
+        }
         break;
       }
+      case "edit":
+        if (has("id", "edit") && deckText(m.id, 100) && m.id && m.edit && typeof m.edit === "object"
+            && !Array.isArray(m.edit) && m.edit.base && typeof m.edit.base === "object" && !Array.isArray(m.edit.base))
+          saveDeck(frame, m.id, m.edit);
+        break;
+      case "history":
+        if (has() && !preview) showDeckHistory(frame);
+        break;
+      case "file":
+        if (!has("name", "mime", "data", "to")) return;
+        if (!deckFileValid(m)) { toast("Invalid or oversized deck export.", true); return; }
+        if (m.to === "google") {
+          if (host.google) exportDeckToGoogle(frame, m);
+        } else {
+          try { downloadDeckFile(m); } catch (error) { toast(error.message, true); }
+        }
+        break;
+      case "failed":
+        if (has("what", "reason") && deckText(m.what, 100) && deckText(m.reason, 4000)) toast(m.reason, true);
+        break;
       case "need":
-        if (has("paths") && Array.isArray(m.paths) && m.paths.length > 0 && m.paths.length <= 4096
+        if (!preview && has("paths") && Array.isArray(m.paths) && m.paths.length > 0 && m.paths.length <= 4096
             && Array.from(m.paths).every(deckPath)) deckImages(frame, m.paths);
         break;
       case "comment": {
-        if (!has("anchor") || !deckAnchor(m.anchor)) return;
+        if (preview || !has("anchor") || !deckAnchor(m.anchor)) return;
         const view = deckCommentView(frame);
         if (!view) {
           toast("Open this deck in the current chat’s Artifacts drawer to comment.");
@@ -3050,20 +3425,20 @@
         const { slide, kind, exact } = m.anchor;
         const current = host.view?.slide === slide ? host.view : null;
         const label = slide[0].toUpperCase() + slide.slice(1).replace(/[-_]+/g, " ");
-        const title = current?.title && current.title !== frame.title ? current.title : label;
+        const title = current?.slideTitle || label;
         const quote = [current ? "Slide " + current.index : "Slide " + slide, current && title, kind]
           .filter(Boolean).join(" · ") + "\n" + exact;
         window.shaftComments?.openDeck(view, m.anchor, quote, host.version);
         break;
       }
       case "thread": {
-        if (!has("id") || !deckThread(m.id)) return;
+        if (preview || !has("id") || !deckThread(m.id)) return;
         const view = deckCommentView(frame);
         if (view) window.shaftComments?.revealDeck(view, m.id);
         break;
       }
       case "present":
-        if (!has("on", "notes") || typeof m.on !== "boolean" || typeof m.notes !== "boolean" || (!m.on && m.notes)) return;
+        if (preview || !has("on", "notes") || typeof m.on !== "boolean" || typeof m.notes !== "boolean" || (!m.on && m.notes)) return;
         if (m.notes) openDeckNotes(frame);
         setStageFullscreen(frame.closest(".artstage"), m.on);
         break;
@@ -3103,6 +3478,14 @@
     catch (e) { /* use this page's memory */ }
   }
 
+  function markArtifactSeen(name, slug, version) {
+    const seen = seenArtifacts(name);
+    if (seen[slug] === version) return;
+    seen[slug] = version;
+    try { localStorage.setItem(artifactSeenKey(name), JSON.stringify(seen)); }
+    catch (e) { /* use this page's memory */ }
+  }
+
   // `mark`: what this page shows counts as seen now. Not on another tab's write (`storage`): two tabs showing two
   // versions of one artifact would otherwise write theirs over each other's forever (diff review 2026-11-29).
   function syncArtifacts(mark = true) {
@@ -3131,15 +3514,11 @@
     for (const dot of document.querySelectorAll("[data-art-catalog]"))
       baselineArtifacts(dot.dataset.artInstance, Object.entries(JSON.parse(dot.dataset.artCatalog)));
     for (const frame of mark ? document.querySelectorAll("iframe.artifact[data-art-instance]") : []) {
-      if (!frame._artifactLoaded || document.visibilityState !== "visible"
+      if (frame.dataset.deckPreview || !frame._artifactLoaded || document.visibilityState !== "visible"
           || !frame.getClientRects().length || frame.closest("[inert]")) continue;
       const { artInstance: name, artSlug: slug } = frame.dataset;
       const version = frame.dataset.artKind === "deck" ? deckHost(frame).version : frame.dataset.artVersion;
-      const seen = seenArtifacts(name);
-      if (seen[slug] === version) continue;
-      seen[slug] = version;
-      try { localStorage.setItem(artifactSeenKey(name), JSON.stringify(seen)); }
-      catch (e) { /* use this page's memory */ }
+      markArtifactSeen(name, slug, version);
     }
     for (const select of document.querySelectorAll("[data-art-picker]")) {
       const seen = seenArtifacts(select.dataset.artPicker);
@@ -3166,6 +3545,7 @@
         deckChannel = null;
       }
       if (fullStage && !fullStage.isConnected) stageShown(fullStage, false);
+      syncDeckLooking();
     }
   });
   document.addEventListener("load", ev => {
@@ -3315,7 +3695,7 @@
     (close || sheetFocusables(sheet.panel)[0] || sheet.panel).focus();
   }
   function syncSheets(opener) {
-    if (document.querySelector("dialog.changelog[open], dialog.feedback-sheet[open]")) return;
+    if (document.querySelector("dialog.changelog[open], dialog.feedback-sheet[open], dialog.deck-dialog[open]")) return;
     const grid = document.querySelector(".chatgrid");     // none on the other pages: only the rail's sheet there
     if (!grid && !document.querySelector(".pagebar")) return;
     const nav = document.querySelector("nav"), docs = grid ? document.getElementById("docs") : null;
@@ -3401,6 +3781,7 @@
     catch (e) { /* no storage: it opens again on the next page */ }
     syncSheets(opener);
     if (typeof syncArtifacts === "function") syncArtifacts();    // a shown frame counts as seen (absent in tests' excerpts)
+    if (typeof syncDeckLooking === "function") syncDeckLooking();
   }
   function autoDocs(grid) {
     let closed = grid.classList.contains("hidedocs"), opened = false;
@@ -3638,7 +4019,7 @@
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape" || !fullStage || document.fullscreenElement === fullStage
-        || document.getElementById("comment-box")) return;
+        || document.getElementById("comment-box") || ev.target.closest?.("dialog.deck-dialog")) return;
     ev.preventDefault();
     setStageFullscreen(fullStage, false);
   }, true);
