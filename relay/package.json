@@ -1,0 +1,11 @@
+{
+  "name": "contacts-mailbox",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/mailbox.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "4.172.1"
+  }
+}

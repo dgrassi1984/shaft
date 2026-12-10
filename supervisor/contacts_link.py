@@ -1,0 +1,570 @@
+"""Local Contacts state and mailbox client. Callers supply the database path."""
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+import fcntl
+import http.client
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import stat
+import subprocess
+import time
+import unicodedata
+from urllib.parse import urlsplit
+
+from . import contacts_setup
+from .contacts_wire import BODY_LIMIT, b64, dump, load, seq_bytes, sequence, unb64
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS channels (
+    handle TEXT PRIMARY KEY, channel TEXT UNIQUE, origin TEXT NOT NULL, side TEXT NOT NULL,
+    state TEXT NOT NULL, reason TEXT, pairing BLOB NOT NULL,
+    last_put BLOB NOT NULL DEFAULT X'0000000000000000',
+    last_ack BLOB NOT NULL DEFAULT X'0000000000000000',
+    peer_last_put BLOB NOT NULL DEFAULT X'0000000000000000'
+);
+CREATE TABLE IF NOT EXISTS outgoing (
+    handle TEXT NOT NULL, seq BLOB NOT NULL, envelope BLOB NOT NULL,
+    PRIMARY KEY (handle, seq)
+);
+CREATE TABLE IF NOT EXISTS received (
+    handle TEXT NOT NULL, seq BLOB NOT NULL, envelope BLOB NOT NULL,
+    id TEXT NOT NULL, body TEXT, at TEXT, ack_pending INTEGER NOT NULL,
+    PRIMARY KEY (handle, seq)
+);
+CREATE INDEX IF NOT EXISTS received_id ON received(handle, id);
+"""
+WORKER = Path(__file__).with_name("contacts_crypto.py").resolve()
+RESPONSE_LIMIT = 1024 * 1024
+
+
+class ContactsError(RuntimeError):
+    pass
+
+
+class InvalidCrypto(ContactsError):
+    pass
+
+
+class RelayError(ContactsError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"Contacts relay returned HTTP {status}")
+
+
+def _origin(value, allow_http):
+    if not isinstance(value, str) or not re.fullmatch(r"https?://[A-Za-z0-9.\[\]:-]+", value):
+        raise ValueError("invalid relay origin")
+    url = urlsplit(value)
+    if not url.hostname or url.port == 0:
+        raise ValueError("invalid relay origin")
+    if url.scheme != "https" and not (allow_http and url.hostname == "127.0.0.1"):
+        raise ValueError("Contacts requires HTTPS")
+    return url
+
+
+def _text(value):
+    if not isinstance(value, str) or len(value) > 4000:
+        raise ValueError("expected text of at most 4000 characters")
+    return "".join(char for char in value
+                   if char in "\n\t" or (
+                       unicodedata.category(char) not in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+                       and not any(first <= ord(char) <= last for first, last in (
+                           (0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5),
+                           (0x180B, 0x180F), (0x2065, 0x2065), (0x3164, 0x3164),
+                           (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8),
+                           (0xE0000, 0xE0FFF),
+                       ))
+                   ))
+
+
+def _plaintext(value):
+    if not isinstance(value, dict) or set(value) != {"t", "body", "at"} or value["t"] != "text":
+        raise ValueError("invalid Contacts plaintext")
+    at = value["at"]
+    if not isinstance(at, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)", at):
+        raise ValueError("invalid Contacts timestamp")
+    datetime.fromisoformat(at)
+    return _text(value["body"]), at
+
+
+def _number(blob):
+    return int.from_bytes(blob, "big")
+
+
+class ContactsLink:
+    def __init__(self, database, *, crypto_python=None, allow_http=False, timeout=10):
+        self.database = Path(database)
+        self.crypto_python = Path(crypto_python or contacts_setup.python()).absolute()
+        self.allow_http = allow_http
+        self.timeout = timeout
+
+    @staticmethod
+    @contextmanager
+    def _private_file(path):
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ContactsError("Contacts database and lock require regular files")
+            os.fchmod(fd, 0o600)
+            yield fd
+        finally:
+            os.close(fd)
+
+    @contextmanager
+    def _db(self):
+        # SQLite locks the database itself. Hold a separate lock across transactions and HTTP calls.
+        lock = self.database.with_name(self.database.name + ".lock")
+        with self._private_file(lock) as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with self._private_file(self.database):
+                pass
+            with closing(sqlite3.connect(self.database, timeout=self.timeout)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA synchronous=FULL")
+                db.executescript(SCHEMA)
+                yield db
+
+    def _crypto(self, op, **fields):
+        try:
+            result = subprocess.run(
+                [str(self.crypto_python), "-IB", str(WORKER)],
+                input=dump({"op": op, **fields}), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env={}, timeout=self.timeout, check=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise ContactsError("Contacts crypto process failed. Check the .venv-contacts interpreter.") from None
+        answer = load(result.stdout)
+        if "ok" in answer:
+            return answer["ok"]
+        if answer.get("error") == "invalid":
+            raise InvalidCrypto("Contacts cryptographic verification or input failed")
+        if answer.get("error") == "missing_dependency":
+            raise ContactsError("Contacts crypto interpreter needs cryptography==51.0.1")
+        raise ContactsError("Contacts crypto process failed")
+
+    def _request(self, origin, method, path, body=b"", *, side=None, key=None):
+        url = _origin(origin, self.allow_http)
+        if len(body) > BODY_LIMIT:
+            raise ContactsError("Contacts request exceeds the relay body limit")
+        connection = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        stamp = str(int(time.time()))
+        for attempt in range(2):
+            headers = {"Accept": "application/json"}
+            if body:
+                headers["Content-Type"] = "application/json"
+            if side is not None:
+                signature = self._crypto("sign_request", key=key, origin=origin, method=method, path=path,
+                                         time=stamp, body=b64(body))
+                headers.update({"X-Shaft-Time": stamp, "X-Shaft-Side": side, "X-Shaft-Sig": signature})
+            with closing(connection(url.hostname, url.port, timeout=self.timeout)) as client:
+                try:
+                    client.request(method, path, body=body or None, headers=headers)
+                    response = client.getresponse()
+                    if not (200 <= response.status < 300 or response.status == 401):
+                        raise RelayError(response.status)
+                    raw = response.read(RESPONSE_LIMIT + 1)
+                except (OSError, http.client.HTTPException):
+                    raise ContactsError("Contacts relay connection failed") from None
+            if len(raw) > RESPONSE_LIMIT:
+                raise ContactsError("Contacts relay response exceeds the size limit")
+            if response.status != 401 and not raw:
+                return {}
+            try:
+                value = load(raw)
+            except (ValueError, RecursionError):
+                if response.status == 401:
+                    raise RelayError(401) from None
+                raise ContactsError("Contacts relay returned invalid JSON") from None
+            if not isinstance(value, dict):
+                raise ContactsError("Contacts relay returned invalid JSON")
+            if response.status != 401:
+                return value
+            if side is None or attempt or value.get("error") != "clock" or type(value.get("now")) is not int:
+                raise RelayError(401)
+            stamp = str(value["now"])
+
+    def _channel_request(self, row, pairing, method, suffix="", body=b""):
+        return self._request(row["origin"], method, f'/v1/channels/{row["channel"]}{suffix}', body,
+                             side=row["side"], key=pairing["transport"]["private"])
+
+    def _new_pairing(self, secret, commitment=None):
+        transport = self._crypto("keys", kind="ed25519")
+        signing = self._crypto("keys", kind="ed25519")
+        kem = self._crypto("keys", kind="x25519")
+        hello = {"sign": signing["public"], "kem": kem["public"], "nonce": b64(secrets.token_bytes(32))}
+        return {"secret": secret, "transport": transport, "signing": signing, "kem": kem, "hello": hello,
+                "commitment": commitment or self._crypto("commitment", hello=hello)}
+
+    @staticmethod
+    def _row(db, channel):
+        row = db.execute("SELECT * FROM channels WHERE channel = ?", (channel,)).fetchone()
+        if row is None:
+            raise ContactsError("unknown Contacts channel")
+        return row
+
+    @staticmethod
+    def _save(db, row, pairing):
+        db.execute("UPDATE channels SET pairing = ? WHERE handle = ?", (dump(pairing), row["handle"]))
+
+    def create_invite(self, origin, admin_key, *, request_id, lifetime=86400):
+        """Return the invitation URL. Persist a caller-chosen request_id to resume creation after a crash."""
+        _origin(origin, self.allow_http)
+        if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id):
+            raise ValueError("invalid Contacts request_id")
+        if type(lifetime) is not int or not 1 <= lifetime <= 86400:
+            raise ValueError("invalid Contacts invite lifetime")
+        unb64(admin_key, 32)
+        with self._db() as db:
+            row = db.execute("SELECT * FROM channels WHERE handle = ?", (request_id,)).fetchone()
+            if row is None:
+                pairing = self._new_pairing(b64(secrets.token_bytes(32)))
+                pairing["expires"] = int(time.time()) + lifetime
+                with db:
+                    db.execute("INSERT INTO channels(handle, origin, side, state, pairing) VALUES (?, ?, 'a', 'creating', ?)",
+                               (request_id, origin, dump(pairing)))
+                channel = None
+            else:
+                if row["side"] != "a" or row["origin"] != origin or row["state"] not in ("creating", "pairing"):
+                    raise ContactsError("Contacts request_id is already in use")
+                pairing = load(row["pairing"])
+                channel = row["channel"]
+            if channel is None:
+                derived = self._crypto("invite", secret=pairing["secret"])
+                body = dump({"request_id": request_id, "transport": pairing["transport"]["public"],
+                             "redeem_hash": derived["redeem_hash"], "expires": pairing["expires"]})
+                channel = self._request(origin, "POST", "/v1/channels", body, side="admin", key=admin_key).get("channel")
+                unb64(channel, 24)
+                with db:
+                    db.execute("UPDATE channels SET channel = ?, state = 'pairing' WHERE handle = ?", (channel, request_id))
+            token = b64(dump({"v": 1, "r": origin, "c": channel, "t": pairing["secret"], "k": pairing["commitment"]}))
+            return f"{origin}/i#{token}"
+
+    def accept_invite(self, link):
+        """Redeem an invitation. The same link resumes a pending redemption."""
+        if not isinstance(link, str) or len(link) > 4096:
+            raise ValueError("invalid Contacts invitation")
+        page, fragment = link.split("#", 1)
+        invite = load(unb64(fragment))
+        if (not isinstance(invite, dict) or set(invite) != {"v", "r", "c", "t", "k"}
+                or type(invite["v"]) is not int or invite["v"] != 1):
+            raise ValueError("invalid Contacts invitation")
+        origin, channel, secret, commitment = (invite[key] for key in ("r", "c", "t", "k"))
+        _origin(origin, self.allow_http)
+        if page != f"{origin}/i" and page != "shaft://invite":
+            raise ValueError("invalid Contacts invitation origin")
+        unb64(channel, 24)
+        unb64(secret, 32)
+        unb64(commitment, 32)
+        with self._db() as db:
+            row = db.execute("SELECT * FROM channels WHERE channel = ?", (channel,)).fetchone()
+            if row is None:
+                pairing = self._new_pairing(secret, commitment)
+                derived = self._crypto("invite", secret=secret)
+                hello = self._crypto("seal_hello", pair=derived["pair"], channel=channel, side="b", hello=pairing["hello"])
+                pairing["redeem"] = {"auth": derived["auth"], "transport": pairing["transport"]["public"], "hello": hello}
+                with db:
+                    db.execute("INSERT INTO channels(handle, channel, origin, side, state, pairing) VALUES (?, ?, ?, 'b', 'redeeming', ?)",
+                               ("redeem:" + channel, channel, origin, dump(pairing)))
+                row = self._row(db, channel)
+            else:
+                pairing = load(row["pairing"])
+                if (row["origin"], row["side"], pairing["secret"], pairing["commitment"]) != (origin, "b", secret, commitment):
+                    raise ContactsError("Contacts channel already exists with different invitation data")
+            if row["state"] == "redeeming":
+                self._redeem(db, row, pairing)
+            elif row["reason"] == "invitation already redeemed":
+                raise RelayError(409)
+            elif row["reason"] == "invitation expired":
+                raise RelayError(410)
+            return channel
+
+    def _redeem(self, db, row, pairing):
+        try:
+            response = self._request(row["origin"], "POST", f'/v1/channels/{row["channel"]}/redeem',
+                                     dump(pairing["redeem"]))
+        except RelayError as exc:
+            if exc.status in (409, 410):
+                self._stop(db, row, "invitation already redeemed" if exc.status == 409 else "invitation expired")
+            raise
+        transport = response.get("transport_a")
+        unb64(transport, 32)
+        pairing["peer_transport"] = transport
+        del pairing["redeem"]
+        with db:
+            self._save(db, row, pairing)
+            db.execute("UPDATE channels SET state = 'pairing' WHERE handle = ?", (row["handle"],))
+
+    @staticmethod
+    def _stop(db, row, reason, state="stopped"):
+        with db:
+            db.execute("UPDATE channels SET state = ?, reason = ? WHERE handle = ?", (state, reason, row["handle"]))
+
+    def _retire(self, db, row, pairing, reason):
+        self._stop(db, row, reason, "retiring")
+        try:
+            self._channel_request(row, pairing, "DELETE")
+        except RelayError as exc:
+            if exc.status not in (404, 410):
+                raise
+        self._stop(db, row, reason)
+
+    def _check_remote(self, db, row, pairing):
+        try:
+            remote = self._channel_request(row, pairing, "GET")
+        except RelayError as exc:
+            if exc.status in (404, 410):
+                self._stop(db, row, "relay channel unavailable")
+            raise
+        try:
+            put = sequence(remote["last_put"][row["side"]], minimum=0)
+            ack = sequence(remote["last_ack"][row["side"]], minimum=0)
+        except (KeyError, TypeError, ValueError):
+            raise ContactsError("invalid Contacts relay counters") from None
+        if put > _number(row["last_put"]) or ack > _number(row["last_ack"]):
+            self._stop(db, row, "local state was restored. Pair again.")
+            raise ContactsError("Contacts local state was restored. Pair again.")
+        return remote
+
+    def _pair(self, db, row, pairing):
+        if row["state"] == "retiring":
+            self._retire(db, row, pairing, row["reason"])
+            return
+        if row["state"] == "stopped":
+            return
+        if row["state"] == "redeeming":
+            self._redeem(db, row, pairing)
+            row = self._row(db, row["channel"])
+        if row["state"] == "active":
+            return
+        remote = self._check_remote(db, row, pairing)
+        side = row["side"]
+        peer = "b" if side == "a" else "a"
+        if "epoch" not in pairing:
+            sealed = remote.get("hello_" + peer)
+            if sealed is None:
+                return
+            try:
+                derived = self._crypto("invite", secret=pairing["secret"])
+                hello = self._crypto("open_hello", pair=derived["pair"], channel=row["channel"], side=peer, sealed=sealed)
+                if side == "b" and self._crypto("commitment", hello=hello) != pairing["commitment"]:
+                    raise InvalidCrypto("wrong commitment")
+                transport = remote.get("transport_" + peer)
+                if side == "b" and transport != pairing["peer_transport"]:
+                    raise InvalidCrypto("relay changed inviter transport key")
+                hellos = {side: pairing["hello"], peer: hello}
+                transports = {"transport_" + side: pairing["transport"]["public"], "transport_" + peer: transport}
+                pairing["epoch"] = self._crypto("transcript", origin=row["origin"], channel=row["channel"],
+                                                commitment=pairing["commitment"], **hellos, **transports)
+                pairing["peer"] = hello
+                if side == "a":
+                    pairing["post_hello"] = self._crypto("seal_hello", pair=derived["pair"], channel=row["channel"],
+                                                         side=side, hello=pairing["hello"])
+            except InvalidCrypto:
+                self._retire(db, row, pairing, "invalid pairing hello or commitment")
+                return
+            with db:
+                self._save(db, row, pairing)
+        peer_confirm = remote.get("confirm_" + peer)
+        if peer_confirm is not None:
+            try:
+                self._crypto("verify_confirm", side=peer, epoch=pairing["epoch"], key=pairing["peer"]["sign"],
+                             signature=peer_confirm)
+            except InvalidCrypto:
+                self._retire(db, row, pairing, "invalid peer confirmation")
+                return
+            pairing["peer_confirmed"] = True
+        try:
+            if "post_hello" in pairing:
+                self._channel_request(row, pairing, "PUT", "/hello", dump({"hello": pairing["post_hello"]}))
+                del pairing["post_hello"]
+            if "confirm" in pairing and not pairing.get("confirm_sent"):
+                self._channel_request(row, pairing, "PUT", "/confirm", dump({"confirm": pairing["confirm"]}))
+                pairing["confirm_sent"] = True
+        except RelayError as exc:
+            if exc.status in (404, 409, 410):
+                self._retire(db, row, pairing, "relay rejected pairing data")
+            raise
+        with db:
+            self._save(db, row, pairing)
+            if pairing.get("confirm_sent") and pairing.get("peer_confirmed"):
+                db.execute("UPDATE channels SET state = 'active' WHERE handle = ?", (row["handle"],))
+
+    def pairing_step(self, channel):
+        with self._db() as db:
+            row = self._row(db, channel)
+            self._pair(db, row, load(row["pairing"]))
+            return self._row(db, channel)["state"]
+
+    def code(self, channel):
+        with self._db() as db:
+            row = self._row(db, channel)
+            epoch = load(row["pairing"]).get("epoch")
+            if epoch and row["state"] in ("pairing", "active"):
+                return self._crypto("code", epoch=epoch)
+            return None
+
+    def confirm(self, channel, yes):
+        if type(yes) is not bool:
+            raise ValueError("Contacts confirmation requires yes or no")
+        with self._db() as db:
+            row = self._row(db, channel)
+            pairing = load(row["pairing"])
+            if row["state"] == "stopped":
+                return "stopped"
+            if not yes or row["state"] == "retiring":
+                self._retire(db, row, pairing, row["reason"] or "operator declined")
+                return "stopped"
+            if "epoch" not in pairing:
+                raise ContactsError("Contacts comparison code is not ready")
+            if "confirm" not in pairing:
+                pairing["confirm"] = self._crypto("sign_confirm", side=row["side"], epoch=pairing["epoch"],
+                                                   key=pairing["signing"]["private"])
+                with db:
+                    self._save(db, row, pairing)
+            self._pair(db, row, pairing)
+            return self._row(db, channel)["state"]
+
+    @staticmethod
+    def _active(row):
+        if row["state"] != "active":
+            raise ContactsError("Contacts channel is not active")
+
+    def queue_text(self, channel, text):
+        plaintext = {"t": "text", "body": _text(text), "at": datetime.now(timezone.utc).isoformat()}
+        with self._db() as db:
+            row = self._row(db, channel)
+            self._active(row)
+            pairing = load(row["pairing"])
+            seq = sequence(_number(row["last_put"]) + 1)
+            envelope = dump(self._crypto("seal_message", side=row["side"], epoch=pairing["epoch"], seq=seq,
+                                         plaintext=plaintext, kem=pairing["peer"]["kem"], sign=pairing["signing"]["private"]))
+            if len(envelope) > BODY_LIMIT:
+                raise ContactsError("Contacts envelope exceeds the relay body limit")
+            with db:
+                db.execute("INSERT INTO outgoing VALUES (?, ?, ?)", (row["handle"], seq_bytes(seq), envelope))
+                db.execute("UPDATE channels SET last_put = ? WHERE handle = ?", (seq_bytes(seq), row["handle"]))
+            return seq
+
+    def _send_pending(self, db, row, pairing):
+        for pending in db.execute("SELECT seq, envelope FROM outgoing WHERE handle = ? ORDER BY seq", (row["handle"],)).fetchall():
+            try:
+                self._channel_request(row, pairing, "PUT", f'/messages/{_number(pending["seq"])}', pending["envelope"])
+            except RelayError as exc:
+                if exc.status == 409:
+                    self._stop(db, row, "relay message sequence conflict. Pair again.")
+                elif exc.status in (404, 410):
+                    self._stop(db, row, "relay channel unavailable")
+                if exc.status == 429:
+                    return
+                raise
+            with db:
+                db.execute("DELETE FROM outgoing WHERE handle = ? AND seq = ?", (row["handle"], pending["seq"]))
+
+    def _store_batch(self, db, row, pairing, messages):
+        peer = "b" if row["side"] == "a" else "a"
+        received = rejected = 0
+        with db:
+            for raw in messages:
+                try:
+                    raw = raw.encode("utf-8")
+                    if len(raw) > BODY_LIMIT:
+                        raise ValueError("oversized envelope")
+                    envelope = load(raw)
+                    if not isinstance(envelope, dict):
+                        raise ValueError("invalid envelope")
+                    seq = seq_bytes(sequence(envelope.get("seq")))
+                    old = db.execute("SELECT envelope FROM received WHERE handle = ? AND seq = ?", (row["handle"], seq)).fetchone()
+                    if old:
+                        if old["envelope"] != raw:
+                            raise _SequenceConflict
+                        db.execute("UPDATE received SET ack_pending = 1 WHERE handle = ? AND seq = ?", (row["handle"], seq))
+                        continue
+                    ident = envelope.get("id")
+                    unb64(ident, 16)
+                    body, at = _plaintext(self._crypto("open_message", side=peer, epoch=pairing["epoch"], envelope=envelope,
+                                                       sign=pairing["peer"]["sign"], kem=pairing["kem"]["private"]))
+                except (AttributeError, ValueError, RecursionError, InvalidCrypto):
+                    rejected += 1
+                    continue
+                duplicate = db.execute("SELECT 1 FROM received WHERE handle = ? AND id = ?", (row["handle"], ident)).fetchone()
+                db.execute("INSERT INTO received VALUES (?, ?, ?, ?, ?, ?, 1)",
+                           (row["handle"], seq, raw, ident, None if duplicate else body, None if duplicate else at))
+                received += int(not duplicate)
+        return received, rejected
+
+    def _acknowledge(self, db, row, pairing):
+        handle = row["handle"]
+        pending = db.execute("SELECT seq FROM received WHERE handle = ? AND ack_pending = 1 ORDER BY seq",
+                             (handle,)).fetchall()
+        for start in range(0, len(pending), 20):
+            sequences = [record["seq"] for record in pending[start:start + 20]]
+            # The local high-water mark must survive an ACK whose response is lost.
+            with db:
+                db.execute("UPDATE channels SET last_ack = max(last_ack, ?) WHERE handle = ?", (sequences[-1], handle))
+            self._channel_request(row, pairing, "POST", "/ack", dump({"seqs": list(map(_number, sequences))}))
+            with db:
+                db.executemany("UPDATE received SET ack_pending = 0 WHERE handle = ? AND seq = ?",
+                               [(handle, seq) for seq in sequences])
+
+    def sync(self, channel):
+        """Send queued messages, receive and commit one batch, then acknowledge it."""
+        with self._db() as db:
+            row = self._row(db, channel)
+            self._active(row)
+            pairing = load(row["pairing"])
+            remote = self._check_remote(db, row, pairing)
+            peer = "b" if row["side"] == "a" else "a"
+            try:
+                highest = max(sequence(remote["last_put"][peer], minimum=0), _number(row["peer_last_put"]))
+            except (KeyError, TypeError, ValueError):
+                raise ContactsError("invalid Contacts relay counters") from None
+            self._send_pending(db, row, pairing)
+            batch = self._channel_request(row, pairing, "GET", "/messages")
+            messages, more = batch.get("messages"), batch.get("more")
+            if not isinstance(messages, list) or len(messages) > 20 or type(more) is not bool:
+                raise ContactsError("invalid Contacts relay message batch")
+            try:
+                received, rejected = self._store_batch(db, row, pairing, messages)
+            except _SequenceConflict:
+                self._stop(db, row, "received message sequence conflict. Pair again.")
+                raise ContactsError("Contacts received message sequence conflict. Pair again.") from None
+            if more:
+                highest = _number(row["peer_last_put"])
+            else:
+                with db:
+                    db.execute("UPDATE channels SET peer_last_put = ? WHERE handle = ?", (seq_bytes(highest), row["handle"]))
+            self._acknowledge(db, row, pairing)
+            return {"received": received, "rejected": rejected, "more": more,
+                    "gaps": self._gaps(db, row["handle"], highest)}
+
+    @staticmethod
+    def _gaps(db, handle, highest=0):
+        first = 1
+        gaps = []
+        for record in db.execute("SELECT seq FROM received WHERE handle = ? ORDER BY seq", (handle,)):
+            seq = _number(record["seq"])
+            if seq > first:
+                gaps.append((first, seq - 1))
+            first = seq + 1
+        if first <= highest:
+            gaps.append((first, highest))
+        return gaps
+
+    def status(self, channel):
+        with self._db() as db:
+            row = self._row(db, channel)
+            handle = row["handle"]
+            pending = db.execute("SELECT count(*) FROM outgoing WHERE handle = ?", (handle,)).fetchone()[0]
+            messages = [{"seq": _number(message["seq"]), "id": message["id"], "body": message["body"], "at": message["at"]}
+                        for message in db.execute("SELECT seq, id, body, at FROM received WHERE handle = ? AND body IS NOT NULL ORDER BY seq",
+                                                  (handle,))]
+            return {"state": row["state"], "reason": row["reason"], "pending": pending,
+                    "messages": messages, "gaps": self._gaps(db, handle, _number(row["peer_last_put"]))}
+
+
+class _SequenceConflict(Exception):
+    pass
