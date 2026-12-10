@@ -20,6 +20,10 @@ final class MacState {
     /// What the menu commands may do now.
     let menu = MacMenu()
     @ObservationIgnored var openWindow: OpenWindowAction?
+    #if DEBUG
+    let contactsDevRequest = ContactsDevRequest()
+    @ObservationIgnored var openDevSettings: OpenSettingsAction?
+    #endif
 
     /// The screen of the chat on display; none while Meetings or Reminders show (the shell keeps the last chat's,
     /// and the menu's chat commands acted on that hidden chat: review 2026-11-30).
@@ -168,6 +172,10 @@ struct MacRoot: View {
     let setup: MacSetup
     let recorder: MeetingRecorder
     @Environment(\.openWindow) private var openWindow
+    @State private var pendingInvitation: ContactInvitationLink?
+    #if DEBUG
+    @Environment(\.openSettings) private var openSettings
+    #endif
 
     var body: some View {
         Group {
@@ -201,9 +209,24 @@ struct MacRoot: View {
         .containerBackground(Color.canvas, for: .window)
         .onAppear {
             state.openWindow = openWindow
+            #if DEBUG
+            state.openDevSettings = openSettings
+            #endif
         }
+        .modifier(ContactInvitationPresenter(session: model.session, pending: $pendingInvitation))
+        #if DEBUG
+        .task {
+            if let link = ProcessInfo.processInfo.environment["SHAFT_DEV_CONTACT_LINK"] {
+                pendingInvitation = ContactInvitationLink(link)
+            }
+        }
+        #endif
         // shaft://chat/<instance>[/<cid>]: the chat a notification click opens, from a link too.
         .onOpenURL { url in
+            if url.scheme?.lowercased() == "shaft", url.host?.lowercased() == "invite" {
+                if let link = ContactInvitationLink(url.absoluteString) { pendingInvitation = link }
+                return
+            }
             let target = AppLinks.target(in: url)
             model.notificationTapped(instance: target?.instance, cid: target?.cid)
         }

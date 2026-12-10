@@ -360,6 +360,17 @@ private final class DemoState: @unchecked Sendable {
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON()])
             }
+            if parts == ["contacts"], method == "GET" {
+                let mailbox = "https://mailbox.example"
+                let created = DemoData.stamp(now)
+                return .json(["ready": true, "setting_up": false, "can_invite": false, "stopped": false,
+                              "contacts": [
+                    ["id": "demo-active", "name": "Morgan", "instance": "tundra", "card": "We work on meeting notes.",
+                     "state": "active", "side": "invited", "mailbox": mailbox, "created_at": created],
+                    ["id": "demo-compare", "name": "Jamie", "instance": "wisp", "card": "", "code": "482913",
+                     "state": "compare", "side": "accepted", "mailbox": mailbox, "created_at": created],
+                ]])
+            }
             if parts == ["push", "status"], method == "GET" {
                 return .json(["on": false, "reason": "Not used in the demo"])
             }
