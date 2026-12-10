@@ -184,7 +184,7 @@ const form = {
 };
 const dictation = null, csrf = () => 'token', pairAgain = () => false, textOf = text => text;
 const filesRefused = () => '', pageCid = () => '', waitMsFor = () => 1000, chatSend = () => true;
-const savePasted = () => {}, picked = () => {}, grow = () => {};
+const savePasted = () => {}, picked = () => {}, grow = () => {}, addDeckLooking = () => {};      // no deck beside it
 const toast = (text, bad) => notices.push([text, bad]);
 const crypto = {randomUUID: () => 'mid-' + ++count};
 class FormData extends Map {
