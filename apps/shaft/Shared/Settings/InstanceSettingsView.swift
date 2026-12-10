@@ -403,6 +403,7 @@ struct InstanceSettingsView: View {
         case .watchMail: "Mail"
         case .watchCalendar: "Calendar"
         case .watchGchat: "Google Chat"
+        case .watchMessenger: "Signal and WhatsApp"
         default: field.rawValue
         }
     }
@@ -431,6 +432,7 @@ private struct InstanceAccessSection: View {
     @Environment(LocationSharing.self) private var locationSharing: LocationSharing?
     @State private var folderPath = ""
     @State private var tailnetHost = ""
+    @State private var openMessengers: Set<String> = []
     /// The server runs on this Mac (LocalServer): Add Folder… opens the picker; nil while that is being asked.
     @State private var serverIsThisMac: Bool?
 
@@ -446,6 +448,11 @@ private struct InstanceAccessSection: View {
             }
             personalSection(access)
             if let folders = access.folders { foldersSection(folders) }
+            if let messengers = access.messengers {
+                ForEach(messengers) { messenger in
+                    messengerCard(messenger, first: messenger.id == messengers.first?.id)
+                }
+            }
             if let available = access.shortcutsAvailable { shortcutsSection(access, available: available) }
             if let tailnet = access.tailnet { tailnetSection(tailnet) }
         } else {
@@ -524,6 +531,58 @@ private struct InstanceAccessSection: View {
             if first, error == nil { accountsHeader }
         }
         .listRowBackground(Color.elevated)
+    }
+
+    private func messengerCard(_ messenger: AccessResponse.Messenger, first: Bool) -> some View {
+        let open = openMessengers.contains(messenger.id)
+        return Section {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if open { openMessengers.remove(messenger.id) } else { openMessengers.insert(messenger.id) }
+                }
+            } label: {
+                HStack(spacing: Design.Space.s8) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .foregroundStyle(Color.brand)
+                    VStack(alignment: .leading, spacing: Design.Space.s4) {
+                        Text(messenger.name).foregroundStyle(Color.textPrimary)
+                        Text(messengerSummary(messenger)).font(.caption).foregroundStyle(Color.textSecondary)
+                    }
+                    Spacer()
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .foregroundStyle(Color.textSecondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(open ? "Folds this app's access" : "Shows this app's access")
+            if open {
+                MessengerAccountAccess(messenger: messenger, client: client, setGrants: { setGrants($0) },
+                                       refresh: { try await refreshMessenger(messenger.id) })
+                    .disabled(saving)
+            }
+        } header: {
+            if first { Text("Signal and WhatsApp") }
+        }
+        .listRowBackground(Color.elevated)
+    }
+
+    private func messengerSummary(_ messenger: AccessResponse.Messenger) -> LocalizedStringKey {
+        if messenger.all { return "Every conversation" }
+        if messenger.chats.isEmpty { return "Nothing granted" }
+        if messenger.chats.count == 1 { return "1 conversation" }
+        return "\(messenger.chats.count) conversations"
+    }
+
+    private func refreshMessenger(_ app: String) async throws -> Bool {
+        let answer = try await client.access(instance)
+        try Task.checkCancellation()
+        guard let fresh = answer.messengers?.first(where: { $0.id == app }),
+              let index = access?.messengers?.firstIndex(where: { $0.id == app }) else { return false }
+        // A permission check can finish during a grant. Update only the reader status.
+        access?.messengers?[index].state = fresh.state
+        access?.messengers?[index].problem = fresh.problem
+        return fresh.state == "ready"
     }
 
     /// What is not tied to a Google account: the operator's day, devices and Claude.
@@ -795,6 +854,108 @@ private struct InstanceAccessSection: View {
     }
 }
 
+private struct MessengerAccountAccess: View {
+    let messenger: AccessResponse.Messenger
+    let client: APIClient
+    let setGrants: ([AccessGrant]) -> Void
+    let refresh: () async throws -> Bool
+
+    @State private var chats: [MessengerChats.Chat]?
+    @State private var error: String?
+    @State private var query = ""
+    @State private var attempt = 0
+
+    private var ready: Bool { messenger.state == "ready" }
+    private var listsChats: Bool { ready && !messenger.all }
+
+    var body: some View {
+        if !ready {
+            MessengerPermission(messenger: messenger, client: client, refresh: refresh)
+        }
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Toggle("Every conversation", isOn: Binding(
+                get: { messenger.all },
+                set: { setGrants(AccessChanges.messenger(app: messenger, on: $0)) }
+            ))
+            .disabled(!ready && !messenger.all)
+            AccessNote("Includes future conversations.")
+        }
+        .task(id: listsChats ? attempt : nil) {
+            chats = nil
+            error = nil
+            if listsChats { await loadChats() }
+        }
+        if !messenger.all { chatRows }
+        AccessNote("Access is read-only. It never sends messages or marks them as read. What it reads goes to the instance's model provider. Revoking access deletes its downloaded files.")
+    }
+
+    @ViewBuilder
+    private var chatRows: some View {
+        let listed = ready ? chats ?? [] : []
+        let listedIDs = Set(listed.map(\.id))
+        let granted = Set(messenger.chats.map(\.id))
+        let shown = listed.filter { matches($0.name) }
+        // A grant can outlive an archived conversation or a reader permission. Keep it revocable.
+        let unlisted = messenger.chats.filter { !listedIDs.contains($0.id) && matches($0.name) }
+        if ready {
+            if let error {
+                Text(error).foregroundStyle(Color.warning)
+                Button("Try again") { attempt += 1 }
+            } else if chats == nil {
+                ProgressView("Loading conversations…")
+            } else if listed.isEmpty && messenger.chats.isEmpty {
+                AccessNote("No conversations found.")
+            } else {
+                TextField("Search conversations", text: $query)
+                if shown.isEmpty && unlisted.isEmpty { AccessNote("No matching conversations.") }
+            }
+        }
+        ForEach(shown.filter { granted.contains($0.id) }) { chat in
+            chatToggle(chat)
+        }
+        ForEach(unlisted) { chat in
+            chatToggle(id: chat.id, name: chat.name, symbol: "bubble.left", last: nil)
+        }
+        ForEach(shown.filter { !granted.contains($0.id) }) { chat in
+            chatToggle(chat)
+        }
+    }
+
+    private func matches(_ name: String) -> Bool {
+        !ready || chats == nil || query.isEmpty || name.localizedStandardContains(query)
+    }
+
+    private func chatToggle(_ chat: MessengerChats.Chat) -> some View {
+        chatToggle(id: chat.id, name: chat.name, symbol: chat.kind == "group" ? "person.2" : "person", last: chat.last)
+    }
+
+    private func chatToggle(id: String, name: String, symbol: String, last: String?) -> some View {
+        Toggle(isOn: Binding(
+            get: { messenger.chats.contains { $0.id == id } },
+            set: { setGrants(AccessChanges.messenger(app: messenger, id: id, on: $0)) }
+        )) {
+            Label {
+                VStack(alignment: .leading, spacing: Design.Space.s4) {
+                    Text(name)
+                    if let last { Text(last).font(.caption).foregroundStyle(Color.textSecondary) }
+                }
+            } icon: {
+                Image(systemName: symbol)
+            }
+        }
+    }
+
+    private func loadChats() async {
+        error = nil
+        do {
+            let answer = try await client.messengerChats(messenger.id)
+            if !Task.isCancelled { chats = answer.chats }
+        } catch {
+            if !Task.isCancelled { self.error = APIError.from(error)?.message ?? error.localizedDescription }
+        }
+    }
+}
+
 private struct GoogleAccountAccess: View {
     let client: APIClient
     let instance: String
@@ -1045,7 +1206,7 @@ private struct GoogleAccountHeader: View {
 }
 
 /// The line under an access row saying what it lets the instance do.
-private struct AccessNote: View {
+struct AccessNote: View {
     let text: LocalizedStringKey
     init(_ text: LocalizedStringKey) { self.text = text }
 

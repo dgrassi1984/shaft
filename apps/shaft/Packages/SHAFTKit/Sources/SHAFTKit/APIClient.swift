@@ -658,6 +658,15 @@ public final class APIClient: Sendable {
         try await get("/app/v1/google/\(alias)/calendars")
     }
 
+    public func messengerChats(_ app: String) async throws -> MessengerChats {
+        try await get("/app/v1/messengers/\(app)/chats")
+    }
+
+    /// Asks macOS to show the Keychain prompt on the server Mac.
+    public func allowSignal() async throws -> SaidResponse {
+        try await post("/app/v1/messengers/signal/allow", json: EmptyBody())
+    }
+
     /// `first-reply`: `resume` (it works on its own after the first answered reply) or `stay`.
     public func setupAutonomy(_ instance: String, then: String) async throws -> SetupAutonomyResponse {
         try await post("/app/v1/setup/autonomy/\(instance)", json: ["then": then])

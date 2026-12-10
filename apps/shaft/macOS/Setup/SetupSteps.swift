@@ -78,6 +78,7 @@ final class SetupSteps {
     var accessChecked: Set<AccessRow> = []
     /// The folder chosen (`NSOpenPanel`), the ScrapeBadger key and the bot token as typed: held only until sent.
     var accessFolder = ""
+    var messengerChoices: Set<String> = []
     var webKey = ""
     var telegramToken = ""
     private(set) var granting: Work = .idle
@@ -155,6 +156,7 @@ final class SetupSteps {
         (access, telegram, telegramCode, accessPrepared, accessSuggested, accessChecked, accessDone) =
             (nil, nil, nil, nil, [], [], [])
         telegramStarting = false
+        messengerChoices = []
         (accessFolder, webKey, telegramToken, grantingRow, failedRow) = ("", "", "", nil, nil)
         google.reset()
     }
@@ -468,6 +470,25 @@ final class SetupSteps {
         }
     }
 
+    func refreshMessengers(client: APIClient, name: String) async throws -> [AccessResponse.Messenger] {
+        let answer = try await client.access(name)
+        try Task.checkCancellation()
+        guard accessPrepared == name else { return [] }
+        let fresh = answer.messengers ?? []
+        // A permission check must not replace grants that Continue has just applied.
+        if var apps = access?.messengers {
+            for index in apps.indices {
+                guard let status = fresh.first(where: { $0.id == apps[index].id }) else { continue }
+                apps[index].state = status.state
+                apps[index].problem = status.problem
+            }
+            access?.messengers = apps
+        } else {
+            access?.messengers = answer.messengers
+        }
+        return fresh
+    }
+
     /// Access was read for this instance and its suggestions ticked: what Continue on Access waits for.
     func accessReady(_ instance: String?) -> Bool {
         instance != nil && accessPrepared == instance
@@ -538,6 +559,21 @@ final class SetupSteps {
         case .browser:
             let answer = try await client.grantAccess(name, .browser)
             if current() { access = answer }
+        case .messengers:
+            let apps = access?.messengers ?? []
+            let chosen = apps.filter { messengerChoices.contains($0.id) || ($0.all && $0.state == "ready") }
+            guard !chosen.isEmpty else {
+                throw FormProblem("Choose Every conversation for an app that is ready, or untick Signal and WhatsApp.")
+            }
+            guard chosen.allSatisfy({ $0.state == "ready" }) else {
+                throw FormProblem("Follow the permission steps above, clear the choice for the app that is unavailable, "
+                                  + "or untick Signal and WhatsApp.")
+            }
+            for app in chosen where !app.all {
+                guard current() else { return }
+                let answer = try await client.grantAccess(name, .messenger(app: app.id))
+                if current() { access = answer }
+            }
         case .web:
             let key = webKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty else { throw FormProblem("Paste your ScrapeBadger key, or untick web search.") }

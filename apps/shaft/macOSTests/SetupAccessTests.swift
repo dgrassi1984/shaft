@@ -86,6 +86,68 @@ struct SetupAccessTests {
         #expect(f.setup.steps.accessChecked == [.telegram])
     }
 
+    @Test func messengerSetupRequiresAChoiceAndGrantsOnlyTheChosenReadyApp() async throws {
+        let f = try Fixture(step: .access) { state in
+            state.createdInstance = "ledger"
+            state.drive = "improve"
+        }
+        let access = Self.nothingGranted.replacingOccurrences(of: #""google_accounts":[]"#, with: #"""
+            "google_accounts":[],
+            "messengers":[{"app":"signal","name":"Signal","state":"absent","problem":"Set up Signal on this Mac.",
+                           "all":false,"chats":[]},
+                          {"app":"whatsapp","name":"WhatsApp","state":"ready","problem":null,"all":false,"chats":[]}]
+            """#)
+        f.server.answer { request in
+            Self.read(request, access: access) ?? .init(200, access.replacingOccurrences(
+                of: #""state":"ready","problem":null,"all":false"#, with: #""state":"ready","problem":null,"all":true"#))
+        }
+        await prepared(f)
+        let steps = f.setup.steps
+        #expect(!steps.accessChecked.contains(.messengers))
+        steps.accessChecked.insert(.messengers)
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(steps.failedRow == .messengers)
+        #expect(steps.granting.failure?.contains("Choose Every conversation") == true)
+        #expect(posts(f).isEmpty)
+
+        steps.messengerChoices = ["whatsapp"]
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(f.setup.state.step == .alone)
+        let request = try #require(f.server.requests.first { $0.method == "POST" })
+        #expect(request.path == "/app/v1/access/ledger")
+        #expect(NSDictionary(dictionary: request.json ?? [:]) ==
+                NSDictionary(dictionary: ["grant": "messenger", "action": "grant", "app": "whatsapp", "all": true]))
+        #expect(posts(f) == ["messenger"])
+    }
+
+    @Test func untickingMessengerAccessLetsSetupContinueWhenNeitherAppIsReady() async throws {
+        let f = try Fixture(step: .access) { state in
+            state.createdInstance = "ledger"
+            state.drive = "improve"
+        }
+        let access = Self.nothingGranted.replacingOccurrences(of: #""google_accounts":[]"#, with: #"""
+            "google_accounts":[],
+            "messengers":[{"app":"signal","name":"Signal","state":"needs-keychain","problem":"Allow Signal.",
+                           "all":false,"chats":[]},
+                          {"app":"whatsapp","name":"WhatsApp","state":"needs-disk-access","problem":"Allow SHAFT.",
+                           "all":false,"chats":[]}]
+            """#)
+        f.server.answer { Self.read($0, access: access) ?? Self.notFound }
+        await prepared(f)
+        let steps = f.setup.steps
+        steps.accessChecked.insert(.messengers)
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(steps.failedRow == .messengers)
+        steps.accessChecked.remove(.messengers)
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(f.setup.state.step == .alone)
+        #expect(posts(f).isEmpty)
+    }
+
     /// Fix round 1: a failed first read left Continue on, which then applied nothing and moved on, skipping the drive's
     /// suggestions without a word. Now Continue waits for a read that worked; Try again reads again; Skip all remains.
     @Test func aFailedReadKeepsContinueOffUntilTryAgainReadsIt() async throws {

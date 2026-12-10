@@ -270,18 +270,19 @@ enum CodexLogin {
 /// shows them. Continue applies the checked rows of `applied`, in that order; the Google rows are granted by the Google
 /// setup (Set up Google…), and a ticked one still off stops Continue there, saying so.
 enum AccessRow: String, CaseIterable, Identifiable, Sendable {
-    case folder, browser, mail, calendar, drive, chat, web, telegram
+    case folder, browser, messengers, mail, calendar, drive, chat, web, telegram
     var id: String { rawValue }
 
     /// The rows Continue goes through, in order: the Google rows last, each already on (granted in the Google setup)
     /// or the stop that asks for it.
-    static let applied: [AccessRow] = [.folder, .browser, .web, .telegram, .mail, .calendar, .drive, .chat]
+    static let applied: [AccessRow] = [.folder, .browser, .messengers, .web, .telegram, .mail, .calendar, .drive, .chat]
     static let google: [AccessRow] = [.mail, .calendar, .drive, .chat]
 
     var title: String {
         switch self {
         case .folder: "A folder you choose"
         case .browser: "A real browser"
+        case .messengers: "Signal and WhatsApp"
         case .mail: "Mail labels"
         case .calendar: "Calendars"
         case .drive: "Drive files"
@@ -293,7 +294,7 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
 
     /// The rows the chosen drive suggests: pre-checked when the step first opens.
     static func suggested(by preset: DrivePreset?) -> Set<AccessRow> {
-        Set((preset?.suggests ?? []).compactMap(AccessRow.init(rawValue:)))
+        Set((preset?.suggests ?? []).compactMap(AccessRow.init(rawValue:))).subtracting([.messengers])
     }
 
     /// What the server says is granted already (§18.6): such a row shows as on, and Continue does not send it again.

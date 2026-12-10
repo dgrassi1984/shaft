@@ -13,6 +13,8 @@ struct AccessStepView: View {
     let setup: MacSetup
     let session: SHAFTSession
     @Bindable var steps: SetupSteps
+    @State private var messengerCheck = 0
+    @State private var messengerError: String?
     @State private var settingUpGoogle = false
 
     static let botFather = URL(string: "https://t.me/BotFather")!
@@ -41,6 +43,13 @@ struct AccessStepView: View {
                     + "Share more later from the composer's + → Folder…") { folder }
                 row(.browser, detail: "Chromium, shared by every instance, used from inside its run tool. The first "
                     + "install downloads it: a few minutes.") { browser }
+                if let apps = steps.access?.messengers, let client = session.store?.client,
+                   let instance = setup.state.createdInstance {
+                    row(.messengers, detail: "\(name) can read the Signal and WhatsApp conversations you grant. "
+                        + "It never sends messages or marks them as read.") {
+                        messengerRows(apps, client: client, instance: instance)
+                    }
+                }
             }
             google
             group("Elsewhere") {
@@ -148,6 +157,60 @@ struct AccessStepView: View {
     }
 
     // MARK: Rows' own fields
+
+    private func messengerRows(_ apps: [AccessResponse.Messenger], client: APIClient, instance: String) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            ForEach(apps) { app in
+                VStack(alignment: .leading, spacing: Design.Space.s4) {
+                    Text(app.name).font(.headline).foregroundStyle(Color.textPrimary)
+                    if app.state == "ready" {
+                        AccessNote("Ready")
+                    } else if app.state == "absent" {
+                        AccessNote("This app is not set up on this Mac.")
+                    } else {
+                        MessengerPermission(messenger: app, client: client) {
+                            let fresh = try await steps.refreshMessengers(client: client, name: instance)
+                            return fresh.contains { $0.id == app.id && $0.state == "ready" }
+                        }
+                    }
+                    if app.state == "ready" || steps.messengerChoices.contains(app.id) {
+                        Toggle("Every conversation", isOn: Binding(
+                            get: { app.all || steps.messengerChoices.contains(app.id) },
+                            set: { on in
+                                if on { steps.messengerChoices.insert(app.id) }
+                                else { steps.messengerChoices.remove(app.id) }
+                            }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .disabled(app.all)
+                    }
+                }
+            }
+            if steps.messengerChoices.isEmpty, steps.failedRow != .messengers,
+               !apps.contains(where: { $0.all && $0.state == "ready" }) {
+                if apps.contains(where: { $0.state == "ready" }) {
+                    AccessNote("Choose Every conversation for an app, or untick Signal and WhatsApp.")
+                } else {
+                    AccessNote("Make an app ready on this Mac or untick Signal and WhatsApp.")
+                }
+            }
+            if let messengerError {
+                Text(messengerError).foregroundStyle(Color.warning)
+            }
+            AccessNote("Every conversation includes future ones. Choose single conversations later in the instance's Settings › Access.")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            messengerCheck += 1
+        }
+        .task(id: messengerCheck) {
+            messengerError = nil
+            do {
+                _ = try await steps.refreshMessengers(client: client, name: instance)
+            } catch {
+                if !Task.isCancelled { messengerError = APIError.from(error)?.message ?? error.localizedDescription }
+            }
+        }
+    }
 
     private var folder: some View {
         HStack(spacing: Design.Space.s12) {
