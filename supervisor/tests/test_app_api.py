@@ -4,12 +4,15 @@ sending by `mid` once, unread marks and the badge, and every route. It also writ
 decodes (supervisor/tests/app_api_fixtures/, SHAFT_UPDATE_FIXTURES=1 rewrites them)."""
 from __future__ import annotations
 
+import base64
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import os
 import re
 import shutil
 import socket
+import stat
 import tempfile
 import threading
 import time
@@ -20,7 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 from supervisor import apns, app_api, autonomy, commitments, core, dashboard, docs, feedback, messages, metrics, panel, projects, web
-from supervisor import listen_setup, web_chat, web_seen, webpush, reply_links, outcomes
+from supervisor import listen_setup, mailbox, redact, web_chat, web_seen, webpush, reply_links, outcomes
 from supervisor.tests.test_web import HOST, ME, WebTest, live_snap, snap
 
 FIXTURES = Path(__file__).resolve().parent / "app_api_fixtures"
@@ -1441,6 +1444,70 @@ class PushTest(AppTest):
         self.assertEqual(webpush._queue(), queued)
 
 
+class MailboxTest(AppTest):
+    path = "/app/v1/mailbox/key"
+
+    def test_concurrent_first_requests_share_one_private_key_and_redact_it(self):
+        stored = self.sup / "web" / mailbox.FILENAME
+        self.assertFalse(stored.exists())
+        ready = threading.Barrier(2)
+
+        def request():
+            ready.wait(timeout=5)
+            return self.api(self.path)
+
+        with (mock.patch.object(mailbox, "_replace_key", wraps=mailbox._replace_key) as replace_key,
+              ThreadPoolExecutor(max_workers=2) as pool):
+            first, second = list(pool.map(lambda _: request(), range(2)))
+            replace_key.assert_called_once_with(stored)
+        for response in (first, second):
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(first.body, second.body)
+        key = json.loads(first.body)
+        self.assertEqual(set(key), {"id", "key"})
+        self.assertRegex(key["id"], r"^[0-9a-f]{8}$")
+        self.assertEqual(len(base64.b64decode(key["key"], validate=True)), 32)
+        self.assertEqual(json.loads(stored.read_text()), key)
+        self.assertEqual(stat.S_IMODE(stored.stat().st_mode), 0o600)
+        self.assertEqual(redact.scrub(first.body.decode(), redact.secret_values(env={})),
+                         (json.dumps({"id": key["id"], "key": "[redacted:SHAFT_MAILBOX_KEY]"}), 1))
+
+    def test_requires_native_bearer(self):
+        cookie = self.paired()
+        self.error(self.api(self.path, bearer=False), 401, "unpaired")
+        self.error(self.api(self.path, bearer=False, cookie=cookie), 401, "unpaired")
+        self.error(self.api(self.path, bearer=f"Bearer {cookie.partition('=')[2]}"), 401, "unpaired")
+        self.assertFalse((self.sup / "web" / mailbox.FILENAME).exists())
+
+    def test_unpair_replaces_the_key_and_refuses_the_removed_device(self):
+        dev, secret = self.pair_app("mac-app", "macos")
+        other = f"Bearer {dev}.{secret}"
+        old = self.get(self.path)
+        self.get("/app/v1/unpair", method="POST")
+        self.error(self.api(self.path), 401, "unpaired")
+        new = self.get(self.path, bearer=other)
+        self.assertNotEqual(old["id"], new["id"])
+        self.assertNotEqual(old["key"], new["key"])
+        self.assertEqual(web.unpair("unknown-device"), 0)
+        self.assertEqual(self.get(self.path, bearer=other), new)
+        browser = web.device_from_cookie(self.paired())[0]
+        self.assertEqual(web.unpair(browser), 1)
+        self.assertNotEqual(self.get(self.path, bearer=other)["id"], new["id"])
+
+    def test_a_device_removed_after_bearer_validation_cannot_read_the_replacement(self):
+        self.get(self.path)
+        check_bearer = app_api.device
+
+        def unpair_after_check(req):
+            dev = check_bearer(req)
+            web.unpair(dev)
+            return dev
+
+        with mock.patch.object(app_api, "device", side_effect=unpair_after_check):
+            self.error(self.api(self.path), 401, "unpaired")
+
+
 # -- the fixtures the Swift side decodes (§13.5) -------------------------------------------------------------------------
 class FixturesTest(AppTest):
     """Representative answers, serialised by the server itself: SHAFTKit's tests decode every one. A checked-in
@@ -1642,6 +1709,9 @@ class FixturesTest(AppTest):
                 mock.patch.object(web.secrets, "token_urlsafe", return_value="fixture-secret"):
             self.keep("pair", self.get("/app/v1/pair", method="POST", bearer=False,
                                        data={"link": link, "platform": "ios"}))
+        with (mock.patch.object(mailbox.secrets, "token_hex", return_value="01234567"),
+              mock.patch.object(mailbox.secrets, "token_bytes", return_value=bytes(32))):
+            self.keep("mailbox-key", self.get("/app/v1/mailbox/key"))
         self.keep("send", json.loads(self.send(text="Fixture message.", cid=CID).body))
         with mock.patch.object(feedback.secrets, "token_hex", return_value="0" * 24):
             self.keep("feedback-response", self.get("/app/v1/feedback/wisp", method="POST",
@@ -1714,7 +1784,7 @@ class FixturesTest(AppTest):
     def check(self) -> None:
         names = {"idle", "live", "live-partial", "queued", "quotes", "attachments", "sent", "feedback", "failed",
                  "earlier", "ended", "cleared", "instances", "threads", "docs", "doc-comments", "artifacts", "artifact-page", "pin", "push-latest", "errors", "pair", "chats",
-                 "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from"}
+                 "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from", "mailbox-key"}
         self.assertEqual(set(self.out), names)
         write_or_check_fixtures(self, self.out)
 

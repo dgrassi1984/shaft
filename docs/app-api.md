@@ -2281,6 +2281,17 @@ Returns `200` with the `GET` object; the stored row adds `received_at`, `device`
 
 Deletes every report (the iPhone's sharing switched off). Returns `{forgotten, last, instances, days}`.
 
+## 23. Mailbox key
+
+### `GET /app/v1/mailbox/key`
+
+Returns `200` with `{"id": str, "key": str}` and `Cache-Control: no-store`. The id is eight lowercase hex digits.
+The key is 32 random bytes in standard Base64. This route requires the bearer of a paired iOS or macOS app
+(§1.2). A web session cookie or a browser pairing presented as a bearer gets `401 unpaired`.
+
+All paired native apps receive the same key. The server creates it on the first successful request and replaces
+an issued key whenever any device is unpaired. Paired apps can fetch the replacement using this route.
+
 ## Appendix A. Implementation notes
 
 These Python server refactor notes describe internal implementation, not additional wire fields.

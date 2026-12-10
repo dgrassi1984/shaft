@@ -52,6 +52,18 @@ egress proxy. Its environment is an allow-list (`sandbox.ENV_ALLOW`: `PATH`, `HO
 `COLUMNS`, `LINES`, `TZ`, `LC_*`) plus what the supervisor sets by name; every other inherited variable,
 `LLM_API_KEY` and any other key or token included, is dropped.
 
+## Mailbox key
+
+SHAFTKit seals Watch requests, answers, audio pieces and recording metadata with AES-GCM. Someone who can read
+a sealed item needs the key to read its contents. The item kind, id, key id and creation date are visible.
+Authentication covers the payload, format version, key id, item kind and item id. The creation date is visible
+metadata and is outside that authentication.
+
+The supervisor stores the shared key in a mode-0600 file beside the paired-device store. Paired native apps can
+fetch it through the [app API](app-api.md#23-mailbox-key). Instances have no mailbox tool or key in their prompts.
+Unpairing any device replaces an issued key. A device that kept the previous key can still open items sealed
+with it. It cannot open items sealed with the replacement unless it gets that key.
+
 ## Internet
 
 The sandbox cannot filter by address, so the

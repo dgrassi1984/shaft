@@ -140,6 +140,10 @@ public final class APIClient: Sendable {
         try await post("/app/v1/unpair", json: EmptyBody())
     }
 
+    public func mailboxKey() async throws -> MailboxKey {
+        try await get("/app/v1/mailbox/key")
+    }
+
     // MARK: The chat list (§3)
 
     public func instances(etag: String? = nil) async throws -> Conditional<InstancesResponse> {

@@ -262,6 +262,13 @@ def _unpair(req: Request) -> Response:
     return _said("This device is unpaired.")
 
 
+def _mailbox_key(req: Request) -> Response:
+    """§23: the current mailbox key, for paired native devices only."""
+    if (key := web.mailbox_key(req.device, PLATFORMS)) is None:
+        raise _unpaired(req)
+    return _json(200, key)
+
+
 # -- the chat list (§3) -----------------------------------------------------------------------------------------------
 def _instances(req: Request) -> Response:
     from . import core, dashboard, messages, opconfig, web_chat, web_seen, web_views
@@ -2297,6 +2304,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/speakers/(?P<pid>{speakers.ID})/rename", {"POST": _rename_speaker}),
     (rf"/speakers/(?P<pid>{speakers.ID})", {"DELETE": _forget_speaker}),
     (r"/unpair", {"POST": _unpair}),
+    (r"/mailbox/key", {"GET": _mailbox_key}),
     (r"/instances", {"GET": _instances}),
     (r"/instances/move", {"POST": _move}),
     (rf"/instances/{N}/delete", {"POST": _delete_instance}),

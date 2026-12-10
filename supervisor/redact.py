@@ -6,7 +6,7 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
-from . import core
+from . import core, mailbox
 
 SECRET_MIN = 8
 # .env names whose values are identities, not credentials: an operator's login addresses or an OAuth client's public
@@ -41,6 +41,11 @@ def secret_values(root: Path | None = None, *, env: dict[str, str] | None = None
     """Map configured credential values to names for the supervisor and, when given a root, the instance."""
     values = {value: name for name, value in (core.secrets_env() if env is None else env).items()
               if len(value) >= SECRET_MIN and not _NOT_CREDENTIAL.search(name)}
+    try:
+        if key := mailbox.read_key(core.SUP_DIR / "web" / mailbox.FILENAME):
+            values[key["key"]] = "SHAFT_MAILBOX_KEY"
+    except (OSError, ValueError):
+        pass
     if root is not None:
         values.update(instance_values(root))
     return values
