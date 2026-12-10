@@ -784,7 +784,7 @@ shaft mcp install                 # Claude Code (user scope) and Claude Desktop;
 ## Reminders
 
 Reminders are for the operator to do or decide something, or to be told about it at a given time. A reminder without
-a date stays in the list. Snoozing it gives it a fire time. Turn on **Reminders**
+a date stays in the list. Snoozing it gives it a date. Turn on **Reminders**
 in the instance's web **Access** page, in **Settings → Access** in the Mac, iPhone and iPad apps, or with
 `shaft reminders <name> on`. The switch starts off. It enables `reminder_create`, `reminder_list`,
 `reminder_update`, `reminder_complete`, and `reminder_cancel`. An instance can create up to 5 reminders per run

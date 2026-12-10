@@ -49,7 +49,7 @@ class ReminderThreadsTest(unittest.TestCase):
         self.fire_and_pass(later)
         return later
 
-    def test_undated_reminder_fires_only_after_snooze_and_reopens_without_a_date(self):
+    def test_undated_reminder_reopens_without_a_date_and_fires_only_once_snoozed(self):
         row = reminders.create(NAME, "Review the checklist", None, by="operator")
         rid = row["id"]
         with mock.patch.object(core, "log") as log:
@@ -59,22 +59,22 @@ class ReminderThreadsTest(unittest.TestCase):
         self.assertIsNone(reminders.get(rid)["fired_for"])
         self.push.assert_not_called()
 
+        reminders.finish(rid, "done", by="operator")
+        reopened = reminders.reopen(rid, by="operator")
+        self.assertEqual((reopened["status"], reopened["due_at"], reopened["fire_at"], reopened["due"]),
+                         ("open", None, None, False))
+        self.assertEqual(reminders.fire_due(DUE + GRACE), 0)
+
         later = DUE + timedelta(minutes=15)
         snoozed = reminders.snooze(rid, by="operator", preset="15m")
         self.assertEqual((snoozed["status"], snoozed["due_at"], snoozed["snoozed_until"], snoozed["fire_at"]),
-                         ("snoozed", None, later.isoformat(), later.isoformat()))
+                         ("open", later.isoformat(), None, later.isoformat()))
         self.fire_and_pass(later)
         self.assertTrue(reminders.get(rid)["due"])
         chat, = web_chat.threads(NAME)
         self.assertEqual(chat["id"], reminders.get(rid)["thread_id"])
         reminder_threads.run_pass(later + GRACE)
         self.push.assert_called_once()
-
-        reminders.finish(rid, "done", by="operator")
-        reopened = reminders.reopen(rid, by="operator")
-        self.assertEqual((reopened["status"], reopened["due_at"], reopened["fire_at"], reopened["due"]),
-                         ("open", None, None, False))
-        self.assertEqual(reminders.fire_due(later + GRACE), 0)
 
     def test_due_reminder_opens_one_thread_and_tells_the_instance_there(self):
         row = self.make()

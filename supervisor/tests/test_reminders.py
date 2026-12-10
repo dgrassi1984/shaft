@@ -390,21 +390,20 @@ class RemindersTest(test_app_api.AppTest):
 
     def test_app_splits_undated_rows_by_original_due_time(self):
         path = "/app/v1/reminders"
-        dated = self.get_post(path, {"title": "Dated", "due_at": iso(timedelta(hours=1))})["reminder"]
+        dated = self.get_post(path, {"title": "Dated", "due_at": iso(timedelta(minutes=30))})["reminder"]
         undated = self.get_post(path, {"title": "Undated"})["reminder"]
         snoozed = self.get_post(path, {"title": "Snoozed", "due_at": None, "instance": INSTANCE})["reminder"]
         snoozed = self.get_post(f"{path}/{snoozed['id']}/snooze", {"preset": "1h"})["reminder"]
         finished = self.get_post(path, {"title": "Finished", "due_at": ""})["reminder"]
         finished = self.get_post(f"{path}/{finished['id']}/complete", {})["reminder"]
         got = self.get(path)
-        self.assertEqual(got["reminders"], [dated])
+        self.assertEqual(got["reminders"], [dated, snoozed])
         self.assertTrue(all(r["due_at"] is not None and r["fire_at"] is not None for r in got["reminders"]))
-        self.assertEqual(got["undated"], [snoozed, undated, finished])
-        self.assertIsNone(snoozed["due_at"])
-        self.assertIsNotNone(snoozed["fire_at"])
+        self.assertEqual(got["undated"], [undated, finished])
+        # Regression: a snoozed row kept a null due_at: a released app failed on its Done and never listed it.
+        self.assertEqual((snoozed["status"], snoozed["due_at"]), ("open", snoozed["fire_at"]))
         self.assertEqual((got["due"], got["open"], got["undated_open"], got["kept"]), (0, 2, 1, 4))
         self.assertEqual(self.get("/app/v1/instances")["reminders"]["undated_open"], 1)
-        self.assertEqual(self.get(f"{path}?instance={INSTANCE}&status=snoozed")["undated"], [snoozed])
         self.assertEqual(self.get(f"{path}?instance={INSTANCE}&status=open")["undated"], [])
         self.assertEqual(self.get(f"{path}?status=done")["undated"], [finished])
 

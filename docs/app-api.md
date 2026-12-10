@@ -2209,11 +2209,11 @@ the web server opens or reuses a thread and asks the instance to notify the oper
 reminder if it sends an inbox note instead or if the reminder is still active and the instance has sent no message
 in the thread within the grace period (600 seconds by default).
 An undated reminder stays in the list without firing, notifying the operator, or opening a thread. Snoozing one
-gives it a fire time and leaves its original due time null.
+makes the chosen time its due time.
 
 Returns an ETagged `{reminders, undated, due, open, undated_open, kept, enabled}` object. For compatibility with
 older apps, `reminders` lists up to 200 rows with a non-null `due_at` and `fire_at`. `undated` holds every matching
-row with a null `due_at`, including snoozed and finished rows. The counts have the same meaning as in the instances
+row with a null `due_at`, including finished rows. The counts have the same meaning as in the instances
 list. `enabled` lists instances with the Reminders grant. `?instance=<name>` filters both lists and the counts.
 `?status=` filters both lists and accepts `all` (default), `active`, `open`, `snoozed`, `done`, or `cancelled`.
 Within each list, active rows with a fire time come first in fire-time order, followed by active rows without one
@@ -2223,7 +2223,7 @@ in newest-created order. Finished rows come last, newest first.
 |---|---|
 | `id`, `instance` | Reminder ID and associated instance, if any. |
 | `title`, `body` | Plain text in which clients make HTTP and HTTPS addresses openable. The body may be empty. |
-| `due_at`, `snoozed_until`, `fire_at`, `due` | Original time or null, snooze time or null, effective fire time or null, and whether the active reminder has reached its fire time. |
+| `due_at`, `snoozed_until`, `fire_at`, `due` | Due time or null, snooze time or null, effective fire time or null (null exactly when `due_at` is), and whether the active reminder has reached its fire time. |
 | `status` | `open`, `snoozed`, `done`, or `cancelled`. |
 | `notify_operator` | Read-only boolean. True for all new reminders. Older reminders may store false. |
 | `created_by`, `created_at`, `updated_at` | Creator type (`operator` or `instance`) and timestamps. |

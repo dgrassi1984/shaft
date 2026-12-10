@@ -307,7 +307,8 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
 
 def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str | None = None,
            instance: str | None = None, expect_rev: int | None = None, fired_for: str | None = None) -> dict:
-    """Fire again later: at `until`, or a preset (15m, 1h, 3h, tomorrow = 09:00 the next day)."""
+    """Fire again later: at `until`, or a preset (15m, 1h, 3h, tomorrow = 09:00 the next day). An undated reminder gets
+    that time as its due time."""
     def apply(row, now):
         _active(row)
         _same_firing(row, fired_for)
@@ -322,7 +323,11 @@ def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str 
         else:
             at = parse_time(until, tz, now)
         _check_due(at, now)
-        row.update(status="snoozed", snoozed_until=at.isoformat(timespec="seconds"))
+        stamp = at.isoformat(timespec="seconds")
+        if row["due_at"] is None:            # released apps decode due_at as a date in every reminder that fires
+            row.update(due_at=stamp)
+        else:
+            row.update(status="snoozed", snoozed_until=stamp)
     return _change(rid, by, instance, expect_rev, "snooze", "", apply)
 
 
