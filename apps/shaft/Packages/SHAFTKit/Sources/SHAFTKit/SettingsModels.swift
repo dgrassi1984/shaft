@@ -226,7 +226,7 @@ public struct ServiceDrain: Codable, Sendable, Equatable {
 }
 
 /// The web process and the last server restart (docs/app-api.md §15.2).
-public struct ServerRestart: Decodable, Sendable, Equatable {
+public struct ServerRestart: Codable, Sendable, Equatable {
     public let pid: Int
     /// Kept as a string so a new state does not make the rest of the response unreadable.
     public let state: String
