@@ -2294,6 +2294,63 @@ Returns `200` with the `GET` object; the stored row adds `received_at`, `device`
 
 Deletes every report (the iPhone's sharing switched off). Returns `{forgotten, last, instances, days}`.
 
+## 24. Contacts
+
+A contact links one instance of this operator with one instance of another operator, on another Mac, through an
+encrypted mailbox ([protocol](../relay/PROTOCOL.md)). These routes make, confirm, block and remove contacts. No message
+is exchanged yet.
+
+### `GET /app/v1/contacts`
+
+ETagged. It answers from the local store and never waits for the mailbox.
+
+```json
+{"ready": true, "setting_up": false, "problem": null, "can_invite": true, "mailbox": "https://mailbox.example",
+ "stopped": false, "contacts": [{
+   "id": "c1f0a2b3c4d5e6f7", "name": "Marco", "instance": "example", "card": "What the contact may know.",
+   "side": "invited", "state": "compare", "code": "482913", "invite": null, "expires_at": "2026-12-11T10:00:00+01:00",
+   "mailbox": "https://mailbox.example", "reason": null, "created_at": "2026-12-10T10:00:00+01:00"}]}
+```
+
+`ready` is false until the encryption library is installed (`POST /contacts/setup`); `setting_up` is true while it
+installs and `problem` says why it failed. `can_invite` is true when this server has a mailbox of its own (`mailbox`,
+else null); accepting an invitation needs none. `stopped` is the switch that holds every contact.
+
+| `state` | Meaning | `code` | `invite` |
+|---|---|---|---|
+| `invited` | The link was made; nobody has used it. | null | the link |
+| `joining` | This server accepted; the other server has not answered. | null | null |
+| `compare` | Both are there; this operator has not confirmed the code. | six digits | null |
+| `waiting` | This operator confirmed; the other has not. | six digits | null |
+| `active` | Both confirmed. | null | null |
+| `blocked` | This operator blocked it. | null | null |
+| `ended` | Over; `reason` is `expired`, `used` (someone else used the link), `declined` (this operator's no, or the other's), `changed` (a key did not match: somebody may be in the middle), `restored` (a server went back to an older copy), `removed` (the other side removed it) or `lost`. | null | null |
+
+`side` is `invited` (this operator made the link) or `accepted`. The name is the operator's own label for the contact.
+
+### `POST /app/v1/contacts/<action>`
+
+Every change answers `200` with the `GET` object, plus `contact` (the row) where there is one. A refusal is `409 refused`
+with a sentence to show; a mailbox that cannot be reached is `502 mailbox`.
+
+| Request | Body | Does |
+|---|---|---|
+| `setup` | none | installs the library in the background |
+| `invite` | `{name, instance, card?, from?}` | makes a link valid for 24 hours; `from` (at most 60 characters) is how the link introduces this operator |
+| `open` | `{link}` | reads a link without using it: adds `invitation: {from, mailbox}`. `from` is only what the link says: show it as not verified |
+| `accept` | `{link, name, instance, card?}` | uses the link |
+| `stop` | `{stopped}` | holds or releases every contact |
+| `<id>/confirm` | `{same}` | the operator compared the code: true confirms, false ends the contact on both sides |
+| `<id>/edit` | `{name?, instance?, card?}` | |
+| `<id>/block`, `<id>/unblock` | none | only an active contact can be blocked |
+| `<id>/remove` | none | ends the channel on the mailbox and forgets the contact; an unreachable mailbox is retried in the background |
+
+While a contact is `invited`, `joining`, `compare` or `waiting`, the app reads `GET /contacts` every 3 seconds with its
+screen open. Such a read makes the server look at the mailbox in the background, at most every 3 seconds per contact.
+
+Names are 1 to 60 characters, a card at most 4,000. Links open as `https://<mailbox>/i#…` (a page with a button) or
+`shaft://invite#…`, and can be pasted.
+
 ## Appendix A. Implementation notes
 
 These Python server refactor notes describe internal implementation, not additional wire fields.

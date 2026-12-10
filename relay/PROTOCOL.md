@@ -35,7 +35,8 @@ Side `a` invites, side `b` accepts.
 1. `a` makes its keys and a 32-byte nonce `Na`, and the commitment
    `C = H("shaft-contacts/1 commit" || lp(SIGNa) || lp(KEMa) || lp(TRANSPORTa) || lp(Na))`.
    It creates a channel (admin-signed) with `TRANSPORTa`, `redeem_hash = H(auth)` and an expiry of at most 24 hours.
-2. The link is `https://<relay>/i#<b64(json)>`, json = `{v:1, r:<relay origin>, c:<channel id>, t:b64(T), k:b64(C)}`.
+2. The link is `https://<relay>/i#<b64(json)>`, json = `{v:1, r:<relay origin>, c:<channel id>, t:b64(T), k:b64(C)}`, and
+   optionally `n`, the inviter's name for itself (at most 60 characters): shown as unverified, in no formula.
 3. `b` makes its keys and nonce `Nb`, and redeems with `auth`, `TRANSPORTb` and `hello_b`. The mailbox accepts one
    redemption, ever. `hello_b = seal_pair(json{sign, kem, transport, nonce})`.
 4. `a` fetches `hello_b`, fixes it (a second one is never read), and only then posts
@@ -113,7 +114,7 @@ sender ignores because `max` only grows.
 | `PUT /v1/channels/<c>/hello` `{hello}` | a | once, after redemption; same bytes again: 200; other bytes: 409 |
 | `PUT /v1/channels/<c>/confirm` `{confirm}` | a, b | once each; same bytes again: 200; other bytes: 409 |
 | `PUT /v1/channels/<c>/messages/<seq>` (envelope) | a, b | into the other side's slot; needs both confirms; a new `seq` must be `last_put` + 1 (409 `order`); same bytes again: 200; other bytes: 409; `seq` at or under `last_put` and already gone: 200 `{gone:true}` |
-| `GET /v1/channels/<c>/messages` | a, b | `{messages:[…], more}`: the oldest 20 waiting for the caller, each the exact envelope text it was put with |
+| `GET /v1/channels/<c>/messages` | a, b | `{messages:[…], more}`: the oldest 20 waiting for the caller, each the exact envelope text it was put with, and `channel`, the same object `GET /v1/channels/<c>` gives: an idle poll is one request |
 | `POST /v1/channels/<c>/ack` `{seqs:[…], receipt:{text, sig}}` | a, b | keeps the receipt as the caller's latest (text at most 2 KiB, not interpreted) and deletes those messages; unknown ones are ignored. A side acknowledges only what it has stored |
 | `DELETE /v1/channels/<c>` | admin, a, b | deletes everything and leaves a tombstone: 410 from then on |
 | `GET /i` | anyone | a static page that opens `shaft://invite#…` from its own fragment; the fragment is never sent |
