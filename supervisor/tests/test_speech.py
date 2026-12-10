@@ -402,9 +402,14 @@ class WorkerTest(unittest.TestCase):
     def test_the_zonos_wrapper_does_not_shadow_python_modules(self):
         """Bug (2026-12-10): the real server never started: supervisor/calendar.py stood for the standard one."""
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "zonos3_mlx.py").write_text("import calendar, sys; print(calendar.__file__, sys.argv[1:])")
-            done = subprocess.run([sys.executable, str(speech.WORKER), "--zonos", "model"], cwd=folder,
-                                  env={**speech._env(), "PYTHONPATH": folder}, stdin=subprocess.PIPE, text=True,
-                                  stdout=subprocess.PIPE, timeout=10)
-        self.assertIn("['model']", done.stdout)
-        self.assertNotIn("supervisor", done.stdout)
+            (Path(folder) / "zonos3_mlx.py").write_text(
+                "import calendar, sys; print(calendar.__file__, sys.argv[1:], flush=True)")
+            # its stdin stays open: closed, the wrapper takes the service for gone and ends
+            proc = subprocess.Popen([sys.executable, str(speech.WORKER), "--zonos", "model"], cwd=folder,
+                                    env={**speech._env(), "PYTHONPATH": folder}, stdin=subprocess.PIPE, text=True,
+                                    stdout=subprocess.PIPE)
+            with proc:
+                said = proc.stdout.readline()
+                proc.stdin.close()
+        self.assertIn("['model']", said)
+        self.assertNotIn("supervisor", said)
