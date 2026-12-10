@@ -109,11 +109,8 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         queue.sync { [self] in
             guard on != held else { return }
             held = on
-            if on {
-                graph.speechPlayer.pause()
-            } else if graph.isRunning && !onPlayer.isEmpty {
-                graph.speechPlayer.play()
-            }
+            graph.holdSpeech(on)
+            if !on { settle() }                // an utterance rendered meanwhile begins now
         }
     }
 
@@ -198,8 +195,9 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         while let head = items.first {
             if !head.started {
                 let firstOnPlayer = onPlayer.first == head.id
-                let empty = head.rendered && head.scheduled == 0
-                guard firstOnPlayer || empty else { return }
+                // Rendered to nothing, or while the engine was down: there is nothing of it left to play.
+                let empty = head.rendered && head.played == head.scheduled
+                guard (firstOnPlayer && !held) || empty else { return }
                 items[0].started = true
                 callbacks.async { head.onStart(head.id) }
             }

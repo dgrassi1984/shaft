@@ -476,6 +476,32 @@ struct VoiceTurnTests {
         #expect(turn.handle(draft("A Torino piove.", 5.8)) == [.speak(id: 3, text: "A Torino piove.", isStatus: false)])
     }
 
+    /// Bug (review, 2026-12-10): the transcriber's late final had more words than the addition sent: they stopped the
+    /// reply the addition had joined.
+    @Test func theRestOfAnAdditionInALateFinalIsAddedToo() {
+        var turn = thinkingTurn()
+        _ = turn.run(vol("add that the lantern is", 3.0, 2...3), tick(4.9))
+        #expect(turn.handle(vol("Add that the lantern is by the door", 5.0, 2...5)) == [
+            .holdSpeaking(true), .state(.userTalking), .showTranscript("by the door")])
+        #expect(turn.handle(tick(6.9)).first == .sendAddition(text: "by the door"))
+        // Speech after that audio stops it, as ever.
+        #expect(turn.handle(fin("Wait, forget it.", 9.0, 8...9)).contains(.stopReply))
+    }
+
+    /// Bug (review, 2026-12-10): the reply had ended before it read the addition, and talking over it then left the one
+    /// starting to answer it running.
+    @Test func talkingOverAfterAnAdditionAlsoStopsTheReplyThatAnswersIt() {
+        var turn = thinkingTurn()
+        _ = turn.run(draft("It is sunny in Milan. ", 3.0), started(1, 3.1), .add(at: 4.0), fin("And Rome?", 4.5),
+                     tick(5.4), end(nil, 5.5))
+        #expect(turn.handle(fin("No wait, forget Rome.", 6.0)).contains(.stopReply))
+    }
+
+    @Test func oneFinalWordThatOnlyLooksLikeAddStillTalksOverASilentReply() {
+        var turn = thinkingTurn()
+        #expect(turn.handle(fin("Ad.", 3.0)).contains(.stopReply))
+    }
+
     @Test func addWhileItListensDoesNothing() {
         var turn = makeTurn()
         _ = turn.handle(.start(at: 0))
