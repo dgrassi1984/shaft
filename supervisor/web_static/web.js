@@ -556,6 +556,11 @@
     form.dataset.busy = "1";
     const typed = box ? box.value : null;            // what this send carries
     const mid = chatSend(form) || form.dataset.answer ? form.querySelector("input[name=mid]") : null;
+    if (cycleQuote && mid) {
+      // Edited words are a new message: under the id of a send whose answer was lost, the server keeps the old ones.
+      if (form._cycleText !== typed.trim()) mid.value = "";
+      form._cycleText = typed.trim();
+    }
     if (mid && !mid.value) mid.value = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
     const sentMid = mid ? mid.value : "";
     const destination = form._pendingCid !== undefined ? form._pendingCid : pageCid() || "from";

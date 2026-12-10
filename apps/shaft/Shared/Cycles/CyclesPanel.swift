@@ -440,7 +440,7 @@ struct CycleFeedbackField: View {
     private var prompt: LocalizedStringKey { "Write feedback to \(cycles.instance)…" }
 
     private var canSend: Bool {
-        !cycles.sendingFeedback && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !cycles.feedbackInFlight(page) && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -452,9 +452,12 @@ struct CycleFeedbackField: View {
                     .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
                         .strokeBorder(Color.hairline))
-                    .disabled(cycles.sendingFeedback)
+                    .disabled(cycles.feedbackInFlight(page))
                 Button(action: send) {
                     Image(systemName: "arrow.up")
+                        #if os(iOS)
+                        .frame(minWidth: 28, minHeight: 28)      // a finger's room
+                        #endif
                 }
                 .compactPrimary()
                 .accessibilityLabel("Send feedback")

@@ -213,15 +213,19 @@ eval(process.argv[1]);
   assert.equal(box.value, '  Check the source.  ');
   assert.equal(button.disabled, false);
   assert.deepEqual(notices[0], ['Try again.', true]);
-  fail = false;
-  const retry = send();
+  const same = send();
   assert.equal(requests[1].opts.body.get('mid'), 'mid-1');
+  finish(); await same;
+  fail = false;
+  box.value = 'Check the source twice.';        // the first answer may have been lost after it was saved
+  const retry = send();
+  assert.equal(requests[2].opts.body.get('mid'), 'mid-2');
   finish(); await retry;
   assert.equal(box.value, '');
-  assert.deepEqual(notices[1], ['For the next cycle.', false]);
+  assert.deepEqual(notices[2], ['For the next cycle.', false]);
   box.value = 'Another note.';
   const next = send();
-  assert.equal(requests[2].opts.body.get('mid'), 'mid-2');
+  assert.equal(requests[3].opts.body.get('mid'), 'mid-3');
   finish(); await next;
 })().catch(err => { console.error(err); process.exitCode = 1; });
 '''

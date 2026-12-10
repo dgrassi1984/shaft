@@ -109,6 +109,7 @@ struct CycleFeedbackTests {
         #expect(store.feedbackText(for: detail.id) == "  Check it again.  ")
         #expect(store.feedbackText(for: "plans") == "Keep this plan draft.")
 
+        store.setFeedbackText("Check it again.\n", for: detail.id)      // only its spaces changed: the same message
         server.setAnswer { _ in .json(200, #"{"said":"Queued for the next cycle.","chat":null,"file":"note"}"#) }
         await store.sendFeedback(page: detail.id, quote: quote, cid: "web-topic")
         #expect(store.ratingError == nil)
@@ -140,5 +141,22 @@ struct CycleFeedbackTests {
         #expect(!mid.isEmpty)
         #expect(forms[1].field("mid") == mid)
         #expect(try #require(forms[2].field("mid")) != mid)
+    }
+
+    /// Bug: words edited after a send whose answer was lost went under its id, and the server kept the old ones.
+    @Test @MainActor func editedFeedbackIsANewMessage() async throws {
+        let server = StubServer { _ in throw StubServer.NetworkDown() }
+        let store = CyclesStore(client: server.client, instance: "example")
+        store.setFeedbackText("First words", for: "plans")
+        await store.sendFeedback(page: "plans", quote: "About your plans", cid: nil)
+        store.setFeedbackText("Other words", for: "plans")
+        server.setAnswer { _ in .json(200, #"{"said":"Queued.","chat":null,"file":"note"}"#) }
+        await store.sendFeedback(page: "plans", quote: "About your plans", cid: nil)
+        let mids = try server.requests.map { request in
+            try ParsedMultipart(body: request.body, contentType: try #require(request.header("Content-Type"))).field("mid")
+        }
+        try #require(mids.count == 2)
+        #expect(mids[0] != mids[1])
+        #expect(!store.feedbackInFlight("plans"))
     }
 }

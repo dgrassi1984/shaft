@@ -30,7 +30,7 @@ public final class CyclesStore {
     }
 
     private var feedbackDrafts: [String: FeedbackDraft] = [:]
-    public private(set) var sendingFeedback = false
+    private var sendingFeedback: Set<String> = []
 
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var planETag: String?
@@ -157,22 +157,27 @@ public final class CyclesStore {
 
     public func feedbackText(for page: String) -> String { feedbackDrafts[page]?.text ?? "" }
 
+    public func feedbackInFlight(_ page: String) -> Bool { sendingFeedback.contains(page) }
+
     public func setFeedbackText(_ text: String, for page: String) {
-        guard !sendingFeedback else { return }
-        guard feedbackText(for: page) != text else { return }
-        // Changed words are a new message: under the id of a send that failed on the way back they would be dropped.
-        feedbackDrafts[page] = FeedbackDraft(text: text)
+        guard !sendingFeedback.contains(page) else { return }
+        let draft = feedbackDrafts[page]
+        // Changed words are a new message: under the id of a send whose answer was lost they would be dropped.
+        let same = draft.map { Self.answer($0.text) == Self.answer(text) } ?? false
+        feedbackDrafts[page] = FeedbackDraft(text: text, mid: same ? draft?.mid : nil)
     }
 
+    private static func answer(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     public func sendFeedback(page: String, quote: String, cid: String?) async {
-        guard !sendingFeedback, var draft = feedbackDrafts[page] else { return }
-        let answer = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sendingFeedback.contains(page), var draft = feedbackDrafts[page] else { return }
+        let answer = Self.answer(draft.text)
         guard !answer.isEmpty else { return }
         let mid = draft.mid ?? OutgoingMessage.newMid()
         draft.mid = mid
         feedbackDrafts[page] = draft
-        sendingFeedback = true
-        defer { sendingFeedback = false }
+        sendingFeedback.insert(page)
+        defer { sendingFeedback.remove(page) }
         do {
             let message = OutgoingMessage(mid: mid, text: "", mode: .background,
                                           quotes: [Quote(quote: quote, answer: answer)], cid: cid)

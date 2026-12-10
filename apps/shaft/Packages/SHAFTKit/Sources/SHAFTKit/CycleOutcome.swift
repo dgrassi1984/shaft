@@ -85,6 +85,7 @@ public enum CycleWords {
             ("Why, says the judge", [reasoning, firstError]),
             ("Then", [detail.left?.nextAction?.action]),
             ("Predictions", detail.planned?.predictions ?? []),
+            ("Attention", detail.planned?.attention ?? []),
             ("Surprises", detail.result?.surprises ?? []),
             ("Doubts", detail.result?.doubts ?? []),
             ("Unfinished", detail.left?.unfinished ?? []),
@@ -105,6 +106,7 @@ public enum CycleWords {
                 $0.isEmpty ? nil : "Revise if: \($0)"
             }]),
             ("Task queue", tasks),
+            ("Projects", (plan.projects?.rows ?? []).flatMap { [$0.name, $0.evidence, "Done means: \($0.success)"] }),
             ("Goals", [goals.isEmpty ? "nothing recorded" : goals]),
             ("Improvement plan", [improvement ?? "no improvement plan recorded"]),
         ])
