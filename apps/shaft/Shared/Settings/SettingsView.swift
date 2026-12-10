@@ -77,7 +77,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     /// What search finds the pane by, besides its title: the names of what it holds.
     var keywords: [String] {
         switch self {
-        case .general: ["version", "updates", "update", "privacy", "policy", "about", "sparkle"]
+        case .general: ["version", "updates", "update", "privacy", "policy", "about", "sparkle",
+                        "close", "thread", "confirm", "ask"]
         case .appearance: ["theme", "dark", "light", "text", "size", "font", "typeface", "serif", "rounded", "width",
                            "column", "spacing", "compact", "roomy"]
         case .notifications: ["push", "alerts", "permission", "apns"]
