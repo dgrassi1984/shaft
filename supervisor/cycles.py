@@ -202,6 +202,20 @@ def cycle(name: str, ts: str) -> dict | None:
     return None
 
 
+def rating_text(record: dict, *, quote: bool = False) -> str:
+    """What a thumb on a cycle rates: its goal and what happened, or a sleep's or reflection's text. `quote`: short
+    enough for feedback.note, with neither part crowding the other out."""
+    if record["kind"] != "cycle":
+        return str(record["content"] or "")
+    goal = str((record["planned"] or {}).get("goal") or "not recorded")
+    outcome = str(record["did"]["what_happened"] or "not recorded")
+    if quote:
+        # Leave room for both parts and their labels in the 300-character quote.
+        goal = goal[:138] + "…" if len(goal) > 139 else goal
+        outcome = outcome[:138] + "…" if len(outcome) > 139 else outcome
+    return f"Goal: {goal}\nWhat happened: {outcome}"
+
+
 def _judge_detail(row: dict | None) -> dict | None:
     if not isinstance(row, dict):
         return None

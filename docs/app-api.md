@@ -1007,23 +1007,29 @@ instance's folder or the operator's inbox attachments, read without following a 
 
 ### `POST /app/v1/feedback/<n>`
 
-The thumbs on an answer or a sent message: the web's `POST /feedback/<n>`, with the same rules
-([web-and-api.md](web-and-api.md), "Reply feedback").
+This route rates an answer, a sent message, or a cycle record. It uses the same rules as the web route.
+See [Reply feedback](web-and-api.md#reply-feedback).
 
 - **Request (JSON):**
 
   | `op` | Other fields | |
   |---|---|---|
-  | `rate` | `kind: "chat"`, `cid`, `k`; or `kind: "message"`, `file`. `thumb: "up"\|"down"`, `reason` (optional, at most 2000) | a new rating (it replaces this target's) |
+  | `rate` | One target below, `thumb: "up"\|"down"`, and optional `reason` (at most 2000 characters) | a new rating (it replaces this target's) |
   | `clear` | `id` | remove the rating |
   | `send` | `id`, `reason` (optional: an updated reason makes a replacement rating first) | deliver it: thumbs down on a reply of the open chat waits for the next message; everything else goes to the inbox |
   | `unpend` | `id` | keep it but take it off the next message |
 
+  A chat target takes `kind: "chat"`, `cid`, and `k`. A message target takes `kind: "message"` and `file`.
+  A cycle target takes `kind: "cycle"` and `ts`, the raw `id` from §16 in `YYYY-MM-DDTHH:MM:SS` form.
+  Use the cycle target for cycles, sleep, and reflections. Both thumbs go straight to the inbox on send.
+  `unpend` only applies to chat feedback.
+
 - **Response 200:** `{"said": str, "id": str or null}`: `id` is the current rating (a replacement after `send` with a
-  new reason), null after `clear`.
+  new reason), null after `clear`. For a cycle target the answer also has `rating`: its rating as it now stands (§16.2),
+  null after `clear`. A chat's or a message's comes with the feed.
 - **Errors:** `400 bad_request`; `409 refused` ("That rating is no longer current for this instance.", "That feedback
   was already delivered.", "That feedback is already waiting for your next message.", "Only an assistant reply can be
-  rated.").
+  rated.", "That cycle does not belong to this instance.").
 
 ```json
 // {"op": "send", "id": "f-6a0c2e4b8d1f3a5c7e9b0d2f", "reason": "Exactly the summary I wanted"}
@@ -1541,6 +1547,9 @@ Three read-only routes use the same `supervisor.cycles` models as the web Cycles
 (§1.2). Each returns `200` with an `ETag`; a matching `If-None-Match` returns `304` with an empty body.
 An unknown instance returns `404 not_found`. Missing cost and duration stay `null`.
 Live `doing`, tool arguments, tool results, and the web-only `where` field do not enter these responses.
+The read-only list and detail routes carry each record's current rating. Rate, send, or clear it through §9.
+Each action changes the list and detail ETags for responses that contain the record.
+Older servers omit `rateable`.
 
 ### 16.1 `GET /app/v1/plan/<n>`
 
@@ -1635,6 +1644,8 @@ Each row:
 | `delivered` | bool | A cycle delivered through a nonempty method other than `"none"` |
 | `origin` | str or null | Instance's recorded origin |
 | `ended_by` | str or null | How the cycle ended |
+| `rateable` | bool | `true` for all three record kinds |
+| `rating` | object or null | Same fields as a chat answer's rating (§4.5), with `pending: false`. Null when unrated. |
 
 ### 16.3 `GET /app/v1/cycles/<n>/<ts>`
 
@@ -1651,6 +1662,8 @@ An unknown cycle, an invalid timestamp, or another path shape returns `404 not_f
 | `did` | object | Recorded action and usage, fields below |
 | `result` | object or null | Claim and judgments; null for sleep or reflection |
 | `left` | object or null | Remainder; null for sleep or reflection |
+| `rateable` | bool | As in the list |
+| `rating` | object or null | As in the list |
 
 `planned` contains `goal`, `success_criterion`, `origin`, and `origin_ref` (strings or null), `confidence`
 (number or null), `predictions` (list containing only string predictions), and `attention` (list of strings).

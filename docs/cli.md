@@ -60,8 +60,8 @@ reasoning. `--as "NAME"` records the speaker as NAME rather than the operator. S
 
 `shaft send` sends a message. `shaft inbox` lists questions and notes from instances. `shaft reply` answers
 the question named by `--question FILE`, otherwise quoted questions or the oldest question. `shaft feedback`
-lists thumbs feedback with the reply, reason, and delivery, newest first. It includes all dates unless
-`--days` is given.
+lists thumbs feedback with the first line of the reply, message, or cycle text, plus the reason and delivery.
+It lists the newest ratings first. Use `--days` to limit the date range.
 
 `shaft channel` selects where operator messages notify. `auto` uses the channel the operator last wrote
 through. An open conversation's channel takes priority. See [integrations](integrations.md).

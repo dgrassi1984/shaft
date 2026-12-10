@@ -43,8 +43,8 @@ class FeedbackF3Test(unittest.TestCase):
         return [{"kind": "talk", "talk_id": tid, "role": "user" if k % 2 == 0 else "assistant",
                  "content": text, "ts": ts} for k, text in enumerate(contents)]
 
-    def write_episodes(self, rows):
-        (self.episodes / "test.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    def write_episodes(self, rows, day="test"):
+        (self.episodes / f"{day}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
     def rate(self, text, thumb="down", cid="web-abc", k=1, name="wisp", reason="wrong"):
         return feedback.rate(name, "operator", {"kind": "chat", "chat": cid, "k": k}, thumb,
@@ -92,6 +92,29 @@ class FeedbackF3Test(unittest.TestCase):
         self.assertIn("bad first", texts)  # sleep remains
         self.assertIn("bad\n\nLearned: lesson", texts)
         self.assertIn("2 conversations cut, 6 turns dropped", output)
+
+    def test_dataset_skips_only_current_down_ratings_on_episodes(self):
+        live, sleep, reflect = [f"2026-10-29T12:00:0{i}" for i in range(3)]
+        self.write_episodes(self.talk("talk", "question", "journal text") + [
+            {"kind": "live", "ts": live, "intent": {"goal": "Check totals", "success_criterion": "Add up"},
+             "finish": {"what_happened": "Checked", "learned": "lesson"}},
+            {"kind": "sleep", "ts": sleep, "content": "journal text"},
+            {"kind": "reflect", "ts": reflect, "content": "reflected"},
+            {"kind": "sleep", "ts": "2026-10-29T12:00:03", "content": "journal text"},
+        ])
+        for ts in (live, sleep, reflect):
+            feedback.rate("wisp", "operator", {"kind": "cycle", "ts": ts}, "down", "", ts, "journal text")
+        with mock.patch.object(finetune.metrics, "judgments", return_value=[
+                {"episode_ts": live, "criterion_met": "yes"}]):
+            rows, out = self.dataset()
+            self.assertCountEqual([r[-1]["content"] for r in rows], ["journal text", "journal text"])
+            self.assertIn("Feedback: 3 cycle, sleep or reflection examples skipped.", out)
+            feedback.rate("wisp", "operator", {"kind": "cycle", "ts": sleep}, "up", "", sleep, "journal text")
+            feedback.clear(feedback.by_target("wisp")[f"cycle:{reflect}"]["id"], "operator")
+            rows, out = self.dataset()
+            self.assertCountEqual([r[-1]["content"] for r in rows],
+                                  ["journal text", "journal text", "journal text", "reflected"])
+            self.assertIn("Feedback: 1 cycle, sleep or reflection examples skipped.", out)
 
     def test_dataset_thumbs_up_changes_nothing(self):
         self.write_episodes(self.talk("talk", "one", "good", "two", "later"))
@@ -169,7 +192,7 @@ class FeedbackF3Test(unittest.TestCase):
         self.rate("missing", cid="web-gone")
         result, output, error = self.run_cli("wisp")
         self.assertEqual((result, error), (0, ""))
-        self.assertIn("When | Instance | Thumb | Sent | Reply | Reason", output)
+        self.assertIn("When | Instance | Thumb | Sent | Text | Reason", output)
         self.assertIn("| wisp | 👎 | kept | First line | bad facts please fix", output)
         self.assertIn("| wisp | 👍 | inbox ", output)
         self.assertIn("| A note | useful", output)
@@ -177,6 +200,21 @@ class FeedbackF3Test(unittest.TestCase):
         self.assertNotIn("Hidden", output)
         self.assertLess(output.index("(gone)"), output.index("A note"))
         self.assertLess(output.index("A note"), output.index("First line"))
+
+    def test_cli_lists_the_first_line_of_a_cycle_and_marks_a_missing_one(self):
+        day = "2026-10-29"
+        ts = f"{day}T12:00:00"
+        self.write_episodes([{"kind": "live", "ts": ts, "intent": {"goal": "Check totals\nSecond line"},
+                              "finish": {"what_happened": "Checked"}}], day)
+        feedback.rate("wisp", "operator", {"kind": "cycle", "ts": ts}, "up", "useful", ts, "")
+        missing = f"{day}T12:05:00"
+        feedback.rate("wisp", "operator", {"kind": "cycle", "ts": missing}, "down", "missing", missing, "")
+        result, output, error = self.run_cli("wisp")
+        self.assertEqual((result, error), (0, ""))
+        self.assertIn("| 👍 | kept | Goal: Check totals | useful", output)
+        self.assertIn("| 👎 | kept | (gone) | missing", output)
+        self.assertNotIn("Second line", output)
+        self.assertNotIn("What happened", output)
 
     def test_cli_days_instance_filter_and_empty(self):
         with mock.patch.object(feedback, "datetime") as clock:

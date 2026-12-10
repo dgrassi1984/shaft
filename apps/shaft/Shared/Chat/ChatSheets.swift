@@ -78,11 +78,55 @@ struct SelectTextSheet: View {
     }
 }
 
+@MainActor
+struct RatingActions {
+    let rate: @MainActor (String, String?) async -> String?
+    let clear: @MainActor (String) async -> Void
+    let send: @MainActor (String, String?) async -> String?
+
+    /// Up saves at once, down asks for a reason, and tapping a lit thumb clears it.
+    func tap(_ thumb: String, current: Rating?) -> RatingTarget? {
+        if let current, current.thumb == thumb {
+            Task { await clear(current.id) }
+        } else if thumb == "up" {
+            Task { _ = await rate(thumb, nil) }
+        } else {
+            return RatingTarget(thumb: thumb, ratingID: nil, reason: "", actions: self)
+        }
+        return nil
+    }
+
+    func sending(_ current: Rating) -> RatingTarget {
+        RatingTarget(thumb: current.thumb, ratingID: current.id, reason: current.reason, actions: self)
+    }
+}
+
+struct RatingTarget: Identifiable {
+    let id = UUID()
+    let thumb: String
+    let ratingID: String?
+    let reason: String
+    let actions: RatingActions
+
+    @MainActor
+    func finishRating(reason: String, send: Bool) async {
+        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        var id = ratingID
+        if id == nil {
+            id = await actions.rate(thumb, trimmed.isEmpty ? nil : trimmed)
+        }
+        if send, let id {
+            _ = await actions.send(id, ratingID != nil && trimmed != self.reason ? trimmed : nil)
+        }
+    }
+}
+
 /// The reason for a thumb (§9): "What was wrong? (optional)" for thumbs down, "What was good? (optional)" for Send… on
 /// thumbs up; Send to <n>, Just keep it, Cancel.
 struct RatingSheet: View {
-    let target: ChatScreenModel.RatingTarget
-    @Environment(ChatScreenModel.self) private var screen
+    let target: RatingTarget
+    let instance: String
+    var cycle = false
     @Environment(\.dismiss) private var dismiss
     @State private var reason = ""
     @State private var busy = false
@@ -102,14 +146,12 @@ struct RatingSheet: View {
                         .focused($focused)
                         .padding(Design.Space.s12)
                         .elevatedBlock()
-                    Text(target.thumb == "down"
-                         ? "Sent, it goes with your next message in this chat (or to its inbox); kept, it stays with you."
-                         : "Sent, it goes to its inbox for its next cycle.")
+                    Text(deliveryNote)
                         .font(.footnote)
                         .foregroundStyle(Color.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button { finish(send: true) } label: {
-                        Text("Send to \(screen.instance)").frame(maxWidth: .infinity)
+                        Text("Send to \(instance)").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(ProminentAction())
                     if target.ratingID == nil {
@@ -137,10 +179,16 @@ struct RatingSheet: View {
         .presentationDetents([.height(Self.compactHeight), .large])
     }
 
+    private var deliveryNote: LocalizedStringKey {
+        if target.thumb != "down" { return "Sent, it goes to its inbox for its next cycle." }
+        if cycle { return "Sent, it goes to its inbox for its next cycle; kept, it stays with you." }
+        return "Sent, it goes with your next message in this chat (or to its inbox); kept, it stays with you."
+    }
+
     private func finish(send: Bool) {
         busy = true
         Task {
-            await screen.finishRating(target, reason: reason, send: send)
+            await target.finishRating(reason: reason, send: send)
             busy = false
             dismiss()
         }
