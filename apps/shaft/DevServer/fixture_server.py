@@ -40,7 +40,8 @@ fakes is what lies outside the web service, as supervisor/tests/test_app_api.py 
     python3 apps/shaft/DevServer/fixture_server.py act   --dir /tmp/shaft-fixture --port 8899 <what> [text]
 
 `act` (run while `serve` runs, on the same folder; pass the same --simctl): `google [address]` (the operator's Google
-account `google` signed in, as the app's local `shaft google login` would), `message <instance> [text]` and
+account `google` signed in, as the app's local `shaft google login` would), `messenger <app> <state>`
+(the state of an invented Signal or WhatsApp reader), `message <instance> [text]` and
 `question <instance> [text]` (the instance sends you one, with a push; `choice` and `choices` the same with
 single- and multiple-choice options), `state <instance> <state>` (its state in the
 rail), `doc <instance> <path> [text]` (it writes a document), `long <instance> [turns]` (a chat past the 80-turn
@@ -84,6 +85,23 @@ GOOGLE_CALENDARS = [{"id": ME, "title": ME, "summary": ME, "primary": True, "acc
                     {"id": "team@group.calendar.google.com", "title": "Team", "summary": "Team", "primary": False,
                      "access": "reader"}]
 
+MESSENGER_NAMES = {"signal": "Signal", "whatsapp": "WhatsApp"}
+MESSENGER_CHATS = {
+    "signal": [{"id": "b00cb00c-0000-4000-8000-000000000001", "name": "Book club", "kind": "group", "last": "2026-12-03 14:30"},
+               {"id": "1ee01ee0-0000-4000-8000-000000000002", "name": "Lee", "kind": "dm", "last": None}],
+    "whatsapp": [{"id": "7a117a117a117a11", "name": "Trail group", "kind": "group", "last": "2026-12-04 10:15"},
+                 {"id": "4e404e404e404e40", "name": "Ren", "kind": "dm", "last": "2026-12-01 09:00"}],
+}
+MESSENGER_PROBLEMS = {
+    "ready": None,
+    "absent": "This app is not set up on this Mac.",
+    "needs-app": "Install or update SHAFT in Applications on this Mac.",
+    "needs-disk-access": "Give SHAFT Full Disk Access in System Settings on this Mac.",
+    "needs-keychain": "Allow Signal and choose Always Allow in the window macOS opens on this Mac.",
+    "timeout": "The reader took too long to answer.",
+    "failed": "The reader could not open the conversations.",
+}
+
 
 def setup(base: Path, port: int):
     """Import the supervisor over `base` and patch what lies outside the web service. Returns the modules."""
@@ -96,7 +114,7 @@ def setup(base: Path, port: int):
     sys.path.insert(0, str(ROOT))
     import supervisor
     from supervisor import (actions, autonomy, channel, cloudllm, commitments, core, dashboard, docs, messages, metrics,
-                            opconfig, planchannel, version, web, web_chat, webpush, web_settings)
+                            opconfig, planchannel, version, web, web_chat, web_config, webpush, web_settings)
     from supervisor import __main__ as shaft_cli       # the real `first-reply` verb, on this folder (SUP_DIR below)
     from supervisor import setup as setup_access       # GET/POST /access answers (§18.6)
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
@@ -188,6 +206,58 @@ def setup(base: Path, port: int):
         _read_json(setup_state).get("provider") or {}).get("models", []) else real_base_url_for(model)).start()
     mock.patch.object(app_api, "_unfinished", side_effect=lambda name: None if name in _read_json(setup_state).get(
         "created", []) else "its memory store was never made").start()
+
+    def messenger_state(app):
+        return _read_json(base / "messengers.json").get(app, "ready")
+
+    def messenger_access(name):
+        grants = _read_json(inst / name / "messenger-fixture.json")
+        rows = []
+        for app, title in MESSENGER_NAMES.items():
+            state, held = messenger_state(app), grants.get(app, {})
+            rows.append({"app": app, "name": title, "state": state, "problem": MESSENGER_PROBLEMS[state],
+                         "all": "--all" in held,
+                         "chats": [{"id": cid, "name": label} for cid, label in held.items() if cid != "--all"]})
+        return rows
+
+    def messenger_chats(req, app):
+        if problem := MESSENGER_PROBLEMS[messenger_state(app)]:
+            raise app_api.Refusal(409, "refused", problem)
+        return app_api._json(200, {"app": app, "chats": MESSENGER_CHATS[app]})
+
+    def allow_signal(req):
+        if messenger_state("signal") != "needs-keychain":
+            return app_api._said("nothing to allow")
+        # A fixture has no Keychain prompt. Set ready with act when the operator would choose Always Allow.
+        return app_api._said("macOS is asking on the Mac that runs SHAFT: choose Always Allow")
+
+    def messenger_grant(name, action, app, what):
+        path = inst / name / "messenger-fixture.json"
+        with core.messenger_lock(name):
+            grants = _read_json(path)
+            held = grants.setdefault(app, {})
+            if action == "grant":
+                if problem := MESSENGER_PROBLEMS[messenger_state(app)]:
+                    return False, problem
+                label = "Every conversation" if what == "--all" else next(
+                    (c["name"] for c in MESSENGER_CHATS[app] if c["id"] == what), None)
+                if label is None:
+                    return False, "No such conversation."
+                held[what] = label
+            elif what not in held:
+                return False, "No such messenger grant."
+            else:
+                del held[what]
+            _write_json(path, grants)
+        return True, f"{name}: messenger {action} {app}/{what}"
+
+    # Keep the real dispatcher's device and verb checks while replacing both archive handlers.
+    messenger_routes = {
+        r"/messengers/(?P<app>signal|whatsapp)/chats": {"GET": messenger_chats},
+        r"/messengers/signal/allow": {"POST": allow_signal},
+    }
+    routes = [(pattern, messenger_routes.get(pattern, methods))
+              for pattern, methods in app_api.ROUTES]
 
     def run_json(args, timeout=60, who="top", input=None):
         # The setup verbs (docs/app-api.md §18), faked over this folder: never the real subprocess runner, which would
@@ -392,6 +462,8 @@ def setup(base: Path, port: int):
             off = core.disabled_tools(name)
             core._update_tool_settings(name, off=sorted(off - {tool} if args[2] == "on" else off | {tool}))
             return True, f"{name}: {tool} {args[2]}"
+        if verb == "messenger" and len(args) == 5:
+            return messenger_grant(*args[1:])
         if verb in ("mail", "calendar", "gdrive", "gchat") and len(args) >= 4 and args[2].startswith(("grant", "revoke")):
             return google_grant(args)
         if args[:2] == ["telegram", "token"] and len(args) == 3:
@@ -566,6 +638,8 @@ def setup(base: Path, port: int):
               # never the Mac's own Playwright cache: the version `browser install` recorded here
               mock.patch("supervisor.browser.version", side_effect=lambda: _read_json(setup_state).get("browser")),
               mock.patch.object(setup_access, "access", side_effect=access),
+              mock.patch.object(web_config, "_messengers", side_effect=messenger_access),
+              mock.patch.object(app_api, "ROUTES", routes),
               mock.patch.object(app_api, "_settings_listing", side_effect=supervisor_settings),
               mock.patch.object(shortcuts_mod, "available", return_value=[]),
               # the pickers' lists (§18.7) and a writable calendar's id: this fixture's, never Google's
@@ -1301,6 +1375,12 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                  for k in range(int(text or 160))]
         chat = web_chat.from_chat(name, ME, create=True)     # Main, which the chat list opens first
         web_chat.save({**chat, "turns": chat["turns"] + turns})
+    elif what == "messenger":
+        if len(args) != 2 or name not in MESSENGER_NAMES or text not in MESSENGER_PROBLEMS:
+            raise SystemExit("messenger needs signal|whatsapp and ready|absent|needs-app|needs-disk-access|"
+                             "needs-keychain|timeout|failed")
+        path = base / "messengers.json"
+        _write_json(path, {**_read_json(path), name: text})
     elif what == "google":                             # the app's local `shaft google login`, which a fixture run has not
         from supervisor import google
         address = args[0] if args else ME
@@ -1320,7 +1400,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         reminders.fire_due(datetime.now().astimezone() + timedelta(minutes=2))
         print(f"reminder {row['id']} fell due")
     else:
-        raise SystemExit(f"unknown act {what!r}: google, message, question, state, doc, long, rich, meeting, reminder")
+        raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, long, rich, meeting, reminder")
 
 
 def _act_meeting(base: Path, args: list[str]) -> None:

@@ -55,7 +55,8 @@ import SwiftUI
 ///     state                         log the chat's draft, quotes, selection and focus
 ///     shot <name>                   screenshot of the window to $SHAFT_DEV_DIR/<name>.png
 ///     addinstance                   Settings → Instances → New Instance…: the wizard's instance steps
-///     wizard [name <n>|model <m>|create|cancel]  act on the wizard as its controls do, then log where it is
+///     wizard [name <n>|model <m>|create|access [<row>]|cancel]  act on the wizard as its controls do (access: its
+///                                   Access step, with that row ticked), then log where it is
 ///     deleteinstance <name>         Settings → Instances → Delete… once the name is typed (the loopback call)
 ///     statusitem <name>             the menu bar extra (Meeting) as drawn, to <name>.png
 ///     pretendrecording online|inperson|off [<seconds>]  the recorder's state as while recording, no capture, begun that
@@ -254,6 +255,9 @@ enum MacDevDriver {
             case "name": setup.edit { $0.instanceName = words.count > 1 ? words[1] : "" }
             case "model": setup.edit { $0.model = words.count > 1 ? words[1] : "" }
             case "create": setup.steps.createInstance(store: model.session?.store, setup: setup)
+            case "access":
+                setup.edit { $0.step = .access }
+                if words.count > 1, let row = AccessRow(rawValue: words[1]) { setup.steps.accessChecked.insert(row) }
             case "cancel":                          // SetupWizard.cancelAdding: on the new instance once it exists
                 if let name = setup.state.createdInstance { model.openChat = ChatTarget(instance: name) }
                 if let session = model.session { setup.finishWizard(session) }

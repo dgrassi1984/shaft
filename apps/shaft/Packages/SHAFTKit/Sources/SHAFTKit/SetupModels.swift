@@ -129,6 +129,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var eventThreadsQuiet: Bool?
     /// Whether it may see the operator's shared location, nil on older servers.
     public var location: Bool?
+    /// Signal and WhatsApp on the server Mac, nil on older servers.
+    public var messengers: [Messenger]?
     /// The operator's Shortcuts it may run on the server Mac, nil on older servers.
     public var shortcuts: [ShortcutGrant]?
     /// Every shortcut on the server Mac (empty when they could not be listed), nil on older servers.
@@ -138,6 +140,21 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     /// Tailnet hosts it may call through http_request, nil on older servers.
     public var tailnet: Tailnet?
     public var googleAccounts: [GoogleAccount]
+
+    public struct Messenger: Codable, Sendable, Equatable, Identifiable {
+        public var app: String
+        public var name: String
+        public var state: String
+        public var problem: String?
+        public var all: Bool
+        public var chats: [Grant]
+        public var id: String { app }
+
+        public struct Grant: Codable, Sendable, Equatable, Identifiable {
+            public var id: String
+            public var name: String
+        }
+    }
 
     public struct SharedFolder: Codable, Sendable, Equatable {
         public var label: String
@@ -226,6 +243,7 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     public var what: String?
     public var all: Bool?
     public var writable: Bool?
+    public private(set) var app: String?
     public private(set) var unfiled: Bool?
 
     public init(grant: String, action: String = "grant", alias: String? = nil, what: String? = nil, all: Bool? = nil,
@@ -276,6 +294,13 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     /// `shortcuts <n> grant|revoke <id>`: the instance may run that one shortcut on the server Mac.
     public static func shortcut(id: String, action: String = "grant") -> AccessGrant {
         AccessGrant(grant: "shortcut", action: action, what: id)
+    }
+
+    /// Grants or revokes one conversation by ID, or every conversation when no ID is given.
+    public static func messenger(app: String, id: String? = nil, action: String = "grant") -> AccessGrant {
+        var request = AccessGrant(grant: "messenger", action: action, what: id, all: id == nil ? true : nil)
+        request.app = app
+        return request
     }
 
     public static func tailnet(_ hostPort: String, action: String = "grant") -> AccessGrant {
@@ -340,5 +365,18 @@ public struct GoogleCalendars: Codable, Sendable, Equatable {
         public var title: String
         public var primary: Bool
         public var access: String
+    }
+}
+
+/// `GET /messengers/<app>/chats`, most recent first.
+public struct MessengerChats: Codable, Sendable, Equatable {
+    public var app: String
+    public var chats: [Chat]
+
+    public struct Chat: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var name: String
+        public var kind: String
+        public var last: String?
     }
 }

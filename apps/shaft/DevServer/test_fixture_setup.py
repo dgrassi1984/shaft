@@ -14,6 +14,56 @@ KEY = "sk-or-v1-fixture-never-written-91c3"
 
 
 class FixtureSetupTest(unittest.TestCase):
+    def test_messenger_access_uses_only_fixture_conversations_and_states(self):
+        with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
+            self.addCleanup(mock.patch.stopall)
+            base = Path(directory)
+            web, chat, messages, push = fixture.setup(base, 8899)
+            device, secret = web.add_device("mac-app", "operator@local", "macos")
+            headers = {"host": "127.0.0.1:8899", "authorization": f"Bearer {device}.{secret}",
+                       "content-type": "application/json"}
+
+            def api(path, method="GET", data=None, expected=200):
+                response = web.respond(web.Request(method, f"/app/v1/{path}", headers,
+                                                   json.dumps(data).encode() if data is not None else b""))
+                self.assertEqual(response.status, expected, response.body)
+                return json.loads(response.body)
+
+            def state(app, value):
+                fixture.act(base, web, chat, messages, push, "messenger", [app, value])
+
+            def grant(action, **which):
+                return api("access/tundra", "POST", {"grant": "messenger", "app": "whatsapp",
+                                                    "action": action, **which})["messengers"][1]
+
+            state("signal", "needs-keychain")
+            state("whatsapp", "absent")
+            apps = api("access/tundra")["messengers"]
+            self.assertEqual([app["state"] for app in apps], ["needs-keychain", "absent"])
+            error = api("messengers/signal/chats", expected=409)["error"]
+            self.assertEqual(error["message"], apps[0]["problem"])
+            self.assertIn("Always Allow", api("messengers/signal/allow", "POST")["said"])
+            state("signal", "ready")
+            self.assertEqual(api("access/tundra")["messengers"][0]["state"], "ready")
+            self.assertIsNone(api("messengers/signal/chats")["chats"][1]["last"])
+
+            state("whatsapp", "ready")
+            rows = api("messengers/whatsapp/chats")["chats"]
+            self.assertEqual([c["id"] for c in rows], ["7a117a117a117a11", "4e404e404e404e40"])
+            self.assertEqual(grant("grant", what="7a117a117a117a11")["chats"],
+                             [{"id": "7a117a117a117a11", "name": "Trail group"}])
+            self.assertTrue(grant("grant", all=True)["all"])
+            state("whatsapp", "needs-disk-access")
+            remaining = grant("revoke", all=True)
+            self.assertFalse(remaining["all"])
+            self.assertEqual(remaining["chats"][0]["id"], "7a117a117a117a11")
+            self.assertEqual(grant("revoke", what="7a117a117a117a11")["chats"], [])
+            watched = api("settings/tundra")["watch_messenger"]
+            self.assertEqual(watched, {"value": "off", "choices": ["off", "inbox", "wake"]})
+            saved = api("settings/tundra", "POST",
+                        {"field": "watch_messenger", "value": "inbox", "expect": "off"})
+            self.assertEqual(saved["settings"]["watch_messenger"]["value"], "inbox")
+
     def test_lists_the_names_of_saved_server_keys(self):
         with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
             self.addCleanup(mock.patch.stopall)

@@ -417,6 +417,22 @@ class Workers(unittest.TestCase):
         self.assertFalse(gate_suite.report(out.stdout)["ok"])
         self.assertIn("test_dies did not finish: a worker died", out.stderr)
 
+    def test_a_worker_that_dies_before_every_module_is_handed_out_fails_the_part(self):
+        """On a busy Mac the worker died while the others were still being submitted: the pool refused them, and the
+        runner stopped with a traceback instead of naming the modules that did not finish (2026-12-10)."""
+        import contextlib
+        import io
+        from concurrent.futures import ProcessPoolExecutor
+        from concurrent.futures.process import BrokenProcessPool
+        from unittest import mock
+        t = self.tree({"test_m0.py": plain("M0")})
+        split, said = gate_suite.Split(t.tests(), t.root), io.StringIO()
+        with mock.patch.object(ProcessPoolExecutor, "submit", side_effect=BrokenProcessPool("died")), \
+                contextlib.redirect_stderr(said):
+            run, ok, _, _ = gate_suite.run_part(split, "shared", 2)
+        self.assertEqual((run, ok), (0, False))
+        self.assertIn("test_m0 did not finish: a worker died", said.getvalue())
+
     def test_a_worker_that_dies_after_its_results_fails_the_part(self):
         """Codex review: a worker that returned every result, then died on its way out (here a finalizer), passed the
         part; in one process that exit code was the runner's own, and failed it."""

@@ -133,6 +133,7 @@ class RunOutputTest(unittest.TestCase):
         self.b.shared, self.b.run_confined_to, self.b.egress = None, None, mock.Mock(port=0)
         self.b.sandbox_env, self.b.mail_env, self.b.calendar_env, self.b.gdrive_env = lambda: {}, lambda: "", lambda: "", lambda: ""
         self.b.gchat_env = lambda: ""
+        self.b.messenger_env = lambda: ""
         self.b._log = mock.Mock()
 
     def run_with(self, stdout, stderr):

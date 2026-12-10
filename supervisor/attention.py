@@ -33,6 +33,7 @@ TOOL_SOURCES = {
     "web_search": ("web",), "fetch_page": ("web",), "http_request": ("web",), "browse": ("web",),
     "drive_search": ("drive",), "drive_read": ("drive",), "drive_download": ("drive",),
     "gchat_search": ("gchat",), "gchat_read": ("gchat",), "gchat_download": ("gchat",),
+    "messenger_search": ("messenger",), "messenger_read": ("messenger",), "messenger_download": ("messenger",),
     "web_research": ("web",), "mail_search": ("mail",), "mail_read": ("mail",), "mail_attachment": ("mail",),
     "calendar_events": ("calendar",), "calendar_event": ("calendar",), "calendar_create": ("calendar",),
     "calendar_move": ("calendar",), "calendar_respond": ("calendar",), "record": ("record",), "history": ("record",),
@@ -53,10 +54,10 @@ PATH_ARGS = ("path", "save_to", "save_as", "body_file")
 # Words a declared source may use for what the calls touch. Plain "chat" is not one: it reads as the web UI's
 # conversations with an instance, not the operator's Google Chat.
 SYNONYMS = {"internet": ("web",), "email": ("mail",), "e-mail": ("mail",), "google drive": ("drive",),
-            "google chat": ("gchat",),
+            "google chat": ("gchat",), "signal": ("messenger",), "whatsapp": ("messenger",),
             "history": ("record",), "code": ("shaft", "plugins", "tests", "run"), "another instance": ("instance",),
             "other instance": ("instance",), "instances": ("instance",), "the operator": ("operator",)}
-VOCAB = frozenset({"web", "memory", "mail", "calendar", "drive", "gchat", "notion", "shortcuts", "reminders",
+VOCAB = frozenset({"web", "memory", "mail", "calendar", "drive", "gchat", "messenger", "notion", "shortcuts", "reminders",
                    "record", "coder", "operator", "instance",
                    "plugin", "run", "notes", "self", "skills", "shaft", "plugins", "tests", "inbox", "attachments",
                    *SYNONYMS, *TOOL_SOURCES})

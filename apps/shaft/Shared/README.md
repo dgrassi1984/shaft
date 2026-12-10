@@ -53,7 +53,10 @@ removes the instance override, so the default cap still applies. Loading, load e
 
 In Access, add or stop sharing read-only folders on the server Mac. Each appears as `shared/<label>/` from the next run.
 For each signed-in Google account, choose mail labels or the whole mailbox, drafts, calendars and event write access,
-Drive reach, and Google Chat.
+Drive reach, and Google Chat. Under **Signal and WhatsApp**, grant every conversation or search for individual
+conversations. The operator gives any required reader permissions on the Mac that runs SHAFT. Messenger access is
+read-only. Revoking a grant deletes the instance's downloaded messenger files. The **Signal and WhatsApp** watch
+controls whether new messages in granted conversations leave an inbox note or also wake the instance.
 
 `SessionRoot` asks `GET /app/v1/version` once per paired store (`InstancesStore.checkCompatibility`); a server below
 `ServerCompatibility.minimumServerAPI` (0: one without the route is api 0 and keeps working; only the Mac setup wizard

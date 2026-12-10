@@ -127,6 +127,21 @@ memories remain. Content reaches the instance's model and may reach judges. See
 `Broker.gchat_grants`, `Broker._gchat_read`, `supervisor/gchat.py`, `marking`, and
 `supervisor/__main__.py`, `cmd_gchat`.
 
+### Signal and WhatsApp grants
+
+`shaft messenger <name> grant signal|whatsapp <conversation>|--all` enables `messenger_search`, `messenger_read`, and
+`messenger_download`, read-only, for that conversation or every one of the app. The archives are the desktop apps' own,
+on this Mac. The supervisor reads them through the SHAFT app (`--messages-reader`), which holds the macOS permissions: Full
+Disk Access, and Signal's Keychain item. Signal's database is decrypted in memory, never to disk. The broker checks the
+grant on every call. A grant names the conversation by the app's own identifier, so an archive made anew cannot hand a
+grant to another conversation. An instance's sandbox denies both archives and the Keychain, also to the app's reader if the instance
+starts it. Any other program running as the operator could start that reader. Pages and watch messages mark content as
+written by its senders. This marking cannot prevent prompt injection. Content reaches the instance's model and may reach judges. The
+supervisor's logs keep handles and counts, never a name or a text. Revoke deletes the copies under `messenger/`;
+memories remain. See [integrations](integrations.md#signal-and-whatsapp-shaft-messenger), `supervisor/broker.py`,
+`Broker._messenger_conversation`, `supervisor/messengers.py`, `supervisor/messages_reader.py`, and
+`supervisor/__main__.py`, `cmd_messenger`.
+
 ### Notes from Claude
 
 `shaft claude-notes <name> on` lets the operator's own Claude sessions leave notes in that instance's inbox through

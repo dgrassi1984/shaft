@@ -60,3 +60,10 @@ pushes.PUSH_HOLD = 0
 from supervisor import shortcuts   # noqa: E402
 
 shortcuts.CLI = "/nonexistent/shortcuts"
+
+
+# And out of the operator's Signal and WhatsApp: a test that shows an instance's access would otherwise start the SHAFT
+# app installed on this Mac and ask it. A test of the reader names an app of its own.
+from supervisor import messages_reader   # noqa: E402
+
+messages_reader.APPS = ()

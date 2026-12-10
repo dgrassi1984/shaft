@@ -518,7 +518,7 @@ def cmd_status(names: list[str]) -> int:
         for label, folder in shared_folders(name).items():
             print(f"  may read    {folder} as shared/{label}/{'' if folder.is_dir() else ' (MISSING: left out of its runs)'} "
                   f"(shaft share {name} off {label})")
-        from .core import calendar_grants, gdrive_grants, gchat_grants, mail_grants
+        from .core import calendar_grants, gdrive_grants, gchat_grants, mail_grants, messenger_grants
         if (grants := mail_grants(name)):
             labels = ", ".join(g["account"] + "/" + g["label"] + (" [drafts]" if g.get("draft") else "")
                                for g in grants)
@@ -527,6 +527,8 @@ def cmd_status(names: list[str]) -> int:
             print(f"  gdrive      {', '.join(g['account'] + ' (' + g['reach'] + ')' for g in grants)} (shaft gdrive {name} off)")
         if (grants := gchat_grants(name)):
             print(f"  gchat       {', '.join(g['account'] for g in grants)} (shaft gchat {name} off)")
+        if messenger_grants(name):
+            print(f"  messenger   {_messenger_line(name)} (shaft messenger {name} off)")
         if (grants := calendar_grants(name)):
             print(f"  calendar    {'; '.join(g['account'] + '/' + g['name'] for g in grants)} (shaft calendar {name} off)")
         from .core import claude_notes
@@ -1321,6 +1323,96 @@ def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
                 return 1
     show(target)
     print(f"(from {target}'s next Google Chat call; the prompt line changes from its next run)")
+    return 0
+
+
+def _messenger_line(name: str) -> str:
+    from .core import messenger_grants
+    from .messengers import ALL, APPS
+    return "; ".join(f"{APPS[g['app']]}: {'every conversation' if g['chat'] == ALL else g['name']}"
+                     for g in messenger_grants(name)) or "no Signal or WhatsApp conversation"
+
+
+def cmd_messenger(target: str | None, action: str | None, app: str | None, chat: str | None, every: bool = False,
+                  chats: str | None = None, allow: str | None = None) -> int:
+    """Show or change which of the operator's Signal and WhatsApp conversations an instance may read: one conversation
+    per grant (by handle, id or exact name), or every conversation of an app with --all."""
+    from . import messages_reader, messengers
+    from .core import messenger_grants, messenger_lock, remove_messenger_copies, set_messenger_grants, UnsafePath
+
+    if allow:
+        print("macOS asks on this Mac whether SHAFT may use \"Signal Safe Storage\": choose Always Allow.", flush=True)
+        try:
+            messages_reader.allow_signal()
+        except messages_reader.ReaderError as e:
+            print(f"not allowed: {e}", file=sys.stderr)
+            return 1
+    if chats:
+        try:
+            for c in messengers.store(chats).conversations():
+                print(f"{chats}/{c.id}  {c.name} ({c.kind}, {messengers.clock(c.last) if c.last else 'no messages'})")
+        except (messages_reader.ReaderError, messengers.StoreError) as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        return 0
+    if not target:
+        for name, state in messages_reader.status().items():
+            print(f"{messengers.APPS[name]}: " + (messages_reader.problem(name, state) or "ready"))
+        for name in instance_names():
+            print(f"{name} may read: {_messenger_line(name)}")
+        return 0
+    instance_root(target)
+    if not action:
+        print(f"{target} may read: {_messenger_line(target)}")
+        return 0
+    if (action == "off") != (app is None) or (action == "off" and (chat or every)) \
+            or (action == "grant" and every == bool(chat)) or (every and chat):
+        print(f"usage: shaft messenger {target} grant <app> <conversation>|--all | revoke <app> [<conversation>|--all] | off",
+              file=sys.stderr)
+        return 2
+    if app is not None and app not in messengers.APPS:
+        print(f"unknown app {app!r}: signal or whatsapp", file=sys.stderr)
+        return 2
+    row = None
+    if action == "grant":
+        try:
+            found = messengers.store(app).conversations()     # the grant is refused when the archive cannot be read
+        except (messages_reader.ReaderError, messengers.StoreError) as e:
+            print(f"not granted: {e}", file=sys.stderr)
+            return 2
+        if every:
+            row = {"app": app, "chat": messengers.ALL, "id": messengers.ALL, "name": messengers.ALL}
+        else:
+            which = chat.removeprefix(app + "/")
+            hits = [c for c in found if c.id == which or c.key == which] or [c for c in found if c.name == which] \
+                or [c for c in found if c.name.casefold() == which.casefold()]
+            if len(hits) != 1:
+                print(f"not granted: {len(hits) or 'no'} conversation{'' if len(hits) == 1 else 's'} {chat!r} in "
+                      f"{messengers.APPS[app]}: shaft messenger --chats {app} lists them with their handles", file=sys.stderr)
+                return 2
+            row = {"app": app, "chat": hits[0].key, "id": hits[0].id, "name": hits[0].name}
+    with messenger_lock(target):
+        grants = messenger_grants(target)
+        if action == "grant":
+            set_messenger_grants(target, grants + [row])
+            log(f"{target}: messenger grant {app}/{row['id']} added by the operator")
+        else:
+            which = (chat or "").removeprefix(f"{app}/")
+            gone = [g for g in grants if action == "off" or (g["app"] == app and (
+                (g["chat"] == messengers.ALL if every else which in (g["id"], g["chat"], g["name"])) if every or chat
+                else True))]
+            if not gone and action == "revoke":
+                print(f"{target} has no such messenger grant", file=sys.stderr)
+                return 1
+            set_messenger_grants(target, [g for g in grants if g not in gone])
+            log(f"{target}: messenger {action} {', '.join(g['app'] + '/' + g['id'] for g in gone) or 'nothing'} by the operator")
+            try:
+                remove_messenger_copies(target)
+            except (OSError, UnsafePath) as e:
+                print(f"grant revoked, but copies left under {instance_root(target) / 'messenger'}: {e}", file=sys.stderr)
+                return 1
+    print(f"{target} may read: {_messenger_line(target)}")
+    print(f"(from {target}'s next Signal or WhatsApp call; the prompt line changes from its next run)")
     return 0
 
 
@@ -2276,6 +2368,17 @@ def main(argv: list[str]) -> int:
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("grant", "revoke", "off"))
     p.add_argument("alias", nargs="?", help="the Google account alias")
+    p = sub.add_parser("messenger", help="your Signal and WhatsApp conversations an instance may read: '<name> grant "
+                                         "signal|whatsapp <conversation>|--all', '<name> revoke <app> [<conversation>|"
+                                         "--all]', '<name> off'; --chats <app> lists yours; --allow signal asks macOS for "
+                                         "Signal's key; alone shows both apps and the grants")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("grant", "revoke", "off"))
+    p.add_argument("app", nargs="?", help="signal or whatsapp")
+    p.add_argument("chat", nargs="?", help="a conversation: its handle (--chats) or its exact name")
+    p.add_argument("--all", dest="every", action="store_true", help="every conversation of the app, future ones too")
+    p.add_argument("--chats", choices=("signal", "whatsapp"), help="list your conversations in this app")
+    p.add_argument("--allow", choices=("signal",), help="ask macOS to let SHAFT read Signal's key, at this Mac")
     p = sub.add_parser("claude-notes", help="whether your Claude sessions may leave notes in an instance's inbox "
                                             "(shaft mcp): '<name> on|off'; alone lists them")
     p.add_argument("target", nargs="?", help="an instance")
@@ -2546,6 +2649,8 @@ def _dispatch(args, parser) -> int:
         return cmd_mail(args.target, args.action, args.alias, args.label)
     if args.cmd == "gchat":
         return cmd_gchat(args.target, args.action, args.alias)
+    if args.cmd == "messenger":
+        return cmd_messenger(args.target, args.action, args.app, args.chat, args.every, args.chats, args.allow)
     if args.cmd == "shortcuts":
         return cmd_shortcuts(args.target, args.action, args.shortcut, args.available)
     if args.cmd == "claude-notes":
