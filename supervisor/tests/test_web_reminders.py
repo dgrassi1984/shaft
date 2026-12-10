@@ -132,6 +132,18 @@ class WebRemindersTest(test_web.WebTest):
             chat, = web_chat.threads("example")
             self.assertIn(f'<a href="/i/example/chat?id={chat["id"]}">Open thread</a>', self.get("/fragment/reminders"))
 
+    def test_reminders_page_links_plain_web_addresses(self):
+        row = self.make("Event https://example.com/title",
+                        body='<b>Details</b>\nhttps://example.com/event"onmouseover="alert(1)\njavascript:alert(1)')
+        page = self.get("/reminders")
+        article = page.split(f'<article class="panel reminder" id="{row["id"]}">', 1)[1].split("</article>", 1)[0]
+        self.assertIn('<h3 class="wrap">Event <a href="https://example.com/title"', article)
+        self.assertIn('<p class="wrap">&lt;b&gt;Details&lt;/b&gt;\n'
+                      '<a href="https://example.com/event&quot;onmouseover=&quot;alert(1)" '
+                      'rel="noopener noreferrer" target="_blank">'
+                      'https://example.com/event&quot;onmouseover=&quot;alert(1)</a>\njavascript:alert(1)</p>', article)
+        self.assertNotIn('href="javascript:', article)
+
     def test_past_time_is_refused_and_post_requires_csrf(self):
         past = (self.now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
         refused = self.post("create", title="Too late", due_at=past)

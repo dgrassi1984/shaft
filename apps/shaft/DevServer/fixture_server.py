@@ -1171,7 +1171,12 @@ def seed(base: Path, web, web_chat, messages) -> None:
                    "reply": None, "turns": turns})
     due = now.astimezone().isoformat()
     reminder = reminders.create("tundra", "Recheck the reconciliation summary",
-                                (now.astimezone() + timedelta(minutes=5)).isoformat(), by="tundra")
+                                (now.astimezone() + timedelta(minutes=5)).isoformat(), by="tundra",
+                                body="Compare the totals in the reconciliation summary with the latest ledger export.\n"
+                                     "Check the entries posted after the last review.\n"
+                                     "Look for transfers that appear on both sides.\n"
+                                     "Record any differences before closing the report.\n"
+                                     "https://www.example.com/reports/monthly-reconciliation-summary")
     with reminders._store(write=True) as rows:
         rows[reminder["id"]].update(due_at=due, fired_for=due, told_for=due)
     with reminder_threads._locked("tundra") as entries:

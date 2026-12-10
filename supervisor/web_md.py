@@ -63,6 +63,26 @@ def _anchor(url: str, inner: str) -> str:
     return f'<a href="{esc(url)}" rel="noopener noreferrer" target="_blank">{inner}</a>'
 
 
+def _trim_bare_url(url: str) -> tuple[str, str]:
+    tail = ""
+    while url and (url[-1] in ".,;:!?'\"’”»…" or (url[-1] == ")" and url.count("(") < url.count(")"))):
+        url, tail = url[:-1], url[-1] + tail
+    return url, tail
+
+
+def linkify(text: str) -> Html:
+    """Escape plain text and link bare HTTP(S) addresses."""
+    text = clean(text)
+    parts = []
+    start = 0
+    for match in _BARE.finditer(text):
+        url, tail = _trim_bare_url(match[1])
+        parts.extend((esc(text[start:match.start()]), _anchor(url, esc(url)), esc(tail)))
+        start = match.end()
+    parts.append(esc(text[start:]))
+    return Html("".join(parts))
+
+
 def inline(text: str, links: bool = True, kept: list[str] | None = None) -> str:
     """`kept`: the pieces already cut out, when this is a link's label inside inline(): a code span in the label is
     a placeholder of the outer call's (a list of its own raised IndexError: the whole page failed)."""
@@ -88,10 +108,7 @@ def inline(text: str, links: bool = True, kept: list[str] | None = None) -> str:
         s = _LINK.sub(link, s)
 
         def bare(m: re.Match) -> str:
-            url = m[1]
-            tail = ""
-            while url and (url[-1] in ".,;:!?'\"" or (url[-1] == ")" and url.count("(") < url.count(")"))):
-                url, tail = url[:-1], url[-1] + tail
+            url, tail = _trim_bare_url(m[1])
             return keep(_anchor(url, esc(url))) + tail
         s = _BARE.sub(bare, s)
     s = esc(s)

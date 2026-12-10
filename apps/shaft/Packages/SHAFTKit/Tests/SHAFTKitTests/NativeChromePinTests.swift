@@ -47,6 +47,17 @@ struct NativeChromePinTests {
         #expect(!block.contains("List {"))
     }
 
+    @Test func reminderRowsOpenLinks() throws {
+        let source = try shared("Shared/Reminders/RemindersScreen.swift")
+        let start = try #require(source.range(of: "private struct ReminderRow"))
+        let end = try #require(source.range(of: "private struct NewReminderForm"))
+        let row = source[start.lowerBound..<end.lowerBound]
+        #expect(row.contains("Text(TextLinks.attributed(reminder.title))"))
+        #expect(row.contains("Text(TextLinks.attributed(body))"))
+        #expect(row.contains("linkControl(links)\n"))
+        #expect(row.contains("openURL(url)"))
+    }
+
     /// Bug (2026-11-30): the launch voice report asked AVSpeechSynthesisVoice for its voices on the main thread, which on
     /// iOS 27 waits for the main thread itself: the app froze for good right after pairing.
     @Test func installedVoicesAreNeverReadOnTheMainThread() throws {
