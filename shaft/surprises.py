@@ -5,7 +5,7 @@ did not anticipate gets a note while I can still act on it. The fold that turns 
 (my curiosity queue): a surprise is opened by finish_cycle's `surprises`, answered by a later cycle's `resolves`,
 closed in a sleep with close_surprise, or it expires. And the random draw of curiosity cycles.
 
-Nothing is stored here: the queue is recomputed from my append-only episodes every time, so it cannot be edited
+The queue is recomputed from my append-only episodes every time, so it cannot be edited
 after the fact. The supervisor measures me with its own copy of the rule and the fold; shared test fixtures keep the
 two in step. Nothing rewards being surprised, or not being surprised.
 """
@@ -131,29 +131,40 @@ def _entry(e) -> dict | None:
     return {k: e[k][:FIELD_CHARS] if isinstance(e.get(k), str) else "" for k in FIELDS}
 
 
-# While a prompt is being built (`parsed_once`), each day's file is parsed once per revision (size, modification time):
-# building it reads the whole history several times (projects, surprises, commitments, unwritten conversations, the
-# prompt's fingerprint), and parsing months of episodes each time made a voice conversation's first reply wait ~15 s
-# before the model was asked. Outside it nothing is kept: the parsed history is the size of a large process (~1.4 GB
-# for 280 MB of episodes), and a warm voice process waits between replies.
+# A prompt reads the history several times (projects, surprises, commitments, unwritten conversations, its fingerprint).
+# Parse each day's file once per revision (size and mtime_ns). Drop the full parse at the end of the prompt build:
+# 280 MB of episodes took ~1.4 GB parsed. A warm voice process keeps only the slim parse between replies.
 _PARSED: dict[Path, tuple[tuple[int, int], list[dict]]] = {}
+_SLIM: dict[Path, tuple[tuple[int, int], list[dict]]] = {}
 _REUSING = 0
+_KEEPING = False
 
 
 @contextmanager
-def parsed_once():
-    """Parse each episode file at most once per revision until the outermost of these ends (they nest)."""
-    global _REUSING
+def parsed_once(*, keep: bool = False):
+    """Share one parse per revision across nested readers. keep=True uses and retains the warm voice cache."""
+    global _REUSING, _KEEPING
+    depth, keeping = _REUSING, _KEEPING
     try:
         _REUSING += 1
+        _KEEPING = keeping or keep
         yield
     finally:
-        # Stop (SIGINT) can land anywhere in here, and a warm process carries on after it: never leave the count up
-        # (the history would stay in memory for good). An interrupt before the increment only ends an outer block's
-        # reuse early.
-        _REUSING = max(0, _REUSING - 1)
+        # Stop (SIGINT) can land even before the increment. Restore the enclosing scope's exact state.
+        _REUSING, _KEEPING = depth, keeping
         if not _REUSING:
             _PARSED.clear()
+
+
+def _slim(rec: dict) -> None:
+    from .commitments import DELIVERED
+    rec.pop("reasoning", None)
+    tools = rec.get("tools")
+    if isinstance(tools, (list, dict, str)):
+        # commitments._cycle_source only checks the prefix. Keep malformed scalars as read by the full fold.
+        rec["tools"] = [{"tool": "send_message", "result": call["result"][:FIELD_CHARS]}
+                        for call in _list(tools) if isinstance(call, dict) and call.get("tool") == "send_message"
+                        and isinstance(call.get("result"), str) and call["result"].startswith(DELIVERED)]
 
 
 def _day(path: Path) -> list[dict]:
@@ -162,7 +173,8 @@ def _day(path: Path) -> list[dict]:
     except OSError:
         return []
     revision = (st.st_size, st.st_mtime_ns)
-    kept = _PARSED.get(path)
+    cache = _SLIM if _KEEPING else _PARSED
+    kept = cache.get(path) if _REUSING else None
     if kept and kept[0] == revision:
         return kept[1]
     records = []
@@ -172,9 +184,11 @@ def _day(path: Path) -> list[dict]:
         except ValueError:
             continue
         if isinstance(rec, dict):
+            if _KEEPING:
+                _slim(rec)
             records.append(rec)
     if _REUSING:
-        _PARSED[path] = (revision, records)
+        cache[path] = (revision, records)
     return records
 
 
@@ -182,20 +196,22 @@ def each_day(root: Path):
     """Each day's episodes in turn, oldest first, for a reader that only looks: within `parsed_once` they are the
     records kept (never change them); outside it, one day is held at a time."""
     base = Path(root) / "memory" / "episodes"
-    for path in sorted(base.glob("*.jsonl")) if base.is_dir() else []:
+    paths = sorted(base.glob("*.jsonl")) if base.is_dir() else []
+    if _REUSING:
+        cache = _SLIM if _KEEPING else _PARSED
+        for gone in cache.keys() - set(paths):
+            if _KEEPING or gone.parent == base:   # a warm process serves one history
+                del cache[gone]
+    for path in paths:
         yield _day(path)
 
 
 def episodes(root: Path) -> list[dict]:
     """Every episode, oldest first. Within `parsed_once` each is a copy (top level) of the one kept, so a caller that
     changes one changes nobody else's."""
-    base = Path(root) / "memory" / "episodes"
-    paths = sorted(base.glob("*.jsonl")) if base.is_dir() else []
     if not _REUSING:
-        return [rec for path in paths for rec in _day(path)]
-    for gone in [p for p in _PARSED if p.parent == base and p not in paths]:
-        del _PARSED[gone]
-    return [dict(rec) for path in paths for rec in _day(path)]
+        return [rec for day in each_day(root) for rec in day]
+    return [dict(rec) for day in each_day(root) for rec in day]
 
 
 def _at(ts) -> datetime | None:
