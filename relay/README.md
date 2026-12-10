@@ -2,9 +2,14 @@
 
 This Worker holds encrypted pairing data and messages for the SHAFT
 [contacts protocol](PROTOCOL.md). It can see network metadata, channel IDs,
-transport public keys, the derived redemption proof, counters, and ciphertext
+transport public keys, the derived redemption proof, receipt ranges, counters, and ciphertext
 sizes. The invite secret stays in the URL fragment. SHAFT peers hold the
 keys that open messages.
+
+After a sync, the sender's Contacts status reports inclusive sequence ranges
+under `sent.confirmed`, `sent.missing`, and `sent.unconfirmed`. A peer's
+signed receipt establishes which sequences it stored or reported missing. A
+sent sequence with no receipt coverage stays unconfirmed.
 
 ## Test locally
 

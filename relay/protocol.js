@@ -131,6 +131,8 @@ async function readBytes(request) {
 const sequence = n => Number.isSafeInteger(n) && n > 0
 const binary = size => value => Boolean(decode(value, size))
 const hello = value => (decode(value)?.length ?? 0) > 28
+const receipt = value => value && Object.keys(value).length === 2 &&
+  typeof value.text === 'string' && encoder.encode(value.text).length <= 2048 && binary(64)(value.sig)
 const inputs = {
   create: {
     request_id: value => typeof value === 'string' && value.length > 0,
@@ -149,7 +151,7 @@ const inputs = {
     sealed: value => [1, 2, 4, 8, 16, 24].some(kib => binary(kib * 1024 + 48)(value)),
     sig: binary(64),
   },
-  ack: { seqs: value => Array.isArray(value) && value.every(sequence) },
+  ack: { seqs: value => Array.isArray(value) && value.every(sequence), receipt },
 }
 
 export async function parse(request, url, op, seq) {
@@ -165,10 +167,10 @@ export async function parse(request, url, op, seq) {
     } catch {
       return error(400, 'body')
     }
-    // These schemas allow one object, with scalar fields or an array of numbers.
+    // ACK adds exactly two keys in its nested receipt object.
     if (!data || Array.isArray(data) || typeof data !== 'object' ||
         Object.keys(data).length !== Object.keys(schema).length ||
-        [...raw.matchAll(jsonString)].filter(match => match[1]).length !== Object.keys(data).length ||
+        [...raw.matchAll(jsonString)].filter(match => match[1]).length !== Object.keys(schema).length + (op === 'ack' ? 2 : 0) ||
         !Object.entries(schema).every(([key, valid]) => Object.hasOwn(data, key) && valid(data[key]))) {
       return error(400, 'body')
     }
@@ -183,10 +185,7 @@ export async function parse(request, url, op, seq) {
   }
   if (op === 'put' && (data.seq !== seq || data.from !== side)) return error(400, 'body')
   const signature = request.headers.get('X-Shaft-Sig')
-  const [hash, signedFingerprint] = await Promise.all([
-    digest(bytes),
-    signature && op !== 'redeem' ? digest(encoder.encode(signature)) : null,
-  ])
+  const hash = await digest(bytes)
   let authHash
   if (op === 'redeem') {
     authHash = b64(await digest(decode(data.auth, 32)))
@@ -194,7 +193,7 @@ export async function parse(request, url, op, seq) {
   }
   return {
     op, side, seq, raw: op === 'put' ? raw : undefined, data, hash, authHash, origin: url.origin,
-    method: request.method, fingerprint: b64(signedFingerprint ?? hash),
+    method: request.method, fingerprint: op === 'redeem' ? b64(hash) : undefined,
     // Preserve a trailing '?' as well as the query bytes and their order.
     target: request.url.slice(url.origin.length),
     time: request.headers.get('X-Shaft-Time') ?? '',

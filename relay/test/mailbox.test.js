@@ -119,6 +119,8 @@ async function fixture(t, { now = NOW, production = false } = {}) {
     stream: (path, body) => mf.dispatchFetch(ORIGIN + path, { method: 'POST', body, duplex: 'half' }) }
 }
 
+const receipt = text => ({ text, sig: random(64) })
+
 function envelope(seq, from = 'a', kib = 1) {
   return { v: 1, from, id: random(16), seq, sealed: random(kib * 1024 + 48), sig: random(64) }
 }
@@ -141,7 +143,7 @@ test('creation, authentication, query signing, and rejection before storage', as
   await f.check(200, f.send('GET', path + '?x=%2f&y=2', undefined, 'a', { at: NOW + 300_000 }), {
     state: 'pending', transport_a: keys.a.public, transport_b: null,
     hello_a: null, hello_b: null, confirm_a: null, confirm_b: null,
-    last_put: { a: 0, b: 0 }, last_ack: { a: 0, b: 0 },
+    last_put: { a: 0, b: 0 }, last_ack: { a: 0, b: 0 }, receipt_a: null, receipt_b: null,
   })
   await f.check(401, f.send('GET', path + '?y=2&x=%2f', undefined, 'a', { target: path + '?x=%2f&y=2' }),
     { error: 'signature' })
@@ -159,6 +161,9 @@ test('one atomic redemption, immutable hellos and confirms, and a tombstone', as
   const hello = { hello: random(188) }
   const confirm = { confirm: random(64) }
   await f.check(409, f.send('PUT', path + '/hello', hello, 'a'))
+  for (let i = 0; i < 12; i++) {
+    await f.check(401, f.send('POST', path + '/redeem', { ...redeem, auth: random(32) }), { error: 'auth' })
+  }
   const candidates = [redeem, { ...redeem, transport: keys.rival.public }]
   const results = await Promise.all(candidates.map(body => f.send('POST', path + '/redeem', body)))
   assert.deepEqual(results.map(r => r.status).sort(), [200, 409])
@@ -181,22 +186,11 @@ test('one atomic redemption, immutable hellos and confirms, and a tombstone', as
   await f.check(200, f.send('GET', path, undefined, 'b', { signer }), {
     state: 'active', transport_a: keys.a.public, transport_b: winner.transport,
     hello_a: hello.hello, hello_b: winner.hello, confirm_a: confirm.confirm, confirm_b: confirmB.confirm,
-    last_put: { a: 0, b: 0 }, last_ack: { a: 0, b: 0 },
+    last_put: { a: 0, b: 0 }, last_ack: { a: 0, b: 0 }, receipt_a: null, receipt_b: null,
   })
   await f.check(200, f.send('DELETE', path, undefined, 'b', { signer }))
   await f.check(410, f.send('DELETE', path, undefined, 'admin'), { error: 'gone' })
   await f.check(410, f.send('POST', path + '/redeem', winner))
-})
-
-test('ten distinct failed redemptions burn the channel', async t => {
-  const f = await fixture(t)
-  const { path, redeem } = await f.create()
-  const wrong = { ...redeem, auth: random(32) }
-  for (let i = 0; i < 12; i++) await f.check(401, f.send('POST', path + '/redeem', wrong), { error: 'auth' })
-  for (let i = 2; i <= 10; i++) {
-    await f.check(i === 10 ? 410 : 401, f.send('POST', path + '/redeem', { ...redeem, auth: random(32) }))
-  }
-  await f.check(410, f.send('POST', path + '/redeem', redeem))
 })
 
 test('message direction, byte replays, pagination, ack replay, and counters', async t => {
@@ -204,15 +198,17 @@ test('message direction, byte replays, pagination, ack replay, and counters', as
   const path = await f.activate()
   const out = Array.from({ length: 21 }, (_, i) => envelope(i + 1))
   const back = envelope(2, 'b')
-  await f.check(200, f.send('POST', path + '/ack', { seqs: [200] }, 'b'))
+  await f.check(200, f.send('POST', path + '/ack', { seqs: [200], receipt: receipt('opaque') }, 'b'))
   for (const msg of out) await f.check(200, f.send('PUT', path + '/messages/' + msg.seq, msg, 'a'))
   await f.check(200, f.send('PUT', path + '/messages/2', back, 'b'))
-  await f.check(200, f.send('POST', path + '/ack', { seqs: [200] }, 'b'))
+  await f.check(200, f.send('POST', path + '/ack', { seqs: [200], receipt: receipt('opaque') }, 'b'))
   await f.check(200, f.send('PUT', path + '/messages/1', out[0], 'a'))
   await f.check(409, f.send('PUT', path + '/messages/1', out[0], 'a', { raw: JSON.stringify(out[0]) + ' ' }))
   await f.check(200, f.send('GET', path + '/messages', undefined, 'a'), { messages: [JSON.stringify(back)], more: false })
   await f.check(200, f.send('GET', path + '/messages', undefined, 'b'), { messages: out.slice(0, 20).map(msg => JSON.stringify(msg)), more: true })
-  const ack = { seqs: [1, 2, 19, 19, 1000] }
+  const ack = { seqs: [1, 2, 19, 19, 1000], receipt: receipt('{"max":19,"missing":[]}') }
+  const ackA = { seqs: [], receipt: receipt('receiver a') }
+  await f.check(200, f.send('POST', path + '/ack', ackA, 'a'))
   await f.check(200, f.send('POST', path + '/ack', ack, 'b'))
   await f.check(200, f.send('POST', path + '/ack', ack, 'b'))
   await f.check(200, f.send('PUT', path + '/messages/1', out[0], 'a'), { gone: true })
@@ -220,6 +216,8 @@ test('message direction, byte replays, pagination, ack replay, and counters', as
   const status = await f.check(200, f.send('GET', path, undefined, 'a'))
   assert.deepEqual(status.last_put, { a: 21, b: 2 })
   assert.deepEqual(status.last_ack, { a: 0, b: 19 })
+  assert.deepEqual(status.receipt_a, ackA.receipt)
+  assert.deepEqual(status.receipt_b, ack.receipt)
 })
 
 test('strict JSON, base64url, field lengths, and the streamed body cap', async t => {
@@ -249,6 +247,14 @@ test('strict JSON, base64url, field lengths, and the streamed body cap', async t
   await f.check(400, f.send('PUT', path + '/messages/1', envelope(2), 'a'))
   await f.check(400, f.send('PUT', path + '/messages/1', envelope(1, 'b'), 'a'))
   await f.check(400, f.send('PUT', path + '/messages/1', { ...envelope(1), sealed: random(1071) }, 'a'))
+  for (const invalid of [null, receipt('é'.repeat(1025)), { ...receipt('ok'), sig: random(63) }]) {
+    await f.check(400, f.send('POST', path + '/ack', { seqs: [], receipt: invalid }, 'b'))
+  }
+  const ack = { seqs: [], receipt: receipt('é'.repeat(1024)) }
+  await f.check(200, f.send('POST', path + '/ack', ack, 'b'))
+  await f.check(400, f.send('POST', path + '/ack', ack, 'b', {
+    raw: JSON.stringify(ack).replace('"text":', '"text":"","text":'),
+  }))
   await f.check(200, f.send('PUT', path + '/messages/1', envelope(1, 'a', 24), 'a'))
 })
 
@@ -266,13 +272,19 @@ test('the 400-message slot limit is atomic and independent of the other slot', a
   }
   await f.check(429, put(402), { error: 'full' })
   await f.check(200, f.send('PUT', path + '/messages/1', envelope(1, 'b'), 'b'))
-  await f.check(200, f.send('POST', path + '/ack', { seqs: [1] }, 'b'))
+  await f.check(200, f.send('POST', path + '/ack', { seqs: [1], receipt: receipt('received 1') }, 'b'))
   await f.check(200, put(402))
 })
 
 test('the hourly request limit counts each admitted request, writes nothing for a poll, and expires', async t => {
   const f = await fixture(t)
   const { id, path } = await f.create(f.invitation({ expires: NOW / 1000 + 7200 }))
+  const idle = await f.create()
+  await f.activate(idle)
+  for (const suffix of ['', '/messages']) {
+    await f.check(200, f.send('GET', idle.path + suffix, undefined, 'a'))
+    assert.equal((await f.inspect(idle.id)).written, 0)
+  }
   const get = () => f.send('GET', path, undefined, 'a')
   for (let i = 0; i < 590; i += 10) await Promise.all(Array.from({ length: 10 }, () => f.check(200, get())))
   const responses = await Promise.all(Array.from({ length: 12 }, get))
@@ -309,9 +321,12 @@ test('invite, message, idle, and tombstone deadlines use the alarm cleanup', asy
   await f.activate(active)
   const msg = envelope(1)
   await f.check(200, f.send('PUT', active.path + '/messages/1', msg, 'a'))
+  await f.check(200, f.send('POST', expiring.path + '/redeem', expiring.redeem))
+  await f.check(200, f.send('PUT', expiring.path + '/hello', { hello: random(188) }, 'a'))
+  await f.check(200, f.send('PUT', expiring.path + '/confirm', { confirm: random(64) }, 'a'))
   assert.equal((await f.inspect(expiring.id)).alarm, NOW + 10_000)
-  assert.deepEqual(await f.inspect(expiring.id, NOW + 10_000),
-    { state: 'deleted', alarm: NOW + 10_000 + 30 * DAY })
+  const { state, alarm } = await f.inspect(expiring.id, NOW + 10_000)
+  assert.deepEqual({ state, alarm }, { state: 'deleted', alarm: NOW + 10_000 + 30 * DAY })
   await f.check(410, f.send('POST', expiring.path + '/redeem', expiring.redeem))
   assert.equal((await f.inspect(expiring.id, NOW + 10_000 + 30 * DAY)).state, null)
   await f.check(404, f.send('GET', expiring.path, undefined, 'a'))
@@ -336,18 +351,22 @@ test('the runtime delivers an invite expiry alarm without a mailbox request', as
   assert.fail('invite expiry alarm did not leave a tombstone')
 })
 
-test('a runtime restart preserves registry, queued bytes, counters and tombstones', async t => {
+test('a runtime restart preserves registry, queued bytes, counters, receipts and tombstones', async t => {
   const f = await fixture(t)
   const invite = await f.create()
   const path = await f.activate(invite)
   const msg = envelope(8)
   await f.check(200, f.send('PUT', path + '/messages/8', msg, 'a'))
+  const ack = { seqs: [1], receipt: receipt('opaque') }
+  await f.check(200, f.send('POST', path + '/ack', ack, 'b'))
   const deleted = await f.create()
   await f.check(200, f.send('DELETE', deleted.path, undefined, 'a'))
   await f.restart()
   await f.check(201, f.send('POST', '/v1/channels', invite.data, 'admin'), { channel: invite.id })
   await f.check(200, f.send('GET', path + '/messages', undefined, 'b'), { messages: [JSON.stringify(msg)], more: false })
-  assert.deepEqual((await f.check(200, f.send('GET', path, undefined, 'a'))).last_put, { a: 8, b: 0 })
+  const status = await f.check(200, f.send('GET', path, undefined, 'a'))
+  assert.deepEqual(status.last_put, { a: 8, b: 0 })
+  assert.deepEqual(status.receipt_b, ack.receipt)
   await f.check(410, f.send('GET', deleted.path, undefined, 'a'))
 })
 

@@ -38,9 +38,9 @@ def _serve():
         return {"auth": b64(auth), "redeem_hash": b64(hashlib.sha256(auth).digest()), "pair": b64(derive(b"pair"))}
 
     def hello_fields(hello):
-        if not isinstance(hello, dict) or set(hello) != {"sign", "kem", "nonce"}:
+        if not isinstance(hello, dict) or set(hello) != {"sign", "kem", "transport", "nonce"}:
             raise ValueError("invalid hello")
-        return [unb64(hello[field], 32) for field in ("sign", "kem", "nonce")]
+        return [unb64(hello[field], 32) for field in ("sign", "kem", "transport", "nonce")]
 
     def hello(q):
         aad = PREFIX + b"hello" + side_bytes(q["side"]) + lp(q["channel"].encode("ascii"))
@@ -58,8 +58,7 @@ def _serve():
     def transcript(q):
         fields = [q["origin"].encode("ascii"), q["channel"].encode("ascii"), unb64(q["commitment"], 32)]
         for side in ("a", "b"):
-            sign_key, kem_key, nonce = hello_fields(q[side])
-            fields.extend((sign_key, kem_key, unb64(q["transport_" + side], 32), nonce))
+            fields.extend(hello_fields(q[side]))
         return b64(hashlib.sha256(PREFIX + b"transcript" + b"".join(map(lp, fields))).digest())
 
     def confirm(q):
@@ -74,6 +73,13 @@ def _serve():
         fields.append(hashlib.sha256(unb64(q["body"])).digest())
         data = PREFIX + b"request" + b"".join(map(lp, fields))
         if q["op"] == "sign_request":
+            return sign(q["key"], data)
+        verify(q["key"], q["signature"], data)
+        return True
+
+    def receipt(q):
+        data = PREFIX + b"receipt" + side_bytes(q["side"]) + lp(unb64(q["epoch"], 32)) + lp(q["text"].encode("utf-8"))
+        if q["op"] == "sign_receipt":
             return sign(q["key"], data)
         verify(q["key"], q["signature"], data)
         return True
@@ -108,12 +114,17 @@ def _serve():
         verify(q["sign"], envelope["sig"], info + lp(sealed))
         private = x25519.X25519PrivateKey.from_private_bytes(unb64(q["kem"], 32))
         suite = hpke.Suite(hpke.KEM.X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.CHACHA20_POLY1305)
-        padded = suite.decrypt(sealed, private, info=info)
-        length = int.from_bytes(padded[:4], "big")
-        size = next((bucket for bucket in buckets if length + 4 <= bucket), None)
-        if len(padded) != size or any(padded[length + 4:]):
-            raise ValueError("invalid padding")
-        return load(padded[4:length + 4])
+        try:
+            padded = suite.decrypt(sealed, private, info=info)
+            length = int.from_bytes(padded[:4], "big")
+            size = next((bucket for bucket in buckets if length + 4 <= bucket), None)
+            if len(padded) != size or any(padded[length + 4:]):
+                return None
+            value = load(padded[4:length + 4])
+            dump(value)  # Reject values that cannot be returned as UTF-8 JSON.
+            return value
+        except (InvalidTag, ValueError, RecursionError):
+            return None
 
     try:
         q = load(sys.stdin.buffer.read(4 * BODY_LIMIT + 1))
@@ -129,6 +140,8 @@ def _serve():
             "verify_confirm": lambda: confirm(q),
             "sign_request": lambda: request(q),
             "verify_request": lambda: request(q),
+            "sign_receipt": lambda: receipt(q),
+            "verify_receipt": lambda: receipt(q),
             "seal_message": lambda: seal_message(q),
             "open_message": lambda: open_message(q),
         }

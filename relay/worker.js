@@ -138,7 +138,7 @@ export class Channel extends DurableObject {
       const now = this.now()
       if (expiry <= now) return false
       const state = {
-        id, expiry, state: 'pending', redeem_hash, wrong: [], redemption: null,
+        id, expiry, state: 'pending', redeem_hash, redemption: null,
         a: { transport, hello: null, confirm: null, put: 0, ack: 0 },
         b: { transport: null, hello: null, confirm: null, put: 0, ack: 0 },
       }
@@ -240,8 +240,7 @@ export class Channel extends DurableObject {
       // Moved at most once a day, for the same reason.
       if (state.state === 'active' && req.op !== 'redeem' && state.expiry < now + 179 * DAY) state.expiry = now + 180 * DAY
       const result = this.apply(state, req, now)
-      if (state.wrong?.length === 10) state = this.tombstone(state, now)
-      else if (JSON.stringify(state) !== before) this.save(state)
+      if (JSON.stringify(state) !== before) this.save(state)
       return { state, result }
     })
   }
@@ -256,6 +255,7 @@ export class Channel extends DurableObject {
           state: state.state, transport_a: state.a.transport, transport_b: state.b.transport,
           hello_a: state.a.hello, hello_b: state.b.hello, confirm_a: state.a.confirm, confirm_b: state.b.confirm,
           last_put: { a: state.a.put, b: state.b.put }, last_ack: { a: state.a.ack, b: state.b.ack },
+          receipt_a: state.a.receipt ?? null, receipt_b: state.b.receipt ?? null,
         })
       case 'hello':
       case 'confirm':
@@ -275,6 +275,7 @@ export class Channel extends DurableObject {
         return reply(200, { messages: rows.slice(0, 20).map(row => row.raw), more: rows.length > 20 })
       }
       case 'ack':
+        own.receipt = data.receipt
         if (other.put > 0) {
           const requested = new Set(data.seqs)
           for (const { seq } of this.sql.exec('SELECT seq FROM messages WHERE sender = ?', peer(side)).toArray()) {
@@ -288,21 +289,16 @@ export class Channel extends DurableObject {
   }
 
   redeem(state, data, authHash, fingerprint) {
+    // Both hashes are canonical encodings of fixed-size values.
+    const bytes = value => new TextEncoder().encode(value)
+    if (state.redeem_hash && !equal(bytes(authHash), bytes(state.redeem_hash))) return error(401, 'auth')
     if (state.redemption !== null) return state.redemption === fingerprint
       ? reply(200, { transport_a: state.a.transport }) : error(409, 'conflict')
-    // authHash and redeem_hash are both canonical encodings of fixed-size hashes.
-    const bytes = value => new TextEncoder().encode(value)
-    if (!equal(bytes(authHash), bytes(state.redeem_hash))) {
-      if (!state.wrong.includes(fingerprint)) state.wrong.push(fingerprint)
-      return state.wrong.length === 10 ? error(410, 'gone') : error(401, 'auth')
-    }
     if (data.transport === state.a.transport) return error(409, 'conflict')
     state.state = 'redeemed'
     state.b.transport = data.transport
     state.b.hello = data.hello
     state.redemption = fingerprint
-    delete state.redeem_hash
-    delete state.wrong
     return reply(200, { transport_a: state.a.transport })
   }
 

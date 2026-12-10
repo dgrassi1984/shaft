@@ -5,6 +5,8 @@ import json
 
 PREFIX = b"shaft-contacts/1 "
 BODY_LIMIT = 48 * 1024
+RECEIPT_LIMIT = 2 * 1024
+RECEIPT_RANGES = 50
 MAX_SEQ = 2**53 - 1   # the mailbox counts in JavaScript numbers
 
 

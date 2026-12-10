@@ -71,6 +71,7 @@ def main():
 
             a.queue_text(channel, SECRET)          # b is off: only a talks to the mailbox
             a.sync(channel)
+            assert a.status(channel)["sent"]["unconfirmed"] == [(1, 1)]
             if local:                              # what the mailbox keeps on disk, then a restart of it
                 stop(process)
                 stored = b"".join(p.read_bytes() for p in disk.rglob("*") if p.is_file())
@@ -86,7 +87,9 @@ def main():
             b.sync(channel)
             a.sync(channel)
             assert bodies(a, channel) == ["ricevuto"]
+            assert a.status(channel)["sent"]["confirmed"] == [(1, 1)]
             a.sync(channel), b.sync(channel)
+            assert b.status(channel)["sent"]["confirmed"] == [(1, 1)]
             assert bodies(b, channel) == [SECRET] and bodies(a, channel) == ["ricevuto"]
             print("answered; nothing delivered twice")
             assert a.confirm(channel, False) == "stopped"

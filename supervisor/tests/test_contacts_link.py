@@ -40,13 +40,19 @@ class ContactsLocalTest(unittest.TestCase):
         signature = request.pop("signature")
         self.assertEqual(self.link._crypto("sign_request", key=seed, **request), signature)
         self.assertTrue(self.link._crypto("verify_request", key=public_key, signature=signature, **request))
+        receipt = vectors["receipt"].copy()
+        receipt.pop("input_hex")
+        seed, public_key, signature = (receipt.pop(field) for field in ("seed", "public_key", "signature"))
+        self.assertEqual(self.link._crypto("sign_receipt", key=seed, **receipt), signature)
+        self.assertTrue(self.link._crypto("verify_receipt", key=public_key, signature=signature, **receipt))
 
     def test_hello_authentication_and_confirm_binding(self):
         channel = b64(bytes(24))
         derived = self.link._crypto("invite", secret=b64(bytes(32)))
         key = self.link._crypto("keys", kind="ed25519")
         kem = self.link._crypto("keys", kind="x25519")
-        hello = {"sign": key["public"], "kem": kem["public"], "nonce": b64(bytes(32))}
+        hello = {"sign": key["public"], "kem": kem["public"], "transport": b64(bytes([1]) * 32),
+                 "nonce": b64(bytes(32))}
         fields = {"pair": derived["pair"], "channel": channel}
         sealed = self.link._crypto("seal_hello", hello=hello, side="a", **fields)
         self.assertEqual(self.link._crypto("open_hello", sealed=sealed, side="a", **fields), hello)
@@ -129,27 +135,37 @@ class ContactsTest(unittest.TestCase):
         with closing(sqlite3.connect(self.a.database)) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
 
-    def test_link_holder_and_equivocating_mailbox_get_different_codes(self):
-        link = self.invite()
-        self.c = self.channel(link)
-        attacker = self.server("attacker")
-        attacker.accept_invite(link)
-        self.a.pairing_step(self.c)
-        channel = self.relay.channels[self.c]
-        inviter_transport = channel["keys"]["a"]
-
-        def equivocate(_status, _body):
-            victim = load(self.relay.seen[-1][3])
-            channel["keys"]["b"] = victim["transport"]
-            return 200, {"transport_a": inviter_transport}
-
-        self.relay.hook("POST", self.path("/redeem"), equivocate)
-        self.b.accept_invite(link)
-        self.b.pairing_step(self.c)
-        self.assertNotEqual(self.a.code(self.c), self.b.code(self.c))
-        self.a.confirm(self.c, True)
-        self.assertEqual(self.b.pairing_step(self.c), "stopped")
-        self.assertIn("deleted", channel)
+    def test_transport_substitution_after_hello_b_burns_channel(self):
+        substitute = self.a._crypto("keys", kind="ed25519")["public"]
+        for field in ("hello_a", "transport_a", "transport_b"):
+            with self.subTest(field=field):
+                link = self.a.create_invite(self.relay.origin, self.admin["private"], request_id=field)
+                self.c = self.channel(link)
+                if field != "transport_b":
+                    self.relay.hook("POST", self.path("/redeem"), lambda status, _body: (status, {
+                        "transport_a": substitute,
+                    }))
+                self.b.accept_invite(link)
+                server = self.a if field == "transport_b" else self.b
+                if server is self.b:
+                    self.a.pairing_step(self.c)
+                value = substitute
+                if field == "hello_a":
+                    invite = load(unb64(link.split("#")[1]))
+                    pair = self.a._crypto("invite", secret=invite["t"])["pair"]
+                    fields = {"pair": pair, "side": "a", "channel": self.c}
+                    sealed = self.relay.channels[self.c]["hello"]["a"]
+                    hello = self.a._crypto("open_hello", sealed=sealed, **fields)
+                    value = self.a._crypto("seal_hello", hello={**hello, "transport": substitute}, **fields)
+                    # Make the mailbox match the substituted hello. Only the commitment can reject it.
+                    self.relay.hook("GET", self.path(), lambda status, body: (status, {
+                        **body, "hello_a": value, "transport_a": substitute,
+                    }))
+                else:
+                    self.relay.hook("GET", self.path(), lambda status, body: (status, {**body, field: value}))
+                self.assertEqual(server.pairing_step(self.c), "stopped")
+                self.assertIsNone(server.code(self.c))
+                self.assertIn("deleted", self.relay.channels[self.c])
 
     def test_wrong_commitment_burns_channel(self):
         link = self.invite()
@@ -174,6 +190,16 @@ class ContactsTest(unittest.TestCase):
         with self.assertRaises(RelayError) as error:
             self.b.accept_invite(link)
         self.assertEqual(error.exception.status, 410)
+
+    def test_redeemed_channel_expires_before_both_confirm(self):
+        self.c = self.b.accept_invite(self.invite(lifetime=20))
+        self.a.pairing_step(self.c)
+        self.a.confirm(self.c, True)
+        self.relay.clock_offset = 21
+        with self.assertRaises(RelayError) as error:
+            self.b.pairing_step(self.c)
+        self.assertEqual(error.exception.status, 410)
+        self.assertEqual(self.b.status(self.c)["state"], "stopped")
 
     def test_decline_retries_delete_after_lost_response(self):
         self.paired()
@@ -277,7 +303,10 @@ class ContactsTest(unittest.TestCase):
         self.assertFalse(self.slot())
         self.server("b").sync(self.c)
         self.assertEqual(self.bodies(self.b), ["durable"])
-        self.assertEqual(self.sent("POST", "/ack"), [b'{"seqs":[1]}'] * 2)
+        first, retry = self.sent("POST", "/ack")
+        self.assertEqual(first, retry)
+        self.assertEqual(load(first)["seqs"], [1])
+        self.assertEqual(load(first)["receipt"]["text"], '{"max":1,"missing":[]}')
 
     def test_replay_reorder_and_gaps(self):
         self.active()
@@ -290,6 +319,37 @@ class ContactsTest(unittest.TestCase):
         self.relay.transform_messages(self.c, lambda items: [raw, *items])
         self.assertEqual(self.b.sync(self.c)["gaps"], [])
         self.assertEqual(self.bodies(self.b), ["first", "second", "third"])
+
+    def test_receipt_tail_drop_forgery_and_replay(self):
+        self.active()
+        self.a.queue_text(self.c, "first")
+        self.a.sync(self.c)
+        self.b.sync(self.c)
+        receipts = self.relay.channels[self.c]["receipt"]
+        first = receipts["b"]
+        for body in ("late", "third", "dropped tail"):
+            self.a.queue_text(self.c, body)
+        self.a.sync(self.c)
+        late = self.slot().pop(2)
+        self.slot().pop(4)
+        self.b.sync(self.c)
+        gap = receipts["b"]
+        self.a.sync(self.c)
+        expected = {"confirmed": [(1, 1), (3, 3)], "missing": [(2, 2)], "unconfirmed": [(4, 4)]}
+        self.assertEqual(self.a.status(self.c)["sent"], expected)
+        for bad in ({**gap, "text": '{"max":5,"missing":[]}'}, first):
+            receipts["b"] = bad
+            restarted = self.server("a")
+            restarted.sync(self.c)
+            self.assertEqual(restarted.status(self.c)["sent"], expected)
+
+        self.slot()[2] = late
+        self.b.sync(self.c)
+        self.a.sync(self.c)
+        receipts["b"] = gap
+        self.a.sync(self.c)
+        self.assertEqual(self.a.status(self.c)["sent"],
+                         {"confirmed": [(1, 3)], "missing": [], "unconfirmed": [(4, 4)]})
 
     def test_altered_envelope_wrong_side_or_epoch(self):
         self.active()
@@ -313,6 +373,28 @@ class ContactsTest(unittest.TestCase):
         self.b.sync(self.c)
         self.assertEqual(self.bodies(self.b), ["real"])
 
+    def test_signed_unreadable_batch_is_acknowledged(self):
+        self.active()
+        with self.a._db() as db:
+            pairing = load(self.a._row(db, self.c)["pairing"])
+        good = {"t": "text", "body": "readable", "at": "2026-01-01T00:00:00Z"}
+        now = self.relay.now()
+        for seq in range(1, 22):
+            wrong_key = seq <= 10
+            plaintext = {"t": "unknown"} if 11 <= seq <= 20 else good
+            envelope = self.a._crypto("seal_message", side="a", epoch=pairing["epoch"], seq=seq,
+                                      plaintext=plaintext, kem=pairing["kem"]["public"] if wrong_key else pairing["peer"]["kem"],
+                                      sign=pairing["signing"]["private"])
+            self.slot()[seq] = (dump(envelope), now)
+        self.relay.channels[self.c]["last_put"]["a"] = 21
+        self.assertEqual(self.b.sync(self.c), {"received": 0, "rejected": 0, "more": True, "gaps": []})
+        ack = load(self.sent("POST", "/ack")[0])
+        self.assertEqual(ack["seqs"], list(range(1, 21)))
+        self.assertEqual(ack["receipt"]["text"], '{"max":20,"missing":[]}')
+        self.assertEqual(list(self.slot()), [21])
+        self.b.sync(self.c)
+        self.assertEqual(self.bodies(self.b), ["readable"])
+
     def test_restored_older_database_stops_sender_and_receiver(self):
         self.active()
         for side in ("a", "b"):
@@ -323,6 +405,8 @@ class ContactsTest(unittest.TestCase):
         self.a.queue_text(self.c, "new")
         self.a.sync(self.c)
         self.b.sync(self.c)
+        # A mailbox that lies about last_put cannot hide a valid peer receipt.
+        self.relay.channels[self.c]["last_put"]["a"] = 0
         for side in ("a", "b"):
             old = self.server(f"old-{side}")
             with self.assertRaisesRegex(ContactsError, "Pair again"):
@@ -335,6 +419,10 @@ class ContactsTest(unittest.TestCase):
         self.a.sync(self.c)
         raw = self.slot()[1][0].decode()
         self.b.sync(self.c)
+        unsigned = {**load(raw.encode()), "sig": b64(bytes(64))}
+        self.relay.transform_messages(self.c, lambda _items: [dump(unsigned).decode()])
+        self.assertEqual(self.b.sync(self.c)["rejected"], 1)
+        self.assertEqual(len(self.sent("POST", "/ack")), 1)
         self.relay.transform_messages(self.c, lambda _items: [raw + " "])
         with self.assertRaisesRegex(ContactsError, "Pair again"):
             self.b.sync(self.c)

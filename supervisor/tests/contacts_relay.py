@@ -11,7 +11,7 @@ import time
 from urllib.parse import urlsplit
 
 from supervisor.contacts_link import InvalidCrypto
-from supervisor.contacts_wire import BODY_LIMIT, b64, dump, load, sequence, unb64
+from supervisor.contacts_wire import BODY_LIMIT, RECEIPT_LIMIT, b64, dump, load, sequence, unb64
 
 
 class Mailbox:
@@ -89,8 +89,9 @@ class Mailbox:
         self.creates[request_id] = ident
         self.channels[ident] = {
             "keys": {"a": value["transport"]}, "redeem_hash": value["redeem_hash"], "expires": value["expires"],
-            "wrong_auth": 0, "last_put": {"a": 0, "b": 0}, "last_ack": {"a": 0, "b": 0},
+            "last_put": {"a": 0, "b": 0}, "last_ack": {"a": 0, "b": 0},
             "hello": {"a": None, "b": None}, "confirm": {"a": None, "b": None},
+            "receipt": {"a": None, "b": None},
             "slots": {"a": {}, "b": {}}, "signed_at": now, "requests": deque(),
         }
         return 201, {"channel": ident}
@@ -113,17 +114,16 @@ class Mailbox:
         channel["deleted"] = self.now()
 
     def _redeem(self, channel, raw, value):
+        auth_hash = b64(hashlib.sha256(unb64(value["auth"], 32)).digest())
+        if not hmac.compare_digest(auth_hash, channel["redeem_hash"]):
+            return self.error(401, "auth")
         if "redeemed" in channel:
             if channel["redeemed"] == raw:
                 return 200, {"transport_a": channel["keys"]["a"]}
             return self.error(409, "redeemed")
-        auth_hash = b64(hashlib.sha256(unb64(value["auth"], 32)).digest())
-        if not hmac.compare_digest(auth_hash, channel["redeem_hash"]):
-            channel["wrong_auth"] += 1
-            if channel["wrong_auth"] >= 10:
-                self._delete(channel)
-            return self.error(403, "auth")
         unb64(value["transport"], 32)
+        if value["transport"] == channel["keys"]["a"]:
+            return self.error(409, "conflict")
         unb64(value["hello"])
         channel["keys"]["b"] = value["transport"]
         channel["hello"]["b"] = value["hello"]
@@ -183,7 +183,7 @@ class Mailbox:
             return 200, {
                 "state": "active" if active else "pairing",
                 **{f"transport_{s}": channel["keys"].get(s) for s in ("a", "b")},
-                **{f"{kind}_{s}": channel[kind][s] for kind in ("hello", "confirm") for s in ("a", "b")},
+                **{f"{kind}_{s}": channel[kind][s] for kind in ("hello", "confirm", "receipt") for s in ("a", "b")},
                 "last_put": channel["last_put"], "last_ack": channel["last_ack"],
             }
         if method == "PUT" and route in (["hello"], ["confirm"]):
@@ -201,7 +201,13 @@ class Mailbox:
             return 200, {"messages": [slot[seq][0].decode("utf-8") for seq in sorted(slot)[:20]],
                          "more": len(slot) > 20}
         if method == "POST" and route == ["ack"]:
+            receipt = value["receipt"]
+            if (not isinstance(receipt, dict) or set(receipt) != {"text", "sig"} or not isinstance(receipt["text"], str)
+                    or len(receipt["text"].encode("utf-8")) > RECEIPT_LIMIT):
+                return self.error(400, "body")
+            unb64(receipt["sig"], 64)
             sequences = [sequence(seq) for seq in value["seqs"]]
+            channel["receipt"][side] = receipt
             for seq in sequences:
                 if channel["slots"][side].pop(seq, None) is not None:
                     channel["last_ack"][side] = max(seq, channel["last_ack"][side])

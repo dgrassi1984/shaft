@@ -2,6 +2,8 @@
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import fcntl
+from ipaddress import IPv6Address
+from itertools import islice
 import http.client
 import os
 from pathlib import Path
@@ -15,7 +17,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from . import contacts_setup
-from .contacts_wire import BODY_LIMIT, b64, dump, load, seq_bytes, sequence, unb64
+from .contacts_wire import BODY_LIMIT, RECEIPT_LIMIT, RECEIPT_RANGES, b64, dump, load, seq_bytes, sequence, unb64
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS channels (
@@ -65,6 +67,15 @@ def _origin(value, allow_http):
     return url
 
 
+def _origin_text(url):
+    host = url.hostname
+    if ":" in host:
+        host = f"[{IPv6Address(host)}]"
+    default_port = 443 if url.scheme == "https" else 80
+    port = f":{url.port}" if url.port is not None and url.port != default_port else ""
+    return f"{url.scheme}://{host}{port}"
+
+
 def _text(value):
     if not isinstance(value, str) or len(value) > 4000:
         raise ValueError("expected text of at most 4000 characters")
@@ -92,6 +103,26 @@ def _plaintext(value):
 
 def _number(blob):
     return int.from_bytes(blob, "big")
+
+
+def _uncovered(ranges, highest):
+    first = 1
+    for start, end in ranges:
+        if first < start:
+            yield (first, start - 1)
+        first = end + 1
+    if first <= highest:
+        yield (first, highest)
+
+
+def _merge_ranges(*groups):
+    merged = []
+    for start, end in sorted(tuple(span) for group in groups for span in group):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 class ContactsLink:
@@ -195,7 +226,8 @@ class ContactsLink:
         transport = self._crypto("keys", kind="ed25519")
         signing = self._crypto("keys", kind="ed25519")
         kem = self._crypto("keys", kind="x25519")
-        hello = {"sign": signing["public"], "kem": kem["public"], "nonce": b64(secrets.token_bytes(32))}
+        hello = {"sign": signing["public"], "kem": kem["public"], "transport": transport["public"],
+                 "nonce": b64(secrets.token_bytes(32))}
         return {"secret": secret, "transport": transport, "signing": signing, "kem": kem, "hello": hello,
                 "commitment": commitment or self._crypto("commitment", hello=hello)}
 
@@ -212,7 +244,7 @@ class ContactsLink:
 
     def create_invite(self, origin, admin_key, *, request_id, lifetime=86400):
         """Return the invitation URL. Persist a caller-chosen request_id to resume creation after a crash."""
-        _origin(origin, self.allow_http)
+        origin = _origin_text(_origin(origin, self.allow_http))
         if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id):
             raise ValueError("invalid Contacts request_id")
         if type(lifetime) is not int or not 1 <= lifetime <= 86400:
@@ -253,8 +285,7 @@ class ContactsLink:
                 or type(invite["v"]) is not int or invite["v"] != 1):
             raise ValueError("invalid Contacts invitation")
         origin, channel, secret, commitment = (invite[key] for key in ("r", "c", "t", "k"))
-        _origin(origin, self.allow_http)
-        if page != f"{origin}/i" and page != "shaft://invite":
+        if origin != _origin_text(_origin(origin, self.allow_http)) or page not in (f"{origin}/i", "shaft://invite"):
             raise ValueError("invalid Contacts invitation origin")
         unb64(channel, 24)
         unb64(secret, 32)
@@ -352,13 +383,12 @@ class ContactsLink:
                 hello = self._crypto("open_hello", pair=derived["pair"], channel=row["channel"], side=peer, sealed=sealed)
                 if side == "b" and self._crypto("commitment", hello=hello) != pairing["commitment"]:
                     raise InvalidCrypto("wrong commitment")
-                transport = remote.get("transport_" + peer)
-                if side == "b" and transport != pairing["peer_transport"]:
-                    raise InvalidCrypto("relay changed inviter transport key")
+                if (remote.get("transport_" + peer) != hello["transport"]
+                        or (side == "b" and pairing["peer_transport"] != hello["transport"])):
+                    raise InvalidCrypto("relay transport differs from peer hello")
                 hellos = {side: pairing["hello"], peer: hello}
-                transports = {"transport_" + side: pairing["transport"]["public"], "transport_" + peer: transport}
                 pairing["epoch"] = self._crypto("transcript", origin=row["origin"], channel=row["channel"],
-                                                commitment=pairing["commitment"], **hellos, **transports)
+                                                commitment=pairing["commitment"], **hellos)
                 pairing["peer"] = hello
                 if side == "a":
                     pairing["post_hello"] = self._crypto("seal_hello", pair=derived["pair"], channel=row["channel"],
@@ -366,8 +396,12 @@ class ContactsLink:
             except InvalidCrypto:
                 self._retire(db, row, pairing, "invalid pairing hello or commitment")
                 return
+            pairing.pop("peer_transport", None)
             with db:
                 self._save(db, row, pairing)
+        elif remote.get("transport_" + peer) != pairing["peer"].get("transport"):
+            self._retire(db, row, pairing, "relay transport differs from peer hello")
+            return
         peer_confirm = remote.get("confirm_" + peer)
         if peer_confirm is not None:
             try:
@@ -477,38 +511,95 @@ class ContactsLink:
                     if not isinstance(envelope, dict):
                         raise ValueError("invalid envelope")
                     seq = seq_bytes(sequence(envelope.get("seq")))
-                    old = db.execute("SELECT envelope FROM received WHERE handle = ? AND seq = ?", (row["handle"], seq)).fetchone()
-                    if old:
-                        if old["envelope"] != raw:
-                            raise _SequenceConflict
-                        db.execute("UPDATE received SET ack_pending = 1 WHERE handle = ? AND seq = ?", (row["handle"], seq))
-                        continue
                     ident = envelope.get("id")
-                    unb64(ident, 16)
-                    body, at = _plaintext(self._crypto("open_message", side=peer, epoch=pairing["epoch"], envelope=envelope,
-                                                       sign=pairing["peer"]["sign"], kem=pairing["kem"]["private"]))
+                    value = self._crypto("open_message", side=peer, epoch=pairing["epoch"], envelope=envelope,
+                                         sign=pairing["peer"]["sign"], kem=pairing["kem"]["private"])
                 except (AttributeError, ValueError, RecursionError, InvalidCrypto):
                     rejected += 1
+                    continue
+                try:
+                    body, at = _plaintext(value)
+                except ValueError:
+                    body = at = None
+                old = db.execute("SELECT envelope FROM received WHERE handle = ? AND seq = ?", (row["handle"], seq)).fetchone()
+                if old:
+                    if old["envelope"] != raw:
+                        raise _SequenceConflict
+                    db.execute("UPDATE received SET ack_pending = 1 WHERE handle = ? AND seq = ?", (row["handle"], seq))
                     continue
                 duplicate = db.execute("SELECT 1 FROM received WHERE handle = ? AND id = ?", (row["handle"], ident)).fetchone()
                 db.execute("INSERT INTO received VALUES (?, ?, ?, ?, ?, ?, 1)",
                            (row["handle"], seq, raw, ident, None if duplicate else body, None if duplicate else at))
-                received += int(not duplicate)
+                received += int(not duplicate and body is not None)
         return received, rejected
 
     def _acknowledge(self, db, row, pairing):
         handle = row["handle"]
         pending = db.execute("SELECT seq FROM received WHERE handle = ? AND ack_pending = 1 ORDER BY seq",
                              (handle,)).fetchall()
+        if not pending:
+            return
+        highest = _number(db.execute("SELECT max(seq) FROM received WHERE handle = ?", (handle,)).fetchone()[0])
+        text = dump({"max": highest, "missing": list(islice(self._gaps(db, handle), RECEIPT_RANGES))}).decode("utf-8")
+        sig = self._crypto("sign_receipt", side=row["side"], epoch=pairing["epoch"],
+                           key=pairing["signing"]["private"], text=text)
         for start in range(0, len(pending), 20):
             sequences = [record["seq"] for record in pending[start:start + 20]]
             # The local high-water mark must survive an ACK whose response is lost.
             with db:
                 db.execute("UPDATE channels SET last_ack = max(last_ack, ?) WHERE handle = ?", (sequences[-1], handle))
-            self._channel_request(row, pairing, "POST", "/ack", dump({"seqs": list(map(_number, sequences))}))
+            self._channel_request(row, pairing, "POST", "/ack",
+                                  dump({"seqs": list(map(_number, sequences)), "receipt": {"text": text, "sig": sig}}))
             with db:
                 db.executemany("UPDATE received SET ack_pending = 0 WHERE handle = ? AND seq = ?",
                                [(handle, seq) for seq in sequences])
+
+    def _record_receipt(self, db, row, pairing, peer, receipt):
+        if not isinstance(receipt, dict) or set(receipt) != {"text", "sig"} or not isinstance(receipt["text"], str):
+            return
+        text = receipt["text"]
+        try:
+            raw = text.encode("utf-8")
+            if len(raw) > RECEIPT_LIMIT:
+                return
+            value = load(raw)
+            if not isinstance(value, dict) or set(value) != {"max", "missing"}:
+                return
+            highest = sequence(value["max"])
+            missing = value["missing"]
+            if not isinstance(missing, list) or len(missing) > RECEIPT_RANGES:
+                return
+            previous = -1
+            for span in missing:
+                if not isinstance(span, list) or len(span) != 2:
+                    return
+                start, end = span
+                if not previous + 1 < sequence(start) <= sequence(end) < highest:
+                    return
+                previous = end
+            current = pairing.get("receipt", {"max": 0, "confirmed": [], "missing": []})
+            if highest < current["max"]:
+                return
+            self._crypto("verify_receipt", side=peer, epoch=pairing["epoch"], key=pairing["peer"]["sign"],
+                         text=text, signature=receipt["sig"])
+        except (ValueError, TypeError, RecursionError, InvalidCrypto):
+            return
+        if highest > _number(row["last_put"]):
+            self._stop(db, row, "local state was restored. Pair again.")
+            raise ContactsError("Contacts local state was restored. Pair again.")
+
+        # A full set of ranges may omit later gaps. Only its prefix and max prove delivery.
+        covered = missing[-1][1] if len(missing) == RECEIPT_RANGES else highest
+        confirmed = _merge_ranges(current["confirmed"], _uncovered(missing, covered), [(highest, highest)])
+        # A same-max receipt can fill gaps. A replay cannot undo proven delivery.
+        absent = _merge_ranges(current["missing"], missing)
+        present_or_unknown = _merge_ranges(confirmed, _uncovered(absent, highest))
+        missing = list(_uncovered(present_or_unknown, highest))
+        proof = {"max": highest, "confirmed": [list(span) for span in confirmed], "missing": [list(span) for span in missing]}
+        if proof != current:
+            pairing["receipt"] = proof
+            with db:
+                self._save(db, row, pairing)
 
     def sync(self, channel):
         """Send queued messages, receive and commit one batch, then acknowledge it."""
@@ -518,6 +609,7 @@ class ContactsLink:
             pairing = load(row["pairing"])
             remote = self._check_remote(db, row, pairing)
             peer = "b" if row["side"] == "a" else "a"
+            self._record_receipt(db, row, pairing, peer, remote.get("receipt_" + peer))
             try:
                 highest = max(sequence(remote["last_put"][peer], minimum=0), _number(row["peer_last_put"]))
             except (KeyError, TypeError, ValueError):
@@ -539,31 +631,28 @@ class ContactsLink:
                     db.execute("UPDATE channels SET peer_last_put = ? WHERE handle = ?", (seq_bytes(highest), row["handle"]))
             self._acknowledge(db, row, pairing)
             return {"received": received, "rejected": rejected, "more": more,
-                    "gaps": self._gaps(db, row["handle"], highest)}
+                    "gaps": list(self._gaps(db, row["handle"], highest))}
 
     @staticmethod
     def _gaps(db, handle, highest=0):
-        first = 1
-        gaps = []
-        for record in db.execute("SELECT seq FROM received WHERE handle = ? ORDER BY seq", (handle,)):
-            seq = _number(record["seq"])
-            if seq > first:
-                gaps.append((first, seq - 1))
-            first = seq + 1
-        if first <= highest:
-            gaps.append((first, highest))
-        return gaps
+        sequences = (_number(record["seq"]) for record in
+                     db.execute("SELECT seq FROM received WHERE handle = ? ORDER BY seq", (handle,)))
+        return _uncovered(((seq, seq) for seq in sequences), highest)
 
     def status(self, channel):
         with self._db() as db:
             row = self._row(db, channel)
             handle = row["handle"]
-            pending = db.execute("SELECT count(*) FROM outgoing WHERE handle = ?", (handle,)).fetchone()[0]
+            pending, first = db.execute("SELECT count(*), min(seq) FROM outgoing WHERE handle = ?", (handle,)).fetchone()
+            receipt = load(row["pairing"]).get("receipt", {"max": 0, "confirmed": [], "missing": []})
+            highest = max(receipt["max"], _number(first) - 1 if first else _number(row["last_put"]))
+            sent = {key: [tuple(span) for span in receipt[key]] for key in ("confirmed", "missing")}
+            sent["unconfirmed"] = list(_uncovered(_merge_ranges(sent["confirmed"], sent["missing"]), highest))
             messages = [{"seq": _number(message["seq"]), "id": message["id"], "body": message["body"], "at": message["at"]}
                         for message in db.execute("SELECT seq, id, body, at FROM received WHERE handle = ? AND body IS NOT NULL ORDER BY seq",
                                                   (handle,))]
             return {"state": row["state"], "reason": row["reason"], "pending": pending,
-                    "messages": messages, "gaps": self._gaps(db, handle, _number(row["peer_last_put"]))}
+                    "messages": messages, "gaps": list(self._gaps(db, handle, _number(row["peer_last_put"]))), "sent": sent}
 
 
 class _SequenceConflict(Exception):
