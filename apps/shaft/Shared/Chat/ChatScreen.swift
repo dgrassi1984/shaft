@@ -177,7 +177,7 @@ struct ChatScreen: View {
             InstanceSettingsView(store: store.settings(chat.instance), services: store.services)
         }
         .sheet(item: $screen.selecting) { selecting in SelectTextSheet(selecting: selecting) }
-        .sheet(item: $screen.rating) { target in RatingSheet(target: target) }
+        .sheet(item: $screen.rating) { target in RatingSheet(target: target, instance: screen.instance) }
         .sheet(isPresented: $screen.showEarlierChats) {
             EarlierChatsSheet(instance: chat.instance, open: openArchived)
         }

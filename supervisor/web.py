@@ -551,9 +551,9 @@ def _renew_due(dev: str) -> bool:
 
 
 def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None]:
-    """The thumbs on a chat reply or a logged message (POST /feedback/<n>, and the apps' /app/v1/feedback/<n>): `op`
+    """The thumbs on a reply, message or cycle (POST /feedback/<n>, and the apps' /app/v1/feedback/<n>): `op`
     rate, clear, send or unpend. (what to say, the rating it acted on); ValueError, in words, when it is refused."""
-    from . import feedback, messages, web_chat
+    from . import cycles, feedback, messages, web_chat
     with web_chat._inst_lock(name):
         op = form.get("op")
         item = None
@@ -563,9 +563,8 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
             if not item:
                 raise ValueError("That rating is no longer current for this instance.")
             target = item["target"]
-            form.update({"kind": target["kind"], **(
-                {"cid": target["chat"], "k": str(target["k"])} if target["kind"] == "chat"
-                else {"file": target["file"]})})
+            form.update({"kind": "chat", "cid": target["chat"], "k": str(target["k"])}
+                        if target["kind"] == "chat" else target)
         if op not in ("rate", "clear", "send", "unpend"):
             raise ValueError("Choose rate, clear, send or unpend.")
         if form.get("kind") == "chat":
@@ -588,8 +587,14 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
                 raise ValueError("That logged message is not from this instance to the operator.")
             target = {"kind": "message", "file": reply["file"]}
             text = reply["text"]
+        elif form.get("kind") == "cycle":
+            reply = cycles.cycle(name, form.get("ts", ""))
+            if not reply:
+                raise ValueError("That cycle does not belong to this instance.")
+            target = {"kind": "cycle", "ts": reply["ts"]}
+            text = cycles.rating_text(reply)
         else:
-            raise ValueError("Choose a chat reply or a logged message.")
+            raise ValueError("Choose a chat reply, a logged message or a cycle.")
         # Serialize ratings/clears with the relay taking pending feedback.
         lock = web_chat._lock(target["chat"]) if target["kind"] == "chat" else web_chat._inst_lock(name)
         with lock:
@@ -619,7 +624,11 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
                 if reason != item["reason"]:
                     item = feedback.rate(name, login, target, item["thumb"], reason, reply["ts"], text)
         if op == "send":
-            said = web_chat.send_feedback(name, item, feedback.note(item, text))
+            delivery = item
+            if target["kind"] == "cycle":
+                delivery = {**item, "cycle_kind": reply["kind"]}
+                text = cycles.rating_text(reply, quote=True)
+            said = web_chat.send_feedback(name, delivery, feedback.note(delivery, text))
         elif op == "unpend":
             web_chat.unpend_feedback(name, item)
             said = "Feedback kept; removed from your next message."

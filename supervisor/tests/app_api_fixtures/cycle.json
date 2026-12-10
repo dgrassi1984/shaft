@@ -53,5 +53,7 @@
     },
     "next_goal": "Review"
   },
-  "at": "2026-11-03T13:58:40+01:00"
+  "at": "2026-11-03T13:58:40+01:00",
+  "rateable": true,
+  "rating": null
 }

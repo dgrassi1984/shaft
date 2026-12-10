@@ -21,6 +21,8 @@ def reply_sha(text: str) -> str:
 def key(target: dict) -> str:
     if target["kind"] == "chat":
         return f"chat:{target['chat']}:{target['k']}"
+    if target["kind"] == "cycle":
+        return f"cycle:{target['ts']}"
     return f"message:{target['file']}"
 
 
@@ -59,7 +61,8 @@ def _valid_rating(row: dict) -> bool:
         return False
     return ((target.get("kind") == "chat" and isinstance(target.get("chat"), str)
              and type(target.get("k")) is int and target["k"] >= 0)
-            or (target.get("kind") == "message" and isinstance(target.get("file"), str)))
+            or (target.get("kind") == "message" and isinstance(target.get("file"), str))
+            or (target.get("kind") == "cycle" and isinstance(target.get("ts"), str)))
 
 
 def items(instance=None) -> list[dict]:
@@ -110,14 +113,20 @@ def down_shas(instance) -> set[str]:
 
 
 def note(item, reply_text) -> str:
-    """The operator's feedback, quoting only the supervisor's recorded reply."""
+    """The operator's feedback, quoting only text from the supervisor's record."""
     target = item["target"]
     # The turn index counts the operator's turns too: the reply's time names it for both of them.
-    where = f"web chat {target['chat']}" if target["kind"] == "chat" else f"message {target['file']}"
+    subject = "reply"
+    if target["kind"] == "cycle":
+        subject = item.get("cycle_kind", "cycle")
+        ts = target["ts"]
+        where = f"memory/episodes/{ts[:10]}.jsonl, ts {ts}"
+    else:
+        where = f"web chat {target['chat']}" if target["kind"] == "chat" else f"message {target['file']}"
     up = item["thumb"] == "up"
     ending = ("This is information about what was useful to the operator. It is not a score and changes no grade."
               if up else "If it names something you got wrong, record it with record_correction.")
-    return (f"[Operator feedback: {'👍' if up else '👎'} on your reply of "
+    return (f"[Operator feedback: {'👍' if up else '👎'} on your {subject} of "
             f"{item['reply_ts'][:16].replace('T', ' ')} ({where}):\n"
             f" «{reply_text[:300]}{'…' if len(reply_text) > 300 else ''}»\n"
             f" What was {'good' if up else 'wrong'}: {_sentence(item['reason']) or 'no reason given.'}\n {ending}]")
@@ -132,8 +141,9 @@ def deliver(item, text) -> None:
     """Retry a logged delivery by rating id without creating a second inbox message."""
     from . import messages
     name, fid = item["instance"], item["id"]
+    subject = item.get("cycle_kind", "cycle") if item["target"]["kind"] == "cycle" else "reply"
     sent = messages.sent_mid(name, fid)
     file = sent["file"] if sent else messages.deliver_feedback(
-        name, text, shown=f"{'👍' if item['thumb'] == 'up' else '👎'} feedback on its reply of "
+        name, text, shown=f"{'👍' if item['thumb'] == 'up' else '👎'} feedback on its {subject} of "
                          f"{item['reply_ts'][11:16]}", mid=fid).name
     mark_sent(fid, "inbox", file)

@@ -86,13 +86,13 @@ def _when(stamp: str) -> datetime | None:
     return at.astimezone().replace(tzinfo=None) if at.tzinfo else at
 
 
-def _thumbs_down(name: str) -> dict[str, list[datetime | None]]:
+def _thumbs_down(name: str, ratings: list[dict]) -> dict[str, list[datetime | None]]:
     """reply hash -> when each 👎'd reply was said. The web stores the stripped streamed text; the episode also lost
     any leaked thinking, so a chat reply's text is hashed again after the same normalisation."""
     from . import web_chat
     down: dict[str, list[datetime | None]] = {}
-    for item in feedback.items(name):
-        if item["thumb"] != "down":
+    for item in ratings:
+        if item["thumb"] != "down" or item["target"]["kind"] == "cycle":
             continue
         shas, target = {item["reply_sha"]}, item["target"]
         if target["kind"] == "chat" and (chat := web_chat.load(target["chat"])) and chat["instance"] == name \
@@ -121,7 +121,9 @@ def build_dataset(name: str) -> tuple[Path, int]:
         if e.get("kind") == "talk" and e.get("content"):
             talks.setdefault(e["talk_id"], []).append(
                 ({"role": "user" if e["role"] == "user" else "assistant", "content": e["content"]}, e.get("ts", "")))
-    down = _thumbs_down(name)
+    ratings = feedback.items(name)
+    down = _thumbs_down(name, ratings)
+    down_cycles = {r["target"]["ts"] for r in ratings if r["thumb"] == "down" and r["target"]["kind"] == "cycle"}
     examples, cut, dropped = [], 0, 0
     for said in talks.values():
         turns = [t for t, _ in said]
@@ -135,15 +137,22 @@ def build_dataset(name: str) -> tuple[Path, int]:
             examples.append({"messages": [system, *turns]})
     print(f"Feedback: {cut} conversations cut, {dropped} turns dropped.")
     good = {j["episode_ts"] for j in metrics.judgments(name) if j["criterion_met"] == "yes"}
+    skipped = 0
     for e in eps:
-        if e.get("kind") == "live" and e["ts"] in good and e.get("finish"):
+        report = e.get("kind") == "live" and e.get("ts") in good and e.get("finish")
+        journal = e.get("kind") in ("reflect", "sleep") and e.get("content")
+        if (report or journal) and e.get("ts") in down_cycles:
+            skipped += 1
+            continue
+        if report:
             f, i = e["finish"], e["intent"]
             examples.append({"messages": [system,
                 {"role": "user", "content": f"Report on your cycle. Goal: {i['goal']}. Criterion: {i['success_criterion']}."},
                 {"role": "assistant", "content": f"{f['what_happened']}\n\nLearned: {f['learned']}"}]})
-        if e.get("kind") in ("reflect", "sleep") and e.get("content"):
+        elif journal:
             examples.append({"messages": [system, {"role": "user", "content": f"Write your {e['kind']} journal entry."},
                                           {"role": "assistant", "content": e["content"]}]})
+    print(f"Feedback: {skipped} cycle, sleep or reflection examples skipped.")
     random.Random(0).shuffle(examples)
     out = SUP_DIR / "datasets" / f"{name}-{datetime.now():%Y%m%d-%H%M%S}"
     out.mkdir(parents=True, exist_ok=True)

@@ -452,6 +452,7 @@ class CyclesTest(AppTest):
         self.assertIsNone(days["next"])
         rows = days["days"][0]["rows"]
         self.assertEqual([r["kind"] for r in rows], ["sleep", "cycle", "cycle"])
+        self.assertEqual([(r["rateable"], r["rating"]) for r in rows], [(True, None)] * 3)
         self.assertEqual((rows[2]["claim"], rows[2]["verdict"]), ("yes", "partial"))
         self.assertEqual(rows[2]["id"], "2026-11-03T13:58:40")
         self.assertEqual(rows[2]["at"], app_api.stamp(rows[2]["id"]))
@@ -459,6 +460,7 @@ class CyclesTest(AppTest):
         self.assertNotIn("where", detail)
         self.assertEqual(detail["id"], "2026-11-03T13:58:40")
         self.assertEqual(detail["at"], app_api.stamp(detail["id"]))
+        self.assertEqual((detail["rateable"], detail["rating"]), (True, None))
         self.assertEqual(detail["planned"]["predictions"], ["It passes"])
         self.assertEqual(detail["planned"]["attention"], ["source: report; why: check totals"])
         self.assertEqual(detail["result"]["surprises"], ["expected: ten; observed: eleven; so what: recount"])
@@ -473,6 +475,81 @@ class CyclesTest(AppTest):
         self.assertEqual(len(self.get("/app/v1/cycles/wisp?filter=short")["days"][0]["rows"]), 2)
         self.assertEqual(self.get("/app/v1/cycles/wisp?before=2026-11-02")["days"], [])
         self.assertEqual(len(self.get("/app/v1/cycles/wisp?before=2026-11-03")["days"]), 1)
+
+    def test_cycle_feedback_changes_the_list_and_detail_etags_and_web_thumbs(self):
+        ts = "2026-11-03T13:58:40"
+        path = "/app/v1/cycles/wisp"
+        urls = (path, f"{path}/{ts}")
+        etags = {url: self.api(url).headers["ETag"] for url in urls}
+        cookie = self.paired()
+        web_urls = ("/i/wisp/transcripts", f"/i/wisp/transcripts?ts={ts}")
+        route = "/app/v1/feedback/wisp"
+        for op in ("rate", "send", "clear"):
+            if op == "rate":
+                fields = {"kind": "cycle", "ts": ts, "thumb": "down", "reason": "Check the totals"}
+            else:
+                fields = {"id": fid}
+            result = self.get(route, method="POST", data={"op": op, **fields})
+            fid = result["id"]
+            expected = None
+            if op != "clear":
+                sent = feedback.items("wisp")[0]["sent"]
+                if op == "send":
+                    self.assertEqual(sent["via"], "inbox")
+                    sent = {**sent, "ts": app_api.stamp(sent["ts"])}
+                else:
+                    self.assertIsNone(sent)
+                expected = {"id": fid, "thumb": "down", "reason": "Check the totals", "sent": sent, "pending": False}
+            self.assertEqual(result["rating"], expected)
+            for url in urls:
+                res = self.api(url, headers={"if-none-match": etags[url]})
+                self.assertEqual(res.status, 200, res.body)
+                self.assertNotEqual(res.headers["ETag"], etags[url])
+                etags[url] = res.headers["ETag"]
+                payload = json.loads(res.body)
+                row = next(r for r in payload["days"][0]["rows"] if r["id"] == ts) if url == path else payload
+                self.assertEqual((row["rateable"], row["rating"]), (True, expected))
+            for url in web_urls:
+                res = self.req(url, cookie=cookie)
+                self.assertEqual(res.status, 200, res.body)
+                thumb = b'data-thumb="down" aria-pressed="true"'
+                if op == "clear":
+                    self.assertNotIn(thumb, res.body)
+                else:
+                    self.assertIn(thumb, res.body)
+                    self.assertIn(f'data-feedback-id="{fid}"'.encode(), res.body)
+                if op == "send":
+                    self.assertRegex(res.body, rb"sent <time[^>]*>\d\d:\d\d</time>")
+                if op == "rate":
+                    self.assertIn(b"data-feedback-send", res.body)
+
+    def test_sleep_and_reflection_feedback_names_the_record_and_quotes_its_content(self):
+        day = self.inst / "wisp/memory/episodes/2026-11-03.jsonl"
+        reflection_ts = "2026-11-03T16:00:00"
+        with day.open("a") as f:
+            f.write(json.dumps({"kind": "reflect", "ts": reflection_ts, "content": "Reconsidered the plan"}) + "\n")
+        route = "/app/v1/feedback/wisp"
+        cookie = self.paired()
+        listing = self.req("/i/wisp/transcripts", cookie=cookie)
+        self.assertEqual(listing.status, 200, listing.body)
+        self.assertEqual(listing.body.count(b"data-feedback-target="), 4)
+        for kind, ts, content in (("sleep", "2026-11-03T15:00:00", "Rested"),
+                                  ("reflection", reflection_ts, "Reconsidered the plan")):
+            with self.subTest(kind=kind):
+                detail = self.req(f"/i/wisp/transcripts?ts={ts}", cookie=cookie)
+                self.assertEqual(detail.status, 200, detail.body)
+                self.assertIn(f'data-feedback-target="{{&quot;kind&quot;: &quot;cycle&quot;, '
+                              f'&quot;ts&quot;: &quot;{ts}&quot;}}"'.encode(), detail.body)
+                result = self.get(route, method="POST", data={"op": "rate", "kind": "cycle", "ts": ts, "thumb": "up"})
+                fid = result["id"]
+                self.get(route, method="POST", data={"op": "send", "id": fid})
+                logged = messages.sent_mid("wisp", fid)
+                self.assertIn(f"on your {kind} of {ts[:16].replace('T', ' ')}", logged["text"])
+                self.assertIn(f"«{content}»", logged["text"])
+                self.assertEqual(logged["shown"], f"👍 feedback on its {kind} of {ts[11:16]}")
+        for ts in ("2026-11-03T00:00:00", "../2026-11-03"):
+            res = self.api(route, "POST", {"op": "rate", "kind": "cycle", "ts": ts, "thumb": "up"})
+            self.assertEqual(self.error(res, 409, "refused")["message"], "That cycle does not belong to this instance.")
 
     def test_a_repeated_etag_is_a_304(self):
         for path in ("/app/v1/plan/wisp", "/app/v1/cycles/wisp",
