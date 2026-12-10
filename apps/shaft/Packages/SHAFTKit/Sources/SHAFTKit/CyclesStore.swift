@@ -19,10 +19,18 @@ public final class CyclesStore {
     public private(set) var detailLoading = false
     public private(set) var detailError: APIError?
     public private(set) var ratingError: APIError?
-    /// What the server said of the last thumb ("Feedback kept."), until shown.
+    /// What the server said of the last feedback action, until shown.
     public private(set) var ratingSaid: String?
     public private(set) var filter = ""
     public private(set) var judgeError = ""
+
+    private struct FeedbackDraft {
+        var text: String
+        var mid: String?
+    }
+
+    private var feedbackDrafts: [String: FeedbackDraft] = [:]
+    public private(set) var sendingFeedback = false
 
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var planETag: String?
@@ -144,6 +152,35 @@ public final class CyclesStore {
             if open?.id == ts, let saved = savedRatings[ts], saved.revision > requestedRatingRevision { return }
             if open?.id == ts { open = nil }   // a kept store must not show the last copy over the failure
             detailError = apiError
+        }
+    }
+
+    public func feedbackText(for page: String) -> String { feedbackDrafts[page]?.text ?? "" }
+
+    public func setFeedbackText(_ text: String, for page: String) {
+        guard !sendingFeedback else { return }
+        guard feedbackText(for: page) != text else { return }
+        // Changed words are a new message: under the id of a send that failed on the way back they would be dropped.
+        feedbackDrafts[page] = FeedbackDraft(text: text)
+    }
+
+    public func sendFeedback(page: String, quote: String, cid: String?) async {
+        guard !sendingFeedback, var draft = feedbackDrafts[page] else { return }
+        let answer = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty else { return }
+        let mid = draft.mid ?? OutgoingMessage.newMid()
+        draft.mid = mid
+        feedbackDrafts[page] = draft
+        sendingFeedback = true
+        defer { sendingFeedback = false }
+        do {
+            let message = OutgoingMessage(mid: mid, text: "", mode: .background,
+                                          quotes: [Quote(quote: quote, answer: answer)], cid: cid)
+            let response = try await client.send(instance, message)
+            feedbackDrafts[page] = nil
+            (ratingError, ratingSaid) = (nil, response.said)
+        } catch {
+            if let error = APIError.from(error) { (ratingError, ratingSaid) = (error, nil) }
         }
     }
 

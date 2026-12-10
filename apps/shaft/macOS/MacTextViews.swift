@@ -272,7 +272,7 @@ struct SelectableTextView: NSViewRepresentable {
     let text: String
     @Binding var selection: NSRange
     var quoteTitle: String
-    var onQuote: (String) -> Void
+    var onQuote: ((String) -> Void)?
     var onComment: ((String, NSRange) -> Void)?
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -324,14 +324,18 @@ struct SelectableTextView: NSViewRepresentable {
             let range = view.selectedRange()
             guard range.length > 0 else { return menu }
             let selected = (view.string as NSString).substring(with: range)
-            var mine = [MenuAction.item(parent.quoteTitle, symbol: "arrowshape.turn.up.left") { [weak self] in
-                self?.parent.onQuote(selected)
-            }]
+            var mine: [NSMenuItem] = []
+            if parent.onQuote != nil {
+                mine.append(MenuAction.item(parent.quoteTitle, symbol: "arrowshape.turn.up.left") { [weak self] in
+                    self?.parent.onQuote?(selected)
+                })
+            }
             if let comment = parent.onComment {
                 mine.append(MenuAction.item(String(localized: "Comment"), symbol: "text.bubble") {
                     comment(selected, range)
                 })
             }
+            guard !mine.isEmpty else { return menu }
             for (index, item) in mine.enumerated() { menu.insertItem(item, at: index) }
             menu.insertItem(.separator(), at: mine.count)
             return menu

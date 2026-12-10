@@ -821,6 +821,11 @@ public struct Quote: Codable, Sendable, Equatable, Hashable {
     public var answer: String
     public var doc: String
 
+    public static func selectionText(_ passage: String, source: String) -> String {
+        let text = passage.trimmingCharacters(in: .whitespacesAndNewlines)
+        return source.isEmpty || text.isEmpty ? text : source + "\n" + text
+    }
+
     public init(quote: String, answer: String = "", doc: String = "") {
         self.quote = quote
         self.answer = answer

@@ -63,6 +63,64 @@ public enum CycleOutcome: Equatable, Sendable {
 
 /// Plain words for the Cycles panel's header lines, shared so the apps and their tests say the same thing.
 public enum CycleWords {
+    public static func episode(_ detail: CycleDetail) -> String {
+        let stamp = detail.id.prefix(16).replacingOccurrences(of: "T", with: " ")
+        return "\(detail.kind) of \(stamp)"
+    }
+
+    public static func feedbackQuote(_ detail: CycleDetail) -> String {
+        let goal = (detail.planned?.goal ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return "About your \(episode(detail))" + (goal.isEmpty ? "" : ": " + String(goal.prefix(200)))
+    }
+
+    public static func readable(_ detail: CycleDetail) -> String {
+        guard detail.kind == "cycle" else { return RenderedText.plain(detail.content ?? "nothing recorded") }
+        let judge = detail.result?.judgeError.isEmpty == true ? detail.result?.judge : nil
+        let first = judge?.firstError?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reasoning = judge?.reasoning?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstError = first.flatMap { $0.isEmpty || $0 == reasoning ? nil : "First error: \($0)" }
+        return sections([
+            ("Goal", [detail.planned?.goal ?? "No goal recorded"]),
+            ("What happened", [detail.did.whatHappened]),
+            ("Why, says the judge", [reasoning, firstError]),
+            ("Then", [detail.left?.nextAction?.action]),
+            ("Predictions", detail.planned?.predictions ?? []),
+            ("Surprises", detail.result?.surprises ?? []),
+            ("Doubts", detail.result?.doubts ?? []),
+            ("Unfinished", detail.left?.unfinished ?? []),
+        ])
+    }
+
+    public static func readable(_ plan: CyclePlan) -> String {
+        let tasks = switch plan.queue.state {
+        case "none": ["no task queue"]
+        case "unreadable": [plan.queue.error]
+        default: plan.queue.rows.isEmpty ? ["no open tasks"] : plan.queue.rows.map(\.task)
+        }
+        let goals = plan.goalsError.isEmpty ? plan.goals : plan.goalsError
+        let improvement = plan.improvementError.isEmpty ? plan.improvement?.text : plan.improvementError
+        return sections([
+            ("Left unfinished", plan.unfinished.isEmpty ? ["nothing recorded"] : plan.unfinished),
+            ("Its next step", [plan.nextStep?.action, plan.nextStep?.reviseIf.flatMap {
+                $0.isEmpty ? nil : "Revise if: \($0)"
+            }]),
+            ("Task queue", tasks),
+            ("Goals", [goals.isEmpty ? "nothing recorded" : goals]),
+            ("Improvement plan", [improvement ?? "no improvement plan recorded"]),
+        ])
+    }
+
+    private static func sections(_ parts: [(String, [String?])]) -> String {
+        parts.compactMap { title, values in
+            let lines = values.compactMap { value -> String? in
+                guard let value else { return nil }
+                let plain = RenderedText.plain(value).trimmingCharacters(in: .whitespacesAndNewlines)
+                return plain.isEmpty ? nil : plain
+            }
+            return lines.isEmpty ? nil : ([title] + lines).joined(separator: "\n")
+        }.joined(separator: "\n\n")
+    }
+
     /// "Today", "Yesterday", or "Fri 28 Nov" for a plain server date (`YYYY-MM-DD`), read without a time zone shift.
     public static func day(_ date: String, today: Date = Date(), calendar: Calendar = .current) -> String {
         let parser = DateFormatter()
