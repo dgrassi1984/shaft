@@ -1887,7 +1887,7 @@ class Handler(BaseHTTPRequestHandler):
         chunk = method == "PUT" and re.fullmatch("/app/v1" + meetings.CHUNK_ROUTE, self.path.partition("?")[0])
         raw_length = self.headers.get("Content-Length")
         if chunk:
-            limit = meetings.CHUNK_SIZE + 65_536
+            limit = meetings.MAX_CHUNK_SIZE + 65_536
             # The route reads the stream after authentication. Close even if it refuses before reading.
             self.close_connection = True
         if chunk and (self.headers.get("Transfer-Encoding") is not None
