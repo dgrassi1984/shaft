@@ -210,6 +210,9 @@ with the transition under way; read them, with the transitions' own times, on an
 /usr/bin/log show --last 1h --predicate 'subsystem == "SHAFT" AND (category == "Hitches" OR category == "Transitions")'
 ```
 
+`SHAFT_DEV_SAVE_DIR=<folder>` writes what an artifact's Download and a deck's Export make straight to that folder, with no
+save panel. The driver's `webjs <script>` step runs script in the window's web view (a window that is not in front gives
+its page no clicks).
 `SHAFT_DEV_FRAMES=<file>` adds a line per second of frames drawn and frames late (`Shared/Support/FrameMeter.swift`).
 
 A chat that opens blank until scrolled: run `DevServer/mac-feed-blank.drive` on that seed; its `feedgeom` lines log

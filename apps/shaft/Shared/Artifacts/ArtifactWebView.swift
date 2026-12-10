@@ -651,13 +651,13 @@ private enum DeckRenderError: LocalizedError {
 }
 
 #if os(macOS)
-@MainActor
-private final class DeckPrintDelegate: NSObject {
+/// AppKit calls `finished` on the print operation's own thread: on the main actor it stopped the app (2026-12-10).
+private final class DeckPrintDelegate: NSObject, Sendable {
     private let continuation: CheckedContinuation<Bool, Never>
 
     init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
 
-    @objc func finished(_ operation: NSPrintOperation, success: Bool, context: UnsafeMutableRawPointer?) {
+    @objc nonisolated func finished(_ operation: NSPrintOperation, success: Bool, context: UnsafeMutableRawPointer?) {
         guard let context else { return }
         let retained = Unmanaged<DeckPrintDelegate>.fromOpaque(context).takeRetainedValue()
         retained.continuation.resume(returning: success)
