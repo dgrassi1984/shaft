@@ -12,10 +12,7 @@ struct SHAFTApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AppTheme.storageKey) private var rawTheme = AppTheme.system.rawValue
 
-    private var meetingClient: APIClient? {
-        guard let session = delegate.model.session, !session.isDemo else { return nil }
-        return session.store?.client
-    }
+    private var meetingClient: APIClient? { delegate.meetingClient }
 
     var body: some Scene {
         WindowGroup {
@@ -78,21 +75,37 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 guard let session = model.session, !session.isDemo, session.store?.client != nil else {
                     return "Recording stopped. Pair with SHAFT to send it."
                 }
-                if !meetings.uploadsInForeground { return "Recording stopped. Open SHAFT to send it." }
                 return "Recording stopped. Upload queued."
             })
         AppDependencyManager.shared.add(dependency: meetingActions)
         SystemMeetingActivity.endOrphans()          // a meeting's activity left by a crash: no recording runs now
     }
 
-    lazy var meetings = IOSMeetingRecorder(audio: SystemMeetingAudio(), audioUse: .shared,
-                                           device: { UIDevice.current.name }, startActivity: SystemMeetingActivity.start)
+    lazy var meetings = IOSMeetingRecorder(
+        audio: SystemMeetingAudio(settings: IOSMeetingRecorder.recordingSettings), audioUse: .shared,
+        device: { UIDevice.current.name },
+        transfer: meetingTransfer,
+        holdAwake: {
+            let task = BackgroundTask(name: "Meeting upload")
+            return { task.end() }
+        },
+        startActivity: SystemMeetingActivity.start)
+    private let meetingTransfer = MeetingTransfer(configuration: MeetingTransfer.background(identifier: AppDelegate.uploads))
+    /// The background URL session the recordings' chunks go through.
+    private static let uploads = (Bundle.main.bundleIdentifier ?? "shaft") + ".meeting-uploads"
+    var meetingClient: APIClient? {
+        guard let session = model.session, !session.isDemo else { return nil }
+        return session.store?.client
+    }
     lazy var locationSharing = LocationSharing { [weak self] in
         guard let session = self?.model.session, session.isPaired, !session.isDemo else { return nil }
         return session.store?.client
     }
     /// The Apple Watch app's way to the server (it has none of its own).
-    private lazy var watch = WatchRelay(model: model)
+    private lazy var watch = WatchRelay(model: model, meetings: meetings) { [weak self] in
+        guard let self, let client = meetingClient else { return }   // sent once SHAFT is paired
+        await meetings.upload(client: client)
+    }
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -125,6 +138,25 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             if await model.requestNotifications() { application.registerForRemoteNotifications() }
         }
         return true
+    }
+
+    /// iOS sent the last chunk of a recording while the app was suspended or ended, and woke it: finish the meeting.
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        guard identifier == Self.uploads else { return completionHandler() }
+        var done: (() -> Void)? = completionHandler
+        let task = BackgroundTask(name: "Meeting upload finished")
+        task.onExpiration = {
+            done?()
+            done = nil
+        }
+        Task {
+            await meetingTransfer.deliverEvents()
+            if let client = meetingClient { await meetings.upload(client: client) }
+            done?()
+            done = nil
+            task.end()
+        }
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {

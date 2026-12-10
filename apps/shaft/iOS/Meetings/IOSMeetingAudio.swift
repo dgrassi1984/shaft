@@ -1,5 +1,9 @@
 import AVFoundation
+#if os(watchOS)
+import WatchKit
+#else
 import UIKit
+#endif
 
 enum IOSMeetingAudioEvent: Sendable {
     case interrupted
@@ -35,7 +39,10 @@ final class SystemMeetingAudio: NSObject, IOSMeetingAudio, AVAudioRecorderDelega
     private var inputName: String { session.currentRoute.inputs.first?.portName ?? "Microphone" }
     private var previousCategory: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
 
-    override init() {
+    private let settings: [String: Any]
+
+    init(settings: [String: Any]) {
+        self.settings = settings
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(interruption(_:)),
                                                name: AVAudioSession.interruptionNotification, object: nil)
@@ -50,16 +57,19 @@ final class SystemMeetingAudio: NSObject, IOSMeetingAudio, AVAudioRecorderDelega
     }
 
     func start(at url: URL) throws -> String {
-        guard UIApplication.shared.applicationState != .background else {
-            throw CaptureError.background
-        }
+        #if os(watchOS)
+        let inBackground = WKApplication.shared().applicationState == .background
+        #else
+        let inBackground = UIApplication.shared.applicationState == .background
+        #endif
+        guard !inBackground else { throw CaptureError.background }
         previousCategory = (session.category, session.mode, session.categoryOptions)
         try session.setCategory(.record, mode: .measurement)
         try session.setActive(true)
-        // IMA4 in CAF: fixed-size packets and no index written at the end, so a recording cut short by iOS ending the
-        // app stays readable up to its last packet. AAC in .m4a is unreadable without the index written on close
-        // (2026-11-26: "Recording damaged"). 24 kHz mono, about 0.7 MB a minute; transcription uses 16 kHz.
-        let audio = try AVAudioRecorder(url: url, settings: IOSMeetingRecorder.recordingSettings)
+        // IMA4 in CAF: fixed-size packets and no index written at the end, so audio stays readable up to its last
+        // packet if the system ends the app. AAC in .m4a is unreadable without the index written on close
+        // (2026-11-26: "Recording damaged").
+        let audio = try AVAudioRecorder(url: url, settings: settings)
         audio.delegate = self
         audio.isMeteringEnabled = true
         recorder = audio
