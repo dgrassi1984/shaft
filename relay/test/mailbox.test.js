@@ -385,8 +385,10 @@ test('production /i uses an offline, click-only fragment handoff and ignores tes
   assert.equal(r.status, 200)
   const html = await r.text()
   const script = /<script>([\s\S]+)<\/script>/.exec(html)[1]
+  const style = /<style>([\s\S]+)<\/style>/.exec(html)[1]
   assert.equal(r.headers.get('content-security-policy'), "default-src 'none'; script-src 'sha256-" +
-    sha(script).toString('base64') + "'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+    sha(script).toString('base64') + "'; style-src 'sha256-" + sha(style).toString('base64') +
+    "'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
   assert.doesNotMatch(html, /\b(?:src|href)="/)
   const location = { hash: '#abc_123' }
   let click
@@ -399,4 +401,13 @@ test('production /i uses an offline, click-only fragment handoff and ignores tes
   assert.equal(location.href, undefined)
   click()
   assert.equal(location.href, 'shaft://invite#abc_123')
+
+  assert.match(html, /id="incomplete" hidden>This invitation link is incomplete\./)
+  const elements = { button: { disabled: true }, '#incomplete': { hidden: true }, '#handoff': { hidden: false } }
+  const missing = { hash: '' }
+  runInNewContext(script, { location: missing, document: { querySelector: selector => elements[selector] } })
+  assert.equal(elements.button.disabled, true)
+  assert.equal(elements['#incomplete'].hidden, false)
+  assert.equal(elements['#handoff'].hidden, true)
+  assert.equal(missing.href, undefined)
 })

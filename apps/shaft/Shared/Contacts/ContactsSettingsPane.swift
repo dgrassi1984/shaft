@@ -24,7 +24,7 @@ final class ContactsStore {
     var pollInterval: Duration? {
         if response?.contacts.contains(where: { $0.state.isPairing }) == true { return .seconds(3) }
         if response?.settingUp == true { return .seconds(1) }
-        return nil
+        return .seconds(30)
     }
 
     func refresh() async {
@@ -126,17 +126,29 @@ struct ContactsSettingsPane: View {
 
     private var pane: some View {
         Group {
-            Section("Contacts") {
-                if let response = store.response {
+            if let response = store.response {
+                Section {
                     Toggle("Stop All", isOn: Binding(get: { response.stopped }, set: { stopped in
                         Task { await store.apply { try await $0.stopContacts(stopped) } }
                     }))
                     .disabled(store.busy || isDemo)
+                } header: {
+                    Text("Contacts")
+                } footer: {
+                    Text("This puts every contact on hold. Nothing is sent or received until you switch it off.")
+                        .foregroundStyle(Color.textSecondary)
+                }
+                .listRowBackground(Color.elevated)
+            }
+
+            Section {
+                if let response = store.response {
                     if !response.ready {
                         ContactSetupRows(store: store)
                     }
                     if response.contacts.isEmpty {
-                        Text("No contacts yet.").foregroundStyle(Color.textSecondary)
+                        Text("A contact connects your instance to another person's instance on their own Mac.")
+                            .foregroundStyle(Color.textSecondary)
                     }
                     ForEach(response.contacts) { contact in
                         Button {
@@ -169,6 +181,8 @@ struct ContactsSettingsPane: View {
                 if route == nil, let error = store.actionError {
                     Text(error).foregroundStyle(Color.warning)
                 }
+            } header: {
+                if store.response == nil { Text("Contacts") }
             }
             .listRowBackground(Color.elevated)
 
@@ -211,6 +225,8 @@ struct ContactSetupRows: View {
         if store.response?.settingUp == true {
             ProgressView("Setting up Contacts…")
         } else {
+            Text("Contacts needs an encryption library on the server. Installing it takes a few seconds.")
+                .foregroundStyle(Color.textSecondary)
             Button("Set Up") { Task { await store.apply { try await $0.setupContacts() } } }
                 .disabled(store.busy)
         }

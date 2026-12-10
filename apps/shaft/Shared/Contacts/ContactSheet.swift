@@ -38,11 +38,18 @@ struct ContactSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { show(nil) }.disabled(store.busy)
+                    Button(dismissLabel) { show(nil) }.disabled(store.busy)
                 }
             }
         }
         .sheetFrame(minWidth: 360, minHeight: 380)
+    }
+
+    private var dismissLabel: LocalizedStringKey {
+        switch route {
+        case .contact: "Done"
+        case .invite, .paste, .accept: "Cancel"
+        }
     }
 
     private var title: LocalizedStringKey {
@@ -106,20 +113,42 @@ struct ContactFields {
 struct ContactFieldsSection: View {
     @Binding var fields: ContactFields
     let instances: [String]
+    var isInvitation = false
 
     var body: some View {
         Section {
-            TextField("Name", text: $fields.name)
-            Picker("Instance", selection: $fields.instance) {
+            if isInvitation {
+                LabeledContent("Contact's Name") {
+                    TextField("Contact's Name", text: $fields.name, prompt: Text(verbatim: ""))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                }
+            } else {
+                TextField("Name", text: $fields.name)
+            }
+            Picker(isInvitation ? LocalizedStringKey("Your Instance") : "Instance", selection: $fields.instance) {
                 Text("Choose an Instance").tag("")
                 if !fields.instance.isEmpty, !instances.contains(fields.instance) {
                     Text(fields.instance).tag(fields.instance)
                 }
                 ForEach(instances, id: \.self) { Text($0).tag($0) }
             }
-            TextField("What the contact may know", text: $fields.card, axis: .vertical)
-                .lineLimit(3...8)
+            if isInvitation {
+                VStack(alignment: .leading, spacing: Design.Space.s4) {
+                    Text("What They May Know").accessibilityHidden(true)
+                    TextField("What They May Know", text: $fields.card, prompt: Text(verbatim: ""), axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(3...8)
+                }
+            } else {
+                TextField("What the contact may know", text: $fields.card, axis: .vertical)
+                    .lineLimit(3...8)
+            }
         } footer: {
+            if isInvitation {
+                Text("Replies to this contact draw only on this text and what you two have already written. Leave out anything you would not tell them.")
+                    .foregroundStyle(Color.textSecondary)
+            }
             if fields.trimmedName.unicodeScalars.count > 60 {
                 Text("Use up to 60 characters for the name.").foregroundStyle(Color.warning)
             }
@@ -141,9 +170,21 @@ private struct CreateContactInvitation: View {
 
     var body: some View {
         Group {
-            ContactFieldsSection(fields: $fields, instances: instances)
+            ContactFieldsSection(fields: $fields, instances: instances, isInvitation: true)
             Section {
-                TextField("How you introduce yourself", text: $introduction)
+                LabeledContent("Your Name") {
+                    TextField("Your Name", text: $introduction, prompt: Text(verbatim: ""))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                }
+            } footer: {
+                Text("Shown to them in the invitation.").foregroundStyle(Color.textSecondary)
+                if introduction.unicodeScalars.count > 60 {
+                    Text("Use up to 60 characters for your name.").foregroundStyle(Color.warning)
+                }
+            }
+            .listRowBackground(Color.elevated)
+            Section {
                 Button("Create Invitation") {
                     Task {
                         let from = introduction.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,10 +197,6 @@ private struct CreateContactInvitation: View {
                 }
                 .disabled(!fields.isValid || introduction.unicodeScalars.count > 60 || store.busy
                           || store.response?.canInvite != true || isDemo)
-            } footer: {
-                if introduction.unicodeScalars.count > 60 {
-                    Text("Use up to 60 characters for the introduction.").foregroundStyle(Color.warning)
-                }
             }
             .listRowBackground(Color.elevated)
         }
@@ -185,6 +222,8 @@ private struct AcceptContactInvitation: View {
                     let from = preview.from.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Someone")
                     Text("\(from) says they want to connect.")
                     Text("Not Verified").foregroundStyle(Color.warning)
+                    Text("The code you compare next verifies who sent the invitation.")
+                        .foregroundStyle(Color.textSecondary)
                     LabeledContent("Mailbox", value: URLComponents(string: preview.mailbox)?.host ?? preview.mailbox)
                 } else if store.response?.ready == false {
                     ContactSetupRows(store: store)
@@ -199,7 +238,7 @@ private struct AcceptContactInvitation: View {
             }
             .listRowBackground(Color.elevated)
             if preview != nil {
-                ContactFieldsSection(fields: $fields, instances: instances)
+                ContactFieldsSection(fields: $fields, instances: instances, isInvitation: true)
             }
             Section {
                 if preview != nil {
@@ -227,6 +266,7 @@ private struct AcceptContactInvitation: View {
                 let answer = try await store.client.openContactInvitation(link)
                 try Task.checkCancellation()
                 preview = answer.invitation
+                if fields.name.isEmpty, let from = answer.invitation?.from { fields.name = from }
                 if preview == nil { previewError = String(localized: "The server did not return an invitation.") }
             } catch {
                 if !Task.isCancelled {

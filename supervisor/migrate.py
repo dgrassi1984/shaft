@@ -871,7 +871,8 @@ def _copy(mig: _Mig) -> None:
     r = runner.ssh(f"mkdir -p {shlex.quote(dest + '/.supervisor/migration/incoming')}", host=host)
     if r.returncode:
         raise Stop(f"cannot create the incoming marker on {host}: {_out(r)}")
-    excludes = ["/.venv-ui", "/.venv-bonsai", "/.venv-ft", "/.venv-listen", "/.browsers", "/.browsers.new", "/.browsers.old",
+    excludes = ["/.venv-ui", "/.venv-bonsai", "/.venv-ft", "/.venv-listen", "/.venv-contacts",
+                "/.browsers", "/.browsers.new", "/.browsers.old",
                 "/.supervisor/migration/incoming", "/.supervisor/migration/source-state.json"]
     r = runner.rsync(["-a", "--delete", "--stats", *[f"--exclude={e}" for e in excludes]],
                      str(core.PROJECT) + "/", _remote_spec(host, dest + "/"))
@@ -939,7 +940,8 @@ def _copy_commands(mig: _Mig) -> list[str]:
     dest = _dest(mig.runner, mig.host)
     host = mig.host
     excludes = " ".join(f"--exclude={e}" for e in
-                        ["/.venv-ui", "/.venv-bonsai", "/.venv-ft", "/.venv-listen", "/.browsers", "/.browsers.new", "/.browsers.old",
+                        ["/.venv-ui", "/.venv-bonsai", "/.venv-ft", "/.venv-listen", "/.venv-contacts",
+                         "/.browsers", "/.browsers.new", "/.browsers.old",
                          "/.supervisor/migration/incoming", "/.supervisor/migration/source-state.json"])
     lines = [f"rsync -a --delete --stats {excludes} {core.PROJECT}/ {host}:{dest}/"]
     if (core.HOME / "Library" / "Application Support" / "SHAFT").is_dir():

@@ -282,17 +282,19 @@ class CopyTest(MigCase):
                 mock.patch.object(migrate, "_dest", return_value="/new/home/project"), \
                 mock.patch.object(core, "instance_names", return_value=[]):
             migrate._copy(m)
+            preview = migrate._copy_commands(m)[0].split()
         mkdir = next(c for c in self.runner.calls if c[0] == "ssh")
         self.assertEqual(mkdir[-1], "mkdir -p /new/home/project/.supervisor/migration/incoming")
         project_rsync = next(c for c in self.runner.calls if c[0] == "rsync" and "--delete" in c)
         self.assertIn("--delete", project_rsync)
         self.assertIn("--stats", project_rsync)
         for e in ("--exclude=/.venv-ui", "--exclude=/.venv-bonsai", "--exclude=/.venv-ft", "--exclude=/.venv-listen",
-                  "--exclude=/.browsers",
+                  "--exclude=/.venv-contacts", "--exclude=/.browsers",
                   "--exclude=/.browsers.new", "--exclude=/.browsers.old",
                   "--exclude=/.supervisor/migration/incoming",
                   "--exclude=/.supervisor/migration/source-state.json"):
             self.assertIn(e, project_rsync)
+            self.assertIn(e, preview)
         self.assertEqual(project_rsync[-2], str(self.project) + "/")
         self.assertEqual(project_rsync[-1], "new:/new/home/project/")
 
