@@ -1,17 +1,15 @@
 """Issue #21: run the shipped composer in Node with a stub page."""
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import unittest
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
-NODE = shutil.which("node")
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class ComposerJsTest(unittest.TestCase):
     def run_composer(self, scenario):
         script = r"""

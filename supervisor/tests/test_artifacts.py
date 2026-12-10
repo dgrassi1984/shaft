@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ from unittest import mock
 from urllib.parse import urlencode
 
 from supervisor import artifacts, web
+from supervisor.tests.node_helpers import NODE, requires_node
 from supervisor.web import Request
 
 
@@ -27,6 +29,14 @@ class ArtifactsTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(artifacts._cache.clear)
+
+    def test_2026_12_10_popout_browser_test_skips_when_node_is_missing(self):
+        test = f"{__name__}.RoutesTest.test_popout_uses_per_instance_windows_and_leaves_blocked_clicks_to_the_link"
+        out = subprocess.run([sys.executable, "-E", "-s", "-m", "unittest", "-v", test],
+                             cwd=Path(__file__).resolve().parents[2], env={**os.environ, "PATH": str(self.base)},
+                             capture_output=True, text=True, timeout=10)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("skipped 'node is not installed'", out.stderr)
 
     def put(self, slug: str, **files: str) -> Path:
         d = self.root / "notes" / "artifacts" / slug
@@ -360,7 +370,7 @@ class RoutesTest(test_app_api.AppTest):
         again = self.req(url, cookie=self.cookie, headers={"if-none-match": gone.headers["ETag"]})
         self.assertEqual(again.status, 304)
 
-    @unittest.skipUnless(shutil.which("node"), "requires Node to exercise the frame swap")
+    @requires_node
     def test_the_browser_keeps_the_mounted_frame_and_reveals_the_deletion_warning(self):
         js = (Path(web.__file__).parent / "web_static" / "web.js").read_text()
         swap = js[js.index("  function swapArtifactFrame("):js.index("  const artifactSeen")]
@@ -389,10 +399,12 @@ assert.equal(part.childNodes[0], frame);
 assert.equal(last.hidden, false);
 assert.equal(inserted, true);
 """
-        result = subprocess.run(["node"], input=script, text=True, capture_output=True, check=False, timeout=5)
+        result = subprocess.run([NODE], input=script, text=True, capture_output=True, check=False, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @requires_node
     def test_popout_uses_per_instance_windows_and_leaves_blocked_clicks_to_the_link(self):
+        """2026-12-10: the gate failed to start this browser test on a Mac without Node."""
         js = Path(web.__file__).parent / "web_static" / "web.js"
         script = r"""
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
@@ -433,7 +445,7 @@ async function click(href, popout = "", blocked = false) {
   }
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """
-        result = subprocess.run(["node", "-e", script, str(js)], text=True, capture_output=True, timeout=5)
+        result = subprocess.run([NODE, "-e", script, str(js)], text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_the_web_comment_form_target_round_trips_without_an_anchor(self):

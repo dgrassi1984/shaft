@@ -3,16 +3,14 @@ comments.js and service worker, run in Node against stub pages. Each test names 
 that had it. The server halves are in test_web_review_fixes.py."""
 import json
 import re
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
 from supervisor import web_pages
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
-NODE = shutil.which("node")
 STATIC = Path(__file__).resolve().parents[1] / "web_static"
 JS = (STATIC / "web.js").read_text()
 CSS = (STATIC / "web.css").read_text()
@@ -35,7 +33,7 @@ def node(script: str, *args: str) -> None:
 PRELUDE = 'const assert = require("node:assert/strict"), vm = require("node:vm"), fs = require("node:fs");\n'
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class ReplyFromDocumentTest(unittest.TestCase):
     def test_w2_reply_from_a_document_sheet_closes_it_before_quoting(self):
         """W2: ↩ Reply on text selected in the phone's documents sheet (or full screen) quoted into the composer behind
@@ -61,7 +59,7 @@ quoteSelection(); assert.deepEqual(calls, ["quote:t:"]);                        
 """)
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class KeyboardTest(unittest.TestCase):
     def test_w3_the_sheets_cover_only_what_the_keyboard_leaves(self):
         """W3: the documents sheet and the comment box were fixed with inset 0 / bottom 0, so the iOS keyboard covered
@@ -101,7 +99,7 @@ console.log(JSON.stringify([closed, props]));
         self.assertIn('window.visualViewport.addEventListener("scroll", fitViewport)', JS)
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class ClosedEditorTest(unittest.TestCase):
     def test_w4_an_unchanged_editor_in_a_closed_sheet_no_longer_freezes_the_documents(self):
         """W4: closing the sheet while editing left .editing in the hidden view; busyIn counted it, so #docs never
@@ -132,7 +130,7 @@ dirty = true; showDocs(false); assert.deepEqual(closed, [false], "with changes: 
 """)
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class OnScreenTest(unittest.TestCase):
     def test_seen_means_its_start_is_in_view_or_it_fills_the_view(self):
         """Grok review of 8735c62 (S3): onScreen() took a 1 px peek for seen, unlike its comment. Seen: the item's top
@@ -149,7 +147,7 @@ console.log(JSON.stringify([[120, 300], [499, 900], [-50, 101], [480, 501], [50,
         self.assertEqual(json.loads(out), [True, True, False, True, True, False, False])
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class AwayTest(unittest.TestCase):
     def test_leaving_the_page_says_so_and_says_when(self):
         """Grok review of 8735c62 (S2): away() returned unless the page was hidden, so pagehide (closing the tab,
@@ -172,7 +170,7 @@ console.log(JSON.stringify(sent));
         self.assertIn('"X-Shaft-At": String(Date.now())', JS)
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class ServiceWorkerTest(unittest.TestCase):
     HARNESS = PRELUDE + r"""
 const handlers = {}, opened = [], posted = [];
@@ -265,7 +263,7 @@ async function click(url) { let wait; handlers.notificationclick({ notification:
 """, web_pages.service_worker())
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class RenewSubscriptionTest(unittest.TestCase):
     HARNESS = PRELUDE + r"""
 const mode = process.argv[2], handlers = {}, queries = {}, els = [], posts = [];
@@ -336,7 +334,7 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), { document, Notific
                          ("on", ["https://web.push.apple.com/new"], [4, 5, 6], []))
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class LostAnswerFormTest(unittest.TestCase):
     def test_w15_a_whole_page_refusal_shows_as_its_words_only(self):
         """W15: [data-refusal] put whatever came back into the document view — a 403's whole notice page, nav and all,
@@ -362,7 +360,7 @@ console.log(JSON.stringify([
         self.assertIn("refusal.replaceChildren(...(r.ok ? [] : refusalNodes(r, body)))", JS)
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class CopyAndAnnounceTest(unittest.TestCase):
     def test_w18_the_copy_button_sits_beside_the_code_block_not_in_it(self):
         """W18: the Copy button was inside the <pre>, which scrolls sideways: it scrolled away with the code."""
@@ -422,7 +420,7 @@ console.log(JSON.stringify(said));
         self.assertEqual(json.loads(out), ["kiln replied: two"])
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class LeaveWarningJsTest(unittest.TestCase):
     HARNESS = PRELUDE + r"""
 const storage = new Map(JSON.parse(process.argv[2])), handlers = {}, win = {};
@@ -483,7 +481,7 @@ answers.push({ ok: true, status: 200, headers: { get: () => null }, text: async 
         self.assertEqual(json.loads(out), {"dirty": False, "kept": False, "base": "saved now"})
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class AnchorTest(unittest.TestCase):
     def test_w10_an_anchor_never_cuts_an_emoji_in_half(self):
         """W10: the 32-character context around a comment's anchor was cut by UTF-16 offset, inside an emoji's

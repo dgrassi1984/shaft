@@ -22,9 +22,9 @@ from its start and can extend to 5 minutes past its own deadline. On scheduler s
 after a gap longer than 15 minutes, each affected instance gets one catch-up note listing its due operator
 commitments. Reminders that came due meanwhile fire at the first tick instead.
 
-`shaft deploy TAG --json` runs the steps and the checks below as one command, one JSON line per step (the Mac app's
-Settings → Server → Update server runs it, after `shaft deploy --check --json` found a newer release). Each release
-tag `vX.Y.Z` has a lightweight tag `template-vX.Y.Z` on the template commit shipped with it (see [Cutting a
+`shaft deploy TAG --json` runs the steps and checks below as one command, with one JSON result line per step.
+The Mac app's Settings → Server → Update server runs it after `shaft deploy --check --json` finds a newer release.
+Each release tag `vX.Y.Z` has a lightweight tag `template-vX.Y.Z` on the template commit shipped with it (see [Cutting a
 release](#cutting-a-release)). A release without its `template-vX.Y.Z` cannot be installed or deployed by the app, nor
 by `shaft deploy`, which refuses it. `shaft deploy vX.Y.Z --json` does steps 1 to 3 below (the verb has no form without
 `--json`), and the app's Update server runs it; by hand, resolve the template commit with `git rev-parse
@@ -55,6 +55,10 @@ The app's [server restart route](app-api.md#152-services) runs the command in it
 the old web process exits. The command records its outcome in `.supervisor/server-restart.json`. A failure stops the
 command and leaves the error in that record. For terminal callers, `--json` prints one line with `ok` and, on
 failure, `error`.
+
+The update step also emits JSON progress lines with `"progress": "update"` and a `"detail"` string. The Mac app
+shows each instance's name and position as its update starts. The estimate comes from recent recorded shared test
+runs. Without recorded runs, the app says this can take several minutes. The update result clears the progress.
 
 ## Cutting a release
 
@@ -100,9 +104,12 @@ template worktree to it, so a release pushed without it is not installable until
    Use the commit of `template-vX.Y.Z`, not `origin/template` or another branch tip.
    Check that each resulting HEAD equals its selected commit. A fast-forward can succeed without moving
    an already newer checkout, so a successful merge alone does not prove the release is deployed.
-2. **Update the instances** from the template: `bin/shaft update --all`. It is gate-tested per instance; a busy
-   instance is queued and updated by the scheduler as soon as it is idle. A refused update (a merge conflict, a red
-   gate) is a stop: report it, do not force it.
+2. **Update the instances** from the template with `bin/shaft update --all`. The gate tests each merge. The scheduler
+   updates a busy instance as soon as it is idle. If a shared SHAFT test fails or the shared suite runs out of time,
+   the update keeps the merge only when the supervisor's tests that read the instance, the plugin check, and the
+   instance's own tests (those it has) all passed. The shared tests do not read the instance. The update names any failing shared tests and
+   gives the full gate log path. A rolled-back update names the failed checks and any failing tests before the log
+   tail. A refused update stops the deploy.
 3. **Restart the long-running services** so they load the new code:
    - `scheduler`: use a drain-restart so active work finishes before the process restarts.
 

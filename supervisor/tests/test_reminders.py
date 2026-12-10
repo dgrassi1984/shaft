@@ -98,6 +98,44 @@ class RemindersTest(test_app_api.AppTest):
         done = reminders.get(row["id"])
         self.assertEqual((done["status"], done["completed_by"], done["note"]), ("done", INSTANCE, "sent them"))
 
+    def test_broker_creates_lists_and_updates_a_reminder_without_a_date(self):
+        self.switch(True)
+        spec = broker.SPECS["reminder_create"]["function"]
+        self.assertEqual(spec["parameters"]["required"], ["title"])
+        made = self.broker.call("reminder_create", {"title": "Check the draft", "timezone": "Mars/Base"})
+        self.assertTrue(made["ok"], made)
+        self.assertIn("no date. The operator is not notified.", made["result"])
+        row, = reminders.listing(INSTANCE)
+        self.assertEqual((row["due_at"], row["fire_at"], row["due"]), (None, None, False))
+        self.assertIn("Check the draft — no date", self.broker.call("reminder_list", {})["result"])
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["reminders"]), 0)
+        self.assertIn("Check the draft — no date", output.getvalue())
+
+        later = iso(timedelta(hours=3))
+        result = self.broker.call("reminder_update", {"id": row["id"], "due_at": later})
+        self.assertIn(f"fires {later}. The operator is notified then.", result["result"])
+        reminders.snooze(row["id"], by="operator", preset="1h")
+        result = self.broker.call("reminder_update", {"id": row["id"], "due_at": ""})
+        self.assertIn("no date. The operator is not notified.", result["result"])
+        cleared = reminders.get(row["id"])
+        self.assertEqual((cleared["status"], cleared["due_at"], cleared["snoozed_until"], cleared["fire_at"]),
+                         ("open", None, None, None))
+
+    def test_listing_orders_timed_undated_and_finished_and_counts_each(self):
+        now = datetime.now().astimezone().replace(microsecond=0)
+        with mock.patch.object(reminders, "_now", return_value=now - timedelta(hours=2)) as clock:
+            first = reminders.create(None, "First undated", "", by="operator")
+            due = reminders.create(None, "Due", (now - timedelta(hours=1)).isoformat(), by="operator")
+            clock.return_value = now
+            second = reminders.create(None, "Second undated", None, by="operator")
+            later = reminders.create(None, "Later", (now + timedelta(hours=1)).isoformat(), by="operator")
+            finished = reminders.create(None, "Finished", None, by="operator")
+            reminders.finish(finished["id"], "done", by="operator")
+            self.assertEqual([r["id"] for r in reminders.listing(status="all")],
+                             [r["id"] for r in (due, later, second, first, finished)])
+            self.assertEqual(reminders.counts(), {"due": 1, "open": 2, "undated_open": 2, "kept": 5})
+
     def test_refuses_a_past_time_a_bad_zone_and_an_empty_title(self):
         self.switch(True)
         for args in ({"title": "x", "due_at": iso(-timedelta(minutes=1))},
@@ -317,6 +355,20 @@ class RemindersTest(test_app_api.AppTest):
         with self.assertRaises(reminders.Refused):
             broker.ReplayBroker._reminder_create(replay, title="x", due_at=iso(-timedelta(hours=1)))
 
+    def test_replay_simulates_reminders_without_dates(self):
+        replay = broker.ReplayBroker.__new__(broker.ReplayBroker)
+        replay.name = INSTANCE
+        replay._tag = mock.Mock()
+        undated = reminders.create(INSTANCE, "Undated", None, by=INSTANCE)
+        dated = reminders.create(INSTANCE, "Dated", iso(timedelta(hours=2)), by=INSTANCE)
+        replay.as_of = datetime.now()
+        before = reminders.listing()
+        self.assertIn("no date. The operator is not notified.", replay._reminder_create(title="New"))
+        self.assertIn("no date. The operator is not notified.", replay._reminder_update(id=dated["id"], due_at=""))
+        self.assertIn(f"{undated['id']} [open] Undated — no date", replay._reminder_list())
+        self.assertEqual(reminders.listing(), before)
+        self.assertEqual(replay._tag.call_args_list, [mock.call("simulated: not saved")] * 2)
+
     # -- the apps' API -------------------------------------------------------------------------------------------------
     def test_app_lists_creates_snoozes_and_completes(self):
         self.switch(True)
@@ -326,7 +378,8 @@ class RemindersTest(test_app_api.AppTest):
         got = self.get("/app/v1/reminders")
         self.assertEqual(([r["id"] for r in got["reminders"]], got["open"], got["enabled"]),
                          ([made["id"]], 1, [INSTANCE]))
-        self.assertEqual(self.get("/app/v1/instances")["reminders"], {"due": 0, "open": 1, "kept": 1, "enabled": True})
+        self.assertEqual(self.get("/app/v1/instances")["reminders"],
+                         {"due": 0, "open": 1, "undated_open": 0, "kept": 1, "enabled": True})
         snoozed = self.get_post(f"/app/v1/reminders/{made['id']}/snooze", {"preset": "tomorrow",
                                                                            "expect_rev": made["rev"]})["reminder"]
         self.assertEqual(snoozed["status"], "snoozed")
@@ -334,6 +387,37 @@ class RemindersTest(test_app_api.AppTest):
                    409, "refused")
         done = self.get_post(f"/app/v1/reminders/{made['id']}/complete", {"expect_rev": snoozed["rev"]})["reminder"]
         self.assertEqual((done["status"], done["completed_by"]), ("done", "operator"))
+
+    def test_app_splits_undated_rows_by_original_due_time(self):
+        path = "/app/v1/reminders"
+        dated = self.get_post(path, {"title": "Dated", "due_at": iso(timedelta(minutes=30))})["reminder"]
+        undated = self.get_post(path, {"title": "Undated"})["reminder"]
+        snoozed = self.get_post(path, {"title": "Snoozed", "due_at": None, "instance": INSTANCE})["reminder"]
+        snoozed = self.get_post(f"{path}/{snoozed['id']}/snooze", {"preset": "1h"})["reminder"]
+        finished = self.get_post(path, {"title": "Finished", "due_at": ""})["reminder"]
+        finished = self.get_post(f"{path}/{finished['id']}/complete", {})["reminder"]
+        got = self.get(path)
+        self.assertEqual(got["reminders"], [dated, snoozed])
+        self.assertTrue(all(r["due_at"] is not None and r["fire_at"] is not None for r in got["reminders"]))
+        self.assertEqual(got["undated"], [undated, finished])
+        # Regression: a snoozed row kept a null due_at: a released app failed on its Done and never listed it.
+        self.assertEqual((snoozed["status"], snoozed["due_at"]), ("open", snoozed["fire_at"]))
+        self.assertEqual((got["due"], got["open"], got["undated_open"], got["kept"]), (0, 2, 1, 4))
+        self.assertEqual(self.get("/app/v1/instances")["reminders"]["undated_open"], 1)
+        self.assertEqual(self.get(f"{path}?instance={INSTANCE}&status=open")["undated"], [])
+        self.assertEqual(self.get(f"{path}?status=done")["undated"], [finished])
+
+    def test_app_update_leaves_an_omitted_due_time_and_clears_null_or_empty(self):
+        path = "/app/v1/reminders"
+        at = iso(timedelta(hours=1))
+        made = self.get_post(path, {"title": "Dated", "due_at": at})["reminder"]
+        update = f"{path}/{made['id']}/update"
+        self.assertEqual(self.get_post(update, {"title": "Renamed"})["reminder"]["due_at"], at)
+        for value in (None, ""):
+            with self.subTest(value=value):
+                cleared = self.get_post(update, {"due_at": value})["reminder"]
+                self.assertEqual((cleared["due_at"], cleared["fire_at"]), (None, None))
+                self.assertEqual(self.get_post(update, {"due_at": at})["reminder"]["fire_at"], at)
 
     def test_app_refuses_an_unknown_instance_and_a_past_time(self):
         self.error(self.api("/app/v1/reminders", "POST", {"title": "x", "due_at": iso(timedelta(hours=1)),

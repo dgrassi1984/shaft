@@ -2,7 +2,6 @@
 import io
 import json
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -11,7 +10,7 @@ from unittest import mock
 
 from supervisor import api, web_chat, web_views
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 
 class RecoveryTest(unittest.TestCase):
@@ -251,7 +250,7 @@ class ApiFailureTest(unittest.TestCase):
                     self.assertEqual(content, partial or "[error: CloudError: HTTP 503]")
 
 
-@unittest.skipUnless(shutil.which("node"), "Node is required")
+@requires_node
 class RetryJsTest(unittest.TestCase):
     def test_issue_9_retry_sends_once_and_protects_draft(self):
         """Reverting #9 loses the Retry handler; replacing drafts without consent discards the operator's work.
@@ -286,7 +285,7 @@ listener(event);
 console.log(JSON.stringify({ kept, sentFirst, value: box.value, inputs, prompts, sends, disabled: !!button.disabled,
                              quoteKept, sendsAfterRefusal, quotes: form._quotes, chips, retryOf: retryOf.value }));
 '''
-        result = subprocess.run([shutil.which("node"), "-e", script.replace("//HANDLER//", handler)],
+        result = subprocess.run([NODE, "-e", script.replace("//HANDLER//", handler)],
                                 capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
         self.assertEqual(result.returncode, 0, result.stderr)
         # not disabled: a resend that failed can be retried (Codex review: it stayed off for good)
@@ -319,7 +318,7 @@ allow = true;
 listener(event);
 console.log(JSON.stringify({ declined, asked, sends, value: box.value, retryOf: retryOf.value }));
 '''
-        result = subprocess.run([shutil.which("node"), "-e", script.replace("//HANDLER//", handler)],
+        result = subprocess.run([NODE, "-e", script.replace("//HANDLER//", handler)],
                                 capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {

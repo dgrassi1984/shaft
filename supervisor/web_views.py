@@ -2321,34 +2321,38 @@ def reminders_body(rows: list[dict], selected: str) -> Html:
         else:
             acts = [button("reminder-reopen", "Reopen", fields=fields)]
         body = h('<p class="wrap">{body}</p>', body=linkify(row["body"])) if row["body"] else Html("")
-        fire = datetime.fromisoformat(row["fire_at"]).astimezone()
+        at = row["fire_at"]
+        when = (h('<time datetime="{at}">{local}</time>', at=at,
+                  local=datetime.fromisoformat(at).astimezone().strftime("%Y-%m-%d %H:%M %Z"))
+                if at is not None else "No date")
         thread = (h(' · <a href="/i/{n}/chat?id={cid}">Open thread</a>', n=q(row["instance"]), cid=q(row["thread_id"]))
                   if row["thread_id"] else Html(""))
         return h('<article class="panel reminder" id="{id}"{target}><h3 class="wrap">{title}</h3>'
-                 '<p>{instance} · <time datetime="{at}">{local}</time>{status}</p>{body}'
-                 '<p class="dim">Made by {creator} · Operator notification {notify}{thread}</p>'
+                 '<p>{instance} · {when}{status}</p>{body}'
+                 '<p class="dim">Made by {creator}{notify}{thread}</p>'
                  '<div class="actions">{actions}</div></article>',
                  id=row["id"], target=Html(" data-reminder-target") if row["id"] == selected else "",
-                 title=linkify(row["title"]), instance=row["instance"] or "you", at=row["fire_at"],
-                 local=fire.strftime("%Y-%m-%d %H:%M %Z"),
+                 title=linkify(row["title"]), instance=row["instance"] or "you", when=when,
                  status=f" · {row['status'].capitalize()}" if not active else "", body=body,
                  creator="you" if row["created_by"] == "operator" else row["instance"],
-                 notify="on" if row["notify_operator"] else "off", thread=thread, actions=join(acts))
+                 notify="" if at is None else f" · Operator notification {'on' if row['notify_operator'] else 'off'}",
+                 thread=thread, actions=join(acts))
 
-    due, upcoming, finished = [], [], []
+    due, upcoming, undated, finished = [], [], [], []
     cutoff = datetime.now().astimezone() - reminders.DONE_KEPT
     for row in rows:
         if row["due"]:
             due.append(row)
         elif row["status"] in reminders.ACTIVE:
-            upcoming.append(row)
+            (undated if row["fire_at"] is None else upcoming).append(row)
         elif datetime.fromisoformat(row["completed_at"]) >= cutoff:
             finished.append(row)
-    return h('<section><h2>Due now</h2>{due}</section><section><h2>Upcoming</h2>{upcoming}</section>'
+    return h('<section><h2>Due now</h2>{due}</section><section><h2>Upcoming</h2>{upcoming}</section>{undated}'
              '<details class="panel" data-key="finished-reminders"{opened}>'
              '<summary>Done/Cancelled (last 30 days)</summary>{finished}</details>',
              due=join(map(render, due)) or Html('<p class="dim">No reminders due.</p>'),
              upcoming=join(map(render, upcoming)) or Html('<p class="dim">No upcoming reminders.</p>'),
+             undated=h('<section><h2>No date</h2>{rows}</section>', rows=join(map(render, undated))) if undated else "",
              finished=join(map(render, finished)) or Html('<p class="dim">No recently finished reminders.</p>'),
              opened=Html(" open") if any(row["id"] == selected for row in finished) else "")
 
@@ -2361,7 +2365,7 @@ def reminders_page(rows: list[dict], names: list[str], csrf: str, selected: str)
     form = h('<section class="panel"><h2>New reminder</h2>'
              '<form class="reminder-form" data-post="/action/{verb}" data-reset="1"{attrs}>'
              '<label>Title<input name="title" maxlength="{title_chars}" required></label>'
-             '<label>When (Mac local time)<input type="datetime-local" name="due_at" required></label>'
+             '<label>When (Mac local time, leave empty for no date)<input type="datetime-local" name="due_at"></label>'
              '<label>Body (optional)<textarea name="body" rows="2" maxlength="{body_chars}"></textarea></label>'
              '<label>Instance<select name="instance"><option value="">None</option>{options}</select></label>'
              '<div><button type="submit">Create reminder</button></div><div data-refusal></div></form></section>',
