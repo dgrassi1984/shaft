@@ -244,6 +244,16 @@ class ProposalTest(write.WriteCase):
         self.assertIn('Move event\nFocus\n', event['body'])
         self.assertIn('bob@example.com', event['body'])
 
+    def test_the_notice_says_all_the_card_says(self):
+        # Review of PR 188: the notification's own Approve button sends the change, yet its text left out the new
+        # description, the time before and that someone else wrote the event.
+        with mock.patch.object(channel, 'route', return_value=('web', 'test')):
+            row = self.propose('calendar_move', self.move_args('external1', description='Bring the signed copy.'))
+        card, body = proposals.view(row), webpush.notify.call_args.args[0]['body']
+        self.assertTrue(card['changes'] and card['warnings'] and card['was_when'], card)
+        for said in (*card['changes'], *card['warnings'], card['was_when']):
+            self.assertIn(said, body)
+
     def test_telegram_route_sends_no_push_even_when_telegram_fails(self):
         with mock.patch.object(channel, 'route', return_value=('telegram', 'test')), \
              mock.patch.object(telegram, 'tokens', return_value={'wisp': 'fake-token'}), \

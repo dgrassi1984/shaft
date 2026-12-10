@@ -1287,7 +1287,7 @@ the same approval when none is queued. An invalid reminder or approval ID return
 |---|---|---|
 | `events` | list | `{title, body, url, tag, instance, cid}`, plus `meeting` on a meeting event, `reminder` and `reminder_at` (its fire time) on a reminder event, or `approval` on an approval event. The corresponding ID is in `meeting`, `reminder`, or `approval`. |
 | `title` | str | "example replied", "example's reply failed", "example asks", "example says" |
-| `body` | str | A short preview for chat events. Approval events contain the headline, title, time if known, and who would be told, on separate lines. |
+| `body` | str | A short preview for chat events. Approval events say all that the approval's card says, on separate lines: the headline, title, time, the time before, who would be told, warnings and other changes. |
 | `url` | str | the web path it opens (`/i/example/chat?id=web-abc` or `/i/example/from`); `/overview?meeting=<id>` for a meeting that is ready or failed, or has a speaker proposal (the APNs payload then carries `meeting`, and the apps open it in Meetings; the web UI has no meeting page, so a Web Push tap opens the overview) |
 | `tag` | str | replaces an earlier notification with the same tag |
 | `instance` | str or null | the instance to open: parsed from either chat or From URL; null for the plain one |

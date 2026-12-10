@@ -181,8 +181,10 @@ def _notify(row):
         approval = view(row)
         url = proposal_url(row['id'])
         people = ', '.join(approval['notified']) or 'none recorded'
-        body = "\n".join(filter(None, (approval['headline'], approval['title'], approval['when'],
-                                       f"Who would be told: {people}")))
+        # Everything the card says: the notification's own Approve button sends the change without opening the card.
+        was = f"Was: {approval['was_when']}" if approval['was_when'] else ''
+        body = "\n".join(filter(None, (approval['headline'], approval['title'], approval['when'], was,
+                                       f"Who would be told: {people}", *approval['warnings'], *approval['changes'])))
         title = f"{row['instance']}: approval needed"
         if destination == 'telegram':
             token, owner = telegram.tokens().get(row['instance']), telegram.paired_id()
