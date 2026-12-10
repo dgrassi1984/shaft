@@ -361,7 +361,7 @@ def _plan(req: Request, n: str) -> Response:
 
 
 def _cycles(req: Request, n: str) -> Response:
-    from . import cycles
+    from . import cycles, feedback
     filt, before = req.query.get("filter", ""), req.query.get("before")
     if filt not in cycles.FILTERS:
         raise Refusal(400, "bad_request", 'filter must be "", "yours", "short" or "delivered".')
@@ -373,20 +373,22 @@ def _cycles(req: Request, n: str) -> Response:
         except ValueError:
             raise Refusal(400, "bad_request", "before must be a valid date in YYYY-MM-DD form.") from None
     out = cycles.days(n, before=before, filt=filt)
+    ratings = feedback.by_target(n)
     for day in out["days"]:
-        day["rows"] = [{**r, "at": stamp(r["ts"])} for r in day["rows"]]
         for row in day["rows"]:
-            row.pop("ts")
+            row["at"] = stamp(row.pop("ts"))
+            row.update(rateable=True, rating=_cycle_rating(ratings.get(f"cycle:{row['id']}")))
     return _etagged(req, out)
 
 
 def _cycle(req: Request, n: str, ts: str) -> Response:
-    from . import cycles
+    from . import cycles, feedback
     out = cycles.cycle(n, ts)
     if out is None:
         raise Refusal(404, "not_found", f"{n} has no cycle {ts}.")
     out.pop("where")
     out["at"] = stamp(out.pop("ts"))
+    out.update(rateable=True, rating=_cycle_rating(feedback.by_target(n).get(f"cycle:{ts}")))
     if (planned := out["planned"]) is not None:
         predictions = planned["predictions"]
         planned["predictions"] = [p for p in predictions if isinstance(p, str)] if isinstance(predictions, list) else []
@@ -395,6 +397,14 @@ def _cycle(req: Request, n: str, ts: str) -> Response:
         result["surprises"] = cycles.note_lines(result["surprises"], ("expected", "observed", "so_what"))
         result["doubts"] = cycles.note_lines(result["doubts"], ("step", "what"))
     return _etagged(req, out)
+
+
+def _cycle_rating(item: dict | None) -> dict | None:
+    from . import web_chat
+    rating = web_chat._rating(item, set())
+    if rating and (sent := rating["sent"]):
+        rating["sent"] = {**sent, "ts": stamp(sent["ts"])}
+    return rating
 
 
 # -- the feed (§4), From (§4.10) and earlier chats (§5) ----------------------------------------------------------------
