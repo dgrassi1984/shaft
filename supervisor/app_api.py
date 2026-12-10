@@ -867,11 +867,14 @@ def _stream(req: Request, n: str) -> Response:
 
 
 def _voice_warm(req: Request, n: str) -> Response:
-    from . import core, opconfig, web_chat
+    from . import core, opconfig, speech, voices, web_chat
     if opconfig.voice_mode(core.instance_config(n)) != "on":
         log(f"{n}: voice session not warmed (voice mode is off)")
         raise Refusal(409, "refused", "Voice mode is off for this instance.")
     cid = _str(_body(req), "cid", "")
+    for voice in voices.get(n).values():
+        if voice and voice["identifier"].startswith("server:"):
+            speech.warm(voice["identifier"])
     try:
         chat = web_chat.target(n, cid, writing=False)
     except web_chat.Refused:
@@ -882,6 +885,27 @@ def _voice_warm(req: Request, n: str) -> Response:
         return _json(200, {"warming": False, "why": why})
     threading.Thread(target=web_chat.warm_voice, args=(chat,), daemon=True).start()
     return _json(202, {"warming": True})
+
+
+def _speech(req: Request) -> Response:
+    from . import speech
+
+    data = _body(req)
+    if set(data) != {"voice", "text"}:
+        raise Refusal(400, "bad_request", "Send voice and text.")
+    voice, text = _str(data, "voice"), _str(data, "text")
+    if not voice or not 1 <= len(text) <= 2000:
+        raise Refusal(400, "bad_request", "Send a voice identifier and 1 to 2000 characters of text.")
+    try:
+        stream = speech.stream(voice, text, req.client_gone or (lambda: False))
+        rate = next(stream)  # wait for the first audio before committing to a 200
+    except speech.Refused as exc:
+        raise Refusal(409, "refused", str(exc)) from None
+    except speech.Unavailable as exc:
+        raise Refusal(503, "unavailable", str(exc)) from None
+    except speech.Disconnected:
+        return error(400, "bad_request", "The client disconnected.")
+    return Response(200, b"", {"Content-Type": "audio/pcm", "X-Shaft-Sample-Rate": str(rate)}, stream=stream)
 
 
 # -- files (§8) -------------------------------------------------------------------------------------------------------
@@ -2385,6 +2409,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/send", {"POST": _send}),
     (rf"/chat/{N}/stream", {"GET": _stream}),
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),
+    (r"/speech", {"POST": _speech}),
     (rf"/chat/{N}/(?P<act>new|rename|unqueue|uncycle|stop|end|clear|seen|away)", {"POST": _action}),
     (rf"/chat/{N}/{CID}", {"GET": _feed}),
     (rf"/chats/{N}", {"GET": _chats}),

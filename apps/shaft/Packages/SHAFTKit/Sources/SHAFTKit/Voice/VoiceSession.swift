@@ -187,6 +187,7 @@ public final class VoiceSession {
             if case .speechStarted(let id, _) = input, let t = texts.removeValue(forKey: id) {
                 speaking = (t.0, t.1)
             }
+            if case .speechFinished(let id, _) = input { texts[id] = nil }       // dropped before it began
             apply(turn.handle(input))
         }
     }

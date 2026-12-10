@@ -115,7 +115,7 @@ enum VoiceSetup {
         graph.keepWorkingSound(sounds)
         return VoiceSession(client: client, instance: instance, cid: cid, instanceName: spokenName(instance),
                             language: language,
-                            tuning: tuning, transcriber: transcriber, speech: EngineSpeechOutput(graph: graph),
+                            tuning: tuning, transcriber: transcriber, speech: EngineSpeechOutput(graph: graph, client: client),
                             sounds: sounds, graph: graph)
     }
 
