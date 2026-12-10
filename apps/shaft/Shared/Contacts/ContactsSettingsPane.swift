@@ -16,6 +16,7 @@ final class ContactsStore {
     var actionError: String?
     private var etag: String?
     private var writeRevision = 0
+    private var reads = 0
 
     init(client: APIClient) {
         self.client = client
@@ -28,20 +29,24 @@ final class ContactsStore {
     }
 
     func refresh() async {
-        guard !busy, !refreshing else { return }
+        guard !busy else { return }
+        // The newest read wins. One that waited for an earlier read would end with nothing when the pane is built
+        // again and the earlier read's task is cancelled.
+        reads += 1
+        let read = reads
         refreshing = true
-        defer { refreshing = false }
+        defer { if read == reads { refreshing = false } }
         let revision = writeRevision
         do {
             let result = try await client.contacts(etag: etag)
-            guard !Task.isCancelled, revision == writeRevision else { return }
+            guard !Task.isCancelled, revision == writeRevision, read == reads else { return }
             if case let .value(answer, tag) = result {
                 response = answer
                 etag = tag
             }
             loadError = nil
         } catch {
-            guard !Task.isCancelled, revision == writeRevision else { return }
+            guard !Task.isCancelled, revision == writeRevision, read == reads else { return }
             let api = APIError.from(error)
             loadError = api?.status == 404
                 ? String(localized: "Contacts needs a newer SHAFT server. Update it in Settings → Server.")
