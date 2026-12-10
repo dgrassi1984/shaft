@@ -87,10 +87,10 @@ GOOGLE_CALENDARS = [{"id": ME, "title": ME, "summary": ME, "primary": True, "acc
 
 MESSENGER_NAMES = {"signal": "Signal", "whatsapp": "WhatsApp"}
 MESSENGER_CHATS = {
-    "signal": [{"id": "signal-book", "name": "Book club", "kind": "group", "last": "2026-12-03 14:30"},
-               {"id": "signal-lee", "name": "Lee", "kind": "dm", "last": None}],
-    "whatsapp": [{"id": "whatsapp-trail", "name": "Trail group", "kind": "group", "last": "2026-12-04 10:15"},
-                 {"id": "whatsapp-ren", "name": "Ren", "kind": "dm", "last": "2026-12-01 09:00"}],
+    "signal": [{"id": "b00cb00c-0000-4000-8000-000000000001", "name": "Book club", "kind": "group", "last": "2026-12-03 14:30"},
+               {"id": "1ee01ee0-0000-4000-8000-000000000002", "name": "Lee", "kind": "dm", "last": None}],
+    "whatsapp": [{"id": "7a117a117a117a11", "name": "Trail group", "kind": "group", "last": "2026-12-04 10:15"},
+                 {"id": "4e404e404e404e40", "name": "Ren", "kind": "dm", "last": "2026-12-01 09:00"}],
 }
 MESSENGER_PROBLEMS = {
     "ready": None,

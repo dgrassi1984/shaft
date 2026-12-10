@@ -49,15 +49,15 @@ class FixtureSetupTest(unittest.TestCase):
 
             state("whatsapp", "ready")
             rows = api("messengers/whatsapp/chats")["chats"]
-            self.assertEqual([c["id"] for c in rows], ["whatsapp-trail", "whatsapp-ren"])
-            self.assertEqual(grant("grant", what="whatsapp-trail")["chats"],
-                             [{"id": "whatsapp-trail", "name": "Trail group"}])
+            self.assertEqual([c["id"] for c in rows], ["7a117a117a117a11", "4e404e404e404e40"])
+            self.assertEqual(grant("grant", what="7a117a117a117a11")["chats"],
+                             [{"id": "7a117a117a117a11", "name": "Trail group"}])
             self.assertTrue(grant("grant", all=True)["all"])
             state("whatsapp", "needs-disk-access")
             remaining = grant("revoke", all=True)
             self.assertFalse(remaining["all"])
-            self.assertEqual(remaining["chats"][0]["id"], "whatsapp-trail")
-            self.assertEqual(grant("revoke", what="whatsapp-trail")["chats"], [])
+            self.assertEqual(remaining["chats"][0]["id"], "7a117a117a117a11")
+            self.assertEqual(grant("revoke", what="7a117a117a117a11")["chats"], [])
             watched = api("settings/tundra")["watch_messenger"]
             self.assertEqual(watched, {"value": "off", "choices": ["off", "inbox", "wake"]})
             saved = api("settings/tundra", "POST",
