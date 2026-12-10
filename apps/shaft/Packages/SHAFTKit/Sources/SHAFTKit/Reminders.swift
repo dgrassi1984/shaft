@@ -285,6 +285,6 @@ public enum ReminderNotification {
 
     /// Add the category at launch, so a reminder's buttons show even before the extension ever ran.
     public static func install() async {
-        await QuestionCategoryRegistry.shared.ensureReminderCategory()
+        await QuestionCategoryRegistry.shared.ensureFixedCategories()
     }
 }

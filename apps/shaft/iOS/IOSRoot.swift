@@ -33,6 +33,7 @@ struct IOSRoot: View {
         }
         // A notification about a meeting or a reminder shows it.
         .onChange(of: model.openMeeting, initial: true) { _, meeting in if meeting != nil { place = .meetings } }
+        .onChange(of: model.openApproval, initial: true) { _, approval in if approval != nil { place = .approvals } }
         .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { place = .reminders } }
     }
 }
@@ -49,8 +50,7 @@ struct ChatsLayout: View {
     @State private var path: [ArchivedRoute] = []
     @State private var switching = false
     @State private var settings = false
-    @State private var meetingsAfterSwitcher = false
-    @State private var remindersAfterSwitcher = false
+    @State private var placeAfterSwitcher: SidebarPlace?
     /// A pinned artifact tapped in the switcher: asked for once the switcher has gone, so its sheet can show.
     @State private var artifactAfterSwitcher: PinnedArtifact?
     @State private var columns = NavigationSplitViewVisibility.all
@@ -74,7 +74,14 @@ struct ChatsLayout: View {
         }
         .environment(shell)
         .environment(\.chatCovered, switching || settings || place != .chat)
+        .environment(\.openApprovals, { show(.approvals) })
         .sheet(isPresented: $settings) { SettingsView(session: session) }
+        .onChange(of: model.openApproval) { _, approval in
+            guard approval != nil else { return }
+            placeAfterSwitcher = nil
+            switching = false
+            settings = false
+        }
         .onChange(of: model.openReminder) { _, reminder in if reminder != nil { switching = false } }
         .onChange(of: model.openMeeting) { _, meeting in if meeting != nil { switching = false } }
         // Whatever set it (the sidebar, a notification, the recording pill): an earlier chat pushed over the last
@@ -115,6 +122,7 @@ struct ChatsLayout: View {
                 // Meetings and Reminders pushed over the chat, Back returning to it (HIG: a destination is pushed on
                 // a phone, not presented over it).
                 .navigationDestination(isPresented: shows(.meetings)) { meetingsScreen(.stack) }
+                .navigationDestination(isPresented: shows(.approvals)) { approvalsScreen }
                 .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
         }
         .environment(\.openConversationSwitcher, { switching = true })
@@ -124,13 +132,9 @@ struct ChatsLayout: View {
                 artifactAfterSwitcher = nil
                 store.artifactRequest = pin
             }
-            if meetingsAfterSwitcher {
-                meetingsAfterSwitcher = false
-                place = .meetings
-            }
-            if remindersAfterSwitcher {
-                remindersAfterSwitcher = false
-                place = .reminders
+            if let destination = placeAfterSwitcher {
+                placeAfterSwitcher = nil
+                place = destination
             }
         }) {
             NavigationStack {
@@ -140,10 +144,13 @@ struct ChatsLayout: View {
                     switching = false
                     settings = true
                 }, meetings: session.isDemo ? nil : {
-                    meetingsAfterSwitcher = true
+                    placeAfterSwitcher = .meetings
+                    switching = false
+                }, approvals: {
+                    placeAfterSwitcher = .approvals
                     switching = false
                 }, reminders: {
-                    remindersAfterSwitcher = true
+                    placeAfterSwitcher = .reminders
                     switching = false
                 }, openArtifact: { pin in
                     artifactAfterSwitcher = pin
@@ -169,6 +176,7 @@ struct ChatsLayout: View {
                                              set: { chosen in if let chosen { open(chosen) } }),
                           settings: { settings = true },
                           meetings: session.isDemo ? nil : { show(.meetings) },
+                          approvals: { show(.approvals) },
                           reminders: { show(.reminders) },
                           place: place,
                           recordingSince: recorder.started,
@@ -272,12 +280,19 @@ struct ChatsLayout: View {
         case .chat: chat
         case .meetings: meetingsScreen(.pane)
         case .reminders: remindersScreen
+        case .approvals: approvalsScreen
         }
     }
 
     private func meetingsScreen(_ layout: MeetingsLayout) -> some View {
         IOSMeetingsScreen(client: store.client, recorder: recorder, model: model, layout: layout)
             .id(ObjectIdentifier(store.client))
+    }
+
+    private var approvalsScreen: some View {
+        ApprovalsScreen(client: store.client)
+            .environment(store)
+            .modifier(RecordingInset(recorder: recorder, place: $place))
     }
 
     private var remindersScreen: some View {
@@ -324,8 +339,7 @@ struct ChatsLayout: View {
         shell.screen?.dismissPresentations()
         switching = false
         settings = false
-        meetingsAfterSwitcher = false
-        remindersAfterSwitcher = false
+        placeAfterSwitcher = nil
         place = .chat
         path.removeAll()
         open(ChatSelection(target.instance, target.ref))
