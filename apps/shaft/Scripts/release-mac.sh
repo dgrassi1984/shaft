@@ -105,7 +105,7 @@ ent_of() {
   local tmp rc=0 val
   tmp=$(mktemp)
   codesign -d --entitlements :- "$1" >"$tmp" 2>/dev/null || { rm -f "$tmp"; die "codesign cannot read the entitlements of $1."; }
-  val=$(plist_value "$tmp" "${2//./\\.}") || rc=$?
+  val=$(plist_value "$tmp" "${2//./\\.}${3:+.$3}") || rc=$?
   rm -f "$tmp"
   case $rc in 0) echo "$val" ;; 3) echo absent ;; *) die "cannot read entitlement $2 of $1 (see message above)." ;; esac
 }
@@ -412,11 +412,11 @@ fi
 
 step "Archive (Release)"
 if [ "$dry" -eq 1 ]; then
-  echo "[dry-run] would run: xcodebuild -project $app_dir/SHAFT.xcodeproj -scheme $scheme -configuration Release -destination generic/platform=macOS -archivePath $archive -derivedDataPath $out/dd -allowProvisioningUpdates DEVELOPMENT_TEAM=$team SHAFT_APS_ENVIRONMENT=production SHAFT_UPDATE_FEED=$feed_url archive"
+  echo "[dry-run] would run: xcodebuild -project $app_dir/SHAFT.xcodeproj -scheme $scheme -configuration Release -destination generic/platform=macOS -archivePath $archive -derivedDataPath $out/dd -allowProvisioningUpdates DEVELOPMENT_TEAM=$team SHAFT_APS_ENVIRONMENT=production SHAFT_ICLOUD_ENVIRONMENT=Production SHAFT_UPDATE_FEED=$feed_url archive"
 else
   xcodebuild -project "$app_dir/SHAFT.xcodeproj" -scheme "$scheme" -configuration Release \
     -destination 'generic/platform=macOS' -archivePath "$archive" -derivedDataPath "$out/dd" \
-    -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" SHAFT_APS_ENVIRONMENT=production SHAFT_UPDATE_FEED="$feed_url" archive
+    -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" SHAFT_APS_ENVIRONMENT=production SHAFT_ICLOUD_ENVIRONMENT=Production SHAFT_UPDATE_FEED="$feed_url" archive
 fi
 
 sparkle_bin="$out/dd/SourcePackages/artifacts/sparkle/Sparkle/bin"
@@ -462,7 +462,7 @@ if [ "$dry" -eq 1 ]; then
 [dry-run] would run: codesign --verify --deep --strict --verbose=2 $app
 [dry-run] would require: codesign -d --entitlements :- $app  has NO com.apple.security.app-sandbox
 [dry-run] would require: codesign -d --entitlements :- $appex  has com.apple.security.app-sandbox = true
-[dry-run] would require: app signed entitlement com.apple.developer.aps-environment = production
+[dry-run] would require: app signed production push and CloudKit entitlements
 [dry-run] would require: embedded.provisionprofile in the app and the extension, app profile with aps-environment production
 [dry-run] would require: codesign -dvv shows 'Authority=Developer ID Application' and flags runtime (hardened) on both
 [dry-run] would require: plist_value $app/Contents/Info.plist SUFeedURL equals $feed_url, SUPublicEDKey non-empty, SUVerifyUpdateBeforeExtraction and SURequireSignedFeed true
@@ -480,6 +480,14 @@ else
   [ "$sbx" = "true" ] || die "The notification extension is not sandboxed (app-sandbox is '$sbx'); macOS extensions must be."
   aps=$(ent_of "$app" com.apple.developer.aps-environment)
   [ "$aps" = "production" ] || die "The signed app's aps-environment is '$aps', not production."
+  [ "$(ent_of "$app" com.apple.developer.icloud-container-environment)" = Production ] ||
+    die 'Signed Mac CloudKit environment is not Production.'
+  [ "$(ent_of "$app" com.apple.developer.icloud-services 0)" = CloudKit ] ||
+    die 'Signed Mac app does not have the CloudKit service entitlement.'
+  container="iCloud.$(plist_value "$app/Contents/Info.plist" CFBundleIdentifier)"
+  [ "$(ent_of "$app" com.apple.developer.icloud-container-identifiers 0)" = "$container" ] &&
+    [ "$(plist_value "$app/Contents/Info.plist" SHAFTCloudContainer)" = "$container" ] ||
+    die 'Signed Mac app does not use the SHAFT iCloud container.'
   for b in "$app" "$appex"; do
     [ -f "$b/Contents/embedded.provisionprofile" ] ||
       die "$b has no embedded provisioning profile. A Developer ID app using push or a keychain group needs one; see README.md 'Release a signed build'."

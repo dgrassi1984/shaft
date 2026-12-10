@@ -347,10 +347,10 @@ if [ "$dry" -eq 1 ]; then
 else
   (cd "$app_dir" && xcodegen generate)
 fi
-step 'Archive (Release, production push)'
+step 'Archive (Release, production push and CloudKit)'
 run xcodebuild -project "$app_dir/SHAFT.xcodeproj" -scheme SHAFT-iOS -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$archive" -derivedDataPath "$out/dd" \
-  -allowProvisioningUpdates ${auth[@]+"${auth[@]}"} DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic SHAFT_APS_ENVIRONMENT=production archive
+  -allowProvisioningUpdates ${auth[@]+"${auth[@]}"} DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic SHAFT_APS_ENVIRONMENT=production SHAFT_ICLOUD_ENVIRONMENT=Production archive
 
 profiles=""
 if [ "$signing_style" = manual ]; then
@@ -401,7 +401,7 @@ step 'Verify the exported IPA'
 if [ "$dry" -eq 1 ]; then
   echo '[dry-run] would unzip the exported IPA and require the app, three extensions and Watch app, matching versions, exempt encryption and no NSAllowsLocalNetworking.'
   echo '[dry-run] would require privacy manifests for the app, ShareExtension, NotificationService and Watch app.'
-  echo '[dry-run] would verify the app signature and require signed aps-environment = production.'
+  echo '[dry-run] would verify the app signature and production push for iOS and watchOS, plus the Watch CloudKit entitlements.'
   ipa="$export_dir/SHAFT.ipa"
 else
   shopt -s nullglob
@@ -416,6 +416,18 @@ else
   codesign --verify --deep --strict --verbose=2 "$app"
   codesign -d --entitlements :- "$app" >"$unpack/entitlements.plist"
   check_production "$unpack/entitlements.plist"
+  watch="$app/Watch/SHAFT.app"
+  codesign -d --entitlements :- "$watch" >"$unpack/watch-entitlements.plist"
+  check_production "$unpack/watch-entitlements.plist"
+  watch_ent="$unpack/watch-entitlements.plist"
+  [ "$(plist_value "$watch_ent" 'com\.apple\.developer\.icloud-container-environment')" = Production ] ||
+    die 'Signed Watch CloudKit environment is not Production.'
+  [ "$(plist_value "$watch_ent" 'com\.apple\.developer\.icloud-services.0')" = CloudKit ] ||
+    die 'Signed Watch app does not have the CloudKit service entitlement.'
+  container="iCloud.$(plist_value "$app/Info.plist" CFBundleIdentifier)"
+  [ "$(plist_value "$watch_ent" 'com\.apple\.developer\.icloud-container-identifiers.0')" = "$container" ] &&
+    [ "$(plist_value "$watch/Info.plist" SHAFTCloudContainer)" = "$container" ] ||
+    die 'Signed Watch app does not use the SHAFT iCloud container.'
   echo 'Verified five bundles, four privacy manifests, versions, exempt encryption, Release networking and production push.'
 fi
 if [ "$upload" -eq 1 ]; then

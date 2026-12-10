@@ -16,7 +16,7 @@ the web service's JSON API, `/app/v1` ([app-api.md](../../docs/app-api.md)), ove
 | `macOSTests/` | `SHAFTMacTests`: the Mac's Markdown text (`MarkdownAttributed`) and its text views' menu items, with no window |
 | `NotificationService/` | the extension both platforms build: it fetches the notification's body |
 | `MeetingWidgets/` | the iOS extension for the meeting Live Activity and recording controls |
-| `watchOS/` | the Apple Watch app: record meetings on the watch and talk to instances through the iPhone (below) |
+| `watchOS/` | the Apple Watch app: record meetings on the watch and talk to instances (below) |
 | `DevServer/` | `fixture_server.py`: the real `/app/v1` over throwaway data, to drive the apps without the live service (below) |
 | `ScreenshotTests/` | `SHAFTScreenshots`: a UI test that drives the iOS demo and writes the App Store screenshots ([AppStore/README.md](AppStore/README.md)) |
 | `AppStore/` | the App Store listing: text, screenshots, the support and privacy pages, and the scripts that make them |
@@ -354,13 +354,24 @@ SHAFT_DEV_DIR=/tmp/shaft-mac SHAFT_DEV_VOICE_FILES=dict.aiff@1 SHAFT_DEV_VOICE_S
 
 ### The Apple Watch app
 
-watchOS runs no VPN, so the watch can't reach the server on the tailnet: it holds no credential and makes no network
-call. It asks the iPhone app over WatchConnectivity (`iOS/WatchRelay.swift`; the messages are SHAFTKit's
+The watch holds no server credential. When the iPhone is reachable, it asks the iPhone app over WatchConnectivity (`iOS/WatchRelay.swift`; the messages are SHAFTKit's
 `Watch/WatchProtocol.swift`, which the watch target compiles as a file). The iPhone lists the instances, sends what was
 dictated as a voice message (`voice=1`, the watch's own `mid`), follows the reply to its end (`WatchTurn`) and pushes it
 back with its language, the instance's voice for it and the sentences to speak. iOS wakes the iPhone app for a watch
 message and gives it a short while; a reply that outlasts it still comes as the usual notification, and opening the
 instance on the watch again fetches it (`latest`).
+
+To send messages away from your iPhone, turn on **Apple Watch without iPhone** in the Mac app's Server settings.
+Keep SHAFT open on the paired Mac and sign in to the same iCloud account on the Mac and Apple Watch. After enabling
+it, open SHAFT on your iPhone with the Watch nearby so it can share the mailbox key. The Watch sends sealed
+requests through your private iCloud database. The Mac app picks them up, talks to the server and writes back
+sealed answers. After two minutes the Watch pauses polling until SHAFT opens again. If you grant notification
+permission, the Watch subscribes to an alert that says “SHAFT replied”. The Mac refuses requests over an hour
+old and removes records over seven days old or sealed for a different key while it runs.
+
+For a signed build, enable CloudKit for the Mac and Watch App IDs, share the `iCloud.<bundle-prefix>.shaft`
+container between them, and enable push for the Watch App ID. In the production container, deploy the `Item`
+record type with `kind` (queryable string), `keyID` (string), `created` (date), and `sealed` (bytes).
 
 **Record Meeting** uses the watch microphone, even with no iPhone connection. The watch keeps the recording
 until the iPhone app confirms it saved it. The iPhone then uploads it to the paired server.

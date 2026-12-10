@@ -2283,14 +2283,21 @@ Deletes every report (the iPhone's sharing switched off). Returns `{forgotten, l
 
 ## 23. Mailbox key
 
+### `GET /app/v1/mailbox` and `POST /app/v1/mailbox`
+
+Both return `200` with `{"on": bool}`. The mailbox starts off. POST takes `{"on": true}` to turn it on
+and create the shared key if it is missing, or `{"on": false}` to turn it off and delete the key.
+These routes require the bearer of a paired iOS or macOS app (§1.2). Browser pairings and web session cookies
+receive `401 unpaired`.
+
 ### `GET /app/v1/mailbox/key`
 
-Returns `200` with `{"id": str, "key": str}` and `Cache-Control: no-store`. The id is eight lowercase hex digits.
-The key is 32 random bytes in standard Base64. This route requires the bearer of a paired iOS or macOS app
-(§1.2). A web session cookie or a browser pairing presented as a bearer gets `401 unpaired`.
+While on, returns `200` with `{"id": str, "key": str}` and `Cache-Control: no-store`. The id is eight lowercase
+hex digits. The key is 32 random bytes in standard Base64. While off, returns `404 off`. This route requires the
+same native bearer and leaves the stored key as it found it.
 
-All paired native apps receive the same key. The server creates it on the first successful request and replaces
-an issued key whenever any device is unpaired. Paired apps can fetch the replacement using this route.
+All paired native apps receive the same key. While the mailbox is on, unpairing a device replaces the key.
+Paired apps can fetch the replacement using this route.
 
 ## Appendix A. Implementation notes
 

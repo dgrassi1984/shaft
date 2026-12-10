@@ -1,5 +1,9 @@
 # Configuration reference
 
+**Apple Watch without iPhone** is off by default. Change it in the Mac app's Server settings.
+The setting controls whether the paired server issues the shared mailbox key.
+[Apple Watch app](../apps/shaft/README.md#the-apple-watch-app)
+
 ## Supervisor settings (`shaft settings`)
 
 Supervisor settings cover the judge pool, cloud models and caps, trial limits, timeouts,

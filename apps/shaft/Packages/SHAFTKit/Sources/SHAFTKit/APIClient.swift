@@ -140,6 +140,15 @@ public final class APIClient: Sendable {
         try await post("/app/v1/unpair", json: EmptyBody())
     }
 
+    private struct MailboxStatus: Codable {
+        let on: Bool
+    }
+
+    public func setMailboxEnabled(_ on: Bool) async throws -> Bool {
+        let status: MailboxStatus = try await post("/app/v1/mailbox", json: MailboxStatus(on: on))
+        return status.on
+    }
+
     public func mailboxKey() async throws -> MailboxKey {
         try await get("/app/v1/mailbox/key")
     }

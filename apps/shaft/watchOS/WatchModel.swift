@@ -1,8 +1,10 @@
 import Foundation
 import Observation
 import WatchConnectivity
+import WatchKit
+import UserNotifications
 
-/// The watch records locally. Its conversations and recording transfers go through the iPhone (WatchProtocol.swift).
+/// The watch records locally and sends messages through the iPhone or the iCloud mailbox.
 @MainActor
 @Observable
 final class WatchModel: NSObject {
@@ -23,6 +25,21 @@ final class WatchModel: NSObject {
     private(set) var listProblem: String?
     private(set) var loadingList = false
     private(set) var phase: [String: Phase] = [:]
+    private(set) var mailboxStatus: String?
+    private var mailboxKey = WatchMailboxKeychain.read()
+    private let mailbox = CloudMailbox()
+    private var mailboxActive = false
+    private var mailboxPoll: Task<Void, Never>?
+    private var mailboxToken: Data?
+    private var mailboxSubscribed = false
+    private var mailboxSubscribing = false
+    private var mailboxProblem: String?
+    private var takenAnswers: Set<UUID> = []
+    private var uncertainUploads: Set<UUID> = []
+    private var pending = WatchModel.restorePending()
+    private var answers: [UUID: @MainActor (WatchAnswer) -> Void] = [:]
+    private static let pendingKey = "watchMailboxPending"
+
     let speaker = WatchSpeaker()
     let meetings = WatchMeetings()
 
@@ -50,7 +67,11 @@ final class WatchModel: NSObject {
 
     func phase(of instance: String) -> Phase { phase[instance] ?? .idle }
 
-    func refreshInstances() {
+    func refreshInstances(retryMailbox: Bool = false) {
+        if retryMailbox, !WCSession.default.isReachable,
+           let entry = pending.values.first(where: { $0.target == .instances }) {
+            forgetPending(entry.id)
+        }
         loadingList = true
         ask(.instances) { [weak self] answer in
             guard let self else { return }
@@ -123,6 +144,10 @@ final class WatchModel: NSObject {
         case .idle, .waiting: break
         default: return
         }
+        if !WCSession.default.isReachable, pending.values.contains(where: {
+            if case .send(let target, _) = $0.target { return target == instance }
+            return false
+        }) { return }
         ask(.latest(instance: instance)) { [weak self] answer in
             guard let self, self.phase(of: instance) == before, let reply = answer.reply else { return }
             self.phase[instance] = .reply(reply)
@@ -131,6 +156,12 @@ final class WatchModel: NSObject {
 
     private func transmit(_ text: String, mid: String, to instance: String) {
         speaker.stop()
+        for entry in pending.values {
+            if case .send(let target, let previousMid) = entry.target, target == instance, previousMid != mid {
+                forgetPending(entry.id)
+            }
+        }
+        updateMailboxStatus()
         phase[instance] = .sending(text)
         ask(.send(instance: instance, text: text, mid: mid)) { [weak self] answer in
             guard let self, self.lastSent[instance]?.mid == mid else { return }
@@ -158,12 +189,14 @@ final class WatchModel: NSObject {
 
     private func ask(_ request: WatchRequest, then: @escaping @MainActor (WatchAnswer) -> Void) {
         let session = WCSession.default
-        guard session.activationState == .activated else {
-            then(.failed("Still connecting to your iPhone. Try again in a moment."))
-            return
-        }
-        guard session.isReachable else {
-            then(.failed("Your iPhone is out of reach. Keep it nearby, with SHAFT installed."))
+        guard session.activationState == .activated && session.isReachable else {
+            if let key = mailboxKey {
+                askMailbox(request, key: key, then: then)
+            } else if session.activationState != .activated {
+                then(.failed("Still connecting to your iPhone. You can set up Apple Watch without iPhone in SHAFT’s settings on the Mac."))
+            } else {
+                then(.failed("Your iPhone is out of reach. Keep it nearby, with SHAFT installed, or set up Apple Watch without iPhone in SHAFT’s settings on the Mac."))
+            }
             return
         }
         // WatchConnectivity calls both handlers on its own queue: they must not be main-actor closures (Swift 6 traps
@@ -176,17 +209,235 @@ final class WatchModel: NSObject {
             Task { @MainActor in then(.failed("Your iPhone didn't answer: \(message)")) }
         })
     }
+
+    func mailboxScene(active: Bool) {
+        mailboxActive = active
+        if active {
+            // Recover requests after a restart. No message text is stored in preferences.
+            prunePending()
+            startMailboxPoll()
+        } else {
+            mailboxPoll?.cancel()
+            mailboxPoll = nil
+        }
+    }
+
+    private func receiveMailboxKey(_ data: Data?) {
+        guard let data else { return }  // a companion that has never sent a key
+        let key = try? JSONDecoder().decode(MailboxKey.self, from: data)
+        guard mailboxKey != key else { return }
+        mailboxPoll?.cancel()
+        mailboxPoll = nil
+        mailboxKey = key
+        mailboxToken = nil
+        mailboxProblem = nil
+        takenAnswers.removeAll()
+        uncertainUploads.removeAll()
+        do { try WatchMailboxKeychain.write(key) }
+        catch { mailboxProblem = error.localizedDescription }
+        prunePending()
+        updateMailboxStatus()
+        startMailboxPoll()
+    }
+
+    private func askMailbox(_ request: WatchRequest, key: MailboxKey,
+                            then: @escaping @MainActor (WatchAnswer) -> Void) {
+        guard let mailbox else {
+            then(.failed("The Watch mailbox is missing its iCloud configuration."))
+            return
+        }
+        let envelope: MailboxEnvelope
+        do {
+            envelope = try MailboxCrypto.seal(.request(request), with: key)
+        } catch {
+            then(.failed("SHAFT could not encrypt this Watch request."))
+            return
+        }
+        let entry = WatchMailboxPending(envelope: envelope, request: request)
+        // Reopening a screen can ask again while the first answer is still in iCloud.
+        if let waiting = pending.values.first(where: { $0.target == entry.target }) {
+            if !uncertainUploads.contains(waiting.id) {
+                answers[waiting.id] = then
+                startMailboxPoll()
+                return
+            }
+            forgetPending(waiting.id)
+        }
+        pending[entry.id] = entry
+        answers[entry.id] = then
+        savePending()
+        mailboxProblem = nil
+        updateMailboxStatus()
+        if !mailboxSubscribed, !mailboxSubscribing {
+            mailboxSubscribing = true
+            Task {
+                await subscribe(mailbox)
+                mailboxSubscribing = false
+            }
+        }
+        Task {
+            guard mailboxKey == key, pending[entry.id] != nil else { return }
+            do {
+                try await mailbox.put(envelope)
+            } catch {
+                guard mailboxKey == key, pending[entry.id] != nil else { return }
+                // A failed save can still have reached iCloud. Keep its id so a late answer can be taken.
+                uncertainUploads.insert(entry.id)
+                answers[entry.id]?(.failed(error.localizedDescription))
+                mailboxProblem = error.localizedDescription
+            }
+            guard mailboxKey == key else { return }
+            updateMailboxStatus()
+            startMailboxPoll()
+        }
+    }
+
+    private func subscribe(_ mailbox: CloudMailbox) async {
+        let center = UNUserNotificationCenter.current()
+        var authorization = await center.notificationSettings().authorizationStatus
+        if authorization == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert])
+            authorization = await center.notificationSettings().authorizationStatus
+        }
+        guard authorization == .authorized || authorization == .provisional else { return }
+        WKApplication.shared().registerForRemoteNotifications()
+        do {
+            try await mailbox.subscribeToAnswers()
+            mailboxSubscribed = true
+        } catch {
+            // Requests still work when notifications cannot be installed.
+        }
+    }
+
+    private func startMailboxPoll() {
+        guard mailboxActive, mailboxPoll == nil, let mailbox, let key = mailboxKey else { return }
+        mailboxPoll = Task {
+            defer { if !Task.isCancelled { mailboxPoll = nil } }
+            repeat {
+                var delay: TimeInterval = 2
+                do {
+                    try await fetchAnswers(mailbox, key: key)
+                    mailboxProblem = nil
+                } catch {
+                    if Task.isCancelled { return }
+                    mailboxProblem = error.localizedDescription
+                    delay = max(delay, (error as? MailboxUnavailable)?.retryAfter ?? 0)
+                }
+                updateMailboxStatus()
+                guard let deadline = pending.values.map(\.pollUntil).max(), deadline.timeIntervalSinceNow > 0 else {
+                    return
+                }
+                do { try await Task.sleep(for: .seconds(min(delay, max(0, deadline.timeIntervalSinceNow)))) }
+                catch { return }
+                if deadline.timeIntervalSinceNow <= 0 {
+                    updateMailboxStatus()
+                    return
+                }
+            } while !Task.isCancelled
+        }
+    }
+
+    private func fetchAnswers(_ mailbox: CloudMailbox, key: MailboxKey) async throws {
+        // Retry deletions independently of the change token, including after a fetch succeeded.
+        for id in takenAnswers {
+            try await mailbox.delete(id)
+            try Task.checkCancellation()
+            takenAnswers.remove(id)
+        }
+        let changes = try await mailbox.changes(since: mailboxToken)
+        try Task.checkCancellation()
+        for envelope in changes.items where envelope.kind == .answer && envelope.keyID == key.id {
+            guard case .answer(let requestID, let answer)? = try? MailboxCrypto.open(envelope, with: key),
+                  let entry = pending[requestID], entry.matches(.answer(requestID: requestID, answer)) else { continue }
+            let callback = answers[requestID]
+            forgetPending(requestID)
+            take(answer, for: entry, callback: callback)
+            takenAnswers.insert(envelope.id)
+            try await mailbox.delete(envelope.id)
+            try Task.checkCancellation()
+            takenAnswers.remove(envelope.id)
+        }
+        mailboxToken = changes.token
+    }
+
+    private func take(_ answer: MailboxItem.Answer, for entry: WatchMailboxPending,
+                      callback: (@MainActor (WatchAnswer) -> Void)?) {
+        switch answer {
+        case .pushed(let reply):
+            received(reply)
+        case .immediate(let value):
+            if case .latest(let instance) = entry.target, let error = value.error,
+               phase(of: instance) == .idle {
+                phase[instance] = .failed(error, retry: false)
+            }
+            if let callback { callback(value); return }
+            switch entry.target {
+            case .instances:
+                if let error = value.error { listProblem = error }
+                else { instances = value.instances; listProblem = nil }
+            case .latest(let instance):
+                if case .idle = phase(of: instance), let reply = value.reply { phase[instance] = .reply(reply) }
+            case .send(let instance, let mid):
+                if lastSent[instance] == nil || lastSent[instance]?.mid == mid, let error = value.error {
+                    phase[instance] = .failed(error, retry: lastSent[instance] != nil)
+                }
+            }
+        }
+    }
+
+    private func updateMailboxStatus() {
+        if pending.isEmpty {
+            mailboxStatus = nil
+        } else if pending.values.contains(where: { $0.pollUntil.timeIntervalSinceNow > 0 }) {
+            mailboxStatus = mailboxProblem ?? "Through iCloud…"
+        } else {
+            mailboxStatus = "The reply will show when you open SHAFT again."
+        }
+    }
+
+    private func prunePending() {
+        for entry in pending.values where entry.keyID != mailboxKey?.id || -entry.created.timeIntervalSinceNow > 7 * 24 * 3600 {
+            let callback = answers[entry.id]
+            forgetPending(entry.id)
+            callback?(.failed("This Watch mailbox request is no longer available."))
+        }
+        updateMailboxStatus()
+    }
+
+    private func forgetPending(_ id: UUID) {
+        pending[id] = nil
+        answers[id] = nil
+        uncertainUploads.remove(id)
+        savePending()
+    }
+
+    private func savePending() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(pending), forKey: Self.pendingKey)
+    }
+
+    private static func restorePending() -> [UUID: WatchMailboxPending] {
+        guard let data = UserDefaults.standard.data(forKey: pendingKey) else { return [:] }
+        return (try? JSONDecoder().decode([UUID: WatchMailboxPending].self, from: data)) ?? [:]
+    }
+
 }
 
 extension WatchModel: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState,
                              error: (any Error)?) {
+        let data = session.receivedApplicationContext["mailboxKey"] as? Data
         Task { @MainActor in
             if activationState == .activated {
+                self.receiveMailboxKey(data)
                 self.meetings.scan()
                 self.refreshInstances()
             }
         }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        let data = applicationContext["mailboxKey"] as? Data
+        Task { @MainActor in self.receiveMailboxKey(data) }
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {

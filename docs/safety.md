@@ -54,15 +54,21 @@ egress proxy. Its environment is an allow-list (`sandbox.ENV_ALLOW`: `PATH`, `HO
 
 ## Mailbox key
 
-SHAFTKit seals Watch requests, answers, audio pieces and recording metadata with AES-GCM. Someone who can read
-a sealed item needs the key to read its contents. The item kind, id, key id and creation date are visible.
-Authentication covers the payload, format version, key id, item kind and item id. The creation date is visible
-metadata and is outside that authentication.
+When **Apple Watch without iPhone** is on, SHAFTKit seals Watch message requests and answers with AES-GCM
+before storing them in the operator's private iCloud database. CloudKit can see the item kind, id, key id and
+creation date. Authentication covers all of them and the payload, so none can be changed and an old request can't be
+passed off as new. The Watch subscription's alert says “SHAFT replied”.
+Meeting recordings travel through WatchConnectivity.
 
-The supervisor stores the shared key in a mode-0600 file beside the paired-device store. Paired native apps can
-fetch it through the [app API](app-api.md#23-mailbox-key). Instances have no mailbox tool or key in their prompts.
-Unpairing any device replaces an issued key. A device that kept the previous key can still open items sealed
+The supervisor stores the shared key in a mode-0600 file beside the paired-device store. The mailbox starts off.
+Turning it on issues the key and turning it off deletes the server's copy. Paired native apps can fetch it
+through the [app API](app-api.md#23-mailbox-key). The iPhone passes the key to the Watch over WatchConnectivity
+when its session activates or its app comes to the front. It clears the Watch's copy when it learns the mailbox
+is off or the iPhone is unpaired. The Watch uses its device-only Keychain. Instances have no mailbox tool or key
+in their prompts.
+While on, unpairing any device replaces the key. A device that kept the previous key can still open items sealed
 with it. It cannot open items sealed with the replacement unless it gets that key.
+
 
 ## Internet
 

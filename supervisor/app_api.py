@@ -264,9 +264,31 @@ def _unpair(req: Request) -> Response:
 
 def _mailbox_key(req: Request) -> Response:
     """§23: the current mailbox key, for paired native devices only."""
-    if (key := web.mailbox_key(req.device, PLATFORMS)) is None:
-        raise _unpaired(req)
+    if (key := _read_mailbox(req)) is None:
+        raise Refusal(404, "off", "Apple Watch without iPhone is off.")
     return _json(200, key)
+
+
+def _read_mailbox(req: Request) -> dict[str, str] | None:
+    try:
+        return web.mailbox_key(req.device, PLATFORMS)
+    except web.MailboxUnpaired:
+        raise _unpaired(req) from None
+
+
+def _mailbox_status(req: Request) -> Response:
+    return _json(200, {"on": _read_mailbox(req) is not None})
+
+
+def _set_mailbox(req: Request) -> Response:
+    on = _body(req).get("on")
+    if not isinstance(on, bool):
+        raise Refusal(400, "bad_request", "on must be true or false.")
+    try:
+        web.set_mailbox(req.device, PLATFORMS, on)
+    except web.MailboxUnpaired:
+        raise _unpaired(req) from None
+    return _json(200, {"on": on})
 
 
 # -- the chat list (§3) -----------------------------------------------------------------------------------------------
@@ -2304,6 +2326,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/speakers/(?P<pid>{speakers.ID})/rename", {"POST": _rename_speaker}),
     (rf"/speakers/(?P<pid>{speakers.ID})", {"DELETE": _forget_speaker}),
     (r"/unpair", {"POST": _unpair}),
+    (r"/mailbox", {"GET": _mailbox_status, "POST": _set_mailbox}),
     (r"/mailbox/key", {"GET": _mailbox_key}),
     (r"/instances", {"GET": _instances}),
     (r"/instances/move", {"POST": _move}),

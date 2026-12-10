@@ -242,11 +242,29 @@ def unpair(device: str | None = None) -> int:
 
 
 def mailbox_key(dev: str, platforms: tuple[str, ...]) -> dict[str, str] | None:
-    """Issue a key to an authenticated native device that is still paired."""
+    """Read the current key for a native device that is still paired."""
     with mailbox.device_lock(_store("devices.json").parent):
-        if devices().get(dev, {}).get("platform") in platforms:
-            return mailbox.key_for(_store(mailbox.FILENAME))
-    return None
+        _check_mailbox_device(dev, platforms)
+        return mailbox.read_key(_store(mailbox.FILENAME))
+
+
+class MailboxUnpaired(Exception):
+    pass
+
+
+def _check_mailbox_device(dev: str, platforms: tuple[str, ...]) -> None:
+    if devices().get(dev, {}).get("platform") not in platforms:
+        raise MailboxUnpaired
+
+
+def set_mailbox(dev: str, platforms: tuple[str, ...], on: bool) -> None:
+    with mailbox.device_lock(_store("devices.json").parent):
+        _check_mailbox_device(dev, platforms)
+        path = _store(mailbox.FILENAME)
+        if on:
+            mailbox.key_for(path)
+        else:
+            path.unlink(missing_ok=True)
 
 
 def device_from_cookie(cookie_header: str) -> tuple[str, str] | None:

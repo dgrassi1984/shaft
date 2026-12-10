@@ -1447,23 +1447,41 @@ class PushTest(AppTest):
 class MailboxTest(AppTest):
     path = "/app/v1/mailbox/key"
 
-    def test_concurrent_first_requests_share_one_private_key_and_redact_it(self):
+    status_path = "/app/v1/mailbox"
+
+    def test_off_by_default_and_can_switch_on_and_off(self):
+        stored = self.sup / "web" / mailbox.FILENAME
+        self.assertEqual(self.get(self.status_path), {"on": False})
+        self.error(self.api(self.path), 404, "off")
+        self.assertFalse(stored.exists())
+        self.error(self.api(self.status_path, method="POST", data={"on": 1}), 400, "bad_request")
+        self.assertEqual(self.get(self.status_path, method="POST", data={"on": True}), {"on": True})
+        self.assertEqual(self.get(self.status_path), {"on": True})
+        key = self.get(self.path)
+        self.assertEqual(self.get(self.status_path, method="POST", data={"on": False}), {"on": False})
+        self.assertFalse(stored.exists())
+        self.error(self.api(self.path), 404, "off")
+        self.get(self.status_path, method="POST", data={"on": True})
+        self.assertNotEqual(self.get(self.path)["key"], key["key"])
+
+    def test_concurrent_enables_share_one_private_key_and_redact_it(self):
         stored = self.sup / "web" / mailbox.FILENAME
         self.assertFalse(stored.exists())
         ready = threading.Barrier(2)
 
         def request():
             ready.wait(timeout=5)
-            return self.api(self.path)
+            return self.api(self.status_path, method="POST", data={"on": True})
 
         with (mock.patch.object(mailbox, "_replace_key", wraps=mailbox._replace_key) as replace_key,
               ThreadPoolExecutor(max_workers=2) as pool):
             first, second = list(pool.map(lambda _: request(), range(2)))
             replace_key.assert_called_once_with(stored)
         for response in (first, second):
-            self.assertEqual(response.status, 200)
-            self.assertEqual(response.headers["Cache-Control"], "no-store")
-        self.assertEqual(first.body, second.body)
+            self.assertEqual(json.loads(response.body), {"on": True})
+        first = self.api(self.path)
+        self.assertEqual(first.status, 200)
+        self.assertEqual(first.headers["Cache-Control"], "no-store")
         key = json.loads(first.body)
         self.assertEqual(set(key), {"id", "key"})
         self.assertRegex(key["id"], r"^[0-9a-f]{8}$")
@@ -1475,14 +1493,25 @@ class MailboxTest(AppTest):
 
     def test_requires_native_bearer(self):
         cookie = self.paired()
-        self.error(self.api(self.path, bearer=False), 401, "unpaired")
-        self.error(self.api(self.path, bearer=False, cookie=cookie), 401, "unpaired")
-        self.error(self.api(self.path, bearer=f"Bearer {cookie.partition('=')[2]}"), 401, "unpaired")
+        for path, method in ((self.path, "GET"), (self.status_path, "GET"), (self.status_path, "POST")):
+            data = {"on": True} if method == "POST" else None
+            self.error(self.api(path, method=method, data=data, bearer=False), 401, "unpaired")
+            self.error(self.api(path, method=method, data=data, bearer=False, cookie=cookie), 401, "unpaired")
+            self.error(self.api(path, method=method, data=data, bearer=f"Bearer {cookie.partition('=')[2]}"),
+                       401, "unpaired")
         self.assertFalse((self.sup / "web" / mailbox.FILENAME).exists())
+
+    def test_unpair_leaves_the_mailbox_off(self):
+        dev, secret = self.pair_app("mac-app", "macos")
+        self.get("/app/v1/unpair", method="POST")
+        other = f"Bearer {dev}.{secret}"
+        self.assertEqual(self.get(self.status_path, bearer=other), {"on": False})
+        self.error(self.api(self.path, bearer=other), 404, "off")
 
     def test_unpair_replaces_the_key_and_refuses_the_removed_device(self):
         dev, secret = self.pair_app("mac-app", "macos")
         other = f"Bearer {dev}.{secret}"
+        self.get(self.status_path, method="POST", data={"on": True})
         old = self.get(self.path)
         self.get("/app/v1/unpair", method="POST")
         self.error(self.api(self.path), 401, "unpaired")
@@ -1496,7 +1525,7 @@ class MailboxTest(AppTest):
         self.assertNotEqual(self.get(self.path, bearer=other)["id"], new["id"])
 
     def test_a_device_removed_after_bearer_validation_cannot_read_the_replacement(self):
-        self.get(self.path)
+        self.get(self.status_path, method="POST", data={"on": True})
         check_bearer = app_api.device
 
         def unpair_after_check(req):
@@ -1711,6 +1740,7 @@ class FixturesTest(AppTest):
                                        data={"link": link, "platform": "ios"}))
         with (mock.patch.object(mailbox.secrets, "token_hex", return_value="01234567"),
               mock.patch.object(mailbox.secrets, "token_bytes", return_value=bytes(32))):
+            self.get("/app/v1/mailbox", method="POST", data={"on": True})
             self.keep("mailbox-key", self.get("/app/v1/mailbox/key"))
         self.keep("send", json.loads(self.send(text="Fixture message.", cid=CID).body))
         with mock.patch.object(feedback.secrets, "token_hex", return_value="0" * 24):
