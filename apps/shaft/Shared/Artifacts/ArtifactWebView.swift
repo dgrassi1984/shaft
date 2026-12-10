@@ -20,6 +20,7 @@ struct ArtifactWebView {
     /// The supervisor's selection script reports the selected text and its context for an HTML page.
     var onSelection: ((CommentAnchor?) -> Void)? = nil
 
+    var deckHost: DeckHost? = nil
     var deckState: DeckState? = nil
     var deckHTMLVersion: String? = nil
     var deckMode: DeckMode = .edit
@@ -41,7 +42,7 @@ struct ArtifactWebView {
 
     static func embedding(_ state: DeckState, in page: ArtifactPage) -> ArtifactPage? {
         let marker = #"<script type="application/json" id="shaft-deck">"#
-        guard let start = page.html.range(of: marker)?.upperBound,
+        guard page.kind == "deck", let start = page.html.range(of: marker)?.upperBound,
               let end = page.html.range(of: "</script>", range: start..<page.html.endIndex)?.lowerBound,
               let data = try? JSONEncoder().encode(state) else { return nil }
         var copy = page
@@ -115,6 +116,11 @@ struct ArtifactWebView {
         private var host: ArtifactWebView?
         private var capabilities: DeckCapabilities?
         private var editTask: Task<Void, Never>?
+        private weak var webView: WKWebView?
+        private var dirty = false
+        private var saveRefusal: String?
+        private var flushingEdits: Task<String?, Never>?
+        private var discarded = false
         private var exportTask: Task<Void, Never>?
         private var position: DeckPosition?
         private var images: [String: DeckImage] = [:]
@@ -126,6 +132,7 @@ struct ArtifactWebView {
         private struct Outgoing {
             let body: [String: Any]
             var jump: DeckJump? = nil
+            var didSend: (() -> Void)? = nil
         }
 
         init(openLink: @escaping (URL) -> Void, onSelection: ((CommentAnchor?) -> Void)?) {
@@ -158,6 +165,10 @@ struct ArtifactWebView {
             onDeckMessage = host.onDeckMessage
             fetchDeckImage = host.fetchDeckImage
             deckEnabled = page.kind == "deck"
+            if deckEnabled {
+                webView = view
+                host.deckHost?.bridge = self
+            }
             let key = deckEnabled ? page.slug : "\(page.slug)\n\(page.version)"
             if loadedPageKey != key {
                 loadedPageKey = key
@@ -224,6 +235,9 @@ struct ArtifactWebView {
                 onDeckMessage?(.view(position, commanded: commanded))
             case .edit(let id, let edit):
                 saveEdit(id, edit: edit, in: view)
+            case .dirty(let on):
+                dirty = on
+                if !on { saveRefusal = nil }
             case .history:
                 if capabilities?.history == true { onDeckMessage?(message) }
             case .file(let file):
@@ -257,11 +271,13 @@ struct ArtifactWebView {
         }
 
         private func saveEdit(_ id: String, edit: DeckEdit, in view: WKWebView) {
+            let unavailable = String(localized: "The deck cannot be edited right now.", table: "Deck")
             guard capabilities?.edit == true, let save = host?.saveDeckEdit, editTask == nil else {
-                enqueue("refused", ["id": id, "reason": String(localized: "The deck cannot be edited right now.", table: "Deck")],
-                        in: view)
+                saveRefusal = unavailable
+                enqueue("refused", ["id": id, "reason": unavailable], in: view)
                 return
             }
+            saveRefusal = nil
             editTask = Task {
                 defer { editTask = nil }
                 do {
@@ -272,8 +288,11 @@ struct ArtifactWebView {
                     enqueue("saved", reply, in: view)
                 } catch {
                     guard !Task.isCancelled else { return }
-                    var reply: [String: Any] = ["id": id, "reason": APIError.from(error)?.message
-                        ?? String(localized: "The deck cannot be edited right now.", table: "Deck")]
+                    let reason: String
+                    if case .server(_, let refusal)? = error as? APIError { reason = refusal.message }
+                    else { reason = APIError.from(error)?.message ?? unavailable }
+                    saveRefusal = reason
+                    var reply: [String: Any] = ["id": id, "reason": reason]
                     if case .server(409, let refusal)? = error as? APIError, refusal.code == "changed", let state = refusal.state {
                         adopt(state)
                         reply["state"] = Self.json(state)
@@ -327,6 +346,7 @@ struct ArtifactWebView {
             copy.deckMode = .present
             copy.deckJump = DeckJump(slide: position.slide)
             copy.deckCapabilities = DeckCapabilities()
+            copy.deckHost = nil
             copy.onDeckMessage = nil
             copy.saveDeckEdit = nil
             copy.deckFile = nil
@@ -491,14 +511,15 @@ struct ArtifactWebView {
 
         private var commandedSlide: String?
 
-        private func enqueue(_ type: String, _ fields: [String: Any], jump: DeckJump? = nil, in view: WKWebView) {
+        private func enqueue(_ type: String, _ fields: [String: Any], jump: DeckJump? = nil,
+                             didSend: (() -> Void)? = nil, in view: WKWebView) {
             var body = fields
             body["shaft"] = "deck"
             body["type"] = type
             if !ready, ["state", "threads", "mode", "go", "can"].contains(type) {
                 messages.removeAll { $0.body["type"] as? String == type }
             }
-            messages.append(Outgoing(body: body, jump: jump))
+            messages.append(Outgoing(body: body, jump: jump, didSend: didSend))
             flush(in: view)
         }
 
@@ -514,6 +535,7 @@ struct ArtifactWebView {
                         "window.shaftDeck.receive(message)", arguments: ["message": message.body],
                         in: nil, contentWorld: .page
                     )
+                    message.didSend?()
                     commandedSlide = nil
                 }
             }
@@ -532,21 +554,59 @@ struct ArtifactWebView {
                 defer { imageTask = nil }
                 while !Task.isCancelled, !pendingImages.isEmpty {
                     let request = pendingImages.removeFirst()
-                    guard self.state?.images[request.path]?.sha == request.sha,
-                          let image = try? await fetchDeckImage(request.path), !Task.isCancelled,
-                          image.path == request.path, image.sha == request.sha,
-                          self.state?.images[request.path]?.sha == request.sha,
-                          image.data.hasPrefix("data:image/") else { continue }
+                    guard self.state?.images[request.path]?.sha == request.sha else { continue }
+                    let result = try? await fetchDeckImage(request.path)
+                    guard !Task.isCancelled, self.state?.images[request.path]?.sha == request.sha else { continue }
+                    guard let image = result, image.path == request.path, image.sha == request.sha,
+                          image.data.hasPrefix("data:image/") else {
+                        requestedImages.remove(request)
+                        enqueue("image", ["path": request.path, "failed": true], in: view)
+                        continue
+                    }
                     images[request.path] = image
                     enqueue("image", ["path": image.path, "sha": image.sha, "data": image.data], in: view)
                 }
             }
         }
 
+        func flushEdits() async -> String? {
+            guard let view = webView, ready, !discarded else { return nil }
+            if let flushingEdits { return await flushingEdits.value }
+            let task = Task { () -> String? in
+                defer { flushingEdits = nil }
+                let deadline = ContinuousClock.now + .seconds(3)
+                var delivered = false
+                enqueue("flush", [:], didSend: { delivered = true }, in: view)
+                while ContinuousClock.now < deadline {
+                    if delivered, !dirty, editTask == nil { return nil }
+                    do { try await Task.sleep(for: .milliseconds(25)) }
+                    catch { break }
+                }
+                guard dirty || editTask != nil else { return nil }
+                return saveRefusal ?? String(localized: "Your changes have not been saved.", table: "Deck")
+            }
+            flushingEdits = task
+            return await task.value
+        }
+
+        func discardEdits() { discarded = true }
+
         func dismantle(_ view: WKWebView) {
             #if os(macOS)
             if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             #endif
+            if host?.deckHost?.bridge === self { host?.deckHost?.bridge = nil }
+            if deckEnabled, ready, !discarded {
+                Task {
+                    _ = await flushEdits()
+                    tearDown(view)
+                }
+            } else {
+                tearDown(view)
+            }
+        }
+
+        private func tearDown(_ view: WKWebView) {
             editTask?.cancel()
             exportTask?.cancel()
             outgoing?.cancel()

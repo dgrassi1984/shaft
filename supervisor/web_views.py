@@ -2016,7 +2016,7 @@ def _looking_chips(name: str, looking) -> Html:
         chips.append(h(' <a class="editchip" href="/i/{n}/artifacts?a={a}&amp;slide={s}" '
                        'data-open-artifact="{slug}" data-open-slide="{slide}" title="{slug} · {slide}">'
                        'Looking at {label}</a>', n=q(name), a=q(slug), s=q(slide),
-                       slug=slug, slide=slide, label=slide.replace("-", " ").replace("_", " ")))
+                       slug=slug, slide=slide, label=context.get("title") or slide.replace("-", " ").replace("_", " ")))
     return join(chips)
 
 

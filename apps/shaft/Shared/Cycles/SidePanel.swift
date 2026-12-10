@@ -40,7 +40,7 @@ private struct SidePanelContent: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: Design.Space.s8) {
-                Picker("Panel", selection: Bindable(screen).sidePanel) {
+                Picker("Panel", selection: Binding(get: { screen.sidePanel }, set: screen.choosePanel)) {
                     Text("Documents").tag(SidePanelKind.documents)
                     Text(changed ? "Artifacts •" : "Artifacts")
                         .accessibilityLabel(changed ? Text("Artifacts, changed since you looked") : Text("Artifacts"))

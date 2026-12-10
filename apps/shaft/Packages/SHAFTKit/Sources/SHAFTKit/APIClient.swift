@@ -272,7 +272,10 @@ public final class APIClient: Sendable {
             form.addField("quotes", String(decoding: quotes, as: UTF8.self))
         }
         if let looking = message.looking {
-            let context = try Self.encode(looking, path: path)
+            // The chat form accepts only the slide ID and selection. A stored feed context may include a title.
+            let context = try Self.encode(
+                DeckLooking(slug: looking.slug, slide: looking.slide, selected: looking.selected), path: path
+            )
             form.addField("looking", String(decoding: context, as: UTF8.self))
         }
         if let target = message.inReplyTo { form.addField("in_reply_to", target) }
@@ -428,9 +431,15 @@ public final class APIClient: Sendable {
     }
 
     public func restoreDeck(_ instance: String, slug: String, version: String, slide: String?) async throws -> DeckState {
-        struct Body: Encodable { let slug: String; let version: String; let slide: String? }
-        return try await post("/app/v1/artifacts/\(instance)/deck/restore",
-                              json: Body(slug: slug, version: version, slide: slide))
+        try await restoreDeck(instance, slug: slug, version: version, slide: slide, live: nil)
+    }
+
+    public func restoreDeck(_ instance: String, slug: String, version: String, slide: String?,
+                            live: String?) async throws -> DeckState {
+        var body = ["slug": slug, "version": version]
+        body["slide"] = slide
+        body["live"] = live
+        return try await post("/app/v1/artifacts/\(instance)/deck/restore", json: body)
     }
 
     public func deckGoogleAccounts(_ instance: String) async throws -> [DeckGoogleAccount] {

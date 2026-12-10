@@ -119,7 +119,7 @@ public final class ArtifactsStore: CommentWriting {
     }
 
     private func setPage(_ page: ArtifactPage) {
-        deckHTMLVersion = page.version
+        deckHTMLVersion = page.kind == "deck" ? page.version : nil
         deckState = nil
         if page.kind == "deck",
            let start = page.html.range(of: #"<script type="application/json" id="shaft-deck">"#)?.upperBound,
@@ -207,7 +207,13 @@ public final class ArtifactsStore: CommentWriting {
     }
 
     public func restoreDeck(slug: String, version: String, slide: String?) async throws -> DeckState {
-        try await writeDeck(slug: slug) { try await client.restoreDeck(instance, slug: slug, version: version, slide: slide) }
+        try await restoreDeck(slug: slug, version: version, slide: slide, live: nil)
+    }
+
+    public func restoreDeck(slug: String, version: String, slide: String?, live: String?) async throws -> DeckState {
+        try await writeDeck(slug: slug) {
+            try await client.restoreDeck(instance, slug: slug, version: version, slide: slide, live: live)
+        }
     }
 
     public func deckGoogleAccounts() async throws -> [DeckGoogleAccount] {

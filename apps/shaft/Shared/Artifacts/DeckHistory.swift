@@ -20,6 +20,8 @@ struct DeckHistory: View {
     @State private var restoring = false
     @State private var problem: String?
 
+    private var live: String? { versions?.first?.version }
+
     private var selectedVersion: String? {
         guard let versions, let selected, versions.indices.contains(selected) else { return nil }
         return versions[selected].version
@@ -46,7 +48,11 @@ struct DeckHistory: View {
                                     Image(systemName: selected == index ? "checkmark.circle.fill" : "circle")
                                     VStack(alignment: .leading) {
                                         Text(version.at, format: .dateTime.day().month().year().hour().minute())
-                                        Text(version.by).font(.subheadline)
+                                        Text(version.by == "operator" ? String(localized: "You", table: "Deck") : version.by)
+                                            .font(.subheadline)
+                                        if index == 0 {
+                                            Text("Current version", tableName: "Deck").font(.caption)
+                                        }
                                         if !version.slides.isEmpty {
                                             Text("Slides changed: \(version.slides.joined(separator: ", "))", tableName: "Deck")
                                                 .font(.caption)
@@ -54,9 +60,12 @@ struct DeckHistory: View {
                                     }
                                     Spacer()
                                 }
+                                .foregroundStyle(.primary)
                                 .contentShape(Rectangle())
+                                .accessibilityElement(children: .combine)
                             }
                             .buttonStyle(.plain)
+                            .disabled(restoring)
                         }
                         .frame(maxHeight: 200)
                     }
@@ -68,7 +77,7 @@ struct DeckHistory: View {
                                     deckState: preview, deckHTMLVersion: preview.version, deckJump: jump,
                                     onDeckMessage: { message in
                         if case .view(let current, _) = message { position = current }
-                    })
+                    }, deckCapabilities: DeckCapabilities(edit: false, history: false, google: false))
                     .id(preview.version)
                 } else if selected != nil && problem == nil {
                     ProgressView().frame(maxHeight: .infinity)
@@ -76,7 +85,7 @@ struct DeckHistory: View {
                 if let problem {
                     Text(problem).foregroundStyle(.secondary).textSelection(.enabled).padding()
                 }
-                if let preview, preview.version == selectedVersion, writable {
+                if let preview, preview.version == selectedVersion, writable, live != nil {
                     HStack {
                         Button(String(localized: "Restore this slide", table: "Deck")) {
                             if let slide = previewSlide { restore(slide: slide) }
@@ -87,10 +96,10 @@ struct DeckHistory: View {
                         }
                         if restoring { ProgressView().controlSize(.small) }
                     }
+                    .disabled(restoring)
                     .padding()
                 }
             }
-            .disabled(restoring)
             .navigationTitle(Text("Deck history", tableName: "Deck"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -140,14 +149,20 @@ struct DeckHistory: View {
     }
 
     private func restore(slide: String?) {
-        guard writable, !restoring, let version = selectedVersion, preview?.version == version else { return }
+        guard writable, !restoring, let live, let version = selectedVersion, preview?.version == version else { return }
         restoring = true
         problem = nil
         Task {
             defer { restoring = false }
             do {
-                _ = try await artifacts.restoreDeck(slug: page.slug, version: version, slide: slide)
+                _ = try await artifacts.restoreDeck(slug: page.slug, version: version, slide: slide, live: live)
                 dismiss()
+            } catch APIError.server(409, let refusal) where refusal.code == "changed" {
+                selected = nil
+                preview = nil
+                problem = refusal.message
+                versions = nil
+                versions = try? await artifacts.deckVersions(slug: page.slug)
             } catch {
                 problem = APIError.from(error)?.message ?? String(localized: "The deck cannot be edited right now.", table: "Deck")
             }

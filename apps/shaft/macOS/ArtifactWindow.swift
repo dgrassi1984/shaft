@@ -20,6 +20,7 @@ struct ArtifactWindow: View {
     @State private var deck = DeckHost()
     @State private var session: DeckPresentation
     @State private var window: NSWindow?
+    @State private var closeDelegate: DeckWindowCloseDelegate?
     @State private var fullScreen = false
     @State private var entering = false
     @State private var handledRequest: UUID?
@@ -63,6 +64,9 @@ struct ArtifactWindow: View {
         .background(WindowReader { found in
             guard let found, window !== found else { return }
             window = found
+            let delegate = DeckWindowCloseDelegate(previous: found.delegate, deck: deck)
+            closeDelegate = delegate
+            found.delegate = delegate
             fullScreen = found.styleMask.contains(.fullScreen)
             applyRequest()
         })
@@ -111,8 +115,12 @@ struct ArtifactWindow: View {
             }
         }
         .onDisappear {
+            if let window, let closeDelegate, window.delegate === closeDelegate {
+                window.delegate = closeDelegate.previous
+            }
             if !ref.notes, handledRequest == session.request?.id { session.request = nil }
         }
+        .confirmDeckExit(deck)
         .documentSaver(saver)
         .task {
             await artifacts.refresh()
@@ -171,5 +179,34 @@ struct ArtifactWindow: View {
             entering = true
             window.toggleFullScreen(nil)
         }
+    }
+}
+
+@MainActor
+private final class DeckWindowCloseDelegate: NSObject, NSWindowDelegate {
+    // AppKit runs window delegate dispatch on the main thread, including Objective-C forwarding.
+    nonisolated(unsafe) private(set) weak var previous: (any NSWindowDelegate)?
+    private let deck: DeckHost
+
+    init(previous: (any NSWindowDelegate)?, deck: DeckHost) {
+        self.previous = previous
+        self.deck = deck
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard previous?.windowShouldClose?(sender) != false else { return false }
+        guard deck.bridge != nil else { return true }
+        // AppKit calls this for performClose (including the close button), not for application termination.
+        deck.leave { [weak sender] in sender?.close() }
+        return false
+    }
+
+    override nonisolated func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || previous?.responds(to: selector) == true
+    }
+
+    override nonisolated func forwardingTarget(for selector: Selector!) -> Any? {
+        if let previous, previous.responds(to: selector) { return previous }
+        return super.forwardingTarget(for: selector)
     }
 }

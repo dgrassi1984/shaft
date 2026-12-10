@@ -93,6 +93,28 @@ struct DeckTests {
         #expect(sentAnchor["kind"] as? String == "table")
     }
 
+    @Test func aPageListedAsADeckDoesNotAdoptEmbeddedDeckState() async throws {
+        let deck = try Self.page(version: "v1", revision: "", threads: [])
+        var page = try #require(JSONSerialization.jsonObject(with: deck) as? [String: Any])
+        page["kind"] = "page"
+        let payload = try Self.data(page)
+        let server = StubServer { request in
+            switch request.path {
+            case Self.route: return .json(200, Self.list("v1", ""))
+            case Self.route + "/page": return .data(payload)
+            default: return .json(404, "{}")
+            }
+        }
+        let store = ArtifactsStore(client: server.client, instance: "example")
+        await store.refresh()
+        await store.load("ledger-board")
+        #expect(store.list?.artifacts.first?.kind == "deck")
+        #expect(store.open?.kind == "page")
+        #expect(store.deckState == nil)
+        #expect(store.deckHTMLVersion == nil)
+        #expect(server.requests.map(\.path) == [Self.route, Self.route + "/page"])
+    }
+
     @Test func overlappingPollsReadTheLatestDeckAfterTheInFlightRead() async throws {
         let page = try Self.page(version: "v1", revision: "", threads: [])
         let started = Atomic(false)
@@ -219,14 +241,21 @@ struct DeckTests {
     }
 
     @Test func historyRestoreAndGoogleExportUseTheDeckRoutes() async throws {
+        let page = try Self.page(version: "v1", revision: "", threads: [])
         let server = StubServer { request in
             switch (request.method, request.path) {
+            case ("GET", Self.route + "/page"):
+                return .data(page)
             case ("GET", Self.route + "/deck/versions"):
                 return .json(200, #"{"versions":[{"version":"v2","at":"2026-11-28T17:00:00Z","by":"operator","slides":["costs"]}]}"#)
             case ("GET", Self.route + "/deck/version"):
                 return .json(200, Self.state("v2").replacingOccurrences(of: #"{"sha":"new"}"#,
                                          with: #"{"sha":"new","data":"data:image/png;base64,abc="}"#))
-            case ("POST", Self.route + "/deck/restore"): return .json(200, Self.state("v3"))
+            case ("POST", Self.route + "/deck/restore") where request.json?["live"] as? String == "v1":
+                return .json(409, """
+                    {"error":{"code":"changed","message":"The current deck has changed.","state":\(Self.state("v3"))}}
+                    """)
+            case ("POST", Self.route + "/deck/restore"): return .json(200, Self.state("v4"))
             case ("GET", Self.route + "/deck/google"):
                 return .json(200, #"{"accounts":[{"alias":"work","email":"a@example.com","ready":true,"why":""}]}"#)
             case ("POST", Self.route + "/deck/google"):
@@ -242,8 +271,22 @@ struct DeckTests {
         let preview = try await client.deckVersion("example", slug: "ledger-board", version: "v2")
         #expect(preview.images[Self.imagePath]?.data == "data:image/png;base64,abc=")
         #expect(server.requests.last?.query("version") == "v2")
-        #expect(try await client.restoreDeck("example", slug: "ledger-board", version: "v2", slide: "costs").version == "v3")
-        #expect(server.requests.last?.json as? [String: String] == ["slug": "ledger-board", "version": "v2", "slide": "costs"])
+        let store = ArtifactsStore(client: client, instance: "example")
+        await store.load("ledger-board")
+        do {
+            _ = try await store.restoreDeck(slug: "ledger-board", version: "v2", slide: "costs", live: "v1")
+            Issue.record("Expected a changed response")
+        } catch APIError.server(let status, let error) {
+            #expect(status == 409)
+            #expect(error.code == "changed")
+            #expect(error.message == "The current deck has changed.")
+        }
+        #expect(server.requests.last?.json as? [String: String] == [
+            "slug": "ledger-board", "version": "v2", "slide": "costs", "live": "v1"
+        ])
+        #expect(store.open?.version == "v3")
+        #expect(try await store.restoreDeck(slug: "ledger-board", version: "v2", slide: nil, live: "v3").version == "v4")
+        #expect(server.requests.last?.json as? [String: String] == ["slug": "ledger-board", "version": "v2", "live": "v3"])
         _ = try await client.restoreDeck("example", slug: "ledger-board", version: "v2", slide: nil)
         #expect(server.requests.last?.json as? [String: String] == ["slug": "ledger-board", "version": "v2"])
         let accounts = try await client.deckGoogleAccounts("example")
@@ -262,17 +305,21 @@ struct DeckTests {
     @Test func lookingSurvivesTheOutboxAndIsSentInEveryMode() async throws {
         let looking = DeckLooking(slug: "ledger-board", slide: "costs",
                                   selected: [.init(el: "0/1", kind: "table", label: "Q1")])
+        let context = try JSONSerialization.jsonObject(with: SHAFTJSON.encoder().encode(looking))
+        var titled = try #require(context as? [String: Any])
+        titled["title"] = "Quarterly costs"
+        let titledLooking = try SHAFTJSON.decoder().decode(DeckLooking.self, from: Self.data(titled))
         let server = StubServer { _ in .json(200, #"{"said":"sent","chat":"from","file":null}"#) }
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let outbox = try Outbox(directory: directory)
         for mode in SendMode.allCases {
             var message = OutgoingMessage(text: "Check this", mode: mode)
-            message.looking = looking
+            message.looking = titledLooking
             try outbox.enqueue(message, to: "example")
         }
         let loaded = try Outbox(directory: directory, sender: server.client)
-        #expect(loaded.entries.map(\.looking) == SendMode.allCases.map { _ in looking })
+        #expect(loaded.entries.map(\.looking) == SendMode.allCases.map { _ in titledLooking })
         for entry in loaded.entries { _ = await loaded.retry(entry.mid) }
         let forms = try server.requests.map { request in
             try ParsedMultipart(body: request.body, contentType: #require(request.header("Content-Type")))
@@ -281,6 +328,7 @@ struct DeckTests {
         for form in forms {
             let context = try #require(form.field("looking"))
             let object = try #require(JSONSerialization.jsonObject(with: Data(context.utf8)) as? [String: Any])
+            #expect(Set(object.keys) == ["slug", "slide", "selected"])
             #expect(object["slug"] as? String == "ledger-board")
             #expect(object["slide"] as? String == "costs")
             #expect(object["selected"] as? [[String: String]] == [["el": "0/1", "kind": "table", "label": "Q1"]])
@@ -288,9 +336,8 @@ struct DeckTests {
         var feed = try Self.fixture("idle")
         let items = try #require(feed["items"] as? [[String: Any]])
         let user = try #require(items.first { $0["type"] as? String == "user" })
-        let context = try JSONSerialization.jsonObject(with: SHAFTJSON.encoder().encode(looking))
         var single = user
-        single["looking"] = context
+        single["looking"] = titled
         var combined = user
         combined["looking"] = [context, context]
         feed["items"] = [user, single, combined]
@@ -304,7 +351,9 @@ struct DeckTests {
             if case .user(let user) = item { return user }
             return nil
         }
-        #expect(stored.map { $0.looking?.contexts } == [nil, [looking], [looking, looking]])
+        #expect(stored.map { $0.looking?.contexts.map(\.slide) } == [nil, ["costs"], ["costs", "costs"]])
+        #expect(stored.map { $0.looking?.contexts.map(\.title) } == [nil, ["Quarterly costs"], [nil, nil]])
+        #expect(stored.last?.looking?.contexts == [looking, looking])
     }
 
     nonisolated private static func list(_ version: String, _ revision: String) -> String {

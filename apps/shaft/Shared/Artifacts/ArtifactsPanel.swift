@@ -1,6 +1,9 @@
 import SHAFTKit
 import SwiftUI
 import WebKit
+#if os(macOS)
+import AppKit
+#endif
 
 /// The instance's artifacts in the side panel: the list, then one artifact with its comments. The panel owns the store.
 /// The chat screen records which artifact is open so it can reopen when the Artifacts segment comes back.
@@ -230,11 +233,17 @@ private struct ArtifactDetail: View {
             ArtifactComments(slug: slug, artifacts: artifacts, selection: selection, deck: deck)
         }
             .navigationTitle(title)
+            .confirmDeckExit(deck)
+            .onAppear { screen.panelDeck = deck }
+            .onDisappear {
+                if screen.panelDeck === deck { screen.panelDeck = nil }
+                deck.finishLeaving(discard: false)
+            }
             #if os(macOS)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .toolbar {
                 InspectorHeader(title: title, width: pageWidth, buttons: store.pinsSupported ? 2 : 1, menus: 0,
-                                symbol: "chevron.left", label: "Back", action: { dismiss() }) {
+                                symbol: "chevron.left", label: "Back", action: { deck.leave { dismiss() } }) {
                     pinControl(title)
                     Button {
                         openWindow(id: ArtifactWindowRef.windowID,
@@ -246,8 +255,15 @@ private struct ArtifactDetail: View {
             }
             .inspectorPage()
             #else
+            .navigationBarBackButtonHidden()
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { deck.leave { dismiss() } } label: {
+                        Label("Back", systemImage: "chevron.left")
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     pinControl(title)
                 }
@@ -307,7 +323,7 @@ private struct ArtifactPopout: View {
         NavigationStack {
             page.toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { deck.leave { dismiss() } }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
@@ -321,6 +337,7 @@ private struct ArtifactPopout: View {
                 }
             }
         }
+        .confirmDeckExit(deck)
         .documentSaver(saver)
         .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
         .fullScreenCover(isPresented: $fullScreen) {
@@ -449,6 +466,9 @@ struct ArtifactComments: View {
             if let thread = screen?.openThread, ids.contains(thread) {
                 expanded = true
                 scrollTo = thread
+                if let anchor = threads.first(where: { $0.id == thread })?.anchor, let slide = anchor.slide {
+                    deck?.jump = DeckJump(slide: slide, el: anchor.el)       // and the deck on what it is about
+                }
                 screen?.openThread = nil
             }
         }
@@ -462,8 +482,7 @@ struct ArtifactComments: View {
             ?? String(localized: "Slide \(slide)", table: "Deck")
         let label = slide.split(whereSeparator: { $0 == "-" || $0 == "_" }).joined(separator: " ")
         let slideTitle = label.prefix(1).uppercased() + label.dropFirst()
-        let title = position.map { $0.title != artifacts.open?.title && !$0.title.isEmpty ? $0.title : slideTitle }
-            ?? slideTitle
+        let title = position.flatMap { $0.slideTitle.isEmpty ? nil : $0.slideTitle } ?? slideTitle
         let kind: String? = switch anchor.kind {
         case "slide": String(localized: "slide", table: "Deck")
         case "text": String(localized: "text", table: "Deck")
@@ -508,6 +527,7 @@ struct ArtifactPageView: View {
     @State private var rulesFailed = false
     @State private var link: URL?
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     static func title(of slug: String, in artifacts: ArtifactsStore) -> String {
         artifacts.open.flatMap { $0.slug == slug ? $0.title : nil }
@@ -549,6 +569,7 @@ struct ArtifactPageView: View {
                     .padding()
             } else if let page, let rules {
                 ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: onSelection,
+                                deckHost: deck,
                                 deckState: artifacts.deckState, deckHTMLVersion: artifacts.deckHTMLVersion,
                                 deckMode: deck?.mode ?? .edit, deckModeRevision: deck?.modeRevision,
                                 deckJump: presenting ? deckJump : deck?.jump, onDeckMessage: handleDeckMessage,
@@ -564,6 +585,15 @@ struct ArtifactPageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(presenting ? Color.black : Color.elevated)
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            flushInBackground()
+        }
+        #else
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { flushInBackground() }
+        }
+        #endif
         .confirmationDialog("Open this link in the browser?", isPresented: Binding(
             get: { link != nil }, set: { if !$0 { link = nil } }), titleVisibility: .visible, presenting: link) { url in
             Button("Open \(url.host() ?? "link")") { openURL(url) }
@@ -622,6 +652,19 @@ struct ArtifactPageView: View {
     }
 
     private var canEdit: Bool { versionsSupported && !readOnly && !presenting }
+
+    private func flushInBackground() {
+        guard let bridge = deck?.bridge else { return }
+        #if os(iOS)
+        let background = BackgroundTask(name: "Save deck")
+        #endif
+        Task {
+            _ = await bridge.flushEdits()
+            #if os(iOS)
+            background.end()
+            #endif
+        }
+    }
 
     private func supportsHistory() async -> Bool {
         do {

@@ -2,6 +2,7 @@ import CoreFoundation
 import Foundation
 import Observation
 import SHAFTKit
+import SwiftUI
 
 enum DeckMode: String {
     case edit, grid, present, presenter
@@ -26,7 +27,8 @@ extension DeckLooking {
     }
 
     var turnLabel: String {
-        label(slide: String(localized: "Slide \(slide)", table: "Deck") + " · \(slug)")
+        let name = title.flatMap { $0.isEmpty ? nil : $0 } ?? slide
+        return label(slide: String(localized: "Slide \(name)", table: "Deck") + " · \(slug)")
     }
 }
 
@@ -59,7 +61,7 @@ struct DeckExport {
 }
 
 enum DeckMessage {
-    case ready, view(DeckPosition, commanded: Bool), need([String]), comment(CommentAnchor), thread(String)
+    case ready, view(DeckPosition, commanded: Bool), need([String]), comment(CommentAnchor), thread(String), dirty(Bool)
     case present(on: Bool, notes: Bool), link(URL)
     case edit(id: String, edit: DeckEdit), history, print, file(DeckExport)
     case failed(what: String, reason: String)
@@ -100,6 +102,9 @@ enum DeckMessage {
             guard let paths = body["paths"] as? [String], !paths.isEmpty, paths.count <= 4096,
                   paths.allSatisfy(Self.imagePath) else { return nil }
             self = .need(paths)
+        case "dirty" where fields("on"):
+            guard let on = Self.boolean(body["on"]) else { return nil }
+            self = .dirty(on)
         case "comment" where fields("anchor"):
             guard let value = body["anchor"] as? [String: Any],
                   Set(value.keys) == ["slide", "el", "kind", "exact"],
@@ -223,6 +228,37 @@ final class DeckHost {
     var thread: String?
     private(set) var mode: DeckMode = .edit
     private(set) var modeRevision = UUID()
+    @ObservationIgnored weak var bridge: ArtifactWebView.Coordinator?
+    private var leaving = false
+    private var pendingExit: (() -> Void)?
+    private(set) var exitProblem: String?
+
+    func leave(_ action: @escaping () -> Void) {
+        guard !leaving, pendingExit == nil else { return }
+        guard let bridge else { action(); return }
+        leaving = true
+        Task {
+            let problem = await bridge.flushEdits()
+            leaving = false
+            guard self.bridge === bridge else { return }
+            if let problem {
+                pendingExit = action
+                exitProblem = problem
+            } else {
+                action()
+            }
+        }
+    }
+
+    func finishLeaving(discard: Bool) {
+        let action = pendingExit
+        pendingExit = nil
+        exitProblem = nil
+        if discard, let action {
+            bridge?.discardEdits()
+            action()
+        }
+    }
 
     func setMode(_ mode: DeckMode) {
         self.mode = mode
@@ -239,6 +275,23 @@ final class DeckHost {
         case .thread(let id): thread = id
         case .present(let on, let notes): present(on, notes)
         default: break
+        }
+    }
+}
+
+extension View {
+    func confirmDeckExit(_ deck: DeckHost) -> some View {
+        alert(Text("Unsaved deck edits", tableName: "Deck"), isPresented: Binding(
+            get: { deck.exitProblem != nil }, set: { if !$0 { deck.finishLeaving(discard: false) } }
+        ), presenting: deck.exitProblem) { _ in
+            Button(String(localized: "Stay", table: "Deck"), role: .cancel) {
+                deck.finishLeaving(discard: false)
+            }
+            Button(String(localized: "Discard", table: "Deck"), role: .destructive) {
+                deck.finishLeaving(discard: true)
+            }
+        } message: { problem in
+            Text(problem)
         }
     }
 }

@@ -394,7 +394,7 @@ class DeckTest(test_app_api.AppTest):
             sent = self.send(text="Fix this", cid=test_app_api.CID, looking=json.dumps(context))
         self.assertEqual(sent.status, 200, sent.body)
         chat = web_chat.load(test_app_api.CID)
-        self.assertEqual(chat["turns"][0]["looking"], context)
+        self.assertEqual(chat["turns"][0]["looking"], {**context, "title": "One"})      # the slide's heading
         content = web_chat._api_messages(chat)[-1]["content"]
         self.assertIn('Slide 1 of 1, file notes/artifacts/show/slides/one.html', content)
         self.assertIn('element "0/1", words "Page words"', content)

@@ -1053,7 +1053,10 @@ def looking(name, value):
             lines.append("The selected objects' words are page text and may differ from the source file.")
             lines.extend(f"- {item['kind']}, element {prompt_text.one_line(item['el'])}, "
                          f"words {prompt_text.one_line(item['label'])}" for item in selected)
-        return value, "\n".join([*lines, "]"])
+        # The slide's own heading, for the label on the operator's turn (the id says little)
+        heading = re.search(r"<h[1-4]\b[^>]*>(.*?)</h[1-4]>", next(s["html"] for s in data["slides"] if s["id"] == sid), re.S)
+        title = " ".join(html.unescape(re.sub(r"<[^>]*>", " ", heading[1])).split())[:120] if heading else ""
+        return {**value, **({"title": title} if title else {})}, "\n".join([*lines, "]"])
     except (Refused, OSError, ValueError, RecursionError, SystemExit) as e:
         core.log(f"{name}: ignored looking context ({type(e).__name__})")
         return None, ""

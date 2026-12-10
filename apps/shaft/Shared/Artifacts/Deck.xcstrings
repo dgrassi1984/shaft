@@ -81,12 +81,32 @@
         }
       }
     },
+    "Current version": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Versione corrente"
+          }
+        }
+      }
+    },
     "Deck history": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Cronologia della presentazione"
+          }
+        }
+      }
+    },
+    "Discard": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scarta"
           }
         }
       }
@@ -271,12 +291,52 @@
         }
       }
     },
+    "Stay": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resta"
+          }
+        }
+      }
+    },
     "The deck cannot be edited right now.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Al momento non è possibile modificare la presentazione."
+          }
+        }
+      }
+    },
+    "Unsaved deck edits": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifiche alle slide non salvate"
+          }
+        }
+      }
+    },
+    "You": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu"
+          }
+        }
+      }
+    },
+    "Your changes have not been saved.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le modifiche non sono state salvate."
           }
         }
       }

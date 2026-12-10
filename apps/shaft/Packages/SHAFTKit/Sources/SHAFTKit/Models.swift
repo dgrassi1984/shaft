@@ -1020,6 +1020,7 @@ public struct DeckLooking: Codable, Sendable, Equatable {
     public let slug: String
     public let slide: String
     public let selected: [Selection]
+    public private(set) var title: String?
 
     public init(slug: String, slide: String, selected: [Selection]) {
         self.slug = slug

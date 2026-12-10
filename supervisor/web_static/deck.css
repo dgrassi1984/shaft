@@ -360,6 +360,12 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
     .deck-bar .deck-arrow, .deck-count { min-width: 36px; }
     .deck-count { font-size: 13px; }
   }
+  @media (width < 360px) {
+    .deck-bar { gap: 2px; padding-inline: 4px; }
+    .deck-bar button { padding-inline: 6px; }
+    .deck-bar button[data-icon], .deck-bar .deck-arrow { min-width: 34px; padding-inline: 4px; }
+    .deck-count { min-width: 0; font-size: 12px; }
+  }
   @media (width < 760px) {
     :scope[data-mode="edit"]:has(> .deck-tools:not([hidden])) {
       grid-template: "stage" minmax(0, 1fr) "tools" auto "rail" auto "bar" auto / minmax(0, 1fr);
