@@ -500,6 +500,7 @@ class CyclesTest(AppTest):
                 else:
                     self.assertIsNone(sent)
                 expected = {"id": fid, "thumb": "down", "reason": "Check the totals", "sent": sent, "pending": False}
+            self.assertEqual(result["rating"], expected)
             for url in urls:
                 res = self.api(url, headers={"if-none-match": etags[url]})
                 self.assertEqual(res.status, 200, res.body)

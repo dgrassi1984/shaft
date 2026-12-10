@@ -157,7 +157,7 @@ enum DemoData {
                      ["expected: splitting the suite helps most; observed: caching did; so what: cache first"],
                      "Draft the cache change")
         }
-        return ["id": id, "at": stamp(at), "kind": "cycle", "content": NSNull(), "rateable": true, "rating": NSNull(),
+        return ["id": id, "at": stamp(at), "kind": "cycle", "content": NSNull(),
                 "planned": ["goal": goal, "success_criterion": "A measured result the operator can act on",
                             "origin": "operator", "origin_ref": story.ref, "confidence": 0.7,
                             "predictions": [story.prediction],

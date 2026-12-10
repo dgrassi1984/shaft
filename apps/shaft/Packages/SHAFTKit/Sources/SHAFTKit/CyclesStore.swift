@@ -19,6 +19,8 @@ public final class CyclesStore {
     public private(set) var detailLoading = false
     public private(set) var detailError: APIError?
     public private(set) var ratingError: APIError?
+    /// What the server said of the last thumb ("Feedback kept."), until shown.
+    public private(set) var ratingSaid: String?
     public private(set) var filter = ""
     public private(set) var judgeError = ""
 
@@ -145,7 +147,7 @@ public final class CyclesStore {
         }
     }
 
-    public func dismissRatingError() { ratingError = nil }
+    public func dismissRatingStatus() { (ratingError, ratingSaid) = (nil, nil) }
 
     public func ratingInFlight(_ ts: String) -> Bool { ratingWrites.contains(ts) }
 
@@ -171,27 +173,19 @@ public final class CyclesStore {
         do {
             response = try await client.feedback(instance, request)
         } catch {
-            if let error = APIError.from(error) { ratingError = error }
+            if let error = APIError.from(error) { (ratingError, ratingSaid) = (error, nil) }
             return nil
         }
-        ratingError = nil
+        (ratingError, ratingSaid) = (nil, response.said)
         ratingRevision += 1
-        // A failed read still leaves a saved write. The next refresh must fetch a full page.
-        pageETag = nil
-        if let detail = try? await client.cycle(instance, ts: ts) {
-            // A page may have arrived while the detail was being read.
-            ratingRevision += 1
-            pageETag = nil
-            savedRatings[ts] = (ratingRevision, detail.rating)
-            for day in days.indices {
-                if let row = days[day].rows.firstIndex(where: { $0.id == ts }) {
-                    days[day].rows[row].rating = detail.rating
-                }
-            }
-            if open?.id == ts {
-                open?.rating = detail.rating
+        pageETag = nil                   // the next refresh must fetch the page: this rating is not in the one held
+        savedRatings[ts] = (ratingRevision, response.rating)
+        for day in days.indices {
+            if let row = days[day].rows.firstIndex(where: { $0.id == ts }) {
+                days[day].rows[row].rating = response.rating
             }
         }
+        if open?.id == ts { open?.rating = response.rating }
         return response.id
     }
 

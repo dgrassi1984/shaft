@@ -1025,7 +1025,8 @@ See [Reply feedback](web-and-api.md#reply-feedback).
   `unpend` only applies to chat feedback.
 
 - **Response 200:** `{"said": str, "id": str or null}`: `id` is the current rating (a replacement after `send` with a
-  new reason), null after `clear`.
+  new reason), null after `clear`. For a cycle target the answer also has `rating`: its rating as it now stands (§16.2),
+  null after `clear`. A chat's or a message's comes with the feed.
 - **Errors:** `400 bad_request`; `409 refused` ("That rating is no longer current for this instance.", "That feedback
   was already delivered.", "That feedback is already waiting for your next message.", "Only an assistant reply can be
   rated.", "That cycle does not belong to this instance.").

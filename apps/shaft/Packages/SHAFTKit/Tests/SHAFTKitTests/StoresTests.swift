@@ -327,7 +327,7 @@ struct CycleRatingTests {
         server.setAnswer { request in
             if request.path == "/app/v1/feedback/example" {
                 return .json(200, """
-                    {"said":"Saved","id":"\(id)"}
+                    {"said":"Saved","id":"\(id)","rating":\(rating)}
                     """)
             }
             return Self.detail(rating)
@@ -370,9 +370,8 @@ struct CycleRatingTests {
         #expect(store.ratingError == nil)
 
         let actions = Array(server.requests.dropFirst(initialCount))
-        #expect(actions.map(\.path) == Array(repeating: [
-            "/app/v1/feedback/example", "/app/v1/cycles/example/current",
-        ], count: 3).flatMap { $0 })
+        #expect(actions.map(\.path) == Array(repeating: "/app/v1/feedback/example", count: 3))
+        #expect(store.ratingSaid == "Saved")
         let bodies = actions.filter { $0.method == "POST" }.compactMap { $0.json as? [String: String] }
         #expect(bodies == [
             ["op": "rate", "kind": "cycle", "ts": "current", "thumb": "down", "reason": "More detail"],
@@ -394,7 +393,7 @@ struct CycleRatingTests {
         #expect(detail.rating == nil)
     }
 
-    @Test func failedWriteKeepsTheRatingAndSuccessfulWriteWithFailedReadInvalidatesETag() async {
+    @Test func aFailedWriteKeepsTheRatingAndASavedOneAsksForTheWholePageNext() async {
         let server = StubServer { request in
             switch request.path {
             case "/app/v1/plan/example": return .notModified
@@ -415,7 +414,7 @@ struct CycleRatingTests {
 
         server.setAnswer { request in
             switch request.path {
-            case "/app/v1/feedback/example": return .json(200, #"{"said":"Saved","id":"new"}"#)
+            case "/app/v1/feedback/example": return .json(200, #"{"said":"Saved","id":"new","rating":{"id":"new","thumb":"up","reason":"","pending":false}}"#)
             case "/app/v1/cycles/example":
                 return Self.page(rating: #"{"id":"new","thumb":"up","reason":"","pending":false}"#)
             case "/app/v1/plan/example": return .notModified
@@ -424,7 +423,8 @@ struct CycleRatingTests {
         }
         #expect(await store.rate(ts: "current", thumb: "up") == "new")
         #expect(store.ratingError == nil)
-        #expect(store.days.first?.rows.first?.rating?.id == "rating")
+        #expect(store.days.first?.rows.first?.rating?.id == "new")
+        #expect(store.open?.rating?.id == "new")
         await store.refresh()
         #expect(server.requests.last { $0.path == "/app/v1/cycles/example" }?.header("If-None-Match") == nil)
         #expect(store.days.first?.rows.first?.rating?.id == "new")
@@ -471,7 +471,9 @@ struct CycleRatingTests {
         for await _ in detailBegan.stream { break }
         server.setAnswer { request in
             guard request.method == "POST" else { return Self.detail(Self.kept) }
-            var response = StubServer.Response.json(200, #"{"said":"Saved","id":"rating"}"#)
+            var response = StubServer.Response.json(200, """
+                {"said":"Saved","id":"rating","rating":\(Self.kept)}
+                """)
             if request.json?["thumb"] as? String == "down" {
                 response.beforeReply = {
                     writeBegan.continuation.yield(())

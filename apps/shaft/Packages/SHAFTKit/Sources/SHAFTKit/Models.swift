@@ -889,6 +889,8 @@ public struct FeedbackRequest: Codable, Sendable, Equatable {
 public struct FeedbackResponse: Codable, Sendable, Equatable {
     public var said: String
     public var id: String?
+    /// A cycle's rating as it now stands, nil once cleared; never sent for a chat's, which its feed carries.
+    public var rating: Rating?
 }
 
 // MARK: - Documents and comments (§10)

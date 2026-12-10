@@ -857,6 +857,7 @@ def _message_file(req: Request, file: str, j: str) -> Response:
 
 # -- feedback (§9) ----------------------------------------------------------------------------------------------------
 def _feedback(req: Request, n: str) -> Response:
+    from . import feedback
     data = _body(req)
     op = data.get("op")
     if op not in ("rate", "clear", "send", "unpend"):
@@ -867,7 +868,10 @@ def _feedback(req: Request, n: str) -> Response:
         said, item = web.feedback_action(n, _login(req), form)
     except ValueError as e:
         raise Refusal(409, "refused", str(e)) from None
-    return _said(said, id=item["id"] if item and op != "clear" else None)
+    out = {"id": item["id"] if item and op != "clear" else None}
+    if item and item["target"]["kind"] == "cycle":     # no feed carries it: the app shows this one
+        out["rating"] = _cycle_rating(feedback.by_target(n).get(feedback.key(item["target"])))
+    return _said(said, **out)
 
 
 # -- documents and comments (§10) -------------------------------------------------------------------------------------

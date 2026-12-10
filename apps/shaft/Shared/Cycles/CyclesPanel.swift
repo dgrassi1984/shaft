@@ -84,25 +84,27 @@ struct CyclesPanel: View {
             .inspectorPage()
             #endif
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { if let error = cycles.ratingError { ratingFailure(error) } }
+        .safeAreaInset(edge: .bottom, spacing: 0) { ratingStatus }
         .sheet(item: $rating) { target in RatingSheet(target: target, instance: cycles.instance, cycle: true) }
         .environment(cycles)
         .task { await cycles.refresh() }
         .onChange(of: scenePhase) { if scenePhase == .active { Task { await cycles.refresh() } } }
     }
 
-    /// A thumb that was not kept, said under the list and the detail: a line in the list is off screen once scrolled.
-    private func ratingFailure(_ error: APIError) -> some View {
-        HStack(spacing: Design.Space.s8) {
-            Text(error.message).font(.footnote).foregroundStyle(Color.danger)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button { cycles.dismissRatingError() } label: { QuietIcon(symbol: "xmark") }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss")
+    /// What became of the last thumb, under the list and the detail as under a chat: a line in the list is off screen
+    /// once scrolled.
+    @ViewBuilder
+    private var ratingStatus: some View {
+        if let said = cycles.ratingError?.message ?? cycles.ratingSaid {
+            StatusLine(text: said, isError: cycles.ratingError != nil) { cycles.dismissRatingStatus() }
+                .padding(.vertical, 2)
+                .background(Color.elevated)
+                .task(id: said) {
+                    guard cycles.ratingError == nil else { return }
+                    try? await Task.sleep(for: .seconds(5))
+                    if cycles.ratingSaid == said { cycles.dismissRatingStatus() }
+                }
         }
-        .padding(.horizontal, Design.Space.s12)
-        .padding(.vertical, Design.Space.s8)
-        .background(Color.elevated)
     }
 
     private var filterMenu: some View {
