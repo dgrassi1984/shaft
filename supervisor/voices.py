@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import core
+from . import core, speech
 
 LANGUAGES = ("en", "it")
 
@@ -58,6 +58,8 @@ def report(platform: str, voices: list[dict]) -> None:
         for field in ("identifier", "name", "language"):
             if not isinstance(voice.get(field), str) or not voice[field].strip():
                 raise Refused(f"voice {field} must be a non-empty string")
+        if voice["identifier"].startswith("server:"):
+            raise Refused("Server voice identifiers are reserved for the server.")
         if not re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", voice["language"]):
             raise Refused(f"invalid voice language {voice['language']!r}")
         if voice.get("quality") not in ("default", "enhanced", "premium"):
@@ -71,9 +73,13 @@ def report(platform: str, voices: list[dict]) -> None:
 def _available(data, language):
     if language is not None:
         _language(language)
-    return {platform: [v for v in row["voices"]
+    platforms = {platform: [v for v in row["voices"] if not v["identifier"].startswith("server:")]
+                 for platform, row in data["platforms"].items() if platform != "server"}
+    if server := speech.available():
+        platforms["server"] = server
+    return {platform: [v for v in rows
                        if language is None or v["language"].split("-")[0].lower() == language]
-            for platform, row in data["platforms"].items()}
+            for platform, rows in platforms.items()}
 
 
 def available(language: str | None = None) -> dict[str, list[dict]]:
@@ -87,7 +93,7 @@ def get(name: str) -> dict[str, dict | None]:
 
 def _choice(data, name, language, identifier):
     _language(language)
-    voice = next((v for row in data["platforms"].values() for v in row["voices"]
+    voice = next((v for rows in _available(data, None).values() for v in rows
                   if v["identifier"] == identifier), None)
     if voice is None:
         raise Refused(f"identifier {identifier!r} is not in any reported voice list")

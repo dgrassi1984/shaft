@@ -67,7 +67,7 @@ whatever `Host` it names, and must pass all three checks as above. Such a device
 ### 1.4 Responses
 
 - JSON, `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`, with the web UI's security
-  headers. The chat event stream, file and raw document downloads, speaker clips, and Markdown transcript
+  headers. The chat event stream, synthesized speech, file and raw document downloads, speaker clips, and Markdown transcript
   downloads use their own content types.
 - **Presence:** fields are present unless marked optional or absent under a stated condition. A field with no value is `null` (or `[]`, `""`, `false` where
   the type says so). Partial feeds (§4.2) omit fields as marked there. Queue rows omit `due_at_text`
@@ -901,7 +901,8 @@ the reply already running: continue it with the `reply` and `after` you hold.
 ### 6.2 `POST /app/v1/chat/<n>/voice/warm` — prepare the voice session
 
 Call when the operator opens voice mode. The server prepares the conversation's process and prompt in the background.
-The chat stays as it was.
+It also starts a short generation for each assigned server voice that is available. Voice generation warms up even
+when the instance is busy or there is no open chat. The chat stays as it was.
 
 - **Auth:** §1.2.
 - **Body:** `{"cid": str}`, with optional thread id. Omit `cid` for Main.
@@ -909,6 +910,17 @@ The chat stays as it was.
   busy or paused, warm sessions are off, or this conversation already has a warm process or a reply in flight.
 - **Response 200:** `{"warming": false, "why": str}` if there is no open chat to prepare.
 - **Errors:** `400 bad_request` for an invalid body, `409 refused` when voice mode is off for the instance.
+
+### 6.3 `POST /app/v1/speech` — synthesize speech on the server
+
+- **Auth:** §1.2.
+- **Body:** `{"voice": str, "text": str}`. Use a server voice identifier from §17 and 1 to 2000 characters of text.
+- **Response 200:** `Content-Type: audio/pcm` and `X-Shaft-Sample-Rate` in Hz. The body streams raw signed
+  16-bit little-endian mono PCM as the engine generates it. The connection closes at the end. Closing the
+  client connection cancels generation.
+- **Before audio:** `400 bad_request` for an invalid body, `409 refused` for an unknown voice or an engine
+  that is off, and `503 unavailable` with the reason if the engine fails or is still busy after 10 seconds.
+  If the engine fails after audio starts, the stream ends.
 
 ## 7. Chat actions
 
@@ -1695,8 +1707,8 @@ Each instance speaks with its own voice, one per language (`"en"`, `"it"`). The 
 (`supervisor/voices.py`, `.supervisor/voices.json`), not in the instance's `config.env`, so the iPhone and the Mac use
 the same one. Two instances never hold the same voice for a language. The instance proposes its own voice with the
 broker tool `propose_voice`; the operator accepts or rejects the proposal here, or picks a voice, which overrides it.
-Every route answers `409 refused` with the reason (`voices.Refused`), for example an unknown language, a voice no
-device reported, or a voice another instance holds.
+Voice assignments and proposals answer `409 refused` with the reason (`voices.Refused`), for example an unknown
+language, an unavailable voice, or a voice another instance holds.
 
 | Method | Route under `/app/v1` | Request (JSON) | Success |
 |---|---|---|---|
@@ -1704,6 +1716,8 @@ device reported, or a voice another instance holds.
 | POST | `/voices/<n>` | `{"language", "identifier"}`: pick that voice (`by: "operator"`); or `{"language", "clear": true}`: no voice for that language | 200, the voices object |
 | POST | `/voices/<n>/proposals/<id>` | `{"accept": bool, "reason": str}` (`reason` optional): the instance is told either way, with the reason on a rejection | 200, the voices object |
 | POST | `/voices/report` | `{"platform": "ios" or "macos", "voices": [{identifier, name, language, quality}]}`: the device's installed voices (`AVSpeechSynthesisVoice.speechVoices()`), replacing that platform's list | 200, `{"available": …}` |
+| POST | `/chat/<n>/voice/warm` | Optional `cid` (§6.2) | 200 or 202, preparation status |
+| POST | `/speech` | `{"voice": str, "text": str}` (§6.3) | 200, streamed PCM |
 
 Any other shape: `400 bad_request`. `/voices/report` is matched before `/voices/<n>`, so an instance named `report`
 cannot have its voices read here.
@@ -1714,7 +1728,14 @@ The voices object:
 |---|---|---|
 | `voices` | object | `{"en": voice or null, "it": voice or null}`. A voice: `{identifier, name, by, ts}`, `by` `"operator"` or `"instance"` (a proposal accepted), `ts` a timestamp |
 | `proposals` | list | the instance's proposals: `{id, language, identifier, name, why, ts, state}`, `state` `"open"` until decided |
-| `available` | object | `{platform: [voice]}`: what each platform reported, `{identifier, name, language, quality}` (`language` BCP-47, `quality` `"default"`, `"enhanced"` or `"premium"`) |
+| `available` | object | `{platform: [voice]}`: device reports and available server voices, `{identifier, name, language, quality}` (`language` BCP-47, `quality` `"default"`, `"enhanced"` or `"premium"`) |
+
+SHAFT adds available server voices under `"server"`. Only SHAFT can supply this platform and its identifiers.
+Pocket voices have identifiers `server:pocket:<voice>`, locale `it-IT`, and names such as
+`Giovanni (Pocket)`. ZONOS voices have identifiers `server:zonos:<voice>` and names such as `Ginevra (ZONOS)`.
+The ZONOS voices are Ginevra and Lorenzo (`it-IT`), Savannah and Wyatt (`en-US`), and Imogen and Rupert (`en-GB`).
+All server voices have quality `"premium"`. Each engine's voices appear after its setup is complete and while it
+is enabled. Apps play an assigned server voice through §6.3.
 
 The app reports its voices at launch and when the voice settings open. If the assigned voice is unavailable, the app
 tries the same voice at another quality, then another voice of the same locale, then the system voice for the language.

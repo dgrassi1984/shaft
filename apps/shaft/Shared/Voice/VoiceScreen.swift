@@ -213,6 +213,9 @@ final class VoiceScreenModel {
 
     private func start(_ mine: Int, mayPrompt: Bool? = nil) async {
         let audioUse = IOSAudioUse.shared
+        // A voice just previewed or a message just read lets the audio go in a moment.
+        for _ in 0..<20 where audioUse.owner == .readAloud { try? await Task.sleep(for: .milliseconds(100)) }
+        guard mine == generation, !closed else { return }
         guard audioUse.claim(.voice) else {
             let message = switch audioUse.owner {
             case .meeting: IOSAudioUse.meetingInProgress
