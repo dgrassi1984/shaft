@@ -19,7 +19,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from . import core, docs
+from . import core, docs, prompt_text
 
 MAX_TEXT = 20000
 PID = re.compile(r"p-[0-9a-f]{16}")
@@ -315,16 +315,10 @@ def get_post(name: str, pid: str) -> dict:
         return {**post, "thread": tid, "doc": thread["doc"]}
 
 
-def _fence(text: str) -> str:
-    """A fence longer than every backtick run in the quoted text."""
-    return "`" * max(3, 1 + max((len(m) for m in re.findall(r"`+", text)), default=0))
-
-
 def _quote(text: str) -> str:
     if "\n" not in text and "\r" not in text:
-        return json.dumps(text, ensure_ascii=False)
-    fence = _fence(text)
-    return f"\n{fence}\n{text}\n{fence}\n"
+        return prompt_text.one_line(text)
+    return "\n" + prompt_text.fenced(text) + "\n"
 
 
 def _slide_target(anchor: dict | None) -> str:
@@ -338,7 +332,7 @@ def _slide_target(anchor: dict | None) -> str:
         parts.append(f'kind "{kind}"')
     if el := anchor.get("el"):
         parts.append(f"element {_quote(el)}")
-    return (", ".join(parts) + f", words {_quote(anchor['exact'])}. "
+    return (", ".join(parts) + f", words {prompt_text.one_line(anchor['exact'])}. "
             "These are words the page showed and may differ from the source file.")
 
 
@@ -356,8 +350,8 @@ def _where_in_doc(name: str, doc: str, anchor: dict) -> str:
         return "\n[This is the text as shown on screen, not a literal quote from the raw file.]"
     if raw.find(exact, first + 1) >= 0:
         # One line each, as JSON strings: a fenced block per neighbour read as two more quotes (seen 2026-10-20)
-        return (f"\n[It occurs more than once; this one is between {json.dumps(anchor['prefix'], ensure_ascii=False)}"
-                f" and {json.dumps(anchor['suffix'], ensure_ascii=False)}.]")
+        return (f"\n[It occurs more than once; this one is between {prompt_text.one_line(anchor['prefix'])}"
+                f" and {prompt_text.one_line(anchor['suffix'])}.]")
     return ""
 
 
@@ -387,10 +381,10 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
     else:
         anchor = thread["anchor"]
         exact = anchor["exact"]
-        intro = f"[{who} commented on {on}, on the text {_quote(exact)}:]"
+        intro = f"[{who} commented on {on}, on the text {prompt_text.one_line(exact)}:]"
         if is_artifact(thread["doc"]):          # text as the page showed it (its data may have put it there)
-            intro += (f"\n[This is text the page showed, between {json.dumps(anchor['prefix'], ensure_ascii=False)} "
-                      f"and {json.dumps(anchor['suffix'], ensure_ascii=False)}: it may come from its data, not "
+            intro += (f"\n[This is text the page showed, between {prompt_text.one_line(anchor['prefix'])} "
+                      f"and {prompt_text.one_line(anchor['suffix'])}: it may come from its data, not "
                       "from index.html as written.]")
         else:
             intro += _where_in_doc(name, thread["doc"], anchor)
@@ -503,7 +497,7 @@ def _copy(items: list[dict], doc: str) -> str:
         if slide := _slide_target(thread["anchor"]):
             out.append(slide)
         else:
-            out.append("On " + _quote(thread["anchor"]["exact"]) if thread["anchor"]
+            out.append("On " + prompt_text.one_line(thread["anchor"]["exact"]) if thread["anchor"]
                        else "On the whole artifact." if is_artifact(doc) else "On the whole document.")
         for post in posts:
             how = post.get("turn") or post.get("sent") or "not sent as a message"

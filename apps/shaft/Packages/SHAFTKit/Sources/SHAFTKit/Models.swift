@@ -574,6 +574,7 @@ public struct UserItem: Codable, Sendable, Equatable {
     var after: Int? = nil
     var watchMids: [String]? = nil
     public var via: String?
+    public var looking: TurnLooking? = nil
     public var attachments: [Attachment]
     public var edits: [String]
     public var deleted: [String]
@@ -987,11 +988,13 @@ public struct DeckState: Codable, Sendable, Equatable {
 
     public struct Image: Codable, Sendable, Equatable {
         public var sha: String
+        public var data: String?
     }
 
     public var slug: String
     public var title: String
     public var version: String
+    public var sha: String?
     public var size: String
     public var css: String
     public var order: [String]
@@ -999,6 +1002,85 @@ public struct DeckState: Codable, Sendable, Equatable {
     public var problems: [String]
     public var slides: [Slide]
     public var images: [String: Image]
+}
+
+public struct DeckLooking: Codable, Sendable, Equatable {
+    public struct Selection: Codable, Sendable, Equatable {
+        public let el: String
+        public let kind: String
+        public let label: String
+
+        public init(el: String, kind: String, label: String) {
+            self.el = el
+            self.kind = kind
+            self.label = label
+        }
+    }
+
+    public let slug: String
+    public let slide: String
+    public let selected: [Selection]
+
+    public init(slug: String, slide: String, selected: [Selection]) {
+        self.slug = slug
+        self.slide = slide
+        self.selected = selected
+    }
+}
+
+/// A combined queued turn can carry several contexts.
+public enum TurnLooking: Codable, Sendable, Equatable {
+    case one(DeckLooking)
+    case several([DeckLooking])
+
+    public var contexts: [DeckLooking] {
+        switch self {
+        case .one(let context): [context]
+        case .several(let contexts): contexts
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let one = try? value.decode(DeckLooking.self) { self = .one(one) }
+        else { self = .several(try value.decode([DeckLooking].self)) }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var value = encoder.singleValueContainer()
+        switch self {
+        case .one(let one): try value.encode(one)
+        case .several(let several): try value.encode(several)
+        }
+    }
+}
+
+public struct DeckEdit: Codable, Sendable, Equatable {
+    public struct Base: Codable, Sendable, Equatable {
+        public var deck: String?
+        public var slides: [String: String]?
+    }
+
+    public var base: Base
+    public var slides: [String: String?]?
+    public var order: [String]?
+    public var skipped: [String]?
+    public var title: String?
+}
+
+public struct DeckVersion: Codable, Sendable, Equatable {
+    public var version: String
+    public var at: Date
+    public var by: String
+    public var slides: [String]
+}
+
+public struct DeckGoogleAccount: Codable, Sendable, Equatable, Identifiable {
+    public var alias: String
+    public var email: String
+    public var ready: Bool
+    public var why: String
+    public var id: String { alias }
 }
 
 public struct DeckImage: Codable, Sendable, Equatable {
@@ -1179,6 +1261,7 @@ public struct ServerError: Codable, Sendable, Equatable {
     public var settings: InstanceSettings? = nil
     public var done: [String]? = nil
     public var answer: ChoiceAnswer? = nil
+    public var state: DeckState? = nil
 
     public init(code: String, message: String, sha: String? = nil, diff: String? = nil, version: String? = nil) {
         self.code = code

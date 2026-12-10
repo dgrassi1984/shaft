@@ -1,5 +1,8 @@
 import SHAFTKit
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// What one chat screen shows over its store: the sheets (Select text, a rating's reason, documents, earlier chats),
 /// focus requests for the composer and its quote cards, and the actions the feed's items call. One per chat screen;
@@ -39,6 +42,48 @@ final class ChatScreenModel {
     var openArtifactRequest: String?
     /// The artifact on show in the panel: it opens again when the Artifacts segment or the panel comes back.
     var shownArtifact: String?
+    private var deckContext: (looking: DeckLooking, position: DeckPosition)?
+    private var lookingRemoved = false
+
+    var deckLooking: DeckLooking? {
+        guard !archived, sidePanel == .artifacts, let context = deckContext,
+              shownArtifact == context.looking.slug, !lookingRemoved else { return nil }
+        if documentsCover {
+            #if os(iOS)
+            return UIDevice.current.userInterfaceIdiom == .phone && !showDocuments ? context.looking : nil
+            #else
+            return nil
+            #endif
+        }
+        return showDocuments ? context.looking : nil
+    }
+
+    var deckLookingLabel: String? {
+        guard let looking = deckLooking, let position = deckContext?.position else { return nil }
+        let slide = String(localized: "Slide \(position.index)", table: "Deck")
+        let title = position.slideTitle.isEmpty ? slide : "\(slide) · \(position.slideTitle)"
+        return looking.label(slide: title)
+    }
+
+    func updateDeckLooking(slug: String, position: DeckPosition) {
+        guard !position.slide.isEmpty else { clearDeckLooking(slug: slug); return }
+        guard position.mode == .edit || position.mode == .grid else { return }
+        let looking = DeckLooking(slug: slug, slide: position.slide, selected: position.selected)
+        if let previous = deckContext?.looking, previous.slug == slug, previous.slide == looking.slide,
+           previous.selected.map(\.el) == looking.selected.map(\.el) {
+            deckContext = (looking, position)
+            return
+        }
+        lookingRemoved = false
+        deckContext = (looking, position)
+    }
+
+    func removeDeckLooking() { lookingRemoved = true }
+
+    func clearDeckLooking(slug: String) {
+        if deckContext?.looking.slug == slug { deckContext = nil }
+    }
+
     /// The documents folder on show (no document open): it opens again when the Documents segment comes back.
     var shownFolder: String?
     /// The documents cover the chat (a sheet on a phone) rather than sit beside it: then they close to show the

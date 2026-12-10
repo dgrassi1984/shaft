@@ -247,7 +247,7 @@ struct NativeChromePinTests {
     @Test func dictationSitsBesideSendAndStopsBeforeASend() throws {
         let source = try shared("Shared/Composer/ComposerView.swift")
         #expect(source.contains("field($chat.draft.text)\n                    dictateButton.padding(.bottom, controlLift)\n                    if !chat.draft.isEmpty {"))
-        #expect(source.contains("await dictation.stop()\n            await chat.send(mode: mode)"))
+        #expect(source.contains("await dictation.stop()\n            await chat.send(mode: mode, looking: looking)"))
         #expect(source.contains(".onChange(of: scenePhase)"))
         #expect(source.contains(".onDisappear {\n            ScreenAwake.shared.release(\"dictation\")\n            Task { await dictation.stop() }\n        }"))
     }

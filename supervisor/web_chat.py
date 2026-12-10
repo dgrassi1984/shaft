@@ -98,7 +98,10 @@ def _artifacts_made(name: str, before: dict | None) -> list[dict]:
     try:
         now = artifacts.listing(name)
         deck_history.record_changes(name, before, now)
-        return artifacts.changed(before, now)
+        return artifacts.changed(before, [
+            art for art in now if art.get("kind") != "deck" or before.get(art["slug"]) == art["version"]
+            or not deck_history.operator_only(name, art["slug"], before.get(art["slug"]), art["version"])
+        ])
     except (Exception, SystemExit) as e:          # noqa: BLE001
         log(f"web: could not read {name}'s artifacts: {type(e).__name__}: {e}")
         return []

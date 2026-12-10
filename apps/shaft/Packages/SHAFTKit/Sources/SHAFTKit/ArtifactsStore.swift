@@ -17,9 +17,11 @@ public final class ArtifactsStore: CommentWriting {
     public var cid: String?
     @ObservationIgnored private var requestedSlug: String?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
-    @ObservationIgnored private var listTask: Task<Void, Error>?
+    @ObservationIgnored private var listTask: Task<Bool, Error>?
     @ObservationIgnored private var pending: (entry: ArtifactEntry?, comments: Bool)?
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var deckWriteInFlight = false
+    @ObservationIgnored private var deckWriteRevision = 0
     @ObservationIgnored private var followTask: Task<Void, Never>?
     @ObservationIgnored private var needsFollow = false
 
@@ -55,6 +57,7 @@ public final class ArtifactsStore: CommentWriting {
     }
 
     private func enqueue(entry: ArtifactEntry?, comments: Bool) async {
+        guard !deckWriteInFlight || open == nil else { return }
         pending = (entry, comments || pending?.comments == true)
         if loadTask == nil {
             loadTask = Task {
@@ -155,6 +158,7 @@ public final class ArtifactsStore: CommentWriting {
 
     private func followOnce() async {
         if let loadTask { await loadTask.value }
+        guard !deckWriteInFlight else { return }
         let turn = generation
         if list == nil {
             await refresh()
@@ -188,6 +192,66 @@ public final class ArtifactsStore: CommentWriting {
 
     public func deckImage(slug: String, path: String) async throws -> DeckImage {
         try await client.deckImage(instance, slug: slug, path: path)
+    }
+
+    public func editDeck(slug: String, edit: DeckEdit) async throws -> DeckState {
+        try await writeDeck(slug: slug) { try await client.editDeck(instance, slug: slug, edit: edit) }
+    }
+
+    public func deckVersions(slug: String) async throws -> [DeckVersion] {
+        try await client.deckVersions(instance, slug: slug)
+    }
+
+    public func deckVersion(slug: String, version: String) async throws -> DeckState {
+        try await client.deckVersion(instance, slug: slug, version: version)
+    }
+
+    public func restoreDeck(slug: String, version: String, slide: String?) async throws -> DeckState {
+        try await writeDeck(slug: slug) { try await client.restoreDeck(instance, slug: slug, version: version, slide: slide) }
+    }
+
+    public func deckGoogleAccounts() async throws -> [DeckGoogleAccount] {
+        try await client.deckGoogleAccounts(instance)
+    }
+
+    public func exportDeckToGoogle(slug: String, account: String, title: String, data: Data) async throws -> URL {
+        try await client.exportDeckToGoogle(instance, slug: slug, account: account, title: title, data: data)
+    }
+
+    private func writeDeck(slug: String, action: () async throws -> DeckState) async throws -> DeckState {
+        guard open?.slug == slug, open?.kind == "deck", !deckWriteInFlight else { throw CancellationError() }
+        deckWriteInFlight = true
+        deckWriteRevision += 1
+        generation += 1
+        pending = nil
+        let turn = generation
+        defer {
+            deckWriteRevision += 1
+            deckWriteInFlight = false
+        }
+        do {
+            let state = try await action()
+            if turn == generation { adopt(state) }
+            return state
+        } catch {
+            if turn == generation, case .server(409, let refusal)? = error as? APIError,
+               refusal.code == "changed", let state = refusal.state {
+                adopt(state)
+            }
+            throw error
+        }
+    }
+
+    private func adopt(_ state: DeckState) {
+        guard var page = open, page.slug == state.slug else { return }
+        // Keep the loaded document and its threads. Polls now compare against the version just written.
+        page.version = state.version
+        page.title = state.title
+        page.problems = state.problems
+        deckState = state
+        open = page
+        error = nil
+        stale = nil
     }
 
     public func downloadHTML(slug: String) async -> String? {
@@ -265,10 +329,13 @@ public final class ArtifactsStore: CommentWriting {
         if listTask == nil {
             listTask = Task {
                 defer { listTask = nil }
+                let revision = deckWriteRevision
                 let updated = try await client.artifacts(instance)
+                guard revision == deckWriteRevision else { return false }
                 if list != updated { list = updated }
+                return true
             }
         }
-        try await listTask?.value
+        if try await listTask?.value == false { throw CancellationError() }
     }
 }

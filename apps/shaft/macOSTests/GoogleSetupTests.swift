@@ -11,7 +11,7 @@ struct GoogleSetupTests {
 
     nonisolated static let consent = #"{"url": "https://accounts.google.com/o/oauth2/v2/auth?client_id=1&state=s"}"#
     nonisolated static let signedIn = #"""
-    {"ok": true, "alias": "google", "address": "ada@example.com", "client": "google", "granted": ["gmail.readonly", "calendar.readonly", "drive.readonly"], "missing": ["gmail.compose", "chat.spaces.readonly"]}
+    {"ok": true, "alias": "google", "address": "ada@example.com", "client": "google", "granted": ["gmail.readonly", "calendar.readonly", "drive.readonly", "drive.file"], "missing": ["gmail.compose", "chat.spaces.readonly"]}
     """#
     nonisolated static let desktopJSON = Data(#"{"installed": {"client_id": "1.apps.googleusercontent.com", "client_secret": "GOCSPX-never-kept"}}"#.utf8)
 
@@ -39,7 +39,7 @@ struct GoogleSetupTests {
             .appending(path: "supervisor/tests/google_scopes.json")
         let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         let requested = try #require(object["scopes"] as? [String])
-        #expect(requested.count == 9)
+        #expect(requested.count == 10)
         for row in AccessRow.google {
             let card = GoogleScopes.card(for: [row])
             #expect(card.map(\.scope.url) == requested, "\(row)")
@@ -282,7 +282,7 @@ struct GoogleSetupTests {
         #expect(f.opened.all == [URL(string: "https://accounts.google.com/o/oauth2/v2/auth?client_id=1&state=s")!])
         #expect(f.setup.state.google.isDone(.signIn))
         #expect(f.setup.state.google.address == "ada@example.com")
-        #expect(google.granted == ["gmail.readonly", "calendar.readonly", "drive.readonly"])
+        #expect(google.granted == ["gmail.readonly", "calendar.readonly", "drive.readonly", "drive.file"])
         #expect(google.signedInAs == "ada@example.com")
         // What a chosen grant needs and was not granted is said; a scope for later grants is not.
         #expect(google.missingNeeded(for: [.mail, .chat]) == ["chat.spaces.readonly"])

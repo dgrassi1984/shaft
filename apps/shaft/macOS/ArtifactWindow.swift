@@ -8,6 +8,7 @@ struct ArtifactWindowRef: Codable, Hashable {
     let instance: String
     let slug: String
     var notes = false
+    var readOnly: Bool? = nil
 }
 
 /// The detached artifact editor and the two windows used when presenting a deck.
@@ -27,7 +28,7 @@ struct ArtifactWindow: View {
     init(client: APIClient, ref: ArtifactWindowRef) {
         self.ref = ref
         _artifacts = State(initialValue: ArtifactsStore(client: client, instance: ref.instance))
-        _session = State(initialValue: DeckPresentation.shared(instance: ref.instance, slug: ref.slug))
+        _session = State(initialValue: DeckPresentation.shared(instance: ref.instance, slug: ref.slug, readOnly: ref.readOnly == true))
         if ref.notes {
             let host = DeckHost()
             host.setMode(.presenter)
@@ -53,7 +54,7 @@ struct ArtifactWindow: View {
                         session.moved(to: position.slide, from: source)
                     }
                 })
-            }, presenting: presenting)
+            }, presenting: presenting, readOnly: ref.readOnly == true)
             if isDeck && !presenting {
                 ArtifactComments(slug: ref.slug, artifacts: artifacts, selection: nil, deck: deck)
             }
@@ -164,7 +165,7 @@ struct ArtifactWindow: View {
         deck.setMode(.present)
         if request.notes {
             openWindow(id: ArtifactWindowRef.windowID,
-                       value: ArtifactWindowRef(instance: ref.instance, slug: ref.slug, notes: true))
+                       value: ArtifactWindowRef(instance: ref.instance, slug: ref.slug, notes: true, readOnly: ref.readOnly))
         }
         if !fullScreen, !entering {
             entering = true

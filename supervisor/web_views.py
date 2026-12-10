@@ -182,7 +182,7 @@ def artifact_frame(name: str, shown: dict | None, chosen: str) -> Html:
              'data-art-version="{v}"{kind}></iframe>',
              problems=problems, t=shown["title"], n=q(name), s=q(shown["slug"]), v=shown["version"],
              instance=name, slug=shown["slug"], sandbox="allow-scripts allow-modals" if deck else "allow-scripts",
-             versioned="" if deck else h("&amp;v={v}", v=shown["version"]),
+             versioned=Html("&amp;kind=deck") if deck else h("&amp;v={v}", v=shown["version"]),
              kind=Html(' data-art-kind="deck"') if deck else "")
 
 

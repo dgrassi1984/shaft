@@ -33,6 +33,7 @@ private struct DeckMobilePresentation: View {
                     .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
             .accessibilityLabel(Text(String(localized: "Exit presentation", table: "Deck")))
             .padding()
         }

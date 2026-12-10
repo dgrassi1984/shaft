@@ -1501,6 +1501,12 @@ def _document(name: str, path: str, csrf: str = "", *, fragment: bool = False) -
     return _html(200, web_pages.page(Path(rel).name, body, csrf=csrf))
 
 
+def _artifact_kind_changed():
+    return _html(409, '<p>The artifact changed kind.</p>'
+                 '<script>parent.postMessage({shaft: "artifact-kind-changed"}, "*")</script>',
+                 {"Content-Security-Policy": ARTIFACT_CSP})
+
+
 def _artifact(name: str, qs: dict, dest: str) -> Response:
     """An artifact's page, for the sandboxed frame of the artifacts tab: the instance's code, so it carries its own
     policy (artifacts.HEADER_POLICY, kept by _secured) — an opaque origin that loads and sends nothing. Only as a frame
@@ -1512,7 +1518,10 @@ def _artifact(name: str, qs: dict, dest: str) -> Response:
     if not download and dest != "iframe":
         return Response(403, b"An artifact opens in the Artifacts tab of its instance, never on its own.",
                         {"Content-Type": "text/plain; charset=utf-8"})
+    expected = None if download else "deck" if qs.get("kind") == "deck" else "page"
     if "version" in qs and not download:
+        if expected != "deck":
+            return _artifact_kind_changed()
         from . import deck_history
         try:
             slug = artifacts.slug(qs.get("a", ""))
@@ -1522,8 +1531,12 @@ def _artifact(name: str, qs: dict, dest: str) -> Response:
             return Response(404, str(e).encode(), {"Content-Type": "text/plain; charset=utf-8",
                                                    "Content-Security-Policy": ARTIFACT_CSP})
     try:
-        page = artifacts.page(name, qs.get("a", ""))
+        page = artifacts._page(name, qs.get("a", ""), expected)
         policy = deck.header_policy() if page["kind"] == "deck" else ARTIFACT_CSP
+    except (artifacts.KindChanged, deck.Missing):
+        if not download:
+            return _artifact_kind_changed()
+        return Response(404, b"Deck missing.", {"Content-Type": "text/plain; charset=utf-8"})
     except artifacts.Refused as e:
         return Response(404, str(e).encode(), {"Content-Type": "text/plain; charset=utf-8"})
     headers = {"Content-Security-Policy": policy}

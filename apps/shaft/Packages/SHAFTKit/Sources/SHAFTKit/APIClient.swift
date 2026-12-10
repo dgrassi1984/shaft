@@ -64,6 +64,7 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
     /// for the From conversation; nil for the current chat (a server before threads, or
     /// a send that lets the server pick the most recently active thread).
     public var cid: String?
+    public var looking: DeckLooking? = nil
 
     public init(mid: String = OutgoingMessage.newMid(), text: String, mode: SendMode = .now, quotes: [Quote] = [],
                 retryOf: Int? = nil, files: [OutgoingFile] = [], voice: Bool = false, cid: String? = nil) {
@@ -78,7 +79,7 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mid, text, mode, quotes, retryOf, files, voice, cid
+        case mid, text, mode, quotes, retryOf, files, voice, cid, looking
     }
 
     /// The conversation id in every send mode, including `"from"`.
@@ -99,6 +100,7 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
         files = try container.decode([OutgoingFile].self, forKey: .files)
         voice = try container.decodeIfPresent(Bool.self, forKey: .voice) ?? false
         cid = try container.decodeIfPresent(String.self, forKey: .cid)
+        looking = try container.decodeIfPresent(DeckLooking.self, forKey: .looking)
     }
 
     /// A new message id: a lowercase UUID (§1.3).
@@ -269,6 +271,10 @@ public final class APIClient: Sendable {
             let quotes = try Self.encode(message.quotes, path: path)
             form.addField("quotes", String(decoding: quotes, as: UTF8.self))
         }
+        if let looking = message.looking {
+            let context = try Self.encode(looking, path: path)
+            form.addField("looking", String(decoding: context, as: UTF8.self))
+        }
         if let target = message.inReplyTo { form.addField("in_reply_to", target) }
         if let retryOf = message.retryOf { form.addField("retry_of", String(retryOf)) }
         if message.voice { form.addField("voice", "1") }
@@ -392,6 +398,62 @@ public final class APIClient: Sendable {
         try await get("/app/v1/artifacts/\(instance)/deck/image", query: [
             URLQueryItem(name: "slug", value: slug), URLQueryItem(name: "path", value: path)
         ])
+    }
+
+    public func editDeck(_ instance: String, slug: String, edit: DeckEdit) async throws -> DeckState {
+        struct Body: Encodable {
+            let slug: String
+            let edit: DeckEdit
+            enum Key: String, CodingKey { case slug }
+
+            func encode(to encoder: any Encoder) throws {
+                try edit.encode(to: encoder)
+                var fields = encoder.container(keyedBy: Key.self)
+                try fields.encode(slug, forKey: .slug)
+            }
+        }
+        return try await post("/app/v1/artifacts/\(instance)/deck", json: Body(slug: slug, edit: edit))
+    }
+
+    public func deckVersions(_ instance: String, slug: String) async throws -> [DeckVersion] {
+        struct Response: Decodable { let versions: [DeckVersion] }
+        let response: Response = try await get("/app/v1/artifacts/\(instance)/deck/versions",
+                                               query: [URLQueryItem(name: "slug", value: slug)])
+        return response.versions
+    }
+
+    public func deckVersion(_ instance: String, slug: String, version: String) async throws -> DeckState {
+        try await get("/app/v1/artifacts/\(instance)/deck/version",
+                      query: [URLQueryItem(name: "slug", value: slug), URLQueryItem(name: "version", value: version)])
+    }
+
+    public func restoreDeck(_ instance: String, slug: String, version: String, slide: String?) async throws -> DeckState {
+        struct Body: Encodable { let slug: String; let version: String; let slide: String? }
+        return try await post("/app/v1/artifacts/\(instance)/deck/restore",
+                              json: Body(slug: slug, version: version, slide: slide))
+    }
+
+    public func deckGoogleAccounts(_ instance: String) async throws -> [DeckGoogleAccount] {
+        struct Response: Decodable { let accounts: [DeckGoogleAccount] }
+        let response: Response = try await get("/app/v1/artifacts/\(instance)/deck/google")
+        return response.accounts
+    }
+
+    public func exportDeckToGoogle(_ instance: String, slug: String, account: String, title: String,
+                                   data: Data) async throws -> URL {
+        struct Body: Encodable { let slug: String; let account: String; let title: String; let data: Data }
+        struct Response: Decodable { let url: URL }
+        let path = "/app/v1/artifacts/\(instance)/deck/google"
+        let body = try Self.encode(Body(slug: slug, account: account, title: title, data: data), path: path)
+        let file = FileManager.default.temporaryDirectory.appending(path: "shaft-pptx-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try body.write(to: file)
+        var request = makeRequest("POST", path)
+        request.timeoutInterval = 300
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (reply, _) = try await send(request, path: path, upload: file)
+        let response: Response = try Self.decode(reply, path: path)
+        return response.url
     }
 
     // MARK: Documents and comments (§10)

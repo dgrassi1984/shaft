@@ -1091,9 +1091,10 @@ def deck_route(req: Request, n: str, action: str = "") -> Response:
                 return _json(200, {"versions": deck_history.versions(n, slug)})
             return _json(200, deck_history.version(n, slug, data.get("version")))
         if action == "restore":
-            if data.keys() - {"slug", "version", "slide"} or "slide" in data and not isinstance(data["slide"], str):
-                return error(400, "bad_request", "Restore needs slug, version and optionally a slide id.")
-            return _json(200, deck_history.restore(n, slug, data.get("version"), data.get("slide")))
+            if (data.keys() - {"slug", "version", "slide", "live"}
+                    or any(key in data and not isinstance(data[key], str) for key in ("slide", "live"))):
+                return error(400, "bad_request", "Restore needs slug, version and optionally slide and live.")
+            return _json(200, deck_history.restore(n, slug, data.get("version"), data.get("slide"), live=data.get("live")))
         if action == "google":
             if data.keys() != {"slug", "account", "title", "data"} or any(not isinstance(value, str) for value in data.values()):
                 return error(400, "bad_request", "Export needs slug, account, title and base64 data.")

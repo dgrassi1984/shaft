@@ -14,9 +14,9 @@ WEB_JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 HARNESS = r"""
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 const source = fs.readFileSync(process.argv[1], "utf8").replace(/\}\)\(\);\s*$/,
-  "window.test = { poll, swapArtifactFrame, addDeckLooking }; })();");
+  "window.test = { poll, swapArtifactFrame, addDeckLooking, morph, leaveDeck }; })();");
 const clone = value => JSON.parse(JSON.stringify(value));
-const classList = () => ({ toggle() {}, remove() {}, contains: () => false });
+const classList = () => ({ add() {}, toggle() {}, remove() {}, contains: () => false });
 const bus = [], broadcasts = [];
 class Channel {
   constructor(name) { this.name = name; bus.push(this); }
@@ -27,10 +27,11 @@ class Channel {
   }
   close() { this.closed = true; }
 }
-function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], archived = false) {
+function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], archived = false, overrides = {}) {
   const receive = {}, events = {}, posted = [], requests = [], opens = [], comments = [], revealed = [];
   const status = { hidden: true }, notesStatus = { hidden: true }, storage = new Map(), confirmations = [];
-  const dialogs = [], downloads = [], previews = [], blobs = [], regions = new Map();
+  const dialogs = [], downloads = [], previews = [], blobs = [], regions = new Map(), timers = new Map();
+  const replaced = [], navigated = [];
   function node(tag) {
     const listeners = {};
     return {
@@ -38,17 +39,17 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
       setAttribute(key, value) { this.attributes[key] = value; },
       append(...children) { this.children.push(...children); },
       replaceChildren(...children) { this.children = children; },
-      addEventListener(type, fn) { listeners[type] = fn; },
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
       focus() {},
       querySelectorAll(tag) { return this.children.filter(n => n.tag === tag); },
       click() {
         if (this.disabled) return;
         if (tag === "a" && this.download) downloads.push([this.href, this.download]);
-        listeners.click?.();
+        for (const fn of listeners.click || []) fn();
       },
       remove() { this.isConnected = false; },
       showModal() { this.open = true; dialogs.push(this); },
-      close() { this.open = false; listeners.close?.(); },
+      close() { this.open = false; for (const fn of listeners.close || []) fn(); },
     };
   }
   const toast = node("div"), chip = node("div"), chipLabel = node("span");
@@ -58,16 +59,17 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
   const selector = 'iframe.artifact[data-art-kind="deck"]';
   const view = { dataset: { doc: "notes/artifacts/board/", deckThreads: "[]" },
     closest: q => q === "#docs" ? panel : null };
-  const panel = { id: "docs", dataset: {}, querySelector: q => q === "[data-deck-threads]" ? view : q === selector ? frame : null,
+  const grid = {classList: classList()};
+  const panel = { id: "docs", dataset: {poll: "/fragment/docs/example?art=board"}, closest: () => grid, querySelector: q => q === "[data-deck-threads]" ? view : q === selector ? frame : null,
     querySelectorAll: q => q === selector ? [frame] : [] };
   const stage = { ...node("div"), classList: classList(),
     querySelector: q => ({ [selector]: frame, "[data-deck-status]": status, "[data-deck-notes-status]": notesStatus })[q] || null };
-  const src = "/i/example/artifact?a=board";
+  const src = "/i/example/artifact?a=board&kind=deck";
   const frame = {
     ...node("iframe"), title: "Quarterly review", _artifactLoaded: true,
     getClientRects() { return this.hidden ? [] : [{}]; }, scrollIntoView() {},
     dataset: { artKind: "deck", artInstance: "example", artSlug: "board", artVersion: "v1" },
-    getAttribute: () => src, closest: q => q === ".artstage" ? stage : q === "#docs" && drawer ? panel
+    getAttribute: () => src, closest: q => q === ".artstage" ? stage : q === "[data-art-frame]" ? part : q === "#docs" && drawer ? panel
       : q === "[data-chat-archived]" && archived ? {} : null,
     contentWindow: { postMessage: (data, origin) => { assert.equal(origin, "*"); posted.push(clone(data)); } },
     cloneNode() {
@@ -81,20 +83,21 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
     isConnected: true, dataset: { poll: "/fragment/artifacts/example?a=board&part=frame" }, classList: classList(),
     hasAttribute: q => q === "data-art-frame",
     querySelector: q => q === selector || q === "iframe.artifact" ? frame : null, querySelectorAll: () => [],
-    childNodes: [frame], replaceChildren() { assert.fail("the live iframe was replaced"); },
+    closest: () => null, dispatchEvent() {}, childNodes: [frame], replaceChildren(content) { replaced.push(content.querySelector("iframe.artifact")); },
     insertBefore(content, retained) { assert.equal(retained, frame); },
   };
   const document = {
     activeElement: null, documentElement: { classList: classList() }, readyState: "loading", visibilityState: "visible",
     body: node("body"),
-    querySelector: q => q === "[data-looking]" ? chip : q === 'meta[name="csrf"]' ? { content: "token" } : null,
+    querySelector: q => q === selector + ":not([data-deck-preview])" ? frame : q === "[data-looking]" ? chip : q === 'meta[name="csrf"]' ? { content: "token" } : null,
     getElementById: id => id === "docs" && drawer ? panel : regions.get(id),
     querySelectorAll: q => [selector, "iframe.artifact", "iframe.artifact[data-art-instance]"].includes(q)
       ? [frame, ...previews.filter(f => f.isConnected)] : [],
+    importNode: overrides.importNode,
     createElement(tag) {
       if (tag !== "template") return node(tag);
       return { set innerHTML(version) {
-        const incoming = { title: "Costs", getAttribute: () => src, dataset: { artVersion: version }, remove() {} };
+        const incoming = { title: "Costs", getAttribute: () => version === "plain" ? "/i/example/artifact?a=board&v=v2" : src, dataset: { artVersion: version }, remove() {} };
         this.content = { querySelector: q => q === "iframe.artifact" ? incoming : null };
       } };
     },
@@ -125,16 +128,45 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
     }));
   };
   vm.runInNewContext(source, {
-    document, window, fetch, location: {href: url}, URL: class extends URL {
+    document, window, fetch, navigator: {onLine: true}, CustomEvent: class {}, history: {replaceState() {}}, DOMParser: overrides.DOMParser, location: {href: url, assign: value => navigated.push(value.href)}, URL: class extends URL {
       static createObjectURL(blob) { blobs.push(blob); return "blob:test"; }
     }, URLSearchParams, BroadcastChannel: Channel, AbortController, atob, Blob,
-    setInterval() {}, setTimeout() {}, clearTimeout() {},
+    setInterval() {}, setTimeout(fn, delay) {
+      const key = Symbol();
+      timers.set(key, {fn, delay});
+      return key;
+    }, clearTimeout(key) { timers.delete(key); },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
   });
   window.test.poll(part);
   return {
     frame, view, status, notesStatus, posted, requests, opens, comments, revealed, confirmations, storage, window,
-    dialogs, previews, downloads, blobs, toast, chip, chipLabel, stage,
+    dialogs, previews, downloads, blobs, toast, chip, chipLabel, stage, replaced, navigated,
+    leave(next) { window.test.leaveDeck(next); },
+    drawerClick(selector, target) {
+      for (const fn of events.click) fn({target: {closest: q => q.split(", ").includes(selector) ? target : null},
+        preventDefault() {}});
+    },
+    panel,
+    kindChanged(from = frame.contentWindow) {
+      for (const fn of receive.message) fn({ data: { shaft: "artifact-kind-changed" }, source: from });
+    },
+    finishLeaveWait() {
+      const entry = [...timers.values()].find(timer => timer.delay === 1200);
+      assert.ok(entry, "a save must get time to finish");
+      entry.fn();
+    },
+    unload() {
+      const ev = {preventDefault() { this.prevented = true; }};
+      for (const fn of receive.beforeunload) fn(ev);
+      return ev.prevented;
+    },
+    navigate(href) {
+      const link = {href}, ev = {button: 0, target: {closest: q => q === 'a[href]:not([download])' ? link : null},
+        preventDefault() { this.defaultPrevented = true; }};
+      for (const fn of events.click) fn(ev);
+      return ev.defaultPrevented;
+    },
     looking(fields = {}) {
       const payload = new FormData();
       for (const [name, value] of Object.entries(fields)) payload.set(name, value);
@@ -170,7 +202,7 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 class DeckHistoryFrameTest(unittest.TestCase):
     def test_artifact_version_assembles_the_snapshot_only_in_a_frame(self):
         state = {"slug": "board", "title": "Earlier deck", "version": "a" * 16}
-        query = {"a": state["slug"], "version": state["version"]}
+        query = {"a": state["slug"], "version": state["version"], "kind": "deck"}
         with mock.patch.object(deck_history, "version", return_value=state) as snapshot, mock.patch.object(
             deck, "_runtime", return_value=("", "", web.ARTIFACT_CSP),
         ):
@@ -190,6 +222,34 @@ class WebDecksJsTest(unittest.TestCase):
         script = HARNESS + "\n(async () => {\n" + checks + "\n})().catch(error => { console.error(error); process.exitCode = 1; });"
         result = subprocess.run([NODE, "-e", script, str(WEB_JS)], capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_morph_does_not_move_a_kept_stage_after_replacing_its_predecessor(self):
+        self.run_host(r"""
+const nodes = [], inserted = [];
+function item(key, source) {
+  return {dataset: {k: key}, _src: source, outerHTML: source, classList: classList(),
+    hasAttribute: attr => attr === "data-art-stage" && key === "stage",
+    querySelector: () => null, querySelectorAll: () => [],
+    get nextElementSibling() { return nodes[nodes.indexOf(this) + 1] ?? null; },
+    remove() { if (nodes.includes(this)) nodes.splice(nodes.indexOf(this), 1); }};
+}
+const prior = item("tabs", "old"), stage = item("stage", "frame");
+const incoming = [item("tabs", "new"), item("stage", "frame")];
+nodes.push(prior, stage);
+const el = {children: nodes, get firstElementChild() { return nodes[0]; },
+  insertBefore(node, cursor) {
+    inserted.push(node);
+    node.remove();
+    nodes.splice(cursor ? nodes.indexOf(cursor) : nodes.length, 0, node);
+  }};
+const p = page(undefined, true, [], false, {
+  DOMParser: class { parseFromString() { return {body: {children: incoming}}; } },
+  importNode: node => node,
+});
+assert.equal(p.window.test.morph(el, ""), true);
+assert.deepEqual(nodes, [incoming[0], stage]);
+assert.deepEqual(inserted, [incoming[0]]);
+""")
 
     def test_saves_win_over_a_poll_already_reading_state(self):
         self.run_host(r"""
@@ -299,7 +359,7 @@ const list = p.dialogs[0].children[2].children[0];
 assert.deepEqual(list.children.map(row => row.children[1].textContent), [" · operator · cover", " · example · costs"]);
 list.children[1].children[0].click();
 const [preview] = p.previews;
-assert.equal(preview.src, "https://shaft.test/i/example/artifact?a=board&version=" + version);
+assert.equal(preview.src, "https://shaft.test/i/example/artifact?a=board&kind=deck&version=" + version);
 assert.equal(p.frame.hidden, true);
 p.send("ready", {}, preview.contentWindow);
 assert.deepEqual(preview.received, [
@@ -315,7 +375,7 @@ p.send("view", {mode: "edit", slide: "costs", index: 1, count: 1, title: "Quarte
 bar.children[1].click();
 assert.match(p.confirmations[0], /Restore this slide/);
 assert.equal(p.requests[1].url, "/i/example/deck/restore");
-assert.deepEqual(JSON.parse(p.requests[1].options.body), {slug: "board", version, slide: "costs"});
+assert.deepEqual(JSON.parse(p.requests[1].options.body), {slug: "board", version, live: "v1", slide: "costs"});
 const state = {slug: "board", version: "cccccccccccccccc"};
 p.requests[1].respond(state);
 await turn();
@@ -333,7 +393,7 @@ p.send("ready", {}, whole.contentWindow);
 const wholeBar = p.stage.children.filter(n => n.isConnected).find(n => n.className === "deck-version-bar");
 wholeBar.children[2].click();
 assert.match(p.confirmations.at(-1), /Restore the whole deck/);
-assert.deepEqual(JSON.parse(p.requests[3].options.body), {slug: "board", version});
+assert.deepEqual(JSON.parse(p.requests[3].options.body), {slug: "board", version, live: state.version});
 p.requests[3].respond({slug: "board", version});
 await turn();
 assert.equal(p.frame.hidden, false);
@@ -373,7 +433,7 @@ assert.equal(p.requests.length, 1);
 p.requests[0].respond({accounts});
 await turn();
 const dialog = p.dialogs[0], status = dialog.children[1], content = dialog.children[2];
-assert.equal(status.textContent, "Choose a Google account.");
+assert.equal(status.textContent, "Choose an account to upload this deck.");
 assert.deepEqual(content.children.map(n => n.textContent), ["one · one@example.test", "two · two@example.test"]);
 content.children[1].click();
 assert.match(status.textContent, /Creating/);
@@ -388,6 +448,10 @@ dialog.close();
 p.send("file", file);
 p.requests[2].respond({accounts: [accounts[0]]});
 await turn();
+assert.equal(p.requests.length, 3, "a sole account still requires confirmation");
+const choose = p.dialogs[1].children[2].children[0];
+assert.equal(choose.textContent, "one · one@example.test");
+choose.click();
 const message = "Google account one is not logged in. Log in on Access.";
 p.requests[3].respond({error: {code: "refused", message}}, 409);
 await turn();
@@ -452,6 +516,93 @@ p.send("link", {href: "javascript:alert(0)"});
 p.send("link", {href});
 assert.deepEqual(p.confirmations, ["Open this address?\n\n" + href]);
 assert.deepEqual(p.opens, [[href, "_blank", "noopener"]]);
+""")
+
+    def test_kind_change_response_refreshes_and_replaces_the_frame(self):
+        self.run_host(r"""
+const p = page();
+p.kindChanged({});
+assert.equal(p.replaced.length, 0);
+const inflight = p.holdFragment();
+p.kindChanged();
+p.requests[0].respond("plain");
+await inflight;
+assert.equal(p.replaced.length, 0);
+// The kind change invalidated the overlapping fragment; the next poll redraws from the listing.
+const next = p.holdFragment();
+p.requests[1].respond("plain");
+await next;
+assert.equal(p.replaced.length, 1);
+assert.match(p.replaced[0].getAttribute("src"), /[?&]v=v2$/);
+""")
+
+    def test_refused_or_pending_edits_guard_departure_and_unload(self):
+        self.run_host(r"""
+const p = page();
+p.send("ready");
+p.send("dirty", {on: true});
+assert.equal(p.unload(), true);
+assert.equal(p.posted.at(-1).type, "flush");
+assert.equal(p.navigate("https://shaft.test/i/example/chat?id=another"), true);
+assert.deepEqual(p.navigated, []);
+p.send("edit", {id: "1", edit: {base: {}, title: "Changes"}});
+p.requests[0].respond({slug: "board", version: "v2"});
+await turn();
+assert.deepEqual(p.navigated, [], "wait for the runtime to acknowledge the save");
+p.send("dirty", {on: false});
+assert.deepEqual(p.navigated, ["https://shaft.test/i/example/chat?id=another"]);
+assert.equal(p.unload(), undefined);
+
+p.send("dirty", {on: true});
+let departed = false;
+p.leave(() => { departed = true; });
+assert.equal(p.posted.at(-1).type, "flush");
+p.send("edit", {id: "2", edit: {base: {}, title: "Refused edit"}});
+p.requests[1].respond({error: {message: "The deck changed."}}, 409);
+await turn();
+p.finishLeaveWait();
+assert.equal(departed, false);
+assert.equal(p.dialogs[0].children[1].textContent, "The deck changed.");
+const [stay] = p.dialogs[0].children[2].children;
+stay.click();
+assert.equal(departed, false);
+assert.equal(p.unload(), true);
+p.leave(() => { departed = true; });
+const [, discard] = p.dialogs[1].children[2].children;
+discard.click();
+assert.equal(departed, true);
+assert.equal(p.unload(), undefined);
+""")
+
+    def test_drawer_artifact_document_and_close_handlers_flush_before_leaving(self):
+        self.run_host(r"""
+for (const [selector, target, expected] of [
+  ["[data-open-artifact]", {dataset: {openArtifact: "next"}, getAttribute: () => "false",
+    hasAttribute: () => false}, "art=next"],
+  ["[data-open-doc]", {dataset: {openDoc: "notes/docs/example.md"}}, "doc=notes%2Fdocs%2Fexample.md"],
+  ["[data-close-docs]", {matches: q => q === "[data-close-docs]"}, "art=board"],
+]) {
+  const p = page();
+  p.send("ready");
+  p.send("dirty", {on: true});
+  p.drawerClick(selector, target);
+  assert.match(p.panel.dataset.poll, /art=board$/);
+  assert.equal(p.posted.at(-1).type, "flush");
+  p.send("dirty", {on: false});
+  assert.ok(p.panel.dataset.poll.endsWith(expected), p.panel.dataset.poll);
+}
+""")
+
+    def test_a_failed_image_receives_a_failure_and_can_be_requested_again(self):
+        self.run_host(r"""
+const p = page(), path = "images/figure.png";
+p.send("ready");
+p.send("need", {paths: [path]});
+p.requests[0].reject(new Error("network"));
+await turn();
+assert.deepEqual(p.posted.at(-1), {shaft: "deck", type: "image", path, failed: true});
+p.send("need", {paths: [path]});
+assert.equal(p.requests.length, 2);
 """)
 
     def test_drawer_comment_threads_and_slide_navigation(self):

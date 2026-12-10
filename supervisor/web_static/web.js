@@ -368,7 +368,7 @@
             // polled frame part keeps the live iframe when its address stays the same (swapArtifactFrame).
             const whole = el.dataset.keyed ? morph(el, body) !== false
               : el.id === "docs" && /[?&]art=/.test(url) ? morph(el, body) !== false
-              : el.hasAttribute?.("data-art-frame") ? (swapArtifactFrame(el, body), true)
+              : el.hasAttribute?.("data-art-frame") ? swapArtifactFrame(el, body)
               : (el.innerHTML = body, true);
             if (whole) el.dataset.last = body;
             else { delete el.dataset.last; delete el.dataset.etag; }   // a selected item kept: the next one brings it
@@ -707,7 +707,7 @@
     const a = new DOMParser().parseFromString(body, "text/html").querySelector("[data-cid] a[href]");
     if (a) {
       try { sessionStorage.setItem("shaft.focus-composer", "1"); } catch (e) { /* storage refused */ }
-      location.href = a.getAttribute("href");
+      leaveDeck(() => { location.href = a.getAttribute("href"); });
     }
   }
 
@@ -1413,7 +1413,7 @@
       const selected = document.querySelector("nav .rail [aria-current=page]");
       const anchor = ev.shiftKey ? selected?.closest(".railinstance")?.querySelector("a[data-inst]") : selected;
       const at = chats.indexOf(anchor), to = chats[at + step];
-      if (at >= 0 && to) { ev.preventDefault(); location.href = to.href; }
+      if (at >= 0 && to) { ev.preventDefault(); leaveDeck(() => { location.href = to.href; }); }
     }
   });
 
@@ -1613,7 +1613,7 @@
     if (q.doc && sheet && sheet.kind === "docs") {
       const grid = document.querySelector(".chatgrid");
       if (grid && grid.classList.contains("docfullscreen")) fullscreenDoc(false);
-      if (sheet && sheet.kind === "docs") showDocs(false);
+      if (sheet && sheet.kind === "docs") closeDocs();
     }
     // Not on a phone or tablet: its keyboard would cover half the chat just as the next piece to quote is looked for;
     // a tap on the field brings it.
@@ -2637,7 +2637,7 @@
   });
   function leaveDoc(next) {
     const view = document.querySelector("#docs .docview.editing");
-    if (!view) { next(); return; }
+    if (!view) { leaveDeck(next); return; }
     const form = view.querySelector("form.docedit");
     if (form.dataset.busy) return;
     if (!docDirty(view)) { editing(view, false); next(); return; }
@@ -2689,7 +2689,7 @@
       if (view.querySelector("form.docedit").dataset.busy) return;
       clearDocDraft(view.querySelector("form.docedit"));
     }
-    docsList(b.dataset.dir || "");                  // the open document's folder, or the folder above this one
+    leaveDeck(() => docsList(b.dataset.dir || ""));                  // the open document's folder, or the folder above this one
   });
   // A column head above the list sorts it. The order is this browser's (a cookie the server reads, so a reload, another
   // chat or another tab lists them the same way): a ?sort= left by a link followed without the script would outrank it.
@@ -2712,7 +2712,7 @@
     if (!a || !document.getElementById("docs") || ev.metaKey || ev.ctrlKey) return;
     ev.preventDefault();
     showDocs(true, a);
-    docsList(a.dataset.openDir);
+    leaveDeck(() => docsList(a.dataset.openDir));
   });
   document.addEventListener("click", (ev) => {
     const a = ev.target.closest && ev.target.closest("[data-open-doc]");
@@ -2773,14 +2773,16 @@
     ev.preventDefault();
     if (button.getAttribute("aria-pressed") === "true") return;
     if (button.hasAttribute("data-drawer-docs")) {
-      const url = new URL(location.href);
-      const p = url.searchParams;
-      p.delete("art");
-      p.delete("thread");
-      docsPoll(panel, p.get("doc") || "", "", p.get("att") || "", p.get("dir") || "");
-      history.replaceState(null, "", url);
-      syncDeckLooking();
-      refreshDocs();
+      leaveDeck(() => {
+        const url = new URL(location.href);
+        const p = url.searchParams;
+        p.delete("art");
+        p.delete("thread");
+        docsPoll(panel, p.get("doc") || "", "", p.get("att") || "", p.get("dir") || "");
+        history.replaceState(null, "", url);
+        syncDeckLooking();
+        refreshDocs();
+      });
     } else {
       let slug = button.dataset.openArtifact;
       if (!slug) {
@@ -2798,7 +2800,7 @@
     else {
       const url = new URL(location.href);
       url.searchParams.set("a", picker.value);
-      location.assign(url);
+      leaveDeck(() => location.assign(url));
     }
   });
 
@@ -2808,11 +2810,12 @@
     const frame = part.querySelector("iframe.artifact");
     const incoming = next.content.querySelector("iframe.artifact");
     const missing = next.content.querySelector("[data-art-missing]");
-    const keep = frame && (incoming?.getAttribute("src") === frame.getAttribute("src")
+    const keep = frame && (incoming && !frame._artifactKindChanged && incoming.getAttribute("src") === frame.getAttribute("src")
       || missing?.dataset.artMissing === frame.dataset.artSlug || (!incoming && !missing));
     if (!keep) {
+      if (frame?.dataset.artKind === "deck" && deckHost(frame).dirty) return false;
       part.replaceChildren(next.content);
-      return;
+      return true;
     }
     if (missing) missing.querySelector("[data-art-last]").hidden = false;
     if (incoming) {
@@ -2826,6 +2829,7 @@
     // Removing or moving the iframe itself would unload its document, even if its URL stayed the same.
     for (const child of [...part.childNodes]) if (child !== frame) child.remove();
     part.insertBefore(next.content, frame);
+    return true;
   }
 
   const artifactSeen = new Map();
@@ -2856,6 +2860,69 @@
   function postDeck(frame, type, fields) {
     if (frame.isConnected) frame.contentWindow.postMessage({ shaft: "deck", type, ...fields }, "*");
   }
+
+  function dirtyDeck(frame) {
+    return frame && deckHost(frame).dirty;
+  }
+
+  function activeDeck() {
+    return document.querySelector(DECK_FRAME + ":not([data-deck-preview])");
+  }
+
+  function leaveDeck(next, frame = activeDeck()) {
+    if (!dirtyDeck(frame)) { next(); return; }
+    const host = deckHost(frame);
+    if (host.leaving) return;
+    host.leaving = true;
+    let timer, dialog;
+    function cleanup() {
+      if (host.settleLeave !== proceed) return;
+      clearTimeout(timer);
+      delete host.settleLeave;
+      host.leaving = false;
+    }
+    function proceed() {
+      cleanup();
+      dialog?.close();
+      next();
+    }
+    function ask() {
+      const sheet = deckDialog(frame, "Deck edits are unsaved");
+      if (!sheet) { cleanup(); return; }
+      dialog = sheet.dialog;
+      sheet.status.textContent = host.refused || "The deck has not finished saving.";
+      sheet.content.append(deckButton("Stay", () => dialog.close()), deckButton("Discard", () => {
+        deckHosts.delete(frame);
+        frame.src = frame.getAttribute("src");
+        proceed();
+      }));
+      dialog.addEventListener("close", cleanup);
+    }
+    host.settleLeave = proceed;
+    postDeck(frame, "flush");
+    timer = setTimeout(ask, 1200);
+    if (host.refused) { clearTimeout(timer); ask(); }
+  }
+
+  window.addEventListener("beforeunload", ev => {
+    const frame = activeDeck();
+    if (!dirtyDeck(frame)) return;
+    postDeck(frame, "flush");
+    ev.preventDefault();
+    ev.returnValue = "";
+  });
+
+  document.addEventListener("click", ev => {
+    if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    const link = ev.target.closest?.('a[href]:not([download])');
+    if (!link || link.target && link.target !== "_self") return;
+    const frame = activeDeck();
+    if (!dirtyDeck(frame)) return;
+    const current = new URL(location.href), next = new URL(link.href, current);
+    if (next.origin !== current.origin || next.pathname === current.pathname && next.search === current.search) return;
+    ev.preventDefault();
+    leaveDeck(() => location.assign(next), frame);
+  });
 
   async function deckRequest(frame, action = "", { query = {}, body } = {}) {
     const slug = frame.dataset.artSlug;
@@ -2924,17 +2991,17 @@
     if (host.imageRequest) return;
     for (const [path, version] of host.images) {
       host.images.delete(path);
-      if (!frame.isConnected || version !== host.version) continue;
+      if (!frame.isConnected) continue;
       host.imageRequest = { path, version };
       try {
         const image = await deckRequest(frame, "image", { query: { path } });
-        if (version === host.version && image?.path === path && typeof image.sha === "string"
+        if (image?.path === path && typeof image.sha === "string"
             && /^[0-9a-f]{64}$/.test(image.sha) && typeof image.data === "string"
             && image.data.length <= Math.ceil(4 * 2 ** 20 / 3) * 4 + 32
             && /^data:image\/(?:png|jpeg|gif|webp|svg\+xml);base64,/.test(image.data)) {
           postDeck(frame, "image", { path, sha: image.sha, data: image.data });
-        }
-      } catch (e) { /* A missing or replaced image is left for the runtime's next state. */ }
+        } else postDeck(frame, "image", { path, failed: true });
+      } catch (e) { postDeck(frame, "image", { path, failed: true }); }
       finally { host.imageRequest = null; }
     }
   }
@@ -2984,9 +3051,13 @@
 
   async function saveDeck(frame, id, edit) {
     try {
-      postDeck(frame, "saved", { id, state: await writeDeck(frame, "", edit) });
+      const state = await writeDeck(frame, "", edit);
+      deckHost(frame).refused = "";
+      postDeck(frame, "saved", { id, state });
     } catch (error) {
       const state = error.state;
+      const host = deckHost(frame);
+      host.refused = error.message;
       postDeck(frame, "refused", { id, reason: error.message, ...(deckStateFor(frame, state) ? { state } : {}) });
     }
   }
@@ -3026,6 +3097,7 @@
 
   function previewDeckVersion(frame, version, time) {
     const host = deckHost(frame);
+    const live = host.version;
     const stage = frame.closest(".artstage");
     const preview = frame.cloneNode(false);
     const url = new URL(frame.getAttribute("src"), location.href);
@@ -3060,7 +3132,7 @@
       buttons.forEach(button => { button.disabled = true; });
       status.textContent = "Restoring the version of " + time + "…";
       try {
-        const now = await writeDeck(frame, "restore", { version, ...(slideOnly ? { slide } : {}) });
+        const now = await writeDeck(frame, "restore", { version, live, ...(slideOnly ? { slide } : {}) });
         postDeck(frame, "state", { state: now });
         endPreview();
       } catch (error) {
@@ -3170,13 +3242,9 @@
     try {
       const accounts = await deckGoogleAccounts(frame);
       if (!dialog.open) return;
-      if (accounts.length === 1) {
-        await upload(accounts[0].alias);
-      } else {
-        status.textContent = accounts.length ? "Choose a Google account." : "No Google accounts. Log in on Access.";
-        for (const { alias, email } of accounts)
-          content.append(deckButton(email && email !== alias ? alias + " · " + email : alias, () => upload(alias)));
-      }
+      status.textContent = accounts.length ? "Choose an account to upload this deck." : "No Google accounts. Log in on Access.";
+      for (const { alias, email } of accounts)
+        content.append(deckButton(email && email !== alias ? alias + " · " + email : alias, () => upload(alias)));
     } catch (error) { status.textContent = error.message; }
   }
 
@@ -3394,6 +3462,15 @@
         }
         break;
       }
+      case "dirty":
+        if (!preview && has("on") && typeof m.on === "boolean") {
+          host.dirty = m.on;
+          if (!m.on) {
+            host.refused = "";
+            host.settleLeave?.();
+          }
+        }
+        break;
       case "edit":
         if (has("id", "edit") && deckText(m.id, 100) && m.id && m.edit && typeof m.edit === "object"
             && !Array.isArray(m.edit) && m.edit.base && typeof m.edit.base === "object" && !Array.isArray(m.edit.base))
@@ -3550,6 +3627,16 @@
       if (fullStage && !fullStage.isConnected) stageShown(fullStage, false);
       syncDeckLooking();
     }
+  });
+  window.addEventListener("message", ev => {
+    if (!ev.source || ev.data?.shaft !== "artifact-kind-changed") return;
+    const frame = [...document.querySelectorAll("iframe.artifact")].find(node => node.contentWindow === ev.source);
+    const part = frame?.closest("[data-art-frame]");
+    if (!part || frame._artifactKindChanged) return;
+    frame._artifactKindChanged = true;
+    delete part.dataset.etag;
+    delete part.dataset.last;
+    part._tick?.();
   });
   document.addEventListener("load", ev => {
     if (!ev.target.matches?.("iframe.artifact")) return;
@@ -3765,6 +3852,9 @@
     document.body.classList.toggle("navopen", on);
     syncSheets(opener);
   }
+  function closeDocs(opener) {
+    leaveDeck(() => showDocs(false, opener));
+  }
   function showDocs(on, opener) {
     const grid = document.querySelector(".chatgrid");
     if (!grid) return;
@@ -3818,7 +3908,9 @@
   document.addEventListener("click", (ev) => {           // 📄 Documents: open or close the panel
     const button = ev.target.closest && ev.target.closest("[data-show-docs]");
     if (!button) return;
-    if (document.getElementById("docs")) showDocs(!docsOn(), button);
+    if (!document.getElementById("docs")) return;
+    if (docsOn()) closeDocs(button);
+    else showDocs(true, button);
   });
   document.addEventListener("click", (ev) => {
     const edit = ev.target.closest && ev.target.closest("[data-edit-doc]");
@@ -3851,7 +3943,7 @@
     const t = ev.target.closest && ev.target.closest("[data-toggle-nav], [data-close-docs], nav a");
     if (!t) return;
     if (t.matches("[data-close-docs]")) {
-      showDocs(false);
+      closeDocs();
       return;
     }
     const open = t.matches("[data-toggle-nav]") ? !document.body.classList.contains("navopen") : false;
@@ -3863,7 +3955,7 @@
       ev.preventDefault();
       if (sheet.kind === "nav") showNav(false);
       else if (document.querySelector(".chatgrid").classList.contains("docfullscreen")) fullscreenDoc(false);
-      else showDocs(false);
+      else closeDocs();
     } else if (ev.key === "Tab") {
       const items = sheetRoots().flatMap(sheetFocusables);
       const at = items.indexOf(document.activeElement);

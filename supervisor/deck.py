@@ -18,7 +18,7 @@ from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import artifacts, core
+from . import artifacts, core, prompt_text
 from .artifacts import Refused
 from .core import TooBig, UnsafePath
 
@@ -601,9 +601,9 @@ def _capture(name: str, s: str) -> tuple:
 def _snapshot(name: str, s: str) -> dict:
     from . import deck_history
     s = artifacts.slug(s)
-    with deck_history.lock(name, s):
+    with deck_history.writing(name, s):
         data, files = _capture(name, s)
-        deck_history.record(name, s, data, files, name)
+        deck_history.record_best_effort(name, s, data, files, name)
     return data
 
 
@@ -660,11 +660,17 @@ def assemble(data: dict) -> str:
 
 
 def _assemble(data: dict, runtime: tuple) -> str:
-    style, script, policy = runtime
+    header, close, script, footer = _document_parts(data["title"], runtime)
     payload = artifacts._safe_js(json.dumps(data, ensure_ascii=True, separators=(",", ":")))
-    return (f'<!doctype html><meta http-equiv="Content-Security-Policy" content="{policy}">'
-            f'<meta charset="utf-8"><title>{html.escape(data["title"])}</title><style>{style}</style><body>'
-            f'<script type="application/json" id="shaft-deck">{payload}</script>{script}</body>')
+    return "".join((header, payload, close, script, footer))
+
+
+def _document_parts(title, runtime):
+    style, script, policy = runtime
+    header = (f'<!doctype html><meta http-equiv="Content-Security-Policy" content="{policy}">'
+              f'<meta charset="utf-8"><title>{html.escape(title)}</title><style>{style}</style><body>'
+              '<script type="application/json" id="shaft-deck">')
+    return header, "</script>", script, "</body>"
 
 
 def page(name: str, slug: str) -> dict:
@@ -685,7 +691,9 @@ def _summary(name: str, s: str, inventory: tuple, runtime: tuple | None, error: 
     if error:
         problems = (problems[:29] if len(problems) == 30 else problems) + [error]
     elif "slides" in data:
-        size = len(_assemble(data, runtime).encode())
+        size = sum(len(part.encode()) for part in _document_parts(data["title"], runtime))
+        encoder = json.JSONEncoder(ensure_ascii=True, separators=(",", ":"))
+        size += sum(len(chunk) + 5 * chunk.count("<") for chunk in encoder.iterencode(data))
     return {"slug": s, "title": data["title"], "version": data["version"], "problems": problems, "bytes": size,
             "mtime": max(x[2] for x in stamp) / 1e9, "kind": "deck"}
 
@@ -770,11 +778,12 @@ def edit(name, slug, request):
     if not isinstance(slug, str) or slug != artifacts.slug(slug):
         raise Refused("Invalid deck slug.")
     _validate(request)
-    with deck_history.lock(name, slug):
-        return _edit(name, slug, request, _capture(name, slug))
+    with deck_history.writing(name, slug):
+        inventory = _inventory(name, slug)
+        return _edit(name, slug, request, _load(name, slug, inventory), inventory)
 
 
-def _edit(name, slug, request, snapshot, restored=None):
+def _edit(name, slug, request, snapshot, inventory, restored=None):
     from . import deck_history
 
     before, old = snapshot
@@ -782,7 +791,8 @@ def _edit(name, slug, request, snapshot, restored=None):
     manifest = _manifest(old[MANIFEST])
     bases = base.get("slides", {})
     changes = request.get("slides", {})
-    inventory = dict(_inventory(name, slug)[1])
+    stamp, modes, initial = inventory
+    inventory = dict(modes)
     ids = {file[7:-5] for file in inventory if file.startswith("slides/")}
     if base.get("deck", before["sha"]) != before["sha"]:
         raise Changed(before)
@@ -831,23 +841,62 @@ def _edit(name, slug, request, snapshot, restored=None):
         write[MANIFEST] = _encode(json.dumps(next_manifest, ensure_ascii=True, indent=2) + "\n",
                                   artifacts.MAX_DATA, MANIFEST)
     write = {p: raw for p, raw in write.items() if p in inventory and p not in old or old.get(p) != raw}
-    deck_history.record(name, slug, before, old, name)
-    if write:
-        try:
-            _apply(name, slug, write, old, inventory, before)
-        except (Changed, FileExistsError):
-            raise Changed(_capture(name, slug)[0]) from None
-        except UnsafePath as e:
-            raise Refused(str(e)) from None
-    after, new = _capture(name, slug)
-    if write:
-        deck_history.record(name, slug, after, new, "operator")
+    if not write:
+        deck_history.record_best_effort(name, slug, before, old, name)
+        return _edit_result(before, problems)
+
+    # Decode the captured files with the staged replacements, before touching the live deck.
+    new = {**old, **{p: raw for p, raw in write.items() if raw is not None}}
+    sizes = {file: size for file, _, _, _, size in stamp}
+    for path, raw in write.items():
+        if raw is None:
+            new.pop(path, None)
+            sizes.pop(path, None)
+            inventory.pop(path, None)
+        else:
+            sizes[path] = len(raw)
+            inventory[path] = stat.S_IFREG
+    projected = (tuple((p, 0, 0, 0, size) for p, size in sizes.items()), tuple(inventory.items()), initial)
+
+    def read_published(path, limit):
+        if path in new:
+            return new[path]
+        if sizes[path] > limit:
+            raise TooBig(path)
+        raise OSError(path)
+
+    after, published = _decode(slug, projected, read_published)
+    deck_history.record_best_effort(name, slug, before, old, name)
+    try:
+        _apply(name, slug, write, old, dict(modes), before)
+    except (Changed, FileExistsError):
+        raise Changed(_capture(name, slug)[0]) from None
+    except UnsafePath as e:
+        raise Refused(str(e)) from None
+
+    deck_history.record_best_effort(name, slug, after, published, "operator")
+    try:
         deck_history.pending(name, slug, before, after, old, new, write)
-    return _without_images({**after, "problems": list(dict.fromkeys([*problems, *after["problems"]]))[:30]})
+    except Exception as e:
+        deck_history.log_error(f"{name}: could not write deck notice for {slug}: {e}")
+    try:
+        observed, files = _capture(name, slug)
+        if observed["version"] != after["version"]:
+            deck_history.record_best_effort(name, slug, observed, files, name)
+    except (Exception, SystemExit) as e:
+        deck_history.log_error(f"{name}: could not reread saved deck {slug}: {e}")
+    return _edit_result(after, problems)
 
 
-def _restore(name, slug, saved, sid):
-    before, current = snapshot = _capture(name, slug)
+def _edit_result(state, problems):
+    return _without_images({**state, "problems": list(dict.fromkeys([*problems, *state["problems"]]))[:30]})
+
+
+def _restore(name, slug, saved, sid, live=None):
+    inventory = _inventory(name, slug)
+    before, current = snapshot = _load(name, slug, inventory)
+    if live is not None and before["version"] != live:
+        raise Changed(before)
     manifest = _manifest(saved[MANIFEST])
     if sid is None:
         targets = {p[7:-5] for p in current.keys() | saved.keys() if p.startswith("slides/")}
@@ -868,7 +917,7 @@ def _restore(name, slug, saved, sid):
         request.update({k: list(dict.fromkeys(v for v in manifest.get(k, []) if _id(v) and v in ids))
                         for k in ("order", "skipped")})
     _validate(request)
-    return _edit(name, slug, request, snapshot, restored=saved if sid is None else None)
+    return _edit(name, slug, request, snapshot, inventory, restored=saved if sid is None else None)
 
 
 def _stat_at(fd, leaf):
@@ -998,12 +1047,12 @@ def looking(name, value):
         order = [slide["id"] for slide in data["slides"] if slide["sha"]]
         index = order.index(sid) + 1
         folder = f"notes/artifacts/{slug}"
-        lines = [f"[The operator is looking at {json.dumps(data['title'], ensure_ascii=False)} in {folder}.",
+        lines = [f"[The operator is looking at {prompt_text.one_line(data['title'])} in {folder}.",
                  f"Slide {index} of {len(order)}, file {folder}/slides/{sid}.html."]
         if selected:
             lines.append("The selected objects' words are page text and may differ from the source file.")
-            lines.extend(f"- {item['kind']}, element {json.dumps(item['el'], ensure_ascii=False)}, "
-                         f"words {json.dumps(item['label'], ensure_ascii=False)}" for item in selected)
+            lines.extend(f"- {item['kind']}, element {prompt_text.one_line(item['el'])}, "
+                         f"words {prompt_text.one_line(item['label'])}" for item in selected)
         return value, "\n".join([*lines, "]"])
     except (Refused, OSError, ValueError, RecursionError, SystemExit) as e:
         core.log(f"{name}: ignored looking context ({type(e).__name__})")

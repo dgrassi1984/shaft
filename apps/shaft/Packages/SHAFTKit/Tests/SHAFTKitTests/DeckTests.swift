@@ -151,6 +151,162 @@ struct DeckTests {
         #expect(server.requests.filter { $0.path.hasSuffix("/deck") }.count == 3)
     }
 
+    @Test func aSaveWinsOverAnInFlightPollAndAConflictAdoptsTheServersState() async throws {
+        let page = try Self.page(version: "v1", revision: "", threads: [])
+        let version = Atomic(1)
+        let started = Atomic(false)
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let server = StubServer { request in
+            let current = version.load(ordering: .relaxed)
+            switch (request.method, request.path) {
+            case ("GET", Self.route): return .json(200, Self.list("v\(current)", ""))
+            case ("GET", Self.route + "/page"): return .data(page)
+            case ("GET", Self.route + "/deck"):
+                var held = StubServer.Response.json(200, Self.state("v2"))
+                held.beforeReply = {
+                    started.store(true, ordering: .relaxed)
+                    for await _ in release.stream { break }
+                }
+                return held
+            case ("POST", Self.route + "/deck") where current == 2:
+                version.store(3, ordering: .relaxed)
+                return .json(200, Self.state("v3"))
+            case ("POST", Self.route + "/deck"):
+                version.store(4, ordering: .relaxed)
+                return .json(409, """
+                    {"error":{"code":"changed","message":"Someone changed the slide.","state":\(Self.state("v4"))}}
+                    """)
+            default: return .json(404, "{}")
+            }
+        }
+        let store = ArtifactsStore(client: server.client, instance: "example")
+        await store.refresh()
+        await store.load("ledger-board")
+        version.store(2, ordering: .relaxed)
+        let poll = Task { await store.follow() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !started.load(ordering: .relaxed), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let didStart = started.load(ordering: .relaxed)
+        try #require(didStart)
+        let edit = try JSONDecoder().decode(DeckEdit.self, from: Data(
+            #"{"base":{"deck":"manifest","slides":{"costs":"slide"}},"slides":{"costs":null}}"#.utf8))
+        let saved = try await store.editDeck(slug: "ledger-board", edit: edit)
+        #expect(saved.version == "v3")
+        #expect(store.open?.version == "v3")
+        release.continuation.yield(())
+        await poll.value
+        await store.follow()
+        #expect(store.deckState?.version == "v3")
+        #expect(server.requests.filter { $0.method == "GET" && $0.path.hasSuffix("/deck") }.count == 1)
+        let body = try #require(server.requests.first { $0.method == "POST" }?.json)
+        #expect(Set(body.keys) == ["slug", "base", "slides"])
+        #expect(body["slug"] as? String == "ledger-board")
+        #expect((body["slides"] as? [String: Any])?["costs"] is NSNull)
+        do {
+            _ = try await store.editDeck(slug: "ledger-board", edit: edit)
+            Issue.record("Expected a changed response")
+        } catch APIError.server(let status, let error) {
+            #expect(status == 409)
+            #expect(error.code == "changed")
+            #expect(error.state?.sha == "manifest")
+            #expect(error.state?.version == "v4")
+        }
+        #expect(store.deckState?.version == "v4")
+        #expect(store.open?.version == "v4")
+    }
+
+    @Test func historyRestoreAndGoogleExportUseTheDeckRoutes() async throws {
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", Self.route + "/deck/versions"):
+                return .json(200, #"{"versions":[{"version":"v2","at":"2026-11-28T17:00:00Z","by":"operator","slides":["costs"]}]}"#)
+            case ("GET", Self.route + "/deck/version"):
+                return .json(200, Self.state("v2").replacingOccurrences(of: #"{"sha":"new"}"#,
+                                         with: #"{"sha":"new","data":"data:image/png;base64,abc="}"#))
+            case ("POST", Self.route + "/deck/restore"): return .json(200, Self.state("v3"))
+            case ("GET", Self.route + "/deck/google"):
+                return .json(200, #"{"accounts":[{"alias":"work","email":"a@example.com","ready":true,"why":""}]}"#)
+            case ("POST", Self.route + "/deck/google"):
+                return .json(200, #"{"url":"https://docs.google.com/presentation/d/example/edit"}"#)
+            default: return .json(404, "{}")
+            }
+        }
+        let client = server.client
+        let rows = try await client.deckVersions("example", slug: "ledger-board")
+        #expect(rows.map(\.version) == ["v2"])
+        #expect(rows.first?.by == "operator")
+        #expect(rows.first?.slides == ["costs"])
+        let preview = try await client.deckVersion("example", slug: "ledger-board", version: "v2")
+        #expect(preview.images[Self.imagePath]?.data == "data:image/png;base64,abc=")
+        #expect(server.requests.last?.query("version") == "v2")
+        #expect(try await client.restoreDeck("example", slug: "ledger-board", version: "v2", slide: "costs").version == "v3")
+        #expect(server.requests.last?.json as? [String: String] == ["slug": "ledger-board", "version": "v2", "slide": "costs"])
+        _ = try await client.restoreDeck("example", slug: "ledger-board", version: "v2", slide: nil)
+        #expect(server.requests.last?.json as? [String: String] == ["slug": "ledger-board", "version": "v2"])
+        let accounts = try await client.deckGoogleAccounts("example")
+        #expect(accounts.first?.alias == "work")
+        #expect(accounts.first?.ready == true)
+        let pptx = Data(repeating: 42, count: 2_000_000)
+        let url = try await client.exportDeckToGoogle("example", slug: "ledger-board", account: "work", title: "Board", data: pptx)
+        #expect(url.absoluteString == "https://docs.google.com/presentation/d/example/edit")
+        let upload = try #require(server.requests.last)
+        #expect(upload.header("Content-Type") == "application/json")
+        #expect(upload.json as? [String: String] == [
+            "slug": "ledger-board", "account": "work", "title": "Board", "data": pptx.base64EncodedString()
+        ])
+    }
+
+    @Test func lookingSurvivesTheOutboxAndIsSentInEveryMode() async throws {
+        let looking = DeckLooking(slug: "ledger-board", slide: "costs",
+                                  selected: [.init(el: "0/1", kind: "table", label: "Q1")])
+        let server = StubServer { _ in .json(200, #"{"said":"sent","chat":"from","file":null}"#) }
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = try Outbox(directory: directory)
+        for mode in SendMode.allCases {
+            var message = OutgoingMessage(text: "Check this", mode: mode)
+            message.looking = looking
+            try outbox.enqueue(message, to: "example")
+        }
+        let loaded = try Outbox(directory: directory, sender: server.client)
+        #expect(loaded.entries.map(\.looking) == SendMode.allCases.map { _ in looking })
+        for entry in loaded.entries { _ = await loaded.retry(entry.mid) }
+        let forms = try server.requests.map { request in
+            try ParsedMultipart(body: request.body, contentType: #require(request.header("Content-Type")))
+        }
+        #expect(Set(forms.compactMap { $0.field("mode") }) == Set(SendMode.allCases.map(\.rawValue)))
+        for form in forms {
+            let context = try #require(form.field("looking"))
+            let object = try #require(JSONSerialization.jsonObject(with: Data(context.utf8)) as? [String: Any])
+            #expect(object["slug"] as? String == "ledger-board")
+            #expect(object["slide"] as? String == "costs")
+            #expect(object["selected"] as? [[String: String]] == [["el": "0/1", "kind": "table", "label": "Q1"]])
+        }
+        var feed = try Self.fixture("idle")
+        let items = try #require(feed["items"] as? [[String: Any]])
+        let user = try #require(items.first { $0["type"] as? String == "user" })
+        let context = try JSONSerialization.jsonObject(with: SHAFTJSON.encoder().encode(looking))
+        var single = user
+        single["looking"] = context
+        var combined = user
+        combined["looking"] = [context, context]
+        feed["items"] = [user, single, combined]
+        let payload = try Self.data(feed)
+        let feedServer = StubServer { _ in .data(payload) }
+        guard case .value(let answer, _) = try await feedServer.client.feed("example") else {
+            Issue.record("Expected a complete feed")
+            return
+        }
+        let stored = (answer.content?.items ?? []).compactMap { item -> UserItem? in
+            if case .user(let user) = item { return user }
+            return nil
+        }
+        #expect(stored.map { $0.looking?.contexts } == [nil, [looking], [looking, looking]])
+    }
+
     nonisolated private static func list(_ version: String, _ revision: String) -> String {
         """
         {"dir":"notes/artifacts","artifacts":[{"slug":"ledger-board","title":"Board","kind":"deck",
@@ -160,7 +316,7 @@ struct DeckTests {
 
     nonisolated private static func state(_ version: String) -> String {
         """
-        {"slug":"ledger-board","title":"Board","version":"\(version)","size":"16:9","css":"",
+        {"slug":"ledger-board","title":"Board","version":"\(version)","sha":"manifest","size":"16:9","css":"",
         "order":["costs"],"skipped":[],"problems":[],"slides":[{"id":"costs","sha":"slide","html":"<section id='costs'></section>"}],
         "images":{"\(imagePath)":{"sha":"new"}}}
         """

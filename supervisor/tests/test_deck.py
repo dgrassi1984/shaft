@@ -8,6 +8,7 @@ import json
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 from unittest import mock
 
@@ -242,16 +243,40 @@ class DeckTest(test_app_api.AppTest):
         self.write("slides/one.html", '<section id="one">Updated</section>')
         second = self.req(url, cookie=cookie).body.decode()
         for markup in (first, second):
-            self.assertIn('src="/i/wisp/artifact?a=show"', markup)
+            self.assertIn('src="/i/wisp/artifact?a=show&amp;kind=deck"', markup)
         self.assertNotEqual(first, second)
-        f = self.req("/i/wisp/artifact?a=show", cookie=cookie, headers={"sec-fetch-dest": "iframe"})
+        f = self.req("/i/wisp/artifact?a=show&kind=deck", cookie=cookie, headers={"sec-fetch-dest": "iframe"})
         self.assertEqual(f.status, 200, f.body)
         self.assertEqual(f.headers["Content-Security-Policy"], deck.header_policy())
         self.assertEqual(f.headers["X-Frame-Options"], "SAMEORIGIN")
-        self.assertEqual(self.req("/i/wisp/artifact?a=show", cookie=cookie).status, 403)
+        self.assertEqual(self.req("/i/wisp/artifact?a=show&kind=deck", cookie=cookie).status, 403)
         forged = web._secured(web.Response(200, b"", {"Content-Security-Policy": deck.header_policy() + "; script-src *"}))
         self.assertEqual(forged.headers["Content-Security-Policy"], web.CSP)
         self.assertEqual(forged.headers["X-Frame-Options"], "DENY")
+
+    def test_stale_frame_url_refuses_both_kind_changes(self):
+        cookie = self.paired()
+        headers = {"sec-fetch-dest": "iframe"}
+        url = "/i/wisp/artifact?a=show"
+        self.assertEqual(self.req(url + "&kind=deck", cookie=cookie, headers=headers).status, 200)
+        r = self.req(url, cookie=cookie, headers=headers)
+        self.assertEqual(r.status, 409)
+        self.assertNotIn(b'id="shaft-deck"', r.body)
+        self.write("index.html", "<p>Ordinary page</p>")
+        (self.root / "deck.json").unlink()
+        r = self.req(url + "&kind=deck", cookie=cookie, headers=headers)
+        self.assertEqual(r.status, 409)
+        self.assertNotIn(b"Ordinary page", r.body)
+        self.assertIn(b"artifact-kind-changed", r.body)
+        self.assertEqual(r.headers["X-Frame-Options"], "SAMEORIGIN")
+        self.assertIn(b"Ordinary page", self.req(url, cookie=cookie, headers=headers).body)
+
+    def test_summary_counts_document_bytes_without_assembling_it(self):
+        self.manifest(title="Caffè < espresso")
+        self.write("images/a.png", "pixels")
+        actual = len(artifacts.page("wisp", "show")["html"].encode())
+        with mock.patch.object(deck, "_assemble", side_effect=AssertionError("built a document")):
+            self.assertEqual(deck.summary("wisp", "show")["bytes"], actual)
 
     def test_deck_anchor_validates_and_names_the_object_in_the_comment_and_copy(self):
         url = "/app/v1/docs/wisp/comment"
@@ -397,6 +422,138 @@ class DeckTest(test_app_api.AppTest):
                      body=json.dumps({"slug": "show", "version": state["version"], "slide": "one"}).encode())
         self.assertEqual(r.status, 200, r.body)
         self.assertEqual(json.loads(r.body)["slides"], state["slides"])
+
+    def test_restore_refuses_stale_live_version_for_the_slide_and_the_whole_deck(self):
+        base = "/app/v1/artifacts/wisp/deck"
+        old = self.get(base + "?slug=show")
+        self.write("slides/one.html", '<section id="one">Current</section>')
+        current = self.get(base + "?slug=show")
+        for extra in ({}, {"slide": "one"}):
+            result = self.api(base + "/restore", "POST", {"slug": "show", "version": old["version"],
+                                                          "live": old["version"], **extra})
+            self.assertEqual(self.error(result, 409, "changed")["state"], current)
+        self.assertIn("Current", (self.root / "slides/one.html").read_text())
+
+    def test_history_or_notice_failure_after_publication_still_returns_saved_state(self):
+        base = "/app/v1/artifacts/wisp/deck"
+        record = deck_history.record
+        for failure in ("record", "pending"):
+            with self.subTest(failure=failure):
+                state = self.get(base + "?slug=show")
+                source = f'<section id="one">{failure}</section>'
+
+                def fail_operator_record(name, slug, data, files, by):
+                    if by == "operator":
+                        raise OSError("history unavailable")
+                    record(name, slug, data, files, by)
+
+                with mock.patch.object(deck_history, failure, side_effect=(
+                    fail_operator_record if failure == "record" else RuntimeError("notice unavailable")
+                )), mock.patch.object(core, "log") as log:
+                    saved = self.get(base, method="POST", data={"slug": "show", **self.edit_one(source, state)})
+                    self.assertTrue(log.called)
+                self.assertEqual(saved["slides"][0]["html"], source)
+                self.assertEqual((self.root / "slides/one.html").read_text(), source)
+
+    def test_operator_history_and_notice_use_published_bytes_when_reread_differs(self):
+        state = deck.state("wisp", "show")
+        source = '<section id="one">Published by operator</section>'
+        instance = '<section id="one">Replaced by instance</section>'
+        apply = deck._apply
+
+        def write_again(*args):
+            apply(*args)
+            self.write("slides/one.html", instance)
+
+        with mock.patch.object(deck, "_apply", side_effect=write_again):
+            saved = deck.edit("wisp", "show", self.edit_one(source, state))
+        self.assertEqual(saved["slides"][0]["html"], source)
+        latest, edited, _ = deck_history.versions("wisp", "show")
+        self.assertEqual((latest["by"], edited["by"]), ("wisp", "operator"))
+        self.assertEqual(edited["version"], saved["version"])
+        self.assertEqual(deck_history.version("wisp", "show", edited["version"])["slides"][0]["html"], source)
+        notices, _ = deck_history.take_notices("wisp")
+        self.assertIn("Published by operator", notices[0])
+        self.assertIn("the current file differs", notices[0])
+        self.assertNotIn("Replaced by instance", notices[0])
+
+    def test_history_replaces_index_and_recovers_partial_tail_and_orphan_blob(self):
+        first = deck.state("wisp", "show")
+        history = deck_history._path("wisp", "show")
+        index = history / "index.jsonl"
+        with index.open("rb") as prior:
+            self.write("slides/one.html", '<section id="one">Second</section>')
+            second = deck.state("wisp", "show")
+            self.assertEqual(len(prior.readlines()), 1)
+        with index.open("ab") as stream:
+            stream.write(b'{"version":"incom')
+        orphan = history / "blobs" / ("f" * 64)
+        orphan.write_bytes(b"orphan")
+        self.write("slides/one.html", '<section id="one">Third</section>')
+        third = deck.state("wisp", "show")
+        self.assertEqual([x["version"] for x in deck_history.versions("wisp", "show")],
+                         [third["version"], second["version"], first["version"]])
+        self.assertFalse(orphan.exists())
+
+    def test_history_prunes_removed_decks_after_ninety_days_once_per_day(self):
+        today = datetime.now(timezone.utc).replace(hour=12)
+        with mock.patch.object(deck_history, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = today - timedelta(days=91)
+            deck.state("wisp", "show")
+            deleted = self.root.with_name("old")
+            self.root.rename(deleted)
+            deck.state("wisp", "old")
+            self.root.mkdir()
+            (self.root / "slides").mkdir()
+            self.manifest()
+            self.write("slides/one.html", '<section id="one">Kept</section>')
+            deck.state("wisp", "show")
+            clock.now.return_value = today - timedelta(days=89)
+            recent = self.root.with_name("recent")
+            self.root.rename(recent)
+            deck.state("wisp", "recent")
+            recent.rename(self.root)
+            clock.now.return_value = today
+            # A different newly written deck triggers the scan without refreshing show's last version.
+            trigger = self.root.with_name("trigger")
+            trigger.mkdir()
+            (trigger / "deck.json").write_bytes((self.root / "deck.json").read_bytes())
+            with mock.patch.object(deck_history.shutil, "rmtree", wraps=deck_history.shutil.rmtree) as remove:
+                # The old deck still exists through the day's first scan.
+                deck.state("wisp", "trigger")
+                (deleted / "deck.json").unlink()
+                (trigger / "deck.json").write_text('{"v":1,"title":"Changed","size":"16:9","order":[]}')
+                deck.state("wisp", "trigger")
+                self.assertFalse(remove.called)
+                clock.now.return_value = today + timedelta(days=1)
+                (trigger / "deck.json").write_text('{"v":1,"title":"New day","size":"16:9","order":[]}')
+                deck.state("wisp", "trigger")
+                # Recent is exactly 90 days old on the new day and is removed as well.
+                self.assertEqual({call.args[0].name for call in remove.call_args_list}, {"old", "recent"})
+        self.assertTrue(deck_history._path("wisp", "show").exists())
+
+    def test_instance_blocks_encode_page_line_breaks_and_fence_diffs(self):
+        label = "A\u2028B\u2029C\x85D\nE"
+        self.manifest(title=label)
+        looking = {"slug": "show", "slide": "one", "selected": [{"el": "box", "kind": "text", "label": label}]}
+        _, block = deck.looking("wisp", looking)
+        escaped = r"A\u2028B\u2029C\u0085D\nE"
+        self.assertEqual(block.count(escaped), 2)
+        anchor = {"slide": "one", "el": "box", "kind": "text", "exact": label}
+        self.assertIn(escaped, doc_comments._slide_target(anchor))
+        self.write("slides/one.html", '<section id="one"><pre>before</pre></section>')
+        source = '<section id="one"><pre>line\n`````\ntext</pre></section>'
+        deck.edit("wisp", "show", self.edit_one(source))
+        notices, _ = deck_history.take_notices("wisp")
+        self.assertRegex(notices[0], r"(?ms)^(`{6})\n--- .+^\+`{5}$\n.+^\1$")
+
+    def test_reply_omits_operator_only_change_and_keeps_mixed_changes(self):
+        before = web_chat._artifacts_now("wisp")
+        deck.edit("wisp", "show", self.edit_one('<section id="one">Operator only</section>'))
+        self.assertEqual(web_chat._artifacts_made("wisp", before), [])
+        self.write("slides/one.html", '<section id="one">Instance edit</section>')
+        deck.edit("wisp", "show", self.edit_one('<section id="one">Follow-up by operator</section>'))
+        self.assertEqual([x["slug"] for x in web_chat._artifacts_made("wisp", before)], ["show"])
 
     def test_google_upload_guard_routes_and_no_broker_tool(self):
         account = {"address": "test@example.test", "scope": google.DRIVE_FILE}

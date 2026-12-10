@@ -27,6 +27,102 @@ const {{chartTicks, elementPath, childPath, atPath, findElement, resolveAnchor, 
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def run_runtime(self, body):
+        result = subprocess.run(
+            [NODE, "-", str(RUNTIME)],
+            input=r"""
+const assert = require("node:assert/strict"), fs = require("node:fs"), vm = require("node:vm");
+const posted = [];
+const source = fs.readFileSync(process.argv[2], "utf8").replace(/\}\)\(\);\s*$/, `
+  // Leave layout out of the harness. Run the viewer's actual edit, message and export code.
+  applyState = state => { model.state = state; };
+  for (const key of ["undo", "redo", "status", "saveLine", "retry", "conflicts"])
+    ui[key] = {classList: {toggle() {}}, replaceChildren() {}};
+  window.test = {saving, model, receive, undo, queueEdit, requestImages, reportDirty, exportDeck,
+    editor: value => { editor = value; }, shell: value => { htmlShell = value; }};
+})();
+`);
+const window = {parent: {postMessage: value => posted.push(JSON.parse(JSON.stringify(value)))}};
+vm.runInNewContext(source, {
+  window, CSSStyleSheet: class {}, TextEncoder, btoa,
+  document: {readyState: "loading", addEventListener() {}}, setTimeout() {}, clearTimeout() {},
+});
+const {saving, model, receive, undo, queueEdit, requestImages, reportDirty, exportDeck} = window.test;
+const message = (type, fields) => receive({shaft: "deck", type, ...fields});
+const one = (sha, html) => ({id: "one", sha, html});
+const state = (slide, fields = {}) => ({slug: "show", title: "Show", version: slide.sha, sha: "manifest",
+  css: "", size: "16:9", order: ["one"], skipped: [], slides: [slide], problems: [], images: {}, ...fields});
+""" + body,
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_undo_to_original_after_a_host_change_drops_stale_redo(self):
+        self.run_runtime(r"""
+model.can.edit = true;
+message("state", {state: state(one("a", "Original"))});
+queueEdit({slides: {one: "Operator draft"}});
+message("state", {state: state(one("b", "Instance edit"))});
+undo();
+assert.equal(model.state.slides[0].html, "Instance edit");
+undo(true);
+message("flush");
+assert.equal(model.state.slides[0].html, "Instance edit");
+assert.equal(posted.some(m => m.type === "edit"), false);
+""")
+
+    def test_dirty_and_flush_cover_active_input_debounce_and_refusal(self):
+        self.run_runtime(r"""
+model.can.edit = true;
+const initial = state(one("a", "Original"));
+message("state", {state: initial});
+window.test.editor({el: {value: "Typed"}, key: "title", before: "Show", base: initial});
+reportDirty();
+assert.equal(posted.at(-1).on, true);
+message("flush");
+const edit = posted.at(-1);
+assert.equal(edit.type, "edit");
+assert.equal(edit.edit.title, "Typed");
+message("refused", {id: edit.id, reason: "network"});
+assert.equal(posted.at(-1), edit, "a refused edit is still dirty");
+queueEdit({slides: {}, title: "Show"});
+assert.deepEqual(posted.at(-1), {shaft: "deck", type: "dirty", on: false});
+""")
+
+    def test_images_retry_twice_and_stop_after_the_third_failure(self):
+        self.run_runtime(r"""
+const path = "images/chart.png";
+model.images.set(path, {sha: "a"});
+requestImages();
+for (let i = 0; i < 3; i++) message("image", {path, failed: true});
+requestImages();
+assert.deepEqual(posted, Array.from({length: 3}, () => ({shaft: "deck", type: "need", paths: [path]})));
+assert.equal(model.requested.has(path), false);
+""")
+
+    def test_html_export_omits_skipped_slide_from_the_embedded_deck(self):
+        self.run_runtime(r"""
+(async () => {
+  const hidden = {id: "hidden", sha: "b", html: "<section>Hidden words</section>"};
+  model.state = state(one("a", "<section>Shown words</section>"),
+    {order: ["one", "hidden"], skipped: ["hidden"], slides: [one("a", "<section>Shown words</section>"), hidden]});
+  model.order = model.state.order;
+  model.skipped = new Set(model.state.skipped);
+  const payload = {};
+  window.test.shell({cloneNode: () => ({querySelector: () => payload,
+    get outerHTML() { return '<script id="shaft-deck">' + payload.textContent + '</script>'; }})});
+  await exportDeck("html", "save");
+  assert.equal(posted.at(-1).type, "file");
+  const document = Buffer.from(posted.at(-1).data, "base64").toString("utf8");
+  const embedded = JSON.parse(document.match(/<script[^>]*>(.*)<\/script>/)[1]);
+  assert.deepEqual(embedded.order, ["one"]);
+  assert.deepEqual(embedded.skipped, []);
+  assert.deepEqual(embedded.slides.map(s => s.id), ["one"]);
+  assert.match(document, /Shown words/);
+  assert.doesNotMatch(document, /Hidden words/);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
     def test_chart_ticks_include_zero_and_round_outward(self):
         self.run_js("""
 assert.deepEqual(chartTicks(0, 17), [0, 5, 10, 15, 20]);

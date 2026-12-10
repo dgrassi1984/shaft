@@ -70,7 +70,10 @@ struct ArtifactsPanel: View {
         }
         .onChange(of: path) {
             screen.shownArtifact = path.last
-            if path.isEmpty { artifacts.close() }
+            if path.isEmpty {
+                if let slug = artifacts.open?.slug { screen.clearDeckLooking(slug: slug) }
+                artifacts.close()
+            }
         }
     }
 }
@@ -218,7 +221,12 @@ private struct ArtifactDetail: View {
         let title = ArtifactPageView.title(of: slug, in: artifacts)
         VStack(spacing: 0) {
             ArtifactPageView(slug: slug, artifacts: artifacts, onSelection: { selection = $0 }, deck: deck,
-                             onDeckMessage: { deck.receive($0, present: presentDeck) })
+                             onDeckMessage: { message in
+                deck.receive(message, present: presentDeck)
+                if case .view(let position, _) = message {
+                    screen.updateDeckLooking(slug: slug, position: position)
+                }
+            }, readOnly: screen.archived)
             ArtifactComments(slug: slug, artifacts: artifacts, selection: selection, deck: deck)
         }
             .navigationTitle(title)
@@ -230,7 +238,7 @@ private struct ArtifactDetail: View {
                     pinControl(title)
                     Button {
                         openWindow(id: ArtifactWindowRef.windowID,
-                                   value: ArtifactWindowRef(instance: artifacts.instance, slug: slug))
+                                   value: ArtifactWindowRef(instance: artifacts.instance, slug: slug, readOnly: screen.archived ? true : nil))
                     } label: { Image(systemName: "macwindow.badge.plus") }
                         .accessibilityLabel("Open in New Window")
                         .help("Open in New Window")
@@ -251,7 +259,7 @@ private struct ArtifactDetail: View {
             }
             .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
             .sheet(isPresented: $poppedOut) {
-                ArtifactPopout(slug: slug, artifacts: artifacts)
+                ArtifactPopout(slug: slug, artifacts: artifacts, readOnly: screen.archived)
                     .presentationSizing(.page)
                     .presentationDetents([.large])
             }
@@ -260,6 +268,9 @@ private struct ArtifactDetail: View {
             // Shown at this version: no longer "changed" on this device (ArtifactsSeen). A new version drops the
             // selection the old one reported: its quote may not be on the page any more.
             .onChange(of: artifacts.open?.version) { selection = nil }
+            .onChange(of: artifacts.open?.kind) { _, kind in
+                if kind == "page" { screen.clearDeckLooking(slug: slug) }
+            }
             .onChange(of: artifacts.open?.version, initial: true) {
                 if let page = artifacts.open, page.slug == slug {
                     ArtifactsSeen.shared.mark(screen.instance, slug: slug, version: page.version)
@@ -270,8 +281,9 @@ private struct ArtifactDetail: View {
     private func presentDeck(_ on: Bool, _ notes: Bool) {
         guard on else { return }
         #if os(macOS)
-        DeckPresentation.shared(instance: artifacts.instance, slug: slug).start(slide: deck.position?.slide, notes: notes)
-        openWindow(id: ArtifactWindowRef.windowID, value: ArtifactWindowRef(instance: artifacts.instance, slug: slug))
+        DeckPresentation.shared(instance: artifacts.instance, slug: slug, readOnly: screen.archived)
+            .start(slide: deck.position?.slide, notes: notes)
+        openWindow(id: ArtifactWindowRef.windowID, value: ArtifactWindowRef(instance: artifacts.instance, slug: slug, readOnly: screen.archived ? true : nil))
         deck.setMode(.edit)
         #else
         presenting = true
@@ -284,6 +296,7 @@ private struct ArtifactDetail: View {
 private struct ArtifactPopout: View {
     let slug: String
     let artifacts: ArtifactsStore
+    let readOnly: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var fullScreen = false
     @State private var presenting = false
@@ -327,7 +340,7 @@ private struct ArtifactPopout: View {
         VStack(spacing: 0) {
             ArtifactPageView(slug: slug, artifacts: artifacts, deck: deck, onDeckMessage: {
                 deck.receive($0, present: { on, _ in presenting = on })
-            })
+            }, readOnly: readOnly)
             if artifacts.open?.kind == "deck" {
                 ArtifactComments(slug: slug, artifacts: artifacts, selection: nil, deck: deck)
             }
@@ -482,6 +495,15 @@ struct ArtifactPageView: View {
     var deckJump: DeckJump? = nil
     var onDeckMessage: ((DeckMessage) -> Void)? = nil
     var presenting = false
+    var readOnly = false
+    @State private var versionsSupported = false
+    @State private var googleSupported = false
+    @State private var showingHistory = false
+    @State private var deckSaver = DocumentSaver()
+    @State private var googleBusy = false
+    @State private var googleAccounts: [DeckGoogleAccount] = []
+    @State private var googleFile: DeckExport?
+    @State private var googleURL: URL?
     @State private var rules: WKContentRuleList?
     @State private var rulesFailed = false
     @State private var link: URL?
@@ -529,7 +551,11 @@ struct ArtifactPageView: View {
                 ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: onSelection,
                                 deckState: artifacts.deckState, deckHTMLVersion: artifacts.deckHTMLVersion,
                                 deckMode: deck?.mode ?? .edit, deckModeRevision: deck?.modeRevision,
-                                deckJump: presenting ? deckJump : deck?.jump, onDeckMessage: onDeckMessage,
+                                deckJump: presenting ? deckJump : deck?.jump, onDeckMessage: handleDeckMessage,
+                                deckCapabilities: DeckCapabilities(edit: canEdit, history: canEdit,
+                                                                  google: googleSupported && !presenting),
+                                saveDeckEdit: { try await artifacts.editDeck(slug: slug, edit: $0) },
+                                deckFile: saveDeckFile, deckFailure: { deckSaver.problem = $0 },
                                 fetchDeckImage: { try await artifacts.deckImage(slug: slug, path: $0) })
                     .id("\(page.slug)\n\(page.kind)")
             } else if artifacts.error == nil {
@@ -545,9 +571,128 @@ struct ArtifactPageView: View {
         } message: { url in
             Text(url.absoluteString)
         }
+        .documentSaver(deckSaver)
+        .overlay(alignment: .bottom) {
+            if googleBusy {
+                ProgressView {
+                    Text("Exporting to Google Slides…", tableName: "Deck")
+                }
+                .padding()
+                .background(.regularMaterial, in: .rect(cornerRadius: 10))
+                .padding()
+            }
+        }
+        .sheet(isPresented: $showingHistory) {
+            if let page, let rules {
+                DeckHistory(page: page, rules: rules, artifacts: artifacts, initialSlide: deck?.position?.slide,
+                            writable: canEdit)
+            }
+        }
+        .confirmationDialog(Text("Choose a Google account", tableName: "Deck"), isPresented: Binding(
+            get: { googleFile != nil }, set: { if !$0 { googleFile = nil } }), titleVisibility: .visible,
+                            presenting: googleFile) { file in
+            ForEach(googleAccounts) { account in
+                Button(account.email.isEmpty ? account.alias : "\(account.email) (\(account.alias))") {
+                    googleFile = nil
+                    exportToGoogle(file, account: account)
+                }
+            }
+        } message: { _ in
+            EmptyView()
+        }
+        .alert(Text("Presentation created", tableName: "Deck"), isPresented: Binding(
+            get: { googleURL != nil }, set: { if !$0 { googleURL = nil } }), presenting: googleURL) { url in
+            Button(String(localized: "Open in browser", table: "Deck")) { openURL(url) }
+            Button(String(localized: "Done", table: "Deck"), role: .cancel) {}
+        } message: { url in
+            Text(url.absoluteString)
+        }
+        .task(id: page?.kind == "deck" && !readOnly && !presenting) {
+            guard page?.kind == "deck", !readOnly, !presenting, !versionsSupported else { return }
+            versionsSupported = await supportsHistory()
+        }
+        .task(id: page?.kind == "deck" && !presenting) {
+            guard page?.kind == "deck", !presenting, !googleSupported else { return }
+            googleSupported = await supportsGoogle()
+        }
         .task {
             rules = try? await ArtifactWebView.compileRules()
             rulesFailed = rules == nil
         }
     }
+
+    private var canEdit: Bool { versionsSupported && !readOnly && !presenting }
+
+    private func supportsHistory() async -> Bool {
+        do {
+            _ = try await artifacts.deckVersions(slug: slug)
+            return true
+        } catch { return false }
+    }
+
+    private func supportsGoogle() async -> Bool {
+        do {
+            _ = try await artifacts.deckGoogleAccounts()
+            return true
+        } catch { return false }
+    }
+
+    private func handleDeckMessage(_ message: DeckMessage) {
+        if case .history = message, canEdit { showingHistory = true }
+        onDeckMessage?(message)
+    }
+
+    private func saveDeckFile(_ file: DeckExport) {
+        if !file.google {
+            deckSaver.save(file.data, name: file.name)
+            return
+        }
+        guard !googleBusy, googleFile == nil else { return }
+        googleBusy = true
+        Task {
+            defer { googleBusy = false }
+            do {
+                googleAccounts = try await artifacts.deckGoogleAccounts()
+                switch googleAccounts.count {
+                case 0:
+                    deckSaver.problem = String(localized: "Connect a Google account in Access to export.", table: "Deck")
+                case 1:
+                    try await upload(file, account: googleAccounts[0])
+                default:
+                    googleFile = file
+                }
+            } catch {
+                reportGoogle(error)
+            }
+        }
+    }
+
+    private func exportToGoogle(_ file: DeckExport, account: DeckGoogleAccount) {
+        googleBusy = true
+        Task {
+            defer { googleBusy = false }
+            do { try await upload(file, account: account) }
+            catch { reportGoogle(error) }
+        }
+    }
+
+    private func upload(_ file: DeckExport, account: DeckGoogleAccount) async throws {
+        if !account.ready, !account.why.isEmpty {
+            deckSaver.problem = account.why
+            return
+        }
+        let title = artifacts.deckState?.title ?? (file.name as NSString).deletingPathExtension
+        let url = try await artifacts.exportDeckToGoogle(slug: slug, account: account.alias, title: title, data: file.data)
+        if url.scheme == "https", url.host() == "docs.google.com" {
+            googleURL = url
+        } else {
+            deckSaver.problem = String(localized: "Google Slides returned an invalid link.", table: "Deck")
+        }
+    }
+
+    private func reportGoogle(_ error: any Error) {
+        if case .server(_, let refusal)? = error as? APIError { deckSaver.problem = refusal.message }
+        else { deckSaver.problem = APIError.from(error)?.message }
+    }
+
 }

@@ -72,6 +72,21 @@ struct ComposerView: View {
         @Bindable var chat = chat
         VStack(spacing: 0) {
             VStack(spacing: 0) {
+                if let label = screen.deckLookingLabel {
+                    HStack(spacing: Design.Space.s8) {
+                        Label(label, systemImage: "rectangle.on.rectangle")
+                            .lineLimit(1)
+                        Button { screen.removeDeckLooking() } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text("Remove slide context", tableName: "Deck"))
+                    }
+                    .font(.footnote)
+                    .padding(.horizontal, Design.Space.s8)
+                    .padding(.vertical, Design.Space.s4)
+                    .background(Color.hairline, in: Capsule())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .top], Design.Space.s8)
+                }
                 if !chat.draft.quotes.isEmpty || !chat.draft.attachments.isEmpty {
                     ScrollView {
                         VStack(spacing: Design.Space.s8) {
@@ -460,6 +475,7 @@ struct ComposerView: View {
         // A folder from Folder… still on its way into the draft goes with this message, never with the next.
         guard !chat.draft.isEmpty, !sending, !chat.sharingFolders else { return }
         sending = true
+        let looking = screen.deckLooking
         #if os(macOS)
         // Sent from a card's answer, whose card goes with the send: the keyboard stays in the composer.
         if focusedAnswer != nil { screen.focusComposerRequest += 1 }
@@ -467,7 +483,7 @@ struct ComposerView: View {
         Task {
             // What is sent is what the field shows: dictation stops first, its last words kept.
             await dictation.stop()
-            await chat.send(mode: mode)
+            await chat.send(mode: mode, looking: looking)
             sending = false
         }
     }

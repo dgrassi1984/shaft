@@ -502,7 +502,7 @@
   };
   const saving = {
     host: empty, draft: {slides: {}}, bases: new Map(), conflicts: new Map(), undo: [], redo: [],
-    flight: null, timer: null, serial: 0, reason: "", saved: false,
+    flight: null, timer: null, serial: 0, reason: "", saved: false, dirty: false,
   };
   let editor, chartEdit, gesture, slideAnchor, draggedSlides;
   const small = () => matchMedia("(width < 760px), (pointer: coarse)").matches;
@@ -858,11 +858,13 @@
       fragment.append(line);
     });
     document.execCommand("insertHTML", false, fragment.innerHTML);
+    reportDirty();
   }
 
   function formatMark(mark) {
     document.execCommand("styleWithCSS", false, false);
     document.execCommand(mark);
+    reportDirty();
   }
 
   function typingKey(event) {
@@ -1863,10 +1865,12 @@
     if (target) send("comment", {anchor: anchorFor(ui.current.root, target)});
   }
 
+  const imageFailures = new Map();
+
   function requestImages() {
     const missing = [];
     for (const [path, image] of model.images) {
-      if (!image.data && model.requested.get(path) !== image.sha) {
+      if (!image.data && model.requested.get(path) !== image.sha && (imageFailures.get(path) || 0) <= 2) {
         model.requested.set(path, image.sha);
         missing.push(path);
       }
@@ -1997,6 +2001,8 @@
     for (const field of editKeys(after)) {
       if ((!saving.flight || getField(saving.flight.draft, field) === undefined) &&
           !saving.conflicts.has(field) && equalEdit(getField(after, field), stateField(saving.bases.get(field), field))) {
+        if (!equalEdit(stateField(saving.host, field, true), stateField(saving.bases.get(field), field, true)))
+          pruneUndo(new Set([field]));
         clearDraft(field);
       }
     }
@@ -2158,6 +2164,9 @@
     }));
     for (const [path, sha] of model.requested)
       if (model.images.get(path)?.sha !== sha || model.images.get(path)?.data) model.requested.delete(path);
+    for (const path of imageFailures.keys())
+      if (model.images.get(path)?.sha !== priorImages.get(path)?.sha || model.images.get(path)?.data)
+        imageFailures.delete(path);
     const view = viewOf(model);
     if (initial || diff.css || previous.size !== state.size)
       styles.replaceSync(deckStyles(state.css, view.width, view.height));
@@ -2194,6 +2203,10 @@
           if (model.can.edit && !saving.timer) flushSave();
         }
         break;
+      case "flush":
+        if (finishText()) flushSave();
+        else editor.afterComposition = flushSave;
+        break;
       case "saved": case "refused":
         finishSave(message);
         break;
@@ -2202,10 +2215,20 @@
           void exportDeck(message.kind, message.to);
         break;
       case "image": {
-        const {path, sha, data} = message;
-        if (!imagePath(path) || !string(sha) || !imageData(data) || model.requested.get(path) !== sha ||
-            model.images.get(path)?.sha !== sha) return;
-        model.images.get(path).data = data;
+        const {path, sha, data, failed} = message;
+        if (!imagePath(path) || !model.requested.has(path)) return;
+        const image = model.images.get(path);
+        if (!image || model.requested.get(path) !== image.sha) return;
+        if (failed === true) {
+          model.requested.delete(path);
+          imageFailures.set(path, (imageFailures.get(path) || 0) + 1);
+          requestImages();
+          break;
+        }
+        if (failed !== undefined || sha !== image.sha || !imageData(data)) return;
+        image.data = data;
+        model.requested.delete(path);
+        imageFailures.delete(path);
         updateImages(path);
         break;
       }
@@ -2386,7 +2409,17 @@
       (matchMedia("(width < 760px)").matches ? ui.more : ui.notesToggle).focus();
   }
 
+  function reportDirty() {
+    const typing = editor && (editor.composing ||
+      (editor.path === undefined ? editor.el.value : editor.el.innerHTML) !== editor.before);
+    const on = Boolean(typing || saving.flight || editKeys(saving.draft).length);
+    if (on === saving.dirty) return;
+    saving.dirty = on;
+    send("dirty", {on});
+  }
+
   function updateSaveUI() {
+    reportDirty();
     const pending = editKeys(saving.draft).length > 0;
     ui.undo.disabled = !saving.undo.length;
     ui.redo.disabled = !saving.redo.length;
@@ -2497,7 +2530,9 @@
       if (kind === "html") {
         await waitForExportImages([...model.images.keys()]);
         const html = htmlShell.cloneNode(true);
-        const state = {...model.state, images: Object.fromEntries(model.images)};
+        const state = {...model.state, order: view.order.filter(id => !view.skipped.has(id)), skipped: [],
+          slides: model.state.slides.filter(slide => !view.skipped.has(slide.id)),
+          images: Object.fromEntries(model.images)};
         html.querySelector("#shaft-deck").textContent = JSON.stringify(state).replace(/</g, "\\u003c");
         data = utf8Base64(`<!doctype html>\n${html.outerHTML}`);
       } else {
@@ -2624,13 +2659,17 @@
     document.addEventListener("drop", event => {
       if (editor?.path !== undefined && editor.el.contains(event.target)) event.preventDefault();
     });
+    document.addEventListener("input", reportDirty);
     document.addEventListener("compositionstart", event => {
-      if (editor?.el === event.target) editor.composing = true;
+      if (editor?.el !== event.target) return;
+      editor.composing = true;
+      reportDirty();
     });
     document.addEventListener("compositionend", event => {
       if (editor?.el !== event.target) return;
       const active = editor;
       active.composing = false;
+      reportDirty();
       if (active.finish) setTimeout(() => {
         if (editor !== active) return;
         finishText();

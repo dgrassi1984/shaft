@@ -12,6 +12,22 @@ struct DeckPosition: Equatable {
     let slide: String
     let index: Int
     let title: String
+    let slideTitle: String
+    let selected: [DeckLooking.Selection]
+}
+
+extension DeckLooking {
+    func label(slide: String) -> String {
+        switch selected.count {
+        case 0: slide
+        case 1: "\(slide) · " + String(localized: "1 object", table: "Deck")
+        default: "\(slide) · " + String(localized: "\(selected.count) objects", table: "Deck")
+        }
+    }
+
+    var turnLabel: String {
+        label(slide: String(localized: "Slide \(slide)", table: "Deck") + " · \(slug)")
+    }
 }
 
 struct DeckJump: Equatable {
@@ -21,9 +37,32 @@ struct DeckJump: Equatable {
     var source: UUID? = nil
 }
 
+struct DeckCapabilities: Equatable {
+    var edit = false
+    var history = false
+    var google = false
+
+    var fields: [String: Bool] { ["edit": edit, "history": history, "google": google] }
+}
+
+struct DeckExport {
+    let name: String
+    let data: Data
+    let google: Bool
+
+    static func filename(_ title: String, extension suffix: String) -> String {
+        let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: #"/\:*?"<>|"#))
+        let clean = title.components(separatedBy: forbidden).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(clean.isEmpty ? "Deck" : String(clean.prefix(120))).\(suffix)"
+    }
+}
+
 enum DeckMessage {
     case ready, view(DeckPosition, commanded: Bool), need([String]), comment(CommentAnchor), thread(String)
     case present(on: Bool, notes: Bool), link(URL)
+    case edit(id: String, edit: DeckEdit), history, print, file(DeckExport)
+    case failed(what: String, reason: String)
 
     private static let kinds = ["slide", "text", "image", "table", "chart", "drawing", "group"]
 
@@ -38,18 +77,25 @@ enum DeckMessage {
         switch type {
         case "ready" where fields():
             self = .ready
-        case "view" where fields("mode", "slide", "index", "count", "title", "selected"):
+        case "view" where fields("mode", "slide", "index", "count", "title", "selected", "slideTitle")
+            || fields("mode", "slide", "index", "count", "title", "selected"):
             guard let raw = body["mode"] as? String, let mode = DeckMode(rawValue: raw),
                   let slide = body["slide"] as? String, let index = Self.integer(body["index"]),
                   let count = Self.integer(body["count"]), (0...300).contains(count), (0...count).contains(index),
                   (index == 0 ? slide.isEmpty : Self.slideID(slide)), let title = body["title"] as? String,
                   title.unicodeScalars.count <= 120, let selected = body["selected"] as? [[String: Any]],
-                  selected.count <= 20, selected.allSatisfy({ item in
-                      Set(item.keys) == ["el", "kind", "label"]
-                          && Self.element(item["el"]) != nil && Self.kind(item["kind"]) != nil
-                          && ((item["label"] as? String)?.unicodeScalars.count ?? 101) <= 100
-                  }) else { return nil }
-            self = .view(DeckPosition(mode: mode, slide: slide, index: index, title: title), commanded: false)
+                  selected.count <= 20 else { return nil }
+            guard body["slideTitle"] == nil || body["slideTitle"] is String else { return nil }
+            let slideTitle = String((body["slideTitle"] as? String ?? "").unicodeScalars.prefix(120))
+            var selection: [DeckLooking.Selection] = []
+            for item in selected {
+                guard Set(item.keys) == ["el", "kind", "label"], let el = Self.element(item["el"]),
+                      let kind = Self.kind(item["kind"]), let label = item["label"] as? String,
+                      label.unicodeScalars.count <= 100 else { return nil }
+                selection.append(.init(el: el, kind: kind, label: label))
+            }
+            self = .view(DeckPosition(mode: mode, slide: slide, index: index, title: title,
+                                      slideTitle: slideTitle, selected: selection), commanded: false)
         case "need" where fields("paths"):
             guard let paths = body["paths"] as? [String], !paths.isEmpty, paths.count <= 4096,
                   paths.allSatisfy(Self.imagePath) else { return nil }
@@ -73,6 +119,33 @@ enum DeckMessage {
             guard let on = Self.boolean(body["on"]), let notes = Self.boolean(body["notes"]),
                   on || !notes else { return nil }
             self = .present(on: on, notes: notes)
+        case "edit" where fields("id", "edit"):
+            guard let id = body["id"] as? String, !id.isEmpty, id.utf8.count <= 128,
+                  let edit = body["edit"] as? [String: Any],
+                  Set(edit.keys).isSubset(of: ["base", "slides", "order", "skipped", "title"]),
+                  let base = edit["base"] as? [String: Any],
+                  Set(base.keys).isSubset(of: ["deck", "slides"]),
+                  let data = try? JSONSerialization.data(withJSONObject: edit), data.count <= 100_000_000,
+                  let request = try? JSONDecoder().decode(DeckEdit.self, from: data) else { return nil }
+            self = .edit(id: id, edit: request)
+        case "history" where fields():
+            self = .history
+        case "print" where fields():
+            self = .print
+        case "file" where fields("name", "mime", "data", "to"):
+            guard let name = body["name"] as? String, name.utf8.count <= 1024,
+                  name.rangeOfCharacter(from: CharacterSet.controlCharacters.union(
+                    CharacterSet(charactersIn: #"/\:*?"<>|"#))) == nil,
+                  let mime = body["mime"] as? String, let suffix = Self.extensions[mime],
+                  (name as NSString).pathExtension == suffix,
+                  let to = body["to"] as? String, to == "save" || (to == "google" && suffix == "pptx"),
+                  let encoded = body["data"] as? String, !encoded.isEmpty, encoded.utf8.count <= 100_000_000,
+                  let data = Data(base64Encoded: encoded), !data.isEmpty else { return nil }
+            self = .file(DeckExport(name: name, data: data, google: to == "google"))
+        case "failed" where fields("what", "reason"):
+            guard let what = body["what"] as? String, ["png", "html", "pptx", "pdf"].contains(what),
+                  let reason = body["reason"] as? String, !reason.isEmpty, reason.utf8.count <= 8192 else { return nil }
+            self = .failed(what: what, reason: reason)
         case "link" where fields("href"):
             guard let href = body["href"] as? String, href.utf8.count <= 8192,
                   let url = URL(string: href), let scheme = url.scheme?.lowercased() else { return nil }
@@ -89,6 +162,12 @@ enum DeckMessage {
             return nil
         }
     }
+
+    private static let extensions = [
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+        "text/html": "html",
+        "image/png": "png",
+    ]
 
     private static func boolean(_ value: Any?) -> Bool? {
         guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
@@ -175,11 +254,12 @@ final class DeckPresentation {
     private struct Key: Hashable {
         let instance: String
         let slug: String
+        let readOnly: Bool
     }
 
     private static var sessions: [Key: DeckPresentation] = [:]
-    static func shared(instance: String, slug: String) -> DeckPresentation {
-        let key = Key(instance: instance, slug: slug)
+    static func shared(instance: String, slug: String, readOnly: Bool) -> DeckPresentation {
+        let key = Key(instance: instance, slug: slug, readOnly: readOnly)
         if let session = sessions[key] { return session }
         let session = DeckPresentation()
         sessions[key] = session

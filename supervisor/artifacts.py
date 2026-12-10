@@ -225,6 +225,14 @@ def changed(before: dict[str, str], now: list[dict]) -> list[dict]:
 def page(name: str, s: str) -> dict:
     """The artifact as one document: {slug, title, version, problems, html}. Refused when there is none or it cannot
     be shown (too big)."""
+    return _page(name, s)
+
+
+class KindChanged(Refused):
+    pass
+
+
+def _page(name: str, s: str, expected_kind: str | None = None) -> dict:
     from . import deck
     s = slug(s)
     try:
@@ -236,6 +244,8 @@ def page(name: str, s: str) -> dict:
         is_deck = deck.is_deck(fd)
     finally:
         os.close(fd)
+    if expected_kind is not None and expected_kind != ("deck" if is_deck else "page"):
+        raise KindChanged("The artifact changed kind.")
     if is_deck:
         return deck.page(name, s)
     if PAGE not in files:

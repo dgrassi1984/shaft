@@ -1,17 +1,19 @@
 """Private, bounded deck history and pending operator edits."""
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import tempfile
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from . import core, deck
+from . import core, deck, prompt_text
 
 MAX_VERSIONS = 100
 MAX_BYTES = 200_000_000
@@ -52,9 +54,78 @@ def _json(path, default):
 
 def _index(path):
     try:
-        return [json.loads(line) for line in (path / "index.jsonl").read_bytes().splitlines()]
+        raw = (path / "index.jsonl").read_bytes()
     except FileNotFoundError:
         return []
+    lines = raw.splitlines()
+    rows = []
+    for i, line in enumerate(lines):
+        try:
+            rows.append(json.loads(line))
+        except (ValueError, RecursionError):
+            if i != len(lines) - 1 or raw.endswith(b"\n"):
+                raise
+    return rows
+
+
+def _index_stamp(path):
+    try:
+        stamp = (path / "index.jsonl").stat()
+        return stamp.st_ino, stamp.st_mtime_ns
+    except OSError:
+        return None
+
+
+@contextlib.contextmanager
+def writing(name, slug):
+    path = _path(name, slug)
+    changed = False
+    try:
+        with lock(name, slug):
+            before = _index_stamp(path)
+            try:
+                yield
+            finally:
+                changed = _index_stamp(path) != before
+    finally:
+        if changed:
+            try:
+                _prune(name)
+            except (Exception, SystemExit) as e:
+                log_error(f"{name}: could not prune deck history: {e}")
+
+
+def _prune(name):
+    root = _root(name)
+    marker = root / ".pruned"
+    now = datetime.now(timezone.utc)
+    today = now.date().isoformat().encode()
+    if marker.is_file() and marker.read_bytes() == today:
+        return
+    # No deck lock is held here. Take each one before removing its history.
+    with core.config_lock(marker):
+        if marker.is_file() and marker.read_bytes() == today:
+            return
+        _write(marker, today)
+        cutoff = now - timedelta(days=90)
+        for path in root.iterdir():
+            if not path.is_dir() or not deck.artifacts.SLUG.fullmatch(path.name):
+                continue
+            with lock(name, path.name):
+                rows = _index(path)
+                if not rows or datetime.fromisoformat(rows[-1]["at"]) > cutoff:
+                    continue
+                try:
+                    fd = deck.artifacts._dir_fd(name, path.name)
+                except (FileNotFoundError, core.UnsafePath):
+                    pass
+                else:
+                    try:
+                        if deck.is_deck(fd):
+                            continue
+                    finally:
+                        os.close(fd)
+                shutil.rmtree(path)
 
 
 def _row(data, files, by):
@@ -65,7 +136,7 @@ def _row(data, files, by):
 
 
 def record(name, slug, data, files, by):
-    """Called under the deck lock. Only retention rewrites the append-only index."""
+    """Publish the bounded index under the deck lock, then collect unused blobs."""
     path = _path(name, slug)
     rows = _index(path)
     if rows and rows[-1]["version"] == data["version"]:
@@ -91,19 +162,26 @@ def record(name, slug, data, files, by):
             if refs[sha] == 0:
                 size -= sizes[sha]
         first += 1
-    index = path / "index.jsonl"
-    if first:
-        _write(index, b"".join(lines[first:]))
-        for blob in (path / "blobs").iterdir():
-            if not refs[blob.name]:
-                blob.unlink()
-    else:
-        with index.open("ab") as stream:
-            stream.write(lines[-1])
+    _write(path / "index.jsonl", b"".join(lines[first:]))
+    for blob in (path / "blobs").iterdir():
+        if not refs[blob.name]:
+            blob.unlink()
+
+
+def log_error(message):
+    with contextlib.suppress(OSError):
+        core.log(message)
+
+
+def record_best_effort(name, slug, data, files, by):
+    try:
+        record(name, slug, data, files, by)
+    except Exception as e:
+        log_error(f"{name}: could not record deck {slug}: {e}")
 
 
 def versions(name, slug):
-    with lock(name, slug):
+    with writing(name, slug):
         _observe(name, slug)
         return [{k: row[k] for k in ("version", "at", "by", "slides")}
                 for row in reversed(_index(_path(name, slug)))]
@@ -137,12 +215,12 @@ def version(name, slug, version):
     return {**data, "version": row["version"], "problems": row["problems"]}
 
 
-def restore(name, slug, version, slide=None):
+def restore(name, slug, version, slide=None, *, live=None):
     if slide is not None and (not isinstance(slide, str) or not deck.SLIDE.fullmatch(slide)):
         raise deck.Refused("Invalid slide id.")
-    with lock(name, slug):
+    with writing(name, slug):
         _, old = _historical(name, slug, version)
-        return deck._restore(name, slug, old, slide)
+        return deck._restore(name, slug, old, slide, live)
 
 
 def record_changes(name, before, now):
@@ -153,6 +231,22 @@ def record_changes(name, before, now):
                 deck.state(name, art["slug"])
             except (deck.Refused, OSError, ValueError) as e:
                 core.log(f"{name}: could not record deck {art['slug']}: {e}")
+
+
+def operator_only(name, slug, before, now):
+    if before is None or name == "operator":
+        return False
+    try:
+        with lock(name, slug):
+            rows = _index(_path(name, slug))
+        if not rows or rows[-1]["version"] != now:
+            return False
+        # A digest can recur. Keep the card unless the earliest retained matching baseline is safe too.
+        start = next((i for i, row in enumerate(rows) if row["version"] == before), None)
+        return start is not None and all(row["by"] == "operator" for row in rows[start + 1:])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, deck.Refused) as e:
+        log_error(f"{name}: could not attribute deck changes for {slug}: {e}")
+    return False
 
 
 def _notice_root(name):
@@ -196,8 +290,8 @@ def _notice(slug, changes, files):
     budget = 8000
     for key, (old, new) in changes.items():
         if key in labels:
-            lines.append(f"{labels[key]}: {json.dumps(old, ensure_ascii=False)} → "
-                         f"{json.dumps(new, ensure_ascii=False)}")
+            lines.append(f"{labels[key]}: {prompt_text.one_line(old)} → "
+                         f"{prompt_text.one_line(new)}")
             continue
         path = f"{folder}/{key}"
         action = "Added" if old is None else "Deleted" if new is None else "Edited"
@@ -207,13 +301,13 @@ def _notice(slug, changes, files):
         differs = _text(files.get(key)) != new
         lines.append(f"{action} {path}" + (" (the current file differs)" if differs else ""))
         if budget:
-            diff = "\n".join(difflib.unified_diff((old or "").splitlines(), (new or "").splitlines(),
+            diff = "\n".join(difflib.unified_diff((old or "").split("\n"), (new or "").split("\n"),
                                                   f"a/{path}", f"b/{path}", lineterm="", n=2))
             limit = min(2000, budget)
             cut = " … (diff cut)"
             if len(diff) > limit:
                 diff = diff[:max(0, limit - len(cut))] + cut[:limit]
-            lines.append(diff)
+            lines.append(prompt_text.fenced(diff))
             budget -= len(diff)
     if not budget:
         lines.append("The slide diffs reached 8000 characters. Any remaining diffs were cut.")
