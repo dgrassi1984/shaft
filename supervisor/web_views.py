@@ -2299,6 +2299,7 @@ def calendar_proposals_page(rows: list[dict], names: list[str], csrf: str) -> Ht
 def reminders_body(rows: list[dict], selected: str) -> Html:
     from . import reminders
     from .web_actions import button
+    from .web_md import linkify
 
     def render(row: dict) -> Html:
         fields = {"id": row["id"], "expect_rev": row["rev"]}
@@ -2311,7 +2312,7 @@ def reminders_body(rows: list[dict], selected: str) -> Html:
             acts.append(button("reminder-cancel", "Cancel", fields=fields))
         else:
             acts = [button("reminder-reopen", "Reopen", fields=fields)]
-        body = h('<p class="wrap">{body}</p>', body=row["body"]) if row["body"] else Html("")
+        body = h('<p class="wrap">{body}</p>', body=linkify(row["body"])) if row["body"] else Html("")
         fire = datetime.fromisoformat(row["fire_at"]).astimezone()
         thread = (h(' · <a href="/i/{n}/chat?id={cid}">Open thread</a>', n=q(row["instance"]), cid=q(row["thread_id"]))
                   if row["thread_id"] else Html(""))
@@ -2320,7 +2321,7 @@ def reminders_body(rows: list[dict], selected: str) -> Html:
                  '<p class="dim">Made by {creator} · Operator notification {notify}{thread}</p>'
                  '<div class="actions">{actions}</div></article>',
                  id=row["id"], target=Html(" data-reminder-target") if row["id"] == selected else "",
-                 title=row["title"], instance=row["instance"] or "you", at=row["fire_at"],
+                 title=linkify(row["title"]), instance=row["instance"] or "you", at=row["fire_at"],
                  local=fire.strftime("%Y-%m-%d %H:%M %Z"),
                  status=f" · {row['status'].capitalize()}" if not active else "", body=body,
                  creator="you" if row["created_by"] == "operator" else row["instance"],

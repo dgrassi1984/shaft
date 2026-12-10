@@ -2195,7 +2195,7 @@ Active rows are ordered by fire time, followed by finished rows newest first.
 | Row fields | Meaning |
 |---|---|
 | `id`, `instance` | Reminder ID and associated instance, if any. |
-| `title`, `body` | Reminder text. The body may be empty. |
+| `title`, `body` | Plain text in which clients make HTTP and HTTPS addresses openable. The body may be empty. |
 | `due_at`, `snoozed_until`, `fire_at`, `due` | Original time, optional snooze time, effective fire time, and whether the active reminder is due. |
 | `status` | `open`, `snoozed`, `done`, or `cancelled`. |
 | `notify_operator` | Read-only boolean. True for all new reminders. Older reminders may store false. |

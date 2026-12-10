@@ -58,6 +58,13 @@ class NeverMarkupTest(unittest.TestCase):
         out = md("[a](https://ok.example) and \ue0000\ue001")
         self.assertEqual(out.count("<a "), 1)
 
+    def test_linkify_escapes_text_and_only_links_bare_web_addresses(self):
+        source = "**Visit** <b>\n(http://example.com/a(b)?x=1&y=2). mailto:a@example.com"
+        self.assertEqual(web_md.linkify(source),
+                         '**Visit** &lt;b&gt;\n(<a href="http://example.com/a(b)?x=1&amp;y=2" '
+                         'rel="noopener noreferrer" target="_blank">http://example.com/a(b)?x=1&amp;y=2</a>). '
+                         'mailto:a@example.com')
+
 
 class BlocksTest(unittest.TestCase):
     def test_headings_start_at_h2_and_drop_closing_hashes(self):

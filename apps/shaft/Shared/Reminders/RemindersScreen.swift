@@ -204,6 +204,7 @@ private struct ReminderRow: View {
     let store: RemindersStore
     let focused: Bool
     let openThread: (ChatSelection) -> Void
+    @Environment(\.openURL) private var openURL
     #if os(macOS)
     @State private var hovering = false
     @State private var hoveringCheck = false
@@ -214,16 +215,21 @@ private struct ReminderRow: View {
     private var busy: Bool { store.working.contains(reminder.id) }
 
     var body: some View {
+        let links = reminder.links
         HStack(alignment: .top, spacing: Design.Space.s12) {
             statusControl
             VStack(alignment: .leading, spacing: Design.Space.s4) {
-                Text(reminder.title)
+                Text(TextLinks.attributed(reminder.title))
                     .font(.body.weight(reminder.due ? .semibold : .medium))
                     .foregroundStyle(reminder.active ? Color.textPrimary : Color.textSecondary)
                     .strikethrough(reminder.status == "cancelled")
+                    .tint(Color.brand)
                 if let body = reminder.body, !body.isEmpty {
-                    Text(body).font(.callout).foregroundStyle(Color.textSecondary).lineLimit(4)
+                    Text(TextLinks.attributed(body))
+                        .font(.callout).foregroundStyle(Color.textSecondary).lineLimit(4)
+                        .tint(Color.brand)
                 }
+                linkControl(links)
                 metadata
                 #if os(iOS)
                 openThreadButton
@@ -241,13 +247,13 @@ private struct ReminderRow: View {
                 .disabled(busy || !(hovering || focused))
             #else
             Menu {
-                rowActions
+                rowActions(links)
             } label: {
                 Label("Reminder Actions", systemImage: "ellipsis.circle")
                     .labelStyle(.iconOnly)
             }
             .buttonStyle(.borderless)
-            .disabled(busy)
+            .disabled(busy && links.isEmpty)
             #endif
         }
         .padding(.horizontal, Design.Space.s16)
@@ -273,9 +279,10 @@ private struct ReminderRow: View {
             snoozePresets()
         }
         #endif
-        .contextMenu { if !busy { rowActions } }
+        .contextMenu { rowActions(links) }
         .accessibilityElement(children: .contain)
         .accessibilityActions {
+            linkActions(links)
             if !busy {
                 openThreadButton
                 if reminder.active {
@@ -285,6 +292,51 @@ private struct ReminderRow: View {
                     reopenButton
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func linkControl(_ links: [URL]) -> some View {
+        if links.count == 1, let url = links.first {
+            openLinkButton(url, title: "Open \(TextLinks.label(for: url))")
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        } else if links.count > 1 {
+            Menu {
+                linkActions(links)
+            } label: {
+                Label("Open Link", systemImage: "arrow.up.right")
+            }
+            .menuStyle(.button)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+    }
+
+    private func linkActions(_ links: [URL]) -> some View {
+        let byHost = Dictionary(grouping: links) { TextLinks.label(for: $0).lowercased() }
+        return ForEach(links, id: \.self) { url in
+            let host = TextLinks.label(for: url)
+            let peers = byHost[host.lowercased()] ?? []
+            let path = url.path()
+            let label = if peers.count <= 1 {
+                host
+            } else if peers.contains(where: { $0 != url && $0.path() == path }) {
+                url.absoluteString
+            } else {
+                host + (path.isEmpty ? "/" : path)
+            }
+            openLinkButton(url, title: "Open \(label)")
+        }
+    }
+
+    private func openLinkButton(_ url: URL, title: String) -> some View {
+        Button {
+            openURL(url)
+        } label: {
+            Label(title, systemImage: "arrow.up.right")
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 
@@ -383,15 +435,18 @@ private struct ReminderRow: View {
     #endif
 
     @ViewBuilder
-    private var rowActions: some View {
-        openThreadButton
-        if reminder.active {
-            Button("Done", systemImage: "checkmark") { act(.complete) }
-            snoozeMenu
-            Divider()
-            cancelButton
-        } else {
-            reopenButton
+    private func rowActions(_ links: [URL]) -> some View {
+        linkActions(links)
+        if !busy {
+            openThreadButton
+            if reminder.active {
+                Button("Done", systemImage: "checkmark") { act(.complete) }
+                snoozeMenu
+                Divider()
+                cancelButton
+            } else {
+                reopenButton
+            }
         }
     }
 
