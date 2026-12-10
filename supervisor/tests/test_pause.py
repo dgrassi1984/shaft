@@ -132,14 +132,15 @@ class SupervisorSideTest(unittest.TestCase):
         sup, root = project / ".supervisor", project / "instances" / "shaft"
         root.mkdir(parents=True)
         settles = []
-        broker = mock.Mock(handoffs=[], config_writes=[], counts={})
+        (root / "config.env").write_text('LLM_BASE_URL="broker"\n')
+        broker = mock.Mock(handoffs=[], config_writes=[], counts={}, begun=True)   # at work: paused, never started over
         cmd = [sys.executable, "-c", FAKE_CYCLE]
         env = {"SHAFT_DEADLINE": f"{time.time() + 600:.0f}"}
         result, during = {}, {}
         with mock.patch.object(runner, "SUP_DIR", sup), mock.patch.object(runner, "API_TALKS", sup / "api.json"), \
              mock.patch.object(runner, "_launch", return_value=(broker, cmd, env)), \
              mock.patch.object(runner, "_snapshot", side_effect=lambda r, *a: {"t": time.monotonic()}), \
-             mock.patch.object(runner, "_reconcile"), \
+             mock.patch.object(runner, "_reconcile"), mock.patch.object(runner, "_record_cycle"), \
              mock.patch.object(runner, "_settle", side_effect=lambda *a, **k: settles.append(a[3]) or True), \
              mock.patch.object(runner, "commit_state", return_value=True), \
              mock.patch.object(runner, "log"), mock.patch.object(runner, "instance_root", return_value=root), \
@@ -176,6 +177,136 @@ class SupervisorSideTest(unittest.TestCase):
         self.assertEqual(len(settles), 2)                         # and its own work after the pause was checked
         self.assertIsNot(settles[0], settles[1])                  # from a fresh baseline: the chat's work is not its
         self.assertEqual(list((root / ".tmp").glob("pause-*")), [])
+
+
+PREPARING_CYCLE = r"""
+import json, os, signal, sys, time
+from pathlib import Path
+tmp = Path(".tmp"); tmp.mkdir(exist_ok=True)
+signal.signal(signal.SIGUSR1, lambda *a: None)         # as pausing.py outside a model call: noted, never acknowledged
+(tmp / f"pausable-{os.getpid()}").write_text("1")
+with open("starts.jsonl", "a") as f:
+    f.write("started\n")
+if len(open("starts.jsonl").readlines()) == 1:
+    time.sleep(60)                                     # reading its memory on a busy Mac
+"""
+
+
+class StillPreparingTest(unittest.TestCase):
+    """Bug, 2026-12-10: a question to an instance waited 902 s. Its cycle had started 3 minutes before and was still
+    preparing its first prompt (15 minutes on an overloaded Mac): an agent acknowledges a pause only between steps, so
+    the pause was given up after 300 s and the reply waited for the whole cycle."""
+
+    def run_with_a_reply(self, pause: bool = False) -> dict:
+        from supervisor import runner
+        project = Path(tempfile.mkdtemp(prefix="shaft-proj-")).resolve()
+        self.addCleanup(shutil.rmtree, project, True)
+        sup, root = project / ".supervisor", project / "instances" / "shaft"
+        root.mkdir(parents=True)
+        (root / "config.env").write_text('LLM_BASE_URL="broker"\n')
+        out: dict = {"launches": 0}
+
+        def launch(*a, **k):   # each start has a launch of its own: a reply's launch replaces the sandbox profile
+            out["launches"] += 1
+            return (mock.Mock(handoffs=[], config_writes=[], counts={}, begun=False),
+                    [sys.executable, "-c", PREPARING_CYCLE], {})
+        with mock.patch.object(runner, "SUP_DIR", sup), mock.patch.object(runner, "API_TALKS", sup / "api.json"), \
+             mock.patch.object(runner.core, "SUP_DIR", sup), \
+             mock.patch.object(runner, "_launch", side_effect=launch), \
+             mock.patch.object(runner, "_snapshot", side_effect=lambda r, *a: {"t": time.monotonic()}), \
+             mock.patch.object(runner, "_reconcile"), mock.patch.object(runner, "_settle", return_value=True), \
+             mock.patch.object(runner, "_record_cycle"), \
+             mock.patch.object(runner, "PAUSE_ACK_S", 1), mock.patch.object(runner, "request_yield") as yielded, \
+             mock.patch.object(runner, "commit_state", return_value=True), mock.patch.object(runner, "log"), \
+             mock.patch.object(runner, "instance_root", return_value=root), \
+             mock.patch.object(runner, "PROJECT", Path(__file__).resolve().parents[2]), \
+             mock.patch("supervisor.metrics.after_cycle"):
+            t = threading.Thread(target=lambda: out.update(code=runner.run_agent("shaft", "live", ["live"], False)))
+            t.start()
+            starts = root / "starts.jsonl"
+            for _ in range(80):
+                if starts.exists() and starts.read_text().endswith("\n"):
+                    break
+                time.sleep(0.25)
+            with runner.Reply("shaft", "talk"):
+                for _ in range(40):
+                    if not runner.is_busy("shaft"):
+                        break
+                    time.sleep(0.25)
+                out["free"] = not runner.is_busy("shaft")
+                out["starts_during"] = len(starts.read_text().splitlines())
+                if pause:                               # `shaft kill`, or the pause button, during the reply
+                    (sup / "paused-shaft").write_text("now")
+            if not out["free"]:                         # the usual pause: end the fake cycle, it would sleep on
+                runner.end_all_runs()
+            t.join(timeout=30)
+            out["alive"] = t.is_alive()
+            out["yielded"] = yielded.called
+            out["starts"] = len(starts.read_text().splitlines())
+        return out
+
+    def test_a_reply_takes_the_instance_at_once_and_the_cycle_starts_again_after_it(self):
+        out = self.run_with_a_reply()
+        self.assertTrue(out["free"])                     # within seconds, though nothing acknowledged a pause
+        self.assertEqual(out["starts_during"], 1)        # not while the reply has the instance
+        self.assertFalse(out["alive"])
+        self.assertEqual(out["code"], 0)                 # the cycle ran after it, to its end
+        self.assertEqual(out["starts"], 2)
+        self.assertEqual(out["launches"], 2)             # or the reply's sandbox profile would be its own (Codex review)
+        self.assertFalse(out["yielded"])                 # and is not asked to wrap up at its first step
+
+    def test_a_cycle_paused_by_the_operator_during_the_reply_does_not_come_back(self):
+        out = self.run_with_a_reply(pause=True)
+        self.assertFalse(out["alive"])
+        self.assertEqual((out["code"], out["starts"]), (130, 1))
+
+    def test_only_a_run_known_to_have_done_nothing_is_started_over(self):
+        """A cycle at work keeps its work: one that has begun is paused, and so is one on a local model server, whose
+        model calls do not pass the broker, or one whose configuration cannot be read."""
+        from supervisor import runner
+        root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        up, ended = mock.Mock(**{"poll.return_value": None}), mock.Mock(**{"poll.return_value": 0})
+        fresh, begun = mock.Mock(begun=False), mock.Mock(begun=True)
+        self.assertFalse(runner._asks_broker(root))      # no config.env
+        (root / "config.env").write_text('LLM_BASE_URL="http://127.0.0.1:8780/v1"\n')
+        self.assertFalse(runner._asks_broker(root))
+        (root / "config.env").write_text('LLM_BASE_URL="broker"   # a cloud model\n')
+        self.assertTrue(runner._asks_broker(root))
+        (root / "config.env").write_text("LLM_BASE_URL='broker'\n")
+        self.assertTrue(runner._asks_broker(root))       # as the agent reads it
+        self.assertTrue(runner._unbegun(up, True, fresh))
+        self.assertFalse(runner._unbegun(up, True, begun))
+        self.assertFalse(runner._unbegun(up, False, fresh))
+        self.assertFalse(runner._unbegun(ended, True, fresh))
+
+    def test_the_broker_notes_the_first_model_call_or_tool_not_what_the_preparation_reads(self):
+        import urllib.error
+        import urllib.request
+        from supervisor.broker import Broker
+        project = Path(tempfile.mkdtemp(prefix="shaft-proj-")).resolve()
+        self.addCleanup(shutil.rmtree, project, True)
+        (project / "instances" / "shaft").mkdir(parents=True)
+
+        def ask(broker, path, data=None):
+            req = urllib.request.Request(f"http://127.0.0.1:{broker.port}{path}", data=data,
+                                         headers={"X-Shaft-Token": broker.token})
+            try:
+                urllib.request.urlopen(req, timeout=10).read()
+            except urllib.error.HTTPError:
+                self.assertIsNotNone(data, path)         # a POST may be refused its answer; a read is served
+        for path in ("/llm/v1/chat/completions", "/tools/secret_list"):
+            broker = Broker("shaft", project, {}, project / "broker.log")
+            broker.envelope = lambda: {}                 # what it counts is not part of this
+            broker.model_allowed = False                 # nor is a model
+            broker.start()
+            self.addCleanup(broker.stop)
+            ask(broker, "/tools")
+            ask(broker, "/envelope")
+            ask(broker, "/tools/record", b'{"kind": "judgments"}')   # a sleep's preparation reads its judgments
+            self.assertFalse(broker.begun)
+            ask(broker, path, b"{}")
+            self.assertTrue(broker.begun, path)
 
 
 class CleanupTest(unittest.TestCase):
