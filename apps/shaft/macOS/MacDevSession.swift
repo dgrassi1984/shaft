@@ -19,6 +19,12 @@ enum MacDevSession {
         #endif
     }
 
+    static func refusalMessage(directory: URL?, bundleIdentifier: String?) -> String? {
+        guard directory != nil, bundleIdentifier?.hasPrefix("dev.") != true else { return nil }
+        return "SHAFT_DEV_DIR requires the 'dev.' bundle identifier prefix to protect the installed app's preferences. "
+            + "Build with SHAFT_BUNDLE_PREFIX=dev.<anything>."
+    }
+
     /// The app's model over `SHAFT_DEV_DIR`, nil when it is not set. A folder it cannot use stops the app with the
     /// reason rather than falling back to the Keychain.
     @MainActor

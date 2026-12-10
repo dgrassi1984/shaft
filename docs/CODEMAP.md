@@ -15,8 +15,8 @@ is behind the code, regenerate it.**
 
 |  |  |
 |---|---|
-| Tracked files | 982 |
-| Languages | 479 Python, 313 Swift, 67 JSON, 27 Markdown, 5 Shell, 5 HTML, 3 YAML, 2 CSS, 2 JavaScript |
+| Tracked files | 984 |
+| Languages | 479 Python, 315 Swift, 67 JSON, 27 Markdown, 5 Shell, 5 HTML, 3 YAML, 2 CSS, 2 JavaScript |
 | Tests | 377 |
 | Python files | 479 |
 | Python modules with public symbols | 475 |
@@ -26,7 +26,7 @@ is behind the code, regenerate it.**
 | Path | Files |
 |---|---|
 | `supervisor/` | 533 |
-| `apps/` | 420 |
+| `apps/` | 422 |
 | `docs/` | 15 |
 | `(root)` | 9 |
 | `.github/` | 3 |
