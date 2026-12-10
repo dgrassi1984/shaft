@@ -2263,6 +2263,9 @@ def main(argv: list[str]) -> int:
     p.add_argument("--services-only", action="store_true",
                    help="only the services and verify steps: the retry after a deploy that waited for conversations")
     p.add_argument("--json", action="store_true", required=True, help="one JSON object per step on stdout")
+    p = sub.add_parser("restart", help="drain the scheduler and restart the running server services, web last")
+    p.add_argument("--json", action="store_true", help="one JSON object on stdout")
+    p.add_argument("--from-web", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("update", help="merge the template into instances (only when idle; gate-tested)")
     p.add_argument("names", nargs="*")
     p.add_argument("--all", action="store_true")
@@ -2934,6 +2937,9 @@ def _dispatch(args, parser) -> int:
         if args.check == bool(args.tag) or (args.check and args.services_only) or (args.local and not args.check):
             parser.error("deploy takes TAG [--services-only], or --check [--local]")
         return deploy.check(args.local) if args.check else deploy.run(args.tag, args.services_only)
+    if args.cmd == "restart":
+        from . import server_restart
+        return server_restart.command(args.json, args.from_web)
     if args.cmd == "update":
         return cmd_update(instance_names() if args.all else (args.names or [DEFAULT_INSTANCE]))
     if args.cmd == "new":

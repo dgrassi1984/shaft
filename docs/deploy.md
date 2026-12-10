@@ -44,6 +44,18 @@ services again: it passes only once each runs a new process. Run again after suc
 installs the server as a clone detached at its release tag rather than on `main`; the command accepts that checkout too
 (a detached HEAD at a `vX.Y.Z` tag) and fast-forwards it the same way.
 
+Use `shaft restart [--json]` to load the code already on disk. It asks the running scheduler to drain, keeping any
+pending drain and proceeding without waiting for it. It then restarts the API, Telegram, and web services in that
+order. It skips services that are stopped or uninstalled. Each restart uses the installed service's current mode and
+leaves saved keys and settings in place.
+One restart barrier covers the whole operation. A reply in progress causes a refusal before any service is touched.
+An open conversation between replies can stay open. A deploy and a server restart share the same lock.
+
+The app's [server restart route](app-api.md#152-services) runs the command in its own session so it can finish after
+the old web process exits. The command records its outcome in `.supervisor/server-restart.json`. A failure stops the
+command and leaves the error in that record. For terminal callers, `--json` prints one line with `ok` and, on
+failure, `error`.
+
 ## Cutting a release
 
 Besides the annotated release tag `vX.Y.Z`, every release records its template commit as a lightweight tag:

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ServerSection: View {
     let store: ServicesStore
+    let restarter: ServerRestarter
     @Binding var confirming: String?
     #if os(macOS)
     @Environment(\.serverUpdater) private var updater
@@ -24,8 +25,13 @@ struct ServerSection: View {
                     serviceRow(service)
                 }
             }
+            VStack(alignment: .leading, spacing: Design.Space.s8) {
+                ServerRestartButton(restarter: restarter).foregroundStyle(Color.brand)
+                ServerRestartFeedback(restarter: restarter, showSuccess: true)
+            }
+            .onChange(of: restarter.completions) { _, _ in Task { await store.load() } }
             #if os(macOS)
-            if let updater { UpdateServerRows(updater: updater) }
+            if let updater { UpdateServerRows(updater: updater).disabled(restarter.phase == .running) }
             if let phoneAccess { PhoneAccessRows(access: phoneAccess) }
             if let macMailbox, macMailbox.available { WatchMailboxRow(mailbox: macMailbox) }
             #endif
@@ -50,14 +56,16 @@ struct ServerSection: View {
             if service.name == "scheduler", let drain = service.drain, drain.pending {
                 Text("Waiting for: \(drain.waiting.isEmpty ? "runs to end" : drain.waiting.joined(separator: ", "))")
                     .foregroundStyle(Color.textSecondary)
-                Button("Cancel") { Task { await store.cancel() } }.foregroundStyle(Color.brand)
+                Button("Cancel") { Task { await store.cancel() } }
+                    .foregroundStyle(Color.brand).disabled(restarter.phase == .running)
             } else if store.restarting.contains(service.name) {
                 HStack(spacing: Design.Space.s8) {
                     ProgressView().controlSize(.small)
                     Text("Restarting…").foregroundStyle(Color.textSecondary)
                 }
             } else {
-                Button("Restart") { confirming = service.name }.foregroundStyle(Color.brand)
+                Button("Restart") { confirming = service.name }
+                    .foregroundStyle(Color.brand).disabled(restarter.phase == .running)
             }
             if let outcome = store.outcome[service.name] {
                 switch outcome {
@@ -70,6 +78,47 @@ struct ServerSection: View {
                 case .waiting: EmptyView()
                 }
             }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var serverRestartFallback: ServerRestarter.LocalFallback? = nil
+}
+
+struct ServerRestartButton: View {
+    let restarter: ServerRestarter
+    @Environment(\.serverRestartFallback) private var localFallback
+    @State private var confirming = false
+
+    var body: some View {
+        Button("Restart Server") { confirming = true }
+            .disabled(restarter.phase == .running)
+            .confirmationDialog("Restart all SHAFT services?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Restart Server") { restarter.start(localFallback: localFallback) }
+            } message: {
+                Text("The server refuses while an instance is replying. The scheduler restarts once its runs end.")
+            }
+    }
+}
+
+struct ServerRestartFeedback: View {
+    let restarter: ServerRestarter
+    var showSuccess = false
+
+    var body: some View {
+        switch restarter.phase {
+        case .running:
+            HStack(spacing: Design.Space.s8) {
+                ProgressView().controlSize(.small)
+                Text("Restarting the server…").foregroundStyle(Color.textSecondary)
+            }
+        case .failed(let message):
+            Text(message).foregroundStyle(Color.warning).textSelection(.enabled)
+        case .done where showSuccess:
+            Text("Server restarted.").foregroundStyle(Color.textSecondary)
+        default:
+            EmptyView()
         }
     }
 }

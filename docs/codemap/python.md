@@ -85,6 +85,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/localmodel.py` | — | `server_of`, `is_service`, `pinned_by`, `idle_exit_due`, `answers`, `plist`, `ensure`, `down_problem` |
 | `supervisor/location.py` | `Refused` | `check`, `record`, `forget`, `reports`, `state`, `text` |
 | `supervisor/mail.py` | `NotVisible`, `HistoryExpired` | `labels`, `label_id`, `visible`, `get_thread`, `row`, `search`, `history_now`, `history`, `header`, `attachments`, `body_text`, `sender_line`, `render`, `pick_attachment`, `attachment_bytes`, `reply_defaults`, `build_message`, `create_draft`, `update_draft`, `label_message`, `draft_message_id` |
+| `supervisor/mailbox.py` | — | `device_lock`, `read_key`, `key_for`, `rotate` |
 | `supervisor/mcp_server.py` | — | `handle`, `serve`, `install`, `uninstall`, `command` |
 | `supervisor/meeting_proposals.py` | — | `create`, `drop`, `pending`, `decide` |
 | `supervisor/meeting_upcoming.py` | — | `upcoming`, `join_url`, `read` |
@@ -128,6 +129,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/sandbox.py` | — | `user_folder`, `profile`, `protected_code`, `run_profile`, `job_profile`, `agent_env`, `wrap` |
 | `supervisor/selfhosted.py` | — | `serves`, `server`, `host_port`, `think_budget`, `open_reply`, `complete`, `stream` |
 | `supervisor/served.py` | `Record` | `canonical_args`, `args_digest`, `episode_args`, `fingerprint`, `matches`, `begin`, `run_event`, `keep` |
+| `supervisor/server_restart.py` | `Refused` | `status`, `stale_services`, `command`, `start` |
 | `supervisor/settings.py` | `Refused` | `load_all`, `file_values`, `check`, `set_values`, `not_live`, `model_choices`, `listing`, `command` |
 | `supervisor/setup.py` | — | `access`, `telegram_status`, `opening_text` |
 | `supervisor/shortcuts.py` | `ShortcutError` | `present`, `parse`, `available`, `resolve`, `run`, `as_text`, `extension` |
@@ -148,7 +150,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_anticipated.py` | `AnticipatedStorageTest`, `AnticipatedTest` | — |
 | `supervisor/tests/test_api.py` | `KeepingStringIO`, `FakeProc`, `ApiTest`, `InterjectTest`, `LongReplyTest`, `InboxDoorbellTest`, `ConversationIdTest`, `StreamHeardTest`, `TailscaleLookupTest`, `OutsideTheGuiSessionTest` | `fake_run_agent` |
 | `supervisor/tests/test_apns.py` | `APNsTest` | `unb64`, `raw_to_der` |
-| `supervisor/tests/test_app_api.py` | `StubApns`, `AppTest`, `ChoiceAnswerTest`, `CyclesTest`, `AuthTest`, `PairingTest`, `FeedTest`, `LongPollTest`, `SendTest`, `SeenTest`, `FeedbackTest`, `DocsTest`, `PushTest`, `FixturesTest` | `turn`, `html_keys`, `json_keys`, `write_or_check_fixtures` |
+| `supervisor/tests/test_app_api.py` | `StubApns`, `AppTest`, `ChoiceAnswerTest`, `CyclesTest`, `AuthTest`, `PairingTest`, `FeedTest`, `LongPollTest`, `SendTest`, `SeenTest`, `FeedbackTest`, `DocsTest`, `PushTest`, `MailboxTest`, `FixturesTest` | `turn`, `html_keys`, `json_keys`, `write_or_check_fixtures` |
 | `supervisor/tests/test_app_api_delete.py` | `DeleteInstanceTest`, `SetupModelsTest` | — |
 | `supervisor/tests/test_app_api_live_state.py` | `LiveStateTest`, `PausedSidebarTest` | — |
 | `supervisor/tests/test_app_api_settings.py` | `SettingsTest`, `SupervisorSettingsTest` | — |
@@ -356,6 +358,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_seen_sync.py` | `SeenSyncTest` | `model` |
 | `supervisor/tests/test_selfhosted.py` | `HostedServerTest`, `FallbackTest`, `RoutingTest` | `closed_port` |
 | `supervisor/tests/test_served.py` | `ServedTest`, `ArgumentsTest` | `cut`, `episode` |
+| `supervisor/tests/test_server_restart.py` | `ServerRestartTest` | — |
 | `supervisor/tests/test_service_guard_cli.py` | `CliGuardTest` | — |
 | `supervisor/tests/test_settings.py` | `FileCase`, `PrecedenceTest`, `SetTest`, `NotLiveTest`, `RegistryTest`, `DocumentedValuesTest` | — |
 | `supervisor/tests/test_shaft_docs.py` | `StageDocsTest`, `DocsSandboxTest`, `DocsNeverCommittedTest` | — |
@@ -469,7 +472,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/wakereasons.py` | — | `reasons`, `due`, `mark` |
 | `supervisor/watch.py` | — | `on_off`, `mode`, `meeting_ready`, `run_pass`, `busy`, `tick` |
 | `supervisor/watchdog.py` | — | `heartbeat`, `check`, `catch_up` |
-| `supervisor/web.py` | `Request`, `Response`, `DocStale`, `DocRefused`, `Handler` | `allowed_logins`, `tailnet_hosts`, `record_hosts`, `allowed_hosts`, `local_hosts`, `url`, `new_pairing`, `add_device`, `devices`, `unpair`, `device_from_cookie`, `paired_device`, `csrf_token`, `overview`, `respond`, `feedback_action`, `save_doc`, `delete_doc`, `comment_action`, `activity`, `attachment_path`, `serve`, `restart`, `command` |
+| `supervisor/web.py` | `MailboxUnpaired`, `Request`, `Response`, `DocStale`, `DocRefused`, `Handler` | `allowed_logins`, `tailnet_hosts`, `record_hosts`, `allowed_hosts`, `local_hosts`, `url`, `new_pairing`, `add_device`, `devices`, `unpair`, `mailbox_key`, `mailbox_send`, `set_mailbox`, `device_from_cookie`, `paired_device`, `csrf_token`, `overview`, `respond`, `feedback_action`, `save_doc`, `delete_doc`, `comment_action`, `activity`, `attachment_path`, `serve`, `restart`, `command` |
 | `supervisor/web_actions.py` | `Refused` | `pause_resume`, `run`, `page_wait`, `server_limit`, `post_attrs`, `button`, `instance_buttons`, `message_forms`, `tool_switches`, `alert_line`, `tool_row`, `saved_row`, `alert_buttons`, `service_buttons`, `guarded`, `autonomy_button` |
 | `supervisor/web_alerts.py` | — | `event`, `forward_new`, `forward_pauses`, `forward_providers`, `start` |
 | `supervisor/web_chat.py` | `Refused`, `NotEmpty`, `Relay`, `AlreadyOpened`, `AlreadyAnswered` | `load`, `save`, `chats`, `updated`, `threads`, `target`, `from_chat`, `is_from`, `empty`, `public_id`, `open_chats`, `thread_of`, `title`, `rename`, `watching`, `unwatch`, `watchers`, `reply_event`, `last_count`, `last_from`, `summary`, `shown`, `sent_during`, `thread_of_talk`, `from_rows`, `from_feed`, `excerpt`, `wait_change`, `failed`, `pending_notes`, `failure`, `message_item`, `reply_of`, `sent_mids`, `in_time`, `build`, `feed`, `new_thread`, `pending_feedback`, `send_feedback`, `unpend_feedback`, `reap`, `spoken`, `warm_voice`, `routed`, `dialogue`, `thread_mark`, `mark_retried`, `classify_reply`, `replying`, `stream_of`, `edit_diff`, `doc_saved`, `send_comment`, `background`, `send_comment_background`, `send`, `queue`, `takes_back`, `uncycle`, `unqueue`, `opening`, `stop`, `stop_reply`, `end`, `clear`, `parse_multipart` |

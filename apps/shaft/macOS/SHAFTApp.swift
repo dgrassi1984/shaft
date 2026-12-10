@@ -306,6 +306,7 @@ struct MacSettings: View {
             if let session = model.session {
                 SettingsView(session: session)
                     .environment(\.serverUpdater, setup.updater(for: session))
+                    .environment(\.serverRestartFallback, setup.restartFallback(for: session))
                     .environment(\.phoneAccess, setup.phoneAccess(for: session))
                     .environment(\.serverKeys, setup.serverKeys(for: session))
                     .environment(\.addInstance, {

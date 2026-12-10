@@ -230,7 +230,8 @@ struct InstanceSettingsView: View {
                                       access: $access, error: $accessError, saving: $accessSaving,
                                       changeError: $accessChangeError, load: loadAccess)
             case .watches: watches(settings)
-            case .server: ServerSection(store: services, confirming: $confirmingRestart)
+            case .server:
+                ServerSection(store: services, restarter: instances.serverRestarter, confirming: $confirmingRestart)
             }
         }
         .formStyle(.grouped)

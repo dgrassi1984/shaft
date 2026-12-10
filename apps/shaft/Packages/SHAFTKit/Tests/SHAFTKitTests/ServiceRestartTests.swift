@@ -11,6 +11,68 @@ import Testing
 struct ServiceRestartTests {
     static let ok = ScriptedShaft.lines(0, #"{"ok": true}"#)
 
+    @Test(arguments: [true, false])
+    func oldServerRestartsLocallyOnlyWhenTheCheckoutMatches(matches: Bool) async throws {
+        let home = try temporaryFolder("old-server-restart")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let configuration = Installer.Configuration(home: home, environment: [:])
+        let python = configuration.runtimePython.appending(path: "bin/python3.12")
+        for file in [configuration.uvBinary, python] {
+            let directory = file.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data().write(to: file)
+        }
+        let otherCheckout = home.appending(path: "other-checkout")
+        try FileManager.default.createDirectory(at: otherCheckout, withIntermediateDirectories: true)
+        let project = matches ? configuration.server.path : otherCheckout.path
+        let version = ServerVersion(server: "v0.114.0", api: 1, project: project)
+        let versionJSON = String(decoding: try SHAFTJSON.encoder().encode(version), as: UTF8.self)
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("POST", "/app/v1/server/restart"):
+                return .json(404, #"{"error":{"code":"not_found","message":"Unknown route."}}"#)
+            case ("GET", "/app/v1/version"):
+                return .json(200, versionJSON)
+            default:
+                return .json(500, "{}")
+            }
+        }
+        let runner = FakeRunner { call in
+            let output: String
+            switch call.exe {
+            case configuration.uvBinary: output = python.path + "\n"
+            case configuration.shaft: output = #"{"ok":true}"#
+            default: throw InstallerTestError("unexpected command: \(call.line)")
+            }
+            return ProcessResult(status: 0, stdout: Data(output.utf8), stderr: Data())
+        }
+        let installer = Installer(runner: runner, store: MemoryCredentialStore(), configuration: configuration)
+        let client = server.client
+        let restarter = ServerRestarter(client: client)
+        restarter.start(localFallback: {
+            try await ServiceRestart.restartLocal(installer: installer, client: client, reachable: {
+                (try? await client.version()) != nil
+            })
+        })
+        await restarter.finished()
+
+        let requests = server.requests.map { "\($0.method) \($0.path)" }
+        let initialRequests = ["POST /app/v1/server/restart", "GET /app/v1/version"]
+        if matches {
+            #expect(restarter.phase == .done)
+            #expect(runner.calls.filter { $0.exe == configuration.shaft }.map(\.args) == [
+                ["api", "restart", "--json"], ["autonomy", "restart"], ["web", "restart", "--json"],
+            ])
+            #expect(requests == initialRequests + ["GET /app/v1/version"])
+        } else {
+            let message = "This server is too old to restart from here. On its Mac, run shaft web restart, "
+                + "or update it in Settings → Services."
+            #expect(restarter.phase == .failed(message))
+            #expect(runner.calls.isEmpty)
+            #expect(requests == initialRequests)
+        }
+    }
+
     @Test func eachNamedServiceIsRestartedWebLastThenTheAppWaitsForIt() async throws {
         let shaft = ScriptedShaft([Self.ok, Self.ok])
         var said: [String] = []

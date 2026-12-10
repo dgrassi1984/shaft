@@ -415,7 +415,7 @@ struct NativeChromePinTests {
     @Test func theServerSectionIsSharedByBothSettingsScreens() throws {
         for path in ["Shared/Settings/SettingsView.swift", "Shared/Settings/InstanceSettingsView.swift"] {
             let source = try shared(path)
-            #expect(source.contains("ServerSection(store: services, confirming: $confirmingRestart)"))
+            #expect(source.contains("ServerSection(store: services, restarter:"))
             #expect(source.contains(".modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))"))
         }
         let server = try shared("Shared/Settings/ServerSection.swift")

@@ -225,6 +225,27 @@ public struct ServiceDrain: Codable, Sendable, Equatable {
     public var pending: Bool { state == "draining" }
 }
 
+/// The web process and the last server restart (docs/app-api.md §15.2).
+public struct ServerRestart: Decodable, Sendable, Equatable {
+    public let pid: Int
+    /// Kept as a string so a new state does not make the rest of the response unreadable.
+    public let state: String
+    public let at: Date?
+    public let error: String?
+    public let stale: [String]
+
+    private enum CodingKeys: String, CodingKey { case pid, state, at, error, stale }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        pid = try fields.decode(Int.self, forKey: .pid)
+        state = try fields.decode(String.self, forKey: .state)
+        at = try? fields.decode(Date.self, forKey: .at)
+        error = try fields.decodeIfPresent(String.self, forKey: .error)
+        stale = try fields.decodeIfPresent([String].self, forKey: .stale) ?? []
+    }
+}
+
 public enum RestartOutcome: Sendable, Equatable {
     case restarted
     case waiting

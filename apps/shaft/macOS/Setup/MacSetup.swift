@@ -137,10 +137,8 @@ final class MacSetup {
     /// session is paired with this Mac's own install (a loopback pairing, and `~/SHAFT` is there). A server on another
     /// Mac is updated there; one on this Mac that says it runs from another checkout too (ServerUpdater's check). Kept per session, like the Installer: closing Settings never cuts a deploy halfway.
     func updater(for session: SHAFTSession) -> ServerUpdater? {
-        guard let configuration, let credential = session.credential, PairingLoss.isLoopback(credential.baseURL),
-              !SetupGate.setupNeeded(home: configuration.home) else { return nil }
+        guard let installer = localInstaller(for: session) else { return nil }
         if let sharedUpdater, sharedUpdater.session == ObjectIdentifier(session) { return sharedUpdater.updater }
-        guard let installer = installer(for: session) else { return nil }
         // The paired server must say it runs from the checkout `shaft deploy` would run in (its loopback `project`).
         let updater = ServerUpdater(installer: installer, locate: { [weak session] in
             await ServerLocation.of(session?.store?.client)
@@ -152,6 +150,20 @@ final class MacSetup {
         }
         sharedUpdater = (ObjectIdentifier(session), updater)
         return updater
+    }
+
+    func restartFallback(for session: SHAFTSession) -> ServerRestarter.LocalFallback? {
+        guard let client = session.store?.client, let installer = localInstaller(for: session) else { return nil }
+        let reachable = Self.reachability(of: session)
+        return {
+            try await ServiceRestart.restartLocal(installer: installer, client: client, reachable: reachable)
+        }
+    }
+
+    private func localInstaller(for session: SHAFTSession) -> Installer? {
+        guard let configuration, let credential = session.credential, PairingLoss.isLoopback(credential.baseURL),
+              !SetupGate.setupNeeded(home: configuration.home) else { return nil }
+        return installer(for: session)
     }
 
     /// Whether the paired server's web service answers: a refusal is an answer, a 5xx is whatever stands in for it while

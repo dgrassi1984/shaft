@@ -93,8 +93,8 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 | 409 | `refused` | Voice mode off (§6.2), malformed comment post or thread ids, unavailable ratings, or a settings writer, service command, setup verb (§18) or action that refused the request: `web_chat.Refused`, `doc_comments.Refused`, `docs.Refused`, `voices.Refused` (§17), a feedback `ValueError`. The message says why ("it is still replying: stop the reply first") | `POST /setup/instance`: `done`, the steps already completed (§18.1) |
 | 409 | `not_replying` | The stream (§6.1) with no reply running and nothing buffered after `after` | — |
 | 409 | `stale` | A document save or delete with an old `sha`, or a setting save with an old `expect` | Documents: `sha`, `diff` (§10.4). Settings: `settings`, the fresh settings (§15) |
-| 409 | `busy` | An API restart would interrupt a run or reply; the message is the service guard's reason | — |
-| 409 | `restarting` | Another restart of the same service is still running | — |
+| 409 | `busy` | An API restart would interrupt a run or reply, or a server restart would interrupt a reply | — |
+| 409 | `restarting` | A restart of the same service, a server restart, or a deploy is already running (§15.2) | — |
 | 409 | `too_big` | A document over `docs.MAX_BYTES` (256 KB) asked for as text | — |
 | 409 | `stale_version` | `seen` with a version that is no longer the feed's | `version`: str, the current one (§7.5) |
 | 413 | `too_large` | The body is over the limit (§1.3) | — |
@@ -1393,6 +1393,8 @@ plugin grants or global settings (those are §15.4's).
 | POST | `/services/api/restart` | 200, `{"services": [<api>, <scheduler>], "version": str}` |
 | POST | `/services/scheduler/restart` | 200, `{"services": [<api>, <scheduler>], "version": str}` |
 | POST | `/services/scheduler/cancel` | 200, `{"services": [<api>, <scheduler>], "version": str}` |
+| GET | `/server/restart` | 200, the server restart status (§15.2) |
+| POST | `/server/restart` | 200, the server restart status with `state: "running"` (§15.2) |
 | GET | `/supervisor/settings` | 200, `{"settings": [<setting>], "file": str}` (§15.4) |
 | POST | `/supervisor/settings` | 200, `{"said": str, "settings": [<setting>], "file": str}` (§15.4) |
 
@@ -1484,8 +1486,23 @@ A pending drain is returned without requesting it again, preserving its deadline
 A failed command gives `409 refused` with the command's message. Successful commands return the fresh service list;
 the app confirms an actual restart by polling for a changed PID. A tracked `drained` state keeps polling for up to 90 seconds after first observation; timeout is unconfirmed and a later refresh can still confirm the new PID. An untracked old `drained` record is ignored.
 
-Only `api` and `scheduler` can be restarted here. Other service names, including `web`, `telegram`, `model` and
+Only `api` and `scheduler` have individual restart routes. Other service names, including `web`, `telegram`, `model` and
 `embed`, give `404 not_found`. Only the scheduler has a cancel route. Restart and cancel bodies may be empty.
+
+`GET /server/restart` returns `{"pid": int, "state": str, "at": str or null, "error": str or null, "stale": [str]}`.
+`pid` is the web process answering the request. `state` is `idle` before the first restart, `running`, `done`, or
+`failed`. `at` is the accepted restart's start time (§1.6), or null when idle. `error` gives the reason when the
+restart failed and is null otherwise. `stale` lists the running services among `api`, `telegram`, `scheduler`, and
+`web` whose code changed on disk since they started (`version.service`).
+
+`POST /server/restart` accepts an empty body and starts `shaft restart --json` in its own session. The response has
+the same fields as GET, with state `running`. The command requests a scheduler drain and restarts the running API,
+Telegram, and web services in that order. The app polls GET until the state is `done` and the PID differs from the
+POST's PID, or until it reads `failed`. A restart process that died before recording an outcome reads as `failed`.
+
+The POST returns `409 busy` while an instance is replying and names the instance in the message. An open conversation
+between replies can stay open. It returns `409 restarting` while a server restart or deploy holds the shared lock,
+and `409 refused` for other refusals. There is no force option.
 
 ### 15.3 Usage
 

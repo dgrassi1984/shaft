@@ -52,7 +52,8 @@ d, back), and `meeting proposal
 <instance> [name]` (that instance proposes a name for the newest ready meeting's unnamed speaker, with its push). `services busy <text>` sets the API refusal and the scheduler's waiting list (empty clears it);
 `services drain-end` finishes a pending scheduler drain and changes its fake pid. `version <api> [server]` makes
 GET /app/v1/version answer as a server of that API version, `version missing` as one older than the route (404), and
-`version` alone the real answer again (docs/app-api.md §19).
+`version` alone the real answer again (docs/app-api.md §19). `server-restart fail [message]` makes simulated
+restarts fail, `server-restart missing` returns 404, and `server-restart` restores the default.
 
 `--slow-seen SECONDS` holds every "mark seen" answer that long, so leaving a chat at once cancels the request in flight.
 
@@ -251,12 +252,32 @@ def setup(base: Path, port: int):
             _write_json(path, grants)
         return True, f"{name}: messenger {action} {app}/{what}"
 
-    # Keep the real dispatcher's device and verb checks while replacing both archive handlers.
-    messenger_routes = {
+    restart_lock = threading.Lock()
+    restart = {"pid": os.getpid(), "state": "idle", "at": None, "error": None, "stale": []}
+
+    def server_restart(req):
+        control = _read_json(base / "server-restart.json")
+        if control.get("missing"):
+            return app_api.error(404, "not_found", f"Nothing at {req.path}.")
+        with restart_lock:
+            if req.method == "POST":
+                if restart["state"] == "running":
+                    return app_api.error(409, "restarting", "A server restart is already running.")
+                restart.update(state="running", at=app_api.stamp(time.time()), error=None)
+            elif restart["state"] == "running":
+                if failure := control.get("error"):
+                    restart.update(state="failed", error=failure)
+                else:
+                    restart.update(state="done", pid=restart["pid"] + 1)
+            return app_api._json(200, restart)
+
+    # Keep the real dispatcher's device and verb checks for the faked actions.
+    fixture_routes = {
         r"/messengers/(?P<app>signal|whatsapp)/chats": {"GET": messenger_chats},
         r"/messengers/signal/allow": {"POST": allow_signal},
+        r"/server/restart": {"GET": server_restart, "POST": server_restart},
     }
-    routes = [(pattern, messenger_routes.get(pattern, methods))
+    routes = [(pattern, fixture_routes.get(pattern, methods))
               for pattern, methods in app_api.ROUTES]
 
     def run_json(args, timeout=60, who="top", input=None):
@@ -1326,6 +1347,16 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
             _write_json(base / "version.json", {"api": int(name), "server": text or "v0.0.1"})
         else:
             raise SystemExit("version needs <api> [server], missing, or nothing (the real answer again)")
+    elif what == "server-restart":
+        path = base / "server-restart.json"
+        if not args:
+            path.unlink(missing_ok=True)
+        elif name == "missing":
+            _write_json(path, {"missing": True})
+        elif name == "fail":
+            _write_json(path, {"error": text or "The fixture restart failed."})
+        else:
+            raise SystemExit("server-restart needs fail [message], missing, or nothing")
     elif what in ("message", "question", "choice", "choices"):
         file = f"{datetime.now():%Y%m%d-%H%M%S-%f}-from-{name}.md"
         text = text or {"question": "Should I archive the September notes?",

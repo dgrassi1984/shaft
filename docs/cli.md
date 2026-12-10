@@ -93,6 +93,9 @@ scheduler on the checked-out code. Its deadline defaults to the sleep budget plu
 deadline it abandons the restart without cutting runs. `--wait` waits for the new scheduler or an abandoned
 restart. `--cancel` withdraws the request. See [deployment](deploy.md).
 
+`shaft restart [--json]` requests a scheduler drain and restarts the running API, Telegram, and web services, web
+last. It refuses while an instance is replying or a deploy or server restart is running. See [deployment](deploy.md).
+
 `shaft jobs` shows scheduled plugins, their runs, errors, and wakes, or enables or disables them. `shaft job
 run` runs one scheduled plugin now.
 

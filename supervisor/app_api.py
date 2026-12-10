@@ -1560,6 +1560,26 @@ def _get_services(req: Request) -> Response:
     return _services_response()
 
 
+def _server_restart(req: Request) -> Response:
+    from . import server_restart
+    pid = os.getpid()
+    if req.method == "GET":
+        rec = server_restart.status()
+        return _json(200, {"pid": pid, **rec, "at": stamp(rec["at"]), "stale": server_restart.stale_services()})
+    who = _who(req)
+    log(f"{who}: operator requested a server restart")
+    try:
+        stale = server_restart.stale_services()
+        at, release = server_restart.start()
+    except server_restart.Refused as e:
+        raise Refusal(409, e.code, str(e)) from None
+    except Exception as e:
+        raise Refusal(409, "refused", str(e) or type(e).__name__) from None
+    response = _json(200, {"pid": pid, "state": "running", "at": stamp(at), "error": None, "stale": stale})
+    response._after_send = release
+    return response
+
+
 def _service_action(req: Request, service: str, act: str) -> Response:
     from . import actions, autonomy
     lock = actions.restart_lock(service)
@@ -2370,6 +2390,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/voices/{N}/proposals/(?P<pid>[A-Za-z0-9_-]{{1,64}})", {"POST": _decide_voice}),
     (r"/version", {"GET": _version}),
     (r"/changelog", {"GET": _changelog}),
+    (r"/server/restart", {"GET": _server_restart, "POST": _server_restart}),
     (r"/services", {"GET": _get_services}),
     (r"/supervisor/settings", {"GET": _get_supervisor_settings, "POST": _set_supervisor_setting}),
     (r"/services/(?P<service>api|scheduler)/(?P<act>restart)", {"POST": _service_action}),
