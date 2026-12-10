@@ -18,7 +18,8 @@ class DeckRuntimeTests(unittest.TestCase):
             [NODE, "-"],
             input=f"""const assert = require("node:assert/strict");
 require({json.dumps(str(RUNTIME))});
-const {{chartTicks, elementPath, findElement, resolveAnchor, diffState}} = globalThis.__shaftDeckTest;
+const {{chartTicks, elementPath, childPath, atPath, findElement, resolveAnchor, diffState,
+  filterInline, mergeEdits, pushUndo, conflictDecision, snapAxis}} = globalThis.__shaftDeckTest;
 {body}
 """,
             capture_output=True, text=True, timeout=5,
@@ -50,6 +51,9 @@ const notes = element("aside", "Start here");
 let root = element("section", "", "cover", [notes, group]);
 assert.equal(elementPath(root, old), "0/0");
 assert.equal(elementPath(root, named), "map");
+assert.equal(childPath(root, named), "0/1");
+assert.equal(atPath(root, "0/1"), named);
+assert.equal(childPath(root, notes), null);
 assert.equal(elementPath(root, notes), null);
 assert.equal(findElement(root, "0/0"), old);
 assert.equal(findElement(root, "map"), named);
@@ -60,6 +64,72 @@ root = element("section", "", "cover", [element("p", "New introduction"), group,
 assert.equal(resolveAnchor(root, anchor), old);
 root = element("section", "", "cover", [element("p", "Start here"), group, notes]);
 assert.equal(resolveAnchor(root, anchor), null);
+""")
+
+    def test_text_commit_filters_marks_and_splits_list_items(self):
+        self.run_js("""
+const t = nodeValue => ({nodeType: 3, nodeValue});
+const e = (localName, childNodes, attributes = {}) => ({localName, childNodes, attributes, nodeType: 1,
+  hasAttribute: key => Object.hasOwn(attributes, key)});
+const originalSpan = e("span", [t("text")], {style: "color: red"});
+const item = e("li", [
+  e("b", [originalSpan, e("br", [], {"data-deck-item": ""}), t("next")]),
+  e("div", [e("a", [t("link")], {href: "#intro", onclick: "ignored"})]),
+  e("a", [t("unsafe link")], {href: "javascript:ignored"}),
+  e("span", [t("new")], {style: "color: blue"}),
+  e("script", [t("discard")]), e("br", []),
+]);
+assert.deepEqual(filterInline(item, n => n.attributes.href,
+  n => n === originalSpan ? n.attributes.style : undefined), [
+  [{tag: "b", attrs: {}, children: [{tag: "span", attrs: {style: "color: red"}, children: ["text"]}]}],
+  [{tag: "b", attrs: {}, children: ["next"]},
+    {tag: "a", attrs: {href: "#intro"}, children: ["link"]},
+    {tag: "a", attrs: {}, children: ["unsafe link"]},
+    {tag: "span", attrs: {}, children: ["new"]}, {tag: "br", attrs: {}, children: []}],
+]);
+""")
+
+    def test_snap_picks_nearest_alignment_within_tolerance(self):
+        self.run_js("""
+assert.deepEqual(snapAxis([100, 150, 200], [96, 155, 201], 6), {delta: 1, guide: 201});
+assert.deepEqual(snapAxis([100, 150], [107, 146], 4), {delta: -4, guide: 146});
+assert.equal(snapAxis([100], [101], 0), null);
+assert.deepEqual(snapAxis([100], [100], 0), {delta: 0, guide: 100});
+assert.equal(snapAxis([], [100], 4), null);
+""")
+
+    def test_edit_merge_keeps_newest_values_and_explicit_deletions(self):
+        self.run_js("""
+const old = {slides: {a: "old", b: "held"}, skipped: ["b"], title: "Title"};
+assert.deepEqual(mergeEdits(old, {slides: {a: "new", b: null, c: "new slide"}, skipped: []}),
+  {slides: {a: "new", b: null, c: "new slide"}, skipped: [], title: "Title"});
+assert.equal(old.slides.a, "old");
+assert.equal(mergeEdits(old, {slides: {["__proto__"]: "section"}}).slides["__proto__"], "section");
+""")
+
+    def test_undo_coalesces_only_same_recent_operation_and_keeps_a_hundred(self):
+        self.run_js("""
+const stack = [];
+const entry = (before, after, key, time) => ({before: {slides: before}, after: {slides: after}, key, time});
+pushUndo(stack, entry({a: "zero"}, {a: "one"}, "a/nudge", 0));
+pushUndo(stack, entry({a: "one"}, {a: "two"}, "a/nudge", 650));
+assert.deepEqual(stack, [entry({a: "zero"}, {a: "two"}, "a/nudge", 650)]);
+pushUndo(stack, entry({a: "two"}, {a: "three"}, "a/nudge", 1451));
+pushUndo(stack, entry({a: "three"}, {a: "four"}, "a/typing", 1452));
+assert.equal(stack.length, 3);
+for (let i = 0; i < 100; i++) pushUndo(stack, entry({a: i}, {a: i + 1}, null, 1500 + i));
+assert.equal(stack.length, 100);
+assert.deepEqual(stack[0].before.slides, {a: 0});
+""")
+
+    def test_conflict_requires_choice_only_for_divergent_versions(self):
+        self.run_js("""
+assert.equal(conflictDecision("base", "base", "my text", "old"), "retry");
+assert.equal(conflictDecision("base", "changed", "my text", "my text"), "use-other");
+assert.equal(conflictDecision("base", "changed", "my text", "their text"), "choose");
+assert.equal(conflictDecision("base", "none", "my text", null), "choose");
+assert.equal(conflictDecision("none", "added", null, "their slide"), "choose");
+assert.equal(conflictDecision(["a", "b"], ["a", "b"], ["b", "a"], ["a", "b"]), "retry");
 """)
 
     def test_state_diff_uses_sha_and_css_independently_of_order(self):
