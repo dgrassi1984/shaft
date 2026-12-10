@@ -16,6 +16,8 @@ final class TranscriberPipeline: @unchecked Sendable {
     private var converter: PCMStreamConverter?
     private var resultsTask: Task<Void, Never>?
     private var stopped = false
+    /// When the first audio fed began, on VoiceClock: the zero of the results' audio ranges.
+    private var audioStart: TimeInterval?
 
     private init(analyzer: SpeechAnalyzer, analyzerFormat: AVAudioFormat,
                  input: AsyncStream<AnalyzerInput>.Continuation) {
@@ -50,9 +52,9 @@ final class TranscriberPipeline: @unchecked Sendable {
                     let text = String(result.text.characters)
                     // An empty result says nothing was heard; passing it on would read as the operator talking.
                     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
-                    let event = TranscriptEvent(text: text, isFinal: result.isFinal, at: VoiceClock.now())
                     guard let pipeline, !pipeline.isStopped else { return }
-                    onResult(event)
+                    onResult(TranscriptEvent(text: text, isFinal: result.isFinal, at: VoiceClock.now(),
+                                             audio: pipeline.audio(of: result.range)))
                 }
             } catch {
                 // The analyzer was cancelled (stop) or failed; either way hearing has ended.
@@ -69,6 +71,12 @@ final class TranscriberPipeline: @unchecked Sendable {
 
     private var isStopped: Bool { lock.withLock { stopped } }
 
+    private func audio(of range: CMTimeRange) -> ClosedRange<TimeInterval>? {
+        guard let zero = lock.withLock({ audioStart }), range.start.isNumeric, range.end.isNumeric,
+              range.start <= range.end else { return nil }
+        return (zero + range.start.seconds)...(zero + range.end.seconds)
+    }
+
     /// Feed one buffer of audio, in any PCM format (converted to the analyzer's). Call from one thread at a time.
     ///
     /// The analyzer decides when a result is final; nothing here asks it to finalize early. Asking it to (M2: after
@@ -77,6 +85,9 @@ final class TranscriberPipeline: @unchecked Sendable {
     func feed(_ buffer: AVAudioPCMBuffer) {
         let converted: AVAudioPCMBuffer? = lock.withLock {
             if stopped { return nil }
+            if audioStart == nil {
+                audioStart = VoiceClock.now() - Double(buffer.frameLength) / buffer.format.sampleRate
+            }
             if converter == nil || converter?.from != buffer.format {
                 converter = PCMStreamConverter(from: buffer.format, to: analyzerFormat)
             }

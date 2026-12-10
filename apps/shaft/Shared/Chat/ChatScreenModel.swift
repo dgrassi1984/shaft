@@ -123,6 +123,11 @@ final class ChatScreenModel {
     /// chat they chose meanwhile).
     var leaveEnded: (() -> Void)?
 
+    /// Close thread, from the chat's menu or the Mac's: it asks first, unless the operator turned that off.
+    func askToEnd() {
+        if CloseConfirmation.asks { confirmingEnd = true } else { Task { await endConfirmed() } }
+    }
+
     /// End it (§7.3), confirmed in the chat's own menu. An ended thread is no longer open: the screen moves to Main, as
     /// closing it from the sidebar does, rather than stay on the thread as an earlier chat (2026-12-04).
     func endConfirmed() async {

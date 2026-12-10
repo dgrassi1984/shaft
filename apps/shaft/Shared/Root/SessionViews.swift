@@ -493,10 +493,7 @@ struct InstancesList: View {
         .confirmationDialog(closeTitle, isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
                             titleVisibility: .visible) {
             Button("End it", role: .destructive) {
-                if let closing {
-                    // Where the screen is when the end comes back, not when it was asked: another chat chosen meanwhile stays.
-                    Task { if let next = await store.end(closing), selection == closing { selection = next } }
-                }
+                if let closing { end(closing) }
                 closing = nil
             }
             Button("Cancel", role: .cancel) { closing = nil }
@@ -742,16 +739,24 @@ struct InstancesList: View {
     /// The server closes it only while it is still empty; if something came in since the list was read, this asks.
     /// The thread on screen hands the screen to the instance's Main first: its row went from under an open swipe
     /// action otherwise, and the list crashed (UICollectionView "invalid number of items", 2026-11-25).
+    /// With Settings' "Ask before closing a thread" off, nothing asks.
     private func closeThread(_ name: String, _ id: String) {
         let tag = ChatSelection(name, .thread(id))
-        guard store.threads(name)?.threads.first(where: { $0.id == id })?.closeNeedsConfirmation == false else {
+        let empty = store.threads(name)?.threads.first(where: { $0.id == id })?.closeNeedsConfirmation == false
+        guard empty || !CloseConfirmation.asks else {
             closing = tag
             return
         }
         if selection == tag { selection = ChatSelection(name, store.defaultRef(name)) }
         Task {
-            if await !store.chat(name, .thread(id)).endIfEmpty() { closing = tag }
+            if empty, await store.chat(name, .thread(id)).endIfEmpty() { return }
+            if CloseConfirmation.asks { closing = tag } else { end(tag) }
         }
+    }
+
+    private func end(_ thread: ChatSelection) {
+        // Where the screen is when the end comes back, not when it was asked: another chat chosen meanwhile stays.
+        Task { if let next = await store.end(thread), selection == thread { selection = next } }
     }
 
     private func moveInstance(_ name: String, offset: Int?) {

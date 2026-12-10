@@ -125,6 +125,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var reminders: Bool?
     /// Whether it opens calendar event threads, nil on older servers.
     public var eventThreads: Bool?
+    /// Whether an event's thread shows only once it has written something there, nil on older servers.
+    public var eventThreadsQuiet: Bool?
     /// Whether it may see the operator's shared location, nil on older servers.
     public var location: Bool?
     /// The operator's Shortcuts it may run on the server Mac, nil on older servers.

@@ -303,6 +303,7 @@ extension View {
 /// The app itself: its version and privacy policy, and on the Mac its own updates (shown before pairing too).
 private struct GeneralPane: View {
     let session: SHAFTSession?
+    @AppStorage(CloseConfirmation.storageKey) private var confirmsClose = true
     #if os(macOS)
     @Environment(\.appUpdates) private var updates
     #endif
@@ -324,6 +325,15 @@ private struct GeneralPane: View {
                 // App Review asks for the privacy policy inside the app as well as on the listing.
                 Link("Privacy policy", destination: SettingsView.privacyPolicy)
                     .foregroundStyle(Color.brand)
+            }
+            .listRowBackground(Color.elevated)
+            Section {
+                Toggle("Ask before closing a thread", isOn: $confirmsClose)
+            } header: {
+                Text("Threads")
+            } footer: {
+                Text("Off, Close Thread ends it at once. It still writes up its journal, and the thread stays in Earlier chats.")
+                    .foregroundStyle(Color.textSecondary)
             }
             .listRowBackground(Color.elevated)
             #if os(macOS)
