@@ -24,7 +24,7 @@ enum MessagesReader {
     static let protocolVersion = 1
 
     static let maxFile = 100_000_000
-    static let maxRows = 20_000
+    static let maxRows = 1_000_000
 
     struct Failure: Error, Equatable {
         /// A stable word the server acts on; `message` is for people.
@@ -164,14 +164,15 @@ enum MessagesReader {
                 ? Failure(code: "needs-disk-access", message: "SHAFT has no Full Disk Access")
                 : Failure(code: "absent", message: "WhatsApp has no archive on this Mac")
         }
-        // With a write-ahead log the live archive is read through it. Without one, SQLite would have to create
-        // files beside the archive: `immutable` reads it as it is instead.
-        let log = (try? FileManager.default.attributesOfItem(atPath: store.path + "-wal"))?[.size] as? Int ?? 0
+        // While WhatsApp has the archive open its write-ahead log is there, and the archive is read through it, with
+        // SQLite's locks. Once WhatsApp has closed it there is none, and SQLite would have to create files beside the
+        // archive: `immutable` reads it as it is instead.
+        let live = FileManager.default.fileExists(atPath: store.path + "-wal")
         var uri = URLComponents()
         uri.scheme = "file"
         uri.path = store.path
         uri.queryItems = [URLQueryItem(name: "mode", value: "ro")]
-            + (log == 0 ? [URLQueryItem(name: "immutable", value: "1")] : [])
+            + (live ? [] : [URLQueryItem(name: "immutable", value: "1")])
         var db: OpaquePointer?
         defer { sqlite3_close_v2(db) }
         guard sqlite3_open_v2(uri.string ?? "", &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else {
@@ -232,25 +233,33 @@ enum MessagesReader {
 
     /// A media file by its path in the archive; anything that resolves outside the media folder does not exist.
     static func file(_ path: String, under folder: URL) throws -> Data {
-        let root = folder.resolvingSymlinksInPath().standardizedFileURL.path
-        let target = folder.appending(path: path).resolvingSymlinksInPath().standardizedFileURL
-        guard !path.isEmpty, target.path.hasPrefix(root + "/") else {
+        // Opened once, then asked where it really is and what it is: nothing can change between the check and the read.
+        func opened(_ url: URL) throws -> (file: FileHandle, path: String) {
+            let descriptor = open(url.path, O_RDONLY | O_NONBLOCK)
+            guard descriptor >= 0 else {
+                throw errno == EPERM || errno == EACCES
+                    ? Failure(code: "needs-disk-access", message: "SHAFT has no Full Disk Access")
+                    : Failure(code: "absent", message: "WhatsApp has not downloaded this file to this Mac")
+            }
+            let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            var real = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fcntl(descriptor, F_GETPATH, &real) == 0 else {
+                throw Failure(code: "failed", message: "the file's place could not be read")
+            }
+            return (file, String(decoding: real.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self))
+        }
+        guard !path.isEmpty else { throw Failure(code: "absent", message: "no such file in WhatsApp's media") }
+        let root = try opened(folder), target = try opened(folder.appending(path: path))
+        var facts = stat()
+        guard target.path.hasPrefix(root.path + "/"), fstat(target.file.fileDescriptor, &facts) == 0,
+              facts.st_mode & S_IFMT == S_IFREG else {
             throw Failure(code: "absent", message: "no such file in WhatsApp's media")
         }
-        do {
-            let values = try target.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-            guard values.isRegularFile == true else { throw Failure(code: "absent", message: "not a file") }
-            guard let size = values.fileSize, size <= maxFile else {
-                throw Failure(code: "too-large", message: "the file is larger than \(maxFile / 1_000_000) MB")
-            }
-            return try Data(contentsOf: target)
-        } catch let failure as Failure {
-            throw failure
-        } catch {
-            throw denied(error)
-                ? Failure(code: "needs-disk-access", message: "SHAFT has no Full Disk Access")
-                : Failure(code: "absent", message: "WhatsApp has not downloaded this file to this Mac")
+        guard facts.st_size <= maxFile, let data = try target.file.read(upToCount: maxFile) else {
+            if facts.st_size == 0 { return Data() }
+            throw Failure(code: "too-large", message: "the file is larger than \(maxFile / 1_000_000) MB")
         }
+        return data
     }
 
     // MARK: JSON

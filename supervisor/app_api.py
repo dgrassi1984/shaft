@@ -1957,8 +1957,9 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         if app not in ("signal", "whatsapp") or every == ("what" in data):
             raise Refusal(400, "bad_request", "messenger takes app (signal or whatsapp) and either what (a "
                                               "conversation's id) or all: true.")
+        from . import messengers
         what = "" if every else _text(data, "what", 100)
-        if what.startswith("-"):
+        if not every and not messengers.is_handle(f"{app}/{what}"):   # ids only: the command line is logged
             raise Refusal(400, "bad_request", "what is a conversation's id.")
         return [["messenger", n, action, app, "--all" if every else what]]
     if grant == "tailnet":   # one host:port (what), or on revoke without what every one

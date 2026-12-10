@@ -4040,7 +4040,7 @@ class Broker:
             found, c, mid = self._messenger_conversation(conversation)
             if mid is not None or (app and app != found.app):
                 raise ValueError("conversation must be a conversation handle (app/conversation) of the app named")
-            stores[found.app] = found, [c]
+            stores[found.app] = found, [c] if not kind or c.kind == kind else []
         else:
             for name in dict.fromkeys(g["app"] for g in self.messenger_grants()):
                 if app and name != app:
@@ -4056,8 +4056,10 @@ class Broker:
         rows = []
         for name, (found, cs) in stores.items():
             if listing:
-                rows += [(c.last or 0.0, name, int(hashlib.sha256(c.id.encode()).hexdigest()[:12], 16), c, None) for c in cs
-                         if not self.as_of or (c.last or 0) < self.as_of.timestamp()]
+                # A replay lists each conversation by its last message before the cycle, not by today's.
+                then = found.last_before([c.id for c in cs], self.as_of.timestamp()) if self.as_of and cs else None
+                rows += [(then[c.id] if then else c.last or 0.0, name, int(hashlib.sha256(c.id.encode()).hexdigest()[:12], 16),
+                          c, None) for c in cs if then is None or c.id in then]
             elif cs:
                 # Everything before the cursor in this app's own order: its id counts only in the cursor's app.
                 bound = None if start is None else (start[0], start[2] if name == start[1] else
@@ -4125,9 +4127,13 @@ class Broker:
         found, c, mid = self._messenger_conversation(id)
         if mid is None:
             raise ValueError("id must be a message handle (app/conversation/message)")
-        name, mime, data = found.file(self._messenger_message(found, c, mid), attachment)
-        rel = f"messenger/{found.app}/{c.id}/{mid}-{attachment_name(name)}"
-        if not self._messenger_dir_ignored(rel):
+        m = self._messenger_message(found, c, mid)
+        name, mime, data = found.file(m, attachment)
+        # Two files of one message can share a name: the number keeps them apart.
+        number = next((i for i, a in enumerate(m.attachments, 1) if str(attachment) == str(i)), None) \
+            or next(i for i, a in enumerate(m.attachments, 1) if a.name == attachment)
+        rel = f"messenger/{found.app}/{c.id}/{mid}-{number}-{attachment_name(name)}"
+        if not self._messenger_dir_ignored("messenger/x"):   # never the sender's file name on a command line
             raise RuntimeError(f"messenger/ is not ignored by git in your folder yet, so a download could be committed: "
                                f"the operator has to run `shaft update {self.name}` first")
         with core.messenger_lock(self.name):   # a revoke takes the same lock to delete the copies: none outlives it

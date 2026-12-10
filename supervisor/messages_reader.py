@@ -104,18 +104,21 @@ class _Reader:
     """One running reader, for one request at a time (the caller holds the lock)."""
 
     def __init__(self, path: Path):
-        child_in, self.to = os.pipe()
-        self.of, child_out = os.pipe()
-        self.path, self.mark, self.buffer = path, _mark(path), bytearray()
+        ends: list[int] = []
         try:
+            self.path, self.mark, self.buffer = path, _mark(path), bytearray()
+            ends += os.pipe()
+            ends += os.pipe()
+            child_in, self.to, self.of, child_out = ends
             self.pid = _spawn(path, [FLAG], child_in, child_out)
-        except BaseException:
-            os.close(self.to)
-            os.close(self.of)
+        except BaseException as e:
+            for fd in ends:
+                os.close(fd)
+            if isinstance(e, OSError):
+                raise ReaderError("failed", f"the messages reader did not start ({e.strerror})") from None
             raise
-        finally:
-            os.close(child_in)
-            os.close(child_out)
+        os.close(child_in)
+        os.close(child_out)
         os.set_blocking(self.to, False)
 
     def close(self) -> None:
@@ -167,6 +170,14 @@ def _mark(path: Path) -> tuple:
     return s.st_ino, s.st_mtime_ns, s.st_size
 
 
+def _changed(reader: _Reader, path: Path) -> bool:
+    """Whether SHAFT was updated since `reader` started (or is being updated now)."""
+    try:
+        return reader.path != path or reader.mark != _mark(path)
+    except OSError:
+        return True
+
+
 def close() -> None:
     """Stop the reader, if one runs."""
     global _reader
@@ -199,7 +210,7 @@ def call(operation: str, request: dict | None = None, timeout: float = TIMEOUT_S
     with _lock:
         _keep()
         for last in (False, True):
-            if _reader is not None and (_reader.path != path or _reader.mark != _mark(path)):   # SHAFT was updated
+            if _reader is not None and _changed(_reader, path):
                 _reader.close()
                 _reader = None
             fresh = _reader is None

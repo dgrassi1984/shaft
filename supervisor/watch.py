@@ -43,6 +43,7 @@ changes), never stops the pass, and never stops another grant or instance.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -300,7 +301,8 @@ def _messenger_grants(name: str) -> list[dict]:
 
 
 def _messenger(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> tuple[list[dict], dict]:
-    """New messages in the app's granted conversations, oldest first. The state after them: {account, mark}."""
+    """New messages in the app's granted conversations, oldest first. The state after them: {account, mark, chats: the
+    conversations watched}. One granted since the last pass is watched from now, as a new grant is everywhere else."""
     from dataclasses import replace
     from . import messengers
     app = g["account"]
@@ -309,7 +311,9 @@ def _messenger(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) 
     found = labels[app]
     names = {c.id: c for c in found.conversations() if messengers.ALL in g["chats"] or c.key in g["chats"]}
     mark = st.get("mark") if isinstance(st.get("mark"), int) else None
-    msgs, top = found.arrived(list(names), mark, messengers.recent(now))
+    before = set(st.get("chats") or [])
+    watched = [cid for cid, c in names.items() if messengers.ALL in before or c.key in before]
+    msgs, top = found.arrived(watched, mark, messengers.recent(now))
     if mark is None:
         core.log(f"watch: {name} messenger {app}: watching from now")
     elif top < mark:
@@ -318,8 +322,17 @@ def _messenger(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) 
     for m in msgs:
         text = m.text if len(m.text) <= CHAT_TEXT_CHARS else m.text[:CHAT_TEXT_CHARS - 1] + "…"
         rows.append({"handle": f"{app}/{m.conversation}/{m.id}", "app": app, "conversation": names[m.conversation].name,
-                     "own": m.own, "text": text, "sender": m.sender, "at": m.at, "line": messengers.line(replace(m, text=text))})
-    return rows, {"account": app, "mark": top}
+                     "own": m.own, "text": text, "sender": m.sender, "at": m.at, "line": messengers.line(replace(m, text=text)),
+                     "key": names[m.conversation].key})
+    return rows, {"account": app, "mark": top, "chats": sorted(g["chats"])}
+
+
+def _messenger_still(name: str, rows: list[dict]) -> list[dict]:
+    """`rows` of the conversations granted now (the caller holds core.messenger_lock until they are delivered): what was
+    revoked while the pass read is not delivered after the revoke has answered."""
+    from .messengers import ALL
+    held = {(g["app"], g["chat"]) for g in core.messenger_grants(name)}
+    return [r for r in rows if (r["app"], ALL) in held or (r["app"], r["key"]) in held]
 
 
 def _changes(name: str, kind: str, secrets: dict, now: datetime) -> tuple[list[dict], list]:
@@ -513,11 +526,13 @@ def _one(name: str, modes: dict[str, str], now: datetime, secrets: dict) -> None
             if modes[kind] == "off":
                 continue
             rows, commits = _changes(name, kind, secrets, now)
-            if rows:
-                file = _deliver(name, kind, rows, modes[kind], now)
-                # D9: the operator's own Chat messages are listed, never a reason to wake (nor kept for a later wake).
-                if modes[kind] == "wake" and not all(r.get("own") for r in rows):
-                    new.append((kind, file))
+            with core.messenger_lock(name) if kind == "messenger" and rows else contextlib.nullcontext():
+                rows = _messenger_still(name, rows) if kind == "messenger" else rows
+                if rows:
+                    file = _deliver(name, kind, rows, modes[kind], now)
+                    # D9: the operator's own Chat messages are listed, never a reason to wake (nor kept for a later wake).
+                    if modes[kind] == "wake" and not all(r.get("own") for r in rows):
+                        new.append((kind, file))
             for commit in commits:   # only now: a crash before this repeats the line next pass, never loses it
                 commit()
         if "wake" in modes.values():

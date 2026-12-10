@@ -77,6 +77,16 @@ def _page(raw: bytes, number: int, key: bytes, mac_key: bytes) -> bytes:
     return (_HEADER if number == 1 else b"") + aes_cbc_decrypt(key, iv, body, padding=False) + bytes(RESERVE)
 
 
+def _checksum(order: str, data: bytes, sums: tuple[int, int]) -> tuple[int, int]:
+    """SQLite's running checksum of a write-ahead log, over `data` in the byte order the log's header names."""
+    a, b = sums
+    words = struct.unpack(f"{order}{len(data) // 4}I", data)
+    for x, y in zip(words[::2], words[1::2]):
+        a = (a + x + b) & 0xFFFFFFFF
+        b = (b + y + a) & 0xFFFFFFFF
+    return a, b
+
+
 def _committed(wal: bytes) -> tuple[dict[int, bytes], int]:
     """(the newest committed encrypted copy of each page in the log, the database's size in pages after the last
     commit). Frames of an earlier log carry other salts; a transaction without its commit frame is not there yet."""
@@ -85,10 +95,17 @@ def _committed(wal: bytes) -> tuple[dict[int, bytes], int]:
     magic, _, size, _ = struct.unpack(">4I", wal[:16])
     if magic not in _WAL_MAGIC or size != PAGE:
         raise StoreError("Signal's write-ahead log has an unknown format")
+    order = ">" if magic & 1 else "<"
+    sums = _checksum(order, wal[:24], (0, 0))
+    if struct.pack(">2I", *sums) != wal[24:32]:
+        raise StoreError("Signal's write-ahead log does not check out")
     salts, pages, open_, total = wal[16:24], {}, {}, 0
     for at in range(32, len(wal) - 24 - PAGE + 1, 24 + PAGE):
         number, after = struct.unpack(">2I", wal[at:at + 8])
         if wal[at + 8:at + 16] != salts or number == 0:
+            break
+        sums = _checksum(order, wal[at:at + 8] + wal[at + 24:at + 24 + PAGE], sums)
+        if struct.pack(">2I", *sums) != wal[at + 16:at + 24]:     # SQLite ends the log here too
             break
         open_[number] = wal[at + 24:at + 24 + PAGE]
         if after:

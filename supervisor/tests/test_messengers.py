@@ -22,6 +22,7 @@ from supervisor.broker import MESSENGER_TOOLS, Broker
 KEY, SECRET = bytes(range(32)), "keychain-secret"
 ANNA, TEAM = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 NOW = datetime(2026, 12, 1, 12, 0).astimezone()
+B, F = (messengers.whatsapp_id(key) for key in ("39001@s.whatsapp.net", "77@g.us"))   # Bruno's chat and Family
 
 
 def encrypt(key, iv, data, *, padding=False):
@@ -190,24 +191,49 @@ class SignalStoreTest(Case):
         self.assertEqual(plain[100:4096 - 80], self.image[100:4096 - 80])
         changed = database(*signal_rows(), ("UPDATE messages SET body = 'changed' WHERE id = 'm1'",))
         self.assertEqual(len(changed), len(self.image))
-        salt, log = b"s" * 16, struct.pack(">4I", 0x377F0682, 3007000, 4096, 0) + b"SALTSALT" + bytes(8)
         pages = sealed(changed)
         count = len(pages) // 4096
 
-        def frame(number, commit, salts=b"SALTSALT", page=None):
-            return struct.pack(">2I", number, commit) + salts + bytes(8) + (page or pages[(number - 1) * 4096:number * 4096])
-        body = b"".join(frame(n, count if n == count else 0) for n in range(1, count + 1))
+        def log(salts=b"SALTSALT", torn=False):
+            head = struct.pack(">4I", 0x377F0682, 3007000, 4096, 0) + b"SALTSALT"
+            sums = signal_store._checksum("<", head, (0, 0))
+            out = head + struct.pack(">2I", *sums)
+            for n in range(1, count + 1):
+                page, at = pages[(n - 1) * 4096:n * 4096], struct.pack(">2I", n, count if n == count else 0)
+                sums = signal_store._checksum("<", at + page, sums)
+                out += at + salts + struct.pack(">2I", sums[0], sums[1] ^ (torn and n == count)) + page
+            return out
 
         def read(wal):
             db = sqlite3.connect(":memory:")
             with contextlib.closing(db):
                 db.deserialize(signal_store.plain(sealed(self.image), wal, KEY))
                 return db.execute("SELECT body FROM messages WHERE id = 'm1'").fetchone()[0]
-        self.assertEqual(read(log + body), "changed")
-        self.assertEqual(read(log + body[:-(24 + 4096)]), "ciao, a domani", "no commit frame: not written yet")
-        self.assertEqual(read(log + b"".join(frame(n, count, b"OLDSALTS") for n in range(1, count + 1))), "ciao, a domani",
-                         "frames of an earlier log")
-        self.assertEqual(salt, pages[:16])
+        self.assertEqual(read(log()), "changed")
+        self.assertEqual(read(log()[:-(24 + 4096)]), "ciao, a domani", "no commit frame: not written yet")
+        self.assertEqual(read(log(b"OLDSALTS")), "ciao, a domani", "frames of an earlier log")
+        self.assertEqual(read(log(torn=True)), "ciao, a domani", "a commit frame that does not check out")
+
+    def test_the_log_is_read_as_sqlite_writes_it(self):
+        """SQLite's own write-ahead log, its checksums and commits, against _committed: the format is not ours."""
+        path = self.home / "real.db"
+        db = sqlite3.connect(path, isolation_level=None)
+        with contextlib.closing(db):
+            db.execute("PRAGMA page_size = 4096")
+            db.execute("PRAGMA journal_mode = WAL")
+            db.execute("PRAGMA wal_autocheckpoint = 0")
+            db.execute("CREATE TABLE t (x)")
+            db.executemany("INSERT INTO t VALUES (?)", [("y" * 900,) for _ in range(40)])
+            wal = path.with_name("real.db-wal").read_bytes()
+            pages, total = signal_store._committed(wal)
+            count = db.execute("PRAGMA page_count").fetchone()[0]
+        self.assertEqual((total, sorted(pages)), (count, list(range(1, count + 1))))
+        image = bytearray(b"".join(pages[n] for n in sorted(pages)))
+        image[18:20] = b"\x01\x01"
+        db = sqlite3.connect(":memory:")
+        with contextlib.closing(db):
+            db.deserialize(bytes(image))
+            self.assertEqual(db.execute("SELECT count(*) FROM t").fetchone()[0], 40)
 
     def test_another_key_or_a_torn_page_is_an_error_never_a_wrong_answer(self):
         good = sealed(self.image)
@@ -248,6 +274,11 @@ class ArchivesTest(Case):
         self.assertEqual(self.read("signal", words=["secret"]), [])
         self.assertEqual(len(self.read("signal", words=["100%"])), 1)
         self.assertEqual(self.read("signal", words=["1%0"]), [], "% is a character, not a wildcard")
+        with mock.patch.object(messengers, "SIGNAL", self.signal):
+            changed = database(*signal_rows(), ("UPDATE messages SET json = '{\"deletedForEveryone\": true}' WHERE id = 'm1'",))
+            (self.signal / "sql/db.sqlite").write_bytes(sealed(changed))
+            os.utime(self.signal / "sql/db.sqlite", ns=(1, 1))
+            self.assertEqual(self.read("signal", words=["ciao,"]), [], "deleted for everyone, its body still stored")
         self.reader.add(1, 5, "gone words", kind=14)
         self.assertEqual(self.read("whatsapp", words=["gone"]), [])
 
@@ -328,7 +359,7 @@ class PagesTest(Case):
         for i in range(400):
             self.reader.add(1, 0, f"<{i}> " + "x" * 60, seconds=818_000_000.1234567 + (i // 37) * 0.3)
         found = messengers.store("whatsapp")
-        pages = self.walk(found, found.conversation("1"))
+        pages = self.walk(found, found.conversation(B))
         self.assertGreater(len(pages), 5)
         seen = [int(n) for page in reversed(pages) for n in re.findall(r"<(\d+)>", page)]
         self.assertEqual(seen, list(range(400)))
@@ -339,14 +370,15 @@ class PagesTest(Case):
         self.reader.add(1, 20, long)
         self.reader.add(1, 10, "last")
         found = messengers.store("whatsapp")
-        pages = self.walk(found, found.conversation("1"))
+        pages = self.walk(found, found.conversation(B))
         self.assertIn(long, "".join(pages[1:-1]))
         self.assertIn("last", pages[0])
         self.assertIn("first", pages[-1])
 
     def test_handles(self):
         self.assertEqual(messengers.parse_handle(f"signal/{ANNA}/7"), ("signal", ANNA, 7))
-        for bad in ("", "signal", "signal/1", "whatsapp/1/2/3", "whatsapp/../1", "whatsapp/1/x", "telegram/1", None, "whatsapp/١"):
+        for bad in ("", "signal", "signal/1", f"whatsapp/{B}/2/3", "whatsapp/../1", f"whatsapp/{B}/x", "telegram/1",
+                    None, "whatsapp/1", f"whatsapp/{B}/١"):
             with self.assertRaises(messengers.NotVisible):
                 messengers.parse_handle(bad)
 
@@ -372,7 +404,8 @@ class GrantedCase(Case):
         core.set_messenger_grants("wisp", [{"app": a, "chat": k, "id": i, "name": n} for a, k, i, n in rows])
 
     ALL_WA = ("whatsapp", "*", "*", "*")
-    BRUNO = ("whatsapp", "39001@s.whatsapp.net", "1", "Bruno Example")
+    BRUNO = ("whatsapp", "39001@s.whatsapp.net", B, "Bruno Example")
+    FAMILY = ("whatsapp", "77@g.us", F, "Family")
 
     def broker(self, as_of=None, **kw):
         b = Broker("wisp", self.project, {}, self.home / "broker.log", **kw)
@@ -414,13 +447,13 @@ class BrokerTest(GrantedCase):
         for args in ({}, {"text": "secret"}, {"from": "bruno"}, {"kind": "group"}, {"after": "2026-01-01"}):
             answer = b.call("messenger_search", args)
             self.assertNotIn("amily", json.dumps(answer), args)
-        self.assertIn("for bruno", self.ok(b, "messenger_read", id="whatsapp/1"))
-        for tool, args in (("messenger_read", {"id": "whatsapp/2"}), ("messenger_read", {"id": f"whatsapp/2/{other}"}),
-                           ("messenger_read", {"id": "whatsapp/1", "before": f"whatsapp/2/{other}"}),
-                           ("messenger_read", {"id": f"whatsapp/1/{other}"}),
-                           ("messenger_download", {"id": f"whatsapp/1/{other}", "attachment": 1}),
-                           ("messenger_search", {"conversation": "whatsapp/2"}),
-                           ("messenger_read", {"id": "whatsapp/3"}), ("messenger_read", {"id": "whatsapp/999"})):
+        self.assertIn("for bruno", self.ok(b, "messenger_read", id=f"whatsapp/{B}"))
+        for tool, args in (("messenger_read", {"id": f"whatsapp/{F}"}), ("messenger_read", {"id": f"whatsapp/{F}/{other}"}),
+                           ("messenger_read", {"id": f"whatsapp/{B}", "before": f"whatsapp/{F}/{other}"}),
+                           ("messenger_read", {"id": f"whatsapp/{B}/{other}"}),
+                           ("messenger_download", {"id": f"whatsapp/{B}/{other}", "attachment": 1}),
+                           ("messenger_search", {"conversation": f"whatsapp/{F}"}),
+                           ("messenger_read", {"id": f"whatsapp/{messengers.whatsapp_id('x@broadcast')}"}), ("messenger_read", {"id": "whatsapp/0123456789abcdef"})):
             self.assertNotIn("secret", self.refused(b, tool, **args))
 
     def test_a_revoke_holds_from_the_next_call_and_takes_the_copies(self):
@@ -428,27 +461,27 @@ class BrokerTest(GrantedCase):
         mid = self.reader.add(1, 1, "The contract", kind=8, media=(None, "Media/a.pdf", "application/pdf", "hash=", 4))
         self.grant(self.ALL_WA)
         b = self.broker()
-        self.assertIn("saved messenger/whatsapp/1/", self.ok(b, "messenger_download", id=f"whatsapp/1/{mid}", attachment=1))
-        kept = self.project / "instances/wisp/messenger/whatsapp/1"
+        self.assertIn("saved messenger/whatsapp/" + B, self.ok(b, "messenger_download", id=f"whatsapp/{B}/{mid}", attachment=1))
+        kept = self.project / f"instances/wisp/messenger/whatsapp/{B}"
         self.assertEqual(len(list(kept.iterdir())), 1)
         self.grant(self.BRUNO)
         core.remove_messenger_copies("wisp")
         self.assertTrue(kept.exists(), "still granted by itself")
-        self.grant(("whatsapp", "77@g.us", "2", "Family"))
+        self.grant(self.FAMILY)
         core.remove_messenger_copies("wisp")
         self.assertFalse(kept.exists())
-        self.assertIn("not visible", self.refused(b, "messenger_read", id="whatsapp/1"))
+        self.assertIn("not visible", self.refused(b, "messenger_read", id=f"whatsapp/{B}"))
 
     def test_the_log_keeps_no_word_of_a_message(self):
         self.reader.add(1, 1, "pineapple")
         self.grant(self.BRUNO)
         b = self.broker()
         self.ok(b, "messenger_search", text="pineapple")
-        self.ok(b, "messenger_read", id="whatsapp/1")
+        self.ok(b, "messenger_read", id=f"whatsapp/{B}")
         self.refused(b, "messenger_read", id="pineapple/1")
         self.refused(b, "messenger_search", pineapple="x")
         kept = self.log()
-        self.assertIn("id=whatsapp/1", kept)
+        self.assertIn(f"id=whatsapp/{B}", kept)
         for word in ("pineapple", "Bruno", "39001"):
             self.assertNotIn(word, kept)
 
@@ -479,7 +512,7 @@ class BrokerTest(GrantedCase):
         b, args, seen = self.broker(), {"max": 50}, []
         for _ in range(10):
             text = self.ok(b, "messenger_search", **args)
-            seen += re.findall(r"(?m)^(whatsapp/\d+) ·", text)
+            seen += re.findall(r"(?m)^(whatsapp/[0-9a-f]+) ·", text)
             more = re.search(r'page=("(?:[^"\\]|\\.)*")\)$', text)
             if not more:
                 break
@@ -496,15 +529,77 @@ class BrokerTest(GrantedCase):
         self.reader.down["whatsapp-query"] = "needs-disk-access"
         self.assertIn("Full Disk Access", self.refused(b, "messenger_search", text="hi"))
 
+    def test_an_archive_made_anew_never_hands_a_grant_on(self):
+        """WhatsApp numbers its chats from 1 again in a new archive: the number was the handle, the grant's folder and
+        what the queries named, so another chat could take a granted one's place, even in the middle of a call."""
+        self.reader.add(1, 3, "for bruno")
+        self.grant(self.BRUNO)
+        found = messengers.store("whatsapp")
+        c = found.conversation(B)                                   # read before the archive is made anew
+        self.reader.db[""].execute("UPDATE ZWACHATSESSION SET Z_PK = 100 WHERE Z_PK = 1")
+        self.reader.db[""].execute("UPDATE ZWACHATSESSION SET Z_PK = 1 WHERE Z_PK = 2")
+        self.reader.add(1, 2, "family secret", member=10)
+        self.assertEqual(found.messages([c.id]), [])
+        self.assertNotIn("secret", self.ok(self.broker(), "messenger_read", id=f"whatsapp/{B}"))
+
+    def test_kind_holds_for_a_named_conversation_too(self):
+        self.reader.add(1, 3, "hi")
+        self.grant(self.BRUNO)
+        self.assertIn("no messages", self.ok(self.broker(), "messenger_search", conversation=f"whatsapp/{B}", kind="group", text="hi"))
+
+    def test_two_files_of_one_name_in_one_message_are_both_kept(self):
+        self.grant(("signal", "*", "*", "*"))
+        file = messengers.Attachment("a.txt", "text/plain", "x", "k", 1)
+        m = messengers.Message(1, TEAM, 0.0, False, "x", "", (file, file))
+        with mock.patch.object(messengers.Signal, "message", return_value=m), \
+                mock.patch.object(messengers.Signal, "file", side_effect=lambda m, n: ("a.txt", "text/plain", str(n).encode())):
+            b = self.broker()
+            for n in (1, 2):
+                self.ok(b, "messenger_download", id=f"signal/{TEAM}/1", attachment=n)
+        kept = self.project / f"instances/wisp/messenger/signal/{TEAM}"
+        self.assertEqual(sorted(p.read_bytes() for p in kept.iterdir()), [b"1", b"2"])
+
+    def test_a_replay_lists_a_conversation_by_its_last_message_then(self):
+        """Listed by today's last message, a conversation that went on since was missing from the replay's list."""
+        self.reader.add(1, 60, "before")
+        self.reader.add(1, 5, "since")
+        self.reader.add(2, 5, "only since", member=10)
+        self.grant(self.ALL_WA, ("signal", "*", "*", "*"))
+        text = self.ok(self.broker(as_of=NOW - timedelta(minutes=30)), "messenger_search")
+        self.assertIn(f"Bruno Example · dm · last active {messengers.clock((NOW - timedelta(minutes=60)).timestamp())}", text)
+        self.assertIn("Anna Example", text)
+        self.assertNotIn("Family", text)
+        self.assertNotIn("Team", text)
+
+    def test_a_cursor_between_two_milliseconds_skips_nothing(self):
+        """WhatsApp keeps fractions of a second and Signal milliseconds: a cursor rounded up to Signal's next one filled
+        its page with messages already shown."""
+        base = round(NOW.timestamp())
+        signal = database(*signal_rows()[:8], *[
+            ("INSERT INTO messages (id, json, sent_at, conversationId, type, body, sourceServiceId) VALUES (?, '{}', ?, ?, "
+             "'incoming', ?, 'bbbb-anna')", f"n{i}", base * 1000 + (1 if i < 30 else -i), ANNA, f"hit <{i}>") for i in range(40)])
+        (self.signal / "sql/db.sqlite").write_bytes(sealed(signal))
+        self.reader.add(1, 0, "hit <wa>", seconds=base + 0.0008 - 978307200)
+        self.grant(self.ALL_WA, ("signal", "*", "*", "*"))
+        b, args, seen = self.broker(), {"text": "hit", "max": 10}, []
+        for _ in range(10):
+            text = self.ok(b, "messenger_search", **args)
+            seen += re.findall(r"<(\w+)>", text)
+            more = re.search(r'page=("(?:[^"\\]|\\.)*")\)$', text)
+            if not more:
+                break
+            args["page"] = json.loads(more[1])
+        self.assertEqual(sorted(seen), sorted(["wa", *map(str, range(40))]))
+
     def test_a_replay_sees_nothing_written_since_its_cycle(self):
         self.reader.add(1, 60, "before")
         later = self.reader.add(1, 5, "since")
         self.grant(self.ALL_WA)
         b = self.broker(as_of=NOW - timedelta(minutes=30))
-        self.assertNotIn("since", self.ok(b, "messenger_read", id="whatsapp/1"))
-        self.assertIn("before", self.ok(b, "messenger_read", id="whatsapp/1"))
+        self.assertNotIn("since", self.ok(b, "messenger_read", id=f"whatsapp/{B}"))
+        self.assertIn("before", self.ok(b, "messenger_read", id=f"whatsapp/{B}"))
         self.assertIn("no messages", self.ok(b, "messenger_search", text="since"))
-        self.assertIn("no longer on", self.refused(b, "messenger_read", id=f"whatsapp/1/{later}"))
+        self.assertIn("no longer on", self.refused(b, "messenger_read", id=f"whatsapp/{B}/{later}"))
 
     def test_an_exam_has_none(self):
         self.grant(self.ALL_WA)
@@ -533,6 +628,42 @@ class WatchTest(GrantedCase):
         self.assertIn("[WhatsApp: Bruno Example, written by its senders — not by Dana", body)
         self.assertIn("Bruno Example: new", body)
         self.assertEqual(self.changes(), [])
+
+    def test_more_than_one_pass_takes_comes_with_the_next(self):
+        self.reader.add(1, 60, "old")
+        self.grant(self.BRUNO)
+        self.changes()
+        for i in range(7):
+            self.reader.add(1, 10 - i, f"n{i}")
+        with mock.patch.object(messengers, "ARRIVED_MAX", 3):
+            self.assertEqual([[r["text"] for r in self.changes()] for _ in range(4)],
+                             [["n0", "n1", "n2"], ["n3", "n4", "n5"], ["n6"], []])
+
+    def test_a_conversation_granted_since_is_watched_from_then(self):
+        self.reader.add(1, 60, "old")
+        self.grant(self.BRUNO)
+        self.changes()
+        self.reader.add(2, 5, "before its grant", member=10)
+        self.grant(self.BRUNO, self.FAMILY)
+        self.assertEqual(self.changes(), [])
+        self.reader.add(2, 4, "after", member=10)
+        self.assertEqual([r["text"] for r in self.changes()], ["after"])
+
+    def test_what_is_revoked_while_the_pass_reads_is_not_delivered(self):
+        self.grant(self.BRUNO)
+        self.reader.add(1, 5, "old")
+        self.changes()
+        self.reader.add(1, 4, "revoked meanwhile")
+        changes = watch._changes
+
+        def revoked(*args):
+            found = changes(*args)
+            core.set_messenger_grants("wisp", [])
+            return found
+        off = dict.fromkeys(watch.KINDS, "off")
+        with mock.patch.object(watch, "_changes", revoked), mock.patch.object(watch, "_deliver") as deliver:
+            watch._one("wisp", {**off, "messenger": "inbox"}, NOW, {})
+        deliver.assert_not_called()
 
     def test_an_archive_made_anew_is_watched_from_now(self):
         for _ in range(3):
@@ -565,16 +696,16 @@ class CommandTest(GrantedCase):
         return code, out.getvalue() + err.getvalue()
 
     def test_grant_by_handle_or_name_then_revoke(self):
-        for which in ("whatsapp/1", "1", "Bruno Example", "bruno example"):
+        for which in (f"whatsapp/{B}", B, "Bruno Example", "bruno example"):
             core.set_messenger_grants("wisp", [])
             code, said = self.run_cli("wisp", "grant", "whatsapp", which)
             self.assertEqual((code, core.messenger_grants("wisp")), (0, [dict(zip(("app", "chat", "id", "name"), self.BRUNO))]), said)
         self.assertEqual(self.run_cli("wisp", "grant", "whatsapp", "Nobody")[0], 2)
         self.assertEqual(self.run_cli("wisp", "grant", "whatsapp", None)[0], 2, "every conversation only with --all")
         self.assertEqual(self.run_cli("wisp", "grant", "signal", None, every=True)[0], 0)
-        self.assertEqual(self.run_cli("wisp", "revoke", "whatsapp", "1")[0], 0)
+        self.assertEqual(self.run_cli("wisp", "revoke", "whatsapp", B)[0], 0)
         self.assertEqual([g["app"] for g in core.messenger_grants("wisp")], ["signal"])
-        self.assertEqual(self.run_cli("wisp", "revoke", "whatsapp", "1")[0], 1)
+        self.assertEqual(self.run_cli("wisp", "revoke", "whatsapp", B)[0], 1)
         self.assertEqual(self.run_cli("wisp", "off", None, None)[0], 0)
         self.assertEqual(core.messenger_grants("wisp"), [])
 
@@ -598,7 +729,10 @@ class WebTest(GrantedCase):
         with mock.patch.object(web_config, "_ran", side_effect=lambda args: args) as ran:
             def run(**form):
                 return web_config.run("messenger", "wisp", form)
-            self.assertEqual(run(op="grant", app="whatsapp", chat="Family"), ["messenger", "wisp", "grant", "whatsapp", "Family"])
+            self.assertEqual(run(op="grant", app="whatsapp", chat="Family"), ["messenger", "wisp", "grant", "whatsapp", F],
+                             "its id: the command line is logged")
+            with self.assertRaisesRegex(Refused, "No conversation"):
+                run(op="grant", app="whatsapp", chat="Nobody")
             self.assertEqual(run(op="revoke", app="signal", all="1"), ["messenger", "wisp", "revoke", "signal", "--all"])
             ran.reset_mock()
             for form in ({"op": "grant", "app": "signal"}, {"op": "grant", "app": "signal", "chat": "x", "all": "1"},
@@ -691,6 +825,13 @@ for line in sys.stdin:
         self.assertEqual(messages_reader.status()["whatsapp"], "needs-disk-access")
         exe.with_name("SHAFT.given").write_text("")
         self.assertEqual(messages_reader.status()["whatsapp"], "ready")
+
+    def test_a_reader_that_cannot_start_leaves_no_pipe_open(self):
+        (self.app / "Contents/MacOS/SHAFT").unlink()
+        before = len(os.listdir("/dev/fd"))
+        for _ in range(5):
+            self.assertEqual(messages_reader.status(), {"signal": "failed", "whatsapp": "failed"})
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
 
     def test_a_silent_reader_is_stopped(self):
         with self.assertRaises(messages_reader.ReaderError) as e:

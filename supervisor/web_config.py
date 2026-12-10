@@ -167,7 +167,7 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         every = form.get("all") == "1"
         if op not in ("grant", "revoke") or app not in ("signal", "whatsapp") or every == bool(chat) or chat.startswith("-"):
             raise Refused("messenger grant or revoke needs an app, and one conversation or all of them")
-        return _ran(["messenger", name, op, app] + (["--all"] if every else [chat]))
+        return _ran(["messenger", name, op, app] + (["--all"] if every else [_messenger_id(name, op, app, chat)]))
 
     if verb in ("mail", "calendar"):
         op = form.get("op", "")
@@ -966,6 +966,24 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
     personal_panel = h('<section class="panel"><h2>Personal</h2>{blocks}</section>',
                        blocks=join(_grant_block(f"access-personal-{key}", *part) for key, part in personal.items()))
     return join([first, _google_access(n, a), personal_panel, last])
+
+
+def _messenger_id(name: str, op: str, app: str, chat: str) -> str:
+    """The id of the conversation the form names, by id or exact name. The command line that runs the grant is logged: a
+    person's name or number never goes on it."""
+    from . import messengers
+    from .core import messenger_grants
+    if op == "revoke":
+        found = {g["id"] for g in messenger_grants(name) if g["app"] == app and chat in (g["id"], g["name"])}
+    else:
+        try:
+            found = {c.id for c in messengers.store(app).conversations() if chat in (c.id, c.name)}
+        except (messengers.ReaderError, messengers.StoreError) as e:
+            raise Refused(str(e)) from None
+    if len(found) != 1:
+        raise Refused(f"{len(found) or 'No'} conversation{'' if len(found) == 1 else 's'} with that exact name in "
+                      f"{messengers.APPS[app]}" + (": choose it in the SHAFT app" if found else ""))
+    return found.pop()
 
 
 def _messengers(name: str) -> list[dict]:

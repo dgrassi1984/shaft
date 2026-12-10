@@ -693,9 +693,10 @@ class AccessTest(SetupTest):
         return fake
 
     def test_a_messenger_grant_is_one_conversation_or_every_one(self):
+        from supervisor.tests.test_messengers import B
         self.messengers()
-        for body, want in (({"action": "grant", "what": "1"}, ["grant", "whatsapp", "1"]),
-                           ({"action": "revoke", "what": "1"}, ["revoke", "whatsapp", "1"]),
+        for body, want in (({"action": "grant", "what": B}, ["grant", "whatsapp", B]),
+                           ({"action": "revoke", "what": B}, ["revoke", "whatsapp", B]),
                            ({"action": "grant", "all": True}, ["grant", "whatsapp", "--all"])):
             self.calls.clear()
             r = self.grant(grant="messenger", app="whatsapp", **body)
@@ -704,17 +705,18 @@ class AccessTest(SetupTest):
         shown = self.get("/app/v1/access/wisp")["messengers"][1]
         self.assertEqual((shown["state"], shown["problem"], shown["all"], shown["chats"]), ("ready", None, True, []))
         self.calls.clear()
-        for body in ({"app": "whatsapp"}, {"app": "whatsapp", "what": "1", "all": True}, {"app": "telegram", "what": "1"},
-                     {"what": "1"}, {"app": "whatsapp", "what": "--all"}, {"app": "whatsapp", "all": False}):
+        for body in ({"app": "whatsapp"}, {"app": "whatsapp", "what": B, "all": True}, {"app": "telegram", "what": "1"},
+                     {"what": B}, {"app": "whatsapp", "what": "--all"}, {"app": "whatsapp", "what": "Bruno Example"}, {"app": "whatsapp", "all": False}):
             with self.subTest(body=body):
                 self.error(self.grant(grant="messenger", action="grant", **body), 400, "bad_request")
         self.assertEqual(self.calls, [])
 
     def test_the_conversations_a_grant_may_name_carry_no_number(self):
+        from supervisor.tests.test_messengers import B, F
         fake = self.messengers()
         r = self.api("/app/v1/messengers/whatsapp/chats")
         self.assertEqual([(c["id"], c["name"], c["kind"]) for c in json.loads(r.body)["chats"]],
-                         [("1", "Bruno Example", "dm"), ("2", "Family", "group")])
+                         [(B, "Bruno Example", "dm"), (F, "Family", "group")])
         self.assertNotIn(b"39001", r.body)
         fake.down["whatsapp-query"] = "needs-disk-access"
         err = self.error(self.api("/app/v1/messengers/whatsapp/chats"), 409, "refused")
