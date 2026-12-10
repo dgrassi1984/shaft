@@ -7,6 +7,7 @@ struct ServerSection: View {
     #if os(macOS)
     @Environment(\.serverUpdater) private var updater
     @Environment(\.phoneAccess) private var phoneAccess
+    @Environment(\.macMailbox) private var macMailbox
     #endif
 
     var body: some View {
@@ -26,6 +27,7 @@ struct ServerSection: View {
             #if os(macOS)
             if let updater { UpdateServerRows(updater: updater) }
             if let phoneAccess { PhoneAccessRows(access: phoneAccess) }
+            if let macMailbox, macMailbox.available { WatchMailboxRow(mailbox: macMailbox) }
             #endif
         } header: { Text("Services") } footer: {
             Text("These restart a service for all instances.").foregroundStyle(Color.textSecondary)

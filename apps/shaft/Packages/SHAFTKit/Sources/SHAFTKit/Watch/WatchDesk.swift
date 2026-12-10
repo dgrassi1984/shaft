@@ -1,0 +1,71 @@
+import Foundation
+
+/// Handles a watch request using the paired app's server connection.
+public enum WatchDesk {
+    @MainActor
+    public static func handle(
+        _ request: WatchRequest, client: APIClient, language: (String) -> VoiceLanguage,
+        answer: (WatchAnswer) -> Void
+    ) async -> WatchReplyPayload? {
+        await handle(request, client: client, language: language, mailboxKeyID: nil, answer: answer)
+    }
+
+    @MainActor
+    static func handle(
+        _ request: WatchRequest, client: APIClient, language: (String) -> VoiceLanguage,
+        mailboxKeyID: String?, answer: (WatchAnswer) -> Void
+    ) async -> WatchReplyPayload? {
+        switch request {
+        case .instances:
+            do {
+                guard case .value(let list, _) = try await client.instances() else {
+                    answer(.failed("The server sent no instance list."))
+                    return nil
+                }
+                answer(WatchAnswer(instances: list.instances.map(\.name)))
+            } catch {
+                answer(.failed(WatchTurn.describe(error)))
+            }
+        case .send(let instance, let text, let mid):
+            let sent: SendResponse
+            do {
+                sent = try await WatchTurn.send(text, mid: mid, to: instance, client: client, mailboxKeyID: mailboxKeyID)
+            } catch {
+                answer(.failed(WatchTurn.describe(error)))
+                return nil
+            }
+            answer(WatchAnswer(said: sent.said))
+            let fallback = language(instance)
+            do {
+                if let reply = try await WatchTurn.reply(to: mid, in: instance, chat: sent.chat,
+                                                          client: client, fallback: fallback) {
+                    return reply
+                }
+                return failure("\(instance) wrote no reply.", instance: instance, mid: mid, language: fallback)
+            } catch {
+                return failure(WatchTurn.describe(error), instance: instance, mid: mid, language: language(instance))
+            }
+        case .latestTurn(let instance, let mid):
+            do {
+                answer(WatchAnswer(reply: try await WatchTurn.reply(to: mid, in: instance, chat: nil,
+                                                                    client: client, fallback: language(instance))))
+            } catch {
+                answer(.failed(WatchTurn.describe(error)))
+            }
+        case .latest(let instance):
+            do {
+                let reply = try await WatchTurn.latest(instance, client: client, fallback: language(instance))
+                answer(WatchAnswer(reply: reply))
+            } catch {
+                answer(.failed(WatchTurn.describe(error)))
+            }
+        }
+        return nil
+    }
+
+    private static func failure(_ message: String, instance: String, mid: String,
+                                language: VoiceLanguage) -> WatchReplyPayload {
+        WatchReplyPayload(instance: instance, mid: mid, text: "", spoken: [], language: language.bcp47,
+                          voice: nil, failure: message)
+    }
+}

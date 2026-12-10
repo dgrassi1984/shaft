@@ -105,7 +105,7 @@ ent_of() {
   local tmp rc=0 val
   tmp=$(mktemp)
   codesign -d --entitlements :- "$1" >"$tmp" 2>/dev/null || { rm -f "$tmp"; die "codesign cannot read the entitlements of $1."; }
-  val=$(plist_value "$tmp" "${2//./\\.}") || rc=$?
+  val=$(plist_value "$tmp" "${2//./\\.}${3:+.$3}") || rc=$?
   rm -f "$tmp"
   case $rc in 0) echo "$val" ;; 3) echo absent ;; *) die "cannot read entitlement $2 of $1 (see message above)." ;; esac
 }
@@ -363,7 +363,7 @@ found_profiles=0
 for d in "${profile_dirs[@]}"; do
   [ -d "$d" ] && found_profiles=$((found_profiles + $(find "$d" -name '*.provisionprofile' 2>/dev/null | wc -l)))
 done
-echo "local macOS provisioning profiles: $found_profiles (Xcode adds the Developer ID ones at export; checked after export)"
+echo "local macOS provisioning profiles: $found_profiles (manually managed Developer ID ones are used when every bundle has one; else Xcode adds its own at export; checked after export)"
 
 if [ -n "${notary_auth[0]:-}" ]; then
   if [ "$dry" -eq 1 ]; then
@@ -412,11 +412,11 @@ fi
 
 step "Archive (Release)"
 if [ "$dry" -eq 1 ]; then
-  echo "[dry-run] would run: xcodebuild -project $app_dir/SHAFT.xcodeproj -scheme $scheme -configuration Release -destination generic/platform=macOS -archivePath $archive -derivedDataPath $out/dd -allowProvisioningUpdates DEVELOPMENT_TEAM=$team SHAFT_APS_ENVIRONMENT=production SHAFT_UPDATE_FEED=$feed_url archive"
+  echo "[dry-run] would run: xcodebuild -project $app_dir/SHAFT.xcodeproj -scheme $scheme -configuration Release -destination generic/platform=macOS -archivePath $archive -derivedDataPath $out/dd -allowProvisioningUpdates DEVELOPMENT_TEAM=$team SHAFT_APS_ENVIRONMENT=production SHAFT_ICLOUD_ENVIRONMENT=Production SHAFT_UPDATE_FEED=$feed_url archive"
 else
   xcodebuild -project "$app_dir/SHAFT.xcodeproj" -scheme "$scheme" -configuration Release \
     -destination 'generic/platform=macOS' -archivePath "$archive" -derivedDataPath "$out/dd" \
-    -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" SHAFT_APS_ENVIRONMENT=production SHAFT_UPDATE_FEED="$feed_url" archive
+    -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" SHAFT_APS_ENVIRONMENT=production SHAFT_ICLOUD_ENVIRONMENT=Production SHAFT_UPDATE_FEED="$feed_url" archive
 fi
 
 sparkle_bin="$out/dd/SourcePackages/artifacts/sparkle/Sparkle/bin"
@@ -436,10 +436,54 @@ else
     die "Sparkle signing public key '$public_key' differs from archived SUPublicEDKey '$archived_key'; shipping it would strand every installed copy."
 fi
 
+# Xcode alone can't make a Developer ID profile with the iCloud container unless an account is signed in to it, so
+# manually managed Developer ID profiles (README.md "Release a signed build") win when each bundle has one that carries
+# the entitlements it was archived with. Prints the plist's provisioningProfiles, nothing when one is missing.
+developer_id_profiles() {
+  python3 - "$archive/Products/Applications/SHAFT.app" "$team" "${profile_dirs[@]}" <<'PYCODE'
+import plistlib, subprocess, sys
+from datetime import datetime, timezone
+from pathlib import Path
+from xml.sax.saxutils import escape
+app, team, dirs = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+needed = {}
+for bundle in (app, app / 'Contents/PlugIns/NotificationService.appex'):
+    name = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())['CFBundleIdentifier']
+    raw = subprocess.check_output(['codesign', '-d', '--entitlements', ':-', str(bundle)], stderr=subprocess.DEVNULL)
+    needed[name] = {k: v for k, v in (plistlib.loads(raw) if raw else {}).items()
+                    if k == 'com.apple.developer.aps-environment' or k.startswith('com.apple.developer.icloud-')}
+now = datetime.now(timezone.utc).replace(tzinfo=None)
+best = {}
+for path in (p for d in dirs for p in Path(d).glob('*.provisionprofile')):
+    raw = subprocess.run(['security', 'cms', '-D', '-i', str(path)], capture_output=True).stdout
+    if not raw:
+        continue
+    profile = plistlib.loads(raw)
+    has = profile.get('Entitlements', {})
+    bundle = has.get('com.apple.application-identifier', '').removeprefix(team + '.')
+    if (not profile.get('ProvisionsAllDevices') or profile.get('IsXcodeManaged') or profile['ExpirationDate'] <= now
+            or bundle not in needed or any(k not in has for k in needed[bundle])
+            or not set(needed[bundle].get('com.apple.developer.icloud-container-identifiers', []))
+            <= set(has.get('com.apple.developer.icloud-container-identifiers', []))):
+        continue
+    if bundle not in best or profile['ExpirationDate'] > best[bundle][0]:
+        best[bundle] = (profile['ExpirationDate'], profile['Name'])
+if set(best) == set(needed):
+    print(''.join(f'<key>{escape(b)}</key><string>{escape(n)}</string>' for b, (_, n) in sorted(best.items())))
+PYCODE
+}
+
 step "Export with Developer ID signing"
 if [ "$dry" -eq 1 ]; then
-  echo "[dry-run] would write $export_plist: method developer-id, teamID $team, signingStyle automatic, signingCertificate 'Developer ID Application'"
+  echo "[dry-run] would write $export_plist: method developer-id, teamID $team, signingStyle manual with the installed Developer ID profiles (automatic when a bundle has none), signingCertificate 'Developer ID Application'"
 else
+  style=automatic
+  chosen=$(developer_id_profiles) || die "could not read the installed provisioning profiles."
+  if [ -n "$chosen" ]; then
+    style=manual
+    chosen="<key>provisioningProfiles</key><dict>$chosen</dict>"
+  fi
+  echo "Signing style: $style"
   cat >"$export_plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -447,8 +491,9 @@ else
 <dict>
   <key>method</key><string>developer-id</string>
   <key>teamID</key><string>$team</string>
-  <key>signingStyle</key><string>automatic</string>
+  <key>signingStyle</key><string>$style</string>
   <key>signingCertificate</key><string>Developer ID Application</string>
+  $chosen
 </dict>
 </plist>
 PLIST
@@ -462,7 +507,7 @@ if [ "$dry" -eq 1 ]; then
 [dry-run] would run: codesign --verify --deep --strict --verbose=2 $app
 [dry-run] would require: codesign -d --entitlements :- $app  has NO com.apple.security.app-sandbox
 [dry-run] would require: codesign -d --entitlements :- $appex  has com.apple.security.app-sandbox = true
-[dry-run] would require: app signed entitlement com.apple.developer.aps-environment = production
+[dry-run] would require: app signed production push and CloudKit entitlements
 [dry-run] would require: embedded.provisionprofile in the app and the extension, app profile with aps-environment production
 [dry-run] would require: codesign -dvv shows 'Authority=Developer ID Application' and flags runtime (hardened) on both
 [dry-run] would require: plist_value $app/Contents/Info.plist SUFeedURL equals $feed_url, SUPublicEDKey non-empty, SUVerifyUpdateBeforeExtraction and SURequireSignedFeed true
@@ -480,6 +525,14 @@ else
   [ "$sbx" = "true" ] || die "The notification extension is not sandboxed (app-sandbox is '$sbx'); macOS extensions must be."
   aps=$(ent_of "$app" com.apple.developer.aps-environment)
   [ "$aps" = "production" ] || die "The signed app's aps-environment is '$aps', not production."
+  [ "$(ent_of "$app" com.apple.developer.icloud-container-environment)" = Production ] ||
+    die 'Signed Mac CloudKit environment is not Production.'
+  [ "$(ent_of "$app" com.apple.developer.icloud-services 0)" = CloudKit ] ||
+    die 'Signed Mac app does not have the CloudKit service entitlement.'
+  container="iCloud.$(plist_value "$app/Contents/Info.plist" CFBundleIdentifier)"
+  [ "$(ent_of "$app" com.apple.developer.icloud-container-identifiers 0)" = "$container" ] &&
+    [ "$(plist_value "$app/Contents/Info.plist" SHAFTCloudContainer)" = "$container" ] ||
+    die 'Signed Mac app does not use the SHAFT iCloud container.'
   for b in "$app" "$appex"; do
     [ -f "$b/Contents/embedded.provisionprofile" ] ||
       die "$b has no embedded provisioning profile. A Developer ID app using push or a keychain group needs one; see README.md 'Release a signed build'."
