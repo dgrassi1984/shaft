@@ -136,7 +136,7 @@ def message_file(name: str) -> re.Pattern:
 
 # What an operator message in my inbox is named: his own (the app, the web, Telegram), or the supervisor's watch of
 # his chat or mail. The calendar watch reports events, not requests. inbox/ is written by the supervisor only.
-OPERATOR_INBOX = re.compile(r"\d{8}-\d{6}-\d{6}-from-(?:operator|supervisor-(?:gchat|mail)-watch)\.md")
+OPERATOR_INBOX = re.compile(r"\d{8}-\d{6}-\d{6}-from-(?:operator|supervisor-(?:gchat|mail|messenger)-watch)\.md")
 DELIVERED = "delivered to the operator"
 CYCLE_SPAN = timedelta(hours=2)   # longer than any live cycle's budget
 RELABELLED = "operator source missing or invalid; recorded as self"
@@ -214,7 +214,7 @@ def _received(root: Path):
             path = Path(root) / folder / file
             if path.is_file() and not path.is_symlink():
                 head = path.read_text(errors="replace").split("\n\n", 1)[0]
-                return bool(re.search(r"(?m)^From: (?:operator|supervisor \((?:gchat|mail) watch\))$", head))
+                return bool(re.search(r"(?m)^From: (?:operator|supervisor \((?:gchat|mail|messenger) watch\))$", head))
         return False
     return check
 

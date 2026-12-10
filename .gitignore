@@ -17,6 +17,7 @@ secrets/
 mail/
 gdrive/
 gchat/
+messenger/
 # my scheduled jobs' own state (.jobs/<plugin>/): a cache the job keeps between runs, never committed
 .jobs/
 
