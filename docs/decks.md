@@ -67,7 +67,7 @@ From the page:
 | `type` | Fields | |
 |---|---|---|
 | `ready` | | the runtime has drawn the deck |
-| `view` | `mode` (`edit`, `grid`, `present`, `presenter`), `slide`, `index` (from 1), `count`, `title`, `selected` | at every change. `selected`: at most 20 `{el, kind, label}` |
+| `view` | `mode` (`edit`, `grid`, `present`, `presenter`), `slide`, `index` (from 1), `count`, `title` (the deck's), `slideTitle` (the slide's first heading, or `""`), `selected` | at every change. `selected`: at most 20 `{el, kind, label}` |
 | `need` | `paths` | images the last state named that the page does not have |
 | `comment` | `anchor` | the operator asked to comment on the slide or the object |
 | `thread` | `id` | a comment marker was chosen |
@@ -75,6 +75,7 @@ From the page:
 | `link` | `href` | an http(s) or mailto link was followed |
 | `edit` | `id`, `edit` | an edit to save (below). One at a time: the next waits for its answer |
 | `history` | | the operator asked for earlier versions |
+| `print` | | in an app: print the page now, then call `window.shaftDeck.printed()` |
 | `file` | `name`, `mime`, `data` (base64), `to` (`save` or `google`) | an export the page made |
 | `failed` | `what`, `reason` | an export it could not make |
 

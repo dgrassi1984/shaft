@@ -126,7 +126,8 @@ struct DeckTests {
         while !started.load(ordering: .relaxed), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        try #require(started.load(ordering: .relaxed))
+        let didStart = started.load(ordering: .relaxed)
+        try #require(didStart)
 
         version.store(3, ordering: .relaxed)
         var secondEntered = false
