@@ -15,9 +15,8 @@ from supervisor import web, web_chat
 from supervisor.tests import test_web
 from supervisor.web_views import docs_panel, size_label, when_label
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
-NODE = shutil.which("node")
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 NOW = time.mktime((2026, 10, 25, 18, 0, 0, 0, 0, -1))
 # a.md: small, oldest; b.md: largest, newest; C.md: middle size and time (capital: the name order ignores case)
@@ -171,7 +170,7 @@ class DocsSortRouteTest(test_web.WebTest):
         self.assertIn("&amp;sort=size\"", page.split('id="docs"')[1].split(">")[0])  # a followed link keeps its order
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class DocsSortJsTest(unittest.TestCase):
     def test_a_column_head_remembers_the_order_and_refreshes_the_panel(self):
         script = r"""

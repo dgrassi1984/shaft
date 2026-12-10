@@ -157,6 +157,19 @@ class Run(unittest.TestCase):
         self.addCleanup(t.close)
         return t
 
+    def test_2026_12_10_app_environment_does_not_reach_discovery_or_workers(self):
+        import os
+
+        t = self.tree({"test_wording.py": plain()})
+        (t.tests() / "__init__.py").write_text(
+            "import os\n"
+            "assert 'SHAFT_APP_WORDING' not in os.environ\n"
+            "assert 'SHAFT_PYTHON' not in os.environ\n")
+        env = {**os.environ, "SHAFT_APP_WORDING": "1", "SHAFT_PYTHON": "/example/app-python"}
+        out = t.run("shared", workers=2, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(gate_suite.report(out.stdout), {"part": "shared", "tests_run": 1, "ok": True})
+
     def test_each_part_runs_only_its_modules_and_reports_its_count(self):
         t = self.tree({"test_invariants.py": INVARIANTS, "test_one.py": plain("A"), "test_two.py": plain("B")})
         inst = t.run("instance", t.instance)

@@ -3,18 +3,18 @@ from __future__ import annotations
 
 import io
 import json
-import shutil
 import struct
 import sys
 import wave
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock, skipUnless
+from unittest import mock
 
 from supervisor import listen_pipeline, listen_worker, meetings, speakers
 from supervisor.tests import test_app_api
 from supervisor.tests.test_listen import FakeEngines, spoken
+from supervisor.tests.node_helpers import requires_tool
 
 
 class SpeakerBase(test_app_api.AppTest):
@@ -166,7 +166,7 @@ class SpeakerTest(SpeakerBase):
         self.get(retained, method="DELETE")
         self.assertEqual(self.get(self.people)["people"][0]["count"], 1)
 
-    @skipUnless(shutil.which("ffmpeg"), "ffmpeg is unavailable")
+    @requires_tool("ffmpeg")
     def test_clip_is_bounded_wav_from_the_requested_channel(self):
         with wave.open(str(self.source), "wb") as wav:
             wav.setparams((2, 2, 8000, 0, "NONE", ""))

@@ -3,15 +3,13 @@ From's composer only ever sends for the next cycle, a document saved beside a th
 page (?id=) or From says when it goes away, so a reply there is pushed to this device again."""
 import json
 import re
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 from supervisor.tests.test_web_review_js import JS, function
 
-NODE = shutil.which("node")
 WEB_JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 
 HARNESS = r"""
@@ -126,7 +124,7 @@ async function submit(form, submitter = null) {
 """
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class ThreadsFormsJsTest(unittest.TestCase):
     def run_page(self, page: str) -> None:
         result = subprocess.run([NODE, "-e", HARNESS, str(WEB_JS), page], capture_output=True, text=True,
@@ -141,7 +139,7 @@ class ThreadsFormsJsTest(unittest.TestCase):
         self.run_page("plain")
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class AwayFromAThreadTest(unittest.TestCase):
     def test_a_threads_page_and_from_say_they_went_away(self):
         """away() returned on any feed polled with ?id= (before threads that was only a past chat's page): a thread's
@@ -163,7 +161,7 @@ console.log(JSON.stringify(sent));
                                                   "/fragment/from/wisp?away=1&at=1234"])
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class SeenMarksTest(unittest.TestCase):
     def test_legacy_seen_marks_are_sent_to_each_known_conversation(self):
         """A legacy instance mark migrates to each known conversation before browser storage is removed."""

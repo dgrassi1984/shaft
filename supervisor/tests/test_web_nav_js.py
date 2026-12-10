@@ -1,10 +1,10 @@
 """Navigation interactions execute the shipped JavaScript against small DOM stubs in Node."""
 import re
-import shutil
 import unittest
 
 from supervisor.tests.test_web_review_js import JS, node
 from supervisor.tests import test_web_threads_js
+from supervisor.tests.node_helpers import requires_node
 
 
 def function(name):
@@ -29,7 +29,7 @@ const a = parent.children[0], b = parent.children[1], c = parent.children[2], d 
 '''
 
 
-@unittest.skipUnless(shutil.which('node'), 'node is not installed')
+@requires_node
 class NavigationJS(unittest.TestCase):
     def test_seen_migration_waits_for_populated_inventory(self):
         node(r'''
@@ -261,7 +261,7 @@ assert.equal(fire({ target: box, key: 'ArrowDown', code: 'ArrowDown', altKey: tr
 ''', str(test_web_threads_js.WEB_JS), 'thread')
 
 
-@unittest.skipUnless(shutil.which('node'), 'node is not installed')
+@requires_node
 class HeaderPolishJS(unittest.TestCase):
     def test_manage_restores_saved_choice_and_toggle_persists_without_storage_dependency(self):
         """Page defaults apply until a manual choice; initialization and polling do not overwrite it."""

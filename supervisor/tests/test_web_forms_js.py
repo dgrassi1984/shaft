@@ -6,14 +6,12 @@ outcome is unknown and names the page to check, and it waits data-timeout second
 Apply.
 """
 import re
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
-from supervisor.tests.node_helpers import NODE_TIMEOUT_S
+from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
-NODE = shutil.which("node")
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 
 HARNESS = r"""
@@ -105,7 +103,7 @@ async function submit(form, submitter) {
 """
 
 
-@unittest.skipUnless(NODE, "node is not installed")
+@requires_node
 class FormJsTest(unittest.TestCase):
     def run_js(self, body: str) -> subprocess.CompletedProcess:
         script = HARNESS.replace("//CASE//", body)
