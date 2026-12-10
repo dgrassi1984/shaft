@@ -68,7 +68,8 @@ class WebRemindersTest(test_web.WebTest):
 
         page = self.get("/reminders")
         self.assertIn('data-poll="/fragment/rail?c=/reminders"', page)
-        self.assertIn('<input type="datetime-local" name="due_at" required>', page)
+        self.assertIn('leave empty for no date)<input type="datetime-local" name="due_at">', page)
+        self.assertNotIn("<h2>No date</h2>", page)
         self.assertIn('<option value="">None</option><option value="example">example</option>', page)
         self.assertIn('<details class="panel" data-key="finished-reminders">', page)
         self.assertIn("Done/Cancelled (last 30 days)", page)
@@ -117,6 +118,22 @@ class WebRemindersTest(test_web.WebTest):
                 row = reminders.get(rid)
                 self.assertEqual(row["status"], status)
         self.assertIn("Follow up", self.get("/fragment/reminders"))
+
+    def test_an_undated_reminder_has_its_own_section_and_can_be_snoozed(self):
+        self.assertEqual(self.post("create", title="Review the checklist", due_at="").status, 200)
+        row, = reminders.listing()
+        page = self.get("/reminders")
+        upcoming, rest = page.split("<h2>Upcoming</h2>", 1)[1].split("<h2>No date</h2>")
+        undated = rest.split("</section>", 1)[0]
+        self.assertNotIn("Review the checklist", upcoming)
+        self.assertIn("Review the checklist", undated)
+        self.assertIn("you · No date", undated)
+        for action in ("complete", "snooze", "cancel"):
+            self.assertIn(f'data-post="/action/reminder-{action}"', undated)
+        self.assertEqual(self.post("snooze", id=row["id"], expect_rev=row["rev"], preset="15m").status, 200)
+        page = self.get("/fragment/reminders")
+        self.assertNotIn("<h2>No date</h2>", page)
+        self.assertIn("Review the checklist", page.split("<h2>Upcoming</h2>", 1)[1].split("</section>", 1)[0])
 
     def test_reminders_page_links_to_the_open_thread(self):
         agents = self.sup / "agents"

@@ -196,7 +196,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `badge` | int | listed instances with something the operator has not seen (`web_seen.badge`, §12) |
   | `paused` | list | instances paused on their own, in the saved order: `{"name": str, "since": str \| null}` (§1.6 stamp of the pause flag; absent from an older server) |
   | `pins` | list | artifacts pinned to the sidebar (§10.9), the last pinned first: `{"instance", "slug", "title", "version"}`; only those of listed instances whose artifact exists now (absent from a server before pins) |
-  | `reminders` | object | `{due, open, kept, enabled}`. `due` and `open` count all due and all active reminders, `kept` every reminder the server still keeps (finished ones of the last 30 days too). `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
+  | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
 
   Each row:
@@ -2208,18 +2208,22 @@ Reminders are for the operator. SHAFT pushes an unassigned reminder when it fall
 the web server opens or reuses a thread and asks the instance to notify the operator there. SHAFT pushes the
 reminder if it sends an inbox note instead or if the reminder is still active and the instance has sent no message
 in the thread within the grace period (600 seconds by default).
+An undated reminder stays in the list without firing, notifying the operator, or opening a thread. Snoozing one
+gives it a fire time and leaves its original due time null.
 
-Returns an ETagged `{reminders, due, open, kept, enabled}` object (`kept`: every reminder still kept, as in the instances list). `due` counts active reminders at or past their
-fire time. `open` counts all active reminders, including snoozed ones. `enabled` lists instances with the
-Reminders grant. `?instance=<name>` filters the rows and counts. `?status=` filters the rows and accepts
-`all` (default), `active`, `open`, `snoozed`, `done`, or `cancelled`. The response lists up to 200 rows.
-Active rows are ordered by fire time, followed by finished rows newest first.
+Returns an ETagged `{reminders, undated, due, open, undated_open, kept, enabled}` object. For compatibility with
+older apps, `reminders` lists up to 200 rows with a non-null `due_at` and `fire_at`. `undated` holds every matching
+row with a null `due_at`, including snoozed and finished rows. The counts have the same meaning as in the instances
+list. `enabled` lists instances with the Reminders grant. `?instance=<name>` filters both lists and the counts.
+`?status=` filters both lists and accepts `all` (default), `active`, `open`, `snoozed`, `done`, or `cancelled`.
+Within each list, active rows with a fire time come first in fire-time order, followed by active rows without one
+in newest-created order. Finished rows come last, newest first.
 
 | Row fields | Meaning |
 |---|---|
 | `id`, `instance` | Reminder ID and associated instance, if any. |
 | `title`, `body` | Plain text in which clients make HTTP and HTTPS addresses openable. The body may be empty. |
-| `due_at`, `snoozed_until`, `fire_at`, `due` | Original time, optional snooze time, effective fire time, and whether the active reminder is due. |
+| `due_at`, `snoozed_until`, `fire_at`, `due` | Original time or null, snooze time or null, effective fire time or null, and whether the active reminder has reached its fire time. |
 | `status` | `open`, `snoozed`, `done`, or `cancelled`. |
 | `notify_operator` | Read-only boolean. True for all new reminders. Older reminders may store false. |
 | `created_by`, `created_at`, `updated_at` | Creator type (`operator` or `instance`) and timestamps. |
@@ -2229,7 +2233,8 @@ Active rows are ordered by fire time, followed by finished rows newest first.
 
 ### `POST /app/v1/reminders`
 
-Accepts `{title, due_at, timezone?, body?, instance?}` and returns `200 {reminder}`. Omit `instance` or pass
+Accepts `{title, due_at?, timezone?, body?, instance?}` and returns `200 {reminder}`. Omit `due_at` or pass
+null or an empty string to create a reminder with no date. Omit `instance` or pass
 null to associate no instance. A supplied instance must exist. A time without an offset uses the supplied
 IANA `timezone`, or the server Mac's local zone when omitted.
 
@@ -2243,9 +2248,9 @@ A stale revision or a store refusal returns `409 refused`. Including `notify_ope
 
 | Action | Additional fields |
 |---|---|
-| `complete`, `cancel`, `reopen` | None |
+| `complete`, `cancel`, `reopen` | None. Reopening clears the snooze and restores the original time, if any. |
 | `snooze` | `preset` of `15m`, `1h`, `3h`, or `tomorrow` (09:00 the next day), or a date-time `until` with optional `timezone`. |
-| `update` | One or more of `title`, `body`, and `due_at`. A new time may include `timezone`. |
+| `update` | One or more of `title`, `body`, and `due_at`. Omit `due_at` to leave the time as is, or pass null or an empty string to clear the time and end any snooze. A new time may include `timezone`. |
 
 ## 22. Location
 
