@@ -1294,34 +1294,37 @@ def suggestion_action(name: str, login: str, action: str, doc: str, items: list,
     """Accept or reject suggestions on a document, [{pid, n}]: (what to say, their threads). An accepted one is an
     ordinary save of the document with it in, so what the instance wrote meanwhile is never lost. doc_comments.Refused,
     docs.Refused or DocStale, in words; nothing is written then."""
-    from . import doc_comments, docs, web_chat
+    from . import core, doc_comments, docs, web_chat
     if action not in ("accept", "reject"):
         raise doc_comments.Refused("a suggestion is accepted or rejected")
-    state, threads = action + "ed", []
     rel = docs._rel(doc)
-    if action == "reject":
-        threads = doc_comments.decide(name, rel, items, state)
-        said = f"rejected · {name} hears of it with your next message"
-    else:
-        for last in (False, True):                # once more if the instance wrote it between the read and the save
-            text, sha = docs.read(name, rel)
-            if text is None:
-                raise docs.Refused(f"notes/docs/{rel} is not there (any more)")
-            new = doc_comments.accepted_text(name, rel, items, text)
-            if new == text:                        # already in the file: a retry
-                threads = doc_comments.decide(name, rel, items, state)
-                said = "accepted"
-                break
-            try:
-                said, _, _ = save_doc(name, login, {"path": rel, "text": new, "sha": sha, "cid": cid},
-                                      written=lambda: threads.extend(doc_comments.decide(name, rel, items, state)))
-                said = "accepted · " + said.partition(" · ")[2] if said.startswith("saved · ") else said
-                break
-            except DocStale as e:
-                if last or not e.changed:
-                    raise
+    with core.config_lock(SUP_DIR / "web" / "suggestions" / name / rel):      # one decision at a time on a document
+        said, threads = _decide(name, login, action, rel, items, cid)
     web_chat._sync_copies(name, [rel])
     return said, threads
+
+
+def _decide(name: str, login: str, action: str, rel: str, items: list, cid: str) -> tuple[str, list[str]]:
+    from . import doc_comments, docs
+    state = action + "ed"
+    if action == "reject":
+        return f"rejected · {name} hears of it with your next message", doc_comments.decide(name, rel, items, state)
+    threads: list[str] = []
+    for last in (False, True):                    # once more if the instance wrote it between the read and the save
+        text, sha = docs.read(name, rel)
+        if text is None:
+            raise docs.Refused(f"notes/docs/{rel} is not there (any more)")
+        new = doc_comments.accepted_text(name, rel, items, text)
+        if new == text:                            # already in the file: a retry
+            return "accepted", doc_comments.decide(name, rel, items, state)
+        try:
+            said, _, _ = save_doc(name, login, {"path": rel, "text": new, "sha": sha, "cid": cid},
+                                  written=lambda: threads.extend(doc_comments.decide(name, rel, items, state)))
+            return said.replace("saved · ", "accepted · ", 1), threads
+        except DocStale as e:
+            if last or not e.changed:
+                raise
+    raise AssertionError("unreachable")
 
 
 def _save_doc(name: str, login: str, form: dict) -> Response:

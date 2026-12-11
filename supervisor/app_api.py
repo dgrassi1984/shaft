@@ -1044,7 +1044,7 @@ def _doc_path(req: Request) -> str:
 
 
 def _doc(req: Request, n: str) -> Response:
-    from . import doc_comments, docs, web_views
+    from . import doc_comments, doc_history, docs, web_views
     chat, rel = _doc_chat(req, n), _doc_path(req)
     try:
         text, sha = docs.read(n, rel)
@@ -1054,6 +1054,7 @@ def _doc(req: Request, n: str) -> Response:
         raise Refusal(409, "refused", str(e)) from None
     if text is None:
         raise Refusal(404, "not_found", f"notes/docs/{rel} is not there (any more).")
+    doc_history.observe(n, {rel: sha})                # a version they saw is one they can go back to
     over = web_views.overwritten(((chat or {}).get("saved_docs") or {}).get(rel), sha, text)
     return _json(200, {"path": rel, "text": text, "sha": sha, "in_chat": rel in web_views.in_chat(chat),
                        "overwritten": over and {**over, "ts": stamp(over["ts"])}, "history": True,

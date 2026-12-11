@@ -242,7 +242,8 @@ def command(name: str, action: str | None, path: str | None, file: str | None, e
                 print(f"{name}: {doc_comments.copy_path(doc_comments._rel(path))} rewritten")
             else:
                 for thread in doc_comments.threads(name, path):
-                    first = thread["posts"][0]["text"].splitlines()[0]
+                    post = thread["posts"][0]
+                    first = (post["text"].splitlines() or [f"({len(post.get('suggestions') or [])} suggestion(s))"])[0]
                     print(f"{thread['id']}  {thread['state']}  {thread['doc']}  {first}")
             return 0
         if not path:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -140,7 +141,7 @@ class SuggestionsTest(Base):
         self.assertEqual(comments.take_notices("wisp"), [])
         shown = comments.shown_suggestions(post, self.text())
         self.assertEqual([s["applies"] for s in shown], [True, True])
-        self.assertEqual(shown[0]["diff"], [["=", "Alpha"], ["-", " beta"], ["=", "."]])
+        self.assertEqual(shown[0]["diff"], (("=", "Alpha"), ("-", " beta"), ("=", ".")))
         self.accept(0)
         self.assertEqual(comments.threads("wisp")[0]["state"], "open")
         self.accept(1)
@@ -169,9 +170,10 @@ class SuggestionsTest(Base):
         for body, why in (("```suggestion\n<<<<<<<\na\n>>>>>>>\n```", "in this order"),
                           (FENCE.format("", "new"), "quote the line beside it"),
                           (FENCE.format("a", "a"), "is the same"),
+                          ("```suggestion\nnote\n<<<<<<<\na\n=======\nb\n>>>>>>>\n```", "outside its marks"),
                           ("```suggestion\n<<<<<<<\na\n=======\nb", "not closed")):
-            _, found, wrong = comments.take_suggestions(body)
-            self.assertEqual(found, [], body)
+            text, found, wrong = comments.take_suggestions("Before.\n" + body)
+            self.assertEqual((found, text), ([], "Before.\n" + body))       # its words are never lost
             self.assertIn(why, wrong[0])
 
     def test_a_longer_fence_holds_code_and_an_example_is_not_a_suggestion(self):
@@ -188,6 +190,38 @@ class SuggestionsTest(Base):
         with self.assertRaises(comments.Refused):
             self.accept(0, 1)
         self.assertEqual((self.text(), [s["state"] for s in self.post()["suggestions"]]), ("Alpha beta.", ["open", "open"]))
+
+    def test_one_that_only_fits_after_another_is_not_accepted_with_it(self):
+        self.doc("A")
+        self.answer(FENCE.format("A", "B") + "\n" + FENCE.format("B", "C"))
+        with self.assertRaisesRegex(comments.Refused, "has changed"):
+            self.accept(0, 1)
+
+    def test_one_whose_save_went_through_is_not_put_in_twice(self):
+        self.doc("A")
+        self.answer(FENCE.format("A", "A extra"))
+        item = [{"pid": self.post()["pid"], "n": 0}]
+        once = comments.accepted_text("wisp", "plan.md", item, "A")
+        self.assertEqual(comments.accepted_text("wisp", "plan.md", item, once), "A extra")
+
+    def test_a_suggestion_belongs_to_the_thread_it_is_under(self):
+        self.doc("Alpha")
+        (self.root / "notes/docs/other.md").write_text("Alpha")
+        tid = comments.add_thread("wisp", "p-" + "0" * 16, "other.md", None, "sha", "Look")
+        comments.parse_answer("wisp", 'Seen.\n\n### comment on notes/docs/plan.md: "Alpha"\n'
+                              + FENCE.format("Alpha", "Omega"), [tid], tid, "web-x#1")
+        self.assertEqual(comments.threads("wisp", "other.md")[0]["posts"][-1]["text"], "Seen.")
+        self.assertNotIn("suggestions", comments.threads("wisp", "other.md")[0]["posts"][-1])
+        self.assertEqual(len(self.post()["suggestions"]), 1)
+        with mock.patch("builtins.print") as out:                 # a thread with no words of its own
+            self.assertEqual(docs.command("wisp", "comments", "plan.md", None, None), 0)
+        self.assertIn("1 suggestion", out.call_args[0][0])
+
+    def test_a_long_diff_is_quick(self):
+        started = time.monotonic()
+        diff = comments.word_diff("x " * 9000 + "end", "y " + "x y " * 4500 + "new")
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertEqual("".join(t for op, t in diff if op != "+"), "x " * 9000 + "end")
 
     def test_a_decided_one_is_not_decided_again(self):
         self.doc("Alpha")

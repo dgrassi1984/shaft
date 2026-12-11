@@ -182,7 +182,7 @@ def deliver_cycle(name: str, root) -> None:
             return
         blocks, marks, room, cut = [], [], NOTICE_CHARS, []
         for folder in sorted(p for p in _root(name).iterdir() if p.is_dir()):
-            if not (folder / "index.jsonl").exists() or _index(folder)[-1]["id"] <= _told(folder):
+            if not (rows := _index(folder)) or rows[-1]["id"] <= _told(folder):
                 continue
             edits, last = _untold(folder)
             marks.append((folder, last))
@@ -210,16 +210,19 @@ def deliver_cycle(name: str, root) -> None:
 
 def _prune(name: str) -> None:
     """Note a document the instance deleted or moved, and forget one gone for GONE_DAYS."""
-    if not (there := docs.snapshot(name)):
-        return                                        # no document at all may be a folder that cannot be read now
+    there = docs.snapshot(name)
+    if not there and not (core.instance_root(name) / docs.DIR).is_dir():
+        return                                        # the folder cannot be read now: nothing is known to be gone
     cutoff = datetime.now(timezone.utc) - timedelta(days=GONE_DAYS)
     for folder in _root(name).iterdir():
         rows = _index(folder) if folder.is_dir() else []
         if not rows or (rel := rows[-1]["path"]) in there:
             continue
-        if rows[-1]["sha"] != "none":
-            with lock(name, rel):
-                if docs.read(name, rel)[0] is None:
-                    record(name, rel, None, "none", name)
-        elif datetime.fromisoformat(rows[-1]["at"]) < cutoff:
-            shutil.rmtree(folder, ignore_errors=True)
+        with lock(name, rel):                          # read again under it: the operator may have just made it anew
+            rows = _index(folder)
+            if not rows or docs._path(name, rel).exists():
+                continue
+            if rows[-1]["sha"] != "none":
+                record(name, rel, None, "none", name)
+            elif datetime.fromisoformat(rows[-1]["at"]) < cutoff:
+                shutil.rmtree(folder, ignore_errors=True)

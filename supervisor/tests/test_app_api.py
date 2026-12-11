@@ -2035,6 +2035,7 @@ class FixturesTest(AppTest):
         (self.sup / "web" / "comments" / "wisp.json").write_text(json.dumps(store))
         self.keep("docs", self.get(f"/app/v1/docs/wisp?cid={CID}"))
         self.keep("doc-comments", self.get(f"/app/v1/docs/wisp/doc?path=ledger.md&cid={CID}"))
+        shutil.rmtree(self.sup / "web" / "doc-history")      # what reading it just kept: these two versions instead
         with doc_history.lock("wisp", "ledger.md"):
             doc_history.record("wisp", "ledger.md", "# Ledger\n\nNet totals are rounded.\n", docs.sha(b"first"), "wisp")
             doc_history.record("wisp", "ledger.md", ledger, docs.sha(ledger.encode()), "operator")

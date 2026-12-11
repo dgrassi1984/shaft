@@ -41,8 +41,27 @@ class DocGuardTest(unittest.TestCase):
 
     def test_a_document_not_read_in_this_run_is_not_rewritten(self):
         self.assertIn("not read it in this run", self.write("mine\n", replace=True))
-        self.assertIn("wrote", self.write("one\ntwo\nthree\n"))                 # dropping nothing is always fine
-        self.assertEqual(self.doc.read_text(), "one\ntwo\nthree\n")
+        self.assertEqual(self.doc.read_text(), "one\ntwo\n")
+        self.assertIn("wrote", self.write("new\n", "notes/docs/new.md"))
+
+    def test_what_the_operator_removed_does_not_come_back(self):
+        self.box._t_read_file("notes/docs/plan.md")
+        self.doc.write_text("one\n")                         # they dropped "two": the stale draft drops no line of it
+        self.assertIn("changed since", self.write("one\ntwo\nthree\n"))
+        self.box._t_read_file("notes/docs/plan.md")
+        self.doc.unlink()
+        self.assertIn("is gone since", self.write("one\nthree\n"))
+        self.assertIn("wrote", self.write("one\nthree\n"))   # on purpose, the second time
+
+    def test_pages_of_two_versions_are_never_taken_for_one(self):
+        self.doc.write_text("early\n" + "x" * 9000)
+        self.box._t_read_file("notes/docs/plan.md")
+        self.doc.write_text("EARLY\n" + "x" * 9000)
+        self.assertIn("read it again from offset 0", self.box._t_read_file("notes/docs/plan.md", 5000))
+        self.assertIn("changed since", self.write("early\nrest\n", replace=True))
+        (self.root / "notes/docs/other.md").write_text("y" * 9000)
+        self.box._t_read_file("notes/docs/other.md", 5000)       # its end alone is not the document
+        self.assertIn("not read it", self.write("z", "notes/docs/other.md", replace=True))
 
     def test_an_append_does_not_count_as_a_read(self):
         self.box._t_append_file("notes/docs/plan.md", "three")

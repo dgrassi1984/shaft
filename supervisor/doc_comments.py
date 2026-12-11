@@ -14,6 +14,8 @@ but answered by the instance from the copy). Any of them freezes it: it can no l
 from __future__ import annotations
 
 import contextlib
+import difflib
+import functools
 import json
 import os
 import re
@@ -170,33 +172,41 @@ _OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*suggestion\s*$")
 
 
 def take_suggestions(text: str) -> tuple[str, list[dict], list[str]]:
-    """(the post without its suggestion fences, the suggestions, why one was not understood)."""
+    """(the post without the fences of its suggestions, the suggestions, why one was not understood). One that was not
+    understood stays in the post as written."""
     kept, found, wrong = [], [], []
     fence, block, other = None, [], None
+
+    def close() -> None:
+        one = _suggestion(block[1:-1])
+        if not isinstance(one, str) and len(found) == MAX_SUGGESTIONS:
+            one = f"at most {MAX_SUGGESTIONS} in one answer"
+        if isinstance(one, str):
+            wrong.append(one)
+            kept.extend(block)
+        else:
+            found.append(one)
     for line in text.splitlines():
         if fence:
+            block.append(line)
             if re.fullmatch(rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}\s*", line):
-                one = _suggestion(block)
-                (wrong if isinstance(one, str) else found).append(one)
-                fence, block = None, []
-            else:
-                block.append(line)
+                close()
+                fence = None
             continue
         run = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
         if other:                                    # a suggestion shown inside another fence is an example
             if run and run[1][0] == other[0] and len(run[1]) >= len(other) and not run[2].strip():
                 other = None
         elif m := _OPEN.match(line):
-            fence = m[1]
+            fence, block = m[1], [line]
             continue
         elif run and (run[1][0] == "~" or "`" not in run[2]):
             other = run[1]
         kept.append(line)
     if fence:
         wrong.append("its fence is not closed")
-    if len(found) > MAX_SUGGESTIONS:
-        wrong.append(f"at most {MAX_SUGGESTIONS} in one answer: the others were dropped")
-    return "\n".join(kept).strip(), found[:MAX_SUGGESTIONS], wrong
+        kept.extend(block)
+    return "\n".join(kept).strip(), found, wrong
 
 
 def _suggestion(block: list[str]) -> dict | str:
@@ -206,6 +216,8 @@ def _suggestion(block: list[str]) -> dict | str:
     if [len(m) for m in marks] != [1, 1, 1] or not marks[0][0] < marks[1][0] < marks[2][0]:
         return "it needs one line <<<<<<<, one ======= and one >>>>>>>, in this order"
     a, b, c = (m[0] for m in marks)
+    if any(l.strip() for l in block[:a] + block[c + 1:]):
+        return "the fence holds words outside its marks: write them above it"
     old, new = "\n".join(block[a + 1:b]), "\n".join(block[b + 1:c])
     if not old.strip():
         return "the text now is empty: to add text, quote the line beside it and repeat it in the new text"
@@ -216,22 +228,38 @@ def _suggestion(block: list[str]) -> dict | str:
     return {"old": old, "new": new, "state": "open"}
 
 
-def _applied(text: str, one: dict) -> str | None:
-    """The document with this suggestion in it; None when its text is not there exactly once. Removing whole lines takes
-    their line break too."""
-    at = text.find(one["old"])
-    if at < 0 or text.find(one["old"], at + 1) >= 0:
+def _place(text: str, one: dict) -> tuple[int, int, str] | None:
+    """(start, end, what goes there) in the document; None when the suggestion's text is not there exactly once. One
+    already in place (a save whose decision was lost) changes nothing. Removing whole lines takes their line break too."""
+    old, new = one["old"], one["new"]
+    at = text.find(old)
+    if at < 0 or text.find(old, at + 1) >= 0:
         return None
-    end = at + len(one["old"])
-    if not one["new"] and (at == 0 or text[at - 1] == "\n") and text[end:end + 1] == "\n":
+    if (inside := new.find(old)) >= 0 and at >= inside and text.startswith(new, at - inside):
+        return at, at, ""
+    end = at + len(old)
+    if not new and (at == 0 or text[at - 1] == "\n") and text[end:end + 1] == "\n":
         end += 1
-    return text[:at] + one["new"] + text[end:]
+    return at, end, new
 
 
-def word_diff(old: str, new: str) -> list[list[str]]:
-    """[[op, text]]: op "=" kept, "-" only in old, "+" only in new; by word, so every client shows the same."""
-    import difflib
+_WORDS = 250_000                   # words of one side times the other's: past it a diff is by line
+
+
+@functools.lru_cache(maxsize=512)
+def word_diff(old: str, new: str) -> tuple[tuple[str, str], ...]:
+    """((op, text), …): op "=" kept, "-" only in old, "+" only in new; by word, so every client shows the same."""
     a, b = (re.findall(r"\s+|\w+|[^\w\s]", t) for t in (old, new))
+    head = 0
+    while head < min(len(a), len(b)) and a[head] == b[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(a), len(b)) - head and a[-1 - tail] == b[-1 - tail]:
+        tail += 1
+    start, stop = a[:head], a[len(a) - tail:]
+    a, b = a[head:len(a) - tail], b[head:len(b) - tail]
+    if len(a) * len(b) > _WORDS:
+        a, b = "".join(a).splitlines(keepends=True), "".join(b).splitlines(keepends=True)
     out: list[list[str]] = []
 
     def add(op: str, words: list[str]) -> None:
@@ -239,19 +267,21 @@ def word_diff(old: str, new: str) -> list[list[str]]:
             out[-1][1] += "".join(words)
         elif words:
             out.append([op, "".join(words)])
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+    add("=", start)
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes():
         if tag == "equal":
             add("=", a[i1:i2])
         else:
             add("-", a[i1:i2])
             add("+", b[j1:j2])
-    return out
+    add("=", stop)
+    return tuple((op, text) for op, text in out)
 
 
 def shown_suggestions(post: dict, text: str | None) -> list[dict]:
     """A post's suggestions as a client shows them: `n` names one, `applies`: it can be accepted on `text` as it is."""
     return [{"n": n, "state": s["state"], "old": s["old"], "new": s["new"], "diff": word_diff(s["old"], s["new"]),
-             "applies": s["state"] == "open" and text is not None and _applied(text, s) is not None}
+             "applies": s["state"] == "open" and text is not None and _place(text, s) is not None}
             for n, s in enumerate(post.get("suggestions") or [])]
 
 
@@ -273,18 +303,24 @@ def _chosen(store: dict, doc: str, items: list) -> list[tuple[str, dict, dict]]:
 
 
 def accepted_text(name: str, doc: str, items: list, text: str) -> str:
-    """`text` with the open ones among these suggestions applied, in order; Refused when one cannot be."""
+    """`text` with the open ones among these suggestions applied; Refused when one cannot be."""
     doc = _rel(doc)
+    places = []
     with _store(name) as store:
         for tid, _, one in _chosen(store, doc, items):
             if one["state"] == "accepted":           # a retry of what went through
                 continue
             if one["state"] != "open":
                 raise Refused(f"the suggestion in {tid} was rejected")
-            after = _applied(text, one)
-            if after is None:
+            if (place := _place(text, one)) is None:
                 raise Refused(f"the text the suggestion in {tid} is on has changed")
-            text = after
+            places.append((*place, tid))
+    places.sort()
+    for (_, end, _, _), (start, _, _, tid) in zip(places, places[1:]):
+        if start < end:
+            raise Refused(f"the suggestion in {tid} overlaps another: accept one at a time")
+    for start, end, new, _ in reversed(places):     # every place is in the text as it was: from the end, none moves
+        text = text[:start] + new + text[end:]
     return text
 
 
@@ -619,13 +655,24 @@ def _attach(store: dict, name: str, tid: str, post: dict) -> None:
         except docs.Refused:
             raw = ""
         for one in found:
-            if _applied(raw, one) is None:
+            if _place(raw, one) is None:
                 times = raw.count(one["old"])
                 wrong.append(f"{prompt_text.one_line(one['old'][:200])} is in the file {times} times, not once"
                              if times else f"{prompt_text.one_line(one['old'][:200])} is not in the file word for word")
     if wrong:
         store["notices"].append(f"[The operator cannot accept a suggestion of yours in {tid} on {where(doc)}: "
                                 + "; ".join(wrong) + "]")
+
+
+def _before_opened(answer: str) -> str:
+    """The answer without the sections that open threads of its own; all of it when there is nothing else."""
+    out = answer
+    for heading, body in _sections(answer):
+        if heading.startswith("### comment on notes/docs/"):
+            at = out.find(heading)
+            after = out.find(body, at) + len(body) if body else at + len(heading)
+            out = out[:at] + out[after:]
+    return out.strip() or answer.strip()
 
 
 def parse_answer(name: str, answer: str, sent_ids: list, started_by: str | None = None,
@@ -668,7 +715,8 @@ def parse_answer(name: str, answer: str, sent_ids: list, started_by: str | None 
             _attach(store, name, tid, store["threads"][tid]["posts"][0])
             result["opened"].append({"id": tid, "doc": doc})
         if started_by in eligible and sent == {started_by} and started_by not in found:
-            found[started_by] = answer.strip()
+            # a thread it opened in the same answer keeps its own section: its suggestion is not this thread's too
+            found[started_by] = _before_opened(answer) if result["opened"] else answer.strip()
         for tid, thread in eligible.items():
             if (any(p.get("turn") == chat_turn_ref for p in thread["posts"])
                     or chat_turn_ref in thread["unsectioned"]):
