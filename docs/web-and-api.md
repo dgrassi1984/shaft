@@ -117,9 +117,14 @@ changed. **Reply** quotes the whole card, a selection quotes part of it (**Selec
 it, with Undo. Closed cards can be reopened from the chat's ⋯ menu. Clear conversation closes them; an ended thread
 shows them read-only. Telegram, the watch and CarPlay do not show cards.
 
+**Make artifact** (a button on the web, in the card's ⋯ menu in the apps) turns a card that links to nothing into an
+artifact of the instance and opens it. The text moves to `notes/artifacts/<card id>/index.md` (`-2`, `-3`, … when the
+name is taken), and the card becomes a link to it, so there is one copy. The instance can do the same with
+`card_artifact`. Each later reply tells it to change that file. `card_pin` on that card's id is refused.
+
 `supervisor/pinned_cards.py` keeps them in `.supervisor/web/cards/<chat id>.json`, apart from the chat's own file, which
-only the web service writes. The broker's tools are `card_pin` (create, or replace by the same id), `card_close` and
-`card_list`. In a reply they act on that reply's chat. From a cycle, or for another thread, they name it with
+only the web service writes. The broker's tools are `card_pin` (create, or replace by the same id), `card_close`,
+`card_list` and `card_artifact`. In a reply they act on that reply's chat. From a cycle, or for another thread, they name it with
 `conversation`, and the thread must have been read first, as for `send_message` below. A card the operator closed is
 refused to `card_pin` unless it says `reopen`, which is for when the operator asks for it back. Each reply's request
 tells the instance the active cards in full and the last ones the operator closed (`web_chat._pinned_note`), as a
@@ -619,7 +624,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   They appear in the chat drawer, at `/i/<name>/artifacts`, and in the apps' side panel. Each is a folder
   `notes/artifacts/<slug>/` (lowercase letters, digits, `-`, `_`). An HTML artifact has `index.html`
   (its `<title>` is the name shown), an optional `data.json`, and `.js` and `.css` files
-  beside them. The supervisor (`supervisor/artifacts.py`) makes one self-contained page of it: each
+  beside them. A page of text alone can be an `index.md` instead: it is shown with a plain style, its first `# `
+  heading is its name, and on the web its links open a new tab (an HTML page's do not). `index.html` wins when both are
+  there. The supervisor (`supervisor/artifacts.py`) makes one self-contained page of it: each
   `<script src="x.js">` and `<link rel="stylesheet" href="x.css">` naming a file in the folder is inlined, and
   `data.json` becomes `window.SHAFT_DATA` (null when there is none; `window.SHAFT_ARTIFACT` holds `slug`, `version` and
   `problems`). Each named file is put in once; inlined, a script runs where its tag stands (`defer` and `async` mean

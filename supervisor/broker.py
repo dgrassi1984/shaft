@@ -899,7 +899,11 @@ SPECS["card_list"] = _spec(
     "card_list", "List the active and recently closed cards of this chat or of another of your web threads (an open "
     "one must have been read first, with read_thread).",
     {"conversation": S}, [])
-CARD_TOOLS = ("card_pin", "card_close", "card_list")
+SPECS["card_artifact"] = _spec(
+    "card_artifact", "Turn a pinned card into an artifact of yours, when it has outgrown the card or the operator asks "
+    "to keep it. Its text becomes notes/artifacts/<id>/index.md, which you then change with write_file, and the card "
+    "becomes a link to it.", {"id": S, "conversation": S}, ["id"])
+CARD_TOOLS = ("card_pin", "card_close", "card_list", "card_artifact")
 NEW_THREADS_PER_RUN = 3
 NEW_THREADS_UNANSWERED = 5   # open threads an instance opened that the operator never wrote in: a cycle opens no more
 
@@ -2320,10 +2324,18 @@ class Broker:
         cid = self._card_target(conversation, writing=True)
         return self._card_said(pinned_cards.close(self.name, cid, id, "instance"))
 
+    def _card_artifact(self, id, conversation="") -> str:
+        from . import pinned_cards
+        cid = self._card_target(conversation, writing=True)
+        return self._card_said(pinned_cards.to_artifact(self.name, cid, id))
+
     @staticmethod
     def _card_said(row: dict) -> str:
         """What a card call answers: not the body, which the instance has just written."""
-        return json.dumps({k: row[k] for k in ("id", "title", "rev", "state")}, ensure_ascii=False)
+        said = {k: row[k] for k in ("id", "title", "rev", "state")}
+        if row.get("artifact"):
+            said["page"] = f"{row['artifact']}/index.md"
+        return json.dumps(said, ensure_ascii=False)
 
     def _card_list(self, conversation="") -> str:
         from . import pinned_cards
@@ -4867,6 +4879,14 @@ class ReplayBroker(Broker):
         rows = self.sim_cards.setdefault(cid, [])
         row = pinned_cards._close(rows, id, "instance", self.as_of.isoformat(timespec="seconds"))
         pinned_cards._prune(rows)
+        self._tag("simulated: not saved")
+        return self._card_said(row)
+
+    def _card_artifact(self, id, conversation="") -> str:
+        from . import pinned_cards
+        cid = self._card_target(conversation, writing=True)
+        row = pinned_cards._to_artifact(self.sim_cards.setdefault(cid, []), id,
+                                        self.as_of.isoformat(timespec="seconds"), lambda base, text: base)
         self._tag("simulated: not saved")
         return self._card_said(row)
 

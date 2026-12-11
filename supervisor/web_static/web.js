@@ -395,6 +395,7 @@
         if (op === "close") toast(message, false, () => change("reopen"));
         else toast(message);
         document.dispatchEvent(new Event("shaft:refresh"));
+        if (op === "artifact") openArtifact(response.headers.get("X-Shaft-Artifact"), "", button);
       } catch (e) {
         toast(`Could not change the card: ${e.message}`, true);
       } finally {
