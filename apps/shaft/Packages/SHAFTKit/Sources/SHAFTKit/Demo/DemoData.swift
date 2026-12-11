@@ -55,6 +55,31 @@ enum DemoData {
     /// A `YYYY-MM-DD` day, as a release tag's date reads (`GET /app/v1/changelog`).
     static func day(_ date: Date) -> String { String(stamp(date).prefix(10)) }
 
+    static func heartbeat(names: [String], started: Date, now: Date) -> [String: Any] {
+        let calendar = Calendar.current
+        let hour = calendar.dateInterval(of: .hour, for: now)?.start ?? now
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH"
+        let bars = [5, 1, 0, 0, 1, 5, 7, 0, 1, 3, 3, 3, 3, 7, 5, 10, 6, 4, 1, 0, 2, 2, 2, 3]
+        let instances = names.enumerated().map { index, name -> [String: Any] in
+            let scale = 1_250_000 / (index + 1)
+            let inputs = bars.map { $0 * scale }
+            let day = inputs.reduce(0, +)
+            let windows = [(1, inputs.last ?? 0), (24, day), (168, day * 7)].map { hours, input in
+                ["hours": hours, "input_tokens": input, "cached_tokens": input * 9 / 10, "output_tokens": input / 330]
+            }
+            let hourly = inputs.enumerated().map { offset, input -> [String: Any] in
+                let date = hour.addingTimeInterval(Double(offset - 23) * 3600)
+                return ["hour": formatter.string(from: date), "input_tokens": input, "output_tokens": input / 330]
+            }
+            return ["name": name, "last_cycle": stamp(started.addingTimeInterval(-Double(300 * (index + 1)))),
+                    "cycles_24h": 52 / (index + 1), "interval_s": 1098 * (index + 1),
+                    "windows": windows, "hourly": hourly]
+        }
+        return ["instances": instances]
+    }
+
     static func user(_ text: String, k: Int, mid: String, at: Date, voice: Bool = false) -> [String: Any] {
         ["key": "u\(k)", "type": "user", "k": k, "ts": stamp(at), "text": text, "mid": mid,
          "interjected": false, "via": voice ? "voice" as Any : NSNull(), "attachments": [],

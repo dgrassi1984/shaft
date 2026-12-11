@@ -571,20 +571,22 @@ def _parsed_episodes(root: Path) -> list[dict]:
     return [rec for stamp in _episode_key(root) for rec in _parse_episode_file(root, stamp)]
 
 
-def _episode_file_records(root: Path, fname: str) -> list[dict]:
+def _episode_file_records(root: Path, fname: str, *, strict: bool = False) -> list[dict]:
+    if strict:
+        return _parse_episode_file(root, (fname,), strict=True)
     stamp = file_stamp(root, f"memory/episodes/{fname}")
     return _parse_episode_file(root, (fname, *stamp)) if stamp is not None else []
 
 
-def _parse_episode_file(root: Path, stamp: tuple) -> list[dict]:
-    cache = getattr(_REBUILD, "episodes", None)
+def _parse_episode_file(root: Path, stamp: tuple, *, strict: bool = False) -> list[dict]:
+    cache = None if strict else getattr(_REBUILD, "episodes", None)
     files = cache.setdefault(root, {}) if cache is not None else None
     fname = stamp[0]
     hit = files.get(fname) if files is not None else None
     if hit is not None and hit[0] == stamp:
         return hit[1]
     rows = []
-    for line in jsonl_lines(safe_read(root, f"memory/episodes/{fname}", "", errors="replace")):
+    for line in jsonl_lines(safe_read(root, f"memory/episodes/{fname}", None if strict else "", errors="replace")):
         try:
             rec = json.loads(line)
         except ValueError:

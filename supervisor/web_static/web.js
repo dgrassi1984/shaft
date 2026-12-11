@@ -422,7 +422,9 @@
       // Slower, not stopped: a hidden tab (the rail keeps the unread marks and the badge), a panel not on screen
       // (the documents: an instance's first document must still make it appear).
       const slow = (hidden ? 5 : 1) * (el.dataset.lazy && !el.getClientRects().length ? 6 : 1);
-      if ((hidden && !el.dataset.hidden) || busyIn(el)) { later(every); return; }
+      if ((hidden && !el.dataset.hidden) || (el.dataset.visible && !el.getClientRects().length) || busyIn(el)) {
+        later(every); return;
+      }
       running = true;
       const generation = railGeneration;
       const artifact = el.hasAttribute?.("data-art-frame") && el.querySelector(DECK_FRAME);
@@ -518,6 +520,7 @@
         clearTimeout(limit);
         running = false;
         if (again) { again = false; later(0); }
+        else if (every > 15000) later(every * slow);        // keep the schedule of slower panels
         else later(Math.min(every * slow * 2 ** Math.min(fails, 4), 15000 * slow));   // back within 15 s
       }
     }
@@ -557,6 +560,100 @@
       window.removeEventListener("online", onOnline);
       document.removeEventListener("shaft:refresh", onRefresh);
     }
+  }
+
+
+  function bindHeartbeat(panel) {
+    const nav = panel.closest("nav");
+    const rail = nav.querySelector(".rail");
+    const detail = nav.querySelector("#heartbeat-detail");
+    const buttons = () => [...panel.querySelectorAll("[data-heartbeat-name]")];
+    const inCycle = () => new Set([...rail.querySelectorAll("[data-in-cycle]")].map(el => el.dataset.name));
+    let active = inCycle(), selected = null;
+    const trigger = () => buttons().find(b => b.dataset.heartbeatName === selected);
+    const open = () => detail.matches(":popover-open");
+
+    function rings() {
+      const now = Date.now();
+      for (const button of buttons()) {
+        const { heartbeatName, lastCycle, interval } = button.dataset;
+        const cycling = active.has(heartbeatName);
+        const seconds = (now - Date.parse(lastCycle)) / 1000;
+        const progress = cycling ? 1 : interval && seconds > 0 ? Math.min(1, seconds / Number(interval)) : 0;
+        button.classList.toggle("in-cycle", cycling);
+        button.querySelector(".heartbeat-arc").setAttribute("stroke-dasharray", `${progress} 1`);
+      }
+    }
+
+    function position() {
+      if (!open()) return;
+      const button = trigger();
+      if (!button?.getClientRects().length) { detail.hidePopover(); return; }
+      const row = button.getBoundingClientRect();
+      detail.style.maxHeight = `${Math.max(0, row.top - 14)}px`;
+      detail.style.left = `${Math.max(8, Math.min(row.left, window.innerWidth - detail.offsetWidth - 8))}px`;
+      detail.style.bottom = `${window.innerHeight - row.top + 6}px`;
+    }
+
+    function content(button) {
+      detail.replaceChildren(button.nextElementSibling.content.cloneNode(true));
+      detail.setAttribute("aria-label", button.dataset.heartbeatName);
+      button.setAttribute("aria-expanded", "true");
+    }
+
+    panel.addEventListener("click", ev => {
+      const button = ev.target.closest("[data-heartbeat-name]");
+      if (!button) return;
+      ev.preventDefault();                         // use the invoker's light dismissal, with our own content and focus
+      if (open() && selected === button.dataset.heartbeatName) { detail.hidePopover(); return; }
+      trigger()?.setAttribute("aria-expanded", "false");
+      selected = button.dataset.heartbeatName;
+      content(button);
+      if (!open()) detail.showPopover();
+      if (button.getBoundingClientRect().top < detail.offsetHeight + 14) button.scrollIntoView({ block: "end" });
+      position();
+      detail.focus({ preventScroll: true });
+    });
+    detail.addEventListener("toggle", () => {
+      if (open()) return;
+      const button = trigger();
+      button?.setAttribute("aria-expanded", "false");
+      if (button?.getClientRects().length) button.focus({ preventScroll: true });
+      selected = null;
+    });
+    document.addEventListener("keydown", ev => {
+      if (ev.key !== "Escape" || !open()) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      detail.hidePopover();
+    }, true);
+    panel.addEventListener("shaft:swapped", () => {
+      rings();
+      const button = trigger();
+      if (open() && button) content(button);
+      position();
+    });
+    rail.addEventListener("shaft:swapped", ev => {
+      if (ev.target !== rail) return;
+      const current = inCycle();
+      const ended = [...active].some(name => !current.has(name));
+      active = current;
+      rings();
+      position();
+      if (ended) panel._tick();
+    });
+    nav.addEventListener("scroll", position, { passive: true });
+    window.addEventListener("resize", position);
+    let visible = !!panel.getClientRects().length;
+    new ResizeObserver(() => {
+      const shown = !!panel.getClientRects().length;
+      if (shown && !visible) panel._tick();
+      if (!shown && open()) detail.hidePopover();
+      visible = shown;
+    }).observe(panel);
+    setInterval(() => {
+      if (visible && document.visibilityState === "visible") rings();
+    }, 60000);
   }
 
 
@@ -4228,6 +4325,8 @@
       syncPinnedCards(slot);
     });
     document.querySelectorAll("[data-poll]").forEach(poll);
+    const heartbeat = document.querySelector(".heartbeat[data-poll]");
+    if (heartbeat) bindHeartbeat(heartbeat);
     document.querySelectorAll("[data-follow]").forEach(el => { decorate(el); openFeed(el); syncQueue(el); });
     unreadState();                                  // after openFeed: what it scrolled past is now seen
     document.querySelectorAll(".docview").forEach(decorate);

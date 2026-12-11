@@ -351,6 +351,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `checked out: …` linking to Services. Services shows the checkout above the live table and a version for
   every service, including the scheduler, alongside the existing older-code warning. Older records use their
   saved commit; a service without a record says `unknown — restart to record`.
+- Above **What's new**, the sidebar shows one heartbeat row per visible instance. Its ring fills between cycles
+  and shows a centre dot during a cycle. The row shows the recent cycle cadence, hourly tokens read and the last
+  24 hours' tokens read and written. Open the row for cycle details and rolling totals for 1 hour, 24 hours and
+  7 days, including the share of tokens read from cache in 24 hours. Escape or a click outside closes the popover.
 - **What's new** at the foot of the rail (as at the foot of the apps' sidebar), or the running version in the
   navigation footer, opens the release notes. The popup shows the 20 newest release tag messages (a subject's summary
   after the tag's name as a bold title, never repeated in the notes), their dates, and which release the web service
@@ -1024,7 +1028,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | GET | `/experiments`, `/trials`, `/trials/<n>/<id>` | Experiment and trial pages |
 | GET | `/bakeoffs`, `/bakeoffs/<n>/<id>`, `/bakeoffs/<n>/<id>/judge`, `/bakeoffs/<n>/judge-all` | Bake-off list, results and blind judging. The single bake-off judge accepts repeated `vs` model indices. |
 | GET | `/settings`, `/services` | Settings and service status |
-| GET | `/fragment/overview`, `/fragment/changelog`, `/fragment/rail`, `/fragment/calendar-proposals` | Incremental page fragments |
+| GET | `/fragment/overview`, `/fragment/changelog`, `/fragment/rail`, `/fragment/heartbeat`, `/fragment/calendar-proposals` | Incremental page fragments |
 | GET | `/fragment/i/<n>/cycles-next`, `/fragment/i/<n>/live` | Instance cycle plan and live state |
 | GET | `/fragment/chat/<n>`, `/fragment/chat/<n>/header`, `/fragment/chat/<n>/live`, `/fragment/docs/<n>` | Chat, activity, and document fragments; `/fragment/chat/<n>?away=1&at=<Unix-ms>` clears watching and returns 204 |
 | GET | `/fragment/from/<n>`, `/fragment/from/<n>/header` | Main's feed and header. The feed accepts `all=1`. `?away=1&at=<Unix-ms>` clears watching and returns 204. |

@@ -137,10 +137,11 @@ class ChangelogWebTest(WebTest):
 
     def test_rail_foot_opens_whats_new(self):
         """What's new at the foot of the rail, after Manage, as the apps' sidebar has it: the same dialog."""
-        body = str(web_pages.rail([], "/overview"))
+        body = str(web_pages.nav([], "/overview"))
         button = '<button type="button" class="whatsnew" data-changelog data-focus="whatsnew" aria-haspopup="dialog">What&#39;s new</button>'
         self.assertIn(button, body)
         self.assertGreater(body.index(button), body.index("</details>"))
+        self.assertGreater(body.index(button), body.index('data-poll="/fragment/heartbeat"'))
 
     def test_nav_version_button_preserves_reload(self):
         with mock.patch.object(version, "service", return_value={"commit": "abc1234", "describe": "v1.0.0"}):
