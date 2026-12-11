@@ -16,6 +16,7 @@ struct HeartbeatFooter: View {
         }
         let maxRows = 5
         VStack(spacing: 0) {
+            if !rows.isEmpty { Divider().overlay(Color.hairline) }       // the list scrolls behind
             if rows.count > maxRows {
                 ScrollView { rowStack(rows) }
                     .frame(height: CGFloat(maxRows) * HeartbeatRow.height)
@@ -55,6 +56,15 @@ private struct HeartbeatRow: View {
         #endif
     }()
 
+    /// Above the row, which sits at the foot of the window: the Mac names the row's edge, iOS the popover's.
+    private static let detailEdge: Edge = {
+        #if os(iOS)
+        .bottom
+        #else
+        .top
+        #endif
+    }()
+
     var body: some View {
         TimelineView(.everyMinute) { clock in
             Button { showing.toggle() } label: {
@@ -73,12 +83,13 @@ private struct HeartbeatRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: sample.accessibilityLabel(now: clock.date, running: running)))
         }
-        .popover(isPresented: $showing, arrowEdge: .top) {
+        .popover(isPresented: $showing, arrowEdge: Self.detailEdge) {
             #if os(iOS)
             if widthClass == .compact {
-                ScrollView { HeartbeatDetail(sample: sample) }
+                ScrollView { HeartbeatDetail(sample: sample).padding(.top, Design.Space.s8) }
                     .presentationCompactAdaptation(.sheet)
                     .presentationDetents([.medium])
+                    .presentationDragIndicator(.visible)
             } else {
                 HeartbeatDetail(sample: sample).frame(width: 300)
             }
@@ -98,6 +109,7 @@ private struct HeartbeatRow: View {
             Text(verbatim: sample.cadenceText)
                 .foregroundStyle(Color.textSecondary)
                 .fixedSize()
+            Spacer(minLength: 0)
             if showHistogram {
                 HeartbeatHistogram(hourly: sample.hourly)
                     .frame(minWidth: 34, idealWidth: 34, maxWidth: 64)
