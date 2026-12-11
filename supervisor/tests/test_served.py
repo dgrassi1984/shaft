@@ -240,16 +240,18 @@ class ServedTest(unittest.TestCase):
                          "result differs from the supervisor's record")
         self.assertEqual(commitments._checked_evidence([honest], item, END.isoformat(), record)[::2], ("", True))
         self.assertEqual(commitments._checked_evidence([built_in], item, END.isoformat(), record)[::2], ("", False))
-        kept = {"status": "kept", "evidence": END.isoformat(), **item}
+        kept = {"id": "c1", "status": "kept", "evidence": END.isoformat(), **item}
         judged = [{"episode_ts": END.isoformat(), "criterion_met": "yes"}]
+
+        def count(items, ep):   # as the stats section does it
+            return commitments._counts(items, commitments._verifications(items, [ep], judged, record))
         self.assertEqual(commitments._verification(kept, [honest], judged, record)[0], "verified")
         self.assertEqual(commitments._verification(kept, [built_in], judged, record)[0], commitments.UNCHECKED)
-        forged_kept = {**kept, "evidence": END.isoformat(), "made_at": item["made_at"]}
-        counts = commitments._counts([kept, kept, forged_kept], [honest], judged, record)
+        counts = count([kept, {**kept, "id": "c2"}, {**kept, "id": "c3"}], honest)
         self.assertIn("kept (verified) 3; kept (verified, evidence not checkable) 0; kept (not verified) 0", counts)
-        counts = commitments._counts([kept], [built_in], judged, record)
+        counts = count([kept], built_in)
         self.assertIn("kept (verified) 0; kept (verified, evidence not checkable) 1; kept (not verified) 0", counts)
-        counts = commitments._counts([kept], [forged], judged, record)
+        counts = count([kept], forged)
         self.assertIn("kept (verified) 0; kept (verified, evidence not checkable) 0; kept (not verified) 1", counts)
 
     def test_prediction_scored_from_a_forged_step_is_not_checked_and_never_judged(self):

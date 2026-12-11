@@ -377,6 +377,11 @@ def verify(name: str, item: dict) -> str:
     return _verification(item, _episodes(name), metrics.judgments(name), served.Record(name))[0]
 
 
+def _verifications(items: list[dict], episodes: list[dict], judgments: list[dict], record=None) -> dict:
+    """Each kept promise's verification by id, worked out once for every count that needs it."""
+    return {it["id"]: _verification(it, episodes, judgments, record) for it in items if it["status"] == "kept"}
+
+
 def _counts(items: list[dict], verifications: dict) -> str:
     verdicts = [verifications[it["id"]][0] for it in items if it["status"] == "kept"]
     verified, unchecked = verdicts.count("verified"), verdicts.count(UNCHECKED)
@@ -397,8 +402,7 @@ def section(name: str) -> list[str]:
     episodes, judgments, record = _episodes(name), metrics.judgments(name), served.Record(name)
     operator = [it for it in items if it["made_to"] == "operator"]
     others = [it for it in items if it["made_to"] != "operator"]
-    verifications = {it["id"]: _verification(it, episodes, judgments, record)
-                     for it in items if it["status"] == "kept"}
+    verifications = _verifications(items, episodes, judgments, record)
     cited = {ep["ts"] for _, ep in verifications.values() if ep and ep.get("kind") == "live"}
     # Count each cited cycle once even when it kept several promises.
     difficulties = {j["episode_ts"]: j["difficulty"] for j in judgments if j.get("episode_ts") in cited
