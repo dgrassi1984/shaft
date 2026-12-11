@@ -4,15 +4,47 @@ import Testing
 
 struct MeetingPresentationTests {
     private static func meeting(_ id: String, _ started: String, state: String = "ready",
-                                account: String? = nil) throws -> Meeting {
+                                account: String? = nil, unnamedSpeakers: Int? = nil) throws -> Meeting {
+        let countField = unnamedSpeakers.map { ", \"unnamed_speakers\": \($0)" } ?? ""
         let json = """
         {"id": "\(id)", "title": "\(id)", "created": "\(started)", "started": "\(started)", "ended": null,
          "mode": "online", "device": "example", "account": \(account.map { "\"\($0)\"" } ?? "null"),
          "state": "\(state)", "error": null, "size": 10,
          "sha256": null, "ext": "m4a", "channels": null, "chunk_size": 8388608, "chunks_received": [],
-         "processed_with": null}
+         "processed_with": null\(countField)}
         """
         return try SHAFTJSON.decoder().decode(Meeting.self, from: Data(json.utf8))
+    }
+
+    @Test func statusUsesTheStateBeforeFilingAndFilingBeforeUnnamedVoices() throws {
+        let states: [(String, MeetingStatus)] = [
+            ("failed", .failed), ("uploading", .sending), ("queued", .waiting), ("processing", .transcribing),
+        ]
+        for (state, expected) in states {
+            let meeting = try Self.meeting(state, "2026-12-01T10:00:00Z", state: state, unnamedSpeakers: 3)
+            #expect(MeetingStatus(meeting) == expected)
+        }
+        let unfiled = try Self.meeting("unfiled", "2026-12-01T10:00:00Z", unnamedSpeakers: 3)
+        #expect(MeetingStatus(unfiled) == .needsAccount)
+        let unnamed = try Self.meeting("unnamed", "2026-12-01T10:00:00Z", account: "example", unnamedSpeakers: 3)
+        #expect(MeetingStatus(unnamed) == .unnamedVoices)
+        let ready = try Self.meeting("ready", "2026-12-01T10:00:00Z", account: "example", unnamedSpeakers: 0)
+        #expect(MeetingStatus(ready) == .ready)
+    }
+
+    @Test func unknownStateAndMissingSpeakerCountDoNotClaimAFiledMeetingIsReady() throws {
+        let oldServer = try Self.meeting("old", "2026-12-01T10:00:00Z", account: "example")
+        #expect(oldServer.unnamedSpeakers == nil)
+        #expect(MeetingStatus(oldServer) == nil)
+        let unknown = try Self.meeting("unknown", "2026-12-01T10:00:00Z", state: "unknown", unnamedSpeakers: 0)
+        #expect(MeetingStatus(unknown) == nil)
+        let unfiled = try Self.meeting("unfiled", "2026-12-01T10:00:00Z")
+        #expect(MeetingStatus(unfiled) == .needsAccount)
+    }
+
+    @Test func voicesToNameUsesSingularAndPlural() {
+        #expect(MeetingPresentation.voicesToName(1) == "1 voice to name")
+        #expect(MeetingPresentation.voicesToName(3) == "3 voices to name")
     }
 
     @Test func sectionsPutProgressAndFilingBeforeDaysAndIncludeEachMeetingOnce() throws {

@@ -2532,6 +2532,7 @@ def _meeting_metadata(row: dict) -> dict:
     private = {"notified", "notification_owed", "ready_revision", "account_suggestion_dismissed"}
     public = {key: value for key, value in row.items() if key not in private}
     return {**public, "has_transcript": meetings.has_transcript(row),
+            "unnamed_speakers": meetings.unnamed_speakers(row),
             **{key: stamp(row[key]) for key in ("created", "started", "ended", "audio_deleted") if key in row}}
 
 
