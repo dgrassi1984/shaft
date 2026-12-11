@@ -18,9 +18,10 @@ struct ContactSheet: View {
                     CreateContactInvitation(store: store, instances: instances, isDemo: isDemo, show: show)
                 case .accept(let link):
                     AcceptContactInvitation(link: link, store: store, instances: instances, show: show)
-                case .contact(let id):
+                case .contact(let id), .topic(let id, _):
                     if let contact = store.response?.contacts.first(where: { $0.id == id }) {
-                        ContactDetail(contact: contact, store: store, instances: instances, isDemo: isDemo, show: show)
+                        ContactDetail(contact: contact, store: store, instances: instances, isDemo: isDemo, show: show,
+                                      initialTopic: route.initialTopic)
                     } else if store.response == nil && store.loadError == nil {
                         ProgressView("Checking server…")
                     } else {
@@ -47,7 +48,7 @@ struct ContactSheet: View {
 
     private var dismissLabel: LocalizedStringKey {
         switch route {
-        case .contact: "Done"
+        case .contact, .topic: "Done"
         case .invite, .paste, .accept: "Cancel"
         }
     }
@@ -57,7 +58,7 @@ struct ContactSheet: View {
         case .invite: "Invite a Contact"
         case .paste: "Paste Invitation Link"
         case .accept: "Contact Invitation"
-        case .contact: "Contact"
+        case .contact, .topic: "Contact"
         }
     }
 }
@@ -94,19 +95,17 @@ private struct PasteContactInvitation: View {
 struct ContactFields {
     var name = ""
     var instance = ""
-    var card = ""
 
     init() {}
 
     init(_ contact: Contact) {
         name = contact.name
         instance = contact.instance
-        card = contact.card
     }
 
     var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     var isValid: Bool {
-        (1...60).contains(trimmedName.unicodeScalars.count) && !instance.isEmpty && card.unicodeScalars.count <= 4_000
+        (1...60).contains(trimmedName.unicodeScalars.count) && !instance.isEmpty
     }
 }
 
@@ -133,27 +132,9 @@ struct ContactFieldsSection: View {
                 }
                 ForEach(instances, id: \.self) { Text($0).tag($0) }
             }
-            if isInvitation {
-                VStack(alignment: .leading, spacing: Design.Space.s4) {
-                    Text("What They May Know").accessibilityHidden(true)
-                    TextField("What They May Know", text: $fields.card, prompt: Text(verbatim: ""), axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .lineLimit(3...8)
-                }
-            } else {
-                TextField("What the contact may know", text: $fields.card, axis: .vertical)
-                    .lineLimit(3...8)
-            }
         } footer: {
-            if isInvitation {
-                Text("Replies to this contact draw only on this text and what you two have already written. Leave out anything you would not tell them.")
-                    .foregroundStyle(Color.textSecondary)
-            }
             if fields.trimmedName.unicodeScalars.count > 60 {
                 Text("Use up to 60 characters for the name.").foregroundStyle(Color.warning)
-            }
-            if fields.card.unicodeScalars.count > 4_000 {
-                Text("Use up to 4,000 characters for the card.").foregroundStyle(Color.warning)
             }
         }
         .listRowBackground(Color.elevated)
@@ -166,11 +147,13 @@ private struct CreateContactInvitation: View {
     let isDemo: Bool
     let show: (ContactSheetRoute?) -> Void
     @State private var fields = ContactFields()
+    @State private var firstTopic: ContactTopicFields?
     @State private var introduction = ""
 
     var body: some View {
         Group {
             ContactFieldsSection(fields: $fields, instances: instances, isInvitation: true)
+            FirstContactTopic(topic: $firstTopic, instance: fields.instance, client: store.client)
             Section {
                 LabeledContent("Your Name") {
                     TextField("Your Name", text: $introduction, prompt: Text(verbatim: ""))
@@ -190,17 +173,18 @@ private struct CreateContactInvitation: View {
                         let from = introduction.trimmingCharacters(in: .whitespacesAndNewlines)
                         let answer = await store.apply {
                             try await $0.inviteContact(name: fields.trimmedName, instance: fields.instance,
-                                                       card: fields.card, from: from.isEmpty ? nil : from)
+                                                       topics: firstTopic.map { [$0.input] }, from: from.isEmpty ? nil : from)
                         }
                         if let contact = answer?.contact { show(.contact(contact.id)) }
                     }
                 }
-                .disabled(!fields.isValid || introduction.unicodeScalars.count > 60 || store.busy
+                .disabled(!fields.isValid || firstTopic?.isValid == false || introduction.unicodeScalars.count > 60 || store.busy
                           || store.response?.canInvite != true || isDemo)
             }
             .listRowBackground(Color.elevated)
         }
         .disabled(store.busy)
+        .onChange(of: fields.instance) { firstTopic?.documents = [] }
         .settingsForm()
     }
 }
@@ -211,6 +195,7 @@ private struct AcceptContactInvitation: View {
     let instances: [String]
     let show: (ContactSheetRoute?) -> Void
     @State private var fields = ContactFields()
+    @State private var firstTopic: ContactTopicFields?
     @State private var preview: ContactInvitationPreview?
     @State private var previewError: String?
     @State private var retry = 0
@@ -239,6 +224,7 @@ private struct AcceptContactInvitation: View {
             .listRowBackground(Color.elevated)
             if preview != nil {
                 ContactFieldsSection(fields: $fields, instances: instances, isInvitation: true)
+                FirstContactTopic(topic: $firstTopic, instance: fields.instance, client: store.client)
             }
             Section {
                 if preview != nil {
@@ -246,18 +232,19 @@ private struct AcceptContactInvitation: View {
                         Task {
                             let answer = await store.apply {
                                 try await $0.acceptContact(link, name: fields.trimmedName, instance: fields.instance,
-                                                           card: fields.card)
+                                                           topics: firstTopic.map { [$0.input] })
                             }
                             if let contact = answer?.contact { show(.contact(contact.id)) }
                         }
                     }
-                    .disabled(!fields.isValid || store.busy)
+                    .disabled(!fields.isValid || firstTopic?.isValid == false || store.busy)
                 }
                 Button("Decline", role: .cancel) { show(nil) }.disabled(store.busy)
             }
             .listRowBackground(Color.elevated)
         }
         .disabled(store.busy)
+        .onChange(of: fields.instance) { firstTopic?.documents = [] }
         .settingsForm()
         .task(id: PreviewRequest(ready: store.response?.ready == true, retry: retry)) {
             guard store.response?.ready == true, preview == nil else { return }

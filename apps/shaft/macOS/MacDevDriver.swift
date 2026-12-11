@@ -84,7 +84,7 @@ import WebKit
 ///     appearance light|dark         draw the app in that appearance (the system's stays as it is)
 ///     pref <key> <value>            a preference (an @AppStorage key, such as appearance.font serif) for this run only:
 ///                                   in memory, never written to the app's saved preferences
-///     contacts pane|invite|paste|accept <link>|detail <id>|compare [id]|share [id]
+///     contacts pane|invite|paste|accept <link>|detail [id]|topic [id]|compare [id]|share [id]
 ///                                   open Contacts and optionally a sheet, without pressing a write action
 ///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, instances,
 ///                                   server, supervisor, serverKeys, device), drawn off screen at 760×560 to <name>.png
@@ -507,16 +507,30 @@ enum MacDevDriver {
             case "accept":
                 guard let link = ContactInvitationLink(value) else { return log("contacts: invalid invitation link") }
                 route = .accept(link)
-            case "detail", "compare", "share":
-                if !value.isEmpty {
+            case "detail", "topic", "compare", "share":
+                if !value.isEmpty && page != "topic" {
                     route = .contact(value)
                 } else {
-                    let wanted: ContactState = page == "share" ? .invited : .compare
+                    let wanted: ContactState = switch page {
+                    case "share": .invited
+                    case "compare": .compare
+                    default: .active
+                    }
                     guard case let .value(answer, _) = try? await store.client.contacts(),
-                          let contact = answer.contacts.first(where: { $0.state == wanted }) else {
+                          let contact = answer.contacts.first(where: { row in
+                              if !value.isEmpty { return row.id == value }
+                              return row.state == wanted && (page != "topic" || !row.topics.isEmpty)
+                          }) else {
                         return log("contacts: no matching contact")
                     }
-                    route = .contact(contact.id)
+                    if page == "topic" {
+                        guard let topic = contact.topics.first(where: \.hasChangedDocuments) ?? contact.topics.first else {
+                            return log("contacts: no topic")
+                        }
+                        route = .topic(contact.id, topic.id)
+                    } else {
+                        route = .contact(contact.id)
+                    }
                 }
             default: return log("contacts: unknown sheet")
             }

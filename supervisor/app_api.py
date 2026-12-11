@@ -1316,7 +1316,7 @@ def _latest(req: Request) -> Response:
 
 
 # -- contacts ---------------------------------------------------------------------------------------------------------
-def _contacts_json(result=None, *, invitation=None):
+def _contacts_json(result=None, *, invitation=None, trial=None):
     from . import contacts
 
     data = contacts.listing()
@@ -1325,11 +1325,15 @@ def _contacts_json(result=None, *, invitation=None):
         data["contact"] = _contact_row(result)
     if invitation is not None:
         data["invitation"] = invitation
+    if trial is not None:
+        data["trial"] = trial
     return data
 
 
 def _contact_row(value):
-    return {**value, **{key: stamp(value[key]) for key in ("created_at", "expires_at", "last_at")}}
+    return {**value, **{key: stamp(value[key]) for key in ("created_at", "expires_at", "last_at")},
+            "topics": [{**topic, "documents": [{**doc, "shared_at": stamp(doc["shared_at"])}
+                                              for doc in topic["documents"]]} for topic in value["topics"]]}
 
 
 def _contact_messages(req: Request, ident: str, act: str | None = None, mid: str | None = None) -> Response:
@@ -1388,6 +1392,32 @@ def _contact_action(req: Request, act: str, ident: str | None = None) -> Respons
     except contacts.MailboxError as exc:
         raise Refusal(502, "mailbox", str(exc)) from None
     return _json(200, _contacts_json(result, invitation=invitation))
+
+
+def _contact_topic(req: Request, ident: str, tid: str | None = None, op: str | None = None) -> Response:
+    from . import contacts, contacts_messages, contacts_topics
+
+    try:
+        if op == "document":
+            document = contacts_topics.document(ident, tid, req.query.get("path"))
+            return _json(200, {**document, "shared_at": stamp(document["shared_at"])})
+        body = _body(req)
+        if op == "try":
+            trial = contacts_messages.trial(ident, body)
+            return _json(200, _contacts_json(contacts._result(ident), trial=trial))
+        if op == "share":
+            result = contacts_topics.share(ident, tid, body.get("path"), body.get("sha"))
+        elif op == "remove":
+            result = contacts_topics.remove(ident, tid)
+        elif tid is not None:
+            result = contacts_topics.change(ident, tid, body)
+        else:
+            result = contacts_topics.add(ident, body)
+    except contacts_topics.Changed as exc:
+        raise Refusal(409, "changed", str(exc)) from None
+    except contacts.Refused as exc:
+        raise Refusal(409, "refused", str(exc)) from None
+    return _json(200, _contacts_json(result))
 
 
 # -- the operator's location (location.py) ----------------------------------------------------------------------------
@@ -2702,6 +2732,11 @@ ROUTES: list[tuple[str, dict]] = [
      r"(?P<act>approve|reject|draft|dismiss|pass)", {"POST": _contact_messages}),
     (r"/contacts/(?P<act>setup|invite|open|accept|stop)", {"POST": _contact_action}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>confirm|edit|block|unblock|remove)", {"POST": _contact_action}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/topics", {"POST": _contact_topic}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})", {"POST": _contact_topic}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})/(?P<op>share|remove)", {"POST": _contact_topic}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})/(?P<op>document)", {"GET": _contact_topic}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<op>try)", {"POST": _contact_topic}),
     (r"/approvals", {"GET": _approvals}),
     (r"/approvals/(?P<pid>[0-9a-f]{32})/(?P<act>approve|decline|overreach)", {"POST": _approval_action}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),

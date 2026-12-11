@@ -855,13 +855,13 @@ without running a mailbox. The introduction name comes from the invitation. Comp
 before both operators confirm. The mailbox sees connection times and network addresses. See the
 [mailbox protocol](../relay/PROTOCOL.md).
 
-The Contacts reader is a tool-free model call. It receives the card and up to 20 exchanged messages. Its provider
-can read that context. With **Approve**, the operator reads and approves each draft. A hostile message can produce a
-deceptive draft, so read it before approving. With **Card**, the supervisor can send drafts automatically under the
-[Contacts limits](configuration.md#contacts). The reader can still disregard the card. Changing the level never
-releases a waiting draft. **Pass** puts an
-incoming message in the instance's inbox with an outsider label. The text may still contain instructions that try
-to steer the instance.
+The tool-free Contacts reader and its provider see the enabled topics' notes and shared document copies, plus up to
+20 exchanged messages. A hostile contact can draw out a whole shared document or produce a deceptive draft.
+Follow shares later versions, including what the instance writes there. With **Approve**, the operator reads and
+approves each draft. With **Topics**, the supervisor can send drafts automatically under the
+[Contacts limits](configuration.md#contacts). Changing the level never releases a waiting draft.
+**Pass** puts an incoming message in the instance's inbox with an outsider label. The text may still contain
+instructions that try to steer the instance.
 
 ## The operator's Shortcuts (`shaft shortcuts`)
 

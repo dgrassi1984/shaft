@@ -11,10 +11,11 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
-from .core import UnsafePath, config_lock, contained, instance_root, log, open_beneath, read_beneath, safe_write_bytes
+from .core import UnsafePath, _read_upto, config_lock, contained, instance_root, log, open_beneath, read_beneath, safe_write_bytes
 
 DIR = "notes/docs"
 MAX_BYTES = 256 * 1024
@@ -29,7 +30,7 @@ def _rel(path: str) -> str:
     """A document's path inside notes/docs/, checked: Markdown, plain names, no way out of the folder."""
     p = str(path).strip().removeprefix(DIR + "/")
     parts = p.split("/")
-    if not p.endswith(".md") or not all(NAME.match(x) and x not in (".", "..") for x in parts) or len(parts) > 4:
+    if not p.endswith(".md") or not all(NAME.fullmatch(x) and x not in (".", "..") for x in parts) or len(parts) > 4:
         raise Refused(f"{path!r}: a document is a .md file under {DIR}/, named with letters, digits, space, . _ -")
     return p
 
@@ -78,6 +79,35 @@ def read(name: str, path: str) -> tuple[str | None, str]:
     except (UnsafePath, FileNotFoundError):
         return None, "none"
     return data.decode(errors="replace"), sha(data)
+
+
+def sharing_source(name: str, path: str, since=None, *, metadata_only=False):
+    """Return (stamp, text, sha) for a shareable source, skipping the read if its stamp matches."""
+    rel = _rel(path)
+    try:
+        root = instance_root(name)
+        fd = open_beneath(root, Path(DIR, rel).parts, os.O_RDONLY | os.O_NONBLOCK)
+    except (SystemExit, UnsafePath, FileNotFoundError):
+        return None, None, None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return None, None, None
+        stamp = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        if metadata_only or stamp == since:
+            return stamp, None, None
+        if st.st_size > MAX_BYTES:
+            return stamp, None, "too-big"
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = _read_upto(stream, MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            return stamp, None, "too-big"
+        after = os.fstat(fd)
+        if after.st_ctime_ns != st.st_ctime_ns or after.st_mtime_ns != st.st_mtime_ns or after.st_size != st.st_size:
+            raise Refused("The document changed while it was being read. Try again.")
+        return stamp, data.decode(errors="replace"), sha(data)
+    finally:
+        os.close(fd)
 
 
 def raw(name: str, path: str) -> bytes | None:

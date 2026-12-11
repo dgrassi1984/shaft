@@ -237,7 +237,9 @@ Do not copy them into `.env` as operator settings.
 
 Zero disables the corresponding budget. The Contacts day does not move backwards when the server clock changes.
 The reader records usage in `.supervisor/contacts/usage.jsonl`. When a provider reports usage without a price,
-the reader stops for the day.
+the reader stops for the day. The reader also stops at 200 calls across all contacts per day, including trials.
+Enabled topics can include whole documents. A hostile contact can draw out their contents, and follow shares later
+versions, including what the instance writes there.
 
 ## Instance config.env
 

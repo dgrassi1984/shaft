@@ -1176,6 +1176,9 @@ def cmd_contacts(args) -> int:
             for row in status["contacts"]:
                 reason = f" ({row['reason']})" if row["reason"] else ""
                 print(f"{row['id']}  {row['state']}{reason}  {row['name']!r}  {row['instance']}")
+                for topic in row["topics"]:
+                    if topic["on"]:
+                        print(f"  {topic['name']!r}  ({len(topic['documents'])} documents)")
     except (contacts.Refused, contacts.MailboxError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

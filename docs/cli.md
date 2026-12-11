@@ -572,7 +572,9 @@ confirmations, retries and early finishes can change the actual count. See the e
 
 ### Contacts
 
-`shaft contacts` shows setup, mailbox and hold status and lists local contacts by ID.
+`shaft contacts` shows setup, mailbox and hold status and lists local contacts by ID. Under each contact it shows
+the names of enabled topics and their document counts. A hostile contact can draw out a whole shared document.
+Follow shares later versions, including what the instance writes there.
 `shaft contacts setup` installs the encryption dependency in its own environment.
 `shaft contacts mailbox set <origin>` configures a public HTTPS mailbox and reads its admin key from standard input.
 `shaft contacts mailbox off` removes the admin key and disables new invitations from that server.

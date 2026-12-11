@@ -11,13 +11,14 @@ public struct ContactsResponse: Codable, Sendable {
     public let contacts: [Contact]
     public let contact: Contact?
     public let invitation: ContactInvitationPreview?
+    public let trial: ContactTrial?
 }
 
 public struct Contact: Codable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let instance: String
-    public let card: String
+    public let topics: [ContactTopic]
     public let side: String
     public let state: ContactState
     public let code: String?
@@ -88,20 +89,20 @@ extension APIClient {
         try await contactAction("setup")
     }
 
-    public func inviteContact(name: String, instance: String, card: String, from: String?) async throws -> ContactsResponse {
-        var body = ["name": name, "instance": instance, "card": card]
-        body["from"] = from
-        return try await post("/app/v1/contacts/invite", json: body)
+    public func inviteContact(name: String, instance: String, topics: [ContactTopicInput]? = nil, from: String?)
+        async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/invite",
+                       json: ContactInvitationBody(name: name, instance: instance, topics: topics, from: from))
     }
 
     public func openContactInvitation(_ link: ContactInvitationLink) async throws -> ContactsResponse {
         try await post("/app/v1/contacts/open", json: ["link": link.text])
     }
 
-    public func acceptContact(_ link: ContactInvitationLink, name: String, instance: String, card: String)
-        async throws -> ContactsResponse {
+    public func acceptContact(_ link: ContactInvitationLink, name: String, instance: String,
+                              topics: [ContactTopicInput]? = nil) async throws -> ContactsResponse {
         try await post("/app/v1/contacts/accept",
-                       json: ["link": link.text, "name": name, "instance": instance, "card": card])
+                       json: ContactInvitationBody(name: name, instance: instance, topics: topics, link: link.text))
     }
 
     public func stopContacts(_ stopped: Bool) async throws -> ContactsResponse {
@@ -112,8 +113,8 @@ extension APIClient {
         try await post("/app/v1/contacts/\(id)/confirm", json: ["same": same])
     }
 
-    public func editContact(_ id: String, name: String, instance: String, card: String) async throws -> ContactsResponse {
-        try await post("/app/v1/contacts/\(id)/edit", json: ["name": name, "instance": instance, "card": card])
+    public func editContact(_ id: String, name: String, instance: String) async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/\(id)/edit", json: ["name": name, "instance": instance])
     }
 
     public func blockContact(_ id: String) async throws -> ContactsResponse {
@@ -128,9 +129,43 @@ extension APIClient {
         try await contactAction("\(id)/remove")
     }
 
+    public func addContactTopic(_ id: String, topic: ContactTopicInput) async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/\(id)/topics", json: topic)
+    }
+
+    public func editContactTopic(_ id: String, topic: String, changes: ContactTopicInput) async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/\(id)/topics/\(topic)", json: changes)
+    }
+
+    public func removeContactTopic(_ id: String, topic: String) async throws -> ContactsResponse {
+        try await contactAction("\(id)/topics/\(topic)/remove")
+    }
+
+    public func shareContactTopicDocument(_ id: String, topic: String, path: String, sha: String)
+        async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/\(id)/topics/\(topic)/share", json: ["path": path, "sha": sha])
+    }
+
+    public func contactTopicDocument(_ id: String, topic: String, path: String) async throws -> ContactTopicDocumentReview {
+        try await get("/app/v1/contacts/\(id)/topics/\(topic)/document",
+                      query: [URLQueryItem(name: "path", value: path)])
+    }
+
+    public func tryContactQuestion(_ id: String, text: String) async throws -> ContactsResponse {
+        try await post("/app/v1/contacts/\(id)/try", json: ["text": text])
+    }
+
     private func contactAction(_ action: String) async throws -> ContactsResponse {
         let path = "/app/v1/contacts/\(action)"
         let (data, _) = try await send(makeRequest("POST", path), path: path)
         return try Self.decode(data, path: path)
     }
+}
+
+private struct ContactInvitationBody: Encodable {
+    let name: String
+    let instance: String
+    let topics: [ContactTopicInput]?
+    var from: String?
+    var link: String?
 }

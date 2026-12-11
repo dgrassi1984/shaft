@@ -7,7 +7,12 @@ import UIKit
 #endif
 
 enum ContactSheetRoute: Hashable {
-    case invite, paste, accept(ContactInvitationLink), contact(String)
+    case invite, paste, accept(ContactInvitationLink), contact(String), topic(String, String)
+
+    var initialTopic: String? {
+        if case .topic(_, let id) = self { return id }
+        return nil
+    }
 }
 
 struct ContactsSettingsPane: View {
@@ -99,6 +104,7 @@ struct ContactsSettingsPane: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: Design.Space.s4) {
                                     Text(contact.name)
+                                    ContactTopicsSubtitle(contact: contact)
                                     Text(contact.instance).foregroundStyle(Color.textSecondary)
                                     Text(contact.state.label).foregroundStyle(Color.textSecondary)
                                 }

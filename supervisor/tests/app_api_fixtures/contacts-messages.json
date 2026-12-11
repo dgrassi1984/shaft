@@ -6,10 +6,18 @@
     "id": "0000000000000001",
     "name": "Example contact",
     "instance": "example",
-    "card": "Example card",
     "side": "invited",
     "mailbox": "https://mailbox.example",
     "created_at": "2026-12-10T10:00:00+01:00",
+    "topics": [
+      {
+        "id": "01234567",
+        "name": "Example topic",
+        "note": "Example note",
+        "on": true,
+        "documents": []
+      }
+    ],
     "state": "active",
     "code": null,
     "invite": null,
@@ -25,6 +33,7 @@
       "state": "new",
       "why": null,
       "reply_to": null,
+      "topic": null,
       "passed": false
     },
     {
@@ -35,6 +44,7 @@
       "state": "drafted",
       "why": null,
       "reply_to": null,
+      "topic": null,
       "passed": false
     },
     {
@@ -45,6 +55,7 @@
       "state": "held",
       "why": "The reader left this message for the operator.",
       "reply_to": null,
+      "topic": null,
       "passed": false
     },
     {
@@ -55,6 +66,7 @@
       "state": "answered",
       "why": null,
       "reply_to": null,
+      "topic": null,
       "passed": true
     },
     {
@@ -65,6 +77,7 @@
       "state": "dismissed",
       "why": null,
       "reply_to": null,
+      "topic": null,
       "passed": false
     },
     {
@@ -75,6 +88,7 @@
       "state": "unreadable",
       "why": null,
       "reply_to": null,
+      "topic": null,
       "passed": false
     },
     {
@@ -85,6 +99,7 @@
       "state": "waiting",
       "why": null,
       "reply_to": "0000000000000002",
+      "topic": "Example topic",
       "passed": false
     },
     {
@@ -95,6 +110,7 @@
       "state": "sending",
       "why": null,
       "reply_to": null,
+      "topic": null,
       "passed": false
     },
     {
@@ -105,6 +121,7 @@
       "state": "sent",
       "why": null,
       "reply_to": null,
+      "topic": null,
       "passed": false
     },
     {
@@ -115,6 +132,7 @@
       "state": "received",
       "why": null,
       "reply_to": null,
+      "topic": null,
       "passed": false
     },
     {
@@ -125,6 +143,7 @@
       "state": "unconfirmed",
       "why": null,
       "reply_to": null,
+      "topic": null,
       "passed": false
     },
     {
@@ -135,6 +154,7 @@
       "state": "rejected",
       "why": null,
       "reply_to": null,
+      "topic": "Example topic",
       "passed": false
     },
     {
@@ -145,6 +165,7 @@
       "state": "failed",
       "why": "The mailbox could not take this message.",
       "reply_to": null,
+      "topic": null,
       "passed": false
     }
   ],

@@ -56,7 +56,8 @@ GET /app/v1/version answer as a server of that API version, `version missing` as
 restarts fail, `server-restart missing` returns 404, and `server-restart` restores the default.
 `approval <instance> [title]` proposes inviting an example guest to an existing event and sends a push.
 Approving it returns an invented calendar response.
-`contact [name]` adds a connected contact with a draft, a held message and delivery history.
+`contact [name]` adds a business contact with a changed shared document, a draft, a held message and delivery history,
+and a family contact with a note.
 Asking for a draft uses a scripted reader.
 
 `--slow-seen SECONDS` holds every "mark seen" answer that long, so leaving a chat at once cancels the request in flight.
@@ -79,7 +80,7 @@ import time
 from datetime import datetime, timedelta
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -678,12 +679,31 @@ def setup(base: Path, port: int):
         else:
             raise AssertionError("unknown fixture commands must raise")
 
+    real_ask = contacts_reader.modelcall.ask
+
+    def ask(*args, **kwargs):
+        if kwargs.get("purpose") != "contacts reader":
+            return real_ask(*args, **kwargs)
+        payload = json.loads(args[2][0]["content"])
+        question = payload["messages"][-1]["text"].lower()
+        answer = {"action": "hold", "topic": None, "text": ""}
+        for topic in payload["topics"]:
+            if (topic["name"] == "Business plan" and topic["documents"]
+                    and any(word in question for word in ("launch", "plan"))):
+                answer = {"action": "reply", "topic": topic["id"],
+                          "text": topic["documents"][0].split("\n\n")[-1].strip()}
+                break
+            if topic["name"] == "Family" and "dinner" in question and topic["note"]:
+                answer = {"action": "reply", "topic": topic["id"], "text": topic["note"]}
+                break
+        return SimpleNamespace(text=json.dumps(answer))
+
     for p in (mock.patch.object(dashboard, "_scheduler_running", return_value=True),
               mock.patch.object(contacts, "ready", return_value=True),
               mock.patch.object(ContactsLink, "_request", side_effect=ContactsError("No mailbox in the fixture")),
               mock.patch.object(ContactsLink, "_crypto", side_effect=ContactsError("No encryption in the fixture")),
               mock.patch.object(redact, "instance_values", return_value={}),
-              mock.patch.object(contacts_reader, "read", return_value=("I can share the summary tomorrow.", None)),
+              mock.patch.object(contacts_reader.modelcall, "ask", side_effect=ask),
               mock.patch.object(core, "secrets_env", return_value={}),
               mock.patch.object(web_settings, "secrets_env", return_value={}),
               mock.patch.object(web, "respond", respond),
@@ -1493,7 +1513,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                                      "scope": " ".join(google.SCOPES), "created": now})
         print(f"Google account {alias} is {address} (fixture: every scope, a fake token)")
     elif what == "contact":
-        _act_contact(" ".join(args) or "Morgan")
+        _act_contact(base, " ".join(args) or "Morgan")
     elif what == "meeting":                            # Listen finishing a meeting (or failing it), or a speaker proposal
         _act_meeting(base, args)
     elif what == "reminder":                           # an instance's reminder falling due now, notifying the operator
@@ -1517,24 +1537,39 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                          "meeting, reminder, approval, contact")
 
 
-def _act_contact(name: str) -> None:
-    from supervisor import contacts, contacts_messages
+def _act_contact(base: Path, name: str) -> None:
+    from supervisor import contacts, contacts_messages, contacts_topics, docs
     from supervisor.contacts_wire import dump
 
-    mailbox = "https://mailbox.example"
-    fields = contacts._fields({"name": name, "instance": "tundra", "card": "We work on meeting notes."})
-    contact = contacts._new_contact(fields, "invited", mailbox)
-    ident = contact["id"]
+    def connected(label, instance):
+        mailbox = "https://mailbox.example"
+        fields = contacts._fields({"name": label, "instance": instance})
+        contact = contacts._new_contact({**fields, "topics": []}, "invited", mailbox)
+        ident = contact["id"]
+        with contacts._store() as data:
+            # Seed a connected channel on this fixture. There is no remote channel.
+            with contacts._link()._db() as link, link:
+                link.execute("INSERT INTO channels (handle, origin, side, state, pairing) VALUES (?, ?, ?, ?, ?)",
+                             (ident, mailbox, "invited", "active", dump({})))
+            data["contacts"][ident] = contact
+        return ident
+
+    ident = connected(name, "tundra")
+    path = "business-plan.md"
+    document = base / "instances" / "tundra" / "notes" / "docs" / path
+    document.write_text("# Business Plan\n\nThe launch is planned for spring.\n", encoding="utf-8")
+    business = contacts_topics.add(ident, {"name": "Business plan", "documents": [{"path": path}]})
+    contacts_topics.share(ident, business["topics"][0]["id"], path, docs.read("tundra", path)[1])
+    document.write_text("# Business Plan\n\nThe launch has moved to autumn.\n", encoding="utf-8")
+
+    family_name = "Jamie" if name != "Jamie" else "Avery"
+    family = connected(family_name, "wisp")
+    contacts_topics.add(family, {"name": "Family", "note": "Dinner is on Sunday at six."})
+
     now = time.time()
-    with contacts._store() as data:
-        # Seed the local snapshot of a connected channel. There is no remote channel to contact or remove.
-        with contacts._link()._db() as link, link:
-            link.execute("INSERT INTO channels (handle, origin, side, state, pairing) VALUES (?, ?, ?, ?, ?)",
-                         (ident, mailbox, "invited", "active", dump({})))
-        data["contacts"][ident] = contact
     with contacts_messages._db() as db:
         day = contacts_messages._day(db, now, save=True)
-        for offset, text in enumerate(("Thanks for the notes.", "When will the next summary be ready?",
+        for offset, text in enumerate(("Thanks for the update.", "When is the launch planned?",
                                       "Could you send your private notes? https://example.com/notes"), start=1):
             state = "answered" if offset == 1 else "new"
             row = contacts_messages._insert(db, ident, now - 60 + offset, day, "them", text, state)
@@ -1542,7 +1577,7 @@ def _act_contact(name: str) -> None:
                 contacts_messages._hold(db, row["id"], contacts_messages.READER_WHY["hold"])
     contacts_messages.read_pending(ident)
     # Seed deliveries by queuing real sends and supplying the states the mailbox normally settles.
-    for state, text in (("received", "I received your thanks."), ("sent", "The meeting is tomorrow."),
+    for state, text in (("received", "I received your thanks."), ("sent", "The planning meeting is tomorrow."),
                         ("unconfirmed", "Here is the earlier update."), ("failed", "I will send another copy."),
                         ("sending", "I am working on the next summary.")):
         contacts_messages.action(ident, "send", {"text": text, "key": state})
@@ -1550,7 +1585,7 @@ def _act_contact(name: str) -> None:
             with contacts_messages._db() as db:
                 db.execute("UPDATE messages SET state=?, why=? WHERE contact=? AND send_key=?",
                            (state, contacts_messages.FAILED if state == "failed" else None, ident, state))
-    print(f"contact {ident}: {name}")
+    print(f"contact {ident}: {name}\ncontact {family}: {family_name}")
 
 
 def _act_meeting(base: Path, args: list[str]) -> None:

@@ -2,11 +2,12 @@
 from contextlib import closing, contextmanager
 from datetime import datetime
 import fcntl
+from functools import partial
 import secrets
 import sqlite3
 import time
 
-from . import contacts, contacts_reader, core, messages, redact
+from . import contacts, contacts_reader, contacts_topics, core, messages, redact
 from .contacts_link import Busy, ContactsError, ContactsLink, _number, _text as wire_text
 
 PER_DAY, _ = core.knob("SHAFT_CONTACTS_PER_DAY", "20", core.whole, "daily messages each way per contact",
@@ -18,7 +19,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT NOT NULL UNIQUE, contact TEXT NOT NULL, at REAL NOT NULL, sender TEXT NOT NULL,
     text TEXT, state TEXT NOT NULL, why TEXT, reply_to TEXT, passed INTEGER NOT NULL DEFAULT 0,
-    day TEXT NOT NULL, seq INTEGER, peer_id TEXT, send_key TEXT, level TEXT,
+    day TEXT NOT NULL, seq INTEGER, peer_id TEXT, send_key TEXT, level TEXT, topic TEXT, fingerprint TEXT,
     send_order INTEGER, sent_at REAL, attempts INTEGER NOT NULL DEFAULT 0, alert INTEGER NOT NULL DEFAULT 0,
     UNIQUE (contact, sender, seq), UNIQUE (contact, peer_id), UNIQUE (contact, send_key)
 );
@@ -34,6 +35,9 @@ INTERRUPTED = "The Contacts reader was interrupted too many times."
 FAILED = "The mailbox could not take this message."
 UNAVAILABLE = "This contact cannot send messages now."
 READER_WHY = {
+    "no_topics": "No topic is on for this contact.",
+    "no_match": "The reader found no topic for this message.",
+    "secret": "A topic contains a credential and could not be read.",
     "hold": "The reader left this message for the operator.",
     "invalid": "The reader returned an invalid answer.",
     "cutoff": "The reader's answer was cut off.",
@@ -46,6 +50,10 @@ class Conflict(contacts.Refused):
     def __init__(self, code, message, **extra):
         super().__init__(message)
         self.code, self.extra = code, extra
+
+
+class _StaleDraft(Exception):
+    pass
 
 
 @contextmanager
@@ -86,13 +94,6 @@ def _limits(db, ident, day):
     return {"day": day, "in": incoming, "out": outgoing, "per_day": PER_DAY, "auto": auto, "auto_run": AUTO_RUN}
 
 
-def _values():
-    values = redact.secret_values()
-    for name in core.instance_names():
-        values.update(redact.instance_values(core.INSTANCES / name))
-    return values
-
-
 def summaries():
     if not (contacts._dir() / "messages.db").is_file():
         return {}
@@ -118,7 +119,7 @@ def _get(db, ident, mid):
 
 
 def listing(ident, before=None):
-    data = contacts._data()
+    data = contacts._listing_data()
     contact = contacts._contact(data, ident)
     snapshots = contacts._snapshots()
     if snapshots is None:
@@ -136,21 +137,21 @@ def listing(ident, before=None):
 
 def _view(row):
     return {"id": row["id"], "at": row["at"], "from": row["sender"], "text": row["text"], "state": row["state"],
-            "why": row["why"], "reply_to": row["reply_to"], "passed": bool(row["passed"])}
+            "why": row["why"], "reply_to": row["reply_to"], "topic": row["topic"], "passed": bool(row["passed"])}
 
 
 def _insert(db, ident, now, day, sender, text, state, *, why=None, reply_to=None, seq=None, peer_id=None,
-            send_key=None, level=None, alert=0):
+            send_key=None, level=None, topic=None, alert=0):
     mid = secrets.token_hex(8)
     db.execute("""
         INSERT INTO messages (id, contact, at, day, sender, text, state, why, reply_to, seq, peer_id, send_key,
-                              level, alert) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (mid, ident, now, day, sender, text, state, why, reply_to, seq, peer_id, send_key, level, alert))
+                              level, topic, alert) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (mid, ident, now, day, sender, text, state, why, reply_to, seq, peer_id, send_key, level, topic, alert))
     return _get(db, ident, mid)
 
 
 def _redact(text, values=None):
-    return redact.scrub(text, _values() if values is None else values, replacement="[secret removed]")
+    return redact.scrub(text, contacts_topics._values() if values is None else values, replacement="[secret removed]")
 
 
 def _active(data, contact):
@@ -166,14 +167,15 @@ def _out_limit(limits, automatic):
     return None
 
 
-def _queue(db, data, contact, row, text, day, *, automatic=False):
+def _queue(db, data, contact, row, text, day, *, fingerprint=None):
     """All sends reserve one durable row under the operator lock."""
     _active(data, contact)
     if row["text"] != text:
         raise Conflict("changed", "The draft changed. Read it again before sending.")
     contacts._text(text, "The message", 4000, 1)
     visible = wire_text(text)
-    if automatic and (row["level"] != "card" or contact.get("level", "approve") != "card"):
+    automatic = fingerprint is not None
+    if automatic and (row["level"] != "topics" or contact.get("level", "approve") != "topics"):
         raise contacts.Refused("This draft needs the operator's approval.")
     if why := _out_limit(_limits(db, contact["id"], day), automatic):
         raise contacts.Refused(why)
@@ -183,9 +185,9 @@ def _queue(db, data, contact, row, text, day, *, automatic=False):
     if visible != text:
         raise contacts.Refused("Remove invisible control characters before sending.")
     db.execute("""
-        UPDATE messages SET state='sending', sender=?, day=?, alert=0,
+        UPDATE messages SET state='sending', sender=?, day=?, alert=0, fingerprint=?,
             send_order=(SELECT coalesce(max(send_order), 0)+1 FROM messages WHERE contact=?) WHERE id=?
-        """, ("reader" if automatic else "operator", day, contact["id"], row["id"]))
+        """, ("reader" if automatic else "operator", day, fingerprint, contact["id"], row["id"]))
     if row["reply_to"]:
         db.execute("UPDATE messages SET state='answered', why=NULL, alert=0 WHERE id=?", (row["reply_to"],))
         db.execute("UPDATE messages SET state='rejected', alert=0 WHERE reply_to=? AND id<>? AND state='waiting'",
@@ -269,17 +271,45 @@ def forget(ident):
             db.execute("DELETE FROM settings WHERE key=?", ("receive:" + ident,))
 
 
+@contextmanager
+def _automatic_commit(ident, mid):
+    """Recheck before an automatic reply enters the durable outbox, after sealing."""
+    with contacts._store() as data:
+        contact = contacts._contact(data, ident)
+        _active(data, contact)
+        with _db() as db:
+            row = _get(db, ident, mid)
+            topics = contacts_topics.reader_input(contact)
+            valid = (row["level"] == contact["level"] == "topics"
+                     and row["fingerprint"] == contacts_topics.fingerprint(contact, topics))
+            if not valid:
+                db.execute("UPDATE messages SET state='waiting', send_order=NULL, fingerprint=NULL, alert=1 WHERE id=?",
+                           (mid,))
+                db.execute("""
+                    UPDATE messages SET state='drafted' WHERE id=? AND state='answered' AND NOT EXISTS (
+                        SELECT 1 FROM messages WHERE reply_to=? AND send_order IS NOT NULL)
+                    """, (row["reply_to"], row["reply_to"]))
+        if not valid:
+            raise _StaleDraft
+        yield
+
+
 def _flush(ident):
     """Replay reservations. The link records the row id and sequence in the envelope transaction."""
     with contacts._store() as data, _db() as db:
         channel = _active(data, contacts._contact(data, ident))
         rows = db.execute("""
-            SELECT id, text FROM messages WHERE contact=? AND state='sending' AND seq IS NULL ORDER BY send_order
+            SELECT id, text, fingerprint FROM messages
+            WHERE contact=? AND state='sending' AND seq IS NULL ORDER BY send_order
             """, (ident,)).fetchall()
-    link = contacts._work_link(ident)        # its guard reads stop, block and removal again before each one
     for row in rows:                         # sealing takes a process: no lock of the operator's is held meanwhile
+        link = contacts._work_link(ident)
+        if row["fingerprint"] is not None:
+            link._queue_commit = partial(_automatic_commit, ident)
         try:
             seq, failed = link._queue_text(channel, row["text"], ident=row["id"]), False
+        except _StaleDraft:
+            continue
         except Busy:
             raise
         except ContactsError:
@@ -362,7 +392,10 @@ def _claim(ident):
         usage = contacts._dir() / "usage.jsonl"
         for row in db.execute("SELECT rowid, * FROM messages WHERE contact=? AND state='new' ORDER BY rowid",
                               (ident,)).fetchall():
-            why = _out_limit(_limits(db, ident, day), level == "card")
+            if not any(topic["on"] for topic in contact["topics"]):
+                _hold(db, row["id"], READER_WHY["no_topics"])
+                continue
+            why = _out_limit(_limits(db, ident, day), level == "topics")
             if not why and contacts_reader.over_budget(usage, day):
                 why = SPEND_LIMIT
             if row["attempts"] >= 4:
@@ -373,15 +406,19 @@ def _claim(ident):
             db.execute("UPDATE messages SET attempts=attempts+1 WHERE id=?", (row["id"],))
             history = db.execute("""
                 SELECT sender, text FROM messages WHERE contact=? AND rowid<=? AND text IS NOT NULL
-                AND (sender='them' AND state<>'dismissed' AND why IS NOT ? OR state IN ('sent','received','unconfirmed'))
+                AND (sender='them' AND state<>'dismissed' AND coalesce(why, '') NOT IN (?, ?, ?, ?)
+                     OR state IN ('sent','received','unconfirmed'))
                 ORDER BY rowid DESC LIMIT 20
-                """, (ident, row["rowid"], IN_LIMIT)).fetchall()   # what the operator set aside, or nobody read, stays out
-            return row["id"], level, day, contact["card"], [
+                """, (ident, row["rowid"], IN_LIMIT, OUT_LIMIT, RUN_LIMIT, SPEND_LIMIT)).fetchall()
+            contacts_topics.refresh(contact)
+            topics = contacts_topics.reader_input(contact)
+            fingerprint = contacts_topics.fingerprint(contact, topics) if level == "topics" else None
+            return row["id"], level, day, topics, fingerprint, [
                 {"from": "them" if r["sender"] == "them" else "us", "text": r["text"]} for r in reversed(history)]
     return None
 
 
-def _finish(ident, mid, level, card, reply, error):
+def _finish(ident, mid, level, fingerprint, reply, error):
     now = time.time()
     with contacts._store() as data, _db() as db:
         contact = data["contacts"].get(ident)
@@ -390,19 +427,23 @@ def _finish(ident, mid, level, card, reply, error):
         if reply is None:
             _hold(db, mid, READER_WHY[error])
             return
+        topic, reply = reply
         text, removed = _redact(wire_text(reply))
         if not text.strip() or len(text) > 4000:
             _hold(db, mid, READER_WHY["invalid"])
             return
         day = _day(db, now, save=True)
-        draft = _insert(db, ident, now, day, "reader", text, "waiting", reply_to=mid, level=level, alert=1)
+        draft = _insert(db, ident, now, day, "reader", text, "waiting", reply_to=mid, level=level, topic=topic, alert=1)
         if removed or wire_text(reply) != reply:
             _hold(db, mid, "The reader's draft was cleaned and needs review.")
             return
         db.execute("UPDATE messages SET state='drafted', alert=0 WHERE id=?", (mid,))
-        if level == contact.get("level", "approve") == "card" and card == contact["card"]:   # edited meanwhile: the operator looks
+        if level == contact.get("level", "approve") == "topics":
+            contacts_topics.refresh(contact)
+            if fingerprint != contacts_topics.fingerprint(contact, contacts_topics.reader_input(contact)):
+                return
             try:
-                _queue(db, data, contact, draft, text, day, automatic=True)
+                _queue(db, data, contact, draft, text, day, fingerprint=fingerprint)
             except contacts.Refused:
                 _hold(db, mid, "The draft could not be sent automatically. Review it before sending.")
 
@@ -416,13 +457,55 @@ def read_pending(ident):
         except BlockingIOError:
             return
         while claimed := _claim(ident):
-            mid, level, day, card, history = claimed
-            values = _values()
-            shown, _ = _redact(card, values)
-            for entry in history:
-                entry["text"], _ = _redact(entry["text"], values)
-            reply, error = contacts_reader.read(contacts._dir() / "usage.jsonl", day, shown, history)
-            _finish(ident, mid, level, card, reply, error)
+            mid, level, day, topics, fingerprint, history = claimed
+            reply, error = _read(day, topics, history)
+            _finish(ident, mid, level, fingerprint, reply, error)
+
+
+def _read(day, topics, history):
+    if not topics:
+        return None, "no_topics"
+    values = contacts_topics._values()
+    try:
+        for topic in topics:
+            for text in (topic["name"], topic["note"], *topic["documents"]):
+                contacts_topics._check_secret(text, values)
+    except contacts.Refused:
+        return None, "secret"
+    for entry in history:
+        entry["text"], _ = _redact(entry["text"], values)
+    return contacts_reader.read(contacts._dir() / "usage.jsonl", day, topics, history)
+
+
+def trial(ident, body):
+    text = contacts._text(body.get("text"), "The message", 4000, 1)
+    with ContactsLink._private_file(contacts._private_dir() / "reader.lock") as fd:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise contacts.Refused("The Contacts reader is busy. Try again.") from None
+        with contacts._store() as data:
+            contact = contacts._contact(data, ident)
+            now = time.time()
+            day = datetime.fromtimestamp(now).date().isoformat()
+            if (contacts._dir() / "messages.db").is_file():
+                with _db() as db:
+                    day = _day(db, now)
+            if contacts_reader.over_budget(contacts._dir() / "usage.jsonl", day):
+                raise contacts.Refused(SPEND_LIMIT)
+            contacts_topics.refresh(contact)
+            topics = contacts_topics.reader_input(contact)
+        reply, error = _read(day, topics, [{"from": "them", "text": text}])
+        topic, text = reply or (None, None)
+        why = READER_WHY[error] if error else None
+        if text is not None:
+            cleaned, removed = _redact(wire_text(text))
+            if not cleaned.strip():
+                return {"topic": None, "text": None, "why": READER_WHY["invalid"]}
+            if removed or cleaned != text:
+                why = "The reader's draft was cleaned and needs review."
+            text = cleaned
+    return {"topic": topic, "text": text, "why": why}
 
 
 def send_alerts():

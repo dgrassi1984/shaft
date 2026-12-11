@@ -17,7 +17,7 @@ import time
 import unittest
 from unittest.mock import DEFAULT, patch
 
-from supervisor import app_api, autonomy, contacts, contacts_link, contacts_setup, core, watch, web
+from supervisor import app_api, autonomy, contacts, contacts_link, contacts_setup, core, docs, watch, web
 from supervisor.__main__ import main
 from supervisor.contacts_link import ContactsLink
 from supervisor.contacts_wire import b64, dump, load, seq_bytes
@@ -30,7 +30,10 @@ ORIGIN = "https://mailbox.example"
 HOST = "server.example"
 OPERATOR = "operator@example.com"
 PREFIX = "/app/v1/contacts"
-FIELDS = {"name": "Example contact", "instance": "example", "card": "Example card"}
+TOPIC = {"id": "01234567", "name": "Example topic", "note": "Example note", "on": True, "documents": []}
+FIELDS = {"name": "Example contact", "instance": "example", "topics": [
+    {key: value for key, value in TOPIC.items() if key != "id"}
+]}
 NOW = 1796893200
 KEY = b64(bytes(32))
 
@@ -50,6 +53,8 @@ class ContactAppCase(unittest.TestCase):
         self.sup = self.root / "server"
         self.instances = self.root / "agents"
         (self.instances / "example" / "shaft").mkdir(parents=True)
+        (self.instances / "example" / ".git").touch()
+        self.enterContext(patch.object(core, "secrets_env", return_value={}))
         for obj, attr, value in (
             (core, "SUP_DIR", self.sup), (core, "INSTANCES", self.instances),
             (web, "SUP_DIR", self.sup), (web, "LOCAL", False),
@@ -97,7 +102,7 @@ class ContactAppCase(unittest.TestCase):
              channel=None):
         channel = channel or b64(bytes.fromhex(ident).ljust(24, b"\0"))
         with contacts._store() as data:
-            data["contacts"][ident] = {**FIELDS, "id": ident, "side": side, "mailbox": ORIGIN,
+            data["contacts"][ident] = {**FIELDS, "topics": [TOPIC], "id": ident, "side": side, "mailbox": ORIGIN,
                                        "created_at": NOW, "blocked": blocked}
         with contacts._link()._db() as db, db:
             db.execute("INSERT INTO channels(handle, channel, origin, side, state, reason, pairing) VALUES (?,?,?,?,?,?,?)",
@@ -155,7 +160,7 @@ class Routes(ContactAppCase):
             self.refusal("/invite", {**FIELDS, "instance": "missing"})
             self.refusal("/accept", {**FIELDS, "instance": "missing", "link": example_link()})
             self.refusal("/accept", {**FIELDS, "name": "", "link": example_link()})
-            self.refusal("/accept", {**FIELDS, "card": "x" * 4001, "link": example_link()})
+            self.refusal("/accept", {**FIELDS, "topics": [{"name": "Too long", "note": "x" * 4001}], "link": example_link()})
             self.refusal("/stop", {"stopped": 1})
             self.refusal("/0123456789abcdef/confirm", {"same": False})
             self.refusal("/0123456789abcdef/edit", {"name": "Example"})
@@ -188,9 +193,9 @@ class Routes(ContactAppCase):
 
     def test_edit_block_stop_and_file_modes_through_cli(self):
         ident = self.seed("active")
-        edited = self.request_json(f"/{ident}/edit", {"name": "New example label", "card": "New card"})
+        edited = self.request_json(f"/{ident}/edit", {"name": "New example label"})
         self.assertEqual(edited["contact"]["name"], "New example label")
-        self.assertEqual(edited["contact"]["card"], "New card")
+        self.assertEqual(edited["contact"]["topics"], [TOPIC])
         self.refusal(f"/{ident}/edit", {"instance": "missing"})
         self.assertEqual(self.request_json(f"/{ident}/block", {})["contact"]["state"], "blocked")
         self.refusal(f"/{ident}/block", {})
@@ -199,6 +204,10 @@ class Routes(ContactAppCase):
         self.refusal(f"/{ident}/confirm", {"same": False})
         self.assertTrue(self.request_json("/stop", {"stopped": True})["stopped"])
         self.assertFalse(self.request_json("/stop", {"stopped": False})["stopped"])
+        self.write_doc("hidden-path.md", "Copy marker")
+        self.request_json(f"/{ident}/topics", {"name": "On topic", "note": "Note marker",
+                                              "documents": [{"path": "hidden-path.md"}]})
+        self.request_json(f"/{ident}/topics", {"name": "Off topic", "on": False})
 
         with patch("sys.stdin", io.StringIO(KEY + "\n")), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
             self.assertEqual(main(["contacts", "mailbox", "set", ORIGIN]), 0)
@@ -206,7 +215,9 @@ class Routes(ContactAppCase):
             self.assertEqual(main(["contacts"]), 0)
             self.assertEqual(main(["contacts", "resume"]), 0)
         self.assertIn(ident, out.getvalue())
-        self.assertNotIn(KEY, out.getvalue())
+        self.assertIn("'On topic'  (1 documents)", out.getvalue())
+        for hidden in (KEY, "Off topic", "Note marker", "Copy marker", "hidden-path.md"):
+            self.assertNotIn(hidden, out.getvalue())
         self.assertTrue(self.request_json()["can_invite"])
         folder = self.sup / "contacts"
         self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
@@ -237,6 +248,66 @@ class Routes(ContactAppCase):
             finally:
                 child.stdin.close()
 
+    def write_doc(self, path, text):
+        target = self.instances / "example" / "notes" / "docs" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        return target
+
+    def test_topic_documents_and_instance_change(self):
+        ident = self.seed("active")
+        base = f"/{ident}/topics"
+        path = self.write_doc("plan.md", "shared plan")
+        old_sha = docs.sha(path.read_bytes())
+        topic = self.request_json(base, {"name": "Plans", "documents": [{"path": "notes/docs/plan.md"}]})
+        topic = topic["contact"]["topics"][-1]
+        self.assertEqual(topic["documents"][0]["state"], "current")
+        route = f"{base}/{topic['id']}"
+        view = route + "/document?path=plan.md"
+        path.write_text("new plan")
+        with patch.object(docs, "sha", wraps=docs.sha) as digest:
+            for _ in range(2):
+                self.assertEqual(self.request_json()["contacts"][0]["topics"][-1]["documents"][0]["state"], "changed")
+            digest.assert_called_once()
+        self.refusal(route + "/share", {"path": "plan.md", "sha": old_sha}, code="changed")
+        self.request_json(route, {"documents": [{"path": "plan.md"}]})
+        detail = self.request_json(view)
+        self.assertEqual((detail["text"], detail["state"], detail["now"]), ("shared plan", "changed", "new plan"))
+        self.request_json(route + "/share", {"path": "plan.md", "sha": docs.sha(path.read_bytes())})
+        path.unlink()
+        detail = self.request_json(view)
+        self.assertEqual((detail["text"], detail["state"], detail["now"]), ("new plan", "missing", None))
+        path.write_text("still present under deleted instance")
+        (self.instances / "example" / "shaft").rmdir()
+        self.assertEqual(self.request_json(view)["state"], "missing")
+        (self.instances / "another" / "shaft").mkdir(parents=True)
+        edited = self.request_json(f"/{ident}/edit", {"instance": "another"})["contact"]
+        self.assertTrue(edited["topics"][0]["on"])
+        self.assertFalse(edited["topics"][1]["on"])
+        self.request_json(route + "/remove", {})
+        self.assertNotIn("new plan", (contacts._dir() / "operator.json").read_text())
+
+    def test_topic_paths_and_limits(self):
+        ident = self.seed("active")
+        base = f"/{ident}/topics"
+        path = self.write_doc("plain.md", "safe")
+        (path.parent / "link.md").symlink_to(path)
+        (path.parent / "folder").symlink_to(path.parent, target_is_directory=True)
+        os.link(path, path.parent / "hard.md")
+        for unsafe in ("../plain.md", str(path), "dir/../plain.md", "a\n/b.md", "link.md", "folder/plain.md", "hard.md"):
+            self.refusal(base, {"name": "Unsafe", "documents": [{"path": unsafe}]})
+        self.write_doc("large.md", "a" * (docs.MAX_BYTES + 1))
+        self.assertIn("256 KB", self.refusal(base, {"name": "Large", "documents": [{"path": "large.md"}]}))
+        self.write_doc("long.md", "a" * 100_001)
+        body = {"name": "Long", "note": "123", "documents": [{"path": "long.md"}]}
+        self.assertIn("by 16", self.refusal(base, body))  # includes the existing topic's note
+        self.request_json(base, {**body, "on": False})
+        self.refusal(base, {"name": "Long"})
+        self.refusal(base, {"name": "Many", "documents": [{"path": str(i)} for i in range(11)]})
+        for i in range(10):
+            self.request_json(base, {"name": f"Topic {i}"})
+        self.refusal(base, {"name": "Thirteenth"})
+
     def test_serialised_contact_states(self):
         fixtures = (
             ("pairing", "invited", {"secret": KEY, "commitment": KEY, "expires": NOW + 86400}, None, False),
@@ -252,6 +323,15 @@ class Routes(ContactAppCase):
         )
         for i, (state, side, pairing, reason, blocked) in enumerate(fixtures, 1):
             self.seed(state, side=side, pairing=pairing, reason=reason, blocked=blocked, ident=f"{i:016x}")
+        for name in ("current", "changed", "missing"):
+            self.write_doc(f"{name}.md", f"Example {name} copy")
+        with patch.object(contacts.time, "time", return_value=NOW), \
+                patch("supervisor.contacts_topics.secrets.token_hex", return_value="89abcdef"):
+            self.request_json("/0000000000000001/topics", {"name": "Example documents", "documents": [
+                {"path": "current.md", "follow": True}, {"path": "changed.md"}, {"path": "missing.md"},
+            ]})
+        self.write_doc("changed.md", "Example new version")
+        (self.instances / "example" / "notes/docs/missing.md").unlink()
         contacts.mailbox_set(ORIGIN, KEY)
         old_tz = os.environ.get("TZ")
         try:
@@ -269,6 +349,8 @@ class Routes(ContactAppCase):
                          ["invited", "joining", "compare", "waiting", "active", "blocked"] + ["ended"] * 7)
         self.assertEqual([row["reason"] for row in payload["contacts"][6:]],
                          ["expired", "used", "declined", "changed", "restored", "removed", "lost"])
+        self.assertEqual([doc["state"] for doc in payload["contacts"][0]["topics"][1]["documents"]],
+                         ["current", "changed", "missing"])
         write_or_check_fixtures(self, {"contacts": payload})
 
     def test_scheduler_drain_waits_for_contacts(self):

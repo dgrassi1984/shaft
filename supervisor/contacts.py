@@ -1,6 +1,8 @@
 """The operator's Contacts store and background mailbox work."""
 from contextlib import closing, contextmanager
 import fcntl
+from functools import lru_cache
+import hashlib
 import json
 import os
 import secrets
@@ -95,6 +97,16 @@ def _data():
     return _read(_dir() / "operator.json", {"stopped": False, "contacts": {}})
 
 
+@lru_cache(maxsize=1)
+def _read_snapshot(path, stamp):
+    return _read(path, {"stopped": False, "contacts": {}})
+
+
+def _listing_data():
+    path = _dir() / "operator.json"
+    return _read_snapshot(path, core.file_stamp(path))
+
+
 @contextmanager
 def _store():
     path = _private_dir()
@@ -134,6 +146,8 @@ def _snapshots():
 
 
 def _view(contact, row, summary=None):
+    from . import contacts_topics
+
     pairing = load(row["pairing"]) if row else {}
     code = invite = reason = None
     if row and row["state"] in ("retiring", "stopped"):
@@ -153,7 +167,8 @@ def _view(contact, row, summary=None):
     else:
         state, reason = "ended", "lost"
     return {"level": contact.get("level", "approve"), "waiting": 0, "last_at": None, **(summary or {}),
-            **{key: contact[key] for key in ("id", "name", "instance", "card", "side", "mailbox", "created_at")},
+            **{key: contact[key] for key in ("id", "name", "instance", "side", "mailbox", "created_at")},
+            "topics": contacts_topics.view(contact),
             "state": state, "code": code, "invite": invite, "reason": reason, "expires_at": pairing.get("expires")}
 
 
@@ -188,7 +203,7 @@ def listing():
     from . import contacts_messages
 
     global _last_snapshot
-    data = _data()
+    data = _listing_data()
     snapshots = _snapshots()
     mailbox = _read(_dir() / "mailbox.json")
     setting_up = _setting_up()
@@ -297,12 +312,10 @@ def _fields(data, *, editing=False):
         if not isinstance(instance, str) or instance not in core.instance_names():
             raise Refused("Choose an existing instance for this contact.")
         fields["instance"] = instance
-    if not editing or "card" in data:
-        fields["card"] = _text(data.get("card", ""), "The card", 4000)
     if not editing or "level" in data:
         level = data.get("level", "approve") if editing else "approve"
-        if level not in ("approve", "card"):
-            raise Refused("The Contacts level must be approve or card.")
+        if level not in ("approve", "topics"):
+            raise Refused("The Contacts level must be approve or topics.")
         fields["level"] = level
     return fields
 
@@ -362,9 +375,13 @@ def _log(ident, state):
 
 
 def invite(data):
+    from . import contacts_topics
+
     _require_ready()
     fields = _fields(data)
     name = _text(data.get("from", ""), "The introduction name", 60)
+    requested = data.get("topics", [])
+    request_hash = hashlib.sha256(json.dumps(requested, sort_keys=True).encode()).hexdigest()
     with _store() as store:
         mailbox = _read(_dir() / "mailbox.json")
         if not mailbox:
@@ -373,7 +390,11 @@ def invite(data):
         _check_work(store, row)
         row = next((item for item in store["contacts"].values()
                     if item.get("creating") and item["mailbox"] == mailbox["origin"] and item["from"] == name
+                    and item["topics_request"] == request_hash
                     and all(item.get(key, "approve" if key == "level" else None) == value for key, value in fields.items())), row)
+        if "topics" not in row:
+            row["topics"] = contacts_topics.initial(row["instance"], requested)
+            row["topics_request"] = request_hash
         row.update(creating=True, **{"from": name})
         store["contacts"][row["id"]] = row
     _create(row, PRESS_WAIT)
@@ -402,9 +423,12 @@ def _create(contact, wait=0):
         stored = data["contacts"].get(ident)
         if stored:
             stored.pop("creating", None)
+            stored.pop("topics_request", None)
 
 
 def accept(data):
+    from . import contacts_topics
+
     _require_ready()
     fields = _fields(data)
     invitation = _invitation(data.get("link"))
@@ -420,6 +444,7 @@ def accept(data):
                 raise Refused(REFUSALS.get(reason, "This invitation is already in your contacts."))
         else:
             row = _new_contact(fields, "accepted", invitation["r"])
+            row["topics"] = contacts_topics.initial(row["instance"], data.get("topics", []))
         _check_work(store, row)
         row.update(handle=handle, pending_link=data["link"])
         store["contacts"][row["id"]] = row
@@ -441,6 +466,7 @@ def _accept(contact, wait=0):
         with _store() as data:
             if stored := data["contacts"].get(ident):
                 stored["removing"] = True
+                stored["topics"] = []
                 stored.pop("pending_link", None)
         raise Refused(str(exc)) from None
     except RelayError as exc:
@@ -512,7 +538,12 @@ def _check_state(contact, states, message):
 def edit(ident, data):
     fields = _fields(data, editing=True)
     with _store() as store:
-        _contact(store, ident).update(fields)
+        contact = _contact(store, ident)
+        if fields.get("instance", contact["instance"]) != contact["instance"]:
+            for topic in contact["topics"]:
+                if topic["documents"]:
+                    topic["on"] = False
+        contact.update(fields)
     result = _result(ident)
     if result:
         _log(ident, result["state"])
@@ -536,7 +567,8 @@ def remove(ident):
         contact = _contact(data, ident)
         row = _row_for(_snapshots() or {}, contact)
         result = {**_view(contact, row), "state": "ended", "code": None, "invite": None, "reason": "removed"}
-        contact.update(removing=True, next_poll=0, retry=0)
+        contact.update(removing=True, next_poll=0, retry=0, topics=[])
+        contact.pop("topics_request", None)
     _log(ident, "removing")
     # The durable intent remains if the mailbox is unavailable or another process has the link lock.
     _step(contact, time.time())
@@ -629,6 +661,12 @@ def _due(data, contact, row, now, interactive):
 
 
 def _run_pass(interactive):
+    from . import contacts_topics
+
+    if not interactive and (_dir() / "operator.json").is_file():
+        with _store() as data:
+            for contact in data["contacts"].values():
+                contacts_topics.refresh(contact)
     if _setting_up() or not ready():
         return
     snapshots = _snapshots() or {}

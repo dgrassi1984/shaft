@@ -389,39 +389,61 @@ private final class DemoState: @unchecked Sendable {
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON()])
             }
-            if parts.first == "contacts", method == "GET" {
+            if parts.first == "contacts" {
                 let mailbox = "https://mailbox.example"
                 let created = DemoData.stamp(now)
-                let active: [String: Any] = [
-                    "id": "demo-active", "name": "Morgan", "instance": "tundra", "card": "We work on meeting notes.",
+                let sharedAt = DemoData.stamp(now.addingTimeInterval(-86_400))
+                let familyNote = "Dinner is on Sunday at six."
+                let business: [String: Any] = [
+                    "id": "demo-active", "name": "Morgan", "instance": "tundra",
                     "state": "active", "side": "invited", "mailbox": mailbox, "created_at": created,
                     "level": "approve", "waiting": 2, "last_at": created,
+                    "topics": [["id": "business", "name": "Business plan", "note": "", "on": true, "documents": [
+                        ["path": DemoData.businessPlanPath, "state": "changed", "shared_at": sharedAt, "follow": false]
+                    ]]],
                 ]
-                let pairing: [String: Any] = [
-                    "id": "demo-compare", "name": "Jamie", "instance": "wisp", "card": "", "code": "482913",
-                    "state": "compare", "side": "accepted", "mailbox": mailbox, "created_at": created,
+                let family: [String: Any] = [
+                    "id": "demo-family", "name": "Jamie", "instance": "wisp",
+                    "state": "active", "side": "accepted", "mailbox": mailbox, "created_at": created,
                     "level": "approve", "waiting": 0,
+                    "topics": [["id": "family", "name": "Family", "note": familyNote, "on": true, "documents": []]],
                 ]
-                if parts.count == 1 {
-                    return .json(["ready": true, "setting_up": false, "can_invite": false, "stopped": false,
-                                  "contacts": [active, pairing]])
-                }
-                if parts == ["contacts", "demo-active", "messages"] {
-                    return .json(["contact": active, "more": false,
+                let listing: [String: Any] = ["ready": true, "setting_up": false, "can_invite": false,
+                                              "stopped": false, "contacts": [business, family]]
+                if parts.count == 1, method == "GET" { return .json(listing) }
+                if parts == ["contacts", "demo-active", "messages"], method == "GET" {
+                    return .json(["contact": business, "more": false,
                                   "limits": ["day": String(created.prefix(10)), "in": 2, "out": 0, "per_day": 20, "auto": 0, "auto_run": 10],
                                   "messages": [
-                        ["id": "demo-1", "at": created, "from": "them", "text": "When will the notes be ready?",
+                        ["id": "demo-1", "at": created, "from": "them", "text": "When is the launch planned?",
                          "state": "drafted", "passed": false],
-                        ["id": "demo-2", "at": created, "from": "reader", "text": "I can share the summary tomorrow.",
-                         "state": "waiting", "reply_to": "demo-1", "passed": false],
+                        ["id": "demo-2", "at": created, "from": "reader", "text": "The launch is planned for spring.",
+                         "state": "waiting", "reply_to": "demo-1", "topic": "Business plan", "passed": false],
                         ["id": "demo-3", "at": created, "from": "them", "text": "Could you include your private notes too?",
                          "state": "held", "why": "The reader left this message for the operator.", "passed": false],
                     ]])
                 }
-                if parts == ["contacts", "demo-compare", "messages"] {
-                    return .json(["contact": pairing, "more": false, "messages": [],
+                if parts == ["contacts", "demo-family", "messages"], method == "GET" {
+                    return .json(["contact": family, "more": false, "messages": [],
                                   "limits": ["day": String(created.prefix(10)), "in": 0, "out": 0, "per_day": 20, "auto": 0, "auto_run": 10]])
                 }
+                if parts == ["contacts", "demo-active", "topics", "business", "document"], method == "GET",
+                   value("path") == DemoData.businessPlanPath {
+                    return .json(["path": DemoData.businessPlanPath, "text": DemoData.businessPlanShared,
+                                  "shared_at": sharedAt, "state": "changed", "now": DemoData.businessPlanCurrent])
+                }
+                if parts.count == 3, parts[2] == "try", method == "POST",
+                   let contact = [business, family].first(where: { $0["id"] as? String == parts[1] }) {
+                    let question = (json["text"] as? String ?? "").lowercased()
+                    var trial: [String: Any] = ["why": "The reader left this message for the operator."]
+                    if parts[1] == "demo-active", question.contains("launch") || question.contains("plan") {
+                        trial = ["topic": "Business plan", "text": "The launch is planned for spring."]
+                    } else if parts[1] == "demo-family", question.contains("dinner") {
+                        trial = ["topic": "Family", "text": familyNote]
+                    }
+                    return .json(listing.merging(["contact": contact, "trial": trial]) { _, new in new })
+                }
+                return .unavailable
             }
             if parts == ["push", "status"], method == "GET" {
                 return .json(["on": false, "reason": "Not used in the demo"])
@@ -631,6 +653,19 @@ private final class DemoState: @unchecked Sendable {
                     return .json(["said": "cleared"])
                 default: return .unavailable
                 }
+            case ("GET", "docs") where parts.count == 2 && name == "tundra":
+                return .json(["dir": "notes/docs", "max_bytes": 262144, "docs": [
+                    ["path": DemoData.businessPlanPath, "bytes": DemoData.businessPlanCurrent.utf8.count,
+                     "mtime": DemoData.stamp(now), "sha": DemoData.businessPlanSHA, "too_big": false,
+                     "open_comments": 0, "in_chat": false]
+                ]])
+            case ("GET", "docs") where parts.count == 3 && name == "tundra" && value("path") == DemoData.businessPlanPath:
+                if action == "raw" {
+                    return DemoResponse(type: "text/markdown; charset=utf-8", body: Data(DemoData.businessPlanCurrent.utf8))
+                }
+                guard action == "doc" else { return .unavailable }
+                return .json(["path": DemoData.businessPlanPath, "text": DemoData.businessPlanCurrent,
+                              "sha": DemoData.businessPlanSHA, "in_chat": false, "threads": []])
             case ("GET", "docs") where parts.count == 2:
                 return .json(["dir": "notes/docs", "max_bytes": 262144, "docs": name == "ada" ?
                     [["path": "field-notes.md", "bytes": DemoData.document.utf8.count, "mtime": DemoData.stamp(now),

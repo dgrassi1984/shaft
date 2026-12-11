@@ -2529,19 +2529,20 @@ each new version is taken as it is, whoever wrote it.
 | Document `state` | Meaning |
 |---|---|
 | `current` | the shared copy is the document as it is now |
-| `changed` | the document changed since; the shared copy is still the one used (never with `follow`) |
+| `changed` | the document changed since; the shared copy is still the one used. With `follow` it means the new version was refused: it holds a secret or is too long |
 | `missing` | the document is gone; the shared copy is still the one used |
 
 | Request | Body | Does |
 |---|---|---|
-| `<id>/topics` | `{name, note?, on?, documents?: [{path, follow?}]}` | adds a topic; `invite` and `accept` take a list of the same |
+| `<id>/topics` | `{name, note?, on?, documents?: [{path, follow?}]}` | adds a topic, on unless `on` is false; `invite` and `accept` take a list of the same |
 | `<id>/topics/<tid>` | `{name?, note?, on?, documents?}` | changes it; `documents` replaces the list, and a path kept in it keeps its shared copy |
 | `<id>/topics/<tid>/share` | `{path, sha}` | shares the document as it is now; `sha` is the version the operator looked at (§10.2), else `409 changed` |
 | `<id>/topics/<tid>/remove` | none | removes the topic and its copies |
-| `<id>/try` | `{text}` | asks the reader as if the contact had written `text`, without the earlier messages: adds `trial: {topic, text, why}`. Nothing is stored or sent; it counts as a reader call |
+| `<id>/try` | `{text}` | asks the reader as if the contact had written `text`, without the earlier messages: adds `trial: {topic, text, why}`, `topic` being its name. Nothing is stored or sent; it counts as a reader call |
 
 `GET /app/v1/contacts/<id>/topics/<tid>/document?path=` returns `{path, text, shared_at, state, now}`: the copy the contact's
-replies draw on, and the document as it is now when it differs (else null).
+replies draw on, and the document as it is now when it differs (else null, also
+when it holds a secret or is too long to share).
 
 Limits: 12 topics a contact, names 1 to 60 characters and unique in the contact, notes at most 4,000 characters, 10 documents
 a topic, 100,000 characters of notes and documents on at once for a contact (`409 refused` says by how much). A document

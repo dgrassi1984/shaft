@@ -7,6 +7,7 @@ struct ContactDetail: View {
     let instances: [String]
     let isDemo: Bool
     let show: (ContactSheetRoute?) -> Void
+    @State private var topicEditor: ContactTopicEditorRoute?
     @State private var fields: ContactFields
     @State private var confirmation: Confirmation?
     @State private var limits: ContactMessageLimits?
@@ -14,17 +15,20 @@ struct ContactDetail: View {
     @Environment(\.scenePhase) private var scenePhase
 
     init(contact: Contact, store: ContactsStore, instances: [String], isDemo: Bool,
-         show: @escaping (ContactSheetRoute?) -> Void) {
+         show: @escaping (ContactSheetRoute?) -> Void, initialTopic: String? = nil) {
         self.contact = contact
         self.store = store
         self.instances = instances
         self.isDemo = isDemo
         self.show = show
+        _topicEditor = State(initialValue: initialTopic.map(ContactTopicEditorRoute.edit))
         _fields = State(initialValue: ContactFields(contact))
     }
 
     var body: some View {
         Group {
+            topicsSection
+
             Section(contact.name) {
                 Text(contact.state.label)
                 switch contact.state {
@@ -48,6 +52,8 @@ struct ContactDetail: View {
             }
             .listRowBackground(Color.elevated)
 
+            TryContactQuestion(contact: contact, client: store.client)
+
             if let level = contact.level {
                 replySettings(level)
             }
@@ -60,14 +66,17 @@ struct ContactDetail: View {
                     Task {
                         if let answer = await store.apply({
                             try await $0.editContact(contact.id, name: fields.trimmedName,
-                                                     instance: fields.instance, card: fields.card)
+                                                     instance: fields.instance)
                         }), let updated = answer.contact ?? answer.contacts.first(where: { $0.id == contact.id }) {
                             fields = ContactFields(updated)
                         }
                     }
                 }
-                .disabled(!fields.isValid || fields.trimmedName == contact.name && fields.instance == contact.instance
-                          && fields.card == contact.card)
+                .disabled(!fields.isValid || fields.trimmedName == contact.name && fields.instance == contact.instance)
+                if fields.instance != contact.instance, contact.topics.contains(where: { !$0.documents.isEmpty }) {
+                    Text("Changing the instance turns off topics that have documents.")
+                        .foregroundStyle(Color.textSecondary)
+                }
                 if contact.state == .active {
                     Button("Block…", role: .destructive) { confirmation = .block }
                 } else if contact.state == .blocked {
@@ -80,6 +89,12 @@ struct ContactDetail: View {
         }
         .disabled(store.busy)
         .settingsForm()
+        .sheet(item: $topicEditor, onDismiss: { store.actionError = nil }) { route in
+            ContactTopicEditor(contactID: contact.id, instance: contact.instance,
+                               topic: contact.topics.first { $0.id == route.topicID }, route: route,
+                               store: store, isDemo: isDemo)
+                .id(contact.instance)
+        }
         .task(id: scenePhase) {
             guard contact.level != nil, scenePhase != .background else { return }
             while !Task.isCancelled {
@@ -105,18 +120,65 @@ struct ContactDetail: View {
         }
     }
 
+    private var topicsSection: some View {
+        Section {
+            ForEach(contact.topics) { topic in
+                HStack(alignment: .top, spacing: Design.Space.s12) {
+                    Button {
+                        topicEditor = .edit(topic.id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: Design.Space.s4) {
+                            HStack(alignment: .firstTextBaseline, spacing: Design.Space.s4) {
+                                Text(verbatim: topic.name)
+                                if topic.hasChangedDocuments { ContactDocumentChangedMark() }
+                            }
+                            Text(topic.contentsLabel).font(.subheadline).foregroundStyle(Color.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .accessibilityElement(children: .combine)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityHint("Opens the topic editor.")
+                    Toggle(isOn: Binding(get: { topic.on }, set: { on in
+                        Task {
+                            await store.apply {
+                                try await $0.editContactTopic(contact.id, topic: topic.id, changes: .init(on: on))
+                            }
+                        }
+                    })) {
+                        Text("Share \(topic.name)")
+                    }
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .disabled(isDemo)
+                }
+            }
+            Button("Add Topic…") { topicEditor = .add }
+                .disabled(isDemo || contact.topics.count >= 12)
+        } header: {
+            Text("What You Can Talk About")
+        } footer: {
+            if !contact.topics.contains(where: \.on) {
+                Text("Nothing yet: every message waits for you.")
+                    .foregroundStyle(Color.textSecondary)
+            }
+        }
+        .listRowBackground(Color.elevated)
+    }
+
     private func replySettings(_ level: ContactLevel) -> some View {
         Section {
             Picker("Replies", selection: Binding(get: { level }, set: { choice in
                 switch choice {
                 case .approve:
                     Task { await store.apply { try await $0.setContactLevel(contact.id, level: .approve) } }
-                case .card: confirmation = .automatic
+                case .topics: confirmation = .automatic
                 case .unknown: break
                 }
             })) {
                 Text("I Approve Every Reply").tag(ContactLevel.approve)
-                Text("Automatic, From the Card").tag(ContactLevel.card)
+                Text("Automatic, Within the Topics").tag(ContactLevel.topics)
                 if level == .unknown { Text("Unknown Reply Setting").tag(ContactLevel.unknown) }
             }
             .pickerStyle(.menu)
@@ -171,7 +233,7 @@ struct ContactDetail: View {
     private func run(_ action: Confirmation) async {
         let answer = await store.apply { client in
             switch action {
-            case .automatic: try await client.setContactLevel(contact.id, level: .card)
+            case .automatic: try await client.setContactLevel(contact.id, level: .topics)
             case .different: try await client.confirmContact(contact.id, same: false)
             case .block: try await client.blockContact(contact.id)
             case .unblock: try await client.unblockContact(contact.id)
@@ -207,7 +269,7 @@ struct ContactDetail: View {
         var message: LocalizedStringKey {
             switch self {
             case .automatic:
-                "Replies go without your approval, drawn only from the card and this conversation. A hostile message can obtain what the card says. Daily message and reader spending limits apply, as does a limit on automatic replies in a row."
+                "Replies go without your approval, drawn only from the topics that are on and this conversation. A hostile message can obtain anything in them. Daily message and reader spending limits apply, as does a limit on automatic replies in a row."
             case .different: "This ends the contact for both people. Someone may have been in the middle."
             case .block: "This contact stays on your list. You can unblock it here."
             case .unblock: "This lets the contact connect again."

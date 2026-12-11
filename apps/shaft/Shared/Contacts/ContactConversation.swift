@@ -199,6 +199,9 @@ struct ContactConversation: View {
         }
         return VStack(alignment: .leading, spacing: Design.Space.s4) {
             Text(verbatim: label).font(.headline)
+            if message.from == .reader, let topic = message.topic {
+                Text("Topic: \(topic)").font(.subheadline).foregroundStyle(Color.textSecondary)
+            }
             if let state = message.state.deliveryLabel {
                 Text(state).font(.subheadline).foregroundStyle(Color.textSecondary)
             }

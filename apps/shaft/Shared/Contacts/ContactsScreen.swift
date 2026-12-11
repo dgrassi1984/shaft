@@ -82,6 +82,7 @@ struct ContactsScreen: View {
                         } label: {
                             VStack(alignment: .leading, spacing: Design.Space.s4) {
                                 Text(verbatim: contact.name).font(.headline)
+                                ContactTopicsSubtitle(contact: contact)
                                 Text(verbatim: contact.instance).foregroundStyle(Color.textSecondary)
                                 if let at = contact.lastAt {
                                     Text(at, format: .dateTime.month().day().hour().minute())

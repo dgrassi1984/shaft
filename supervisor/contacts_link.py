@@ -1,5 +1,5 @@
 """Local Contacts state and mailbox client. Callers supply the database path."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 import fcntl
 from ipaddress import IPv6Address, ip_address
@@ -206,6 +206,7 @@ def _merge_ranges(*groups):
 
 class ContactsLink:
     _guard = None
+    _queue_commit = staticmethod(nullcontext)
     _lock_wait = None       # seconds to wait for another process's work; None: as long as it takes
 
     def __init__(self, database, *, crypto_python=None, allow_http=False, timeout=10):
@@ -624,7 +625,7 @@ class ContactsLink:
                                          plaintext=plaintext, kem=pairing["peer"]["kem"], sign=pairing["signing"]["private"]))
             if len(envelope) > BODY_LIMIT:
                 raise ContactsError("Contacts envelope exceeds the relay body limit")
-            with db:
+            with self._queue_commit(ident), db:
                 db.execute("INSERT INTO outgoing VALUES (?, ?, ?)", (row["handle"], seq_bytes(seq), envelope))
                 if ident is not None:
                     db.execute("INSERT INTO queued_text (handle, id, seq) VALUES (?, ?, ?)", (row["handle"], ident, seq_bytes(seq)))

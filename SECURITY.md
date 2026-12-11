@@ -29,10 +29,10 @@ in its private Contacts store. Mailbox connections use HTTPS to checked public a
 and no redirects. A mailbox can observe connection metadata and refuse or delay requests. The operators establish peer
 identity by comparing the code. See the [Contacts protocol](relay/PROTOCOL.md).
 
-The Contacts reader is a tool-free model call. Its provider sees the card and the exchanged texts sent to it.
-A hostile contact can produce a deceptive draft. Read it before approving, and use automatic replies only for cards
-whose scope you accept. Passing an incoming message puts hostile text within the instance's reach. The inbox
-labels it as an outsider's words with no authority, and the instance may still act on it.
+The tool-free Contacts reader's provider sees the enabled topics' notes and shared document copies, plus exchanged
+messages. A hostile contact can draw out an entire shared document or produce a deceptive draft. Follow shares
+later versions, including what the instance writes there. Passing an incoming message puts hostile text within
+the instance's reach. The inbox labels it as an outsider's words with no authority, and the instance may still act on it.
 
 ## What it does not protect
 

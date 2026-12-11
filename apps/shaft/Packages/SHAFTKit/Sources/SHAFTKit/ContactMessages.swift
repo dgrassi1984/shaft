@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ContactLevel: String, Codable, Sendable {
-    case approve, card, unknown
+    case approve, topics, unknown
 
     public init(from decoder: Decoder) throws {
         self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
@@ -59,6 +59,7 @@ public struct ContactMessage: Codable, Sendable, Identifiable {
     public let state: State
     public let why: String?
     public let replyTo: String?
+    public let topic: String?
     public let passed: Bool
 }
 
