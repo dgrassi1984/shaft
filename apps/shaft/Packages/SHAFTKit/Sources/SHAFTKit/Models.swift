@@ -1305,6 +1305,7 @@ public struct ServerError: Codable, Sendable, Equatable {
     public var settings: InstanceSettings? = nil
     public var done: [String]? = nil
     public var answer: ChoiceAnswer? = nil
+    public var cleaned: String? = nil
     public var state: DeckState? = nil
 
     public init(code: String, message: String, sha: String? = nil, diff: String? = nil, version: String? = nil) {

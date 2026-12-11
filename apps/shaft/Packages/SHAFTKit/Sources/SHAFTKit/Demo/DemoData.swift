@@ -46,6 +46,11 @@ enum DemoData {
     /// The document's version as the server names it: the SHA-256 of its bytes.
     static let documentSHA = SHA256.hash(data: Data(document.utf8)).map { String(format: "%02x", $0) }.joined()
 
+    static let businessPlanPath = "business-plan.md"
+    static let businessPlanShared = "# Business Plan\n\nThe launch is planned for spring."
+    static let businessPlanCurrent = "# Business Plan\n\nThe launch has moved to autumn."
+    static let businessPlanSHA = SHA256.hash(data: Data(businessPlanCurrent.utf8)).map { String(format: "%02x", $0) }.joined()
+
     static func stamp(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
     /// A `YYYY-MM-DD` day, as a release tag's date reads (`GET /app/v1/changelog`).
     static func day(_ date: Date) -> String { String(stamp(date).prefix(10)) }

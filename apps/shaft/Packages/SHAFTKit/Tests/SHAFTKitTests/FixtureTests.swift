@@ -402,6 +402,8 @@ enum FixtureShape {
         if has("instance", "partial", "version", "live") { return roundTrip(Feed.self) }
         if has("seq", "type", "reply") { return roundTrip(ChatStreamEvent.self) }
         if has("instances", "badge") { return roundTrip(InstancesResponse.self) }
+        if has("contact", "messages", "more", "limits") { return roundTrip(ContactMessagesResponse.self) }
+        if has("contacts", "ready", "stopped") { return roundTrip(ContactsResponse.self) }
         if keys == ["approvals", "pending"] { return roundTrip(ApprovalsResponse.self) }
         if keys == ["approval"] { return roundTrip(ApprovalResponse.self) }
         if keys == ["pins"] { return roundTrip(PinsResponse.self) }
@@ -443,7 +445,8 @@ enum FixtureShape {
                     "login": 403, "host": 403, "pair_expired": 403,
                     "not_found": 404, "method": 405,
                     "refused": 409, "not_replying": 409, "stale": 409, "too_big": 409, "stale_version": 409,
-                    "too_large": 413, "internal": 500, "push_off": 503,
+                    "changed": 409, "secret": 409,
+                    "too_large": 413, "internal": 500, "mailbox": 502, "push_off": 503,
                 ]
                 let expected = try #require(statuses[decoded.error.code], "\(name): undocumented error code")
                 let error = APIError.server(status: status, error: decoded.error)

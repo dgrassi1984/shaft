@@ -29,6 +29,12 @@ public enum APIError: Error, Sendable, Equatable, LocalizedError {
         return nil
     }
 
+    /// The proposed text from a Contacts send refused as `secret`.
+    public var cleaned: String? {
+        if case .server(_, let error) = self, error.code == "secret" { return error.cleaned }
+        return nil
+    }
+
     /// The device is not (or no longer) paired: `401 unpaired`, or nothing stored.
     public var isUnpaired: Bool {
         self == .notPaired || code == "unpaired"

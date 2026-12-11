@@ -23,7 +23,7 @@ struct SessionRoot<Paired: View>: View {
                         // §19: one clear screen instead of every call failing on an older server.
                         NeedsNewerServer(server: server, store: store)
                     } else {
-                        paired(session, store)
+                        ContactsPolling(client: store.client) { paired(session, store) }
                             .id(ObjectIdentifier(store))
                             .environment(store)
                             .onAppear { if scenePhase == .active { store.start() } }
@@ -397,6 +397,7 @@ struct InstancesList: View {
     var settings: () -> Void
     var meetings: (() -> Void)? = nil
     var approvals: (() -> Void)? = nil
+    var contacts: (() -> Void)? = nil
     /// Open Reminders; the row shows only when an instance may set reminders or one is active.
     var reminders: (() -> Void)? = nil
     /// What the detail pane shows: a chat, Meetings or Reminders. Meetings and Reminders are destinations as a chat
@@ -409,6 +410,7 @@ struct InstancesList: View {
     /// Show a pinned artifact in its instance's chat (§10.9); nil: no Pinned section.
     var openArtifact: ((PinnedArtifact) -> Void)? = nil
     @Environment(InstancesStore.self) private var store
+    @Environment(ContactsStore.self) private var contactsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(SidebarDisclosure.key) private var expanded = ""
     @State private var closing: ChatSelection?
@@ -431,6 +433,13 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .approvals))
                     .accessibilityAddTraits(place == .approvals ? .isSelected : [])
+            }
+            if let contacts, contactsStore.hasConversations {
+                ContactsRow(waiting: contactsStore.waiting, open: contacts)
+                    .listRowInsets(SidebarMetrics.rowInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowFill(selected: place == .contacts))
+                    .accessibilityAddTraits(place == .contacts ? .isSelected : [])
             }
             if let reminders, let counts = store.reminders, counts.shown {
                 RemindersRow(counts: counts, open: reminders)
@@ -497,6 +506,7 @@ struct InstancesList: View {
         .refreshable {
             await store.refresh()
             await store.refreshMovedThreads(all: true)
+            await contactsStore.refresh()
         }
         .onChange(of: selection) { _, chosen in
             if chosen != nil { TransitionClock.beginIfIdle("open chat") }
