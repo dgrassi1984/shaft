@@ -548,13 +548,23 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   entry or chip opens the panel again.
   **Download** saves the open document's current file from disk, including in earlier chats. Unsaved edits are
   not included.
-  **Pop out** opens the rendered document in a read-only window that follows changes to the saved file.
-  **Download** saves the Markdown file, and **Copy Markdown** copies its text. If the browser blocks the popup,
-  the page opens in a new tab. Edit and comment in the drawer. In the apps, a document's page has the same: the
-  Mac's **Open in New Window** opens a window per document (with Enter Full Screen), the iPhone/iPad's **Pop Out** a
-  sheet (with Full Screen); both read only, following the instance's writes, with **Download** and **Copy Markdown**.
-  Switching documents offers Save, Discard, or Stay before changing the address. If you type during Save,
-  the editor keeps the newer text, based on the revision just saved.
+  **Pop out** opens the document in its own window. It has the drawer's edit, comment, suggestion, history,
+  copy, download and delete controls. Saves and comments go to the conversation that opened the window. Select
+  text and choose **Reply** to quote it in that conversation's composer. If the opener is unavailable, the chat
+  opens with the quote. A window opened from an earlier chat is read only.
+  An open editor or text selection pauses refreshes in either view. Switching documents offers **Save**,
+  **Discard** or **Stay**. If you type during a save, the editor keeps the newer text, based on the revision
+  just saved.
+  **History** lists saved versions newest first, with their author, time and the number of lines added and removed.
+  Select a version to read its Markdown. **Changes** shows its diff against the previous version. **Restore this
+  version** asks before saving an older version as the current document. If the file changed since you opened the
+  version, the restore is refused once: restore again to replace it, or go back to read the latest version.
+  In the native apps, **Open in New Window** on the Mac and **Pop Out** on iPhone and iPad open the document with
+  the same actions as in the sidebar, plus **Full Screen**. You can edit, select text, comment, decide suggestions,
+  view and restore history when available, copy Markdown, download, or delete. Comments use the conversation you
+  opened the document from. On the Mac, **Reply** on a selection quotes it into the instance's open conversation in
+  the main window, or opens its Main conversation if none is shown. The pop-out follows saved changes every three
+  seconds while you are reading.
   A text file an instance sends you (`send_message` with an attachment: `.md`, `.markdown`, `.txt`, `.csv`, `.json` and
   the other types Files opens as text) opens read-only in the same panel when you click it in the chat, Markdown rendered
   (`?att=<message file>/<index>`): **Download** saves it, **← Documents** returns to the list, ⌘/Ctrl-click downloads
@@ -564,14 +574,15 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   and closing the panel. Reopening restores the editor and marks the draft. An older draft says
   "Unsaved draft restored — started from an older version"; Save still checks its original revision and
   shows the existing refusal and diff before you can choose to replace newer content.
-  Cancel or explicitly discarding edits removes the draft. Saving clears the saved draft and keeps any
-  newer typing. Reloading or leaving warns while the editor has unsaved changes.
+  The most recent typing sets the draft shared by the drawer and the pop-out. Saving or discarding an older
+  edit leaves a newer draft in place. Reloading or leaving warns while the editor has unsaved changes.
   Edit one in the panel, in the field labeled Markdown of that file, or start one: Documents, then New document.
   The name field is labeled Document name (Document name in ucg/ inside a folder): the document goes in the folder
   shown, and a name like `q4/plan` makes the subfolder too (four levels at most). Once created it opens.
   Save is refused if it wrote the file meanwhile (you see what changed and keep your text), and it hears of your
   change as a diff; with your next message, or at once if it is replying. If a later write of its drops lines you
-  wrote, the panel says so and offers your version back. The first message of each web chat tells the instance
+  wrote, the panel says so and offers your version back. The instance cannot rewrite a document over an edit it has
+  not read: its `write_file` refuses. Your edits also reach its next cycle, as diffs in its inbox. The first message of each web chat tells the instance
   this, in a line you do not see.
   The trash icon asks before deleting a document and refuses if its sha changed or the file is gone. The instance
   hears a short deletion notice with your next message, or immediately while replying. A pending edit followed by
@@ -592,6 +603,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   **Send comment**, **Send for its next cycle** or **Save without sending**, and **Save note** when editing one not
   sent. Feedback says whether delivery succeeded or the comment was saved but not sent, with the reason. A saved,
   unsent comment still has **Send** and **Next cycle** available.
+  When the instance suggests changes in a comment, the threads open and show the suggested additions and removals.
+  **Accept** saves the change. **Reject** dismisses it. If the text has changed, you can reject the suggestion and
+  ask for it again. With at least two applicable suggestions, **Accept all** asks before applying them together.
   Comment drafts and their choice stay in this browser after Escape, Cancel, opening another comment, or
   reload. Reopen the same comment, selection, reply thread, or note edit to recover its draft. Recovery
   never sends it. **Discard** removes the draft; a successful submission clears it, including when saved but not

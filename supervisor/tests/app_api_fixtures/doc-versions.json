@@ -1,0 +1,22 @@
+{
+  "versions": [
+    {
+      "id": 2,
+      "sha": "a908cc49a51a6a211a039ce1b714143309243f85de04db75bd772338dcd019e3",
+      "at": "2026-11-03T13:01:00+00:00",
+      "by": "operator",
+      "bytes": 57,
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "id": 1,
+      "sha": "a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e",
+      "at": "2026-11-03T13:00:00+00:00",
+      "by": "wisp",
+      "bytes": 34,
+      "added": 3,
+      "removed": 0
+    }
+  ]
+}

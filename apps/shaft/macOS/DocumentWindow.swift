@@ -1,27 +1,73 @@
 import SHAFTKit
 import SwiftUI
 
-/// Which document a window shows. Opening the same document again brings its window forward.
+/// The instance and path identify the window; the conversation it was last opened from is in `DocumentWindowOrigins`.
 struct DocumentWindowRef: Codable, Hashable {
     static let windowID = "document"
     let instance: String
     let path: String
+    let cid: String?
+    let archived: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.instance == rhs.instance && lhs.path == rhs.path
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(instance)
+        hasher.combine(path)
+    }
 }
 
-/// A resizable window for a document from the inspector: read, downloaded, copied; full screen; following the
-/// instance's writes every 3 s. Editing and comments stay in the inspector.
+/// Opening a document again brings its window forward and hands it no new value, as the value is equal. What it is opened
+/// from may differ, though: its comments and saves go to the conversation it was opened from last.
+@MainActor
+@Observable
+final class DocumentWindowOrigins {
+    static let shared = DocumentWindowOrigins()
+    private var latest: [DocumentWindowRef: DocumentWindowRef] = [:]
+
+    func note(_ ref: DocumentWindowRef) { latest[ref] = ref }
+    func origin(of ref: DocumentWindowRef) -> DocumentWindowRef { latest[ref] ?? ref }
+}
+
 struct DocumentWindow: View {
     let ref: DocumentWindowRef
+    let store: InstancesStore
+    let main: MacState
     @State private var docs: DocumentsStore
+    @State private var saver = DocumentSaver()
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
 
-    init(client: APIClient, ref: DocumentWindowRef) {
+    init(store: InstancesStore, ref: DocumentWindowRef, main: MacState) {
         self.ref = ref
-        _docs = State(initialValue: DocumentsStore(client: client, instance: ref.instance))
+        self.store = store
+        self.main = main
+        _docs = State(initialValue: DocumentsStore(client: store.client, instance: ref.instance, cid: ref.cid))
     }
 
     var body: some View {
-        DocumentPopoutPage(path: ref.path, docs: docs)
-            .navigationTitle("\((ref.path as NSString).lastPathComponent) · \(ref.instance)")
+        let origin = DocumentWindowOrigins.shared.origin(of: ref)
+        let archived = origin.archived || store.resolve(ref.instance, ChatRef(cid: origin.cid)).isEarlier
+        DocumentDetailView(path: ref.path, actions: DocumentActions(
+            archived: archived,
+            hasQuotes: {
+                guard let screen = main.currentScreen, screen.instance == ref.instance else { return false }
+                return !screen.chat.draft.quotes.isEmpty
+            },
+            reply: { main.replyFromDocument($0, path: ref.path, instance: ref.instance, store: store) },
+            openDocument: { path in
+                let other = DocumentWindowRef(instance: ref.instance, path: path, cid: origin.cid, archived: archived)
+                DocumentWindowOrigins.shared.note(other)
+                openWindow(id: DocumentWindowRef.windowID, value: other)
+            }), popout: true, onDelete: {
+                dismissWindow(id: DocumentWindowRef.windowID, value: ref)
+            })
+            .environment(docs)
+            .environment(saver)
+            .documentSaver(saver)
             .popoutFullScreen()
+            .onChange(of: origin.cid, initial: true) { _, cid in docs.cid = cid }
     }
 }

@@ -1,14 +1,28 @@
 import SHAFTKit
 import SwiftUI
 
-/// One document: rendered, with its comment threads (open first, resolved folded), what a later write dropped of the
-/// operator's (Restore yours), and its actions: Edit, Select text (↩ Reply into the composer, 💬 Comment on the
-/// selection; on the Mac the page's own text selects in place too), 💬 on the whole document, Pop out (a window of its
-/// own on the Mac, a sheet on an iPhone or iPad, with Download), Download, Delete. In an earlier chat it only reads.
+/// The conversation actions a document uses in the sidebar and in a separate window.
+@MainActor
+struct DocumentActions {
+    let archived: Bool
+    var openThread: Binding<String?> = .constant(nil)
+    var hasQuotes: () -> Bool = { false }
+    var reply: (String) -> Void
+    var openDocument: (String) -> Void = { _ in }
+
+    var quoteTitle: String {
+        hasQuotes() ? String(localized: "+ Quote") : String(localized: "\u{21A9}\u{FE0E} Reply")
+    }
+}
+
+/// The shared document page for the sidebar, window and sheet.
 struct DocumentDetailView: View {
     let path: String
+    let actions: DocumentActions
+    var popout = false
+    var active = true
+    var onDelete: (() -> Void)?
     @Environment(DocumentsStore.self) private var docs
-    @Environment(ChatScreenModel.self) private var screen
     @Environment(DocumentSaver.self) private var saver
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,6 +32,9 @@ struct DocumentDetailView: View {
     @State private var composing: CommentDraft?
     @State private var deleting = false
     @State private var showResolved = false
+    @State private var history = false
+    @State private var confirmAcceptAll = false
+    @State private var accepting: [SuggestionItem] = []
     /// The threads of a passage tapped in the document.
     @State private var tapped: TappedThreads?
     /// The answer of a write made on this page, while it shows.
@@ -28,21 +45,47 @@ struct DocumentDetailView: View {
     @Environment(\.openWindow) private var openWindow
     #else
     @State private var poppedOut = false
+    @State private var popoutReply: String?
+    @State private var popoutDeleted = false
     #endif
 
+    /// A Mac window of its own also says whose document it is.
+    private var title: String {
+        let name = (path as NSString).lastPathComponent
+        #if os(macOS)
+        return popout ? "\(name) · \(docs.instance)" : name
+        #else
+        return name
+        #endif
+    }
+
     private var doc: DocumentDetail? { docs.open?.path == path ? docs.open : nil }
-    private var canEdit: Bool { !screen.archived && doc != nil }
+    private var canEdit: Bool { !actions.archived && doc != nil }
+
+    private var polling: Bool {
+        active && !editing && !selecting && composing == nil && tapped == nil && !history
+            && !poppedOutOnPhone && !docs.loading
+    }
+
+    private var poppedOutOnPhone: Bool {
+        #if os(iOS)
+        poppedOut
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Design.Space.turn) {
                     if let doc {
-                        if let overwritten = doc.overwritten, !screen.archived {
+                        if let overwritten = doc.overwritten, !actions.archived {
                             OverwrittenNotice(path: path, overwritten: overwritten, sha: doc.sha)
                         }
-                        DocumentMarkdown(doc: doc,
-                                         comment: screen.archived ? nil : { composing = CommentDraft(anchor: $0) }) {
+                        suggestionSummary(doc, proxy: proxy)
+                        DocumentMarkdown(doc: doc, actions: actions,
+                                         comment: actions.archived ? nil : { composing = CommentDraft(anchor: $0) }) {
                             tapped = TappedThreads(ids: $0)
                         }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -73,22 +116,23 @@ struct DocumentDetailView: View {
             #else
             .background(Color.canvas)
             #endif
-            .onChange(of: screen.openThread) { _, thread in
-                guard let thread else { return }
+            .onChange(of: actions.openThread.wrappedValue) { _, thread in
+                guard let thread, doc != nil else { return }
                 reveal(thread)
                 withAnimation(reduceMotion ? nil : Design.Motion.spring) { proxy.scrollTo(thread, anchor: .top) }
-                screen.openThread = nil
+                actions.openThread.wrappedValue = nil
             }
             .task(id: doc?.sha) {
-                if let thread = screen.openThread, doc != nil {
+                if let thread = actions.openThread.wrappedValue, doc != nil {
                     reveal(thread)
                     try? await Task.sleep(for: .milliseconds(200))
+                    guard !Task.isCancelled, actions.openThread.wrappedValue == thread else { return }
                     proxy.scrollTo(thread, anchor: .top)
-                    screen.openThread = nil
+                    actions.openThread.wrappedValue = nil
                 }
             }
         }
-        .navigationTitle((path as NSString).lastPathComponent)
+        .navigationTitle(title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -97,7 +141,14 @@ struct DocumentDetailView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .inspectorPage()
         #endif
-        .task(id: path) { await docs.load(path) }
+        .task(id: path) { if doc == nil { await docs.load(path) } }
+        .task(id: polling) {
+            guard polling else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                await docs.followDocument(path)
+            }
+        }
         // Try again: a task of this page, so it ends with it and never lands on the next document shown.
         .task(id: retries) { if retries > 0 { await docs.load(path) } }
         .onChange(of: doc?.text, initial: true) { _, text in
@@ -105,10 +156,23 @@ struct DocumentDetailView: View {
         }
         .refreshable { await docs.load(path) }
         #if os(iOS)
-        .sheet(isPresented: $poppedOut) {
-            DocumentPopout(path: path, docs: docs)
-                .presentationSizing(.page)
-                .presentationDetents([.large])
+        .sheet(isPresented: $poppedOut, onDismiss: {
+            if let text = popoutReply {
+                popoutReply = nil
+                actions.reply(text)
+            }
+            if popoutDeleted {
+                popoutDeleted = false
+                dismiss()
+            }
+        }) {
+            DocumentPopout(path: path, docs: docs, archived: actions.archived,
+                           hasQuotes: actions.hasQuotes, reply: { popoutReply = $0 }, deleted: {
+                docs.close()
+                popoutDeleted = true
+            })
+            .presentationSizing(.page)
+            .presentationDetents([.large])
         }
         #endif
         .sheet(isPresented: $editing) {
@@ -116,7 +180,7 @@ struct DocumentDetailView: View {
         }
         .sheet(isPresented: $selecting) {
             if doc != nil {
-                DocumentSelectSheet(path: path, text: rendered) { anchor in
+                DocumentSelectSheet(text: rendered, actions: actions) { anchor in
                     composing = CommentDraft(anchor: anchor)
                 }
             }
@@ -125,23 +189,33 @@ struct DocumentDetailView: View {
             CommentComposer(draft: draft, docs: docs)
         }
         .sheet(item: $tapped) { tapped in
-            CommentThreadsSheet(ids: tapped.ids, rendered: rendered)
+            CommentThreadsSheet(ids: tapped.ids, rendered: rendered, archived: actions.archived)
                 .environment(docs)
-                .environment(screen)
+        }
+        .sheet(isPresented: $history) { DocumentHistory(path: path, docs: docs) }
+        .confirmationDialog("Accept all applicable suggestions?", isPresented: $confirmAcceptAll, titleVisibility: .visible) {
+            Button("Accept all") {
+                let items = accepting
+                Task { await docs.decideSuggestions(path: path, items: items, action: .accept) }
+            }
         }
         .confirmationDialog("Delete \(path)?", isPresented: $deleting, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 guard let doc else { return }
-                Task { if await docs.delete(path: path, sha: doc.sha) { dismiss() } }
+                Task {
+                    if await docs.delete(path: path, sha: doc.sha) {
+                        if let onDelete { onDelete() } else { dismiss() }
+                    }
+                }
             }
         } message: {
-            Text("\(screen.instance) hears of it with your next message. Earlier versions stay in its git history.")
+            Text("\(docs.instance) hears of it with your next message. Earlier versions stay in its git history.")
         }
         .safeAreaBar(edge: .bottom) {
-            if let said {
-                DocumentStatus(text: said, color: Color.textSecondary)
-            } else if let error = docs.error, doc != nil {
+            if let error = docs.error, doc != nil {
                 DocumentStatus(text: error.message, color: Color.danger)
+            } else if let said {
+                DocumentStatus(text: said, color: Color.textSecondary)
             }
         }
         .onChange(of: docs.said) { _, new in said = new }
@@ -161,8 +235,13 @@ struct DocumentDetailView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         #if os(macOS)
-        InspectorHeader(title: (path as NSString).lastPathComponent, width: pageWidth, buttons: canEdit ? 2 : 1,
-                        menus: 1, symbol: "chevron.left", label: "Back", action: { dismiss() }) { toolbarActions }
+        if popout {
+            ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
+        } else {
+            InspectorHeader(title: (path as NSString).lastPathComponent, width: pageWidth,
+                            buttons: 1 + (canEdit ? 1 : 0) + (showsHistory ? 1 : 0),
+                            menus: 1, symbol: "chevron.left", label: "Back", action: { dismiss() }) { toolbarActions }
+        }
         #else
         ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
         #endif
@@ -174,28 +253,37 @@ struct DocumentDetailView: View {
             Button { editing = true } label: { Image(systemName: "pencil") }
                 .accessibilityLabel("Edit")
         }
-        #if os(macOS)
-        Button {
-            openWindow(id: DocumentWindowRef.windowID, value: DocumentWindowRef(instance: docs.instance, path: path))
-        } label: { Image(systemName: "macwindow.badge.plus") }
-            .accessibilityLabel("Open in New Window")
-            .help("Open in New Window")
-        #else
-        Button { poppedOut = true } label: { Label("Pop Out", systemImage: "arrow.up.forward.app") }
-        #endif
+        if showsHistory {
+            Button { history = true } label: { Label("History", systemImage: "clock.arrow.circlepath") }
+                .labelStyle(.iconOnly)
+                .help("History")
+        }
+        if !popout {
+            #if os(macOS)
+            Button {
+                let ref = DocumentWindowRef(instance: docs.instance, path: path, cid: docs.cid, archived: actions.archived)
+                DocumentWindowOrigins.shared.note(ref)
+                openWindow(id: DocumentWindowRef.windowID, value: ref)
+            } label: { Image(systemName: "macwindow.badge.plus") }
+                .accessibilityLabel("Open in New Window")
+                .help("Open in New Window")
+            #else
+            Button { poppedOut = true } label: { Label("Pop Out", systemImage: "arrow.up.forward.app") }
+            #endif
+        }
         Menu {
             if let doc {
                 Button { selecting = true } label: { Label("Select text", systemImage: "selection.pin.in.out") }
                 // As the web's copy button: the document's Markdown as it is on disk
                 Button { Clipboard.copy(doc.text) } label: { Label("Copy Markdown", systemImage: "doc.on.doc") }
-                if !screen.archived {
+                if !actions.archived {
                     Button { composing = CommentDraft(anchor: nil) } label: {
                         Label("Comment on the whole document", systemImage: "text.bubble")
                     }
                 }
             }
             Button { saver.download(path, from: docs) } label: { Label("Download…", systemImage: "arrow.down.doc") }
-            if !screen.archived && doc != nil {
+            if !actions.archived && doc != nil {
                 Divider()
                 Button(role: .destructive) { deleting = true } label: { Label("Delete…", systemImage: "trash") }
             }
@@ -203,6 +291,61 @@ struct DocumentDetailView: View {
             Image(systemName: "ellipsis")
         }
         .accessibilityLabel("Document actions")
+    }
+
+    private var showsHistory: Bool { doc?.history == true && !actions.archived }
+
+    @ViewBuilder
+    private func suggestionSummary(_ doc: DocumentDetail, proxy: ScrollViewProxy) -> some View {
+        let open = doc.threads.flatMap(\.posts).filter { $0.by != "operator" }.flatMap { post in
+            post.suggestions.filter { $0.state == "open" }.map { (SuggestionItem(pid: post.pid, n: $0.n), $0.applies) }
+        }
+        if let first = open.first {
+            let applicable = open.filter { $0.1 }.map { $0.0 }
+            ViewThatFits(in: .horizontal) {
+                HStack { suggestionActions(open.count, first: first.0, applicable: applicable, proxy: proxy) }
+                VStack(alignment: .leading) {
+                    suggestionActions(open.count, first: first.0, applicable: applicable, proxy: proxy)
+                }
+            }
+            .padding(Design.Space.s8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .elevatedBlock()
+        }
+    }
+
+    @ViewBuilder
+    private func suggestionActions(_ count: Int, first: SuggestionItem, applicable: [SuggestionItem],
+                                   proxy: ScrollViewProxy) -> some View {
+        Text(count == 1 ? "1 suggestion" : "\(count) suggestions").font(.subheadline)
+            .foregroundStyle(Color.textPrimary)
+        Button("Go to first") {
+            if !showResolved, let thread = doc?.threads.first(where: { $0.posts.contains { $0.pid == first.pid } }),
+               thread.state != "open" {
+                showResolved = true
+                // Give the disclosure time to lay out the newly visible card.
+                Task { @MainActor in
+                    try await Task.sleep(for: .milliseconds(200))
+                    scrollToSuggestion(first, proxy: proxy)
+                }
+            } else {
+                scrollToSuggestion(first, proxy: proxy)
+            }
+        }
+        .buttonStyle(.bordered).controlSize(.small)
+        .accessibilityLabel("Go to first suggestion")
+        if !actions.archived && applicable.count >= 2 {
+            Button("Accept all") {
+                accepting = applicable
+                confirmAcceptAll = true
+            }
+            .buttonStyle(.bordered).controlSize(.small)
+            .disabled(docs.loading)
+        }
+    }
+
+    private func scrollToSuggestion(_ item: SuggestionItem, proxy: ScrollViewProxy) {
+        withAnimation(reduceMotion ? nil : Design.Motion.spring) { proxy.scrollTo(item, anchor: .top) }
     }
 
     @ViewBuilder
@@ -219,7 +362,8 @@ struct DocumentDetailView: View {
                 ForEach(open) { thread in
                     CommentThreadView(thread: thread, rendered: rendered, docs: docs,
                                       reply: { composing = CommentDraft(thread: thread.id) },
-                                      edit: { post in composing = CommentDraft(editing: post) })
+                                      edit: { post in composing = CommentDraft(editing: post) },
+                                      documentArchived: actions.archived)
                         .id(thread.id)
                 }
                 if !resolved.isEmpty {
@@ -228,7 +372,8 @@ struct DocumentDetailView: View {
                             ForEach(resolved) { thread in
                                 CommentThreadView(thread: thread, rendered: rendered, docs: docs,
                                                   reply: { composing = CommentDraft(thread: thread.id) },
-                                                  edit: { post in composing = CommentDraft(editing: post) })
+                                                  edit: { post in composing = CommentDraft(editing: post) },
+                                                  documentArchived: actions.archived)
                                     .id(thread.id)
                             }
                         }
@@ -271,17 +416,7 @@ struct OverwrittenNotice: View {
                 Text("It replaces the current one: its changes since are lost (they are in the diff below).")
             }
             DisclosureGroup(isExpanded: $open) {
-                ScrollView(.horizontal) {
-                    Text(overwritten.diff)
-                        .font(Design.Text.code)
-                        .foregroundStyle(Color.textPrimary)
-                        .textSelection(.enabled)
-                        .padding(Design.Space.s12)
-                }
-                .sidewaysFade()
-                .elevatedBlock()
-                .clipShape(.rect(cornerRadius: Design.Radius.card, style: .continuous))
-                .padding(.top, Design.Space.s8)
+                DocumentDiff(text: overwritten.diff).padding(.top, Design.Space.s8)
             } label: {
                 Text("What changed").font(.footnote).foregroundStyle(Color.textSecondary)
             }
@@ -404,17 +539,7 @@ struct StaleSaveSheet: View {
                             Text("What it has now that your text has not:")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Color.textSecondary)
-                            ScrollView(.horizontal) {
-                                CodeColours().highlightCode(diff, language: "diff")
-                                    .font(Design.Text.code)
-                                    .foregroundStyle(Color.textPrimary)
-                                    .textSelection(.enabled)
-                                    .padding(Design.Space.s12)
-                            }
-                            .sidewaysFade()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .elevatedBlock()
-                            .clipShape(.rect(cornerRadius: Design.Radius.card, style: .continuous))
+                            DocumentDiff(text: diff)
                         }
                     }
                 }
@@ -473,20 +598,17 @@ struct StaleSaveSheet: View {
 /// Select text in a document: ↩ Reply quotes it into the composer (from notes/docs/<path>) and closes the documents
 /// so the composer shows; 💬 Comment opens a comment on the selection.
 struct DocumentSelectSheet: View {
-    let path: String
     let text: String
+    let actions: DocumentActions
     var comment: (CommentAnchor) -> Void
-    @Environment(ChatScreenModel.self) private var screen
     @Environment(\.dismiss) private var dismiss
     @State private var selection = NSRange(location: 0, length: 0)
 
     var body: some View {
         NavigationStack {
             SelectableTextView(text: text, selection: $selection,
-                               quoteTitle: screen.chat.draft.quotes.isEmpty ? String(localized: "\u{21A9}\u{FE0E} Reply")
-                                                                            : String(localized: "+ Quote"),
-                               onQuote: reply,
-                               onComment: screen.archived ? nil : { _, range in commentOn(range) })
+                               quoteTitle: actions.quoteTitle,
+                               onQuote: quote, onComment: commentOnRange)
                 .background(Color.canvas)
                 #if os(iOS)
                 .navigationTitle("Select text")
@@ -497,7 +619,7 @@ struct DocumentSelectSheet: View {
                 #if os(iOS)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                    if !screen.archived {
+                    if !actions.archived {
                         ToolbarItemGroup(placement: .primaryAction) {
                             commentButton
                             replyButton
@@ -508,7 +630,7 @@ struct DocumentSelectSheet: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     SheetFooter {
                         Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-                        if !screen.archived {
+                        if !actions.archived {
                             commentButton
                             replyButton.compactPrimary().keyboardShortcut(.defaultAction)
                         }
@@ -517,6 +639,16 @@ struct DocumentSelectSheet: View {
                 #endif
         }
         .sheetFrame()
+    }
+
+    private var quote: ((String) -> Void)? {
+        guard !actions.archived else { return nil }
+        return { selected in reply(selected) }
+    }
+
+    private var commentOnRange: ((String, NSRange) -> Void)? {
+        guard !actions.archived else { return nil }
+        return { _, range in commentOn(range) }
     }
 
     private var commentButton: some View {
@@ -531,9 +663,8 @@ struct DocumentSelectSheet: View {
     }
 
     private func reply(_ selected: String) {
-        screen.quote(selected, doc: path)
         dismiss()
-        if screen.documentsCover { screen.showDocuments = false }
+        actions.reply(selected)
     }
 
     private func commentOn(_ range: NSRange) {

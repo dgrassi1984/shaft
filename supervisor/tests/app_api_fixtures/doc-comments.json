@@ -9,6 +9,7 @@
     "text": "# Ledger\n\nRounded per account.\n",
     "diff": "--- yours\n+++ now\n@@ -2,2 +2,2 @@\n \n-Rounded per account.\n+Net daily totals are rounded once, at the end."
   },
+  "history": true,
   "threads": [
     {
       "id": "c3",
@@ -33,7 +34,8 @@
           "unsent": false,
           "sent": null,
           "turn": null,
-          "seen": "web-3f9a1c0d7e2b4a65#1"
+          "seen": "web-3f9a1c0d7e2b4a65#1",
+          "suggestions": []
         },
         {
           "pid": "p-9a8b7c6d5e4f3021",
@@ -43,7 +45,47 @@
           "unsent": false,
           "sent": null,
           "turn": "web-3f9a1c0d7e2b4a65#1",
-          "seen": null
+          "seen": null,
+          "suggestions": [
+            {
+              "n": 0,
+              "state": "open",
+              "old": "rounded once, at the end",
+              "new": "summed per account, then rounded once",
+              "diff": [
+                [
+                  "+",
+                  "summed per account, then "
+                ],
+                [
+                  "=",
+                  "rounded once"
+                ],
+                [
+                  "-",
+                  ", at the end"
+                ]
+              ],
+              "applies": true
+            },
+            {
+              "n": 1,
+              "state": "rejected",
+              "old": "# Ledger (old)",
+              "new": "# Ledger",
+              "diff": [
+                [
+                  "=",
+                  "# Ledger"
+                ],
+                [
+                  "-",
+                  " (old)"
+                ]
+              ],
+              "applies": false
+            }
+          ]
         }
       ]
     },
@@ -67,7 +109,8 @@
           "unsent": false,
           "sent": null,
           "turn": "message:20261103-130000-1-from-wisp.md",
-          "seen": null
+          "seen": null,
+          "suggestions": []
         }
       ]
     }

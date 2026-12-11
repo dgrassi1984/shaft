@@ -191,6 +191,8 @@
   // sheet stopped the panel's refresh for the rest of the visit (no new-document badge, nothing opened on its own).
   let railGeneration = 0, railInteraction = null, railMoving = false;
   function busyIn(el) {
+    // Keep the SHA that was shown alongside the restore action until the reader navigates.
+    if (el.id === "docs" && el.dataset.shown === el.dataset.poll && el.querySelector?.("[data-doc-version]")) return true;
     if (el.querySelectorAll(".conversation-switcher:not([hidden])").length) return true;
     if (el.classList.contains("rail") && (railInteraction || railMoving || railMenu)) return true;
     if (selectingIn(el) && !el.dataset.keyed) return true;
@@ -860,8 +862,14 @@
       }
       if (r.ok && form.dataset.after === "doc-saved") docSaved(form, r.headers.get("X-Doc"), typed, now);
       if (r.ok && form.dataset.after === "doc-deleted") {   // back to the folder it was in
-        docsList(form.querySelector("input[name=path]").value.split("/").slice(0, -1).join("/"));
+        if (document.getElementById("docs")?.dataset.docPopout) {
+          const view = form.closest(".docview");
+          if (view.classList.contains("editing")) editing(view, false);
+          window.getSelection?.()?.removeAllRanges?.();
+          refreshDocs();
+        } else docsList(form.querySelector("input[name=path]").value.split("/").slice(0, -1).join("/"));
       }
+      if (r.ok && form.dataset.after === "doc-restored") showDocHistory("", r.headers.get("X-Doc"));
       if (r.ok && form.dataset.after === "artifact-deleted") artifactDeleted(form);
       if (r.ok && form.dataset.after === "comment-saved") refreshDocs();
       if (r.ok && mid && mid.value === sentMid) mid.value = "";               // sent: the next message gets an id of its own
@@ -920,7 +928,7 @@
   // current thread; the server picks it).
   function pageCid() {
     const field = document.querySelector("form.composer input[name=cid]");
-    return field ? field.value : "";
+    return field ? field.value : document.getElementById?.("docs")?.dataset?.docPopout || "";
   }
   // New thread (POST /chat/<n>/new) answers a link to it: go there.
   function openThread(body) {
@@ -1799,7 +1807,7 @@
   // Reply to part of a message: select text in the chat's feed and a "Reply" button appears by it; it puts the text,
   // quoted ("> "), in the composer, where the rest of the message is written.
   function selectingIn(el) {
-    const s = window.getSelection();
+    const s = window.getSelection?.();
     return !!s && !s.isCollapsed && s.rangeCount > 0 && el.contains(s.getRangeAt(0).commonAncestorContainer);
   }
 
@@ -1828,10 +1836,12 @@
     const host = (node.nodeType === 1 ? node : node.parentElement);
     const feed = host && host.closest(".feed, .docview, .pinned-card");
     const composer = document.querySelector("form.composer textarea[name=text]");
-    if (!feed || !composer || !s.toString().trim()) return null;
+    if (!feed || feed.dataset.readOnly || feed.classList?.contains("doc-history") || !s.toString().trim()) return null;
+    const chat = !composer && feed.dataset.doc && document.getElementById?.("docs")?.dataset?.chatUrl;
+    if (!composer && !chat) return null;
     const card = feed.dataset.cardId ? feed : null;
     if (card && (card.hidden || !card.querySelector("[data-card-reply]"))) return null;
-    return { text: s.toString(), range, composer, doc: feed.dataset.doc || "", card: card?.dataset };
+    return { text: s.toString(), range, composer, chat, doc: feed.dataset.doc || "", card: card?.dataset };
   }
 
   function placeQuoteButton() {
@@ -1839,7 +1849,7 @@
     const q = quotable();
     if (!q) { b.hidden = true; return; }
     const r = q.range.getBoundingClientRect();
-    const form = q.composer.closest("form[data-draft]");
+    const form = q.composer?.closest("form[data-draft]");
     b.textContent = form && (form._quotes || []).length ? "+ Quote" : "↩ Reply";   // one more piece for the same reply
     b.hidden = false;
     // In the window (position: fixed), below the selection — a phone shows its own copy/paste menu above it — and
@@ -1856,6 +1866,7 @@
     const q = quotable();
     quoteButton().hidden = true;
     if (!q) return;
+    if (q.chat) { replyFromPopout(q); return; }
     // From a document shown over the chat (the phone's sheet, full screen): the composer behind it is inert, and the
     // quote went there unseen with the sheet left open. Out of full screen first, then the sheet closes (W2).
     if (q.doc && sheet && sheet.kind === "docs") {
@@ -1866,6 +1877,42 @@
     // Not on a phone or tablet: its keyboard would cover half the chat just as the next piece to quote is looked for;
     // a tap on the field brings it.
     quoteText(q.text, q.composer, q.doc, !touchOnly(), null, q.card);
+  }
+  function receiveDocQuote(text, doc) {
+    const box = document.querySelector("form.composer textarea[name=text]");
+    if (!box || typeof text !== "string" || !text.trim() || typeof doc !== "string" || !doc) return false;
+    if (sheet?.kind === "docs") showDocs(false);
+    quoteText(text, box, doc, !touchOnly());
+    return true;
+  }
+  function replyFromPopout(q) {
+    const chat = new URL(q.chat, location.href);
+    const opener = window.opener;
+    let delivered = false;
+    try {
+      if (opener && !opener.closed) {
+        const open = new URL(opener.location.href);
+        delivered = open.origin === chat.origin && open.pathname === chat.pathname &&
+          open.searchParams.get("id") === chat.searchParams.get("id") &&
+          opener.shaftWeb?.receiveDocQuote(q.text, q.doc);
+        if (delivered) opener.focus();
+      }
+    } catch (e) { /* the opener can close or move at any time */ }
+    if (delivered) { toast("Quote added to the chat draft"); return; }
+    chat.hash = new URLSearchParams({ docQuote: q.text, docPath: q.doc }).toString();
+    // Open a normal tab. If the browser blocks it, carry the quote to chat in this window.
+    const tab = window.open(chat.href, "_blank");
+    if (tab) { tab.opener = null; tab.focus(); }
+    else location.href = chat.href;
+  }
+  function loadDocQuote() {
+    if (typeof location === "undefined" || !location.hash?.startsWith("#docQuote=")) return;
+    const quote = new URLSearchParams(location.hash.slice(1));
+    if (receiveDocQuote(quote.get("docQuote"), quote.get("docPath"))) {
+      const url = new URL(location.href);
+      url.hash = "";
+      history.replaceState(null, "", url);
+    } else toast("This chat is read only. The quote is still in the page address.", true);
   }
   // A quote waits above the field as a card, not as "> " lines typed into it (iPhone review I17), with its own answer
   // field: several quotes in one message could not each be answered (one shared field after all of them). A quote is
@@ -2841,13 +2888,41 @@
   // text file the instance sent (?att=).
   function docsPoll(panel, doc, thread = "", att = "", dir = "") {
     const poll = new URL(panel.dataset.poll, location.href);
-    for (const k of ["art", "doc", "thread", "list", "att", "dir"]) poll.searchParams.delete(k);
+    for (const k of ["art", "doc", "thread", "list", "att", "dir", "history"]) poll.searchParams.delete(k);
     if (att) poll.searchParams.set("att", att);
     else poll.searchParams.set(doc ? "doc" : "list", doc || "1");
     if (doc && thread) poll.searchParams.set("thread", thread);
     if (!doc && !att && dir) poll.searchParams.set("dir", dir);
     panel.dataset.poll = poll.pathname + poll.search;
   }
+  function showDocHistory(version, doc) {
+    const panel = document.getElementById("docs");
+    if (!panel) return;
+    const poll = new URL(panel.dataset.poll, location.href);
+    const page = new URL(location.href);
+    if (poll.searchParams.get("doc") !== doc) docsPoll(panel, doc);
+    const next = new URL(panel.dataset.poll, location.href);
+    if (!panel.dataset.docPopout) {
+      for (const key of ["art", "att", "dir", "list"]) page.searchParams.delete(key);
+      page.searchParams.set("doc", doc);
+    }
+    for (const url of [next, page]) {
+      if (version) url.searchParams.set("history", version);
+      else url.searchParams.delete("history");
+    }
+    panel.dataset.poll = next.pathname + next.search;
+    panel._docHistoryFocus = version ? ".doc-history h2" : '[data-doc-history="list"]';
+    history.replaceState(null, "", page);
+    window.getSelection?.()?.removeAllRanges?.();
+    refreshDocs();
+  }
+  document.addEventListener("click", ev => {
+    const link = ev.target.closest?.("[data-doc-history]");
+    if (!link || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    ev.preventDefault();
+    const url = new URL(link.href, location.href);
+    leaveDoc(() => showDocHistory(link.dataset.docHistory, url.searchParams.get("doc") || url.searchParams.get("path")));
+  });
   function docDirty(view) {
     return view.querySelector("form.docedit textarea").value !== view.querySelector("textarea.raw").value;
   }
@@ -2855,23 +2930,41 @@
     return `shaft.draft.doc.${form.dataset.post}.${form.querySelector("input[name=path]").value}`;
   }
   function clearDocDraft(form) {
-    try { localStorage.removeItem(docDraftKey(form)); } catch (e) { /* no storage */ }
-  }
-  function keepDocDraft(form) {
-    const view = form.closest(".docview");
-    if (!docDirty(view)) { clearDocDraft(form); return; }
     try {
-      localStorage.setItem(docDraftKey(form), JSON.stringify({
+      const key = docDraftKey(form);
+      if (form._keptDraft && localStorage.getItem(key) === form._keptDraft) localStorage.removeItem(key);
+      delete form._keptDraft;
+    } catch (e) { /* no storage */ }
+  }
+  // Only typing replaces another window's draft. Saves and discard clear the revision they own.
+  function keepDocDraft(form, rebase = false) {
+    const view = form.closest(".docview");
+    try {
+      const key = docDraftKey(form);
+      if (rebase && localStorage.getItem(key) !== form._keptDraft) return;
+      if (!docDirty(view)) { localStorage.removeItem(key); delete form._keptDraft; return; }
+      const draft = JSON.stringify({
         text: form.querySelector("textarea").value,
         sha: form._draftSha || form.querySelector("input[name=sha]").value,
-      }));
+        revision: Math.random(),
+      });
+      localStorage.setItem(key, draft);
+      form._keptDraft = draft;
     } catch (e) { /* no storage: beforeunload still warns */ }
   }
+  // What another open window is writing stays in that window: without this, a document redrawn here opened an editor on it
+  // (the drawer, while its pop-out was being edited). A window opened or reloaded later does restore it.
+  const elsewhere = new Map();
+  window.addEventListener("storage", (ev) => {
+    if (ev.key && ev.key.startsWith("shaft.draft.doc.")) elsewhere.set(ev.key, ev.newValue);
+  });
   function restoreDocDraft(view) {
     const form = view.querySelector("form.docedit");
     if (!form || view.classList.contains("editing")) return;
     try {
-      const draft = JSON.parse(localStorage.getItem(docDraftKey(form)));
+      const kept = localStorage.getItem(docDraftKey(form));
+      if (elsewhere.get(docDraftKey(form)) === kept) return;
+      const draft = JSON.parse(kept);
       if (!draft || typeof draft.text !== "string" || typeof draft.sha !== "string") return;
       const sha = form.querySelector("input[name=sha]");
       const note = form.querySelector("[data-doc-draft]");
@@ -2880,13 +2973,13 @@
       form.querySelector("textarea").value = draft.text;
       sha.value = draft.sha;
       form._draftSha = draft.sha;
+      form._keptDraft = kept;
       editing(view, true);
     } catch (e) { /* no usable draft */ }
   }
   window.addEventListener("beforeunload", (ev) => {
     const view = document.querySelector("#docs .docview.editing");
     if (!view || !docDirty(view)) return;
-    keepDocDraft(view.querySelector("form.docedit"));
     ev.preventDefault();
     ev.returnValue = "";
   });
@@ -2927,6 +3020,7 @@
     const u = new URL(location.href);
     u.searchParams.delete("art");
     u.searchParams.delete("doc");
+    u.searchParams.delete("history");
     u.searchParams.delete("thread");
     u.searchParams.delete("att");
     if (dir) u.searchParams.set("dir", dir);
@@ -2984,6 +3078,7 @@
       u.searchParams.delete("art");
       u.searchParams.delete("att");
       u.searchParams.delete("dir");                 // its folder is in its path
+      u.searchParams.delete("history");
       u.searchParams.set("doc", doc);
       if (a.dataset.openThread) u.searchParams.set("thread", a.dataset.openThread);
       else u.searchParams.delete("thread");
@@ -3972,6 +4067,7 @@
       const u = new URL(location.href);
       u.searchParams.delete("art");
       u.searchParams.delete("doc");
+      u.searchParams.delete("history");
       u.searchParams.delete("thread");
       u.searchParams.delete("dir");
       u.searchParams.set("att", att);
@@ -4007,33 +4103,35 @@
     if (panel._tick) panel._tick();
   }
   // The separate comment composer shares the page's request and feedback conventions.
-  window.shaftWeb = { csrf, toast, textOf, refreshDocs, pairAgain, cid: pageCid, goDeck };
+  window.shaftWeb = { csrf, toast, textOf, refreshDocs, pairAgain, cid: pageCid, goDeck, receiveDocQuote };
 
   function docSaved(form, doc, typed, sha) {
     const panel = document.getElementById("docs");
-    const view = form.closest(".docview");
+    const owner = form.closest(".docview");
+    const view = owner && form.querySelector("[data-doc-draft]") ? owner : null;
     if (view) {
       form.querySelector("input[name=sha]").value = sha;
       form._draftSha = sha;
       view.querySelector("textarea.raw").value = typed;
       form.querySelector("[data-doc-draft]").textContent = "";
-      clearDocDraft(form);
       if (form.querySelector("textarea").value !== typed) {
-        keepDocDraft(form);
+        keepDocDraft(form, true);
         return;
       }
+      clearDocDraft(form);
       editing(view, false);
       if (form._afterDocSave) { form._afterDocSave(); return; }
       const edit = view.querySelector("[data-edit-doc]");
       if (edit) edit.focus();                       // focus where the editor was, not lost on the page
     }
-    if (panel && doc) {
+    if (panel && doc && !panel.dataset.docPopout) {
       docsPoll(panel, doc);
-      if (!view) {                                  // a new document: the address opens it, not the folder it is in
+      if (!owner) {                                  // a new document: the address opens it, not the folder it is in
         const field = document.activeElement;       // its name, still focused, held the panel (busyIn): it never
         if (field && form.contains(field)) field.blur();   // showed the new document until you clicked elsewhere
         const u = new URL(location.href);
         u.searchParams.delete("dir");
+        u.searchParams.delete("history");
         u.searchParams.set("doc", doc);
         history.replaceState(null, "", u);
       }
@@ -4052,12 +4150,15 @@
   const sheetOpeners = { docs: ["[data-show-docs]"], nav: [".chathead [data-toggle-nav]", ".pagebar [data-toggle-nav]"] };
   const openerOf = (kind) => sheetOpeners[kind].map(s => document.querySelector(s)).find(Boolean) || null;
   function sheetFocusables(root) {
-    return [...root.querySelectorAll('button, a[href], input, textarea, select, summary, [tabindex], [contenteditable]')]
-      .filter(el => !el.disabled && el.tabIndex >= 0 && !el.closest("[inert]") && el.getClientRects().length);
+    const selector = 'button, a[href], input, textarea, select, summary, [tabindex], [contenteditable]';
+    const items = [...root.querySelectorAll(selector)];
+    if (root.matches?.(selector)) items.unshift(root);
+    return items.filter(el => !el.disabled && el.tabIndex >= 0 && !el.closest("[inert]") && el.getClientRects().length);
   }
   function sheetRoots() {
-    // The document comment composer lives on body so a document refresh cannot destroy it.
-    return [sheet.panel, ...(sheet.kind === "docs" ? [document.getElementById("comment-box")] : [])].filter(Boolean);
+    // The comment composer and selection buttons live outside the drawer's polling element.
+    const extra = sheet.kind === "docs" ? ["comment-box", "comment-sel", "quote-reply"] : [];
+    return [sheet.panel, ...extra.map(id => document.getElementById(id)).filter(Boolean)];
   }
   function focusSheet() {
     const close = sheet.panel.querySelector(sheet.kind === "nav" ? ".closenav" : "[data-close-docs]");
@@ -4177,6 +4278,10 @@
     if (ev.target.id === "docs") {
       syncSheets();
       ev.target.querySelectorAll(".docview").forEach(restoreDocDraft);
+      if (ev.target._docHistoryFocus) {
+        ev.target.querySelector(ev.target._docHistoryFocus)?.focus();
+        delete ev.target._docHistoryFocus;
+      }
     }
     chatHeaderState(ev.target);
     if (ev.target.matches && ev.target.matches(".feed")) {
@@ -4194,7 +4299,13 @@
   document.addEventListener("click", (ev) => {
     const edit = ev.target.closest && ev.target.closest("[data-edit-doc]");
     const cancel = ev.target.closest && ev.target.closest("[data-cancel-edit]");
-    if (edit) { restoreDocDraft(edit.closest(".docview")); editing(edit.closest(".docview"), true); }
+    if (edit) {
+      // Asked for here: what another window left unsaved is picked up, or the first letter typed here replaced it.
+      const view = edit.closest(".docview");
+      elsewhere.delete(docDraftKey(view.querySelector("form.docedit")));
+      restoreDocDraft(view);
+      editing(view, true);
+    }
     if (cancel) {
       const view = cancel.closest(".docview");
       const form = view.querySelector("form.docedit");
@@ -4206,6 +4317,8 @@
       if (choice) choice.remove();
       form.querySelector("[data-doc-draft]").textContent = "";
       box.value = view.querySelector("textarea.raw").value;
+      form.querySelector("input[name=sha]").value = view.dataset.sha;
+      delete form._draftSha;
       editing(view, false);
     }
   });
@@ -4293,11 +4406,11 @@
         sessionStorage.removeItem(reloadFailure);
       }
     } catch (e) { /* storage refused: the page still works */ }
+    const docsPanel = document.getElementById("docs");
+    if (docsPanel) docsPanel.dataset.shown = docsPanel.dataset.poll;
     const grid = document.querySelector(".chatgrid");
     if (grid) {
       document.body.classList.add("chatapp");
-      const docsPanel = document.getElementById("docs");
-      if (docsPanel) docsPanel.dataset.shown = docsPanel.dataset.poll;   // drawn with the page: not loading
       const asked = new URL(location.href).searchParams;
       if (asked.has("art") || asked.get("doc") || asked.get("att") || asked.get("dir")) showDocs(true);
       else {
@@ -4332,6 +4445,7 @@
     document.querySelectorAll(".docview").forEach(decorate);
     document.querySelectorAll(".docview").forEach(restoreDocDraft);
     restoreDraft();
+    loadDocQuote();
     setupDictation();
     try {
       if (sessionStorage.getItem("shaft.focus-composer")) {
