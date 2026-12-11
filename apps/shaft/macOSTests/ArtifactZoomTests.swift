@@ -25,10 +25,10 @@ import Testing
         let zoom = ArtifactZoom(defaults: defaults)
         for _ in 0..<20 { zoom.step(page, larger: true) }
         #expect(zoom.factor(page) == ArtifactZoom.steps.last)
-        #expect(zoom.next(page, larger: true) == nil)
+        #expect(ArtifactZoom.next(zoom.factor(page), larger: true) == nil)
         for _ in 0..<20 { zoom.step(page, larger: false) }
         #expect(zoom.factor(page) == ArtifactZoom.steps.first)
-        #expect(zoom.next(page, larger: false) == nil)
+        #expect(ArtifactZoom.next(zoom.factor(page), larger: false) == nil)
     }
 
     @Test func theReadingSizeMultipliesThePagesOwnZoom() {

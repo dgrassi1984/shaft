@@ -299,7 +299,7 @@ private struct ArtifactDetail: View {
             ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
             if let page = artifacts.zoomPage(slug) {
                 Divider()
-                ArtifactZoomButtons(page: page)
+                ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page))
             }
             if canDelete {
                 Divider()
@@ -337,7 +337,7 @@ private struct ArtifactDetail: View {
                 deck.finishLeaving(discard: false)
             }
             #if os(macOS)
-            .focusedArtifact(artifacts.open?.slug == slug && deck.canPrint ? deck : nil, zoom: artifacts.zoomPage(slug))
+            .menuArtifact(deck, printable: artifacts.open?.slug == slug && deck.canPrint, zoom: artifacts.zoomPage(slug))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .toolbar {
                 InspectorHeader(title: title, width: pageWidth, buttons: store.pinsSupported ? 2 : 1,
@@ -433,7 +433,7 @@ private struct ArtifactPopout: View {
                         ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
                         if let page = artifacts.zoomPage(slug) {
                             Divider()
-                            ArtifactZoomButtons(page: page)
+                            ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page))
                         }
                     } label: {
                         Label("Artifact actions", systemImage: "ellipsis")

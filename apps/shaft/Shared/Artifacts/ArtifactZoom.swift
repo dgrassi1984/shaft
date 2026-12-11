@@ -29,13 +29,12 @@ final class ArtifactZoom {
     func factor(_ page: Page) -> Double { factors[page.key] ?? 1 }
 
     /// The next step up or down; nil at the end of the steps.
-    func next(_ page: Page, larger: Bool) -> Double? {
-        let now = factor(page)
-        return larger ? Self.steps.first { $0 > now + 0.001 } : Self.steps.last { $0 < now - 0.001 }
+    static func next(_ now: Double, larger: Bool) -> Double? {
+        larger ? steps.first { $0 > now + 0.001 } : steps.last { $0 < now - 0.001 }
     }
 
     func step(_ page: Page, larger: Bool) {
-        if let next = next(page, larger: larger) { set(page, next) }
+        if let next = Self.next(factor(page), larger: larger) { set(page, next) }
     }
 
     func reset(_ page: Page) { set(page, 1) }
@@ -53,6 +52,8 @@ final class ArtifactZoom {
 
 struct ArtifactZoomButtons: View {
     let page: ArtifactZoom.Page?
+    /// Its zoom now, passed in: menu bar commands are redrawn only when what they are given changes.
+    let factor: Double
 
     var body: some View {
         let zoom = ArtifactZoom.shared
@@ -60,16 +61,16 @@ struct ArtifactZoomButtons: View {
             Label { Text("Zoom In", tableName: "Deck") } icon: { Image(systemName: "plus.magnifyingglass") }
         }
         .keyboardShortcut("+")
-        .disabled(page.map { zoom.next($0, larger: true) == nil } ?? true)
+        .disabled(page == nil || ArtifactZoom.next(factor, larger: true) == nil)
         Button { if let page { zoom.step(page, larger: false) } } label: {
             Label { Text("Zoom Out", tableName: "Deck") } icon: { Image(systemName: "minus.magnifyingglass") }
         }
         .keyboardShortcut("-")
-        .disabled(page.map { zoom.next($0, larger: false) == nil } ?? true)
+        .disabled(page == nil || ArtifactZoom.next(factor, larger: false) == nil)
         Button { if let page { zoom.reset(page) } } label: {
             Label { Text("Actual Size", tableName: "Deck") } icon: { Image(systemName: "1.magnifyingglass") }
         }
         .keyboardShortcut("0")
-        .disabled(page.map { zoom.factor($0) == 1 } ?? true)
+        .disabled(page == nil || factor == 1)
     }
 }

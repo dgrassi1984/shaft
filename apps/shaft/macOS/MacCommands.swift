@@ -11,8 +11,7 @@ struct MacCommands: Commands {
     /// What the menus may do now. Menu commands are not redrawn when observable state they read changes, so the
     /// window publishes this snapshot (`MacMenu.publish`) and the commands observe it.
     @ObservedObject var menu: MacMenu
-    @FocusedValue(\.printableArtifact) private var printableArtifact
-    @FocusedValue(\.zoomableArtifact) private var zoomableArtifact
+    @ObservedObject private var artifact = ArtifactMenu.shared
 
     private var screen: ChatScreenModel? { state.currentScreen }
     private var now: MacMenu.Snapshot { menu.snapshot }
@@ -34,9 +33,9 @@ struct MacCommands: Commands {
             }
         }
         CommandGroup(replacing: .printItem) {
-            Button(String(localized: "Print…", table: "Deck")) { printableArtifact?.print() }
+            Button(String(localized: "Print…", table: "Deck")) { artifact.current?.deck.print() }
                 .keyboardShortcut("p")
-                .disabled(printableArtifact == nil)
+                .disabled(artifact.current?.printable != true)
         }
         CommandMenu("Chat") {
             Button("Stop the Reply") { if let chat = screen?.chat { Task { await chat.stopReply() } } }
@@ -106,7 +105,7 @@ struct MacCommands: Commands {
                 .disabled(!now.paired)
         }
         CommandGroup(after: .sidebar) {
-            ArtifactZoomButtons(page: zoomableArtifact)
+            ArtifactZoomButtons(page: artifact.current?.page, factor: artifact.current?.zoom ?? 1)
             Divider()
             if now.hasContacts {
                 Button("Show Contacts") { state.show(.contacts) }
@@ -195,20 +194,75 @@ final class MacMenu: ObservableObject {
     }
 }
 
-extension FocusedValues {
-    @Entry var printableArtifact: DeckHost?
-    @Entry var zoomableArtifact: ArtifactZoom.Page?
+/// The artifact that File → Print… and the zoom commands act on: the one the key window shows. A FocusedValue did not
+/// reach the menu while the app was not in front, so each window says what it shows and the menu follows.
+@MainActor
+final class ArtifactMenu: ObservableObject {
+    struct Shown: Equatable {
+        let deck: DeckHost
+        let printable: Bool
+        let page: ArtifactZoom.Page?
+        let zoom: Double
+
+        static func == (a: Self, b: Self) -> Bool {
+            a.deck === b.deck && a.printable == b.printable && a.page == b.page && a.zoom == b.zoom
+        }
+    }
+
+    static let shared = ArtifactMenu()
+    @Published private(set) var current: Shown?
+    private var windows: [ObjectIdentifier: Shown] = [:]
+    private var observers: [any NSObjectProtocol] = []
+
+    private init() {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                // Once AppKit has settled which window is the key one.
+                Task { @MainActor in ArtifactMenu.shared.update() }
+            })
+        }
+    }
+
+    func show(_ shown: Shown?, in window: NSWindow) {
+        windows[ObjectIdentifier(window)] = shown
+        update()
+    }
+
+    /// `deck` left `window`: what took its place there, if anything, stays.
+    func leave(_ deck: DeckHost, window: NSWindow) {
+        guard windows[ObjectIdentifier(window)]?.deck === deck else { return }
+        show(nil, in: window)
+    }
+
+    private func update() {
+        let window = NSApp.keyWindow ?? NSApp.orderedWindows.first { $0.isVisible && $0.canBecomeMain }
+        let shown = window.flatMap { windows[ObjectIdentifier($0)] }
+        guard shown != current else { return }
+        current = shown
+        MacMenu.refreshItems()
+    }
+}
+
+/// Tells the menu bar which artifact this window shows.
+private struct MenuArtifact: ViewModifier {
+    let shown: ArtifactMenu.Shown
+    @State private var window: NSWindow?
+
+    func body(content: Content) -> some View {
+        content
+            .background(WindowReader { found in
+                guard let found, window !== found else { return }
+                window = found
+                ArtifactMenu.shared.show(shown, in: found)
+            })
+            .onChange(of: shown) { if let window { ArtifactMenu.shared.show(shown, in: window) } }
+            .onDisappear { if let window { ArtifactMenu.shared.leave(shown.deck, window: window) } }
+    }
 }
 
 extension View {
-    func focusedArtifact(_ deck: DeckHost?, zoom: ArtifactZoom.Page?) -> some View {
-        focusedSceneValue(\.printableArtifact, deck)
-            .focusedSceneValue(\.zoomableArtifact, zoom)
-            .onChange(of: zoom.map(ArtifactZoom.shared.factor)) { MacMenu.refreshItems() }
-            .onChange(of: deck.map(ObjectIdentifier.init), initial: true) { MacMenu.refreshItems() }
-            .onDisappear { MacMenu.refreshItems() }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-                MacMenu.refreshItems()
-            }
+    func menuArtifact(_ deck: DeckHost, printable: Bool, zoom page: ArtifactZoom.Page?) -> some View {
+        modifier(MenuArtifact(shown: .init(deck: deck, printable: printable, page: page,
+                                           zoom: page.map(ArtifactZoom.shared.factor) ?? 1)))
     }
 }

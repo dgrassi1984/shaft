@@ -61,8 +61,7 @@ struct ArtifactWindow: View {
             }
         }
         .navigationTitle(title)
-        .focusedArtifact(artifacts.open?.slug == ref.slug && !presenting ? deck : nil,
-                         zoom: artifacts.zoomPage(ref.slug))
+        .menuArtifact(deck, printable: artifacts.open?.slug == ref.slug && !presenting, zoom: artifacts.zoomPage(ref.slug))
         .background(WindowReader { found in
             guard let found, window !== found else { return }
             window = found
@@ -83,7 +82,7 @@ struct ArtifactWindow: View {
                 }
                 if let page = artifacts.zoomPage(ref.slug) {
                     ToolbarItem(placement: .primaryAction) {
-                        Menu { ArtifactZoomButtons(page: page) } label: {
+                        Menu { ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page)) } label: {
                             Label { Text("Zoom", tableName: "Deck") } icon: { Image(systemName: "textformat.size") }
                         }
                         .help(Text("Zoom", tableName: "Deck"))

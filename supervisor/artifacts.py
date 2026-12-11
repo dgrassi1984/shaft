@@ -74,13 +74,15 @@ TEXT_CSS = (
     "code{padding:.1em .3em}pre{padding:.8em;overflow-x:auto}pre code{padding:0;background:none}"
     "blockquote{margin:1em 0;padding-left:1em;border-left:3px solid #8886}hr{border:0;border-top:1px solid #8884}"
     "li.task-item{list-style:none;margin-left:-1.2em}"
-    "@media(prefers-color-scheme:dark){body{color:#ececea;background:#1c1c1b}a{color:#7ab4ff}}"
+    "@media screen and (prefers-color-scheme:dark){body{color:#ececea;background:#1c1c1b}a{color:#7ab4ff}}"
     "@media print{body{max-width:none;padding:0}.tablewrap{overflow:visible}}")
 
 PRINT_CSS = (
     "@media print{"
     "*,*::before,*::after{-webkit-print-color-adjust:exact;print-color-adjust:exact}"
     "html,body,[data-shaft-print]{height:auto!important;max-height:none!important;overflow:visible!important}"
+    "[data-shaft-print-block]{display:block!important}"
+    '[data-shaft-print-block][style*="--shaft-print-gap"]>*+*{margin-top:var(--shaft-print-gap)}'
     "img,svg,canvas,video{max-width:100%}"
     ":where(img:not([height]),canvas){height:auto}"
     "tr,img,svg,canvas,figure,blockquote{break-inside:avoid}"
@@ -139,7 +141,7 @@ SELECTION_JS = (
 
 
 PRINT_JS = r"""(() => {
-    const mark = 'data-shaft-print';
+    const mark = 'data-shaft-print', block = 'data-shaft-print-block';
     const scrolls = value => value === 'auto' || value === 'scroll';
     const clips = value => scrolls(value) || value === 'hidden';
     function prepare() {
@@ -158,6 +160,17 @@ PRINT_JS = r"""(() => {
                     (clips(style.overflowY) && bottom > bounds.top + box.clientTop + box.clientHeight))
                     box.setAttribute(mark, '');
             }
+        }
+        // WebKit cuts a line of text in two where a page ends inside a flex or grid box: a tall single column is printed
+        // as plain blocks, its gap kept.
+        for (const el of document.querySelectorAll('[' + block + ']')) el.removeAttribute(block);
+        for (const el of document.querySelectorAll('body, body *')) {
+            const css = getComputedStyle(el);
+            const column = css.display === 'flex' ? css.flexDirection === 'column' && css.flexWrap === 'nowrap'
+                : css.display === 'grid' && !css.gridTemplateColumns.includes(' ');
+            if (!column || (el.scrollHeight < 900 && !el.querySelector('[' + mark + ']'))) continue;
+            el.setAttribute(block, '');
+            if (parseFloat(css.rowGap)) el.style.setProperty('--shaft-print-gap', css.rowGap);
         }
     }
     window.shaftPrint = prepare;
