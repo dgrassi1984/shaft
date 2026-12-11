@@ -1,0 +1,13 @@
+{
+  "id": 2,
+  "sha": "a908cc49a51a6a211a039ce1b714143309243f85de04db75bd772338dcd019e3",
+  "at": "2026-11-03T13:01:00+00:00",
+  "by": "operator",
+  "bytes": 57,
+  "added": 1,
+  "removed": 1,
+  "path": "ledger.md",
+  "text": "# Ledger\n\nNet daily totals are rounded once, at the end.\n",
+  "changes": "--- before\n+++ this version\n@@ -1,3 +1,3 @@\n # Ledger\n \n-Net totals are rounded.\n+Net daily totals are rounded once, at the end.",
+  "first": false
+}

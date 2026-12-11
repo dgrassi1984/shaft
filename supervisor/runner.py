@@ -1254,9 +1254,11 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     try:
         if kind == "live":
             _record_cycle(name)
-            from . import deck_history, web_chat
+            from . import deck_history, doc_history, web_chat
             deck_before = web_chat._artifacts_now(name)
             deck_history.deliver_cycle(name, root)
+            web_chat._docs_now(name)                # what is there before the cycle writes is a version of its own
+            doc_history.deliver_cycle(name, root)
         if not driver:
             _trap_stop(old_stop)
         if driver:
@@ -1355,6 +1357,9 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     settled = _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:])
     if deck_before is not None:
         web_chat._artifacts_made(name, deck_before)
+    if kind == "live":
+        from . import web_chat
+        web_chat._docs_now(name)                    # what the cycle wrote is kept as versions
     if not settled:
         return code or 1
     if kind in ("live", "sleep") and broker.root == (INSTANCES / name).resolve():

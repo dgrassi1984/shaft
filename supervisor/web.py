@@ -1236,10 +1236,11 @@ class DocRefused(Exception):
     """The CLI refused a document's deletion: its own words."""
 
 
-def save_doc(name: str, login: str, form: dict) -> tuple[str, str, str]:
+def save_doc(name: str, login: str, form: dict, written=None) -> tuple[str, str, str]:
     """The operator's edit of a document (or a new one): through `shaft docs set` and its compare-and-set; then the
     instance hears of it (web_chat.doc_saved). (what to say, its path, its new sha). docs.Refused for a bad path or
-    folder; DocStale with what the document has now that their text has not."""
+    folder; DocStale with what the document has now that their text has not. `written`: called once the file is written,
+    before the instance hears of it."""
     import difflib
     import secrets as _secrets
     from . import actions, docs, web_chat
@@ -1271,11 +1272,56 @@ def save_doc(name: str, login: str, form: dict) -> tuple[str, str, str]:
         raise refused(last)
     new_sha = docs.sha(text.encode())             # what was written — never read again: the instance may write next
     rel = docs._rel(path)
+    if written:
+        written()
     try:
         said = web_chat.doc_saved(name, login, rel, old, text, new_sha, **({"cid": form["cid"]} if form.get("cid") else {}))
     except web_chat.Refused as e:                  # written: only telling the instance failed — say both
         said = f"saved, but {name} was not told yet: {e}"
     return said, rel, new_sha
+
+
+def restore_doc(name: str, login: str, form: dict) -> tuple[str, str, str]:
+    """Put an earlier version of a document back: an ordinary save of its text over the version the page showed as
+    current (`sha`; "none": the document is gone). As save_doc, and docs.Refused when the version is not kept."""
+    from . import doc_history
+    old = doc_history.version(name, form.get("path", ""), form.get("id"))
+    return save_doc(name, login, {"path": old["path"], "text": old["text"], "sha": form.get("sha", ""),
+                                  "cid": form.get("cid", "")})
+
+
+def suggestion_action(name: str, login: str, action: str, doc: str, items: list, cid: str = "") -> tuple[str, list[str]]:
+    """Accept or reject suggestions on a document, [{pid, n}]: (what to say, their threads). An accepted one is an
+    ordinary save of the document with it in, so what the instance wrote meanwhile is never lost. doc_comments.Refused,
+    docs.Refused or DocStale, in words; nothing is written then."""
+    from . import doc_comments, docs, web_chat
+    if action not in ("accept", "reject"):
+        raise doc_comments.Refused("a suggestion is accepted or rejected")
+    state, threads = action + "ed", []
+    rel = docs._rel(doc)
+    if action == "reject":
+        threads = doc_comments.decide(name, rel, items, state)
+        said = f"rejected · {name} hears of it with your next message"
+    else:
+        for last in (False, True):                # once more if the instance wrote it between the read and the save
+            text, sha = docs.read(name, rel)
+            if text is None:
+                raise docs.Refused(f"notes/docs/{rel} is not there (any more)")
+            new = doc_comments.accepted_text(name, rel, items, text)
+            if new == text:                        # already in the file: a retry
+                threads = doc_comments.decide(name, rel, items, state)
+                said = "accepted"
+                break
+            try:
+                said, _, _ = save_doc(name, login, {"path": rel, "text": new, "sha": sha, "cid": cid},
+                                      written=lambda: threads.extend(doc_comments.decide(name, rel, items, state)))
+                said = "accepted · " + said.partition(" · ")[2] if said.startswith("saved · ") else said
+                break
+            except DocStale as e:
+                if last or not e.changed:
+                    raise
+    web_chat._sync_copies(name, [rel])
+    return said, threads
 
 
 def _save_doc(name: str, login: str, form: dict) -> Response:
