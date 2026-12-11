@@ -79,7 +79,7 @@ struct NativeChromePinTests {
     /// Bug 2026-12-06: the iPhone locked itself while dictating.
     @Test func dictationKeepsTheIPhoneAwake() throws {
         #expect(try shared("Shared/Composer/FieldDictation.swift").contains(
-            "didSet { isActive ? ScreenAwake.shared.hold(awakeReason) : ScreenAwake.shared.release(awakeReason) }"))
+            "isActive ? ScreenAwake.shared.hold(awakeReason) : ScreenAwake.shared.release(awakeReason)"))
         #expect(try shared("iOS/SHAFTApp.swift").contains("isIdleTimerDisabled"))
     }
 
@@ -260,17 +260,36 @@ struct NativeChromePinTests {
         let field = try #require(source.range(of: "field(draftText)\n                    DictateButton(dictation, text: draftText,"))
         let ways = try #require(source.range(of: "moreWaysToSend.padding(.bottom, controlLift)"))
         #expect(field.upperBound < ways.lowerBound)
-        #expect(source.contains("await FieldDictation.stopAny()\n            await chat.send(mode: mode, looking: looking)"))
+        #expect(source.contains("await FieldDictation.stop(in: chat)\n            await chat.send(mode: mode, looking: looking)"))
         let button = try shared("Shared/Composer/DictateButton.swift")
         #expect(button.contains("if phase == .background { dictation.stopNow() }"))
-        #expect(button.contains(".onDisappear { dictation.stopNow() }"))
+        #expect(button.contains(".onDisappear { dictation.gone() }"))
+    }
+
+    /// Bug 2026-12-11: on the Mac dictation stopped when another app's window covered SHAFT's (its presence calls that
+    /// the background) and when another chat or pane was shown (the button went). Only iOS stops for either; a
+    /// chat's dictation is the chat's, not its view's, and it says it listens while its chat is not on show.
+    @Test func dictationOnTheMacGoesOnBehindAnotherWindowOrChat() throws {
+        let button = try shared("Shared/Composer/DictateButton.swift")
+        let stop = try #require(button.range(of: "if phase == .background { dictation.stopNow() }"))
+        let guarded = try #require(button.range(of: "#if os(iOS)", options: .backwards, range: button.startIndex..<stop.lowerBound))
+        #expect(!button[guarded.upperBound..<stop.lowerBound].contains("#endif"))
+        let source = try shared("Shared/Composer/FieldDictation.swift")
+        #expect(source.contains("#if os(macOS)\n        if chat != nil { return }\n        #endif\n        stopNow()"))
+        let composer = try shared("Shared/Composer/ComposerView.swift")
+        #expect(composer.contains("private var dictation: FieldDictation { .of(chat) }"))
+        #expect(composer.contains("private var dictation: FieldDictation { .of(screen.chat, answer: index) }"))
+        #expect(!composer.contains("= FieldDictation()"))
+        let mac = try shared("macOS/MacRoot.swift")
+        #expect(mac.contains("!dictation.onShow, let chat = dictation.chat {\n                    DictationPill("))
+        #expect(mac.contains("if closing { Task { await FieldDictation.stopAny() } }"))
     }
 
     /// Reply cards are drawn by their place: with the same passage quoted twice, removing the card being dictated into
     /// sent the next words into the other card (review, 2026-12-11).
     @Test func removingAReplyCardStopsACardsDictationFirst() throws {
         let source = try shared("Shared/Composer/ComposerView.swift")
-        #expect(source.contains("FieldDictation.stopAny(except: dictation)\n                                    chat.removeQuote(at: index)"))
+        #expect(source.contains("FieldDictation.stopAnswers(in: chat)\n                                    chat.removeQuote(at: index)"))
     }
 
     /// Bug 2026-12-11: only the composer's main field had 🎙, so the answer to a selection (↩ Reply) could not be

@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 🎙 beside a field: a tap starts dictating into it and a second one stops; its menu (a long press on iOS, a
 /// right-click on the Mac) picks English or Italian, remembered for the instance as voice mode's EN/IT is. The field's
-/// `FieldDictation` ends with it: typed into, gone from the screen, or the app in the background.
+/// `FieldDictation` says what ends it.
 struct DictateButton: View {
     let dictation: FieldDictation
     @Binding var text: String
@@ -12,7 +12,9 @@ struct DictateButton: View {
     @AppStorage private var language: VoiceLanguage
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
+    #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
+    #endif
 
     #if os(macOS)
     static let compactSide: CGFloat = 24
@@ -48,11 +50,15 @@ struct DictateButton: View {
         .accessibilityHint("Touch and hold to dictate in another language")
         #endif
         .onChange(of: text) { _, text in dictation.textChanged(to: text) }
-        // The microphone never runs on behind you: not in the background, not for a field no longer on show.
+        #if os(iOS)
+        // Not on the Mac, where a window covered by another app's counts as the background (MacPresence): dictation
+        // stopped when you looked at something else (2026-12-11).
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { dictation.stopNow() }
         }
-        .onDisappear { dictation.stopNow() }
+        #endif
+        .onAppear { dictation.shown() }
+        .onDisappear { dictation.gone() }
         .alert("Dictation", isPresented: problemShown, presenting: dictation.problem) { problem in
             switch problem.fix {
             case .openSettings:
