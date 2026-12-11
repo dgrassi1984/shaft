@@ -161,7 +161,7 @@ const click = async (selector, el, extra = {}) => {
     def run_editor(self, scenario):
         script = r"""
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
-const handlers = {}, unloadHandlers = [], storage = new Map();
+const handlers = {}, unloadHandlers = [], storageHandlers = [], storage = new Map();
 let view, form, box, raw, sha, note, choice, resolve, submitted, submittedUrl, pending;
 let url = 'https://shaft.test/i/wisp/chat?doc=p.md', ticks = 0;
 const classes = () => { const s = new Set(); return {contains: k => s.has(k),
@@ -177,7 +177,7 @@ const document = {readyState:'loading', addEventListener(k, fn){(handlers[k] ||=
   createElement:element, dispatchEvent(){}};
 const context = {document, URL, URLSearchParams, AbortController, Event, navigator:{},
   location:{href:url}, history:{replaceState(a,b,u){url=String(u);}},
-  window:{addEventListener(k,fn){if(k==='beforeunload') unloadHandlers.push(fn);}, innerHeight:800, confirm:()=>true},
+  window:{addEventListener(k,fn){if(k==='beforeunload') unloadHandlers.push(fn);if(k==='storage') storageHandlers.push(fn);}, innerHeight:800, confirm:()=>true},
   localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
   setTimeout(){}, clearTimeout(){}, setInterval(){},
   FormData:class {constructor(f){return new URLSearchParams(f._fields || {text:box.value,sha:sha.value,path:'p.md'});}},
@@ -307,6 +307,21 @@ await type('latest');
 ({view, form, box, raw, sha, note} = drawer);
 await click('[data-cancel-edit]');
 assert.equal(JSON.parse([...storage.values()][0]).text, 'latest');
+""")
+
+    def test_a_draft_being_written_in_another_window_opens_no_editor_here(self):
+        """Found in the click-through (2026-12-11): while the pop-out was edited, the drawer's next refresh opened an
+        editor on the pop-out's unsaved text, and kept it after the pop-out had saved."""
+        self.run_editor(r"""
+const key = 'shaft.draft.doc./docs/wisp/save.p.md', other = JSON.stringify({text:'theirs', sha:'s1'});
+storage.set(key, other);
+for (const fn of storageHandlers) fn({key, newValue: other});
+mount('s2', 'saved'); await swap();
+assert.equal(view.classList.contains('editing'), false);
+const left = JSON.stringify({text:'left behind', sha:'s1'});
+storage.set(key, left);                                   // written before this page was there: restored
+mount('s2', 'saved'); await swap();
+assert.equal(box.value, 'left behind');
 """)
 
     def test_suggestion_form_confirms_posts_to_the_popout_thread_and_refreshes(self):

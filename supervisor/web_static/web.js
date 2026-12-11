@@ -2827,11 +2827,18 @@
       form._keptDraft = draft;
     } catch (e) { /* no storage: beforeunload still warns */ }
   }
+  // What another open window is writing stays in that window: without this, a document redrawn here opened an editor on it
+  // (the drawer, while its pop-out was being edited). A window opened or reloaded later does restore it.
+  const elsewhere = new Map();
+  window.addEventListener("storage", (ev) => {
+    if (ev.key && ev.key.startsWith("shaft.draft.doc.")) elsewhere.set(ev.key, ev.newValue);
+  });
   function restoreDocDraft(view) {
     const form = view.querySelector("form.docedit");
     if (!form || view.classList.contains("editing")) return;
     try {
       const kept = localStorage.getItem(docDraftKey(form));
+      if (elsewhere.get(docDraftKey(form)) === kept) return;
       const draft = JSON.parse(kept);
       if (!draft || typeof draft.text !== "string" || typeof draft.sha !== "string") return;
       const sha = form.querySelector("input[name=sha]");

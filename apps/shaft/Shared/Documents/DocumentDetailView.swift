@@ -595,8 +595,7 @@ struct DocumentSelectSheet: View {
         NavigationStack {
             SelectableTextView(text: text, selection: $selection,
                                quoteTitle: actions.quoteTitle,
-                               onQuote: actions.archived ? nil : reply,
-                               onComment: actions.archived ? nil : { _, range in commentOn(range) })
+                               onQuote: quote, onComment: commentOnRange)
                 .background(Color.canvas)
                 #if os(iOS)
                 .navigationTitle("Select text")
@@ -627,6 +626,16 @@ struct DocumentSelectSheet: View {
                 #endif
         }
         .sheetFrame()
+    }
+
+    private var quote: ((String) -> Void)? {
+        guard !actions.archived else { return nil }
+        return { selected in reply(selected) }
+    }
+
+    private var commentOnRange: ((String, NSRange) -> Void)? {
+        guard !actions.archived else { return nil }
+        return { _, range in commentOn(range) }
     }
 
     private var commentButton: some View {
