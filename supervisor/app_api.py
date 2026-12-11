@@ -105,7 +105,9 @@ def _reply(reply: dict | None) -> dict | None:
 
 
 def _card_json(card: dict) -> dict:
-    return {**card, **{key: stamp(card[key]) for key in ("created", "updated", "closed_at")}}
+    out = {**card, **{key: stamp(card[key]) for key in ("created", "updated", "closed_at")}}
+    out.pop("artifact", None)                    # the store's own mark; `open` is what a client needs
+    return out
 
 
 def to_json(model: dict) -> dict:
@@ -612,8 +614,8 @@ def _chats(req: Request, n: str) -> Response:
 def _card_action(name: str, data: dict) -> dict:
     from . import pinned_cards, web_chat
     cid, card_id, op = (_str(data, key) for key in ("cid", "id", "op"))
-    if not cid or not pinned_cards.ID.fullmatch(card_id) or op not in ("close", "reopen"):
-        raise Refusal(400, "bad_request", "Send a chat cid, a card id and op close or reopen.")
+    if not cid or not pinned_cards.ID.fullmatch(card_id) or op not in ("close", "reopen", "artifact"):
+        raise Refusal(400, "bad_request", "Send a chat cid, a card id and op close, reopen or artifact.")
     with web_chat._inst_lock(name):
         chat = _chat_of(name, cid)
         with web_chat._lock(chat["id"]):
@@ -622,11 +624,14 @@ def _card_action(name: str, data: dict) -> dict:
                 raise Refusal(409, "refused", "That thread has ended.")
             try:
                 card = (pinned_cards.close(name, chat["id"], card_id, "operator") if op == "close"
-                        else pinned_cards.reopen(name, chat["id"], card_id))
+                        else pinned_cards.reopen(name, chat["id"], card_id) if op == "reopen"
+                        else pinned_cards.to_artifact(name, chat["id"], card_id))
             except pinned_cards.Refused as e:
                 if str(e).startswith("no card with id "):
                     raise Refusal(404, "not_found", str(e)) from None
                 raise Refusal(409, "refused", str(e)) from None
+    if op == "artifact":
+        log(f"{name}: card {card_id} became {card['open']}, by the operator")
     with web_chat.chat_saved:
         web_chat.chat_saved.notify_all()
     return card
@@ -1144,6 +1149,7 @@ def _artifact_page(req: Request, n: str) -> Response:
         if artifacts.SLUG.match(s) and artifacts.summary(n, s) is None:
             raise Refusal(404, "not_found", str(e)) from None
         raise Refusal(409, "refused", str(e)) from None
+    page.pop("source", None)                          # for the web frame's policy; the document is whole either way
     from . import doc_comments
     # Its comment threads (on the whole artifact: doc_comments.is_artifact), with "doc_changed" against this version
     target = f"{artifacts.DIR}/{page['slug']}/"
