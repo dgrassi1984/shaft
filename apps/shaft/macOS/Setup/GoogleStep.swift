@@ -233,13 +233,18 @@ struct GoogleSetupSheet: View {
                      + "of them; those marked are what your choices need now, the others serve later grants.")
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(card, id: \.scope.url) { item in
-                    HStack(spacing: Design.Space.s8) {
-                        Text(item.scope.url)
-                            .font(Design.Text.code)
-                            .foregroundStyle(Color.textPrimary)
-                            .textSelection(.enabled)
-                        if item.chosen {
-                            Text("needed for your choices").font(.caption).foregroundStyle(Color.brand)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: Design.Space.s8) {
+                            Text(item.scope.url)
+                                .font(Design.Text.code)
+                                .foregroundStyle(Color.textPrimary)
+                                .textSelection(.enabled)
+                            if item.chosen {
+                                Text("needed for your choices").font(.caption).foregroundStyle(Color.brand)
+                            }
+                        }
+                        if let purpose = item.scope.purpose {
+                            Text(purpose).font(.caption).foregroundStyle(Color.textSecondary)
                         }
                     }
                 }

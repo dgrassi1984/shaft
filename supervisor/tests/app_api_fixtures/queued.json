@@ -1,7 +1,7 @@
 {
   "instance": "wisp",
   "partial": false,
-  "version": "f350c15d2fa907db",
+  "version": "ce28ab59371a9324",
   "live": "fb7597261efc6cb5",
   "reply": {
     "started": "2026-11-03T14:07:02+01:00",
@@ -126,6 +126,7 @@
       "feedback": []
     }
   ],
+  "cards": [],
   "queued": [
     {
       "key": "queue-9d3e0f2a-6b1c-4a7d-8e5f-3c2b1a0d9e8f",

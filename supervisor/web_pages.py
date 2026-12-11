@@ -56,8 +56,8 @@ def _static_version(folder: Path = Path(__file__).parent / "web_static") -> str:
     """The static files' own fingerprint: a changed static asset gets a new URL, so a browser never keeps running an
     old copy against new pages (it was a constant bumped by hand, and a change without the bump went unseen)."""
     d = hashlib.sha256()
-    for f in sorted(folder.glob("*")):
-        d.update(f.name.encode() + b"\0" + f.read_bytes())
+    for f in sorted(f for f in folder.rglob("*") if f.is_file()):
+        d.update(str(f.relative_to(folder)).encode() + b"\0" + f.read_bytes())
     return d.hexdigest()[:10]
 
 

@@ -35,7 +35,7 @@ function page(mids=[], touch=false, feed=[], bubble=false) {   // feed: the mess
     insertBefore(n){this.chip=n;n.remove=()=>{this.chip=null;};},reset(){box.value='';mid.value='';files.files=[];}};
   const feedNode={...node(),closest:()=>null};
   const selection={text:'selected quote',isCollapsed:false,rangeCount:1,toString(){return this.text;},removeAllRanges(){},
-    getRangeAt:()=>({commonAncestorContainer:{nodeType:1,closest:()=>({dataset:{}})},
+    getRangeAt:()=>({commonAncestorContainer:{nodeType:1,closest:q=>selection.host?.(q)|| (q==='.feed, .docview, .pinned-card'?{dataset:{}}:null)},
       getBoundingClientRect:()=>({top:100,bottom:120,left:10})})};
   const timers=[];
   const document={readyState:'loading',visibilityState:'hidden',body:node(),documentElement:{style:{setProperty(){}}},
@@ -79,6 +79,7 @@ function page(mids=[], touch=false, feed=[], bubble=false) {   // feed: the mess
     paste:(...fs)=>emit('paste',box,{clipboardData:{files:fs}}),
     drop:(...fs)=>emit('drop',box,{dataTransfer:{types:['Files'],files:fs}}),
     remove:k=>emit('click',{closest:q=>q==='[data-unpick]'?{dataset:{unpick:String(k)},closest:()=>form}:null}),
+    replyCard:card=>emit('click',{closest:q=>q==='[data-card-reply]'?{closest:()=>({dataset:card})}:null}),
     reply:()=>emit('click',{closest:q=>q==='[data-reply-message]'?{closest:()=>({dataset:{raw:'whole quote'}})}:null}),
     async quote(text){if(text) selection.text=text;const n=timers.length;await emit('selectionchange');
       timers.splice(n).forEach(fn=>fn());   // the button placed once the selection settles
@@ -199,6 +200,21 @@ for(const kind of ['reply','quote']) {
  const nl=String.fromCharCode(10),t=q.payload().text;assert.ok(/^> (whole|selected) quote/.test(t)&&t.endsWith('quote'+nl+nl+'my answer'),t);q.answer();await sending;
  assert.equal(storage.get('shaft.quote.wisp'),undefined);
 }
+""")
+
+    def test_pinned_card_quote_matches_app_api_text(self):
+        self.run_composer(r"""
+const p=page();const card={cardId:'plan',cardTitle:'Plan',raw:' first\r\nsecond  '};await p.replyCard(card);
+assert.match(p.form.chip.children[0].children[0].textContent,/^from the card «Plan»\n/);
+await p.typeAnswer(0,' Yes ');await p.quote('plain');await p.type('Before');
+const sending=p.send();
+assert.equal(p.payload().text,'Before\n\n> (from the card «Plan», plan)\n> first\n> second\n\nYes\n\n> plain');
+p.answer();await sending;
+const body={dataset:card,querySelector:()=>true};
+p.selection.host=()=>body;
+await p.quote('a selected line');
+assert.match(p.form.chip.children[0].children[0].textContent,/^from the card «Plan»\n/);
+assert.match(p.form._quotes[0].q,/> a selected line$/);
 """)
 
     def test_several_quotes_go_in_one_message_each_its_own_quote(self):

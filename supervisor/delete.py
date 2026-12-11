@@ -64,7 +64,8 @@ def own_files(name: str) -> list[Path]:
              s / "egress" / f"{name}-control-offline.jsonl", s / "trials" / f"egress-{name}.jsonl", s / "trials" / name,
              s / "jobs" / f"{name}.jsonl", s / "watch" / name, s / "battery" / f"off-{name}", s / "battery" / "results" / f"{name}.jsonl",
              s / "battery" / f"{name}.sb", s / "battery" / f"{name}-control.sb", s / "battery" / "control" / name,
-             s / "battery" / "exam" / name, s / "web" / "comments" / f"{name}.json", s / "tools" / f"{name}.json",
+             s / "battery" / "exam" / name, s / "web" / "comments" / f"{name}.json", s / "web" / "decks" / name,
+             s / "web" / "deck-notices" / name, s / "tools" / f"{name}.json",
              s / "baselines" / f"{name}.json", s / "baselines" / f"{name}.files",
              s / "judgments" / f"{name}-anchoring.jsonl", s / "expectations" / f"{name}.jsonl",
              s / "expectations" / f"{name}-operator-said.jsonl",
@@ -92,7 +93,8 @@ def own_files(name: str) -> list[Path]:
     for folder in sorted((s / "battery" / "items").glob("*")) + sorted(Path(battery.BACKUP).glob("*")):
         found += [p for p in [folder / f"recall-{name}.json"] if p.exists()]
     found += [p for p in sorted((s / "evals").glob("breed-*.json")) if _bred_with(p, name)]
-    found += [p for p in sorted((s / "web" / "chats").glob("*.json")) if _field(p, "instance") == name]
+    for kind in ("chats", "cards"):
+        found += [p for p in sorted((s / "web" / kind).glob("*.json")) if _field(p, "instance") == name]
     return found
 
 
@@ -430,7 +432,7 @@ Its Telegram bot token is not here: `shaft telegram token {name}` sets one again
 
 def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
     """Remove the instance (refusals raise Refused). The caller has asked for the confirmation."""
-    from . import browser, kill, mind
+    from . import browser, kill, mind, pinned_cards
     from .runner import Busy, end_warm, run_lock
     if not NAME_RE.match(name) or name == "operator":
         raise Refused(f"not an instance name: {name!r}")
@@ -462,7 +464,11 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
             if found.token:
                 _env_drop(_env_key(name))
             for p in found.files:
-                _remove(p)
+                if p.parent == SUP_DIR / "web" / "cards":
+                    with pinned_cards.store_lock(p.parent):
+                        _remove(p)
+                else:
+                    _remove(p)
             _remove_git(name, found)
             if found.mind:
                 shutil.rmtree(found.mind)

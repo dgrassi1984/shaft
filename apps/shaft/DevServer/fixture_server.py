@@ -1377,6 +1377,13 @@ def _rich_answer(k: int) -> str:
     return "\n\n".join(parts)
 
 
+_CARD_BODY = """| Book | Price | Link |
+|---|---:|---|
+| The Paper Garden | 14.00 | [Open](https://example.com/a) |
+| A Map of Small Rivers | 18.50 | [Open](https://example.com/b) |
+| Night Trains | 11.00 | [Open](https://example.com/c) |"""
+
+
 # -- the commands -------------------------------------------------------------------------------------------------------
 def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]) -> None:
     name = args[0] if args else "tundra"
@@ -1465,6 +1472,13 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                  for k in range(int(text or 160))]
         chat = web_chat.from_chat(name, ME, create=True)     # Main, which the chat list opens first
         web_chat.save({**chat, "turns": chat["turns"] + turns})
+    elif what == "card":                               # pinned or replaced in Main, as the instance's card_pin does
+        from supervisor import pinned_cards
+        chat = web_chat.from_chat(name, ME, create=True)
+        card = args[1] if len(args) > 1 else "books"
+        row = pinned_cards.pin(name, chat["id"], card, (args[2] if len(args) > 2 else "Books found"),
+                               (args[3] if len(args) > 3 else _CARD_BODY).replace("\\n", "\n"), reopen=True)
+        print(f"card {row['id']} rev {row['rev']} is pinned in {chat['id']}")
     elif what == "messenger":
         if len(args) != 2 or name not in MESSENGER_NAMES or text not in MESSENGER_PROBLEMS:
             raise SystemExit("messenger needs signal|whatsapp and ready|absent|needs-app|needs-disk-access|"
@@ -1499,7 +1513,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
             row = _invite_approval(name, " ".join(args[1:]) or "Planning call")
         print(f"approval {row['id']} is pending")
     else:
-        raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, long, rich, "
+        raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, card, long, rich, "
                          "meeting, reminder, approval, contact")
 
 

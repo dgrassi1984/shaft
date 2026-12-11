@@ -1,0 +1,22 @@
+:root {
+  --ink: #19302a;
+  --green: #2f6b5b;
+  --line: #c7d8ce;
+}
+html body { padding: 85px 112px; background: #f5f7f2; color: var(--ink); }
+body.cover { background: #193b30; color: #fff; }
+h1, h2 { margin-bottom: 42px; }
+.kicker { color: #9cdbc0; font-size: 30px; letter-spacing: 5px; text-transform: uppercase; }
+.cover h1 { width: 1100px; font-size: 140px; }
+.cover footer { position: absolute; bottom: 86px; left: 112px; }
+.columns { display: flex; gap: 34px; }
+.columns > * { flex: 1 1 0; min-width: 0; }
+.card { padding: 36px; border: 2px solid var(--line); border-radius: 22px; background: #fff; }
+.card h3 { color: var(--green); }
+.notes-line { margin-top: 40px; }
+table { width: 100%; }
+thead { background: #dcebe1; }
+.figure-image { display: block; width: 100%; height: 486px; object-fit: contain; background: #e6ede8; }
+x-chart { height: 630px; background: #fff; border: 2px solid var(--line); border-radius: 18px; }
+.columns x-chart { height: 530px; }
+.reveal li { padding: 18px 0; }

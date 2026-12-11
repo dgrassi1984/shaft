@@ -275,6 +275,7 @@ targets:
       - path: Shared/Attachments/ItemImport.swift
       - path: Shared/Artifacts/ThreadArtifacts.swift
       - path: Shared/Contacts/ContactsStore.swift
+      - path: Shared/Cards/CardsShown.swift
       - path: Shared/Design/Design.swift
       - path: Shared/Design/Appearance.swift
       - path: Shared/Markdown/TableColumns.swift

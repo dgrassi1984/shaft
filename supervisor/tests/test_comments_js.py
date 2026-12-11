@@ -61,7 +61,7 @@ function page() {
       return { ok: true, status: 200, headers: { get: () => null }, text: async () => `<p>${message}</p>` };
     } };
   vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), context);
-  return { view, panel,
+  return { view, panel, comments: context.window.shaftComments,
     select(start) {
       const leaf = { nodeType: 3, data: "quote and quote", length: 15 };
       const md = { nodeType: 1, tagName: "DIV", childNodes: [leaf], contains: () => true,
@@ -107,6 +107,23 @@ p.view.dataset.readOnly = "1";
 assert.equal(p.select(0), undefined);
 delete p.view.dataset.readOnly;
 assert.ok(p.select(0));
+""")
+
+    def test_deck_comment_displays_quote_and_posts_anchor_and_visible_version(self):
+        self.run_composer(r"""
+const p = page(), anchor = { slide: "costs", el: "2/0", kind: "table", exact: "Power €30" };
+p.view.dataset.doc = "notes/artifacts/board/";
+p.view.hasAttribute = attr => attr === "data-art-comment";
+p.comments.openDeck(p.view, anchor, "Slide 3 · Costs · table\nPower €30", "shown-version");
+const f = p.box();
+assert.equal(f.querySelector(".comment-quote").textContent, "Slide 3 · Costs · table\nPower €30");
+type(f, "Check the subtotal");
+await submit(f);
+const {url, body} = requests.at(-1);
+assert.equal(url, "/docs/wisp/comment");
+assert.equal(body.get("doc"), "notes/artifacts/board/");
+assert.equal(body.get("sha"), "shown-version");
+assert.deepEqual(JSON.parse(body.get("anchor")), anchor);
 """)
 
     def test_issue_7_action_labels_and_feedback(self):

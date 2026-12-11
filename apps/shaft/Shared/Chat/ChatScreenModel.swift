@@ -1,5 +1,8 @@
 import SHAFTKit
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// What one chat screen shows over its store: the sheets (Select text, a rating's reason, documents, earlier chats),
 /// focus requests for the composer and its quote cards, and the actions the feed's items call. One per chat screen;
@@ -14,6 +17,7 @@ final class ChatScreenModel {
         /// The document it comes from (`""`: the chat): a quote from a document says so (§6).
         var doc = ""
         var source = ""
+        var card: String?
     }
 
     enum LatestPill: Equatable {
@@ -27,6 +31,13 @@ final class ChatScreenModel {
     let preview = FilePreview()
 
     var selecting: Selecting?
+    var justClosedCard: String?
+    var cardChat: CardsShownStore.Chat? {
+        (chat.chatID ?? chat.ref.cid).map { CardsShownStore.Chat(instance: instance, id: $0) }
+    }
+    var cardsShown: CardsShown {
+        cardChat.map { CardsShownStore.shared.shown(in: $0) } ?? CardsShown()
+    }
     var rating: RatingTarget?
     /// The documents sheet (or inspector) and what it should open.
     var showDocuments = false
@@ -40,6 +51,49 @@ final class ChatScreenModel {
     var openArtifactRequest: String?
     /// The artifact on show in the panel: it opens again when the Artifacts segment or the panel comes back.
     var shownArtifact: String?
+    @ObservationIgnored weak var panelDeck: DeckHost?
+    private var deckContext: (looking: DeckLooking, position: DeckPosition)?
+    private var lookingRemoved = false
+
+    var deckLooking: DeckLooking? {
+        guard !archived, sidePanel == .artifacts, let context = deckContext,
+              shownArtifact == context.looking.slug, !lookingRemoved else { return nil }
+        if documentsCover {
+            #if os(iOS)
+            return UIDevice.current.userInterfaceIdiom == .phone && !showDocuments ? context.looking : nil
+            #else
+            return nil
+            #endif
+        }
+        return showDocuments ? context.looking : nil
+    }
+
+    var deckLookingLabel: String? {
+        guard let looking = deckLooking, let position = deckContext?.position else { return nil }
+        let slide = String(localized: "Slide \(position.index)", table: "Deck")
+        let title = position.slideTitle.isEmpty ? slide : "\(slide) · \(position.slideTitle)"
+        return looking.label(slide: title)
+    }
+
+    func updateDeckLooking(slug: String, position: DeckPosition) {
+        guard !position.slide.isEmpty else { clearDeckLooking(slug: slug); return }
+        guard position.mode == .edit || position.mode == .grid else { return }
+        let looking = DeckLooking(slug: slug, slide: position.slide, selected: position.selected)
+        if let previous = deckContext?.looking, previous.slug == slug, previous.slide == looking.slide,
+           previous.selected.map(\.el) == looking.selected.map(\.el) {
+            deckContext = (looking, position)
+            return
+        }
+        lookingRemoved = false
+        deckContext = (looking, position)
+    }
+
+    func removeDeckLooking() { lookingRemoved = true }
+
+    func clearDeckLooking(slug: String) {
+        if deckContext?.looking.slug == slug { deckContext = nil }
+    }
+
     /// The documents folder on show (no document open): it opens again when the Documents segment comes back.
     var shownFolder: String?
     /// The documents cover the chat (a sheet on a phone) rather than sit beside it: then they close to show the
@@ -133,20 +187,20 @@ final class ChatScreenModel {
     // MARK: Message actions
 
     /// Reply on a whole message: its Markdown source as a quote card, its answer field focused.
-    func reply(with source: String, doc: String = "", file: String? = nil) {
+    func reply(with source: String, doc: String = "", file: String? = nil, card: String? = nil) {
         guard !archived else { return }
-        let index = chat.addQuote(source.trimmingCharacters(in: .whitespacesAndNewlines), doc: doc)
+        let index = chat.addQuote(source.trimmingCharacters(in: .whitespacesAndNewlines), doc: doc, card: card)
         chat.draft.quotes[index].inReplyTo = file
         focusQuoteRequest = index
     }
 
     /// ↩ Reply or + Quote on a selection: a card. On a computer the new card's answer takes the keyboard; a phone or
     /// tablet keeps the keyboard as it is (down until an answer field is tapped).
-    func quote(_ selection: String, doc: String = "") {
+    func quote(_ selection: String, doc: String = "", card: String? = nil) {
         guard !archived else { return }
         let text = selection.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        let index = chat.addQuote(text, doc: doc)
+        let index = chat.addQuote(text, doc: doc, card: card)
         #if os(macOS)
         focusQuoteRequest = index
         #else
@@ -158,30 +212,94 @@ final class ChatScreenModel {
         selecting = Selecting(text: text, doc: doc)
     }
 
+    // MARK: Pinned cards
+
+    func updatePinnedCards(autoOpen: Bool) {
+        guard let cardChat else { return }
+        CardsShownStore.shared.change(in: cardChat) { $0.update(chat.activeCards, autoOpen: autoOpen) }
+    }
+
+    func openPinnedCard(_ card: PinnedCard) {
+        guard let cardChat else { return }
+        CardsShownStore.shared.change(in: cardChat) { $0.open(card) }
+    }
+
+    func foldPinnedCard() {
+        guard let cardChat else { return }
+        CardsShownStore.shared.change(in: cardChat) { $0.fold() }
+    }
+
+    func closePinnedCard(_ card: PinnedCard) async {
+        guard !archived, let cardChat, chat.activeCards.contains(where: { $0.id == card.id }) else { return }
+        await chat.closeCard(card.id)
+        guard self.cardChat == cardChat, chat.closedCards.contains(where: { $0.id == card.id }) else { return }
+        if cardsShown.openID == card.id { foldPinnedCard() }
+        justClosedCard = card.id
+        Announce.say(String(localized: "Card closed"))
+    }
+
+    func reopenPinnedCard(_ id: String) async {
+        guard !archived, let cardChat else { return }
+        if justClosedCard == id { justClosedCard = nil }
+        await chat.reopenCard(id)
+        if self.cardChat == cardChat, let card = chat.activeCards.first(where: { $0.id == id }) {
+            openPinnedCard(card)
+        }
+    }
+
+    func replyToPinnedCard(_ card: PinnedCard) {
+        reply(with: card.body, card: card.id)
+    }
+
+    func selectPinnedCard(_ card: PinnedCard) {
+        selecting = Selecting(text: RenderedText.plain(card.body), card: card.id)
+    }
+
+    func pinnedCardTitle(_ id: String) -> String? {
+        let cards = chat.activeCards + chat.closedCards
+        return cards.first { $0.id == id }?.title ?? chat.content?.cards.first { $0.id == id }?.title
+            ?? cardsShown.title(of: id)
+    }
+
     func togglePanel(_ kind: SidePanelKind) {
         if showDocuments && sidePanel == kind {
             closePanel()
         } else {
-            sidePanel = kind
-            showDocuments = true
+            choosePanel(kind)
         }
+    }
+
+    func choosePanel(_ kind: SidePanelKind) {
+        leavePanelDeck(if: kind != sidePanel) {
+            self.sidePanel = kind
+            self.showDocuments = true
+        }
+    }
+
+    private func leavePanelDeck(if leaving: Bool = true, _ action: @escaping () -> Void) {
+        if leaving, let panelDeck { panelDeck.leave(action) }
+        else { action() }
     }
 
     /// Close the panel at the operator's request. A covering panel keeps its selection when returning to the chat.
     func closePanel() {
-        if sidePanel == .artifacts && !documentsCover {
-            openArtifactRequest = nil
-            shownArtifact = nil
-            if !archived { ThreadArtifacts.shared.remember(instance, chat.ref, slug: nil) }
+        leavePanelDeck {
+            if self.sidePanel == .artifacts && !self.documentsCover {
+                self.openArtifactRequest = nil
+                self.shownArtifact = nil
+                if !self.archived { ThreadArtifacts.shared.remember(self.instance, self.chat.ref, slug: nil) }
+            }
+            self.showDocuments = false
         }
-        showDocuments = false
     }
 
     func openArtifact(_ slug: String, thread: String? = nil) {
-        openThread = thread
-        sidePanel = .artifacts
-        openArtifactRequest = slug
-        showDocuments = true
+        leavePanelDeck(if: slug != shownArtifact) {
+            self.openThread = thread
+            self.sidePanel = .artifacts
+            self.openArtifactRequest = slug
+            self.showDocuments = true
+        }
     }
 
     func openDocument(_ path: String, thread: String? = nil) {
@@ -190,10 +308,12 @@ final class ChatScreenModel {
             openArtifact(slug, thread: thread)
             return
         }
-        sidePanel = .documents
-        openDocument = path
-        openThread = thread
-        showDocuments = true
+        leavePanelDeck {
+            self.sidePanel = .documents
+            self.openDocument = path
+            self.openThread = thread
+            self.showDocuments = true
+        }
     }
 
     // MARK: Ratings (§9)

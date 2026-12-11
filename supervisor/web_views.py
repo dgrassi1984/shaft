@@ -170,18 +170,20 @@ def pin_button(name: str, slug: str) -> Html:
 
 
 def artifact_frame(name: str, shown: dict | None, chosen: str) -> Html:
-    """The chosen artifact, polled on its own: its problems and a sandboxed frame whose address carries its version.
-    It changes only when that artifact does, so the page in the frame keeps what the operator did in it until then
-    (web.js data-poll replaces the content only when it differs)."""
+    """Poll the chosen artifact on its own. Decks keep the same frame address so the runtime can keep its place."""
     if not shown:
         return h('<p class="warn" role="status" data-art-missing="{s}">This artifact is not there any more'
                  '<span hidden data-art-last>: what shows is its last version</span>.</p>', s=chosen) if chosen else Html("")
     problems = (h('<div class="artprob" role="status"><p class="bad">{t} has problems:</p>{list}</div>',
                   t=shown["title"], list=lines(shown["problems"])) if shown["problems"] else Html(""))
-    return h('{problems}<iframe class="artifact" title="{t}" sandbox="allow-scripts" referrerpolicy="no-referrer" '
-             'src="/i/{n}/artifact?a={s}&amp;v={v}" data-art-instance="{instance}" data-art-slug="{slug}" '
-             'data-art-version="{v}"></iframe>',
-             problems=problems, t=shown["title"], n=q(name), s=q(shown["slug"]), v=shown["version"], instance=name, slug=shown["slug"])
+    deck = shown.get("kind") == "deck"
+    return h('{problems}<iframe class="artifact" title="{t}" sandbox="{sandbox}" referrerpolicy="no-referrer" '
+             'src="/i/{n}/artifact?a={s}{versioned}" data-art-instance="{instance}" data-art-slug="{slug}" '
+             'data-art-version="{v}"{kind}></iframe>',
+             problems=problems, t=shown["title"], n=q(name), s=q(shown["slug"]), v=shown["version"],
+             instance=name, slug=shown["slug"], sandbox="allow-scripts allow-modals" if deck else "allow-scripts",
+             versioned=Html("&amp;kind=deck") if deck else h("&amp;v={v}", v=shown["version"]),
+             kind=Html(' data-art-kind="deck"') if deck else "")
 
 
 def _artifact_poll(name: str, chosen: str, part: str, live: Html) -> Html:
@@ -194,16 +196,18 @@ def _artifact_stage(name: str, frame: Html, chosen: str, drawer: bool = False) -
     if not chosen:
         return frame
     attrs = h(' data-k="artifact-{s}" data-art-stage', s=chosen) if drawer else ""
+    fullscreen = Html('<button type="button" data-fullscreen="artstage" aria-pressed="false">Full screen</button>')
     if drawer:
         button = h('<a class="button" href="/i/{n}/artifacts?a={s}" target="_blank" '
-                   'rel="noopener" data-popout>Pop out</a>',
-                   n=q(name), s=q(chosen))
+                   'rel="noopener" data-popout>Pop out</a>', n=q(name), s=q(chosen))
     else:
         # Full screen acts on the stage, so the frame keeps its sandbox and can refresh in place.
-        button = h('<button type="button" data-fullscreen="artstage" aria-pressed="false">Full screen</button>'
-                   '<a class="button" href="/i/{n}/artifact?a={s}&amp;download=1" download="{s}.html">Download</a>',
-                   n=q(name), s=q(chosen))
-    return h('<div class="artstage" id="artstage"{attrs}><div class="artbar">{button}</div>{frame}</div>',
+        button = h('{full}<a class="button" data-html-download href="/i/{n}/artifact?a={s}&amp;download=1" '
+                   'download="{s}.html">Download</a>', n=q(name), s=q(chosen), full=fullscreen)
+    return h('<div class="artstage" id="artstage"{attrs}><div class="artbar">{button}</div>'
+             '<p class="bad" role="status" data-deck-status hidden></p>'
+             '<p class="bad" role="status" data-deck-notes-status hidden></p>'
+             '<p role="status" data-deck-export-status hidden></p>{frame}</div>',
              attrs=attrs, button=button, frame=frame)
 
 
@@ -248,8 +252,13 @@ def artifact_drawer(name: str, listing: list[dict], chosen: str, shown: dict | N
             notes = h('<p data-k="artifact-comments"><a href="/i/{n}/chat?art={s}">'
                       'Open in the current chat to comment</a></p>', n=q(name), s=q(chosen))
         else:
+            deck_data = Html("")
+            if shown and shown.get("kind") == "deck":
+                deck_threads = [{"id": t["id"], "state": t["state"], "anchor": t["anchor"], "n": int(t["id"][1:])}
+                                for t in threads if {"slide", "el", "kind"} <= (t["anchor"] or {}).keys()]
+                deck_data = h(' data-deck-threads="{data}"', data=json.dumps(deck_threads, separators=(",", ":")))
             notes = h('<div class="docview artifactcomments" data-k="artifact-comments" data-art-comment '
-                      'data-doc="{doc}" data-sha="{sha}">{create}{threads}</div>', doc=target, sha=sha,
+                      'data-doc="{doc}" data-sha="{sha}"{deck}>{create}{threads}</div>', doc=target, sha=sha, deck=deck_data,
                       create=create, threads=threads_list(name, target, sha, threads, thread))
     # The comments above the page: Comment is in reach without scrolling past a frame as tall as the drawer
     return join([drawer_switch(name, listing, True), picker, notes, stage])
@@ -432,6 +441,13 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
                'Clear conversation</button></form></div>', n=q(name), name=name,
                cid="from" if from_feed else chat["id"], a=post_attrs("this chat"))
              if chat and not read_only else Html(""))
+    closed_cards = Html("")
+    if chat and not read_only:
+        closed_cards = join(_card_action_button(name, chat["id"], card["id"], "reopen",
+                                                f"Reopen {card['title']}")
+                            for card in web_chat._pinned(chat) if card["state"] == "closed")
+        if closed_cards:
+            closed_cards = h('<div class="actions menuthread closed-cards">{items}</div>', items=closed_cards)
     notes = pending_notes_html(name)
     if notes:
         sub = join([sub, h('<span class="subsep"> · </span>{notes}', notes=notes)])
@@ -454,14 +470,14 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
              '<div class="menubody"><p class="dim menufacts">{facts}</p>'
              '<div class="menupages">{pages}</div>'
              '<details class="earliermenu" data-key="earlier-chats"><summary data-focus="earlier">{hist} Earlier chats'
-             '</summary>{earlier}</details>{rename}{close}{clear}'
+             '</summary>{earlier}</details>{rename}{close}{clear}{closed_cards}'
              '{buttons}<div class="actions menuapp">'
              '<button type="button" class="small" data-notify data-focus="notify">Notify me on this device</button>'
              '<button type="button" class="small" data-hard-reload data-focus="hard-reload" '
              'title="Clear the app cache and load the current version">Reload / update</button></div>{danger}'
              '</div></details></div></header>{approval_strip}',
              approval_strip=approval_strip, switcher=switcher, instance_link=instance_link, name=name, heading=name if from_feed or not chat else web_chat.title(chat), sub=sub, facts=" · ".join(f for f in facts if f), pages=pages, buttons=buttons,
-             new=new_thread_form(name), clear=clear, danger=danger,
+             new=new_thread_form(name), clear=clear, closed_cards=closed_cards, danger=danger,
              rename=_thread_title(name, chat, read_only, from_feed) if chat and not from_feed and not read_only else Html(""),
              # End moved here from the feed: it keeps its confirm, which says what is kept (#11)
              close=close, chevron=icon("back", 12),
@@ -1571,6 +1587,12 @@ def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str
             if len(exact) > 300:
                 exact = exact[:300] + "…"
             quote = h(' <q>{t}</q>', t=exact)
+            if anchor.get("slide"):
+                where = {"slide": anchor["slide"]}
+                if "el" in anchor:
+                    where["el"] = anchor["el"]
+                quote = h(' <button type="button" class="deck-thread-quote" data-deck-go="{where}" '
+                          'title="Go to the slide">{quote}</button>', where=json.dumps(where), quote=quote)
             detached = Html('<p class="dim detached" hidden data-detached-note>text no longer in the document</p>')
         changed = (h('<p class="dim">the {noun} changed since this comment</p>', noun=noun)
                    if t["sha"] != sha else Html(""))
@@ -2016,6 +2038,87 @@ def chat_feed(name: str, chat: dict | None, sent: list[dict], archived: bool = F
     return feed_html(web_chat.build(name, chat, sent, archived, whole))
 
 
+def _card_action_button(name: str, cid: str, card_id: str, op: str, label: str) -> Html:
+    return h('<button type="button" data-card-op="{op}" data-card-url="/chat/{n}/card" '
+             'data-cid="{cid}" data-id="{id}" data-focus="{op}-card-{id}" aria-label="{label}">{text}</button>',
+             op=op, n=q(name), cid=cid, id=card_id, label=label, text="×" if op == "close" else label)
+
+
+def _card_panel(model: dict, *, from_feed: bool) -> Html:
+    from . import artifacts, docs
+    from .web_md import render
+    cards = [card for card in model["cards"] if card["state"] == "active"]
+    if not cards:
+        return Html("")
+    name, cid = model["instance"], model["chat"]["id"]
+    chips, panels = [], []
+    thread = h('&amp;id={cid}', cid=q(cid)) if not from_feed else Html("")
+    for card in cards:
+        card_id, title, rev = card["id"], card["title"], card["rev"]
+        key = f"pinned-{cid}-{card_id}"
+        chips.append(h('<button type="button" data-card-chip="{id}" data-card-rev="{rev}" '
+                       'data-focus="{key}" aria-controls="{key}" aria-expanded="false">'
+                       '{pin} {title}'
+                       '<span class="card-dot" role="img" aria-label="New or updated" hidden>●</span></button>',
+                       id=card_id, rev=rev, key=key, title=title, pin=icon("pin", 14)))
+        path = card["open"]
+        target = Html("")
+        if path.startswith(artifacts.DIR + "/"):
+            slug = path.removeprefix(artifacts.DIR + "/")
+            target = h('<a class="button" href="?art={u}{thread}" data-open-artifact="{slug}" '
+                       'data-focus="open-{key}">Open</a>', u=q(slug), thread=thread, slug=slug, key=key)
+        elif path.startswith(docs.DIR + "/"):
+            doc = path.removeprefix(docs.DIR + "/")
+            target = h('<a class="button" href="?doc={u}{thread}" data-open-doc="{doc}" '
+                       'data-focus="open-{key}">Open</a>', u=q(doc), thread=thread, doc=doc, key=key)
+        reply, close = Html(""), Html("")
+        if not model["archived"] and model["chat"]["state"] != "ended":
+            reply = h('<button type="button" data-card-reply data-focus="reply-{key}">Reply</button>', key=key)
+            close = _card_action_button(name, cid, card_id, "close", f"Close {title}")
+        panels.append(h('<article class="pinned-card" id="{key}" data-k="{key}" data-card-id="{id}" '
+                        'data-card-title="{title}" data-card-rev="{rev}" data-raw="{raw}" hidden>'
+                        '<header><div class="pinned-card-title"><strong>{title}</strong> {when}</div>'
+                        '<div class="pinned-card-actions">{reply}'
+                        '<button type="button" data-copy data-card-copy data-focus="copy-{key}">Copy</button>'
+                        '{target}{close}</div></header>'
+                        '<div class="pinned-card-body" data-scroll-key="card-body" data-card-scroll '
+                        'data-focus="body-{key}" tabindex="0" role="region" aria-label="{title}">{body}</div></article>',
+                        key=key, id=card_id, title=title, rev=rev, raw=card["body"], when=_turn_time(card["updated"]),
+                        reply=reply, target=target, close=close, body=render(card["body"])))
+    return h('<div class="pinned-card-chips" data-k="pinned-chips-{cid}" data-card-chat="{cid}" '
+             'role="group" aria-label="Pinned cards">{chips}</div>{panels}', cid=cid, chips=join(chips), panels=join(panels))
+
+
+def chat_fragment(model: dict, *, from_feed: bool = False) -> Html:
+    cards = _card_panel(model, from_feed=from_feed)
+    return join([h('<div data-card-slot>{cards}</div>', cards=cards) if cards else Html(""),
+                 feed_html(model, from_feed=from_feed)])
+
+
+def _chat_panel(model: dict, url: str, *, from_feed: bool = False) -> Html:
+    cards = _card_panel(model, from_feed=from_feed)
+    feed = feed_html(model, from_feed=from_feed)
+    fragment = join([h('<div data-card-slot>{cards}</div>', cards=cards) if cards else Html(""), feed])
+    return h('<section class="panel chat"><div data-card-slot>{cards}</div>'
+             '<div class="chat-scroll" data-scroll><div class="feed" data-poll="{u}" data-every="1500" data-keyed="1" '
+             'data-follow="1" data-etag="{t}" data-etag-url="{u}">{f}</div></div></section>'
+             '<button type="button" class="newbelow" data-newbelow hidden>↓ New below</button>',
+             cards=cards, u=url, t=etag(str(fragment).encode()), f=feed)
+
+
+def _looking_chips(name: str, looking) -> Html:
+    chips = []
+    for context in looking if isinstance(looking, list) else [looking]:
+        if not isinstance(context, dict) or not context.get("slug") or not context.get("slide"):
+            continue
+        slug, slide = context["slug"], context["slide"]
+        chips.append(h(' <a class="editchip" href="/i/{n}/artifacts?a={a}&amp;slide={s}" '
+                       'data-open-artifact="{slug}" data-open-slide="{slide}" title="{slug} · {slide}">'
+                       'Looking at {label}</a>', n=q(name), a=q(slug), s=q(slide),
+                       slug=slug, slide=slide, label=context.get("title") or slide.replace("-", " ").replace("_", " ")))
+    return join(chips)
+
+
 def _user_item(name: str, it: dict, archived: bool = False) -> Html:
     tag = h(' <span class="dim">· during its reply</span>') if it["interjected"] else Html("")
     if it.get("via") == "voice":                 # transcribed speech: it may hold recognition errors
@@ -2029,6 +2132,8 @@ def _user_item(name: str, it: dict, archived: bool = False) -> Html:
         tag = join([tag, _comment_chips(it["comments"], current_chat=name if archived else "")])
     if it["feedback"]:
         tag = join([tag, h(' <span class="editchip">👎 feedback</span>')])
+    if it.get("looking"):
+        tag = join([tag, _looking_chips(name, it["looking"])])
     # A message's actions sit under it, out of sight until wanted: hover or keyboard focus on a computer, long-press
     # or right-click opens them as a menu (web.js msgMenu). Two bordered boxes on every message were bigger than a
     # short one (iPhone review I12). Copy and Reply need text: a comment-only turn's text is empty, the chips are the
@@ -2139,8 +2244,9 @@ def feed_html(model: dict, from_feed: bool = False) -> Html:
             '<button type="submit" class="act small">Cancel</button></form>', n=q(name), mid=t["mid"], cid=chat["id"],
             a=post_attrs("the chat (is it still queued?)"))
         feed.append(h('<div class="turn me" data-k="{key}"{dm}><div class="who">you '
-                      '<span class="dim">queued — sent when this reply ends</span></div>{text}{atts}{cancel}</div>',
+                      '<span class="dim">queued — sent when this reply ends</span>{looking}</div>{text}{atts}{cancel}</div>',
                       key=t["key"], dm=_mid_attr(t["mid"]), text=_my_text(t["text"]), cancel=cancel,
+                      looking=_looking_chips(name, t.get("looking")),
                       atts=join(h('<p class="dim">📎 {n}</p>', n=a["name"]) for a in t["attachments"])))
     for p in model["pending_feedback"]:
         feed.append(h('<div class="turn me" data-k="{key}">'
@@ -2199,13 +2305,9 @@ def from_page(name: str, model: dict, past: list[dict], live: dict, names: list[
     from . import messages
     # The instance's own page: its fragments name no conversation (no id: Main), as a thread's name its id
     feed_url = f"/fragment/chat/{q(name)}" + ("?all=1" if whole else "")    # all of it asked for: its refreshes too
-    feed = feed_html(model, from_feed=True)
     composer = _composer(name, cid="from", draft=f"{name}/from", replying=model.get("reply") is not None,
                          mids=model["mids"], later=later)
-    body = join([h('<section class="panel chat" data-scroll><div class="feed" data-poll="{u}" data-every="1500" '
-                   'data-keyed="1" data-follow="1" data-etag="{t}" data-etag-url="{u}">{f}</div></section>'
-                   '<button type="button" class="newbelow" data-newbelow hidden>↓ New below</button>',
-                   u=feed_url, t=etag(str(feed).encode()), f=feed), composer,
+    body = join([_chat_panel(model, feed_url, from_feed=True), composer,
                  Html('<div class="dropzone" data-dropzone hidden>Drop to attach</div>')])
     aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort, art=art, thread=thread)
     return chat_frame(name, chat_header(name, live, None, past, from_feed=True),
@@ -2227,6 +2329,8 @@ def _composer(name: str, *, cid: str, draft: str, replying: bool, mids: list[str
         'data-max-file="{mf}" data-max-total="{mt}" data-max-files="{mn}"><input type="hidden" name="mid" value="">'
         '<input type="hidden" name="queue" value=""><input type="hidden" name="background" value="">'
         '<input type="hidden" name="retry_of" value="">{cid}{thread}'
+        '<div class="deck-looking" data-looking hidden><span data-looking-label></span> '
+        '<button type="button" class="small" data-remove-looking aria-label="Remove slide context">×</button></div>'
         '<div class="chips" data-picked></div><div class="cbox">'
         '<label class="pick iconbtn" title="Attach files">{attach}<span class="sr">Attach files</span>'
         '<input type="file" name="files" multiple class="sr-file"></label>'
@@ -2275,17 +2379,15 @@ def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], 
         replying=(chat or {}).get("state") == "replying", mids=web_chat.sent_mids(chat, sent), later=later)
     banner = (h('<p class="panel">Earlier chat, {date}. <a href="/i/{n}/chat">Back to the current chat</a></p>',
                 date=chat['created'][:16].replace('T', ' '), n=q(name)) if read_only and chat else Html(""))
-    feed = chat_feed(name, chat, sent, archived=read_only, whole=whole)
-    body = join([banner, h('<section class="panel chat" data-scroll><div class="feed" data-poll="{u}" data-every="1500" data-keyed="1" '
-                         'data-follow="1" data-etag="{t}" data-etag-url="{u}">{f}</div></section>'
-                         '<button type="button" class="newbelow" data-newbelow hidden>↓ New below</button>',
-                         u=feed_url, t=etag(str(feed).encode()), f=feed), composer,
+    model = web_chat.build(name, chat, sent, archived=read_only, whole=whole)
+    body = join([banner, _chat_panel(model, feed_url), composer,
                  Html('<div class="dropzone" data-dropzone hidden>Drop to attach</div>') if not read_only else Html("")])
     aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort,
                         archived_id=chat["id"] if (selected or read_only) and chat else "", art=art, thread=thread)
     return chat_frame(name, chat_header(name, live, chat, past, read_only),
-                      h('<div class="chatgrid" data-conversation-docs="{touched}"><div class="chatpage">{b}</div>{a}</div>',
-                        touched=int(bool(in_chat(chat))), b=body, a=aside),
+                      h('<div class="chatgrid" data-conversation-docs="{touched}"{archived}><div class="chatpage">{b}</div>{a}</div>',
+                        touched=int(bool(in_chat(chat))), archived=Html(" data-chat-archived") if read_only else "",
+                        b=body, a=aside),
                       names, csrf, f"/fragment/chat/{q(name)}/header"
                       + thread_query, thread=chat["id"] if selected and chat else "current")
 

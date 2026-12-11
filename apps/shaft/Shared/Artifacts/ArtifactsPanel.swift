@@ -1,6 +1,9 @@
 import SHAFTKit
 import SwiftUI
 import WebKit
+#if os(macOS)
+import AppKit
+#endif
 
 /// The instance's artifacts in the side panel: the list, then one artifact with its comments. The panel owns the store.
 /// The chat screen records which artifact is open so it can reopen when the Artifacts segment comes back.
@@ -70,7 +73,10 @@ struct ArtifactsPanel: View {
         }
         .onChange(of: path) {
             screen.shownArtifact = path.last
-            if path.isEmpty { artifacts.close() }
+            if path.isEmpty {
+                if let slug = artifacts.open?.slug { screen.clearDeckLooking(slug: slug) }
+                artifacts.close()
+            }
         }
     }
 }
@@ -118,7 +124,7 @@ private struct ArtifactRow: View {
     var body: some View {
         let large = typeSize.isAccessibilitySize
         HStack(alignment: large ? .firstTextBaseline : .center, spacing: Design.Space.s12) {
-            Image(systemName: "chart.bar.doc.horizontal")
+            Image(systemName: entry.kind == "deck" ? "rectangle.on.rectangle.angled" : "chart.bar.doc.horizontal")
                 .foregroundStyle(Color.brand)
                 .frame(width: iconWidth)
                 .accessibilityHidden(true)
@@ -137,7 +143,9 @@ private struct ArtifactRow: View {
                             .accessibilityLabel("pinned to the sidebar")
                     }
                 }
-                Text("\(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))")
+                Text(entry.kind == "deck"
+                     ? "\(String(localized: "Slides", table: "Deck")) · \(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))"
+                     : "\(Stamp.short(entry.mtime)) · \(DocsTree.size(entry.bytes))")
                     .font(Design.Text.metadata)
                     .foregroundStyle(Color.textSecondary)
                 if large { problemCount }
@@ -190,6 +198,10 @@ private struct ArtifactDetail: View {
     @Environment(InstancesStore.self) private var store
     /// What is selected in the page now (its script reports it): Comment on the selection.
     @State private var selection: CommentAnchor?
+    @State private var deck = DeckHost()
+    #if os(iOS)
+    @State private var presenting = false
+    #endif
 
     /// Pin or unpin the artifact shown (§10.9), once the server says it keeps pins.
     @ViewBuilder
@@ -211,19 +223,31 @@ private struct ArtifactDetail: View {
     var body: some View {
         let title = ArtifactPageView.title(of: slug, in: artifacts)
         VStack(spacing: 0) {
-            ArtifactPageView(slug: slug, artifacts: artifacts, onSelection: { selection = $0 })
-            ArtifactComments(slug: slug, artifacts: artifacts, selection: selection)
+            ArtifactPageView(slug: slug, artifacts: artifacts, onSelection: { selection = $0 }, deck: deck,
+                             onDeckMessage: { message in
+                deck.receive(message, present: presentDeck)
+                if case .view(let position, _) = message {
+                    screen.updateDeckLooking(slug: slug, position: position)
+                }
+            }, readOnly: screen.archived)
+            ArtifactComments(slug: slug, artifacts: artifacts, selection: selection, deck: deck)
         }
             .navigationTitle(title)
+            .confirmDeckExit(deck)
+            .onAppear { screen.panelDeck = deck }
+            .onDisappear {
+                if screen.panelDeck === deck { screen.panelDeck = nil }
+                deck.finishLeaving(discard: false)
+            }
             #if os(macOS)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .toolbar {
                 InspectorHeader(title: title, width: pageWidth, buttons: store.pinsSupported ? 2 : 1, menus: 0,
-                                symbol: "chevron.left", label: "Back", action: { dismiss() }) {
+                                symbol: "chevron.left", label: "Back", action: { deck.leave { dismiss() } }) {
                     pinControl(title)
                     Button {
                         openWindow(id: ArtifactWindowRef.windowID,
-                                   value: ArtifactWindowRef(instance: artifacts.instance, slug: slug))
+                                   value: ArtifactWindowRef(instance: artifacts.instance, slug: slug, readOnly: screen.archived ? true : nil))
                     } label: { Image(systemName: "macwindow.badge.plus") }
                         .accessibilityLabel("Open in New Window")
                         .help("Open in New Window")
@@ -231,8 +255,15 @@ private struct ArtifactDetail: View {
             }
             .inspectorPage()
             #else
+            .navigationBarBackButtonHidden()
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { deck.leave { dismiss() } } label: {
+                        Label("Back", systemImage: "chevron.left")
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     pinControl(title)
                 }
@@ -242,8 +273,9 @@ private struct ArtifactDetail: View {
                     }
                 }
             }
+            .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
             .sheet(isPresented: $poppedOut) {
-                ArtifactPopout(slug: slug, artifacts: artifacts)
+                ArtifactPopout(slug: slug, artifacts: artifacts, readOnly: screen.archived)
                     .presentationSizing(.page)
                     .presentationDetents([.large])
             }
@@ -252,11 +284,26 @@ private struct ArtifactDetail: View {
             // Shown at this version: no longer "changed" on this device (ArtifactsSeen). A new version drops the
             // selection the old one reported: its quote may not be on the page any more.
             .onChange(of: artifacts.open?.version) { selection = nil }
+            .onChange(of: artifacts.open?.kind) { _, kind in
+                if kind == "page" { screen.clearDeckLooking(slug: slug) }
+            }
             .onChange(of: artifacts.open?.version, initial: true) {
                 if let page = artifacts.open, page.slug == slug {
                     ArtifactsSeen.shared.mark(screen.instance, slug: slug, version: page.version)
                 }
             }
+    }
+
+    private func presentDeck(_ on: Bool, _ notes: Bool) {
+        guard on else { return }
+        #if os(macOS)
+        DeckPresentation.shared(instance: artifacts.instance, slug: slug, readOnly: screen.archived)
+            .start(slide: deck.position?.slide, notes: notes)
+        openWindow(id: ArtifactWindowRef.windowID, value: ArtifactWindowRef(instance: artifacts.instance, slug: slug, readOnly: screen.archived ? true : nil))
+        deck.setMode(.edit)
+        #else
+        presenting = true
+        #endif
     }
 }
 
@@ -265,27 +312,34 @@ private struct ArtifactDetail: View {
 private struct ArtifactPopout: View {
     let slug: String
     let artifacts: ArtifactsStore
+    let readOnly: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var fullScreen = false
+    @State private var presenting = false
+    @State private var deck = DeckHost()
     @State private var saver = DocumentSaver()
 
     var body: some View {
         NavigationStack {
             page.toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { deck.leave { dismiss() } }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { fullScreen = true } label: {
+                    Button {
+                        if artifacts.open?.kind == "deck" { presenting = true } else { fullScreen = true }
+                    } label: {
                         Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                 }
             }
         }
+        .confirmDeckExit(deck)
         .documentSaver(saver)
+        .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
         .fullScreenCover(isPresented: $fullScreen) {
             NavigationStack {
                 page.toolbar {
@@ -300,23 +354,30 @@ private struct ArtifactPopout: View {
     }
 
     private var page: some View {
-        ArtifactPageView(slug: slug, artifacts: artifacts)
+        VStack(spacing: 0) {
+            ArtifactPageView(slug: slug, artifacts: artifacts, deck: deck, onDeckMessage: {
+                deck.receive($0, present: { on, _ in presenting = on })
+            }, readOnly: readOnly)
+            if artifacts.open?.kind == "deck" {
+                ArtifactComments(slug: slug, artifacts: artifacts, selection: nil, deck: deck)
+            }
+        }
             .navigationTitle(ArtifactPageView.title(of: slug, in: artifacts))
             .navigationBarTitleDisplayMode(.inline)
     }
 }
 #endif
 
-/// An artifact's comments, under its page: a bar with how many are open and Comment, which opens into its threads.
-/// A comment is on the whole artifact (its page runs sandboxed: no selection to anchor to); it reaches the instance as
-/// a document's comment does and is answered under "### cN" (doc_comments).
-private struct ArtifactComments: View {
+/// The artifact's comment bar and threads, including navigation between slide objects and their threads.
+struct ArtifactComments: View {
     let slug: String
     let artifacts: ArtifactsStore
     let selection: CommentAnchor?
-    @Environment(ChatScreenModel.self) private var screen
+    var deck: DeckHost? = nil
+    @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @State private var expanded = false
     @State private var composing: CommentDraft?
+    @State private var scrollTo: String?
 
     var body: some View {
         let threads = artifacts.open.flatMap { $0.slug == slug ? $0.threads : nil } ?? []
@@ -340,7 +401,7 @@ private struct ArtifactComments: View {
                 .disabled(threads.isEmpty)
                 .accessibilityHint(expanded ? "Hides the comments" : "Shows the comments")
                 Spacer(minLength: 0)
-                if !screen.archived {
+                if screen?.archived != true {
                     if let selection {
                         Button("Comment on selection") { composing = CommentDraft(artifactAnchor: selection) }
                             .compactPrimary()
@@ -357,30 +418,87 @@ private struct ArtifactComments: View {
             .padding(.horizontal, Design.Space.s12)
             .padding(.vertical, Design.Space.s8)
             if expanded && !threads.isEmpty {
-                ScrollView {
-                    VStack(spacing: Design.Space.s12) {
-                        ForEach(threads) { thread in
-                            CommentThreadView(thread: thread, rendered: "", docs: artifacts,
-                                              reply: { composing = CommentDraft(thread: thread.id) },
-                                              edit: { post in composing = CommentDraft(editing: post) })
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(spacing: Design.Space.s12) {
+                            ForEach(threads) { thread in
+                                CommentThreadView(thread: thread, rendered: "", docs: artifacts,
+                                                  reply: { composing = CommentDraft(thread: thread.id) },
+                                                  edit: { post in composing = CommentDraft(editing: post) },
+                                                  quoteHeading: thread.anchor.flatMap(quoteHeading),
+                                                  showAnchor: thread.anchor.flatMap(jumpAction))
+                                    .id(thread.id)
+                            }
+                        }
+                        .padding(Design.Space.s12)
+                    }
+                    .onChange(of: scrollTo, initial: true) {
+                        if let scrollTo {
+                            reader.scrollTo(scrollTo, anchor: .top)
+                            self.scrollTo = nil
                         }
                     }
-                    .padding(Design.Space.s12)
                 }
                 .frame(maxHeight: 320)
             }
         }
         .background(Color.elevated)
         .sheet(item: $composing) { draft in
-            CommentComposer(draft: draft, docs: artifacts).environment(screen)
+            CommentComposer(draft: draft, docs: artifacts)
         }
-        // A chip ("answered c7") opened this artifact for one of its threads: show them
-        .onChange(of: threads.map(\.id), initial: true) { _, ids in
-            if let thread = screen.openThread, ids.contains(thread) {
+        .onChange(of: deck?.comment) {
+            guard let anchor = deck?.comment else { return }
+            deck?.comment = nil
+            guard screen?.archived != true else { return }
+            var draft = CommentDraft(artifactAnchor: anchor)
+            draft.quoteHeading = quoteHeading(anchor)
+            composing = draft
+        }
+        .onChange(of: deck?.thread) {
+            if let id = deck?.thread, threads.contains(where: { $0.id == id }) {
                 expanded = true
-                screen.openThread = nil
+                scrollTo = id
+            }
+            deck?.thread = nil
+        }
+        // A chip ("answered c7") opened this artifact for one of its threads.
+        .onChange(of: threads.map(\.id), initial: true) { _, ids in
+            if let thread = screen?.openThread, ids.contains(thread) {
+                expanded = true
+                scrollTo = thread
+                if let anchor = threads.first(where: { $0.id == thread })?.anchor, let slide = anchor.slide {
+                    deck?.jump = DeckJump(slide: slide, el: anchor.el)       // and the deck on what it is about
+                }
+                screen?.openThread = nil
             }
         }
+    }
+
+    private func quoteHeading(_ anchor: CommentAnchor) -> String? {
+        guard let slide = anchor.slide else { return nil }
+        let position = deck?.position.flatMap { $0.slide == slide ? $0 : nil }
+        let index = artifacts.deckState?.order.firstIndex(of: slide).map { $0 + 1 } ?? position?.index
+        let slideLabel = index.map { String(localized: "Slide \($0)", table: "Deck") }
+            ?? String(localized: "Slide \(slide)", table: "Deck")
+        let label = slide.split(whereSeparator: { $0 == "-" || $0 == "_" }).joined(separator: " ")
+        let slideTitle = label.prefix(1).uppercased() + label.dropFirst()
+        let title = position.flatMap { $0.slideTitle.isEmpty ? nil : $0.slideTitle } ?? slideTitle
+        let kind: String? = switch anchor.kind {
+        case "slide": String(localized: "slide", table: "Deck")
+        case "text": String(localized: "text", table: "Deck")
+        case "image": String(localized: "image", table: "Deck")
+        case "table": String(localized: "table", table: "Deck")
+        case "chart": String(localized: "chart", table: "Deck")
+        case "drawing": String(localized: "drawing", table: "Deck")
+        case "group": String(localized: "group", table: "Deck")
+        default: nil
+        }
+        return [slideLabel, title, kind].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func jumpAction(_ anchor: CommentAnchor) -> (() -> Void)? {
+        guard let slide = anchor.slide, let deck else { return nil }
+        return { deck.jump = DeckJump(slide: slide, el: anchor.el) }
     }
 }
 
@@ -392,10 +510,24 @@ struct ArtifactPageView: View {
     let artifacts: ArtifactsStore
     /// Told what is selected in the page (nil: nothing), for a comment on it; nil where comments are not offered.
     var onSelection: ((CommentAnchor?) -> Void)? = nil
+    var deck: DeckHost? = nil
+    var deckJump: DeckJump? = nil
+    var onDeckMessage: ((DeckMessage) -> Void)? = nil
+    var presenting = false
+    var readOnly = false
+    @State private var versionsSupported = false
+    @State private var googleSupported = false
+    @State private var showingHistory = false
+    @State private var deckSaver = DocumentSaver()
+    @State private var googleBusy = false
+    @State private var googleAccounts: [DeckGoogleAccount] = []
+    @State private var googleFile: DeckExport?
+    @State private var googleURL: URL?
     @State private var rules: WKContentRuleList?
     @State private var rulesFailed = false
     @State private var link: URL?
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     static func title(of slug: String, in artifacts: ArtifactsStore) -> String {
         artifacts.open.flatMap { $0.slug == slug ? $0.title : nil }
@@ -405,21 +537,21 @@ struct ArtifactPageView: View {
     var body: some View {
         let page = artifacts.open.flatMap { $0.slug == slug ? $0 : nil }
         VStack(spacing: 0) {
-            if let error = artifacts.error {
+            if !presenting, let error = artifacts.error {
                 VStack(spacing: Design.Space.s8) {
                     Text(error.message).foregroundStyle(Color.danger)
                     Button("Try again") { Task { await artifacts.load(slug) } }
                 }
                 .padding()
             }
-            if let stale = artifacts.stale {
+            if !presenting, let stale = artifacts.stale {
                 Label(stale, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .foregroundStyle(Color.warning)
                     .padding(Design.Space.s12)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let page, !page.problems.isEmpty {
+            if !presenting, let page, !page.problems.isEmpty {
                 VStack(alignment: .leading, spacing: Design.Space.s4) {
                     ForEach(Array(page.problems.enumerated()), id: \.offset) { _, problem in
                         Label(problem, systemImage: "exclamationmark.triangle")
@@ -436,13 +568,32 @@ struct ArtifactPageView: View {
                     .foregroundStyle(Color.danger)
                     .padding()
             } else if let page, let rules {
-                ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: onSelection)
+                ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: onSelection,
+                                deckHost: deck,
+                                deckState: artifacts.deckState, deckHTMLVersion: artifacts.deckHTMLVersion,
+                                deckMode: deck?.mode ?? .edit, deckModeRevision: deck?.modeRevision,
+                                deckJump: presenting ? deckJump : deck?.jump, onDeckMessage: handleDeckMessage,
+                                deckCapabilities: DeckCapabilities(edit: canEdit, history: canEdit,
+                                                                  google: googleSupported && !presenting),
+                                saveDeckEdit: { try await artifacts.editDeck(slug: slug, edit: $0) },
+                                deckFile: saveDeckFile, deckFailure: { deckSaver.problem = $0 },
+                                fetchDeckImage: { try await artifacts.deckImage(slug: slug, path: $0) })
+                    .id("\(page.slug)\n\(page.kind)")
             } else if artifacts.error == nil {
                 ProgressView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.elevated)
+        .background(presenting ? Color.black : Color.elevated)
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            flushInBackground()
+        }
+        #else
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { flushInBackground() }
+        }
+        #endif
         .confirmationDialog("Open this link in the browser?", isPresented: Binding(
             get: { link != nil }, set: { if !$0 { link = nil } }), titleVisibility: .visible, presenting: link) { url in
             Button("Open \(url.host() ?? "link")") { openURL(url) }
@@ -450,9 +601,141 @@ struct ArtifactPageView: View {
         } message: { url in
             Text(url.absoluteString)
         }
+        .documentSaver(deckSaver)
+        .overlay(alignment: .bottom) {
+            if googleBusy {
+                ProgressView {
+                    Text("Exporting to Google Slides…", tableName: "Deck")
+                }
+                .padding()
+                .background(.regularMaterial, in: .rect(cornerRadius: Design.Radius.card))
+                .padding()
+            }
+        }
+        .sheet(isPresented: $showingHistory) {
+            if let page, let rules {
+                DeckHistory(page: page, rules: rules, artifacts: artifacts, initialSlide: deck?.position?.slide,
+                            writable: canEdit)
+            }
+        }
+        .confirmationDialog(Text("Choose a Google account", tableName: "Deck"), isPresented: Binding(
+            get: { googleFile != nil }, set: { if !$0 { googleFile = nil } }), titleVisibility: .visible,
+                            presenting: googleFile) { file in
+            ForEach(googleAccounts) { account in
+                Button(account.email.isEmpty ? account.alias : "\(account.email) (\(account.alias))") {
+                    googleFile = nil
+                    exportToGoogle(file, account: account)
+                }
+            }
+        } message: { _ in
+            EmptyView()
+        }
+        .alert(Text("Presentation created", tableName: "Deck"), isPresented: Binding(
+            get: { googleURL != nil }, set: { if !$0 { googleURL = nil } }), presenting: googleURL) { url in
+            Button(String(localized: "Open in browser", table: "Deck")) { openURL(url) }
+            Button(String(localized: "Done", table: "Deck"), role: .cancel) {}
+        } message: { url in
+            Text(url.absoluteString)
+        }
+        .task(id: page?.kind == "deck" && !readOnly && !presenting) {
+            guard page?.kind == "deck", !readOnly, !presenting, !versionsSupported else { return }
+            versionsSupported = await supportsHistory()
+        }
+        .task(id: page?.kind == "deck" && !presenting) {
+            guard page?.kind == "deck", !presenting, !googleSupported else { return }
+            googleSupported = await supportsGoogle()
+        }
         .task {
             rules = try? await ArtifactWebView.compileRules()
             rulesFailed = rules == nil
         }
     }
+
+    private var canEdit: Bool { versionsSupported && !readOnly && !presenting }
+
+    private func flushInBackground() {
+        guard let bridge = deck?.bridge else { return }
+        #if os(iOS)
+        let background = BackgroundTask(name: "Save deck")
+        #endif
+        Task {
+            _ = await bridge.flushEdits()
+            #if os(iOS)
+            background.end()
+            #endif
+        }
+    }
+
+    private func supportsHistory() async -> Bool {
+        do {
+            _ = try await artifacts.deckVersions(slug: slug)
+            return true
+        } catch { return false }
+    }
+
+    private func supportsGoogle() async -> Bool {
+        do {
+            _ = try await artifacts.deckGoogleAccounts()
+            return true
+        } catch { return false }
+    }
+
+    private func handleDeckMessage(_ message: DeckMessage) {
+        if case .history = message, canEdit { showingHistory = true }
+        onDeckMessage?(message)
+    }
+
+    private func saveDeckFile(_ file: DeckExport) {
+        if !file.google {
+            deckSaver.save(file.data, name: file.name)
+            return
+        }
+        guard !googleBusy, googleFile == nil else { return }
+        googleBusy = true
+        Task {
+            defer { googleBusy = false }
+            do {
+                googleAccounts = try await artifacts.deckGoogleAccounts()
+                switch googleAccounts.count {
+                case 0:
+                    deckSaver.problem = String(localized: "Connect a Google account in Access to export.", table: "Deck")
+                case 1:
+                    try await upload(file, account: googleAccounts[0])
+                default:
+                    googleFile = file
+                }
+            } catch {
+                reportGoogle(error)
+            }
+        }
+    }
+
+    private func exportToGoogle(_ file: DeckExport, account: DeckGoogleAccount) {
+        googleBusy = true
+        Task {
+            defer { googleBusy = false }
+            do { try await upload(file, account: account) }
+            catch { reportGoogle(error) }
+        }
+    }
+
+    private func upload(_ file: DeckExport, account: DeckGoogleAccount) async throws {
+        if !account.ready, !account.why.isEmpty {
+            deckSaver.problem = account.why
+            return
+        }
+        let title = artifacts.deckState?.title ?? (file.name as NSString).deletingPathExtension
+        let url = try await artifacts.exportDeckToGoogle(slug: slug, account: account.alias, title: title, data: file.data)
+        if url.scheme == "https", url.host() == "docs.google.com" {
+            googleURL = url
+        } else {
+            deckSaver.problem = String(localized: "Google Slides returned an invalid link.", table: "Deck")
+        }
+    }
+
+    private func reportGoogle(_ error: any Error) {
+        if case .server(_, let refusal)? = error as? APIError { deckSaver.problem = refusal.message }
+        else { deckSaver.problem = APIError.from(error)?.message }
+    }
+
 }

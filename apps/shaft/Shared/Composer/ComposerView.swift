@@ -72,6 +72,21 @@ struct ComposerView: View {
         @Bindable var chat = chat
         VStack(spacing: 0) {
             VStack(spacing: 0) {
+                if let label = screen.deckLookingLabel {
+                    HStack(spacing: Design.Space.s8) {
+                        Label(label, systemImage: "rectangle.on.rectangle")
+                            .lineLimit(1)
+                        Button { screen.removeDeckLooking() } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text("Remove slide context", tableName: "Deck"))
+                    }
+                    .font(.footnote)
+                    .padding(.horizontal, Design.Space.s8)
+                    .padding(.vertical, Design.Space.s4)
+                    .background(Color.hairline, in: Capsule())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .top], Design.Space.s8)
+                }
                 if !chat.draft.quotes.isEmpty || !chat.draft.attachments.isEmpty {
                     ScrollView {
                         VStack(spacing: Design.Space.s8) {
@@ -460,6 +475,7 @@ struct ComposerView: View {
         // A folder from Folder… still on its way into the draft goes with this message, never with the next.
         guard !chat.draft.isEmpty, !sending, !chat.sharingFolders else { return }
         sending = true
+        let looking = screen.deckLooking
         #if os(macOS)
         // Sent from a card's answer, whose card goes with the send: the keyboard stays in the composer.
         if focusedAnswer != nil { screen.focusComposerRequest += 1 }
@@ -467,7 +483,7 @@ struct ComposerView: View {
         Task {
             // What is sent is what the field shows: dictation stops first, its last words kept.
             await dictation.stop()
-            await chat.send(mode: mode)
+            await chat.send(mode: mode, looking: looking)
             sending = false
         }
     }
@@ -501,12 +517,20 @@ struct QuoteCard: View {
     var remove: () -> Void
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    #if os(iOS)
     @Environment(ChatScreenModel.self) private var screen
+    #if os(iOS)
     @State private var answerHeight: CGFloat = 40
     @State private var answerFocused = false
     @State private var focusRequest = 0
     #endif
+
+    private var source: Text? {
+        if let card = quote.card {
+            if let title = screen.pinnedCardTitle(card) { return Text("from the card «\(title)»") }
+            return Text("from a card")
+        }
+        return quote.doc.isEmpty ? nil : Text("from \(quote.doc)")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
@@ -515,8 +539,8 @@ struct QuoteCard: View {
                     withAnimation(reduceMotion ? nil : Design.Motion.spring) { expanded.toggle() }
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        if !quote.doc.isEmpty {
-                            Text("from \(quote.doc)").font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                        if let source {
+                            source.font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                         }
                         Text(quote.quote)
                             .font(.callout)
@@ -531,6 +555,7 @@ struct QuoteCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Quote: \(quote.quote)")
+                .accessibilityValue(source ?? Text(""))
                 .accessibilityHint(expanded ? "Collapses it" : "Expands it")
                 Button(action: remove) {
                     Image(systemName: "xmark").font(.footnote).foregroundStyle(Color.textSecondary).touchTarget()

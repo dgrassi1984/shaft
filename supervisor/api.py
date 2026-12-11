@@ -106,6 +106,16 @@ def _last_text(messages: list[dict]) -> str:
         p.get("text", "") for p in content or [] if isinstance(p, dict) and p.get("type") == "text")).strip()
 
 
+def web_thread_of_talk(model: str, talk_id: str) -> str | None:
+    """A web reply is registered here before its worker starts and before the relay receives its headers."""
+    try:
+        rows = json.loads(TALKS.read_text())
+    except FileNotFoundError:
+        return None
+    return next((row.get("web_thread") for row in rows.values()
+                 if row.get("talk_id") == talk_id and row.get("model") == model and not row.get("written")), None)
+
+
 class ReplyQueue:
     """Tickets keep API replies in arrival order; terminal conversations use the run lock alone."""
 
@@ -230,20 +240,24 @@ class Conversations:
                 self.prepared[key] = (talk_id, time.monotonic())
                 return talk_id
             if t and not t.get("written"):  # going on already: `shaft deploy` sees it and restarts nothing
-                return self._touch(t, channel)
+                return self._touch(t, channel, cid)
             # New, or its earlier part is already in the journal: it opens now, never while a deploy restarts the
             # services (core.admitting raises core.Restarting then: the client is asked to try again).
             with core.admitting():
                 prepared = self.prepared.pop(key, None)
                 t = {"talk_id": prepared[0] if prepared else f"api-{uuid.uuid4().hex[:10]}", "model": model}
                 self.talks[key] = t
-                return self._touch(t, channel)
+                return self._touch(t, channel, cid)
 
-    def _touch(self, t: dict, channel: str) -> str:
+    def _touch(self, t: dict, channel: str, cid: str | None) -> str:
         """Under self.lock."""
         t["last"] = time.time()
         t["channel"] = channel
         t["written"] = False
+        if channel == "web" and cid and cid.startswith("web-") and cid[4:].isalnum():
+            t["web_thread"] = cid
+        else:
+            t.pop("web_thread", None)
         self._save()
         return t["talk_id"]
 

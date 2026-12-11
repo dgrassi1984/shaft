@@ -399,6 +399,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `archived` † | bool | a past chat (`<cid>` of an ended chat): read-only, nothing in it acts on the current chat |
 | `earlier` † | int | turns left out of a topic or items left out of Main or a cleared chat (§4.1). 0 with `all=1` or a short chat |
 | `items` † | list | the conversation in time order (§4.4) |
+| `cards` † | list | active pinned cards in creation order, then up to ten closed cards, most recently closed first |
 | `queued` † | list | messages queued for after the reply (§4.7) |
 | `pending_feedback` † | list | thumbs down waiting for the operator's next message (§4.8) |
 | `pending_edits` † | list of str | documents the operator changed that the instance hears of with the next message (`notes/docs/`-relative paths) |
@@ -406,7 +407,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `last` † | timestamp or null | the newest item from the instance (an answer or a message it sent): what unread compares (§12); in a cleared chat, since its last clear |
 | `can_stop` † | bool | a reply runs and this is not an archived chat |
 | `can_end` † | bool | a topic is open, idle and has turns. Always false for Main |
-| `can_clear` † | bool | the chat (Main or an open thread) is idle and something was said since its last clear (Clear conversation, §7.4) |
+| `can_clear` † | bool | the chat (Main or an open thread) is idle and has an active card or something was said since its last clear (§7.4) |
 
 `chat`:
 
@@ -421,6 +422,19 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 
 With `chat` null (no Main yet), `items` holds only what the instance sent (as the HTML's empty chat does), and the
 app shows "Chat with <n>".
+
+`cards[]` entries have these fields in both Main and thread feeds.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | str | card ID within this conversation |
+| `title`, `body` | str | one-line title and Markdown body |
+| `open` | str | path under `notes/artifacts/` or `notes/docs/`, or `""` |
+| `rev` | int | card revision, starting at 1 |
+| `state` | str | `"active"` or `"closed"` |
+| `created`, `updated` | timestamp | creation and last change (§1.6) |
+| `closed_at` | timestamp or null | when the card was closed |
+| `closed_by` | str or null | `"operator"`, `"instance"`, or `"clear"` |
 
 ### 4.3 Revisions
 
@@ -652,6 +666,7 @@ the instance sent, a Next-cycle message, and a failed reply with a safe Retry.
                  "retry": {"text": "Rerun the report for October.", "retry_of": 3, "confirm": null}, "links": []},
      "docs": [], "answered": [], "opened": [], "rating": null, "last": true}
   ],
+  "cards": [],
   "queued": [],
   "pending_feedback": [],
   "pending_edits": [],
@@ -676,7 +691,7 @@ The same chat while a reply runs, with a message queued (full):
   "archived": false, "earlier": 0, "items": [/* the items above, but the Retry folded u2 and a3 into one `retried` line (key a3), then its u4 */],
   "queued": [{"key": "queue-9d3e0f2a-6b1c-4a7d-8e5f-3c2b1a0d9e8f", "mid": "9d3e0f2a-6b1c-4a7d-8e5f-3c2b1a0d9e8f",
               "text": "And send me the totals.", "attachments": []}],
-  "pending_feedback": [], "pending_edits": [], "mids": [/* the three above, u4's and the queued one's */],
+  "cards": [], "pending_feedback": [], "pending_edits": [], "mids": [/* the three above, u4's and the queued one's */],
   "last": "2026-11-03T14:06:40+01:00",
   "can_stop": true, "can_end": false, "can_clear": true
 }
@@ -765,7 +780,8 @@ The web's `/chat/<n>/send` path (`web_chat.send`, `queue`, `background`), multip
   | `text` | str | what the operator wrote below the quotes; may be `""` |
   | `mid` | str | required message id (§1.3). Reusing it avoids a second delivery while the server still knows the original send. A repeat can return an already sent status. A background retry of a message already delivered in chat returns `chat: null` and `file: null` |
   | `mode` | str | `now` (default): a new reply, or an interjection while one runs ("Send now"). `queue`: after the running reply (sent now when idle). `background`: to the inbox for its next cycle, no reply now |
-  | `quotes` | str | JSON list of `{quote, answer, doc}` (↩ Reply cards), `[]` or absent for none. `quote`: the selected text as shown; `answer`: its own answer, may be `""`; `doc`: the `notes/docs/`-relative path when it was quoted from a document, else `""` |
+  | `quotes` | str | JSON list of `{quote, answer, doc, card}`, or absent for no quotes. `quote` is the quoted text. `answer` is its own answer. `doc` is the path relative to `notes/docs/`. `card` is the ID of a pinned card in the destination chat. Only `quote` is required. Omit unused fields or send `""`. |
+  | `looking` | str | Optional JSON object with `slug`, `slide` and `selected` (up to 20 objects with `el`, `kind` and `label`). A valid context precedes the instance’s copy of the message. Malformed or stale context is ignored and logged. |
   | `in_reply_to` | str | optional stable `file` identity of the delivered `sent` item being answered. Accepted sends append statistics-only evidence to `.supervisor/reply-links.jsonl`. Unknown, malformed or wrong-instance identities are ignored and logged; they never refuse a send. Absent leaves the send unchanged. |
   | `retry_of` | str | `retry.retry_of` of a failed reply (§4.4), with `mode=now` only; the text must be `retry.text` |
   | `voice` | str | `"1"`: spoken, transcribed on the device. The turn is recorded `via: "voice"` (§4.4), and the reply's request to the API carries `"voice": true` (the instance is told it is heard aloud, and uses `VOICE_REASONING_EFFORT`, §15.1). An interjection (`mode=now` while it replies) carries it too, and a queued one (`mode=queue`) when it goes. `"0"` or absent: typed. Anything else, or `"1"` with `mode=background`: `400` |
@@ -785,8 +801,10 @@ These links have no grade, probation or reward consumers.
 
 - **The quotes become the message's text** on the server, exactly as the web's composer writes them (`web.js`
   `quoteText`, `takeQuote`), so both clients send the same text:
-  - each quote: `"> (from notes/docs/<doc>)\n"` when it has a `doc`, then each line of `quote.strip()` (split on
-    `\n`) as `"> " + line`, trailing spaces trimmed;
+  - Each quote starts with `> (from the card «Title», id)` when it names a stored card, or
+    `> (from notes/docs/<doc>)` when it names a document alone. The server reads the card title from the destination
+    chat and joins any lines with spaces. An unknown card ID gives a plain quote. Each following line of
+    `quote.strip()` starts with `> `, with trailing spaces trimmed.
   - with its answer: `quote + "\n\n" + answer.strip()`;
   - the message: when any quote has an answer, `text` first, then the quotes; else the quotes first, then `text`; the
     non-empty pieces joined with `"\n\n"`.
@@ -1002,6 +1020,15 @@ An unknown instance answers `404 not_found`.
 Response 200: `{"said": "thread renamed"}`. Blank titles and ended threads answer `409 refused`.
 An unknown instance or a chat that does not belong to it answers `404 not_found`.
 
+### 7.9 `POST /app/v1/chat/<n>/card`
+
+Send `{"cid": str, "id": str, "op": "close"|"reopen"}`. Use `"from"` for Main.
+The 200 response is `{"card": {...}}` with the same card fields and timestamps as the feed (§4.2).
+Closing records `"operator"` in `closed_by`. Reopening clears both closure fields.
+
+An invalid body returns `400 bad_request`. An unknown chat or card returns `404 not_found`.
+An ended chat or a reopen when four cards are already active returns `409 refused`.
+
 ## 8. Files
 
 ### `GET /app/v1/file/chat/<cid>/<k>/<j>`
@@ -1185,19 +1212,19 @@ app reads the document again (§10.2).
 
 ### 10.7 `GET /app/v1/artifacts/<n>`
 
-The instance's artifacts: interactive pages it writes under `notes/artifacts/<slug>/` (`index.html`, an optional
-`data.json`, `.js` and `.css` files beside them; web-and-api.md, "Artifacts"). The last changed first, at most 100,
-and any pinned one (§10.9) past those.
+The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder contains a page (`index.html`) or a
+[slide deck](decks.md) (`deck.json`). The last changed first, at most 100, and any pinned one (§10.9) past those.
 
 | Field | Type | |
 |---|---|---|
 | `dir` | str | `"notes/artifacts"` |
-| `artifacts` | list | `{slug, title, mtime, bytes, version, problems, open_comments, comments_rev, pinned}` |
+| `artifacts` | list | `{slug, title, kind, mtime, bytes, version, problems, open_comments, comments_rev, pinned}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
-| `title` | str | the page's `<title>`, else the slug |
+| `title` | str | The page's `<title>` or the deck's title. Falls back to the slug. |
+| `kind` | str | `page` or `deck` |
 | `mtime` | timestamp | its newest file |
 | `bytes` | int | the assembled page's size (0 when it cannot be assembled) |
-| `version` | str | changes whenever anything the page shows does (its files, its data): poll this list and load the page again only when the shown one's version moved |
+| `version` | str | Changes when a displayed file changes, including deck images. Poll this list for version changes. |
 | `problems` | list of str | what the page lacks or wants from the network, an invalid `data.json`, a size over the limits: shown above the page |
 | `open_comments` | int | Number of open comment threads on the artifact |
 | `comments_rev` | str | revision of the comment threads. `""` when unavailable |
@@ -1208,12 +1235,12 @@ artifact that cannot be assembled is listed with why in `problems`, never droppi
 
 ### 10.8 `GET /app/v1/artifacts/<n>/page?slug=<slug>`
 
-The response has `{slug, title, version, problems, html, target, comments_rev, threads}`. The `target` is
+The response has `{slug, title, kind, version, problems, html, target, comments_rev, threads}`. The `target` is
 `notes/artifacts/<slug>/`, the value of `doc` on the comment route. `threads` use the same shape as document threads.
 `anchor` is null for a whole-artifact comment and holds the selected text and its context for a selection comment.
 `doc_changed` compares the saved version with the current artifact version.
 
-The `html` field holds a single self-contained document. Its scripts and styles
+The `html` field holds a single self-contained document. For `kind: "page"`, its scripts and styles
 are inlined, `data.json` is `window.SHAFT_DATA`, and its first element is a Content-Security-Policy `<meta>` that
 lets it load nothing (no network, no forms, no frames). It is the instance's code: the app shows it in a web view
 with no persistent storage and a rule list that blocks every load, loads it as a string with no base URL (never from
@@ -1224,6 +1251,10 @@ operator confirms the address (a script can make a navigation look like a tap). 
 `doc` `notes/artifacts/<slug>/`) has `anchor` null (the whole artifact) or that selection. A refresh
 that fails, or an open artifact gone from the list, is said above the page, which stays. `404 not_found` when there is no such artifact; `409 refused` for a bad slug or a page over the size limits;
 `400 bad_request` without `slug`.
+
+For `kind: "deck"`, the document carries the slide state and the supervisor runtime. Its policy permits only the
+runtime scripts by their hashes. A deck comment can also carry `slide`, `el` and `kind` in its anchor, alongside the
+object's words in `exact`. The [deck contract](decks.md) defines the runtime messages and object anchors.
 
 ### 10.9 `POST /app/v1/artifacts/<n>/pin`
 
@@ -1236,6 +1267,36 @@ opens it in its instance's chat (the chat already open when it is that instance'
 A pin whose artifact is gone (its folder deleted) is left out of the list but kept: an instance that writes it again
 has it pinned again. Pins of a paused instance are hidden with it. `404 not_found` when pinning an artifact that does not
 exist; `400 bad_request` for a bad slug or a `pinned` that is not a boolean.
+
+### 10.10 Read a deck and its images
+
+- `GET /app/v1/artifacts/<n>/deck?slug=<slug>` returns the [deck state](decks.md#how-it-is-shown). Each entry in
+  `images` holds its `sha`. Keep the frame open and send it the new state when the version moves.
+- `GET /app/v1/artifacts/<n>/deck/image?slug=<slug>&path=images/<file>` returns `{path, sha, data}`. The path
+  names a plain image file and `data` is its data URL.
+
+Both routes return JSON. `404 not_found` means the deck or image is absent. `409 refused` means the slug or
+requested file was refused. `400 bad_request` means a missing slug or a missing or invalid image path.
+
+### 10.11 Edit a deck and view its versions
+
+- `POST /app/v1/artifacts/<n>/deck` takes `{slug, base, slides?, order?, skipped?, title?}`. See the
+  [edit format](decks.md#editing) for the required base SHAs. A successful edit returns the new state, with any
+  markup cleaning problems. Stale bases return `409 changed` with the current state at `error.state`.
+- `GET …/deck/versions?slug=<slug>` returns `{versions: [{version, at, by, slides}]}`, newest first.
+  `slides` lists the ids whose files changed. The supervisor retains up to 100 versions and 200 MB per deck.
+- `GET …/deck/version?slug=<slug>&version=<version>` returns the saved state. Image entries include their data URLs.
+- `POST …/deck/restore` takes `{slug, version, slide?}` and returns the state after restoring the selected slide
+  or whole deck. The restore is an operator edit. A version outside retention returns `404 not_found`.
+
+### 10.12 Export to Google Slides
+
+- `GET /app/v1/artifacts/<n>/deck/google` returns `{accounts: [{alias, email, ready, why}]}`.
+  An account with the `drive.file` scope has `ready: true` and an empty `why`.
+- `POST …/deck/google` takes `{slug, account, title, data}`. `data` is the base64 PowerPoint file, and the
+  JSON body can be up to 100 MB. Google converts the upload to a presentation. The response is `{url}`.
+  A missing scope returns `409 refused` with the steps to add it and log in again.
+
 
 ## 11. Push
 
@@ -2406,7 +2467,9 @@ ETagged. It answers from the local store and never waits for the mailbox.
 ```json
 {"ready": true, "setting_up": false, "problem": null, "can_invite": true, "mailbox": "https://mailbox.example",
  "stopped": false, "contacts": [{
-   "id": "c1f0a2b3c4d5e6f7", "name": "Marco", "instance": "example", "card": "What the contact may know.",
+   "id": "c1f0a2b3c4d5e6f7", "name": "Marco", "instance": "example", "level": "approve",
+   "topics": [{"id": "3f1c9a2b", "name": "Business plan", "note": "We launch in spring.", "on": true, "documents": [
+     {"path": "plans/business-plan.md", "state": "current", "shared_at": "2026-12-10T10:00:00+01:00", "follow": false}]}],
    "side": "invited", "state": "compare", "code": "482913", "invite": null, "expires_at": "2026-12-11T10:00:00+01:00",
    "mailbox": "https://mailbox.example", "reason": null, "created_at": "2026-12-10T10:00:00+01:00"}]}
 ```
@@ -2437,26 +2500,59 @@ with a sentence to show; a mailbox that cannot be reached is `502 mailbox`.
 | Request | Body | Does |
 |---|---|---|
 | `setup` | none | installs the library in the background |
-| `invite` | `{name, instance, card?, from?}` | makes a link valid for 23 hours and 50 minutes to allow for clock skew. `from` (at most 60 characters) is how the link introduces this operator |
+| `invite` | `{name, instance, topics?, from?}` | makes a link valid for 23 hours and 50 minutes to allow for clock skew. `from` (at most 60 characters) is how the link introduces this operator |
 | `open` | `{link}` | reads a link without using it and adds `invitation: {from, mailbox}`. The server cleans `from` for display. It is an unverified name supplied by the link. |
-| `accept` | `{link, name, instance, card?}` | uses the link |
+| `accept` | `{link, name, instance, topics?}` | uses the link |
 | `stop` | `{stopped}` | holds or releases every contact |
 | `<id>/confirm` | `{same}` | the operator compared the code: true confirms, false ends the contact on both sides |
-| `<id>/edit` | `{name?, instance?, card?}` | |
+| `<id>/edit` | `{name?, instance?, level?}` | changing the instance switches off every topic that has a document |
 | `<id>/block`, `<id>/unblock` | none | only an active contact can be blocked |
 | `<id>/remove` | none | ends the channel on the mailbox and forgets the contact; an unreachable mailbox is retried in the background |
 
 While a contact is `invited`, `joining`, `compare` or `waiting`, the app reads `GET /contacts` every 3 seconds with its
 screen open. Such a read makes the server look at the mailbox in the background, at most every 3 seconds per contact.
 
-Names are 1 to 60 characters, a card at most 4,000. Links open as `https://<mailbox>/i#…` (a page with a button) or
+Names are 1 to 60 characters. Links open as `https://<mailbox>/i#…` (a page with a button) or
 `shaft://invite#…`, and can be pasted.
+
+### Topics
+
+What can be talked about with a contact is a list of topics, each its own for each contact. A contact with no topic on
+gets no draft: everything waits for the operator. A topic has a name, a note in the operator's words, and documents of the
+contact's instance (`notes/docs/`, Markdown). **The reader is given nothing else**, so a question outside the topics cannot
+be answered from what the instance knows; what is in a chosen document can be told to the contact.
+
+The server keeps its own copy of each document as the operator shared it. When the instance or the operator changes the
+document, the contact goes on getting the shared copy until the operator shares the new one, unless `follow` is true: then
+each new version is taken as it is, whoever wrote it.
+
+| Document `state` | Meaning |
+|---|---|
+| `current` | the shared copy is the document as it is now |
+| `changed` | the document changed since; the shared copy is still the one used (never with `follow`) |
+| `missing` | the document is gone; the shared copy is still the one used |
+
+| Request | Body | Does |
+|---|---|---|
+| `<id>/topics` | `{name, note?, on?, documents?: [{path, follow?}]}` | adds a topic; `invite` and `accept` take a list of the same |
+| `<id>/topics/<tid>` | `{name?, note?, on?, documents?}` | changes it; `documents` replaces the list, and a path kept in it keeps its shared copy |
+| `<id>/topics/<tid>/share` | `{path, sha}` | shares the document as it is now; `sha` is the version the operator looked at (§10.2), else `409 changed` |
+| `<id>/topics/<tid>/remove` | none | removes the topic and its copies |
+| `<id>/try` | `{text}` | asks the reader as if the contact had written `text`, without the earlier messages: adds `trial: {topic, text, why}`. Nothing is stored or sent; it counts as a reader call |
+
+`GET /app/v1/contacts/<id>/topics/<tid>/document?path=` returns `{path, text, shared_at, state, now}`: the copy the contact's
+replies draw on, and the document as it is now when it differs (else null).
+
+Limits: 12 topics a contact, names 1 to 60 characters and unique in the contact, notes at most 4,000 characters, 10 documents
+a topic, 100,000 characters of notes and documents on at once for a contact (`409 refused` says by how much). A document
+that holds one of the server's secrets is refused.
 
 ### Messages
 
 What a contact writes never reaches the instance by itself. The server asks a model for a reply in one call that has no
-tools, files, memory or network of its own (the **reader**): it gets fixed instructions, the contact's card and the
-messages the two sides really exchanged, and returns either a draft or "hold this for the operator". Texts, drafts and
+tools, files, memory or network of its own (the **reader**): it gets fixed instructions, the contact's topics that are on
+and the messages the two sides really exchanged, and returns either a draft on one of those topics or "hold this for the
+operator". Texts, drafts and
 the reader's errors stay in the operator's store (`.supervisor/contacts/`); no log, ledger, record or inbox of an instance
 holds them. The one exception is `pass`, one message at a time, pressed by the operator.
 
@@ -2465,10 +2561,10 @@ Each contact has a `level`, changed with `<id>/edit` `{level}`:
 | `level` | A draft from the reader |
 |---|---|
 | `approve` (initial) | waits for the operator |
-| `card` | is sent at once |
+| `topics` | is sent at once |
 
 A draft keeps the level it was made under. It is sent without a press only when that level and the contact's current one
-are both `card` and the card was not edited meanwhile; changing the level never releases a waiting draft. Every send checks again, at that moment, that the
+are both `topics` and neither the topics nor a document behind them changed meanwhile; changing the level never releases a waiting draft. Every send checks again, at that moment, that the
 contact is active, not blocked and not stopped, and the limits below.
 
 Limits per contact: 20 messages a day each way (`SHAFT_CONTACTS_PER_DAY`, the server's local day), 10 automatic replies in
@@ -2491,6 +2587,7 @@ page back. A message:
 | `state` | incoming: `new` (the reader has not answered yet), `drafted`, `held`, `answered`, `dismissed`, `unreadable`. Outgoing: `waiting` (a draft), `sending`, `sent` (in the mailbox), `received` (the other server's signed receipt), `unconfirmed` (7 days without one), `rejected`, `failed` |
 | `why` | a short fixed sentence for `held` and `failed`, else null. Never the model's own words |
 | `reply_to` | the incoming message a draft answers, or null |
+| `topic` | for a reader's draft, the name of the topic it was drawn from when it was made; else null |
 | `passed` | true once the operator passed an incoming message to the instance |
 
 ### `POST /app/v1/contacts/<id>/…`

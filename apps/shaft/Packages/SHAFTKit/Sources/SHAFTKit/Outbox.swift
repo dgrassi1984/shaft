@@ -25,6 +25,7 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
     public var mode: SendMode
     public var quotes: [Quote]
     public var retryOf: Int?
+    public var looking: DeckLooking? = nil
     /// The files, copied into the outbox's own storage (`Outbox.fileURL(of:in:)`).
     public var files: [DraftAttachment]
     public var created: Date
@@ -129,6 +130,7 @@ public final class Outbox {
                                 mode: message.mode,
                                 quotes: message.quotes, retryOf: message.retryOf, files: [], created: Date(),
                                 state: .sending, reason: nil)
+        entry.looking = message.looking
         do {
             try LocalFiles.checkInstance(instance)
             for file in message.files {
@@ -230,10 +232,11 @@ public final class Outbox {
             markNotSent(mid, reason: APIError.notPaired.message)
             return .failure(.notPaired)
         }
-        let message = OutgoingMessage(
+        var message = OutgoingMessage(
             mid: entry.mid, text: entry.text, mode: entry.mode, quotes: entry.quotes, retryOf: entry.retryOf,
             files: entry.files.map { OutgoingFile(name: $0.name, mimeType: $0.mimeType, fileURL: fileURL(of: $0, in: entry)) },
             cid: entry.cid)
+        message.looking = entry.looking
         do {
             let answer = try await sender.send(entry.instance, message)
             entries.removeAll { $0.mid == mid }

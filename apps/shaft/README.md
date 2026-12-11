@@ -133,7 +133,8 @@ python3 apps/shaft/DevServer/fixture_server.py act --dir /tmp/shaft-fixture --po
 Use one of the seeded names for `<name>`; `act` defaults to the first when the name is omitted.
 The fixture accepts each device's APNs topic unless `SHAFT_APNS_TOPIC` is set, which restricts registration to that topic.
 `serve` prints a pairing link; type or paste it into the app. `act` (with the same `--dir`, `--port` and `--simctl`)
-makes an instance send a message or a question (with its push), change its state, write a document, or have a chat
+makes an instance send a message or a question (with its push), change its state, write a document, pin a card in
+Main (`card <name> [id] [title] [body]`, the same id again replaces it), or have a chat
 past the 80-turn window (`long`). Settings writes stay in the fixture's own instance files. Service restarts change
 fake records only; no CLI or launchd runs. `act ... services busy "<name> replying"` makes the API refuse a restart
 and gives a scheduler drain that waiting line; `act ... services busy` clears it. `act ... services drain-end`
@@ -218,6 +219,9 @@ with the transition under way; read them, with the transitions' own times, on an
 /usr/bin/log show --last 1h --predicate 'subsystem == "SHAFT" AND (category == "Hitches" OR category == "Transitions")'
 ```
 
+`SHAFT_DEV_SAVE_DIR=<folder>` writes what an artifact's Download and a deck's Export make straight to that folder, with no
+save panel. The driver's `webjs <script>` step runs script in the window's web view (a window that is not in front gives
+its page no clicks).
 `SHAFT_DEV_FRAMES=<file>` adds a line per second of frames drawn and frames late (`Shared/Support/FrameMeter.swift`).
 
 A chat that opens blank until scrolled: run `DevServer/mac-feed-blank.drive` on that seed; its `feedgeom` lines log

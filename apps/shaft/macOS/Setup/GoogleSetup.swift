@@ -444,6 +444,11 @@ enum GoogleScopes {
         /// Required by the grant the wizard makes; the others serve later grants (mail drafts, calendar writes).
         let required: Bool
         var name: String { String(url.split(separator: "/").last ?? "") }
+        var purpose: String? {
+            guard name == "drive.file" else { return nil }
+            return String(localized: "Create presentations in your Drive. SHAFT sees only files it makes with this permission.",
+                          table: "Deck")
+        }
     }
 
     struct API: Equatable {
@@ -463,7 +468,8 @@ enum GoogleScopes {
             [Scope(url: "https://www.googleapis.com/auth/calendar.readonly", required: true),
              Scope(url: "https://www.googleapis.com/auth/calendar.events", required: false)]
         case .drive:
-            [Scope(url: "https://www.googleapis.com/auth/drive.readonly", required: true)]
+            [Scope(url: "https://www.googleapis.com/auth/drive.readonly", required: true),
+             Scope(url: "https://www.googleapis.com/auth/drive.file", required: false)]
         case .chat:
             [Scope(url: "https://www.googleapis.com/auth/chat.spaces.readonly", required: true),
              Scope(url: "https://www.googleapis.com/auth/chat.messages.readonly", required: true),

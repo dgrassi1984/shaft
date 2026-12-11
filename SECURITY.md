@@ -68,10 +68,12 @@ All Google credentials stay with the supervisor; the broker checks the grant on 
   involves other attendees, and every reply to an invitation, becomes a proposal that waits for your approval. For
   instances listed in `SHAFT_ACTION_INSTANCES`, an action you mark as over-reach also demotes that class of action to
   approval-only or refused until you restore it.
-- **Operator Drive:** read-only per account. The supervisor holds a whole-Drive read token. `own` reach covers files
+- **Operator Drive:** instance grants are read-only per account. The supervisor holds a whole-Drive read token. `own` reach covers files
   the account owns, its Shared Drives, and same-domain files only when Drive reports that the account can create
   Shared Drives. `--all` adds external shares. Content an instance reads goes to whichever model serves that call;
-  with a cloud model, it leaves your Mac.
+  with a cloud model, it leaves your Mac. The operator's Google Slides export uses `drive.file` to create one
+  presentation from a PowerPoint upload. The operator account's Google session permits that Drive create endpoint.
+  It refuses Drive updates, deletion and permission changes. The broker exposes no export tool.
 - **Operator Google Chat:** read-only per account, covering every conversation with no hide list. Every call checks
   the grant; messages and watch deliveries name their senders and mark their instructions as not the operator's.
   Colleagues' messages reach model providers and can carry injected instructions. Revoke deletes downloaded copies
@@ -127,7 +129,10 @@ or Tailscale Funnel.
   link inside its own frame, so it can show you another site there; what it holds is its instance's, which the
   instance could send anywhere itself.
 
-  The supervisor adds one script of its own to every artifact page (`artifacts.SELECTION_JS`): it reports the text you
+  [Slide decks](docs/decks.md) filter instance markup and CSS. Their sandbox also allows modals, and their policy
+  permits only the supervisor runtime script by hash.
+
+  On interactive pages, the supervisor also adds `artifacts.SELECTION_JS`. It reports the text you
   select there, and up to 32 characters around it, to the page around the frame (`postMessage`) or to the apps' handler,
   so you can comment on that text. It sends nothing else and receives nothing; the web UI takes such a report only from
   one of its artifact frames, and both check only its shape (three strings within a comment anchor's limits). The

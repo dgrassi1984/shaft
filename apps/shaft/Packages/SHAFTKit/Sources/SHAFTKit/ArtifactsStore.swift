@@ -5,6 +5,8 @@ import Observation
 public final class ArtifactsStore: CommentWriting {
     public private(set) var list: ArtifactsList?
     public private(set) var open: ArtifactPage?
+    public private(set) var deckState: DeckState?
+    public private(set) var deckHTMLVersion: String?
     public private(set) var error: APIError?
     /// Why what shows may be out of date: a refresh that failed, or the open artifact gone from the list. Never
     /// silent: the open page stays, with this above it.
@@ -14,11 +16,14 @@ public final class ArtifactsStore: CommentWriting {
     public let instance: String
     public var cid: String?
     @ObservationIgnored private var requestedSlug: String?
-    /// The page being fetched, so a poll never asks for it again while an answer is on its way (two answers could
-    /// land out of order: a late failure over a page already shown).
-    @ObservationIgnored private var loading: String?
-    /// Which fetch set `loading`: a cancelled fetch of the same slug (A → B → A) ending late never clears a newer one's.
-    @ObservationIgnored private var loadingTurn = 0
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var listTask: Task<Bool, Error>?
+    @ObservationIgnored private var pending: (entry: ArtifactEntry?, comments: Bool)?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var deckWriteInFlight = false
+    @ObservationIgnored private var deckWriteRevision = 0
+    @ObservationIgnored private var followTask: Task<Void, Never>?
+    @ObservationIgnored private var needsFollow = false
 
     public init(client: APIClient, instance: String, cid: String? = nil) {
         self.client = client
@@ -37,39 +42,124 @@ public final class ArtifactsStore: CommentWriting {
 
     public func load(_ slug: String) async {
         if requestedSlug != slug {
+            generation += 1
             requestedSlug = slug
             open = nil
+            deckState = nil
+            deckHTMLVersion = nil
             error = nil
-            stale = nil             // what was said of the artifact before (gone, not refreshed) is not this one's
+            stale = nil
+        } else if let loadTask {
+            await loadTask.value
+            return
         }
-        loadingTurn += 1
-        let turn = loadingTurn
-        loading = slug
-        defer { if loadingTurn == turn { loading = nil } }
+        await enqueue(entry: nil, comments: true)
+    }
+
+    private func enqueue(entry: ArtifactEntry?, comments: Bool) async {
+        guard !deckWriteInFlight || open == nil else { return }
+        pending = (entry, comments || pending?.comments == true)
+        if loadTask == nil {
+            loadTask = Task {
+                while let request = pending, let slug = requestedSlug {
+                    pending = nil
+                    await fetch(slug, generation: generation, entry: request.entry, comments: request.comments)
+                }
+                loadTask = nil
+            }
+        }
+        await loadTask?.value
+    }
+
+    private func fetch(_ slug: String, generation turn: Int, entry: ArtifactEntry?, comments: Bool) async {
         do {
-            let page = try await client.artifactPage(instance, slug: slug)
-            guard requestedSlug == slug, !Task.isCancelled else { return }
-            open = page
+            let page: ArtifactPage
+            var state = deckState
+            if var current = open, current.kind == "deck", entry?.kind != "page" {
+                // Threads are only available on the page route. Keep the original HTML for WebKit.
+                let response = comments ? try await client.artifactPage(instance, slug: slug) : nil
+                guard turn == generation else { return }
+                if let response, response.kind != "deck" {
+                    setPage(response)
+                    return
+                }
+                let listedVersion = entry?.version ?? current.version
+                let pageVersion = response?.version ?? current.version
+                if listedVersion != current.version || pageVersion != current.version {
+                    let updated = try await client.deck(instance, slug: slug)
+                    current.version = updated.version
+                    current.title = updated.title
+                    current.problems = updated.problems
+                    state = updated
+                }
+                if let response {
+                    current.threads = response.threads
+                    current.commentsRev = response.commentsRev
+                }
+                page = current
+            } else {
+                let response = try await client.artifactPage(instance, slug: slug)
+                guard turn == generation else { return }
+                setPage(response)
+                return
+            }
+            guard turn == generation else { return }
+            if deckState != state { deckState = state }
+            if open != page { open = page }
             error = nil
             stale = nil
         } catch {
-            guard requestedSlug == slug, !Task.isCancelled, let apiError = APIError.from(error) else { return }
+            guard turn == generation, let apiError = APIError.from(error) else { return }
             if open?.slug == slug {
-                stale = "Not refreshed: \(apiError.message)"      // the page shown stays, with why it may be old
+                stale = "Not refreshed: \(apiError.message)"
             } else {
                 self.error = apiError
             }
         }
     }
 
+    private func setPage(_ page: ArtifactPage) {
+        deckHTMLVersion = page.kind == "deck" ? page.version : nil
+        deckState = nil
+        if page.kind == "deck",
+           let start = page.html.range(of: #"<script type="application/json" id="shaft-deck">"#)?.upperBound,
+           let end = page.html.range(of: "</script>", range: start..<page.html.endIndex)?.lowerBound {
+            deckState = try? JSONDecoder().decode(DeckState.self, from: Data(page.html[start..<end].utf8))
+        }
+        if open != page { open = page }
+        error = nil
+        stale = nil
+    }
+
     public func close() {
+        generation += 1
+        pending = nil
         stale = nil
         requestedSlug = nil
         open = nil
+        deckState = nil
+        deckHTMLVersion = nil
         error = nil
     }
 
     public func follow() async {
+        needsFollow = true
+        if followTask == nil {
+            followTask = Task {
+                while needsFollow {
+                    needsFollow = false
+                    await followOnce()
+                }
+                followTask = nil
+            }
+        }
+        await followTask?.value
+    }
+
+    private func followOnce() async {
+        if let loadTask { await loadTask.value }
+        guard !deckWriteInFlight else { return }
+        let turn = generation
         if list == nil {
             await refresh()
             return
@@ -77,29 +167,108 @@ public final class ArtifactsStore: CommentWriting {
         do {
             try await refreshList()
         } catch {
-            if !Task.isCancelled, let apiError = APIError.from(error) { stale = "Not refreshed: \(apiError.message)" }
+            if turn == generation, let apiError = APIError.from(error) { stale = "Not refreshed: \(apiError.message)" }
+            return
+        }
+        guard turn == generation, loadTask == nil, let slug = requestedSlug else { return }
+        guard let entry = list?.artifacts.first(where: { $0.slug == slug }) else {
+            stale = open == nil ? "This artifact is not there any more."
+                : "This artifact is not there any more: what shows is its last version."
             return
         }
         guard let page = open else {
+            await load(slug)
+            return
+        }
+        let comments = entry.commentsRev != page.commentsRev
+        let edited = entry.version != page.version
+        if edited || comments || entry.kind != page.kind {
+            // The thread's doc_changed flag is relative to the version returned by the page route.
+            await enqueue(entry: entry, comments: comments || (edited && !page.threads.isEmpty))
+        } else {
             stale = nil
-            // An artifact asked for that did not load (offline, a 500): try it again while it is listed, never leave it
-            // blank for good; one gone from the list is said, not asked for every 3 s.
-            if let slug = requestedSlug, loading == nil {
-                if list?.artifacts.contains(where: { $0.slug == slug }) == true {
-                    await load(slug)
-                } else {
-                    stale = "This artifact is not there any more."
-                }
+        }
+    }
+
+    public func deckImage(slug: String, path: String) async throws -> DeckImage {
+        try await client.deckImage(instance, slug: slug, path: path)
+    }
+
+    public func editDeck(slug: String, edit: DeckEdit) async throws -> DeckState {
+        try await writeDeck(slug: slug) { try await client.editDeck(instance, slug: slug, edit: edit) }
+    }
+
+    public func deckVersions(slug: String) async throws -> [DeckVersion] {
+        try await client.deckVersions(instance, slug: slug)
+    }
+
+    public func deckVersion(slug: String, version: String) async throws -> DeckState {
+        try await client.deckVersion(instance, slug: slug, version: version)
+    }
+
+    public func restoreDeck(slug: String, version: String, slide: String?) async throws -> DeckState {
+        try await restoreDeck(slug: slug, version: version, slide: slide, live: nil)
+    }
+
+    public func restoreDeck(slug: String, version: String, slide: String?, live: String?) async throws -> DeckState {
+        try await writeDeck(slug: slug) {
+            try await client.restoreDeck(instance, slug: slug, version: version, slide: slide, live: live)
+        }
+    }
+
+    public func deckGoogleAccounts() async throws -> [DeckGoogleAccount] {
+        try await client.deckGoogleAccounts(instance)
+    }
+
+    public func exportDeckToGoogle(slug: String, account: String, title: String, data: Data) async throws -> URL {
+        try await client.exportDeckToGoogle(instance, slug: slug, account: account, title: title, data: data)
+    }
+
+    private func writeDeck(slug: String, action: () async throws -> DeckState) async throws -> DeckState {
+        guard open?.slug == slug, open?.kind == "deck", !deckWriteInFlight else { throw CancellationError() }
+        deckWriteInFlight = true
+        deckWriteRevision += 1
+        generation += 1
+        pending = nil
+        let turn = generation
+        defer {
+            deckWriteRevision += 1
+            deckWriteInFlight = false
+        }
+        do {
+            let state = try await action()
+            if turn == generation { adopt(state) }
+            return state
+        } catch {
+            if turn == generation, case .server(409, let refusal)? = error as? APIError,
+               refusal.code == "changed", let state = refusal.state {
+                adopt(state)
             }
-            return
+            throw error
         }
-        guard let entry = list?.artifacts.first(where: { $0.slug == page.slug }) else {
-            stale = "This artifact is not there any more: what shows is its last version."
-            return
-        }
+    }
+
+    private func adopt(_ state: DeckState) {
+        guard var page = open, page.slug == state.slug else { return }
+        // Keep the loaded document and its threads. Polls now compare against the version just written.
+        page.version = state.version
+        page.title = state.title
+        page.problems = state.problems
+        deckState = state
+        open = page
+        error = nil
         stale = nil
-        // A new version, or its comments changed (the instance answered one without touching the page)
-        if entry.version != page.version || entry.commentsRev != page.commentsRev { await load(page.slug) }
+    }
+
+    public func downloadHTML(slug: String) async -> String? {
+        guard let page = open, page.slug == slug else { return nil }
+        guard page.kind == "deck", page.version != deckHTMLVersion else { return page.html }
+        do {
+            return try await client.artifactPage(instance, slug: slug).html
+        } catch {
+            if open?.slug == slug, let apiError = APIError.from(error) { self.error = apiError }
+            return nil
+        }
     }
 
     // MARK: Comments (§10.6, on the whole artifact)
@@ -147,24 +316,32 @@ public final class ArtifactsStore: CommentWriting {
     /// A comment write, then the open page (its threads) and the list (its count) read again. A failed write says
     /// why in `error` and leaves the page as it is.
     private func write(_ action: @escaping @MainActor () async throws -> Void) async -> Bool {
+        let turn = generation
         do {
             try await action()
         } catch {
-            if let apiError = APIError.from(error) { self.error = apiError }
+            if turn == generation, let apiError = APIError.from(error) { self.error = apiError }
             return false
         }
-        error = nil
-        if let slug = open?.slug, let page = try? await client.artifactPage(instance, slug: slug),
-           requestedSlug == slug {
-            open = page
+        if turn == generation {
+            error = nil
+            if open != nil { await enqueue(entry: nil, comments: true) }
         }
         try? await refreshList()
         return true
     }
 
     private func refreshList() async throws {
-        let updated = try await client.artifacts(instance)
-        try Task.checkCancellation()
-        if list != updated { list = updated }
+        if listTask == nil {
+            listTask = Task {
+                defer { listTask = nil }
+                let revision = deckWriteRevision
+                let updated = try await client.artifacts(instance)
+                guard revision == deckWriteRevision else { return false }
+                if list != updated { list = updated }
+                return true
+            }
+        }
+        if try await listTask?.value == false { throw CancellationError() }
     }
 }

@@ -14,6 +14,7 @@ HARNESS = r'''
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
 const handlers = {}, ids = {}, queries = {};
 let childReads = 0;
+const storage = new Map();
 class Node {
   constructor(key, classes = '', version = '') {
     this.dataset = key ? {k: key} : {}; this.className = classes; this.version = version;
@@ -37,19 +38,28 @@ class Node {
   }
   insertBefore(n, c) { n.remove(); const i = c ? this.nodes.indexOf(c) : this.nodes.length; this.nodes.splice(i, 0, n); n.parentNode = this; }
   appendChild(n) { this.insertBefore(n, null); if (n.id) ids[n.id] = n; }
-  remove() { if (this.parentNode) this.parentNode.nodes.splice(this.parentNode.nodes.indexOf(this), 1); this.parentNode = null; if (this.id) delete ids[this.id]; }
+  remove() {
+    if (this.classList.contains('pinned-card') && this.contains(document.activeElement)) document.activeElement = document.body;
+    if (this.parentNode) this.parentNode.nodes.splice(this.parentNode.nodes.indexOf(this), 1); this.parentNode = null; if (this.id) delete ids[this.id]; }
   replaceWith(n) { this.parentNode.insertBefore(n, this); this.remove(); }
   addEventListener() {}
   setAttribute(k, v) { this[k] = v; }
   getAttribute(k) { return this[k] || null; }
-  contains(n) { return this.parts.includes(n) || this.nodes.includes(n); }
+  hasAttribute(k) { return this[k] !== undefined; }
+  contains(n) { return this.parts.includes(n) || this.nodes.some(child => child === n || child.contains(n)); }
   matches(s) { return s === 'img' ? this.tag === 'img' : s === '[data-scroll]' ? !!this.scrollBox
-    : s === 'button, a[href], summary' ? this.kind === 'control' : false; }
-  closest(s) { return s === '[data-scroll]' ? this.box || null : s === '[data-follow]' ? this.feed || null : null; }
+    : s.startsWith('button, a[href], summary') ? this.kind === 'control' : false; }
+  closest(s) { return s === '[data-scroll]' ? this.box || null : s === '[data-follow]' ? this.feed || null
+    : s === '.chat' ? this.chat || null : null; }
   focus() { document.activeElement = this; }
   getClientRects() { return [1]; }
   getBoundingClientRect() { return {top: this.top || 0, bottom: 300}; }
   querySelectorAll(s) {
+    if (s === '[data-card-slot]') return this.nodes.filter(n => n.hasAttribute('data-card-slot'));
+    if (s === '[data-card-chat]') return this.nodes.filter(n => n.dataset.cardChat);
+    if (s === '[data-card-chip]') return this.nodes.filter(n => n.dataset.cardChip);
+    if (s === '[data-card-id]') return this.nodes.filter(n => n.dataset.cardId);
+    if (s === '.card-dot') return this.nodes.filter(n => n.className === 'card-dot');
     if (s === 'form[data-answer]') return this.nodes.filter(n => n.kind === 'answer');
     if (s === '.turn[data-k]') return this.nodes.filter(n => n.dataset.k && n.classList.contains('turn'));
     if (s === '.sending') return this.nodes.filter(n => n.classList.contains('sending'));
@@ -57,7 +67,8 @@ class Node {
       (s.includes(':not') ? !n.open : s.includes('[open]') ? n.open : true));
     if (s === '[data-scroll-key]') return this.parts.filter(n => n.dataset.scrollKey);
     if (s === '.elapsed[data-since]') return this.parts.filter(n => n.dataset.since);
-    if (s === 'button, a[href], summary') return this.parts.filter(n => n.kind === 'control');
+    if (s.startsWith('button, a[href], summary')) return [...this.parts.filter(n => n.kind === 'control'),
+      ...this.nodes.flatMap(n => n.querySelectorAll(s))];
     if (s === '[data-poll]') return this.parts.filter(n => n.dataset.poll);
     return [];
   }
@@ -72,6 +83,7 @@ const window = {addEventListener() {}, getSelection: () => null, innerHeight: 30
 let response = {status: 200, body: 'new'}, error = null, parsed = [];
 const context = {document, window, navigator: {onLine: true}, console, URL, AbortController,
   CustomEvent: class {constructor(type, options) {this.type = type; Object.assign(this, options);}},
+  localStorage: {getItem: k => storage.get(k) || null, setItem: (k, v) => storage.set(k, v)},
   setTimeout: () => 1, clearTimeout() {}, setInterval() {},
   DOMParser: class {parseFromString() { return {body: {children: parsed, textContent: 'server error'}}; }},
   fetch: async () => {if (error) throw Error(error); return {status: response.status, ok: response.status === 200,
@@ -209,6 +221,81 @@ assert.equal(p.dataset.last, undefined, 'and the next refresh brings it, once th
 window.getSelection = () => null; parsed = [turn('a1', 'changed'), turn('a2', 'new')];
 await p._tick();
 assert.notEqual(p.children[0], selected); assert.equal(p.dataset.last, 'new');
+''')
+
+    def test_pinned_card_stays_open_during_a_feed_refresh(self):
+        self.run_js(r'''
+const feed = panel(), chat = new Node(), slot = new Node();
+feed.chat = chat; feed.dataset.keyed = '1'; feed.dataset.follow = '1';
+slot.setAttribute('data-card-slot', ''); chat.appendChild(slot); chat.appendChild(feed);
+let wide = true;
+window.matchMedia = () => ({matches: wide});
+function fragment(rev, extra = false) {
+  const pins = new Node(), row = new Node('pinned-chips', 'pinned-card-chips', rev);
+  pins.setAttribute('data-card-slot', '');
+  row.dataset.cardChat = 'web-example';
+  pins.appendChild(row);
+  function card(id) {
+    const chip = new Node(), dot = new Node(null, 'card-dot');
+    Object.assign(chip.dataset, {cardChip: id, cardRev: rev});
+    chip.appendChild(dot); row.appendChild(chip);
+    const card = new Node(id, 'pinned-card', rev);
+    Object.assign(card.dataset, {cardId: id, cardRev: rev}); card.hidden = true;
+    const body = part('scroll', {scrollKey:'card-body'}), selected = part('text', {}), control = part('control', {focus: 'reply-' + id});
+    body.scrollLeft = 0; card.parts = [body, selected, control];
+    pins.appendChild(card);
+    return {card, body, selected, control, dot};
+  }
+  const main = card('first'), other = extra ? card('second') : null;
+  parsed = [pins, turn('a1', rev)];
+  return {main, other};
+}
+poll(feed);
+const original = fragment('1').main;
+await feed._tick();
+assert.equal(original.card.hidden, false);
+original.body.scrollTop = 90; original.body.scrollLeft = 12;
+document.activeElement = original.control;
+window.getSelection = () => ({isCollapsed: false, rangeCount: 1,
+  getRangeAt: () => ({commonAncestorContainer: original.selected})});
+response.body = 'new card and edit';
+const {other} = fragment('2', true);
+await feed._tick();
+assert.equal(feed.children[0].version, '2');
+assert.equal(slot.children[1], original.card);
+assert.equal(original.card.hidden, false);
+assert.equal(original.body.scrollTop, 90);
+assert.equal(document.activeElement, original.control);
+assert.equal(other.card.hidden, true);
+assert.equal(other.dot.hidden, false);
+assert.equal(feed.dataset.last, undefined);
+window.getSelection = () => null;
+const {main} = fragment('2', true);
+await feed._tick();
+assert.equal(slot.children[1], main.card);
+assert.equal(main.card.hidden, false);
+assert.equal(main.body.scrollTop, 90);
+assert.equal(main.body.scrollLeft, 12);
+assert.equal(document.activeElement, main.control);
+assert.equal(slot.children[0].children[0].children[0].hidden, true);
+// The browser restores the open card even on a narrow window.
+const restored = new Node(); restored.setAttribute('data-card-slot', '');
+slot.remove(); chat.insertBefore(restored, feed);
+wide = false;
+response.body = 'new page';
+const again = fragment('2', true);
+await feed._tick();
+assert.equal(again.main.card.hidden, false);
+assert.equal(again.other.card.hidden, true);
+// A different chat opens folded on a narrow window.
+response.body = 'different chat';
+const newChat = fragment('1').main;
+parsed[0].children[0].dataset.cardChat = 'web-other';
+parsed[0].children[0].dataset.k = 'pinned-chips-other';
+newChat.card.dataset.k = 'other-first';
+await feed._tick();
+assert.equal(newChat.card.hidden, true);
+assert.equal(newChat.dot.hidden, false);
 ''')
 
     def test_the_live_activity_keeps_its_place_and_follows_its_end(self):

@@ -105,6 +105,12 @@ struct UserItemView: View {
         ChipColumn {
             VStack(alignment: .trailing, spacing: Design.Space.s4) {
                 VStack(alignment: .leading, spacing: Design.Space.inTurn) {
+                    if let looking = turn.looking {
+                        ForEach(Array(looking.contexts.enumerated()), id: \.offset) { _, context in
+                            Label(context.turnLabel, systemImage: "rectangle.on.rectangle")
+                                .font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                        }
+                    }
                     if !turn.text.isEmpty { MessageOperatorText(text: turn.text) }
                     AttachmentsView(attachments: turn.attachments)
                     ChipRow(edits: turn.edits, deleted: turn.deleted, comments: turn.comments, feedback: turn.feedback)

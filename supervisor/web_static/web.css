@@ -388,7 +388,38 @@ main:has(> .chatgrid) { display: flex; flex-direction: column; height: 100vh; pa
 .chatgrid.hidedocs { grid-template-columns: minmax(0, 1fr); }
 .chatgrid.hidedocs > aside.docs { display: none; }
 .chatpage { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-.chatpage > .chat { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-bottom: .4rem; }
+.chatpage > .chat { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; margin-bottom: .4rem; }
+.chat-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+[data-card-slot] { display: contents; }
+.pinned-card-chips, .pinned-card { width: 100%; max-width: var(--col); margin-inline: auto; }
+.pinned-card-chips { display: flex; flex: none; gap: .35rem; overflow-x: auto; padding: .25rem; }
+.pinned-card-chips button { display: inline-flex; align-items: center; gap: .3rem; flex: none;
+                            border-radius: 999px; white-space: nowrap; }
+.pinned-card-chips button[aria-expanded="true"] { border-color: var(--accent); }
+.card-dot { color: var(--accent); font-size: .65em; }
+.pinned-card { display: flex; flex: none; flex-direction: column; max-height: 40%; margin-bottom: .4rem;
+               min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.pinned-card[hidden] { display: none; }
+.pinned-card > header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+                       padding: 0 .45rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.pinned-card-title { min-width: 0; padding: .3rem .25rem; }
+.pinned-card-title time { font-size: .8rem; color: var(--dim); }
+.pinned-card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
+.pinned-card-actions :is(button, a), .pinned-card-chips button, .chathead .menubody .closed-cards button, #toast button {
+  min-height: 44px; min-width: 44px;
+}
+.pinned-card-actions :is(button, a) { border: 0; background: none; color: var(--dim); font-size: .88rem; text-decoration: none; }
+@media (hover: hover) and (pointer: fine) {      /* a mouse needs no finger's target */
+  .pinned-card-actions :is(button, a), .pinned-card-chips button { min-height: 32px; min-width: 32px; }
+  .pinned-card-actions :is(button, a):hover { color: var(--text); }
+}
+.pinned-card-actions a { display: inline-flex; align-items: center; justify-content: center; }
+.pinned-card-body { min-height: 0; overflow: auto; padding: .3rem .7rem; }
+.pinned-card-body table { min-width: max-content; }
+#toast button { pointer-events: auto; }
+:is(.pinned-card, .pinned-card-chips, .closed-cards, #toast) :is(button, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px;
+}
 .chatpage > form.composer { position: static; margin: 0; padding: 0; }
 .chatpage .ended { border-top: 1px dashed var(--line); padding-top: .4rem; }
 .earlier { border-top: 1px solid var(--line); margin-top: .5rem; padding-top: .4rem; font-size: .88rem; max-height: 14rem;
@@ -664,6 +695,8 @@ article.thread.active { border-left-color: var(--accent); background: color-mix(
 article.thread.detached q, article.thread.ambiguous q { color: var(--dim); }
 details.threads q { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical;
                     overflow: hidden; margin: .15rem 0; font-style: italic; }
+details.threads .deck-thread-quote { display: block; max-width: 100%; margin: .2rem 0; text-align: start;
+  overflow-wrap: anywhere; }
 .post { margin: .25rem 0; }                     /* not a grid: its Edit/Delete/Send buttons stay inline */
 .post .who { margin-bottom: .1rem; }
 .post p { margin: 0; }
@@ -1251,6 +1284,19 @@ details.pendingnotes > summary { display: inline-flex; padding: 0; border: 0; ba
 /* An instance's artifact (artifacts.py): its page in a sandboxed frame, as tall as the window allows */
 iframe.artifact { display: block; width: 100%; height: calc(100dvh - 12rem); min-height: 24rem; margin-top: .5rem;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+[data-art-frame]:has(iframe[data-art-kind="deck"]), .artstage:has(iframe[data-deck-preview]) { container-type: inline-size; }
+/* A slide as wide as the frame, with the thumbnails and the bar under it: never past the window's end */
+iframe.artifact[data-art-kind="deck"] { height: min(calc(56.25cqw + 13rem), calc(100dvh - 17rem)); min-height: 22rem; }
+[data-art-frame]:has(iframe[hidden]), .artstage:has(iframe[data-art-kind="deck"]) [data-html-download] { display: none; }
+/* A deck presents from its own bar, which is its full screen, and leaves it the same way: nothing around the slide */
+.artstage:has(iframe[data-art-kind="deck"]) [data-fullscreen], .artstage.is-full:has(iframe[data-art-kind="deck"]) .artbar { display: none; }
+.artstage.is-full:has(iframe[data-art-kind="deck"]) { padding: 0; background: #000; }
+.artstage.is-full iframe.artifact[data-art-kind="deck"] { border: 0; border-radius: 0; }
+/* The speaker's window (?presenter=1): the notes fill it */
+html.deckpresenter { overflow: hidden; }
+html.deckpresenter .artstage { position: fixed; inset: 0; z-index: 60; background: var(--bg); }
+html.deckpresenter .artstage .artbar { display: none; }
+html.deckpresenter iframe.artifact[data-art-kind="deck"] { height: 100dvh; margin: 0; border: 0; border-radius: 0; }
 .drawerswitch { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; margin-bottom: .6rem; }
 .drawerswitch .closedocs { margin-left: auto; }
 .drawerswitch [aria-pressed="true"] { border-color: var(--accent); background: var(--hover); }
@@ -1271,6 +1317,18 @@ iframe.artifact { display: block; width: 100%; height: calc(100dvh - 12rem); min
 .artstage.is-full > [data-poll] { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .artstage.is-full iframe.artifact { flex: 1; height: auto; min-height: 0; margin: 0; }
 html.artfull { overflow: hidden; }
+.deck-dialog { box-sizing: border-box; width: min(36rem, calc(100vw - 2rem)); max-height: 85dvh;
+  padding: 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); }
+.deck-dialog::backdrop { background: #0008; }
+.deck-dialog h2 { margin: 0 0 .5rem; }
+.deck-dialog [role="status"]:empty { display: none; }
+.deck-dialog div { display: grid; gap: .4rem; margin-bottom: .6rem; justify-items: start; }
+.deck-dialog li { margin-block: .4rem; overflow-wrap: anywhere; }
+.deck-version-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .5rem 0; }
+.deck-version-bar p { flex-basis: 100%; margin: 0; }
+.deck-looking:not([hidden]) { display: flex; align-items: center; gap: .35rem; align-self: start;
+  width: fit-content; max-width: 100%; margin-bottom: .25rem; padding-left: .5rem; color: var(--dim);
+  border: 1px solid var(--line); border-radius: 8px; font-size: .85rem; overflow-wrap: anywhere; }
 
 /* Access › Model usage */
 .usage-panel { container: usage / inline-size; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

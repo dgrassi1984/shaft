@@ -646,6 +646,49 @@ class ChatRoutesCase(WebTest):
         return chat
 
 
+class PinnedCardRoutesTest(ChatRoutesCase):
+    def test_card_markup_in_main_and_ended_thread(self):
+        from supervisor import pinned_cards
+        body = "<script>alert(1)</script> [unsafe](javascript:alert(1))"
+        main = self.main_with([])
+        root = self.inst / "wisp"
+        for path in (".git", "shaft", "notes/artifacts/example", "notes/docs"):
+            (root / path).mkdir(parents=True)
+        (root / "notes/docs/example.md").write_text("Example")
+        pinned_cards.pin("wisp", main["id"], "plan", "Example <tag>", body, "notes/artifacts/example")
+        pinned_cards.pin("wisp", main["id"], "old", "Earlier step", "Done.")
+        pinned_cards.close("wisp", main["id"], "old", "operator")
+        page = self.req("/i/wisp/chat", cookie=self.cookie).body
+        fragment = self.req("/fragment/chat/wisp", cookie=self.cookie).body
+        self.assertIn(b'data-card-slot', page)
+        self.assertIn(b"Reopen Earlier step", page)
+        self.assertIn(b'Example &lt;tag&gt;', fragment)
+        self.assertIn(b'<p>&lt;script&gt;alert(1)&lt;/script&gt; unsafe</p>', fragment)
+        self.assertNotIn(b'href="javascript:', fragment)
+        self.assertIn(b'href="?art=example" data-open-artifact="example"', fragment)
+        self.assertNotIn(b' style=', fragment)
+        self.assertNotIn(b'<script>', fragment)
+        self.assertIn(b'data-card-reply', fragment)
+        path = "/chat/wisp/card"
+        headers = {"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(self.cookie),
+                   "content-type": "application/x-www-form-urlencoded"}
+        response = self.req(path, "POST", cookie=self.cookie, headers=headers,
+                            body=b"cid=from&id=plan&op=close")
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(pinned_cards.active("wisp", main["id"]), [])
+        response = self.req(path, "POST", cookie=self.cookie, headers=headers,
+                            body=b"cid=from&id=plan&op=reopen")
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(pinned_cards.active("wisp", main["id"])[0]["id"], "plan")
+        thread = self.chat_with([], state="ended")
+        pinned_cards.pin("wisp", thread["id"], "plan", "Read only", "Step", "notes/docs/example.md")
+        ended = self.req(f"/fragment/chat/wisp?id={thread['id']}", cookie=self.cookie).body
+        self.assertIn(b"Read only", ended)
+        self.assertIn(b'data-open-doc="example.md"', ended)
+        self.assertNotIn(b'data-card-reply', ended)
+        self.assertNotIn(b'data-card-op', ended)
+
+
 class ChatRoutesTest(ChatRoutesCase):
     def test_the_send_route_takes_multipart_with_the_page_token_only(self):
         body, ctype = b"--B\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nhi\r\n--B--\r\n", "multipart/form-data; boundary=B"
