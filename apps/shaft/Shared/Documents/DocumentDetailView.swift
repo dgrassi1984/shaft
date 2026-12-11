@@ -49,6 +49,16 @@ struct DocumentDetailView: View {
     @State private var popoutDeleted = false
     #endif
 
+    /// A Mac window of its own also says whose document it is.
+    private var title: String {
+        let name = (path as NSString).lastPathComponent
+        #if os(macOS)
+        return popout ? "\(name) · \(docs.instance)" : name
+        #else
+        return name
+        #endif
+    }
+
     private var doc: DocumentDetail? { docs.open?.path == path ? docs.open : nil }
     private var canEdit: Bool { !actions.archived && doc != nil }
 
@@ -122,7 +132,7 @@ struct DocumentDetailView: View {
                 }
             }
         }
-        .navigationTitle((path as NSString).lastPathComponent)
+        .navigationTitle(title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -308,6 +318,7 @@ struct DocumentDetailView: View {
     private func suggestionActions(_ count: Int, first: SuggestionItem, applicable: [SuggestionItem],
                                    proxy: ScrollViewProxy) -> some View {
         Text(count == 1 ? "1 suggestion" : "\(count) suggestions").font(.subheadline)
+            .foregroundStyle(Color.textPrimary)
         Button("Go to first") {
             if !showResolved, let thread = doc?.threads.first(where: { $0.posts.contains { $0.pid == first.pid } }),
                thread.state != "open" {
@@ -321,12 +332,14 @@ struct DocumentDetailView: View {
                 scrollToSuggestion(first, proxy: proxy)
             }
         }
+        .buttonStyle(.bordered).controlSize(.small)
         .accessibilityLabel("Go to first suggestion")
         if !actions.archived && applicable.count >= 2 {
             Button("Accept all") {
                 accepting = applicable
                 confirmAcceptAll = true
             }
+            .buttonStyle(.bordered).controlSize(.small)
             .disabled(docs.loading)
         }
     }

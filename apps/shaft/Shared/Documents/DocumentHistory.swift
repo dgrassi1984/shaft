@@ -87,6 +87,9 @@ struct DocumentHistory: View {
             }
         }
         .sheetFrame()
+        #if os(macOS)
+        .frame(minWidth: 620, minHeight: 640)               // the version's text under the list, not a few lines of it
+        #endif
         .interactiveDismissDisabled(restoring)
         .confirmationDialog("Restore this version?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Restore this version", role: .destructive) { restore() }

@@ -296,7 +296,7 @@ private struct SuggestionCard: View {
         if suggestion.applies {
             Button("Accept") { decide(.accept) }.compactPrimary()
         }
-        Button("Reject") { decide(.reject) }
+        Button("Reject") { decide(.reject) }.buttonStyle(.bordered).controlSize(.small)
     }
 
     private func decide(_ action: SuggestionAction) {

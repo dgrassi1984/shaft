@@ -56,7 +56,6 @@ struct DocumentWindow: View {
             .environment(docs)
             .environment(saver)
             .documentSaver(saver)
-            .navigationTitle("\((ref.path as NSString).lastPathComponent) · \(ref.instance)")
             .popoutFullScreen()
     }
 }
