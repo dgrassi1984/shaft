@@ -26,7 +26,7 @@ import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import actions, autonomy, core, evolution, finetune, gate, messages, metrics, mind, runner, surprise, version
+from . import actions, autonomy, core, evolution, finetune, gate, messages, metrics, mind, runner, surprise, update_retry, version
 from .core import say as core_say
 from .core import (jsonl_lines, DEFAULT_INSTANCE, HOME, PYTHON, INSTANCES, MIND_PATHS, add_all_but_mind, NAME_RE, PROJECT, SUP_DIR, TEMPLATE, commit_state,
                    git, git_wt, instance_config, instance_names, instance_root, journal_entries, journal_note, log, paused,
@@ -339,13 +339,20 @@ def cmd_update(names: list[str]) -> int:
 
     A busy instance's update is queued, not refused: the scheduler runs it the moment the instance is idle,
     before its next wake (autonomy.update_jobs). Retrying by hand lost the race to the next cycle, which starts
-    as soon as the last one ends (2026-10-25). Every outcome is also logged, since a queued run has no terminal."""
+    as soon as the last one ends (2026-10-25). Every outcome is also logged, since a queued run has no terminal.
+
+    A merge no check of which failed, but one ran out of time, is rolled back and tried again by the scheduler later,
+    with more time at each try, update_retry.TRIES in all: under a heavy load an instance's own tests took
+    over three times their usual time and it stayed on the old template (2026-12-11)."""
     worst = 0
     for name in names:
         root = instance_root(name)
         try:
             with run_lock(name, wait=False, kind="update"):
                 set_update_queued(name, False)   # it runs now, whatever comes of it: never retried in a loop
+                template = git_wt(root, "rev-parse", "template").stdout.strip()
+                late = update_retry.late(name, template)   # tries of this merge that ran out of time
+                update_retry.forget(name)
                 runner._commit_outside_config(name, root, [])
                 runner._commit_outside_drive(name, root)
                 dirty = git_wt(root, "status", "--porcelain", "--untracked-files=no").stdout.rstrip()
@@ -376,7 +383,7 @@ def cmd_update(names: list[str]) -> int:
                     print(f"{name}: already up to date")
                     continue
                 runner.end_warm(name)   # a quiet voice session's process runs the old code: ended (it holds no lock)
-                ok, test_log = gate.run_tests(root, HOME)
+                ok, test_log = gate.run_tests(root, HOME, **({"patience": late + 1} if late else {}))
                 if getattr(test_log, "refused", False):
                     from .runner import RunRefused, _refused
                     # HEAD is approved code at the next launch. Uncommit the untested merge, keeping its files.
@@ -427,6 +434,12 @@ def cmd_update(names: list[str]) -> int:
                               f"({git_wt(root, 'rev-parse', '--short', 'HEAD').stdout.strip()}); undo it with "
                               f"`git -C {root} reset --keep {before[:12]}` once the change is saved.\n"
                               f"git said: {undo.stderr.strip()}\n{detail}")
+                    elif getattr(test_log, "late", False) and late + 1 < update_retry.TRIES \
+                            and autonomy.scheduler_installed():
+                        at = datetime.fromtimestamp(update_retry.wait(name, template, late + 1))
+                        _said(f"{name}: {diagnosis}no check failed. The template merge is rolled back, and the "
+                              f"scheduler tries it again at {at:%H:%M} with more time (try {late + 2} of {update_retry.TRIES})")
+                        continue
                     else:
                         _said(f"{name}: {diagnosis}merged template failed the gate; rolled back:\n{detail}")
                     worst = 1
@@ -520,9 +533,10 @@ def cmd_status(names: list[str]) -> int:
         convs = runner.open_conversations(name)
         from .core import disabled_tools
         tools_off = disabled_tools(name)
-        queued = update_queued(name)
+        queued, retry = update_queued(name), (update_retry.read(name) or {}).get("at")
         flags = [f for f, on in (("paused", paused(name)), ("busy", is_busy(name)),
                                  (f"update queued since {(queued or '')[11:16]}", queued),
+                                 (f"update tried again at {datetime.fromtimestamp(retry or 0):%H:%M}", retry),
                                  (f"{len(convs)} conversation(s) open", convs)) if on]
         print(f"\n■ {name}{' (' + ', '.join(flags) + ')' if flags else ''}  ·  branch instance/{name}")
         print(f"  journal     {len(entries)} entries · self-model last changed {last_self}")

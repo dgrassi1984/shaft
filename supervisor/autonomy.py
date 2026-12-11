@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import gate, localmodel
+from . import gate, localmodel, update_retry
 from .core import (CYCLE_TIMEOUT_S, INSTANCES, PROJECT, PYTHON, SLEEP_TIMEOUT_S, SUP_DIR, instance_config,
                    instance_names, knob, list_beneath, log, paused, positive_int, say, set_update_queued, update_queued)
 from .runner import Busy, is_busy, run_agent
@@ -531,10 +531,13 @@ def updating(name: str, children: dict) -> bool:
     return f"update {name}" in children or update_queued(name) is not None
 
 
-def update_ended(name: str, returncode: int) -> None:
+def update_ended(name: str, returncode: int, request: str | None = None) -> None:
     """A queued update dequeues itself once it holds the lock, and re-queues itself when it finds the instance busy
-    (exit 0). One that failed before either is dropped, not retried every tick while it holds the wakes back."""
-    if returncode != 0 and update_queued(name) is not None:
+    (exit 0). One that failed before either is dropped, not retried every tick while it holds the wakes back. A request
+    made while it ran (not `request`, the one it was started for) is another update, and stays: a deploy's was dropped
+    with the failure of the one before it, and the instance stayed on the old template (2026-12-11)."""
+    queued = update_queued(name)
+    if returncode != 0 and queued is not None and request in (None, queued):
         set_update_queued(name, False)
         log(f"scheduler: {name}'s queued update failed before it could run (exit {returncode}); dropped — "
             f"run `shaft update {name}` to see why")
@@ -575,6 +578,7 @@ def serve(poll_s: int = 30) -> int:
     if (note := startup_note()):
         log(note)
     children: dict[str, tuple[subprocess.Popen, float]] = {}
+    requests: dict[str, str] = {}                 # an update child -> the request it was started for
     warm = WarmState()
     commitment_errors: dict[str, str] = {}
     wake_skips: dict[str, tuple[str, datetime]] = {}
@@ -594,7 +598,7 @@ def serve(poll_s: int = 30) -> int:
                 if job == "sleep" and proc.returncode not in (0, 3):   # 3: some paused; a crash must not loop
                     record("sleep")
                 if job.startswith("update "):
-                    update_ended(job.removeprefix("update "), proc.returncode)
+                    update_ended(job.removeprefix("update "), proc.returncode, requests.pop(job, None))
                 del children[job]
         drain, what = drain_tick(children, drain)
         if what == "drained":
@@ -605,7 +609,10 @@ def serve(poll_s: int = 30) -> int:
             time.sleep(poll_s)
             continue
         # Before the pause check, as `shaft update` itself runs while paused.
+        for name in update_retry.requeue(instance_names()):
+            log(f"scheduler: {name}'s update queued again: its checks ran out of time before")
         for name in update_jobs(children, instance_names(), _awake):
+            requests[f"update {name}"] = update_queued(name) or ""
             children[f"update {name}"] = (_start(["update", name]), time.monotonic())
         # Calendar expiry belongs to the supervisor, including when all instances are paused (plan M2).
         from . import calendar_proposals

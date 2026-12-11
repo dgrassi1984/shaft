@@ -33,12 +33,12 @@ class SharedLimitTest(unittest.TestCase):
         self.enterContext(mock.patch.object(core, "SUP_DIR", self.sup))
         self.now = datetime.now()
 
-    def run_(self, start_min: float, seconds: float, part="shared", ok=True, tests=4900):
+    def run_(self, start_min: float, seconds: float, part="shared", ok=True, tests=4900, **more):
         start = self.now - timedelta(minutes=start_min)
         with (self.sup / gate.PARTS_LOG).open("a") as f:
             f.write(json.dumps({"part": part, "label": "abc", "start": start.isoformat(timespec="milliseconds"),
                                 "end": (start + timedelta(seconds=seconds)).isoformat(timespec="milliseconds"),
-                                "ok": ok, "tests_run": tests, "limit_s": 300, "pid": 1}) + "\n")
+                                "ok": ok, "tests_run": tests, "limit_s": 300, "pid": 1, **more}) + "\n")
 
     def test_too_few_runs_keep_the_stage_limit_and_say_so(self):
         for i in range(gate.LIMIT_RUNS - 1):
@@ -79,10 +79,61 @@ class SharedLimitTest(unittest.TestCase):
         self.run_(days + 2, 600, part="instance")  # began before it, ran across that run
         self.assertNotIn(600, {r["seconds"] for r in gate._alone_passes()})
 
+    def test_an_instances_own_tests_have_a_limit_of_their_own(self):
+        for i in range(6):
+            self.run_(60 * (i + 1), 200, part=gate.OWN, instance="wisp")
+            self.run_(60 * (i + 1) + 20, 20, part=gate.OWN, instance="kiln")
+        self.assertEqual(gate.own_limit("wisp", 300)[0], 400)
+        self.assertEqual(gate.own_limit("kiln", 300)[0], 300)
+        self.assertEqual(gate.own_limit("new", 300)[0], 300)
+        self.assertEqual(gate.shared_limit(300)[2], [])              # and are no run of the shared part
+
     def test_never_under_the_stage_limit(self):
         for i in range(6):
             self.run_(60 * (i + 1), 20)
         self.assertEqual(gate.shared_limit(300)[0], 300)
+
+
+class OwnTestsLateTest(tg.SharedFixtureCase):
+    """The real gate: an instance's own tests are recorded under its name, and running out of time is no finding."""
+
+    def own(self, body: str, timeout_s: int):
+        (self.inst / "tests").mkdir()
+        (self.inst / "tests" / "test_own.py").write_text(
+            "import time, unittest\n\nclass T(unittest.TestCase):\n    def test_own(self):\n        " + body + "\n")
+        sup = Path(tempfile.mkdtemp(prefix="shaft-own-late-"))
+        with mock.patch.object(core, "SUP_DIR", sup), mock.patch("supervisor.core.log"):
+            ok, out = self.gate(timeout_s=timeout_s)
+        rows = [json.loads(line) for line in (sup / gate.PARTS_LOG).read_text().splitlines()]
+        return ok, out, [(r["instance"], r["ok"], r["tests_run"]) for r in rows if r["part"] == gate.OWN]
+
+    def test_a_pass_is_recorded_with_its_tests(self):
+        ok, out, rows = self.own("pass", 60)
+        self.assertTrue(ok, out)
+        self.assertEqual(rows, [(self.inst.name, True, 1)])
+
+    def test_out_of_time_is_late_not_a_failure_found(self):
+        ok, out, rows = self.own("time.sleep(60)", 6)
+        self.assertFalse(ok)
+        self.assertTrue(out.late, out)
+        self.assertEqual(out.cause, "candidate")                     # the instance's own change is still not kept
+        self.assertEqual(rows, [(self.inst.name, None, None)])
+
+    def test_patience_gives_more_than_the_limit_whatever_set_it(self):
+        sup = Path(tempfile.mkdtemp(prefix="shaft-patience-"))
+        (self.inst / "tests").mkdir()
+        (self.inst / "tests" / "test_own.py").write_text("import unittest\n\nclass T(unittest.TestCase):\n"
+                                                         "    def test_own(self):\n        pass\n")
+        with mock.patch.object(core, "SUP_DIR", sup), mock.patch("supervisor.core.log"), \
+                mock.patch.object(gate, "own_limit", return_value=(1000, "derived", [])):
+            gate.run_tests(self.inst, Path.home(), patience=3)
+        rows = [json.loads(line) for line in (sup / gate.PARTS_LOG).read_text().splitlines()]
+        self.assertEqual([r["limit_s"] for r in rows if r["part"] == gate.OWN], [3000])
+
+    def test_a_failed_test_is_never_late(self):
+        ok, out, _ = self.own("self.fail('mine')", 60)
+        self.assertFalse(ok)
+        self.assertFalse(out.late)
 
 
 class WaitsTest(tg.SharedFixtureCase):
@@ -114,7 +165,8 @@ class WaitsTest(tg.SharedFixtureCase):
         self.assertEqual(out.cause, "candidate")
 
     def test_own_tests_alone_name_what_fails(self):
-        with mock.patch("supervisor.core.log"):
+        with mock.patch("supervisor.core.log"), \
+                mock.patch.object(core, "SUP_DIR", Path(tempfile.mkdtemp(prefix="shaft-own-alone-"))):
             self.assertIsNone(gate.own_tests_failures(self.inst, Path.home(), env_root=self.inst))   # no tests
             (self.inst / "tests").mkdir()
             (self.inst / "tests" / "test_own.py").write_text(OWN_TEST)

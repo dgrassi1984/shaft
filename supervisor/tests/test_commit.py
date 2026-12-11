@@ -494,6 +494,69 @@ class QueuedUpdateTest(UpdateCase):
         self.assertIsNone(core.update_queued("x"))
 
 
+class LateUpdateTest(UpdateCase):
+    """2026-12-11: under a heavy load an instance's own tests passed 300 s (they took 100 s that night), twice. Each time
+    the merge was rolled back for good, and the instance missed two releases without a word to the operator."""
+
+    def late(self, installed=True):
+        from unittest import mock
+        from supervisor import gate
+        out = gate.Output("slow", "candidate", "instance tests ran out of time (300 s)")
+        out.late, out.failed_checks = True, (out.why,)
+        self.gate.stop()
+        with mock.patch.object(self.cli.gate, "run_tests", return_value=(False, out)) as run, \
+                mock.patch.object(self.cli.autonomy, "scheduler_installed", return_value=installed):
+            code, said = self.update()
+        self.gate.start()
+        return code, said, run.call_args.kwargs.get("patience", 1)
+
+    def test_it_is_tried_again_with_more_time_then_given_up(self):
+        from supervisor import core, update_retry
+        self.template_change("template: slow day")
+        head = git(self.root, "rev-parse", "HEAD")
+        for tries in (1, 2):
+            code, said, limit = self.late()
+            self.assertEqual(code, 0, said)
+            self.assertIn("tries it again at", said)
+            self.assertEqual(limit, tries)
+            self.assertEqual(git(self.root, "rev-parse", "HEAD"), head)
+            self.assertEqual(update_retry.read("x")["tries"], tries)
+            self.assertIsNone(core.update_queued("x"))              # no wake is held back meanwhile
+        code, said, limit = self.late()
+        self.assertEqual((code, limit), (1, 3), said)
+        self.assertIn("rolled back", said)
+        self.assertIsNone(update_retry.read("x"))
+
+    def test_a_later_release_starts_over(self):
+        self.template_change("template: slow day")
+        self.late()
+        self.template_change("template: next release")
+        self.assertEqual(self.late()[2], 1)
+
+    def test_a_deploy_still_holding_the_previous_core_can_run_it(self):
+        """The new cmd_update runs in the deploy's process, whose core is the release before: it may take nothing new
+        from there (Codex review, 2026-12-11)."""
+        import ast
+        tree = ast.parse(Path(self.cli.__file__).read_text())
+        taken = {a.name for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "core" for a in n.names}
+        self.assertFalse({n for n in taken if "retry" in n})
+
+    def test_a_pass_forgets_the_tries(self):
+        from supervisor import update_retry
+        self.template_change("template: slow day")
+        self.late()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertIn("updated from template", out)
+        self.assertIsNone(update_retry.read("x"))
+
+    def test_without_the_scheduler_nothing_would_try_again(self):
+        self.template_change("template: slow day")
+        code, said, _ = self.late(installed=False)
+        self.assertEqual(code, 1, said)
+        self.assertIn("rolled back", said)
+
+
 class UpdateSharedFailureTest(UpdateCase):
     """2026-12-10: a shared SHAFT test failed on one Mac and rolled back every retry of a valid template merge."""
 
@@ -681,7 +744,7 @@ class UpdateKeepsUncommittedWorkTest(UpdateCase):
         git(self.root, "checkout", "--", "config.env")
         self.template_change("template: broken change")
 
-        def edit_during_gate(*_):
+        def edit_during_gate(*_, **__):
             (self.root / "shaft" / "agent.py").write_text("v = 'edited during the gate'\n")
             return False, "boom"
         code, out, _ = self.failing_update(edit_during_gate)

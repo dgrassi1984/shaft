@@ -37,7 +37,9 @@ instances' genes with judge selection and starts a fresh mind.
 `shaft update` merges template fixes into instances and runs the gate. A failure rolls the merge back, unless the
 instance's own tests are the only failing check and fail the same way on its code before the merge. Busy instances are queued only when the
 scheduler is installed. Otherwise it refuses the busy update with exit status 3. The scheduler applies queued
-updates when the instance is idle, before its next wake.
+updates when the instance is idle, before its next wake. When no check failed but one ran out of time, the merge is
+rolled back and the scheduler tries it again an hour later, three times in all, with more time at each try; `shaft
+status` says when. Without the scheduler it counts as a failure.
 
 The examples use `shaft` after installing the symlink. From the repository root, `bin/shaft` works without it.
 Commands with an omitted single instance name often default to `shaft`, which is not created automatically.

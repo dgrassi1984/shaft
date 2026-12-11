@@ -729,7 +729,7 @@ def set_update_queued(name: str, on: bool) -> None:
         flag.unlink(missing_ok=True)
     elif not flag.exists():   # the first request's time: a retry does not move it
         SUP_DIR.mkdir(exist_ok=True)
-        flag.write_text(datetime.now().isoformat(timespec="seconds"))
+        flag.write_text(datetime.now().isoformat(timespec="milliseconds"))   # it also names the request (update_ended)
 
 
 def instance_config(name: str) -> dict[str, str]:
