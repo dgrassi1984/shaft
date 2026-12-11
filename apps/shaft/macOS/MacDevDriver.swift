@@ -97,8 +97,10 @@ import WebKit
 ///     wheelblock <n> <dx> <dy>      a wheel gesture over the n-th block's text; logs where the block and the feed went
 ///     earlier                       what "Show the N earlier messages" does in the chat shown
 ///     scrollfeed <dy> <n>           <n> wheel events of <dy> points, a frame apart, on the feed; logs the time taken
+///     swipefeed <dy> <n>            a trackpad swipe on the feed: <n> finger events of <dy> points, then momentum
 ///     feedgeom                      log where the feed is scrolled, how tall it is, and whether what is on screen of it
 ///                                   draws anything (a chat that opens blank until scrolled draws nothing)
+///     latest                        what a click on "↓ Latest" or "↓ New below" does
 ///     dictation                     log the dictation last started (the composer's, a Reply card's, a comment's), else the
 ///                                   composer's: idle, starting, listening, downloading; and the draft
 ///     dictationwait <phase> <seconds>  wait up to <seconds> for that dictation to reach <phase>
@@ -863,6 +865,29 @@ enum MacDevDriver {
             let (seconds, attoseconds) = (ContinuousClock.now - start).components
             log("scrollfeed: \(parts[1]) events in \(seconds * 1000 + attoseconds / 1_000_000_000_000_000) ms, "
                 + "feed \(Int(before)) -> \(Int(feed.contentView.bounds.minY)) of \(Int(feed.documentView?.frame.height ?? 0))")
+        case "swipefeed":
+            // A trackpad swipe, unlike `scrollfeed`'s wheel: <n> finger events of <dy> points each, then momentum that
+            // dies away, with the phases a real one carries (SwiftUI's scroll phases and AppKit's live scroll follow them).
+            let parts = rest.split(separator: " ").compactMap { Int($0) }
+            guard parts.count == 2, parts[1] > 0, let feed = feedScrollView() else { return log("swipefeed <dy> <n>") }
+            let before = feed.contentView.bounds.minY
+            func send(_ dy: Int, phase: Int64, momentum: Int64) async {
+                guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(dy),
+                                       wheel2: 0, wheel3: 0) else { return }
+                cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+                cg.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+                if let event = NSEvent(cgEvent: cg) { feed.scrollWheel(with: event) }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            await send(0, phase: 1, momentum: 0)                                      // began
+            for _ in 0..<parts[1] { await send(parts[0], phase: 2, momentum: 0) }     // changed
+            await send(0, phase: 4, momentum: 0)                                      // ended
+            var speed = Double(parts[0])
+            await send(Int(speed), phase: 0, momentum: 1)
+            while abs(speed) >= 1 { speed *= 0.9; await send(Int(speed), phase: 0, momentum: 2) }
+            await send(0, phase: 0, momentum: 3)
+            log("swipefeed: feed \(Int(before)) -> \(Int(feed.contentView.bounds.minY)) of \(Int(feed.documentView?.frame.height ?? 0))")
         case "feedgeom":
             guard let feed = feedScrollView() else { return log("no scroll view") }
             let clip = feed.contentView
@@ -870,7 +895,9 @@ enum MacDevDriver {
             let height = feed.documentView?.frame.height ?? 0
             log("feedgeom: y \(Int(clip.bounds.minY)) visible \(Int(clip.bounds.height)) of \(Int(height)), "
                 + "end \(Int(height - clip.bounds.maxY)) pt below, drawn rows \(drawn) of \(Int(clip.bounds.height)) pt -> "
-                + (drawn == 0 ? "BLANK" : "shown"))
+                + (drawn == 0 ? "BLANK" : "shown") + ", pill \(LatestPillButton.drawn ? "shown" : "none")")
+        case "latest":
+            state.screen?.jumpToLatest += 1
         case "quit":
             log("done")
             NSApp.terminate(nil)
