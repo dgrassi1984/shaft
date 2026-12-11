@@ -32,17 +32,20 @@ struct ChatPerformancePinTests {
         let feed = try source("Shared/Feed/FeedView.swift")
         #expect(!feed.contains("scrollTo(edge: .bottom)"))
         #expect(feed.contains("@State private var position = ScrollPosition(id: Self.bottomID, anchor: .bottom)"))
-        #expect(feed.contains("withTransaction(transaction) { position.scrollTo(id: Self.bottomID, anchor: .bottom) }"))
+        #expect(feed.contains("private func stickToBottom() { stick(to: Self.bottomID) }"))
         #expect(feed.contains("Color.clear.frame(height: max(metrics.fade - style.spacing.turn + 1, 1)).id(Self.bottomID)"))
         #expect(!feed.contains(".padding(.bottom, metrics.fade - Design.Space.turn)"))
+        // A resize could still leave it past its last row, blank until scrolled and beyond (fuzzed on the Mac, 2026-12-11).
+        #expect(feed.contains(".task(id: stranded) {"))
+        #expect(feed.contains("end.follows && !end.landing && lastOnScreen != rows.last?.id"))
     }
 
     /// The distance to the end in points was view state: every wheel event re-evaluated the whole feed (28–34 fps
     /// scrolling a long chat at 75 Hz). Only a change of band may update the feed.
     @Test func scrollingUpdatesTheFeedOnlyWhenTheDistanceBandChanges() throws {
         let feed = try source("Shared/Feed/FeedView.swift")
-        #expect(feed.contains("@State private var distance = Distance.atEnd"))
-        #expect(feed.contains(".onScrollGeometryChange(for: Distance.self)"))
+        #expect(feed.contains("@State private var end = FeedEnd()"))
+        #expect(feed.contains(".onScrollGeometryChange(for: FeedEnd.Distance.self)"))
         #expect(!feed.contains(".onScrollGeometryChange(for: CGFloat.self) { geometry in\n            geometry.contentSize.height + geometry.contentInsets.bottom"))
     }
 
