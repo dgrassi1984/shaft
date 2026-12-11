@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "SHAFT Browser Tabs",
+  "version": "0.1.0",
+  "description": "Lets paired SHAFT read your open tabs when you allow it.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnKZ+BZ+4NGQ0mUjTOo25I2OvBAxhUlaYC2rhHyTU/+a749T5NJQ7tJ1kSnKq9pT0rVXiLGixlxbec6p1twFnlHT2V9p7/m+UGzjNdk+Ayi//xbmNuYIZbCgpPB6pE5Wa/t8s6AmfcYrGGzDKjfG7kx9o5OdMijsjP+ytVO+MDyp0ujxrtd4qA8o6P2UF0R2OyF7LlnY8dxUo8ZQ0DqrXLBVEYqilLioajhZC7kXAK3PwG6Rpn8/Yki6FUIps5Ub3B+7unDg6DcU5Rk4b+k//+uhheSvwuWTk69BHqY9voul2vF9TrzWIMbM33uCHXft7ufPch+BmigaNxsePklk6bwIDAQAB",
+  "incognito": "not_allowed",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "nativeMessaging",
+    "storage"
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "worker.mjs",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "128": "icons/128.png"
+  }
+}

@@ -152,6 +152,9 @@ targets:
         excludes: ["**/*.md"]
       - path: Shared
         excludes: ["**/*.md", "**/*.py"]
+      - path: ../browser-extension
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: SHAFTKit
       - package: MarkdownUI
@@ -288,6 +291,7 @@ targets:
       - path: macOS/MacDevSession.swift
       - path: macOS/UpdateFeed.swift
       - path: macOS/Messages/MessagesReader.swift
+      - path: macOS/Browser
       - path: macOS/Meetings/MeetingMicrophones.swift
       - path: macOS/Meetings/MeetingCapture.swift
       - path: macOS/Setup/SetupGate.swift
