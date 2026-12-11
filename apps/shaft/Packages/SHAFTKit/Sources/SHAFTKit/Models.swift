@@ -1152,6 +1152,64 @@ public struct DocumentDetail: Codable, Sendable, Equatable {
     public var inChat: Bool
     public var threads: [CommentThread]
     public var overwritten: Overwritten?
+    public var history: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case path, text, sha, inChat, threads, overwritten, history
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        path = try fields.decode(String.self, forKey: .path)
+        text = try fields.decode(String.self, forKey: .text)
+        sha = try fields.decode(String.self, forKey: .sha)
+        inChat = try fields.decode(Bool.self, forKey: .inChat)
+        threads = try fields.decode([CommentThread].self, forKey: .threads)
+        overwritten = try fields.decodeIfPresent(Overwritten.self, forKey: .overwritten)
+        history = try fields.decodeIfPresent(Bool.self, forKey: .history) ?? false
+    }
+}
+
+public struct DocumentVersions: Codable, Sendable, Equatable {
+    public var versions: [DocumentVersion]
+}
+
+public struct DocumentVersion: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int
+    public var sha: String
+    public var at: Date
+    public var by: String
+    public var bytes: Int
+    public var added: Int
+    public var removed: Int
+}
+
+public struct DocumentVersionDetail: Codable, Sendable, Equatable {
+    public var version: DocumentVersion
+    public var path: String
+    public var text: String
+    public var changes: String
+    public var first: Bool
+
+    private enum CodingKeys: String, CodingKey { case path, text, changes, first }
+
+    public init(from decoder: Decoder) throws {
+        version = try DocumentVersion(from: decoder)
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        path = try fields.decode(String.self, forKey: .path)
+        text = try fields.decode(String.self, forKey: .text)
+        changes = try fields.decode(String.self, forKey: .changes)
+        first = try fields.decode(Bool.self, forKey: .first)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try version.encode(to: encoder)
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(path, forKey: .path)
+        try fields.encode(text, forKey: .text)
+        try fields.encode(changes, forKey: .changes)
+        try fields.encode(first, forKey: .first)
+    }
 }
 
 /// Lines the operator wrote that a later write of the instance dropped (§10.2).
@@ -1202,8 +1260,73 @@ public struct CommentPost: Codable, Sendable, Equatable, Identifiable {
     public var sent: String?
     public var turn: String?
     public var seen: String?
+    public var suggestions: [DocumentSuggestion]
 
     public var id: String { pid }
+
+    private enum CodingKeys: String, CodingKey {
+        case pid, by, text, ts, unsent, sent, turn, seen, suggestions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        pid = try fields.decode(String.self, forKey: .pid)
+        by = try fields.decode(String.self, forKey: .by)
+        text = try fields.decode(String.self, forKey: .text)
+        ts = try fields.decode(Date.self, forKey: .ts)
+        unsent = try fields.decode(Bool.self, forKey: .unsent)
+        sent = try fields.decodeIfPresent(String.self, forKey: .sent)
+        turn = try fields.decodeIfPresent(String.self, forKey: .turn)
+        seen = try fields.decodeIfPresent(String.self, forKey: .seen)
+        suggestions = try fields.decodeIfPresent([DocumentSuggestion].self, forKey: .suggestions) ?? []
+    }
+}
+
+public struct DocumentSuggestion: Codable, Sendable, Equatable, Identifiable {
+    public struct DiffPart: Codable, Sendable, Equatable {
+        public var op: String
+        public var text: String
+
+        public init(from decoder: Decoder) throws {
+            var fields = try decoder.unkeyedContainer()
+            op = try fields.decode(String.self)
+            text = try fields.decode(String.self)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var fields = encoder.unkeyedContainer()
+            try fields.encode(op)
+            try fields.encode(text)
+        }
+    }
+
+    public var n: Int
+    public var state: String
+    public var old: String
+    public var new: String
+    public var diff: [DiffPart]
+    public var applies: Bool
+
+    public var id: Int { n }
+}
+
+public struct SuggestionItem: Codable, Sendable, Hashable {
+    public var pid: String
+    public var n: Int
+
+    public init(pid: String, n: Int) {
+        self.pid = pid
+        self.n = n
+    }
+}
+
+public enum SuggestionAction: String, Codable, Sendable {
+    case accept, reject
+}
+
+public struct SuggestionResponse: Codable, Sendable, Equatable {
+    public var said: String
+    public var threads: [String]
 }
 
 public struct DocSaveResponse: Codable, Sendable, Equatable {

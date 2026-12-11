@@ -263,6 +263,23 @@ public final class InstancesStore {
         return store
     }
 
+    /// Queue a document selection in the visible writable conversation, or in this instance's Main.
+    @discardableResult
+    public func addDocumentQuote(_ selection: String, path: String, instance: String,
+                                 visible: ChatStore?) -> ChatRef? {
+        let text = selection.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let target: ChatStore
+        if let visible, visible.instance == instance, !visible.isEarlier, visible.content?.archived != true,
+           resolve(instance, visible.ref) == visible.ref {
+            target = visible
+        } else {
+            target = chat(instance, defaultRef(instance))
+        }
+        target.addQuote(text, doc: path)
+        return target.ref
+    }
+
     /// One settings store per instance, shared by every screen in this session.
     public func settings(_ name: String) -> InstanceSettingsStore {
         if let store = settingsStores[name] { return store }

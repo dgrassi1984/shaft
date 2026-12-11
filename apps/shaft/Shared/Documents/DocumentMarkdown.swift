@@ -8,6 +8,7 @@ import SwiftUI
 /// 💬 Comment beside a selection (`comment`, nil in an earlier chat) and ↩ Reply in its right-click menu.
 struct DocumentMarkdown: View {
     let doc: DocumentDetail
+    let actions: DocumentActions
     var comment: ((CommentAnchor) -> Void)?
     var opens: ([String]) -> Void
     @State private var marked: (sha: String, source: String)?
@@ -41,7 +42,7 @@ struct DocumentMarkdown: View {
         #if os(macOS)
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             MessageTextView(source: source, markdown: true, document: MessageDocument(
-                path: doc.path,
+                actions: actions,
                 comment: comment.map { comment in
                     { shown, range in
                         if let anchor = DocumentSelection.anchor(selecting: range, in: shown,

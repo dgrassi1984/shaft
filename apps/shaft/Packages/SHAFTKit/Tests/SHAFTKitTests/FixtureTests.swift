@@ -172,7 +172,8 @@ struct FixtureTests {
     @Test func theServerFixturesAreThere() {
         let names = Set(Self.fixtureFiles().map(\.lastPathComponent))
         for name in ["idle", "failed", "live", "live-partial", "queued", "quotes", "attachments", "sent", "feedback",
-                     "earlier", "ended", "cleared", "instances", "docs", "doc-comments", "push-latest", "errors", "pair", "chats",
+                     "earlier", "ended", "cleared", "instances", "docs", "doc-comments", "doc-versions", "doc-version",
+                     "push-latest", "errors", "pair", "chats",
                      "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from",
                      "setup-instance", "setup-drives", "setup-provider", "setup-check", "setup-autonomy", "setup-hello",
                      "setup-errors", "setup-telegram-pair", "setup-secrets", "setup-models", "instance-delete",
@@ -466,6 +467,8 @@ enum FixtureShape {
         if has("dir", "artifacts") { return roundTrip(ArtifactsList.self) }
         if has("slug", "version", "html", "problems") { return roundTrip(ArtifactPage.self) }
         if has("path", "text", "sha", "threads") { return roundTrip(DocumentDetail.self) }
+        if keys == ["versions"] { return roundTrip(DocumentVersions.self) }
+        if has("path", "id", "first", "changes") { return roundTrip(DocumentVersionDetail.self) }
         if has("events", "badge") { return roundTrip(PushLatest.self) }
         if has("instance", "done", "paused") { return roundTrip(SetupInstanceResponse.self) }
         if keys == ["instance", "then"] { return roundTrip(SetupAutonomyResponse.self) }

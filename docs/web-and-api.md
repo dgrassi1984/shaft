@@ -548,6 +548,12 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Select a version to read its Markdown. **Changes** shows its diff against the previous version. **Restore this
   version** asks before saving an older version as the current document. If the file changed since you opened the
   version, the restore is refused. Go back to see the latest version.
+  In the native apps, **Open in New Window** on the Mac and **Pop Out** on iPhone and iPad open the document with
+  the same actions as in the sidebar, plus **Full Screen**. You can edit, select text, comment, decide suggestions,
+  view and restore history when available, copy Markdown, download, or delete. Comments use the conversation you
+  opened the document from. On the Mac, **Reply** on a selection quotes it into the instance's open conversation in
+  the main window, or opens its Main conversation if none is shown. The pop-out follows saved changes every three
+  seconds while you are reading.
   A text file an instance sends you (`send_message` with an attachment: `.md`, `.markdown`, `.txt`, `.csv`, `.json` and
   the other types Files opens as text) opens read-only in the same panel when you click it in the chat, Markdown rendered
   (`?att=<message file>/<index>`): **Download** saves it, **← Documents** returns to the list, ⌘/Ctrl-click downloads
