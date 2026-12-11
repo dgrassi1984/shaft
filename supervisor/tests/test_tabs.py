@@ -290,6 +290,18 @@ class TabsTest(WebTest):
                     body = broker.call("browser_read", {"tab": HANDLE, "page": n})["result"].removeprefix(BROWSER_MARKING)
                     self.assertNotRegex(body, r"(?<!\\)\[")
 
+    def test_opening_names_the_grant(self):
+        """The first message lists what an instance was given: the tabs were left out of it."""
+        from supervisor import setup
+        base = {"browser": {"installed": None, "run": False}, "folders": [], "web_search": False, "telegram": False,
+                "mail": [], "calendar": [], "drive": [], "chat": [], "meetings": [], "meetings_unfiled": False,
+                "messengers": [], "shortcuts": []}
+        def said(on, alone):
+            return [line for line in setup._granted(base | {"browser_tabs": {"on": on, "alone": alone}}) if "tabs open" in line]
+        self.assertEqual(said(False, False), [])
+        self.assertTrue(said(True, False)[0].endswith("when they write to you"))
+        self.assertTrue(said(True, True)[0].endswith("list and read"))
+
     def test_unlinked_host_is_told_to_link_again(self):
         """A host swept while the Mac slept got an empty answer at once, for ever: never linked, polling in a tight loop."""
         self.assertEqual(self.api(f"/work?host={FIRST}&wait=0").status, 409)

@@ -100,6 +100,9 @@ def _granted(a: dict) -> list[str]:
     if a.get("claude_notes"):
         lines.append("notes from their own Claude sessions in your inbox (Kind: claude): what they worked on with Claude, "
                      "written by Claude for you")
+    if a["browser_tabs"]["on"]:
+        lines.append("the tabs open in their own browser, which you may list and read"
+                     + ("" if a["browser_tabs"]["alone"] else " when they write to you"))
     if a["shortcuts"]:
         lines.append("their Shortcuts " + ", ".join(g["name"] for g in a["shortcuts"]) + ", which you may run on their "
                      "Mac with shortcut_run, as them")
