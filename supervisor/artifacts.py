@@ -229,6 +229,12 @@ PRINT_JS = r"""(() => {
         return root.outerHTML;
     }
 
+    if (window.parent !== window) window.addEventListener('keydown', ev => {
+        if (!ev.isTrusted || ev.key?.toLowerCase() !== 'p' || ev.metaKey === ev.ctrlKey || ev.altKey || ev.shiftKey) return;
+        ev.preventDefault();
+        window.parent.postMessage({shaft: 'print-key'}, '*');
+    }, true);
+
     window.addEventListener('message', ev => {
         if (window.parent === window || ev.source !== window.parent || ev.data?.shaft !== 'print') return;
         prepare();

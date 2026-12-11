@@ -122,7 +122,7 @@ groups **Print…** with **Download…**. On Mac, use **File → Print…** (⌘
 
 The text size in Appearance scales artifact pages in the panel, the pop-out and full screen. **Zoom In**, **Zoom Out**
 and **Actual Size** (⌘+, ⌘-, ⌘0) change one page on top of it, and the device remembers it (`ArtifactZoom`). Slides fit
-their window and are not zoomed.
+their window and are not zoomed. On an iPhone the zoom needs the page to name a viewport (`<meta name="viewport">`).
 
 `ArtifactsPanel` offers **Delete…** in a row's context menu and an open artifact's **Artifact actions** menu
 when the server advertises deletion and the chat is current. On iPhone and iPad the row also has a trailing

@@ -676,9 +676,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   the address. In the web drawer, **Pop out** opens `/i/<name>/artifacts?a=<slug>` in a popup window for that instance
   and artifact. **Pop out** again brings that popup forward. If the browser blocks the popup, the link opens the page in a new tab. On that page, **Full screen**
   puts the preview on the whole screen or over the window if the browser lacks full-screen support. Esc or the
-  button leaves full screen. **Print** prints the artifact from the drawer or the Artifacts page. On the Artifacts
-  page, Cmd+P or Ctrl+P also prints the artifact when focus is on the page controls. A page prints the current view,
-  including its filters. A separate sandboxed frame opens the print dialog and blocks scripts in the snapshot.
+  button leaves full screen. **Print** prints the artifact from the drawer or the Artifacts page. Cmd+P or Ctrl+P
+  also prints the artifact when focus is inside it in either location or on the Artifacts page controls. A page
+  prints the current view, including its filters. A separate sandboxed frame opens the print dialog and blocks
+  scripts in the snapshot.
   The live page keeps its original sandbox. Decks use their PDF export.
   **Download** saves the assembled artifact as an HTML file with its content security
   policy. The Mac app's Open in New Window opens an

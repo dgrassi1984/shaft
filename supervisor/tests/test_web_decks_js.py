@@ -135,7 +135,8 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
     }));
   };
   vm.runInNewContext(source, {
-    document, window, fetch, navigator: {onLine: true}, CustomEvent: class {}, history: {replaceState() {}}, DOMParser: overrides.DOMParser, location: {href: url, assign: value => navigated.push(value.href)}, URL: class extends URL {
+    document, window, fetch, navigator: {onLine: true, userActivation: overrides.userActivation},
+    CustomEvent: class {}, history: {replaceState() {}}, DOMParser: overrides.DOMParser, location: {href: url, assign: value => navigated.push(value.href)}, URL: class extends URL {
       static createObjectURL(blob) { blobs.push(blob); return "blob:test"; }
     }, URLSearchParams, BroadcastChannel: Channel, AbortController, atob, Blob,
     setInterval() {}, setTimeout(fn, delay) {
@@ -274,6 +275,34 @@ assert.equal(p.document.body.children.at(-1).isConnected, false);
 assert.equal(p.printStatus.hidden, false);
 assert.equal(p.printStatus.textContent, "Could not print this artifact. Reload the page and try again.");
 assert.equal(p.printKey(), undefined);
+""")
+
+    def test_print_key_message_requires_a_shown_page_frame_and_user_activation(self):
+        self.run_host(r"""
+const key = {shaft: "print-key"};
+const userActivation = {isActive: true};
+const drawer = page(undefined, true, [], false, {plain: true, userActivation});
+drawer.printMessage(key, {});
+userActivation.isActive = false;
+drawer.printMessage(key);
+userActivation.isActive = true;
+drawer.frame.hidden = true;
+drawer.printMessage(key);
+assert.deepEqual(drawer.posted, []);
+assert.equal(drawer.document.body.children.length, 0);
+
+drawer.frame.hidden = false;
+drawer.printMessage(key);
+const tab = page("/i/example/artifacts?a=board", false, [], false, {plain: true});
+tab.printMessage(key);
+for (const host of [drawer, tab]) {
+  assert.deepEqual(host.posted, [{shaft: "print"}]);
+  assert.equal(host.document.body.children[0].className, "printframe");
+}
+
+const deck = page();
+deck.printMessage(key);
+assert.deepEqual(deck.posted, []);
 """)
 
     def test_print_button_and_artifacts_shortcut_use_deck_pdf_export(self):

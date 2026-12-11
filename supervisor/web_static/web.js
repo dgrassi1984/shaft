@@ -3969,8 +3969,18 @@
     return true;
   }
   window.addEventListener("message", ev => {
-    const job = artifactPrint, m = ev.data;
-    if (!job || !ev.source) return;
+    const m = ev.data;
+    if (!ev.source) return;
+    if (m?.shaft === "print-key") {
+      // Frames can forge this message, but a real key press also activates the parent.
+      if (navigator.userActivation?.isActive === false) return;
+      const frame = [...document.querySelectorAll("iframe.artifact")].find(node => node.contentWindow === ev.source);
+      if (frame && frame.dataset.artKind !== "deck" && !frame.hidden && frame.getClientRects().length)
+        printArtifact(frame.closest(".artstage"));
+      return;
+    }
+    const job = artifactPrint;
+    if (!job) return;
     if (m?.shaft === "printed" && job.sent && ev.source === job.shell.contentWindow) endArtifactPrint();
     if (m?.shaft !== "print" || typeof m.html !== "string" ||
         !job.frame?.isConnected || ev.source !== job.frame.contentWindow) return;

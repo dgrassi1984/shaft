@@ -2279,6 +2279,12 @@
       closePanel(true);
       return;
     }
+    if (window.parent !== window && !presenting() && key.toLowerCase() === "p" &&
+        event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      void exportDeck("pdf", "save");
+      return;
+    }
     if (typingKey(event)) return;
     if (model.can.edit && !presenting()) {
       const tile = event.target.closest?.(".deck-thumbnail");
