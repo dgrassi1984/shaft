@@ -122,17 +122,12 @@ struct ChatScreen: View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
                 if chat.isEarlier { archivedBanner }
-                // The feed fades out before the header and the composer: nothing is legible behind the glass.
+                // The feed fades out before the header and the composer (its own `feedEdges`): nothing is legible
+                // behind the glass.
                 // One container whatever the feed's state: on the if/else itself, the switch from Loading to the feed
                 // made the composer anew and dropped its keyboard.
                 ZStack { content }
                     .scrollEdgeEffectHidden(true, for: .all)
-                    .feedEdges(pillVisible: screen.latestPill != nil) {
-                        if let pill = screen.latestPill {
-                            LatestPillButton(pill: pill) { screen.jumpToLatest += 1 }
-                                .transition(.opacity)
-                        }
-                    }
                     // Above the fade, not under it: the feed's own inset sat beneath the header's fade, washed out.
                     .safeAreaInset(edge: .top, spacing: 0) {
                         VStack(spacing: 0) {

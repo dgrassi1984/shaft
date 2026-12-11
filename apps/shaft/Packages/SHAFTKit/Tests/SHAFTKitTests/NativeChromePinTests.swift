@@ -228,12 +228,12 @@ struct NativeChromePinTests {
         #expect(!screen.contains("scrollEdgeEffectStyle"))
         #expect(!screen.contains("scrollEdgeEffectHidden(reduceTransparency"))
         #expect(!screen.contains(".safeAreaBar"))
-        #expect(screen.contains(".feedEdges(pillVisible: screen.latestPill != nil) {"))
         #expect(screen.contains(".feedFloor()"))
         let design = try shared("Shared/Design/Design.swift")
         #expect(design.contains("static let fade: CGFloat = 32"))
         // At rest the last line stands clear of the fade: the foot (the feed's end, scrolled to by id) is the margin.
         let feed = try shared("Shared/Feed/FeedView.swift")
+        #expect(feed.contains(".feedEdges(pillVisible: end.pill != nil) {"))
         #expect(feed.contains(".padding(.top, metrics.fade)"))
         #expect(feed.contains("Color.clear.frame(height: max(metrics.fade - style.spacing.turn + 1, 1)).id(Self.bottomID)"))
     }
@@ -333,17 +333,28 @@ struct NativeChromePinTests {
     /// Bug: the Latest pill was an overlay on the scroll view and covered table cells and footers; then, in the bar, it
     /// raised an opaque band at rest. It keeps its own width; the foot clears behind it only while it shows.
     @Test func latestSitsInTheFade() throws {
-        #expect(try !shared("Shared/Feed/FeedView.swift").contains(".overlay(alignment: .bottom)"))
-        let screen = try shared("Shared/Chat/ChatScreen.swift")
-        let edges = try #require(screen.range(of: ".feedEdges(pillVisible: screen.latestPill != nil) {"))
-        let pill = try #require(screen.range(of: "LatestPillButton(pill: pill)"))
-        let bar = try #require(screen.range(of: ".safeAreaInset(edge: .bottom"))
-        #expect(edges.lowerBound < pill.lowerBound && pill.lowerBound < bar.lowerBound)
         let button = try shared("Shared/Feed/FeedView.swift")
+        #expect(!button.contains(".overlay(alignment: .bottom)"))
+        let edges = try #require(button.range(of: ".feedEdges(pillVisible: end.pill != nil) {"))
+        let pill = try #require(button.range(of: "LatestPillButton(pill: pill)"))
+        #expect(edges.lowerBound < pill.lowerBound)
         let start = try #require(button.range(of: "struct LatestPillButton"))
         let body = button[start.lowerBound...]
         let end = try #require(body.range(of: "\n}\n"))
         #expect(!body[..<end.lowerBound].contains(".frame(maxWidth: .infinity)"))
+    }
+
+    /// Bug (operator's Mac, 2026-12-11): the pill was copied to the chat screen with `onChange`; SwiftUI skipped the update
+    /// that cleared it ("action tried to update multiple times per frame"), and "New below" stayed over the end of the
+    /// chat whatever the reader did. It is read where it is drawn, and coming to rest measures the distance again.
+    @Test func thePillIsNeverACopyThatCanMissAnUpdate() throws {
+        let feed = try shared("Shared/Feed/FeedView.swift")
+        #expect(feed.contains("if let pill = end.pill {"))
+        #expect(!feed.contains(".onChange(of: pill"))
+        #expect(!feed.contains(".onChange(of: end"))
+        #expect(feed.contains("let distance = Self.distance(context.geometry)"))
+        #expect(feed.contains("case .idle, .decelerating: end.released(at: distance)"))
+        #expect(try !shared("Shared/Chat/ChatScreenModel.swift").contains("var latestPill"))
     }
 
     @Test func theSettingsAreReachableFromTheChatMenuAndTheTitle() throws {

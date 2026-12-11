@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The conversation, scrolled: it lands on the last message and stays there while what loads after grows the feed or
 /// moves it (pictures, the reply streaming, the keyboard), until the operator scrolls up. Scrolled up, a new message
-/// below shows "↓ New below" (drawn by the chat screen, in the fade above the composer). It reports when the end of the
+/// below shows "↓ New below", in the fade above the composer. It reports when the end of the
 /// newest item is on screen, which is when the chat may be marked seen.
 struct FeedView: View {
     let feed: Feed
@@ -15,12 +15,9 @@ struct FeedView: View {
     /// Lands on the end by `bottomID`, never by the bottom edge: the lazy feed's height is an estimate until its rows are
     /// measured, and its bottom edge can lie past the last row, where nothing is built until a scroll (a blank chat).
     @State private var position = ScrollPosition(id: Self.bottomID, anchor: .bottom)
-    @State private var pinned = true
-    /// How far the end of the feed is below the visible part, in the bands the feed acts on: only a change of band
-    /// updates the view (a distance in points re-evaluated the whole feed on every scroll event).
-    @State private var distance = Distance.atEnd
-    @State private var newBelow = false
-    @State private var interacting = false
+    /// Where the reader is relative to the feed's end, in the bands the feed acts on: only a change of band updates the
+    /// view (a distance in points re-evaluated the whole feed on every scroll event).
+    @State private var end = FeedEnd()
     /// Which row's end is on screen. Keyed by row, so a report from the row that was newest cannot speak for the new one,
     /// whichever order the two arrive in.
     @State private var endOnScreen: String?
@@ -73,37 +70,27 @@ struct FeedView: View {
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollGeometryChange(for: Distance.self) { geometry in
-            Distance(geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
-        } action: { _, new in
-            distance = new
-            if new == .atEnd {
-                newBelow = false
-                if !pinned && !interacting { pinned = true }
-            }
-        }
+        .onScrollGeometryChange(for: FeedEnd.Distance.self, of: Self.distance) { _, new in end.measured(new) }
         .onScrollGeometryChange(for: FeedHeight.self) { geometry in
             FeedHeight(content: geometry.contentSize.height, viewport: geometry.containerSize.height,
                        topInset: geometry.contentInsets.top, bottomInset: geometry.contentInsets.bottom)
         } action: { _, _ in
             // Card and composer insets can change while a reply streams. Leave a reader's offset alone.
-            if pinned && !interacting { stickToBottom() }
+            if end.follows { stickToBottom() }
         }
-        .onScrollPhaseChange { _, phase in
-            interacting = phase == .interacting || phase == .tracking
-            if phase == .idle || phase == .decelerating {
-                pinned = distance == .atEnd
-                // At the end, what arrived meanwhile has been seen: the band did not change, so the geometry action
-                // that clears it on reaching the end did not run.
-                if pinned { newBelow = false }
-            } else if phase == .interacting {
-                pinned = false
+        .onScrollPhaseChange { _, phase, context in
+            let distance = Self.distance(context.geometry)
+            switch phase {
+            case .tracking: end.moving(touched: true, at: distance)
+            case .interacting: end.moving(touched: false, at: distance)
+            case .idle, .decelerating: end.released(at: distance)
+            default: end.animating()
             }
         }
         .onChange(of: newest != nil && endOnScreen == newest, initial: true) { _, onScreen in newestVisible(onScreen) }
         .onChange(of: screen.chat.showingAll) { _, all in
             guard all else { return }
-            pinned = false
+            end.left()
             toTop = true
         }
         .onChange(of: rows.first?.id) { _, _ in
@@ -112,23 +99,25 @@ struct FeedView: View {
             position.scrollTo(edge: .top)
         }
         .onChange(of: rows.last?.id) { _, _ in
-            if pinned {
-                stickToBottom()
-            } else {
-                newBelow = true
-            }
+            if end.arrived() { stickToBottom() }
         }
-        .onChange(of: pill, initial: true) { _, pill in screen.latestPill = pill }
         .onChange(of: screen.jumpToQuestion) { _, key in
             guard let key else { return }
-            pinned = false
+            end.left()
             withAnimation(reduceMotion ? nil : .default) { position.scrollTo(id: key, anchor: .top) }
             screen.jumpToQuestion = nil
         }
         .onChange(of: screen.jumpToLatest) {
-            pinned = true
-            newBelow = false
+            end.jumped()
             withAnimation(reduceMotion ? nil : .default) { position.scrollTo(id: Self.bottomID, anchor: .bottom) }
+        }
+        // The pill is read from `end` here, never copied to the chat screen: a copy made with `onChange` missed an update
+        // and stayed over the last lines (`FeedEnd`).
+        .feedEdges(pillVisible: end.pill != nil) {
+            if let pill = end.pill {
+                LatestPillButton(pill: pill) { screen.jumpToLatest += 1 }
+                    .transition(.opacity)
+            }
         }
     }
 
@@ -139,18 +128,9 @@ struct FeedView: View {
         let bottomInset: CGFloat
     }
 
-    /// The end of the feed within 40 points of the visible part (pinned there), within 200 (no pill), or further.
-    enum Distance: Equatable {
-        case atEnd, near, far
-
-        init(_ points: CGFloat) {
-            self = points < 40 ? .atEnd : points > 200 ? .far : .near
-        }
-    }
-
-    private var pill: ChatScreenModel.LatestPill? {
-        guard !pinned && distance == .far else { return nil }
-        return newBelow ? .newBelow : .latest
+    /// How far the end of the feed is below the visible part.
+    private nonisolated static func distance(_ geometry: ScrollGeometry) -> FeedEnd.Distance {
+        FeedEnd.Distance(geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
     }
 
     private func stickToBottom() {
@@ -162,9 +142,18 @@ struct FeedView: View {
 
 /// "↓ Latest", or "↓ New below" with a message waiting: above the composer, with the feed fading out above it.
 struct LatestPillButton: View {
-    let pill: ChatScreenModel.LatestPill
+    let pill: FeedEnd.Pill
     var action: () -> Void
     private var metrics = FeedMetrics()
+    #if DEBUG
+    /// Whether one is on screen, for the Mac dev driver's `feedgeom`.
+    static var drawn = false
+    #endif
+
+    init(pill: FeedEnd.Pill, action: @escaping () -> Void) {
+        self.pill = pill
+        self.action = action
+    }
 
     var body: some View {
         Button(action: action) {
@@ -178,6 +167,10 @@ struct LatestPillButton: View {
         .buttonStyle(.plain)
         .floatingPill()
         .accessibilityLabel(pill == .newBelow ? "New messages below" : "Scroll to the latest message")
+        #if DEBUG
+        .onAppear { Self.drawn = true }
+        .onDisappear { Self.drawn = false }
+        #endif
     }
 }
 

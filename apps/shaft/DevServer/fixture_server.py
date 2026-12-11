@@ -1526,7 +1526,6 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
     elif what == "meeting":                            # Listen finishing a meeting (or failing it), or a speaker proposal
         _act_meeting(base, args)
     elif what == "reminder":                           # an instance's reminder falling due now, notifying the operator
-        from datetime import timedelta
         from supervisor import reminders
         name = args[0] if args else "tundra"
         row = reminders.create(name, " ".join(args[1:]) or "Send the signed lease back",

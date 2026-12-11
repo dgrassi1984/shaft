@@ -20,11 +20,6 @@ final class ChatScreenModel {
         var card: String?
     }
 
-    enum LatestPill: Equatable {
-        case latest
-        case newBelow
-    }
-
     let chat: ChatStore
     let instance: String
     /// File preview for the chat's files and the documents' downloads.
@@ -137,9 +132,7 @@ final class ChatScreenModel {
     }
 
     var composerCovered = false
-    /// The feed's "↓ Latest" pill, drawn in the bar with the composer, so it sits above it and the feed ends above it.
-    var latestPill: LatestPill?
-    /// The pill was tapped: the feed goes to its end.
+    /// The feed's "↓ Latest" pill was tapped: the feed goes to its end.
     var jumpToLatest = 0
     /// The "N questions waiting" strip was tapped: the feed goes to this question (its item key).
     var jumpToQuestion: String?

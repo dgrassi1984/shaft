@@ -41,8 +41,8 @@ struct ChatPerformancePinTests {
     /// scrolling a long chat at 75 Hz). Only a change of band may update the feed.
     @Test func scrollingUpdatesTheFeedOnlyWhenTheDistanceBandChanges() throws {
         let feed = try source("Shared/Feed/FeedView.swift")
-        #expect(feed.contains("@State private var distance = Distance.atEnd"))
-        #expect(feed.contains(".onScrollGeometryChange(for: Distance.self)"))
+        #expect(feed.contains("@State private var end = FeedEnd()"))
+        #expect(feed.contains(".onScrollGeometryChange(for: FeedEnd.Distance.self, of: Self.distance)"))
         #expect(!feed.contains(".onScrollGeometryChange(for: CGFloat.self) { geometry in\n            geometry.contentSize.height + geometry.contentInsets.bottom"))
     }
 
