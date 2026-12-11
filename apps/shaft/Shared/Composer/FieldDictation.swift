@@ -143,6 +143,11 @@ final class FieldDictation {
         await latest?.stop()
     }
 
+    /// The same at once, unless it is `kept`.
+    static func stopAny(except kept: FieldDictation) {
+        if let latest, latest !== kept { latest.stopNow() }
+    }
+
     /// The problem's Download: the speech model, then dictation into `field`.
     func download(_ language: VoiceLanguage, into field: Binding<String>) async {
         generation += 1

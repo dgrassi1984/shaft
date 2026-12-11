@@ -266,6 +266,13 @@ struct NativeChromePinTests {
         #expect(button.contains(".onDisappear { dictation.stopNow() }"))
     }
 
+    /// Reply cards are drawn by their place: with the same passage quoted twice, removing the card being dictated into
+    /// sent the next words into the other card (review, 2026-12-11).
+    @Test func removingAReplyCardStopsACardsDictationFirst() throws {
+        let source = try shared("Shared/Composer/ComposerView.swift")
+        #expect(source.contains("FieldDictation.stopAny(except: dictation)\n                                    chat.removeQuote(at: index)"))
+    }
+
     /// Bug 2026-12-11: only the composer's main field had 🎙, so the answer to a selection (↩ Reply) could not be
     /// dictated. Every field for words to an instance has it, and what is sent is what the field shows.
     @Test func everyFieldForWordsToAnInstanceCanBeDictated() throws {

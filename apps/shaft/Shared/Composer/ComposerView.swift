@@ -92,6 +92,8 @@ struct ComposerView: View {
                                 // cards are still being drawn (an index binding crashed there).
                                 QuoteCard(quote: quoteBinding(index), index: index, focused: $focusedAnswer, sending: sending,
                                           onKey: { key in send(key == .send ? .now : .queue) }) {
+                                    // The cards after it take its place: a card's dictation would write into the next.
+                                    FieldDictation.stopAny(except: dictation)
                                     chat.removeQuote(at: index)
                                 }
                             }
@@ -482,7 +484,7 @@ struct QuoteCard: View {
         }
         .padding(Design.Space.s8)
         .elevatedBlock()
-        // A card removed before this one gives this place another quote: dictation does not follow into its answer.
+        // Another quote in this place (the cards changed some other way): dictation does not follow into its answer.
         .onChange(of: quote.quote) { dictation.stopNow() }
         // Chat → Dictate goes where the keyboard is.
         .onChange(of: screen.dictateRequest) {
