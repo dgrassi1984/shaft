@@ -2193,24 +2193,25 @@ class Broker:
                 return own
         raise pinned_cards.Refused("cards need a web or app chat. Pass a conversation from read_thread when outside a chat.")
 
-    def _card_pin(self, id, title, body, open="", conversation="", reopen=False) -> dict:
+    def _card_pin(self, id, title, body, open="", conversation="", reopen=False) -> str:
         from . import pinned_cards
         cid = self._card_target(conversation, writing=True)
         return self._card_said(pinned_cards.pin(self.name, cid, id, title, body, open, reopen))
 
-    def _card_close(self, id, conversation="") -> dict:
+    def _card_close(self, id, conversation="") -> str:
         from . import pinned_cards
         cid = self._card_target(conversation, writing=True)
         return self._card_said(pinned_cards.close(self.name, cid, id, "instance"))
 
     @staticmethod
-    def _card_said(row: dict) -> dict:
+    def _card_said(row: dict) -> str:
         """What a card call answers: not the body, which the instance has just written."""
-        return {k: row[k] for k in ("id", "title", "rev", "state")}
+        return json.dumps({k: row[k] for k in ("id", "title", "rev", "state")}, ensure_ascii=False)
 
-    def _card_list(self, conversation="") -> list:
+    def _card_list(self, conversation="") -> str:
         from . import pinned_cards
-        return pinned_cards.public(self.name, self._card_target(conversation, writing=False))
+        rows = pinned_cards.public(self.name, self._card_target(conversation, writing=False))
+        return json.dumps(rows, ensure_ascii=False)
 
     def _channel_line(self) -> str:
         """Where a message to the operator would reach them now, and the Telegram bot they can answer on."""
@@ -3638,16 +3639,16 @@ class Broker:
     def _meeting_aliases(self) -> set[str | None]:
         return {g["account"] for g in self.meetings_grants()} if not self.as_of else set()
 
-    def _meeting_search(self, text="", person="", after="", before=""):
+    def _meeting_search(self, text="", person="", after="", before="") -> str:
         from . import meetings_access
         return meetings_access.search(self._meeting_aliases(), text, person, after, before)
 
-    def _meeting_read(self, id, page=1):  # noqa: A002
+    def _meeting_read(self, id, page=1) -> str:  # noqa: A002
         from . import meetings_access
         with meetings_access.visible(id, self._meeting_aliases()) as view:
             return meetings_access.render_page(*view, page)
 
-    def _meeting_propose_speaker(self, meeting, speaker, name, why):
+    def _meeting_propose_speaker(self, meeting, speaker, name, why) -> str:
         from . import meeting_proposals, meetings_access
         with meetings_access.visible(meeting, self._meeting_aliases()) as (_, names, metadata, _):
             if metadata["state"] != "ready" or not isinstance(speaker, str) or speaker not in names:
@@ -4637,7 +4638,7 @@ class ReplayBroker(Broker):
         """The instance's envelope at the replayed cycle's start, with this run's call count."""
         return self._operational_envelope(self.as_of)
 
-    def _card_pin(self, id, title, body, open="", conversation="", reopen=False) -> dict:
+    def _card_pin(self, id, title, body, open="", conversation="", reopen=False) -> str:
         from . import pinned_cards
         cid = self._card_target(conversation, writing=True)
         content = pinned_cards._pin_content(self.name, title, body, open, reopen, root=self.root)
@@ -4646,7 +4647,7 @@ class ReplayBroker(Broker):
         self._tag("simulated: not saved")
         return self._card_said(row)
 
-    def _card_close(self, id, conversation="") -> dict:
+    def _card_close(self, id, conversation="") -> str:
         from . import pinned_cards
         cid = self._card_target(conversation, writing=True)
         rows = self.sim_cards.setdefault(cid, [])
@@ -4655,10 +4656,10 @@ class ReplayBroker(Broker):
         self._tag("simulated: not saved")
         return self._card_said(row)
 
-    def _card_list(self, conversation="") -> list:
+    def _card_list(self, conversation="") -> str:
         from . import pinned_cards
         rows = self.sim_cards.get(self._card_target(conversation, writing=False), [])
-        return pinned_cards._public(rows)
+        return json.dumps(pinned_cards._public(rows), ensure_ascii=False)
 
     def _reminder_create(self, title: str = "", due_at: str = "", timezone: str = "", body: str = "") -> str:
         """Checked as a live call is, never saved: a replay neither sets nor fires a reminder."""
