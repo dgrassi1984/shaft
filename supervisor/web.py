@@ -1369,8 +1369,10 @@ def _document_action(name: str, login: str, action: str, form: dict) -> Response
             raise doc_comments.Refused("Invalid suggestion list") from None
         said, _ = suggestion_action(name, login, form.get("action", ""), form.get("doc", ""),
                                     items, form.get("cid", ""))
-    except DocStale as e:
-        return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
+    except DocStale as e:                          # the sha it has now: Restore again replaces it, knowingly
+        again = action == "restore" and e.changed and e.sha != "none"
+        return _html(409, web_pages.h("<p>{t}{more}</p>", t=str(e), more=": restore again to replace it, or go back to "
+                                      "read it" if again else ""), {"X-Doc-Sha": e.sha} if again else {})
     except (docs.Refused, doc_comments.Refused) as e:
         return _html(409, web_pages.h("<p>Refused: {t}</p>", t=str(e)))
     return _html(200, web_pages.h("<p>{t}</p>", t=said))

@@ -1,7 +1,7 @@
 import SHAFTKit
 import SwiftUI
 
-/// The instance and path identify the window. The chat is the context of its first opening.
+/// The instance and path identify the window; the conversation it was last opened from is in `DocumentWindowOrigins`.
 struct DocumentWindowRef: Codable, Hashable {
     static let windowID = "document"
     let instance: String
@@ -19,13 +19,24 @@ struct DocumentWindowRef: Codable, Hashable {
     }
 }
 
+/// Opening a document again brings its window forward and hands it no new value, as the value is equal. What it is opened
+/// from may differ, though: its comments and saves go to the conversation it was opened from last.
+@MainActor
+@Observable
+final class DocumentWindowOrigins {
+    static let shared = DocumentWindowOrigins()
+    private var latest: [DocumentWindowRef: DocumentWindowRef] = [:]
+
+    func note(_ ref: DocumentWindowRef) { latest[ref] = ref }
+    func origin(of ref: DocumentWindowRef) -> DocumentWindowRef { latest[ref] ?? ref }
+}
+
 struct DocumentWindow: View {
     let ref: DocumentWindowRef
     let store: InstancesStore
     let main: MacState
     @State private var docs: DocumentsStore
     @State private var saver = DocumentSaver()
-    @State private var openedArchived: Bool
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -34,11 +45,11 @@ struct DocumentWindow: View {
         self.store = store
         self.main = main
         _docs = State(initialValue: DocumentsStore(client: store.client, instance: ref.instance, cid: ref.cid))
-        _openedArchived = State(initialValue: ref.archived)
     }
 
     var body: some View {
-        let archived = openedArchived || store.resolve(ref.instance, ChatRef(cid: docs.cid)).isEarlier
+        let origin = DocumentWindowOrigins.shared.origin(of: ref)
+        let archived = origin.archived || store.resolve(ref.instance, ChatRef(cid: origin.cid)).isEarlier
         DocumentDetailView(path: ref.path, actions: DocumentActions(
             archived: archived,
             hasQuotes: {
@@ -47,9 +58,9 @@ struct DocumentWindow: View {
             },
             reply: { main.replyFromDocument($0, path: ref.path, instance: ref.instance, store: store) },
             openDocument: { path in
-                openWindow(id: DocumentWindowRef.windowID,
-                           value: DocumentWindowRef(instance: ref.instance, path: path,
-                                                    cid: docs.cid, archived: archived))
+                let other = DocumentWindowRef(instance: ref.instance, path: path, cid: origin.cid, archived: archived)
+                DocumentWindowOrigins.shared.note(other)
+                openWindow(id: DocumentWindowRef.windowID, value: other)
             }), popout: true, onDelete: {
                 dismissWindow(id: DocumentWindowRef.windowID, value: ref)
             })
@@ -57,5 +68,6 @@ struct DocumentWindow: View {
             .environment(saver)
             .documentSaver(saver)
             .popoutFullScreen()
+            .onChange(of: origin.cid, initial: true) { _, cid in docs.cid = cid }
     }
 }

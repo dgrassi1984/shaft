@@ -322,6 +322,10 @@ const left = JSON.stringify({text:'left behind', sha:'s1'});
 storage.set(key, left);                                   // written before this page was there: restored
 mount('s2', 'saved'); await swap();
 assert.equal(box.value, 'left behind');
+storage.set(key, other); mount('s2', 'saved'); await swap();
+assert.equal(view.classList.contains('editing'), false);
+await click('[data-edit-doc]');                           // asked for here: the other window may be closed by now
+assert.equal(box.value, 'theirs');
 """)
 
     def test_suggestion_form_confirms_posts_to_the_popout_thread_and_refreshes(self):

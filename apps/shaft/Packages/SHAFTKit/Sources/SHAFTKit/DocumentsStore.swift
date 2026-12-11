@@ -26,7 +26,7 @@ public final class DocumentsStore: CommentWriting {
 
     public let instance: String
     /// The chat the sheet is over (`in_chat` marks are about it); nil for the current one.
-    public let cid: String?
+    public var cid: String?
     public private(set) var list: DocsList?
     public private(set) var open: DocumentDetail?
     public private(set) var loading = false

@@ -554,7 +554,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   **History** lists saved versions newest first, with their author, time and the number of lines added and removed.
   Select a version to read its Markdown. **Changes** shows its diff against the previous version. **Restore this
   version** asks before saving an older version as the current document. If the file changed since you opened the
-  version, the restore is refused. Go back to see the latest version.
+  version, the restore is refused once: restore again to replace it, or go back to read the latest version.
   In the native apps, **Open in New Window** on the Mac and **Pop Out** on iPhone and iPad open the document with
   the same actions as in the sidebar, plus **Full Screen**. You can edit, select text, comment, decide suggestions,
   view and restore history when available, copy Markdown, download, or delete. Comments use the conversation you

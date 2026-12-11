@@ -4202,7 +4202,13 @@
   document.addEventListener("click", (ev) => {
     const edit = ev.target.closest && ev.target.closest("[data-edit-doc]");
     const cancel = ev.target.closest && ev.target.closest("[data-cancel-edit]");
-    if (edit) { restoreDocDraft(edit.closest(".docview")); editing(edit.closest(".docview"), true); }
+    if (edit) {
+      // Asked for here: what another window left unsaved is picked up, or the first letter typed here replaced it.
+      const view = edit.closest(".docview");
+      elsewhere.delete(docDraftKey(view.querySelector("form.docedit")));
+      restoreDocDraft(view);
+      editing(view, true);
+    }
     if (cancel) {
       const view = cancel.closest(".docview");
       const form = view.querySelector("form.docedit");

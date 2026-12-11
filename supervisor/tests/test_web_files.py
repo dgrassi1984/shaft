@@ -226,7 +226,8 @@ class FilesTest(WebTest):
             stale = self._post_doc("restore", path="plan.md", id=1, sha=current, cid=cid)
             self.assertEqual(stale.status, 409)
             self.assertIn(b"changed since you looked", stale.body)
-            self.assertNotIn("X-Doc-Sha", stale.headers)
+            self.assertIn(b"restore again to replace it", stale.body)
+            self.assertEqual(stale.headers["X-Doc-Sha"], latest)     # or every later Restore was refused too
             self.assertEqual(docs.read("wisp", "plan.md")[1], latest)
             write.assert_not_called()
             self.assertEqual(self._post_doc("restore", path="plan.md", id=999, sha=latest, cid=cid).status, 409)

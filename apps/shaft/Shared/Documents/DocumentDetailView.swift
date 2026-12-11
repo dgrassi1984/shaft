@@ -261,9 +261,9 @@ struct DocumentDetailView: View {
         if !popout {
             #if os(macOS)
             Button {
-                openWindow(id: DocumentWindowRef.windowID,
-                           value: DocumentWindowRef(instance: docs.instance, path: path,
-                                                    cid: docs.cid, archived: actions.archived))
+                let ref = DocumentWindowRef(instance: docs.instance, path: path, cid: docs.cid, archived: actions.archived)
+                DocumentWindowOrigins.shared.note(ref)
+                openWindow(id: DocumentWindowRef.windowID, value: ref)
             } label: { Image(systemName: "macwindow.badge.plus") }
                 .accessibilityLabel("Open in New Window")
                 .help("Open in New Window")
