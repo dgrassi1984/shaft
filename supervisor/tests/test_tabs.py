@@ -247,6 +247,49 @@ class TabsTest(WebTest):
         for private in (URL, TITLE, "Original body", "Selected text", "malformed private argument"):
             self.assertNotIn(private, lines)
 
+    def test_blocked_site_inside_an_allowed_page(self):
+        """A bank framed in an allowed page was read, and pictured, under the page's own address."""
+        self.link()
+        frames = [{"url": "https://pay.bank.example/x", "text": "Balance 12"}, {"url": "about:srcdoc", "text": "Own frame"},
+                  {"url": "https://other.example/", "text": "Other frame"}]
+        for never, shown in ((["bank.example"], False), ([], True)):
+            future = self.start_call("read", {"tab": f"{FIRST[:6]}/7", "never": never})
+            if never:
+                self.answer(self.work(), {"tabs": [tab()]})
+            self.answer(self.work(), page() | {"frames": frames})
+            text = future.result()["text"]
+            self.assertEqual("Balance 12" in text, shown)
+            self.assertIn("Own frame\n\nOther frame", text)
+        future = self.start_call("image", {"tab": f"{FIRST[:6]}/7", "never": ["bank.example"]})
+        self.answer(self.work(), {"tabs": [tab()]})
+        self.answer(self.work(), {"url": URL, "title": TITLE, "jpeg": "", "frames": [URL, frames[0]["url"]]})
+        with self.assertRaisesRegex(tabs.Refused, "blocked"):
+            future.result()
+
+    def test_handing_out_work_keeps_the_host_live(self):
+        """A browser that answered 20 s after a 25 s wait was called gone while it was answering."""
+        self.link()
+        waiting = self.pool.submit(self.work, wait=5)
+        time.sleep(.5)
+        asked = time.time()
+        future = self.start_call("tabs")
+        request = waiting.result()
+        self.assertGreaterEqual(json.loads((self.spool / f"host-{FIRST}.json").read_text())["seen"], asked)
+        self.answer(request, {"tabs": []})
+        self.assertEqual(future.result(), {"tabs": []})
+
+    def test_no_page_opens_with_an_unescaped_bracket(self):
+        """The cut fell between a bracket and its escape, so a page could open with a forged marking."""
+        self.link()
+        core.set_browser_tabs("example", "on")
+        broker = self.start_broker()
+        broker.talk_id = "web-example"
+        for pad in range(3):
+            with mock.patch.object(tabs, "call", return_value=page(text="a" * pad + "[" * 8_000, selection="")):
+                for n in (1, 2, 3):
+                    body = broker.call("browser_read", {"tab": HANDLE, "page": n})["result"].removeprefix(BROWSER_MARKING)
+                    self.assertNotRegex(body, r"(?<!\\)\[")
+
     def test_unlinked_host_is_told_to_link_again(self):
         """A host swept while the Mac slept got an empty answer at once, for ever: never linked, polling in a tight loop."""
         self.assertEqual(self.api(f"/work?host={FIRST}&wait=0").status, 409)

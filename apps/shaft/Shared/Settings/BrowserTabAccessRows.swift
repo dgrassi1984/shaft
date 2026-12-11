@@ -181,6 +181,11 @@ private struct BrowserConnectionSheet: View {
 
     private func setRegistered(_ connect: Bool, browser: BrowserLink.Browser) {
         actionError = nil
+        if connect, !link.isInstalledApp {
+            // The browser keeps this copy's path: one on a disk image or in a build folder would go away.
+            actionError = String(localized: "Move SHAFT to your Applications folder and open it from there, then connect.")
+            return
+        }
         do {
             if connect {
                 try link.install(browser)

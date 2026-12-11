@@ -4155,10 +4155,13 @@ class Broker:
             return f'\n\nNext: browser_read(tab="{tab}", page={next_page})'
 
         room = BROWSER_PAGE_CHARS - len(BROWSER_MARKING) - len(more(len(body) + 1)) - 2
-        start = (page - 1) * room
-        if start >= len(body):
-            raise tabs.Refused("There is no more text in this tab.")
-        end = start + room
+        start = end = 0
+        for _ in range(page):
+            if (start := end) >= len(body):
+                raise tabs.Refused("There is no more text in this tab.")
+            end = start + room
+            if end < len(body) and body[end] in "[]" and body[end - 1] == "\\":
+                end -= 1   # never part a bracket from its escape: the next page would open with a bare one
         self.browser_reads[tab] = row
         return BROWSER_MARKING + "  " + body[start:end] + (more(page + 1) if end < len(body) else "")
 

@@ -19,6 +19,7 @@ LIVE_S = 40
 KEEP_S = 120
 LOOK_S = 0.1
 BODY_LIMIT = 30_000_000
+TEXT_MAX = 400_000
 ID = re.compile(r"[0-9a-f]{32}", re.IGNORECASE)
 HANDLE = re.compile(r"([0-9a-f]{6})/([0-9]{1,16})")
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -75,6 +76,11 @@ def visible(url: str, never: list[str]) -> bool:
     if not host and parts.scheme != "file":
         return False
     return not any(host == blocked or host.endswith("." + blocked) for blocked in never)
+
+
+def _blocked(url, never: list[str]) -> bool:
+    """Whether an inner frame belongs to a blocked site; about:blank and srcdoc frames are the page's own."""
+    return str(url).startswith(("http:", "https:")) and not visible(str(url), never)
 
 
 def unavailable(grant: dict, talk_id: str | None) -> str:
@@ -173,6 +179,8 @@ def work(host: str, wait: int) -> dict | None:
                 if row["host"] == host and now < row["expires"]:
                     request = row["request"]
                     file.rename(path / f"work-{request['id']}.json")
+                    if linked := _read(_host_path(path, host)):   # it now works on this, and calls again only after
+                        _write(_host_path(path, host), {**linked, "seen": now})
                     return request
         left = deadline - time.monotonic()
         if left <= 0:
@@ -292,4 +300,12 @@ def call(op, args, timeout=20) -> dict:
     result = _result(_exchange(matching, op, {"tab": tab}, deadline)[host])
     if not isinstance(result.get("url"), str) or not visible(result["url"], never):
         raise Refused(NEVER)
+    frames = result.pop("frames", None) or []
+    if op == "image" and any(_blocked(url, never) for url in frames):
+        raise Refused(NEVER)
+    if op == "read":
+        parts = [str(result.get("text", ""))]
+        parts += [str(f.get("text", "")) for f in frames if isinstance(f, dict) and not _blocked(f.get("url"), never)]
+        text = "\n\n".join(part for part in parts if part)
+        result["text"], result["truncated"] = text[:TEXT_MAX], bool(result.get("truncated")) or len(text) > TEXT_MAX
     return result

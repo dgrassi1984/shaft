@@ -161,16 +161,20 @@ async function readTab(tab) {
     } else if (top.pdf) {
       result = await download(tab.url, "pdf");
     } else {
-      let text = top.text;
+      // Each inner frame keeps its own address: the server leaves out the ones of a site the operator blocked.
+      const inner = [];
+      let room = 2 * textLimit - top.text.length;
       for (const frame of frames) {
-        if (text.length > 2 * textLimit) break;
+        if (room <= 0) break;
         if (frame.frameId !== 0 && frame.result?.text) {
-          text += (text ? "\n\n" : "") + frame.result.text;
+          const shortened = frame.result.text.slice(0, room);
+          inner.push({ url: frame.result.url, text: shortened });
+          room -= shortened.length;
         }
       }
-      const page = truncate(text);
+      const page = truncate(top.text);
       const selection = truncate(top.selection);
-      result = { kind: "page", ...page, selection: selection.text, truncated: page.truncated || selection.truncated };
+      result = { kind: "page", ...page, frames: inner, selection: selection.text, truncated: page.truncated || selection.truncated };
     }
   }
   await unchanged(tab);
@@ -256,6 +260,10 @@ async function imageTab(tab) {
     if (!tab.active || !(await unchanged(tab)).active || switched) {
       throw new TabError("not-visible", "That tab is not active in its window.");
     }
+    // The server refuses the picture when it shows a frame of a site the operator blocked.
+    const frames = await chrome.scripting.executeScript({
+      target: { tabId: tab.id, allFrames: true }, func: () => location.href,
+    }).then(found => found.map(frame => frame.result).filter(Boolean), () => []);
     const jpeg = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg" });
     if (!(await unchanged(tab)).active || switched) {
       throw new TabError("not-visible", "That tab was no longer active when captured.");
@@ -263,7 +271,7 @@ async function imageTab(tab) {
     if (navigated) throw new TabError("failed", "The tab changed during the request. Try again.");
     const data = jpeg.slice(jpeg.indexOf(",") + 1);
     if (data.length > 29_000_000) throw new TabError("too-large", "The tab image is too large.");
-    return { url: tab.url, title: tab.title ?? "", jpeg: data };
+    return { url: tab.url, title: tab.title ?? "", frames, jpeg: data };
   } finally {
     chrome.tabs.onActivated.removeListener(activated);
     chrome.tabs.onUpdated.removeListener(updated);

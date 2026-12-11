@@ -233,7 +233,8 @@ keeps reports `SHAFT_LOCATION_DAYS` (default 7), and deletes them all when shari
 The operator can grant read access to open tabs in their own browser with `shaft tabs <name> on`. Conversation
 replies can use it by default. Allowing reads while working alone takes a separate switch. Trial replays and battery
 exams cannot use the tools. The broker reads the grant on every call, including when it serves cached text. A blocked
-host also blocks subdomains, and the supervisor checks the final address returned after a read or image request.
+host also blocks subdomains. The supervisor checks the tab's address again when a read or image returns, leaves out
+inner frames of a blocked site, and refuses a picture that would show one.
 
 Browser tabs can expose banking, mail and WhatsApp Web beyond the mail label and messenger conversation grants.
 Site text can reach the model provider and can contain prompt injections. The broker attributes it to the site and
