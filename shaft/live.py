@@ -618,29 +618,36 @@ def run(cfg, state: State, client: Client) -> str:
 
     toolbox.commit_inbox = [n for n, _ in inbox]   # what woke this cycle: an operator message sources a promise (#238)
     seed = f"{cfg.NAME}|{started:%Y-%m-%dT%H:%M}"
-    queued = surprises.queue(state.root, started)
-    curiosity = surprises.draw(cfg.CURIOSITY_EVERY_CYCLES, bool(queued), [n for n, _ in inbox], seed)
-    curiosity_text = ""
-    if curiosity["drawn"]:   # review I7: a drawn cycle follows the world or the operator, never my own machinery
-        context = "\n".join([prompts.briefing(state.root, cfg), state.read(state.goals_md),
-                             *(text for _, text in inbox)])
-        selected = surprises.choose(queued, context, seed)
-        if selected is None:
-            curiosity.update(drawn=False, skipped_for="no_outward_surprise")
-            curiosity_text = prompts.NO_OUTWARD_SURPRISE
-        else:
-            curiosity["selected"] = selected["id"]
-            curiosity_text = prompts.CURIOSITY + "\n" + surprises._row(selected, started, surprises.QUEUE_CHARS)
-    system = opening(cfg, state, toolbox)
-    ws, focus = front(cfg, state, inbox, system)
-    inbox_shown, listed = inbox_view(inbox, cfg.INBOX_CHARS)
-    seen = [m for m in inbox if m[0] in listed]   # what this cycle's prompt shows: its images, its slate
+    # Sixteen reads of the whole episode history stood between a cycle's start and its first model call, and a reply
+    # that comes before that call starts the preparation again (#200): one parse serves them all.
+    with surprises.parsed_once():
+        queued = surprises.queue(state.root, started)
+        curiosity = surprises.draw(cfg.CURIOSITY_EVERY_CYCLES, bool(queued), [n for n, _ in inbox], seed)
+        curiosity_text = ""
+        if curiosity["drawn"]:   # review I7: a drawn cycle follows the world or the operator, never my own machinery
+            context = "\n".join([prompts.briefing(state.root, cfg), state.read(state.goals_md),
+                                 *(text for _, text in inbox)])
+            selected = surprises.choose(queued, context, seed)
+            if selected is None:
+                curiosity.update(drawn=False, skipped_for="no_outward_surprise")
+                curiosity_text = prompts.NO_OUTWARD_SURPRISE
+            else:
+                curiosity["selected"] = selected["id"]
+                curiosity_text = prompts.CURIOSITY + "\n" + surprises._row(selected, started, surprises.QUEUE_CHARS)
+        system = opening(cfg, state, toolbox)
+        inbox_shown, listed = inbox_view(inbox, cfg.INBOX_CHARS)
+        seen = [m for m in inbox if m[0] in listed]   # what this cycle's prompt shows: its images, its slate
+        handoff, candidates = prompts.handoff(state.root, cfg), goal_slate(cfg, state, seen)
+        if cfg.WORKSPACE != "off":   # its candidates read the history three times more
+            ws, focus = front(cfg, state, inbox, system)
+    if cfg.WORKSPACE == "off":   # recall alone reads none of it, and may wait on the embedding service: over a
+        ws, focus = front(cfg, state, inbox, system)   # gigabyte of parsed history is not kept for that
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": images.with_attached(   # images attached to my messages (PLAN-vision.md)
             prompts.live_instructions(cfg).format(operator=cfg.OPERATOR_NAME, steps=cfg.MAX_STEPS_LIVE, inbox=inbox_shown,
-                                briefing=prompts.briefing(state.root, cfg), handoff=prompts.handoff(state.root, cfg),
-                                slate=goal_slate(cfg, state, seen))
+                                briefing=prompts.briefing(state.root, cfg), handoff=handoff,
+                                slate=candidates)
             + f"\n\nConfidence mode: {mode}. " + {
                 "confirm": "Declare confidence 0-100; confirm it on a later turn if a base rate is shown.",
                 "clauses": "Declare 1-4 clauses with a confidence 0-100 for each. Do not combine them. "

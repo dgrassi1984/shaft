@@ -328,17 +328,23 @@ def _bm25(docs: list[tuple[str, str]], query: str) -> list[int]:
         _lexical_docs, _lexical = docs, [_word_index(docs)]
     n, avg = len(docs), sum(sum(lengths) for lengths, _ in _lexical) / len(docs) or 1
     k1, b = 1.5, 0.75
+    # A cycle's query is its goals, plan and inbox: thousands of words, few of them in any one file. Only the words a
+    # file holds are looked up there (#200: asking every file for every word took half of a cycle's preparation).
+    words, found, offset = Counter(q), {}, 0
+    for lengths, postings in _lexical:
+        for w in postings.keys() & words.keys():
+            found.setdefault(w, []).append((offset, lengths, postings[w]))
+        offset += len(lengths)
     scored = {}
-    for w in q:
-        df = sum(len(postings.get(w, ())) for _, postings in _lexical)
+    for w, times in words.items():   # a word the query repeats weighs as often, scored once
+        held = found.get(w, ())
+        df = sum(len(rows) for _, _, rows in held)
         idf = math.log(1 + (n - df + 0.5) / (df + 0.5))
-        offset = 0
-        for lengths, postings in _lexical:
-            for i, tf in postings.get(w, ()):
-                score = idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * lengths[i] / avg))
+        for offset, lengths, rows in held:
+            for i, tf in rows:
+                score = times * idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * lengths[i] / avg))
                 index = i + offset
                 scored[index] = scored.get(index, 0.0) + score
-            offset += len(lengths)
     return [i for _, i in sorted(((score, i) for i, score in scored.items() if score > 0), reverse=True)]
 
 
