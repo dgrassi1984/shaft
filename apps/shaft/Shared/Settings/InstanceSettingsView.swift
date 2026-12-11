@@ -448,6 +448,16 @@ private struct InstanceAccessSection: View {
                 accountCard(account, access: access)
             }
             personalSection(access)
+            if let tabs = access.browserTabs {
+                Section {
+                    BrowserTabAccessRows(tabs: tabs, client: client, setGrant: setGrant,
+                                         updateLinked: { self.access?.browserTabs?.linked = $0 })
+                        .disabled(saving)
+                } header: {
+                    Text("Your browser")
+                }
+                .listRowBackground(Color.elevated)
+            }
             if let folders = access.folders { foldersSection(folders) }
             if let messengers = access.messengers {
                 ForEach(messengers) { messenger in

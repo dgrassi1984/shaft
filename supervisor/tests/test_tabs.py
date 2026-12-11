@@ -272,7 +272,7 @@ class TabsTest(WebTest):
         broker = self.start_broker()
         broker.talk_id = "web-example"
         jpeg = b"\xff\xd8\xff\xd9"
-        rows = [tab(handle=HANDLE, browser="Example Browser", focused=False, last_used=400),
+        rows = [tab(handle=HANDLE, browser="Example Browser", focused=False, last_used=400.25),
                 tab(8, handle="abc123/8", browser="Example Browser", asleep=True),
                 tab(9, handle="abc123/9", browser="Other Browser", last_used=300)]
         replies = [{"tabs": rows}, page(text="Old page"), page(text="New page"),

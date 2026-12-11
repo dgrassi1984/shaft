@@ -51,6 +51,18 @@ struct AccessStepView: View {
                     }
                 }
             }
+            if let tabs = steps.access?.browserTabs, let store = session.store,
+               let instance = setup.state.createdInstance {
+                group("Your browser") {
+                    BrowserTabAccessRows(tabs: tabs, client: store.client, setGrant: { grant, onSuccess in
+                        steps.setBrowserGrant(grant, name: instance, store: store, onSuccess: onSuccess)
+                    }, updateLinked: { steps.updateLinkedBrowsers($0, name: instance) })
+                    .disabled(steps.busy)
+                    if let failure = steps.savingBrowserGrant.failure {
+                        Text(failure).foregroundStyle(Color.warning)
+                    }
+                }
+            }
             google
             group("Elsewhere") {
                 row(.web, detail: "Search the web through ScrapeBadger. The key is SHAFT's, for every instance: "
@@ -330,7 +342,8 @@ struct AccessStepView: View {
                        : progress.done.isEmpty ? "Set up Google…" : "Continue the Google setup…") {
                     settingUpGoogle = true
                 }
-                .disabled(steps.googleChosen.isEmpty || problem != nil || steps.granting.running)
+                .disabled(steps.googleChosen.isEmpty || problem != nil || steps.granting.running
+                          || steps.savingBrowserGrant.running)
                 if steps.googleChosen.isEmpty {
                     Text("Tick what \(name) may read in Google first.")
                         .font(.caption).foregroundStyle(Color.textSecondary)

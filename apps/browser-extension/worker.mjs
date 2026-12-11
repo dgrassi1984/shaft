@@ -95,7 +95,7 @@ async function listTabs() {
   return { tabs: tabs.filter(tab => !tab.incognito && allowedURL.test(tab.url ?? "")).map(tab => ({
     tab: tab.id, window: tab.windowId, title: tab.title ?? "", url: tab.url,
     active: tab.active, focused: tab.windowId === focused?.id,
-    last_used: tab.lastAccessed ?? null, asleep: tab.discarded || Boolean(tab.frozen),
+    last_used: tab.lastAccessed ? Math.round(tab.lastAccessed) : null, asleep: tab.discarded || Boolean(tab.frozen),
   })) };
 }
 

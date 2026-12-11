@@ -210,6 +210,54 @@ struct FixtureTests {
         #expect(old.eventThreads == nil)
     }
 
+    @Test func browserTabsDecodeFromAccessAndAreOptionalForOlderServers() throws {
+        let data = try DecodingTests.fixture("access")
+        var access = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        access["browser_tabs"] = [
+            "on": true, "alone": false, "never": ["bank.example"],
+            "linked": [["browser": "Vivaldi", "version": "0.1.0", "all_sites": false, "seen": 1_800_000_000.25]],
+        ]
+        let decoder = SHAFTJSON.decoder()
+        let current = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
+        #expect(current.browserTabs == .init(on: true, alone: false, never: ["bank.example"], linked: [
+            .init(browser: "Vivaldi", version: "0.1.0", allSites: false, seen: 1_800_000_000.25),
+        ]))
+        access.removeValue(forKey: "browser_tabs")
+        let older = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: access))
+        #expect(older.browserTabs == nil)
+    }
+
+    @Test func browserTabGrantsSendOnlyTheFieldsEachGrantTakes() async throws {
+        let data = try DecodingTests.fixture("access")
+        let response = try #require(String(data: data, encoding: .utf8))
+        let server = StubServer { _ in .json(200, response) }
+        let requests: [(AccessGrant, [String: String])] = [
+            (.browserTabs(on: true), ["grant": "browser_tabs", "action": "grant"]),
+            (.browserTabs(on: false), ["grant": "browser_tabs", "action": "revoke"]),
+            (.browserTabsAlone(on: true), ["grant": "browser_tabs_alone", "action": "grant"]),
+            (.browserTabsAlone(on: false), ["grant": "browser_tabs_alone", "action": "revoke"]),
+            (.browserNever("bank.example"), ["grant": "browser_never", "action": "grant", "what": "bank.example"]),
+            (.browserNever("bank.example", action: "revoke"),
+             ["grant": "browser_never", "action": "revoke", "what": "bank.example"]),
+        ]
+        for (grant, _) in requests {
+            _ = try await server.client.grantAccess("example", grant)
+        }
+        #expect(server.requests.map(\.method) == Array(repeating: "POST", count: requests.count))
+        #expect(server.requests.map(\.path) == Array(repeating: "/app/v1/access/example", count: requests.count))
+        #expect(server.requests.map { $0.json as? [String: String] } == requests.map { Optional($0.1) })
+    }
+
+    @Test func linkedBrowserStatusUsesTheBrowserEndpoint() async throws {
+        let server = StubServer { _ in
+            .json(200, #"{"browsers":[{"browser":"Vivaldi","version":"0.1.0","all_sites":true,"seen":1800000000}]}"#)
+        }
+        let browsers = try await server.client.linkedBrowsers()
+        #expect(browsers == [.init(browser: "Vivaldi", version: "0.1.0", allSites: true, seen: 1_800_000_000)])
+        #expect(server.requests.map(\.method) == ["GET"])
+        #expect(server.requests.map(\.path) == ["/app/v1/browser"])
+    }
+
     @Test func shortcutsDecodeFromAccessAndAreOptionalForOlderServers() throws {
         let data = try DecodingTests.fixture("access")
         let decoder = SHAFTJSON.decoder()

@@ -479,6 +479,15 @@ def setup(base: Path, port: int):
             state["browser"] = "1.58.0-fixture"
             _write_json(setup_state, state)
             return True, "Chromium 1.58.0-fixture installed"
+        if verb == "tabs" and len(args) in (3, 4):
+            name, action = args[1:3]
+            if name not in names():
+                return False, f"no instance named {name!r}"
+            try:
+                core.set_browser_tabs(name, action, args[3] if len(args) == 4 else "")
+            except ValueError as error:
+                return False, str(error)
+            return True, f"{name}: browser tabs setting saved"
         if verb in ("reminders", "event-threads") and len(args) == 3 and args[2] in ("on", "off"):
             if args[1] not in names():
                 return False, f"no instance named {args[1]!r}"

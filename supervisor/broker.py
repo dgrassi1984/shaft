@@ -4110,7 +4110,7 @@ class Broker:
 
         def priority(row):
             used = row.get("last_used")
-            return bool(row.get("focused")), used if type(used) is int else -1
+            return bool(row.get("focused")), used if type(used) in (int, float) else -1   # Chromium gives fractions
 
         lines = []
         room = BROWSER_PAGE_CHARS - len(BROWSER_MARKING) - 80

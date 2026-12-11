@@ -48,4 +48,16 @@ struct BrowserLinkTests {
         #expect(checked == ["com.google.Chrome", "com.vivaldi.Vivaldi", "com.brave.Browser",
                             "com.microsoft.edgemac", "org.chromium.Chromium", "company.thebrowser.Browser"])
     }
+
+    @Test func extensionsPagesUseTheBrowsersAddresses() {
+        let addresses = Dictionary(uniqueKeysWithValues: BrowserLink.Browser.allCases.map { ($0, $0.extensionsAddress) })
+        #expect(addresses == [
+            .chrome: "chrome://extensions",
+            .vivaldi: "vivaldi://extensions",
+            .brave: "brave://extensions",
+            .edge: "edge://extensions",
+            .chromium: "chrome://extensions",
+            .arc: "arc://extensions",
+        ])
+    }
 }

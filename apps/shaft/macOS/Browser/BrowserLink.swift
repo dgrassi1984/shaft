@@ -35,6 +35,11 @@ struct BrowserLink {
             case .arc: "Arc/User Data"
             }
         }
+
+        var extensionsAddress: String {
+            let scheme = self == .chromium ? "chrome" : rawValue.lowercased()
+            return "\(scheme)://extensions"
+        }
     }
 
     var applicationSupport = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support")

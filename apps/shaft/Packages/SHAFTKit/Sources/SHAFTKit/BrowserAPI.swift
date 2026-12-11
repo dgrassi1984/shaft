@@ -1,6 +1,11 @@
 import Foundation
 
 extension APIClient {
+    public func linkedBrowsers() async throws -> [AccessResponse.BrowserTabs.LinkedBrowser] {
+        let response: BrowserList = try await get("/app/v1/browser")
+        return response.browsers
+    }
+
     public func linkBrowser(host: String, browser: String, version: String, allSites: Bool) async throws {
         let path = "/app/v1/browser/link"
         let body = BrowserLinkBody(host: host, browser: browser, version: version, allSites: allSites)
@@ -33,5 +38,9 @@ extension APIClient {
 
     private struct BrowserAcknowledgement: Decodable {
         let ok: Bool
+    }
+
+    private struct BrowserList: Decodable {
+        let browsers: [AccessResponse.BrowserTabs.LinkedBrowser]
     }
 }
