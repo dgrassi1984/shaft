@@ -72,9 +72,10 @@ class CommentViewsTest(unittest.TestCase):
         self.assertIn('data-edit-doc data-focus="doc-edit" title="Edit the document" aria-label="Edit the document"><svg',
                       html_out)
         self.assertIn('</svg></button><button type="button" class="small" data-comment-doc '
-                      'aria-label="Comment on the whole document">💬</button><button type="button" class="copy',
+                      'aria-label="Comment on the whole document">💬</button><a class="small icon"',
                       html_out)
-        self.assertIn('data-copy-doc title="copy the document\'s Markdown" aria-label="Copy the document"><svg', html_out)
+        self.assertIn('data-doc-history="list" title="History" aria-label="History"><svg', html_out)
+        self.assertIn('data-copy-doc title="Copy the document’s Markdown" aria-label="Copy the document"><svg', html_out)
         self.assertIn('data-delete-refusal></div><details class="threads" data-key="threads-plan.md">'
                       '<summary>💬 1 open</summary>', html_out)
         self.assertNotIn('data-key="threads-plan.md" open>', html_out)
@@ -96,6 +97,30 @@ class CommentViewsTest(unittest.TestCase):
                                [thr(anchor={"exact": long, "prefix": "", "suffix": "", "start": 0})]))
         self.assertIn("<q>" + ("q" * 300) + "…</q>", cut)
         self.assertNotIn("q" * 301, cut)
+
+    def test_suggestion_cards_show_word_diff_and_only_applicable_actions(self):
+        suggestions = [
+            {"old": "A  draft", "new": "A  <final>", "state": "open"},
+            {"old": "old line", "new": "new line", "state": "open"},
+            {"old": "missing", "new": "something", "state": "open"},
+            {"old": "yes", "new": "done", "state": "accepted"},
+            {"old": "no", "new": "different", "state": "rejected"},
+        ]
+        posts = [post(pid="p2", by="ada", text="", suggestions=suggestions)]
+        out = panel(text="A  draft\nold line", threads=[thr(posts=posts)])
+        self.assertIn('3 suggestions', out)
+        self.assertIn('data-confirm="Accept all applicable suggestions?"', out)
+        self.assertIn('data-key="threads-plan.md-suggestions" open', out)
+        self.assertIn('A  <del>draft</del><ins>&lt;final&gt;</ins>', out)
+        self.assertIn('The text has changed: ask for it again', out)
+        self.assertIn('>Accepted</p>', out)
+        self.assertIn('>Rejected</p>', out)
+        self.assertIn('15:04</span></div><div class="suggestion">', out)
+        choices = [json.loads(html.unescape(items)) for items in re.findall(r'name="items" value="([^"]+)"', out)]
+        self.assertEqual(choices[0], [{"pid": "p2", "n": 0}, {"pid": "p2", "n": 1}])
+        self.assertEqual(out.count(">Accept</button>"), 2)
+        self.assertEqual(out.count(">Reject</button>"), 3)
+        self.assertNotIn(">Accept all</button>", panel(text="A  draft", threads=[thr(posts=posts)]))
 
     def test_message_icons_quote_shown_text_and_skip_empty_and_live_turns(self):
         turns = [{"role": "user", "content": "private context", "shown": '> quote\nmy "<text>"', "ts": TS},

@@ -1546,14 +1546,43 @@ def _overwritten(saved: dict | None, sha: str, text: str | None) -> Html:
              a=post_attrs("Documents", actions.RUN_NOW_S))
 
 
-def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str = "") -> Html:
+def _suggestion_form(name: str, doc: str, items: list[dict], action: str, label: str, *, bulk: bool = False) -> Html:
+    from . import actions
+    from .web_actions import post_attrs
+    return h('<form class="act" data-post="/docs/{n}/suggestion" data-after="comment-saved"{confirm}{a}>'
+             '<input type="hidden" name="doc" value="{doc}"><input type="hidden" name="items" value="{items}">'
+             '<input type="hidden" name="action" value="{action}"><button type="submit" class="small">{label}</button>'
+             '</form>', n=q(name), doc=doc, items=json.dumps(items), action=action, label=label,
+             confirm=Html(' data-confirm="Accept all applicable suggestions?"') if bulk else "",
+             a=post_attrs("Documents", actions.RUN_NOW_S))
+
+
+def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str = "", *,
+                 text: str | None = None) -> Html:
     """Open threads on one document, resolved ones folded under them. Nothing when there are no threads."""
     from . import doc_comments
     from .web_actions import post_attrs
     if not threads:
         return Html("")
 
-    noun = "artifact" if doc_comments.is_artifact(doc) else "document"
+    artifact = doc_comments.is_artifact(doc)
+    noun = "artifact" if artifact else "document"
+    suggestions = ({p["pid"]: doc_comments.shown_suggestions(p, text)
+                    for t in threads for p in t["posts"] if p.get("suggestions")} if not artifact else {})
+    pending = [(pid, one) for pid, cards in suggestions.items() for one in cards if one["state"] == "open"]
+
+    def card(pid: str, one: dict) -> Html:
+        diff = join(h('<del>{t}</del>', t=t) if op == "-" else h('<ins>{t}</ins>', t=t) if op == "+" else h('{t}', t=t)
+                    for op, t in one["diff"])
+        if one["state"] == "open":
+            items = [{"pid": pid, "n": one["n"]}]
+            accept = (_suggestion_form(name, doc, items, "accept", "Accept") if one["applies"] else
+                      Html('<p class="dim">The text has changed: ask for it again</p>'))
+            controls = join([accept, _suggestion_form(name, doc, items, "reject", "Reject")])
+        else:
+            controls = h('<p class="dim">{state}</p>', state=one["state"].capitalize())
+        return h('<div class="suggestion"><div class="worddiff">{diff}</div>{controls}</div>',
+                 diff=diff, controls=controls)
 
     def post(p: dict) -> Html:
         # Unsent: not sent as a message nor answered yet. The instance can read it in notes/comments/, no reply starts.
@@ -1584,10 +1613,12 @@ def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str
                h(' <a class="laterchip" href="/messages/{f}">in a message</a>', f=q(ref[8:]))
                if ref.startswith("message:") else Html(""))
         return h('<div class="post{u}" data-pid="{pid}" data-text="{raw}"><div class="who">{who} <span class="dim">{ts}</span>{warn}{how}'
-                 '</div>{text}{btns}</div>',
+                 '</div>{text}{cards}{btns}</div>',
                  u=Html(" unsent") if unsent else "", pid=p["pid"], who=who, ts=p["ts"][11:16],
                  warn=Html(' <span class="warn">not sent</span>') if unsent else "", how=how,
-                 text=markdown(p["text"]), btns=buttons, raw=p["text"])
+                 text=markdown(p["text"]) if artifact or p["text"] else "",
+                 cards=join(card(p["pid"], one) for one in suggestions.get(p["pid"], [])),
+                 btns=buttons, raw=p["text"])
 
     def one(t: dict) -> Html:
         by = h(' <span class="dim">by {by}</span>', by=t["by"]) if t["by"] != "operator" else Html("")
@@ -1621,22 +1652,33 @@ def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str
                  a=post_attrs("Documents"),
                  st="open" if resolving else "resolved", label="Reopen" if resolving else "Resolve")
 
-    opened = [t for t in threads if t["state"] != "resolved"]
-    done = [t for t in threads if t["state"] == "resolved"]
+    pending_posts = {pid for pid, _ in pending}
+    opened, done = [], []
+    for t in threads:
+        group = opened if t["state"] != "resolved" or any(p["pid"] in pending_posts for p in t["posts"]) else done
+        group.append(t)
     body = join(one(t) for t in opened)
     if done:
         body = join([body, h('<details class="resolved" data-key="resolved-{doc}"><summary>{m} resolved</summary>'
                              '{items}</details>', doc=doc, m=len(done), items=join(one(t) for t in done))])
     summary = (h('💬 {n} open, {m} resolved', n=len(opened), m=len(done)) if done
                else h('💬 {n} open', n=len(opened)))
-    return h('<details class="threads" data-key="threads-{doc}"{o}><summary>{s}</summary>{body}</details>',
-             doc=doc, o=Html(" open") if active else "", s=summary, body=body)
+    count = Html("")
+    if pending:
+        applicable = [{"pid": pid, "n": one["n"]} for pid, one in pending if one["applies"]]
+        count = h('<div class="suggestion-count">{n} suggestion{plural} {accept}</div>',
+                  n=len(pending), plural="" if len(pending) == 1 else "s",
+                  accept=_suggestion_form(name, doc, applicable, "accept", "Accept all", bulk=True)
+                  if len(applicable) >= 2 else "")
+    return h('{count}<details class="threads" data-key="threads-{doc}{pending}"{o}><summary>{s}</summary>{body}</details>',
+             count=count, doc=doc, pending="-suggestions" if pending else "",
+             o=Html(" open") if active or pending else "", s=summary, body=body)
 
 
 def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None, sha: str, marked: set[str],
                problem: str = "", saved: dict | None = None, threads: list[dict] | None = None,
                counts: dict | None = None, thread: str = "", archived: bool = False, folder: str = "",
-               sort: str = DOC_SORT_DEFAULT, chat_id: str = "") -> Html:
+               sort: str = DOC_SORT_DEFAULT, chat_id: str = "", *, history: dict | None = None) -> Html:
     """The documents panel beside the chat (/fragment/docs/<name>): the list of one folder (`folder`, "" for notes/docs/
     itself: its subfolders, then its documents, each in the `sort` order of DOC_SORTS) or the open one rendered, whose ←
     goes back to its folder. A folder's size is all its documents', its time its latest document's."""
@@ -1714,97 +1756,141 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
     empty = (h('<p class="dim">No documents in {f}/ (any more).</p>', f=folder) if folder else
              h('<p class="dim">No current files.</p>') if archived else
              h('<p class="dim">none yet: ask {n} for one, it appears here as it writes it.</p>', n=name))
-    controls = (h('{expand}<a class="small" href="/i/{n}/doc?path={p}" target="_blank" rel="noopener" '
-                  'data-popout="shaft-doc-{name}/{rel}">Pop out</a>',
-                  expand=FULLSCREEN, n=q(name), p=q(open_path), name=name, rel=open_path)
+    controls = (h('{expand}<a class="small" href="{url}" target="_blank" rel="noopener" '
+                  'data-popout="shaft-doc-{name}/{rel}{suffix}">Pop out</a>',
+                  expand=FULLSCREEN, url=_doc_url(name, open_path, chat_id, True), name=name, rel=open_path,
+                  suffix=f"/{chat_id}" if chat_id else "")
                 if open_path and text is not None and not problem else Html(""))
     head = h('<div class="docshead">{title}{new}{controls}<button type="button" '
              'class="small closedocs" data-close-docs aria-label="Close the documents">{x}</button></div>{list}',
              x=_CLOSE, title=title, controls=controls, new="" if open_path or archived else new,
              list="" if open_path else h('{s}<div class="doclist">{i}</div>', i=join(entries) if entries else empty,
                                                     s=_sort_bar(doc_sort(sort), folder, chat_id) if len(entries) > 1 else ""))
-    download = (download_icon(f"/i/{q(name)}/file?path={q(DIR + '/' + open_path)}")
-                if open_path and text is not None and not problem else Html(""))
     too_big = open_path and problem and any(d["path"] == open_path and d["sha"] == "too-big" for d in listing)
-    refusal = h('<p class="bad">{p}</p>{d}', p=problem, d=h('<p>{i} <a href="/i/{n}/file?path={u}">Download {f}</a></p>',
-                i=ICONS["download"], n=q(name), u=q(DIR + "/" + open_path), f=open_path.rpartition("/")[2])
-                if too_big else "")
+    view = _document_view(name, open_path, text, sha, problem, too_big=too_big, saved=saved,
+                          threads=threads, counts=counts, thread=thread, archived=archived, chat_id=chat_id,
+                          history=history)
     if archived:
-        notice = h('<p>Current files — not as they were in this chat</p><p><a href="/i/{n}/chat{query}">'
-                   'Open in the current chat to edit or comment</a></p>', n=q(name),
-                   query=f"?doc={q(open_path)}" if open_path else f"?dir={q(folder)}" if folder else "")
-        view = (refusal if problem else
-                h('<div class="docview" data-read-only="1"><div class="doctitle"><b>{p}</b>{d}</div>'
-                  '<div class="docmd">{md}</div></div>', p=open_path, d=download, md=markdown(text)) if text is not None else
-                h('<p class="dim">{p} is not there (any more).</p>', p=open_path) if open_path else Html(""))
-        return join([notice, head, view])
-    if problem:
-        view = refusal
-    elif open_path and text is not None:
-        if saved:
-            saved = {**saved, "name": name, "path": open_path}
-        # Absent on both sides (the call the panel has always had) leaves this branch byte-identical.
-        commenting = threads is not None or counts is not None
-        tattr, cbtn, tlist = Html(""), Html(""), Html("")
-        if commenting:
-            import json
-            payload = json.dumps([{"id": t["id"], "state": t["state"], "anchor": t["anchor"]}
-                                  for t in (threads or [])], separators=(",", ":"))
-            tattr = h(' data-threads="{j}"', j=payload)
-            cbtn = Html('<button type="button" class="small" data-comment-doc '
-                        'aria-label="Comment on the whole document">💬</button>')
-            tlist = threads_list(name, open_path, sha, threads or [], thread)
-        view = h('<div class="docview" data-doc="{p}" data-sha="{s}"{tattr}><div class="doctitle"><b>{p}</b>'
-                 '<button type="button" class="small icon" data-edit-doc data-focus="doc-edit" title="Edit the document" '
-                 'aria-label="Edit the document">{edit}</button>{cbtn}'
-                 '<button type="button" class="copy small icon" data-copy-doc title="copy the document\'s Markdown" '
-                 'aria-label="Copy the document">{copy}</button>'
-                 '{download}<form class="docdelete" data-post="/docs/{n}/delete" data-after="doc-deleted" '
-                 'data-confirm="Delete {p}?"{a}><input type="hidden" name="path" value="{p}">'
-                 '<input type="hidden" name="sha" value="{s}"><button type="submit" class="small icon" '
-                 'title="Delete the document" aria-label="Delete the document">{delete}</button></form>'
-                 '</div><div class="bad wrap" data-delete-refusal></div>{tlist}{over}<div class="docmd">{md}</div>'
-                 '<textarea class="raw" hidden readonly>{raw}</textarea>'
-                 '<form class="docedit" data-post="/docs/{n}/save" data-after="doc-saved"{a} hidden>'
-                 '<input type="hidden" name="path" value="{p}"><input type="hidden" name="sha" value="{s}">'
-                 '<p class="dim" data-doc-draft role="status"></p>'
-                 '<label>Markdown of {p}<textarea name="text" spellcheck="true" aria-label="Markdown of {p}">'
-                 '{raw}</textarea></label><div class="actions">'
-                 '<button type="submit">Save</button><button type="button" data-cancel-edit>Cancel</button>'
-                 '<span class="dim">{n} hears of your change: with your next message, or now if it is replying</span>'
-                 '</div><div class="bad wrap" data-refusal></div></form></div>',
-                 p=open_path, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=ICONS["edit"], copy=ICONS["copy"],
-                 delete=ICONS["delete"],
-                 over=_overwritten(saved, sha, text), a=post_attrs("Documents", actions.RUN_NOW_S), download=download,
-                 md=markdown(text) if text.strip() else Html('<p class="dim">(empty)</p>'), raw=text)
-    elif open_path:
-        view = h('<p class="dim">{p} is not there (any more).</p>', p=open_path)
-    else:
-        view = Html("")
+        return join([_archived_docs_notice(name, open_path, folder), head, view])
     return join([head, view])
 
 
-def document_popout(name: str, rel: str, text: str | None, problem: str) -> Html:
-    """A document's pop out (/i/<n>/doc): its name, Download, Copy Markdown and its rendered Markdown, read only;
-    `problem` (too big to show) keeps Download."""
-    from .docs import DIR
-    download = Html("")
-    copy = Html("")
-    if text is not None or problem:
-        download = h('<a class="button" href="/i/{n}/file?path={p}" download>Download</a>',
-                     n=q(name), p=q(f"{DIR}/{rel}"))
-    if problem:
-        body = h('<p class="bad">{p}</p>', p=problem)
-    elif text is None:
-        body = h('<p class="dim">{p} is not there (any more).</p>', p=rel)
+def _doc_url(name: str, path: str, cid: str, popout: bool) -> str:
+    if popout:
+        return f"/i/{q(name)}/doc?path={q(path)}&cid={q(cid or 'from')}"
+    return f"/i/{q(name)}/chat?doc={q(path)}" + (f"&id={q(cid)}" if cid else "")
+
+
+def _document_history(name: str, path: str, url: str, history: dict) -> Html:
+    from . import actions
+    from .web_actions import post_attrs
+
+    def label(row: dict, current: bool) -> Html:
+        at = datetime.fromisoformat(row["at"])
+        return h('{current}<time datetime="{at}">{when}</time> · {by} · +{added} −{removed} lines',
+                 current=Html('<strong>Current version</strong> · ') if current else "",
+                 at=row["at"], when=at.astimezone().strftime("%Y-%m-%d %H:%M"),
+                 by="You" if row["by"] == "operator" else row["by"], added=row["added"], removed=row["removed"])
+
+    selected = history.get("version")
+    back = h('<a class="small" href="{u}" data-doc-history="">Back to document</a>', u=url)
+    if problem := history.get("problem"):
+        body = h('<p class="bad">{problem}</p>', problem=problem)
+    elif selected:
+        latest = next(iter(history["versions"]), selected)
+        current = selected["id"] == latest["id"]
+        restore = (Html("") if current else
+                   h('<form class="act" data-post="/docs/{n}/restore" data-after="doc-restored" '
+                     'data-confirm="Restore this version?"{a}><input type="hidden" name="path" value="{p}">'
+                     '<input type="hidden" name="id" value="{id}"><input type="hidden" name="sha" value="{sha}">'
+                     '<button type="submit" class="small">Restore this version</button>'
+                     '<div class="bad wrap" data-refusal></div></form>',
+                     n=q(name), p=path, id=selected["id"], sha=latest["sha"], a=post_attrs("Documents", actions.RUN_NOW_S)))
+        body = h('<p>{label}</p><a class="small" href="{url}&amp;history=list" data-doc-history="list">All versions</a>'
+                 '{restore}<details data-key="doc-changes-{path}-{id}"><summary>Changes</summary>{diff}</details>'
+                 '<div class="docmd">{md}</div>',
+                 label=label(selected, current), url=url, restore=restore, path=path, id=selected["id"],
+                 diff=h('<pre class="diff">{d}</pre>', d=selected["changes"]) if selected["changes"] else
+                 Html('<p class="dim">No changes to show.</p>'), md=markdown(selected["text"]))
     else:
-        copy = h('<button type="button" data-copy-doc data-focus="copy-document">Copy Markdown '
-                 '<span data-copy-icon aria-hidden="true">{icon}</span></button>', icon=ICONS["copy"])
-        body = h('<div class="docmd">{md}</div><textarea class="raw" hidden readonly>\n{raw}</textarea>',
-                 md=markdown(text) if text.strip() else Html('<p class="dim">(empty)</p>'), raw=text)
-    return h('<section class="docview docpopout"><header class="doctitle"><b>{file}</b><span class="dim">{n}</span>'
-             '{download}{copy}</header>{body}</section>',
-             file=rel.rpartition("/")[2], n=name, download=download, copy=copy, body=body)
+        body = h('<ul class="docversions">{rows}</ul>', rows=join(
+            h('<li><a href="{u}&amp;history={id}" data-doc-history="{id}">{label}</a></li>',
+              u=url, id=row["id"], label=label(row, i == 0)) for i, row in enumerate(history["versions"])))
+        if not history["versions"]:
+            body = Html('<p class="dim">No versions are available.</p>')
+    return h('<section class="docview doc-history"{hold}><div class="doctitle"><b>{p}</b>{back}</div>'
+             '<h2 tabindex="-1">History</h2>{body}</section>',
+             hold=Html(' data-doc-version="1"') if selected else "", p=path, back=back, body=body)
+
+
+def _archived_docs_notice(name: str, path: str, folder: str = "") -> Html:
+    return h('<p>Current files — not as they were in this chat</p><p><a href="/i/{n}/chat{query}">'
+             'Open in the current chat to edit or comment</a></p>', n=q(name),
+             query=f"?doc={q(path)}" if path else f"?dir={q(folder)}" if folder else "")
+
+
+def _document_view(name: str, open_path: str, text: str | None, sha: str, problem: str = "", *,
+                   too_big: bool = False, saved: dict | None = None, threads: list[dict] | None = None,
+                   counts: dict | None = None, thread: str = "", archived: bool = False, chat_id: str = "",
+                   popout: bool = False, history: dict | None = None) -> Html:
+    """Render the open document in the drawer or in its own window."""
+    from . import actions
+    from .docs import DIR
+    from .web_actions import post_attrs
+    download_url = f"/i/{q(name)}/file?path={q(DIR + '/' + open_path)}"
+    download = download_icon(download_url)
+    notice = _archived_docs_notice(name, open_path) if archived and popout else Html("")
+    if problem:
+        return join([notice, h('<p class="bad">{p}</p>{d}', p=problem,
+                               d=h('<p>{i} <a href="{url}"{attr}>Download {f}</a></p>',
+                                   i=ICONS["download"], url=download_url, f=open_path.rpartition("/")[2],
+                                   attr=Html(" download") if popout else "") if too_big else "")])
+    if not open_path:
+        return Html("")
+    if text is None:
+        return join([notice, h('<p class="dim">{p} is not there (any more).</p>', p=open_path)])
+    copy = h('<button type="button" class="copy small icon" data-copy-doc title="Copy the document’s Markdown" '
+             'aria-label="Copy the document">{icon}</button>', icon=ICONS["copy"])
+    if archived:
+        return join([notice, h('<div class="docview" data-read-only="1"><div class="doctitle"><b>{p}</b>{copy}{d}</div>'
+                               '<div class="docmd">{md}</div><textarea class="raw" hidden readonly>\n{raw}</textarea></div>',
+                               p=open_path, copy=copy, d=download, md=markdown(text), raw=text)])
+    if history is not None:
+        return _document_history(name, open_path, _doc_url(name, open_path, chat_id, popout), history)
+    if saved:
+        saved = {**saved, "name": name, "path": open_path}
+    commenting = threads is not None or counts is not None
+    tattr, cbtn, tlist = Html(""), Html(""), Html("")
+    if commenting:
+        payload = json.dumps([{"id": t["id"], "state": t["state"], "anchor": t["anchor"]}
+                              for t in (threads or [])], separators=(",", ":"))
+        tattr = h(' data-threads="{j}"', j=payload)
+        cbtn = Html('<button type="button" class="small" data-comment-doc '
+                    'aria-label="Comment on the whole document">💬</button>')
+        tlist = threads_list(name, open_path, sha, threads or [], thread, text=text)
+    return h('<div class="docview" data-doc="{p}" data-sha="{s}"{tattr}><div class="doctitle"><b>{p}</b>'
+             '<button type="button" class="small icon" data-edit-doc data-focus="doc-edit" title="Edit the document" '
+             'aria-label="Edit the document">{edit}</button>{cbtn}'
+             '<a class="small icon" href="{history_url}" data-doc-history="list" title="History" aria-label="History">{hist}</a>'
+             '{copy}'
+             '{download}<form class="docdelete" data-post="/docs/{n}/delete" data-after="doc-deleted" '
+             'data-confirm="Delete {p}?"{a}><input type="hidden" name="path" value="{p}">'
+             '<input type="hidden" name="sha" value="{s}"><button type="submit" class="small icon" '
+             'title="Delete the document" aria-label="Delete the document">{delete}</button></form>'
+             '</div><div class="bad wrap" data-delete-refusal></div>{tlist}{over}<div class="docmd">{md}</div>'
+             '<textarea class="raw" hidden readonly>\n{raw}</textarea>'
+             '<form class="docedit" data-post="/docs/{n}/save" data-after="doc-saved"{a} hidden>'
+             '<input type="hidden" name="path" value="{p}"><input type="hidden" name="sha" value="{s}">'
+             '<p class="dim" data-doc-draft role="status"></p>'
+             '<label>Markdown of {p}<textarea name="text" spellcheck="true" aria-label="Markdown of {p}">'
+             '\n{raw}</textarea></label><div class="actions">'
+             '<button type="submit">Save</button><button type="button" data-cancel-edit>Cancel</button>'
+             '<span class="dim">{n} hears of your change: with your next message, or now if it is replying</span>'
+             '</div><div class="bad wrap" data-refusal></div></form></div>',
+             p=open_path, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=ICONS["edit"], copy=copy, hist=icon("history", 16),
+             delete=ICONS["delete"], history_url=_doc_url(name, open_path, chat_id, popout) + "&history=list",
+             over=_overwritten(saved, sha, text), a=post_attrs("Documents", actions.RUN_NOW_S), download=download,
+             md=markdown(text) if text.strip() else Html('<p class="dim">(empty)</p>'), raw=text)
 
 
 def attachment_panel(name: str, file_name: str, url: str, text: str | None, problem: str = "") -> Html:
@@ -2310,7 +2396,7 @@ def _from_html(model: dict) -> Html:
 def from_page(name: str, model: dict, past: list[dict], live: dict, names: list[str], csrf: str,
               later: str = "", whole: bool = False, panel: Html = Html(""), doc: str = "", att: str = "",
               folder: str = "", sort: str = "", listing_only: bool = False,
-              art: str | None = None, thread: str = "") -> Html:
+              art: str | None = None, thread: str = "", *, history: str = "") -> Html:
     """/i/<n>/chat: Main, the instance's own conversation (web_chat.from_chat) — its turns and what the instance sent
     outside any thread, refreshed like a thread's — with a thread's composer and the documents panel beside it.
     Clicking the instance opens it (2026-11-11: it was "From <instance>", a row of its own)."""
@@ -2321,7 +2407,7 @@ def from_page(name: str, model: dict, past: list[dict], live: dict, names: list[
                          mids=model["mids"], later=later)
     body = join([_chat_panel(model, feed_url, from_feed=True), composer,
                  Html('<div class="dropzone" data-dropzone hidden>Drop to attach</div>')])
-    aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort, art=art, thread=thread)
+    aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort, art=art, thread=thread, history=history)
     return chat_frame(name, chat_header(name, live, None, past, from_feed=True),
                       h('<div class="chatgrid" data-conversation-docs="{touched}"><div class="chatpage">{b}</div>{a}</div>',
                         touched=int(any(it.get("docs") for it in model["items"])), b=body, a=aside),
@@ -2375,7 +2461,7 @@ def _composer(name: str, *, cid: str, draft: str, replying: bool, mids: list[str
 def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], live: dict, names: list[str],
               csrf: str, read_only: bool = False, panel: Html = Html(""), doc: str = "", att: str = "",
               later: str = "", folder: str = "", sort: str = "", listing_only: bool = False, whole: bool = False,
-              selected: bool = False, art: str | None = None, thread: str = "") -> Html:
+              selected: bool = False, art: str | None = None, thread: str = "", *, history: str = "") -> Html:
     """`att` (<message file>/<index>): the panel shows that text attachment, not a document (attachment_panel).
     `folder` (?dir=): with no document open, the panel lists that folder of notes/docs/.
     `later`: when its next cycle is (autonomy.next_cycle), the Next cycle button's title."""
@@ -2395,7 +2481,7 @@ def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], 
     body = join([banner, _chat_panel(model, feed_url), composer,
                  Html('<div class="dropzone" data-dropzone hidden>Drop to attach</div>') if not read_only else Html("")])
     aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort,
-                        archived_id=chat["id"] if (selected or read_only) and chat else "", art=art, thread=thread)
+                        archived_id=chat["id"] if (selected or read_only) and chat else "", art=art, thread=thread, history=history)
     return chat_frame(name, chat_header(name, live, chat, past, read_only),
                       h('<div class="chatgrid" data-conversation-docs="{touched}"{archived}><div class="chatpage">{b}</div>{a}</div>',
                         touched=int(bool(in_chat(chat))), archived=Html(" data-chat-archived") if read_only else "",
@@ -2405,7 +2491,7 @@ def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], 
 
 
 def _docs_aside(name: str, panel: Html, *, doc: str = "", att: str = "", folder: str = "", listing_only: bool = False,
-                sort: str = "", archived_id: str = "", art: str | None = None, thread: str = "") -> Html:
+                sort: str = "", archived_id: str = "", art: str | None = None, thread: str = "", history: str = "") -> Html:
     """The documents panel beside a conversation, refreshed on its own.
 
     `archived_id` retains the selected conversation's id.
@@ -2413,6 +2499,8 @@ def _docs_aside(name: str, panel: Html, *, doc: str = "", att: str = "", folder:
     docs_url = (f"/fragment/docs/{q(name)}?" + (f"art={q(art)}" if art is not None else f"att={q(att)}" if att else f"list=1&dir={q(folder)}"
                                                 if (folder or listing_only) and not doc else f"doc={q(doc)}")
                 + (f"&thread={q(thread)}" if thread else "") + (f"&id={q(archived_id)}" if archived_id else "") + (f"&sort={sort}" if sort else ""))
+    if doc and history:
+        docs_url += f"&history={q(history)}"
     return h('<aside class="docs" id="docs" data-poll="{u}" data-every="1500" data-lazy="1" data-etag="{t}" '
              'data-etag-url="{u}">{p}</aside>', u=docs_url, t=etag(str(panel).encode()), p=panel)
 
