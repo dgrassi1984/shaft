@@ -14,8 +14,7 @@ import UIKit
 /// once a card waits) and Send, or Stop while a reply runs and nothing waits to be sent (`ComposerAction`). With
 /// something to send, a chevron beside Send opens "More ways to send", as on the web: Queue after reply (only while
 /// replying) and Next cycle with when that is. On iOS, a long press on Send also opens these choices.
-/// 🎙 beside Send dictates into the field (`ComposerDictation`): tap to start and again to stop; its menu (a long press
-/// on iOS, a right-click on the Mac) picks English or Italian.
+/// 🎙 (`DictateButton`) beside Send dictates into the field, and each card's own into its answer.
 /// The draft (text, cards, files) is the instance's and survives a quit.
 struct ComposerView: View {
     /// The tallest the field grows before it scrolls: a third of the visible height.
@@ -23,9 +22,7 @@ struct ComposerView: View {
     @Environment(ChatScreenModel.self) private var screen
     @Environment(InstancesStore.self) private var store
     @Environment(FilePreview.self) private var preview
-    @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
     /// The composer is as wide as the feed's column above it (Settings → Appearance → Reading width).
     private var readingStyle = ReadingStyle()
     @ScaledMetric(relativeTo: .body) private var scaledDisc: CGFloat = 32
@@ -39,9 +36,7 @@ struct ComposerView: View {
     @State private var probingFolder = false
     @State private var sending = false
     @State private var stopping = false
-    @State private var dictation = ComposerDictation()
-    /// Dictation's language with this instance: voice mode's, switched from 🎙's menu (VoicePreferences).
-    @State private var dictationLanguage: VoiceLanguage?
+    @State private var dictation = FieldDictation()
     @FocusState private var focusedAnswer: Int?
 
     /// The button's disc grows with the text, up to what the capsule can hold beside the field at the largest sizes.
@@ -61,7 +56,10 @@ struct ComposerView: View {
     private var chat: ChatStore { screen.chat }
     private var replying: Bool { chat.feed?.reply != nil }
     private var nextCycle: String { store.row(screen.instance)?.nextCycle ?? "" }
-    private var language: VoiceLanguage { dictationLanguage ?? VoicePreferences.language(for: screen.instance) }
+    private var draftText: Binding<String> {
+        @Bindable var chat = chat
+        return $chat.draft.text
+    }
 
     /// A reply the server will not stop leaves the button as an idle Send.
     private var action: ComposerAction {
@@ -69,7 +67,6 @@ struct ComposerView: View {
     }
 
     var body: some View {
-        @Bindable var chat = chat
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 if let label = screen.deckLookingLabel {
@@ -93,7 +90,7 @@ struct ComposerView: View {
                             ForEach(Array(chat.draft.quotes.enumerated()), id: \.offset) { index, _ in
                                 // A binding that tolerates the card being gone: a send clears the draft while the
                                 // cards are still being drawn (an index binding crashed there).
-                                QuoteCard(quote: quoteBinding(index), index: index, focused: $focusedAnswer,
+                                QuoteCard(quote: quoteBinding(index), index: index, focused: $focusedAnswer, sending: sending,
                                           onKey: { key in send(key == .send ? .now : .queue) }) {
                                     chat.removeQuote(at: index)
                                 }
@@ -114,8 +111,11 @@ struct ComposerView: View {
                 }
                 HStack(alignment: .bottom, spacing: 0) {
                     attachMenu.padding(.bottom, controlLift)
-                    field($chat.draft.text)
-                    dictateButton.padding(.bottom, controlLift)
+                    field(draftText)
+                    DictateButton(dictation, text: draftText, instance: screen.instance, side: control)
+                        .id(screen.instance)                     // its language is the instance's
+                        .disabled(sending)
+                        .padding(.bottom, controlLift)
                     if !chat.draft.isEmpty {
                         moreWaysToSend.padding(.bottom, controlLift)
                     }
@@ -172,40 +172,11 @@ struct ComposerView: View {
             focusedAnswer = index
             screen.focusQuoteRequest = nil
         }
-        .onChange(of: chat.draft.text) { _, text in dictation.draftChanged(to: text) }
-        .onChange(of: screen.dictateRequest) { toggleDictation() }
-        .onChange(of: dictation.isActive, initial: false) { _, active in
-            active ? ScreenAwake.shared.hold("dictation") : ScreenAwake.shared.release("dictation")
-        }
+        .onChange(of: screen.dictateRequest) { dictateFromMenu() }
         #if DEBUG
-        .onAppear { ComposerDictation.shown = dictation }
+        .onAppear { FieldDictation.composer = dictation }
         #endif
-        // The microphone never runs on behind you: not in the background, not for a chat no longer on show.
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background { Task { await dictation.stop() } }
-        }
-        .onChange(of: ObjectIdentifier(chat)) { Task { await dictation.stop() } }
-        .onDisappear {
-            ScreenAwake.shared.release("dictation")
-            Task { await dictation.stop() }
-        }
-        .alert("Dictation", isPresented: problemShown, presenting: dictation.problem) { problem in
-            switch problem.fix {
-            case .openSettings:
-                Button("Open Settings") { if let url = VoiceSystemSettings.url { openURL(url) } }
-            case .downloadModel(let model):
-                Button("Download") { Task { await dictation.download(model, chat: chat) } }
-            case nil:
-                EmptyView()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { problem in
-            Text(problem.message)
-        }
-    }
-
-    private var problemShown: Binding<Bool> {
-        Binding(get: { dictation.problem != nil }, set: { if !$0 { dictation.problem = nil } })
+        .onChange(of: ObjectIdentifier(chat)) { dictation.stopNow() }       // never on for a chat no longer on show
     }
 
     /// What the empty field says: that it listens, or that the speech model is on its way.
@@ -293,77 +264,10 @@ struct ComposerView: View {
         #endif
     }
 
-    /// 🎙: tap starts dictating (stop while it listens); its menu picks the language.
-    private var dictateButton: some View {
-        Group {
-            #if os(macOS)
-            Button(action: toggleDictation) { dictateFace }
-                .buttonStyle(.plain)
-                .contextMenu { languageChoices }
-            #else
-            Menu { languageChoices } label: { dictateFace } primaryAction: { toggleDictation() }
-                .iconMenu()
-            #endif
-        }
-        .disabled(sending)
-        .help(dictation.isActive ? "Stop dictation" : "Dictate in \(VoiceLabels.language(language))")
-        .accessibilityLabel(dictation.isActive ? "Stop dictation" : "Dictate")
-        .accessibilityValue(VoiceLabels.language(language))
-        #if os(macOS)
-        .accessibilityHint("Right-click to dictate in another language")
-        #else
-        .accessibilityHint("Touch and hold to dictate in another language")
-        #endif
-    }
-
-    @ViewBuilder
-    private var dictateFace: some View {
-        Group {
-            switch dictation.phase {
-            case .starting, .downloading:
-                ProgressView().controlSize(.small)
-            case .listening:
-                Image(systemName: "waveform")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Color.brand)
-                    .symbolEffect(.variableColor.iterative, isActive: !reduceMotion)
-            case .idle:
-                Image(systemName: "mic")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Color.textSecondary)
-            }
-        }
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .frame(width: control, height: control)
-        .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private var languageChoices: some View {
-        ForEach(VoiceLanguage.allCases, id: \.self) { choice in
-            Button {
-                switchLanguage(to: choice)
-            } label: {
-                if choice == language {
-                    Label(VoiceLabels.language(choice), systemImage: "checkmark")
-                } else {
-                    Text(VoiceLabels.language(choice))
-                }
-            }
-        }
-    }
-
-    private func toggleDictation() {
-        Task { await dictation.toggle(chat: chat, language: language) }
-    }
-
-    /// Remembered for the instance, as voice mode's EN/IT is; dictating already, it goes on in the new language.
-    private func switchLanguage(to new: VoiceLanguage) {
-        guard new != language else { return }
-        VoicePreferences.setLanguage(new, for: screen.instance)
-        dictationLanguage = new
-        guard dictation.isActive else { return }
-        Task { await dictation.start(chat: chat, language: new) }
+    /// Chat → Dictate: into the card's answer that has the keyboard (QuoteCard), else into the main field.
+    private func dictateFromMenu() {
+        guard focusedAnswer == nil else { return }
+        Task { await dictation.toggle(draftText, language: VoicePreferences.language(for: screen.instance)) }
     }
 
     private var moreWaysToSend: some View {
@@ -466,9 +370,11 @@ struct ComposerView: View {
         }
     }
 
+    /// Of this chat, whichever is on show when it is written to (a card's dictation holds it).
     private func quoteBinding(_ index: Int) -> Binding<Quote> {
-        Binding(get: { chat.draft.quotes.indices.contains(index) ? chat.draft.quotes[index] : Quote(quote: "") },
-                set: { if chat.draft.quotes.indices.contains(index) { chat.draft.quotes[index] = $0 } })
+        let chat = chat
+        return Binding(get: { chat.draft.quotes.indices.contains(index) ? chat.draft.quotes[index] : Quote(quote: "") },
+                       set: { if chat.draft.quotes.indices.contains(index) { chat.draft.quotes[index] = $0 } })
     }
 
     private func send(_ mode: SendMode) {
@@ -481,8 +387,9 @@ struct ComposerView: View {
         if focusedAnswer != nil { screen.focusComposerRequest += 1 }
         #endif
         Task {
-            // What is sent is what the field shows: dictation stops first, its last words kept.
-            await dictation.stop()
+            // What is sent is what the fields show: dictation, into the main one or a card's, stops first, its last
+            // words kept.
+            await FieldDictation.stopAny()
             await chat.send(mode: mode, looking: looking)
             sending = false
         }
@@ -507,15 +414,17 @@ private extension View {
 }
 #endif
 
-/// A ↩ Reply card: the quoted text (tap: expand or collapse), ×, and its own answer field.
+/// A ↩ Reply card: the quoted text (tap: expand or collapse), ×, and its own answer field with its 🎙.
 struct QuoteCard: View {
     @Binding var quote: Quote
     let index: Int
     var focused: FocusState<Int?>.Binding
+    var sending = false
     /// Return in the answer (a computer's keyboard): sends, as in the main field.
     var onKey: (ComposerKey) -> Void = { _ in }
     var remove: () -> Void
     @State private var expanded = false
+    @State private var dictation = FieldDictation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(ChatScreenModel.self) private var screen
     #if os(iOS)
@@ -563,6 +472,27 @@ struct QuoteCard: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Remove this quote")
             }
+            HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                answerField
+                DictateButton(dictation, text: $quote.answer, instance: screen.instance)
+                    .disabled(sending)
+            }
+            .padding(Design.Space.s4)
+            .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
+        }
+        .padding(Design.Space.s8)
+        .elevatedBlock()
+        // A card removed before this one gives this place another quote: dictation does not follow into its answer.
+        .onChange(of: quote.quote) { dictation.stopNow() }
+        // Chat → Dictate goes where the keyboard is.
+        .onChange(of: screen.dictateRequest) {
+            guard focused.wrappedValue == index else { return }
+            Task { await dictation.toggle($quote.answer, language: VoicePreferences.language(for: screen.instance)) }
+        }
+    }
+
+    private var answerField: some View {
+        Group {
             #if os(iOS)
             ComposerTextView(text: $quote.answer, height: $answerHeight, focused: $answerFocused,
                              placeholder: String(localized: "Your answer to this"), maxHeight: 140,
@@ -578,8 +508,6 @@ struct QuoteCard: View {
                     if value { focused.wrappedValue = index }
                     else if focused.wrappedValue == index { focused.wrappedValue = nil }
                 }
-                .padding(Design.Space.s4)
-                .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
                 .accessibilityLabel("Answer to quote \(index + 1)")
             #else
             TextField("Your answer to this", text: $quote.answer, axis: .vertical)
@@ -599,13 +527,10 @@ struct QuoteCard: View {
                     return .handled
                 }
                 #endif
-                .padding(Design.Space.s4)
-                .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
+                .frame(minHeight: DictateButton.compactSide)     // one line centred on 🎙
                 .accessibilityLabel("Answer to quote \(index + 1)")
             #endif
         }
-        .padding(Design.Space.s8)
-        .elevatedBlock()
     }
 }
 
