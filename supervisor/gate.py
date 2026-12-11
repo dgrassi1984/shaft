@@ -384,6 +384,7 @@ class StageTimedOut(Exception):
     def __init__(self, stage: str, seconds: int, tail: str = ""):
         super().__init__(f"{stage}: timed out after {seconds}s, counted as failed")
         self.stage, self.seconds, self.tail = stage, seconds, tail
+        self.after_failure = False   # a check before it had already failed
 
 
 class _SharedLockTimedOut(StageTimedOut):
@@ -829,7 +830,7 @@ def budget(timeout_s: int = GATE_TIMEOUT_S) -> int:
 
 
 def _supervisor_tests(
-    instance_root: Path, tree: Path, label: str, timeout_s: int
+    instance_root: Path, tree: Path, label: str, timeout_s: int, patience: int = 1
 ) -> tuple[str, str, list[str] | None, list[str] | None, StageTimedOut | None, bool]:
     """The supervisor's own tests against this instance: the shared part from its
     record when this commit's passed already, else run (and recorded when it passes) within shared_limit; then the
@@ -850,7 +851,11 @@ def _supervisor_tests(
         late, shared_ok, shared_full = t, True, t.tail
         shared_failed = not isinstance(t, _SharedLockTimedOut)
         shared = f"-- shared part: {t}; its limit: {how} --\n" + (t.tail + "\n" if t.tail else "")
-    inst_ok, inst, inst_full, inst_ran, _ = _part("instance", tree, env, timeout_s, label)
+    try:
+        inst_ok, inst, inst_full, inst_ran, _ = _part("instance", tree, env, timeout_s * patience, label)
+    except StageTimedOut as t:
+        t.after_failure = not shared_ok           # what the shared part found is not lost with this part's time
+        raise
     return (shared + inst, shared_full + inst_full, None if shared_ok else failing_tests(shared_full),
             None if inst_ok else failing_tests(inst_full), late, shared_failed and inst_ok and bool(inst_ran))
 
@@ -1029,7 +1034,7 @@ def _secret_leak(instance_root: Path, env_root: Path) -> str | None:
 
 
 def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
-              env_root: Path | None = None, data_root: Path | None = None) -> tuple[bool, str]:
+              env_root: Path | None = None, data_root: Path | None = None, patience: int = 1) -> tuple[bool, str]:
     """Supervisor invariants against this instance's code (trusted test code, run from the last commit — never from
     what another session is editing; it sandboxes the agent itself) in two parts (_supervisor_tests): the modules that
     read the instance, every time, and the rest once per commit, their pass recorded beside the committed tree.
@@ -1042,6 +1047,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
     the caller's revert. `data_root`: the instance itself when `instance_root` is its protected code copy (#86, linked
     to its data by protected._link_data): the tests read and write its folder as they did before the copy, never its
     code paths or its Python environment, and only read the copy but for its .tmp.
+    `patience`: how many times its usual limit each check that reads the change gets (a template update tried again).
     The output is an Output: a failed gate says whether the change failed it or the supervisor's side did; either
     way it failed."""
     from . import pyenv
@@ -1080,7 +1086,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
         step = "the gate"
         prof = _test_profile(instance_root, home, env_root, data_root)
         section, sup_full, shared_bad, inst_bad, late, shared_only = _supervisor_tests(
-            instance_root, tree, label, timeout_s)
+            instance_root, tree, label, timeout_s, patience)
         outputs.append(f"== supervisor invariants ({label}) ==\n" + section)
         full.append(f"== supervisor invariants ({label}) ==\n" + sup_full)
         if late is not None:   # the shared part's clock: the supervisor's side, never the change's (#243)
@@ -1099,7 +1105,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
         env = sandbox.agent_env(_test_env(), TMPDIR=str(tmp), SHAFT_PYTHON=py)
         if (instance_root / "plugins").is_dir():
             plug = _stage("plugins", sandbox.wrap(prof, [py, "-E", "-s", "-m", "shaft.plugin_runner", "--check"]),
-                          min(PLUGIN_CHECK_S, timeout_s), cwd=instance_root, env=env)
+                          min(PLUGIN_CHECK_S, timeout_s) * patience, cwd=instance_root, env=env)
             outputs.append("== plugins ==\n" + (plug.stdout + plug.stderr)[-2000:])
             full.append("== plugins ==\n" + plug.stdout + plug.stderr)
             ok &= plug.returncode == 0
@@ -1107,7 +1113,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
                 candidate.append("the plugins check fails")
         if (instance_root / "tests").is_dir():
             passed, out, whole = _instance_tests(instance_root, prof, env, py, timeout_s,
-                                                 Path(data_root or env_root).name)
+                                                 Path(data_root or env_root).name, patience)
             outputs.append("== instance tests ==\n" + out)
             full.append("== instance tests ==\n" + whole)
             ok &= passed
@@ -1124,7 +1130,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
         outputs.append(f"== {t.stage} ==\n" + (t.tail + "\n" if t.tail else "")
                        + f"{t}; the checks after it did not run")
         ok = False   # the shared part's timeout never reaches here: _supervisor_tests goes on to the change's checks
-        stage_late = True
+        stage_late = not t.after_failure
         candidate.append(f"{t.stage} ran out of time ({t.seconds} s)")
     except Exception as e:
         # Fail closed, like a timeout: any failure of the gate's own machinery (no sandbox-exec, a link where .tmp
@@ -1216,12 +1222,13 @@ def run_instance_tests(instance_root: Path, prof: Path, env: dict, py: str, time
 
 
 def _instance_tests(instance_root: Path, prof: Path, env: dict, py: str, timeout_s: int,
-                    instance: str = "") -> tuple[bool, str, str]:
+                    instance: str = "", patience: int = 1) -> tuple[bool, str, str]:
     """run_instance_tests, with the whole stderr for the kept log: (passed, section, whole). With the instance's name,
     the run is recorded and its limit comes from its earlier ones (own_limit)."""
     how = ""
     if instance:
         timeout_s, how, _ = own_limit(instance, timeout_s)
+        timeout_s *= patience
     started = datetime.now()
 
     def ran(ok: bool | None, tests: int | None) -> None:

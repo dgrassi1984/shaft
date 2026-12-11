@@ -119,6 +119,17 @@ class OwnTestsLateTest(tg.SharedFixtureCase):
         self.assertEqual(out.cause, "candidate")                     # the instance's own change is still not kept
         self.assertEqual(rows, [(self.inst.name, None, None)])
 
+    def test_patience_gives_more_than_the_limit_whatever_set_it(self):
+        sup = Path(tempfile.mkdtemp(prefix="shaft-patience-"))
+        (self.inst / "tests").mkdir()
+        (self.inst / "tests" / "test_own.py").write_text("import unittest\n\nclass T(unittest.TestCase):\n"
+                                                         "    def test_own(self):\n        pass\n")
+        with mock.patch.object(core, "SUP_DIR", sup), mock.patch("supervisor.core.log"), \
+                mock.patch.object(gate, "own_limit", return_value=(1000, "derived", [])):
+            gate.run_tests(self.inst, Path.home(), patience=3)
+        rows = [json.loads(line) for line in (sup / gate.PARTS_LOG).read_text().splitlines()]
+        self.assertEqual([r["limit_s"] for r in rows if r["part"] == gate.OWN], [3000])
+
     def test_a_failed_test_is_never_late(self):
         ok, out, _ = self.own("self.fail('mine')", 60)
         self.assertFalse(ok)

@@ -729,27 +729,7 @@ def set_update_queued(name: str, on: bool) -> None:
         flag.unlink(missing_ok=True)
     elif not flag.exists():   # the first request's time: a retry does not move it
         SUP_DIR.mkdir(exist_ok=True)
-        flag.write_text(datetime.now().isoformat(timespec="seconds"))
-
-
-def update_retry(name: str) -> dict | None:
-    """A `shaft update` whose checks ran out of time: {"tries": how many did, "at": when the scheduler queues it again,
-    None once it has}. None when there is none."""
-    try:
-        rec = json.loads((SUP_DIR / f"update-retry-{name}.json").read_text())
-        return rec if isinstance(rec, dict) and type(rec.get("tries")) is int else None
-    except (OSError, ValueError):
-        return None
-
-
-def set_update_retry(name: str, tries: int = 0, at: datetime | None = None) -> None:
-    """Record it; `tries` 0 forgets it."""
-    path = SUP_DIR / f"update-retry-{name}.json"
-    if not tries:
-        path.unlink(missing_ok=True)
-    else:
-        SUP_DIR.mkdir(exist_ok=True)
-        path.write_text(json.dumps({"tries": tries, "at": at and at.isoformat(timespec="seconds")}))
+        flag.write_text(datetime.now().isoformat(timespec="milliseconds"))   # it also names the request (update_ended)
 
 
 def instance_config(name: str) -> dict[str, str]:

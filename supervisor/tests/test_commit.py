@@ -508,33 +508,47 @@ class LateUpdateTest(UpdateCase):
                 mock.patch.object(self.cli.autonomy, "scheduler_installed", return_value=installed):
             code, said = self.update()
         self.gate.start()
-        return code, said, run.call_args.kwargs["timeout_s"]
+        return code, said, run.call_args.kwargs.get("patience", 1)
 
     def test_it_is_tried_again_with_more_time_then_given_up(self):
-        from supervisor import core, gate
+        from supervisor import core, update_retry
         self.template_change("template: slow day")
         head = git(self.root, "rev-parse", "HEAD")
         for tries in (1, 2):
             code, said, limit = self.late()
             self.assertEqual(code, 0, said)
             self.assertIn("tries it again at", said)
-            self.assertEqual(limit, gate.GATE_TIMEOUT_S * tries)
+            self.assertEqual(limit, tries)
             self.assertEqual(git(self.root, "rev-parse", "HEAD"), head)
-            self.assertEqual(core.update_retry("x")["tries"], tries)
+            self.assertEqual(update_retry.read("x")["tries"], tries)
             self.assertIsNone(core.update_queued("x"))              # no wake is held back meanwhile
         code, said, limit = self.late()
-        self.assertEqual((code, limit), (1, gate.GATE_TIMEOUT_S * 3), said)
+        self.assertEqual((code, limit), (1, 3), said)
         self.assertIn("rolled back", said)
-        self.assertIsNone(core.update_retry("x"))
+        self.assertIsNone(update_retry.read("x"))
+
+    def test_a_later_release_starts_over(self):
+        self.template_change("template: slow day")
+        self.late()
+        self.template_change("template: next release")
+        self.assertEqual(self.late()[2], 1)
+
+    def test_a_deploy_still_holding_the_previous_core_can_run_it(self):
+        """The new cmd_update runs in the deploy's process, whose core is the release before: it may take nothing new
+        from there (Codex review, 2026-12-11)."""
+        import ast
+        tree = ast.parse(Path(self.cli.__file__).read_text())
+        taken = {a.name for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "core" for a in n.names}
+        self.assertFalse({n for n in taken if "retry" in n})
 
     def test_a_pass_forgets_the_tries(self):
-        from supervisor import core
+        from supervisor import update_retry
         self.template_change("template: slow day")
         self.late()
         code, out = self.update()
         self.assertEqual(code, 0, out)
         self.assertIn("updated from template", out)
-        self.assertIsNone(core.update_retry("x"))
+        self.assertIsNone(update_retry.read("x"))
 
     def test_without_the_scheduler_nothing_would_try_again(self):
         self.template_change("template: slow day")

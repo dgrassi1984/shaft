@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import autonomy, core
+from supervisor import autonomy, core, update_retry
 from supervisor.autonomy import decide_wakes, sleep_due
 
 D = datetime.fromisoformat
@@ -88,23 +88,24 @@ class WakeTest(unittest.TestCase):
         queued = {"x": "2026-12-11T17:10:09"}
         with mock.patch.object(autonomy, "update_queued", queued.get), mock.patch.object(autonomy, "log"), \
                 mock.patch.object(autonomy, "set_update_queued", lambda n, on: queued.pop(n)):
-            autonomy.update_ended("x", 1, D("2026-12-11T16:41:00"))
+            autonomy.update_ended("x", 1, "2026-12-11T16:41:00.120")
             self.assertIn("x", queued)
-            autonomy.update_ended("x", 1, D("2026-12-11T17:11:00"))   # this one was that request, and died before the lock
+            autonomy.update_ended("x", 1, "2026-12-11T17:10:09")      # this one was that request, and died before the lock
             self.assertNotIn("x", queued)
 
     def test_an_update_out_of_time_is_queued_again_after_its_wait(self):
         sup = Path(tempfile.mkdtemp(prefix="shaft-update-retry-"))
-        with mock.patch.object(core, "SUP_DIR", sup), mock.patch.object(autonomy, "log"):
-            core.set_update_retry("x", 1, D("2026-12-11T18:00:00"))
-            autonomy.requeue_updates(["x", "y"], D("2026-12-11T17:59:00"))
+        with mock.patch.object(core, "SUP_DIR", sup):
+            at = update_retry.wait("x", "abc", 1)
+            self.assertEqual(update_retry.requeue(["x", "y"], at - 1), [])
             self.assertFalse(autonomy.updating("x", {}))                # its wakes go on meanwhile
-            autonomy.requeue_updates(["x", "y"], D("2026-12-11T18:00:00"))
+            self.assertEqual(update_retry.requeue(["x", "y"], at), ["x"])
             self.assertTrue(autonomy.updating("x", {}))
-            self.assertEqual(core.update_retry("x"), {"tries": 1, "at": None})
+            self.assertEqual((update_retry.late("x", "abc"), update_retry.late("x", "a later release")), (1, 0))
             core.set_update_queued("x", False)
-            autonomy.requeue_updates(["x"], D("2026-12-11T20:00:00"))   # once for each wait
-            self.assertFalse(autonomy.updating("x", {}))
+            self.assertEqual(update_retry.requeue(["x"], at + 9999), [])   # once for each wait
+            (sup / "update-retry-x.json").write_text('{"tries": 1, "template": "abc", "at": "soon"}')
+            self.assertEqual((update_retry.read("x"), update_retry.requeue(["x"], at)), (None, []))
 
     def test_never_woken_is_due_and_zero_means_never(self):
         start, _ = decide_wakes(D("2026-10-13T12:00:00"), {}, ["new", "off"],
