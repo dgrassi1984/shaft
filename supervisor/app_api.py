@@ -105,7 +105,9 @@ def _reply(reply: dict | None) -> dict | None:
 
 
 def _card_json(card: dict) -> dict:
-    return {**card, **{key: stamp(card[key]) for key in ("created", "updated", "closed_at")}}
+    out = {**card, **{key: stamp(card[key]) for key in ("created", "updated", "closed_at")}}
+    out.pop("artifact", None)                    # the store's own mark; `open` is what a client needs
+    return out
 
 
 def to_json(model: dict) -> dict:
@@ -302,24 +304,19 @@ def _set_mailbox(req: Request) -> Response:
 def _instances(req: Request) -> Response:
     from . import core, dashboard, messages, opconfig, web_chat, web_seen, web_views
     history = messages.history()
-    names = web._names()
+    names, paused_names = web._instance_lists(web._names())
     paused = []
-    visible = []
-    for n in names:
-        if core.paused_alone(n):
-            flag = core.SUP_DIR / f"paused-{n}"
+    for n in paused_names:
+        flag = core.SUP_DIR / f"paused-{n}"
+        try:
             try:
-                try:
-                    since = stamp(flag.read_text().strip())
-                except (OSError, UnicodeError):
-                    since = None
-                since = since or stamp(flag.stat().st_mtime)
-            except OSError:
+                since = stamp(flag.read_text().strip())
+            except (OSError, UnicodeError):
                 since = None
-            paused.append({"name": n, "since": since})
-        else:
-            visible.append(n)
-    names = visible
+            since = since or stamp(flag.stat().st_mtime)
+        except OSError:
+            since = None
+        paused.append({"name": n, "since": since})
     summaries = {n: web_chat.summary(n, history) for n in names}
     conversations = {n: web_seen.unread_conversations(req.device, n) for n in names}
     unread = {n: any(marks.values()) for n, marks in conversations.items()}
@@ -353,6 +350,12 @@ def _etagged(req: Request, data: dict) -> Response:
         return Response(304, b"", {"ETag": tag, "Cache-Control": "no-store"})
     return Response(200, body, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
                                 "ETag": tag})
+
+
+def _heartbeat(req: Request) -> Response:
+    from . import heartbeat
+    names, _ = web._instance_lists(web._names())
+    return _etagged(req, heartbeat.summary(names))
 
 
 # -- cycles -----------------------------------------------------------------------------------------------------------
@@ -612,8 +615,8 @@ def _chats(req: Request, n: str) -> Response:
 def _card_action(name: str, data: dict) -> dict:
     from . import pinned_cards, web_chat
     cid, card_id, op = (_str(data, key) for key in ("cid", "id", "op"))
-    if not cid or not pinned_cards.ID.fullmatch(card_id) or op not in ("close", "reopen"):
-        raise Refusal(400, "bad_request", "Send a chat cid, a card id and op close or reopen.")
+    if not cid or not pinned_cards.ID.fullmatch(card_id) or op not in ("close", "reopen", "artifact"):
+        raise Refusal(400, "bad_request", "Send a chat cid, a card id and op close, reopen or artifact.")
     with web_chat._inst_lock(name):
         chat = _chat_of(name, cid)
         with web_chat._lock(chat["id"]):
@@ -622,11 +625,14 @@ def _card_action(name: str, data: dict) -> dict:
                 raise Refusal(409, "refused", "That thread has ended.")
             try:
                 card = (pinned_cards.close(name, chat["id"], card_id, "operator") if op == "close"
-                        else pinned_cards.reopen(name, chat["id"], card_id))
+                        else pinned_cards.reopen(name, chat["id"], card_id) if op == "reopen"
+                        else pinned_cards.to_artifact(name, chat["id"], card_id))
             except pinned_cards.Refused as e:
                 if str(e).startswith("no card with id "):
                     raise Refusal(404, "not_found", str(e)) from None
                 raise Refusal(409, "refused", str(e)) from None
+    if op == "artifact":
+        log(f"{name}: card {card_id} became {card['open']}, by the operator")
     with web_chat.chat_saved:
         web_chat.chat_saved.notify_all()
     return card
@@ -1144,6 +1150,7 @@ def _artifact_page(req: Request, n: str) -> Response:
         if artifacts.SLUG.match(s) and artifacts.summary(n, s) is None:
             raise Refusal(404, "not_found", str(e)) from None
         raise Refusal(409, "refused", str(e)) from None
+    page.pop("source", None)                          # for the web frame's policy; the document is whole either way
     from . import doc_comments
     # Its comment threads (on the whole artifact: doc_comments.is_artifact), with "doc_changed" against this version
     target = f"{artifacts.DIR}/{page['slug']}/"
@@ -2756,6 +2763,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/settings/{N}", {"GET": _get_settings, "POST": _set_settings}),
     (rf"/settings/{N}/(?P<act>pause|resume)", {"POST": _pause_resume}),
     (rf"/usage/{N}", {"GET": _usage}),
+    (r"/heartbeat", {"GET": _heartbeat}),
     (r"/voices/report", {"POST": _report_voices}),            # before /voices/<n>: "report" is not an instance
     (rf"/voices/{N}", {"GET": _voices, "POST": _set_voice}),
     (rf"/voices/{N}/proposals/(?P<pid>[A-Za-z0-9_-]{{1,64}})", {"POST": _decide_voice}),

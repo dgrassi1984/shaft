@@ -395,6 +395,7 @@
         if (op === "close") toast(message, false, () => change("reopen"));
         else toast(message);
         document.dispatchEvent(new Event("shaft:refresh"));
+        if (op === "artifact") openArtifact(response.headers.get("X-Shaft-Artifact"), "", button);
       } catch (e) {
         toast(`Could not change the card: ${e.message}`, true);
       } finally {
@@ -421,7 +422,9 @@
       // Slower, not stopped: a hidden tab (the rail keeps the unread marks and the badge), a panel not on screen
       // (the documents: an instance's first document must still make it appear).
       const slow = (hidden ? 5 : 1) * (el.dataset.lazy && !el.getClientRects().length ? 6 : 1);
-      if ((hidden && !el.dataset.hidden) || busyIn(el)) { later(every); return; }
+      if ((hidden && !el.dataset.hidden) || (el.dataset.visible && !el.getClientRects().length) || busyIn(el)) {
+        later(every); return;
+      }
       running = true;
       const generation = railGeneration;
       const artifact = el.hasAttribute?.("data-art-frame") && el.querySelector(DECK_FRAME);
@@ -517,6 +520,7 @@
         clearTimeout(limit);
         running = false;
         if (again) { again = false; later(0); }
+        else if (every > 15000) later(every * slow);        // keep the schedule of slower panels
         else later(Math.min(every * slow * 2 ** Math.min(fails, 4), 15000 * slow));   // back within 15 s
       }
     }
@@ -556,6 +560,100 @@
       window.removeEventListener("online", onOnline);
       document.removeEventListener("shaft:refresh", onRefresh);
     }
+  }
+
+
+  function bindHeartbeat(panel) {
+    const nav = panel.closest("nav");
+    const rail = nav.querySelector(".rail");
+    const detail = nav.querySelector("#heartbeat-detail");
+    const buttons = () => [...panel.querySelectorAll("[data-heartbeat-name]")];
+    const inCycle = () => new Set([...rail.querySelectorAll("[data-in-cycle]")].map(el => el.dataset.name));
+    let active = inCycle(), selected = null;
+    const trigger = () => buttons().find(b => b.dataset.heartbeatName === selected);
+    const open = () => detail.matches(":popover-open");
+
+    function rings() {
+      const now = Date.now();
+      for (const button of buttons()) {
+        const { heartbeatName, lastCycle, interval } = button.dataset;
+        const cycling = active.has(heartbeatName);
+        const seconds = (now - Date.parse(lastCycle)) / 1000;
+        const progress = cycling ? 1 : interval && seconds > 0 ? Math.min(1, seconds / Number(interval)) : 0;
+        button.classList.toggle("in-cycle", cycling);
+        button.querySelector(".heartbeat-arc").setAttribute("stroke-dasharray", `${progress} 1`);
+      }
+    }
+
+    function position() {
+      if (!open()) return;
+      const button = trigger();
+      if (!button?.getClientRects().length) { detail.hidePopover(); return; }
+      const row = button.getBoundingClientRect();
+      detail.style.maxHeight = `${Math.max(0, row.top - 14)}px`;
+      detail.style.left = `${Math.max(8, Math.min(row.left, window.innerWidth - detail.offsetWidth - 8))}px`;
+      detail.style.bottom = `${window.innerHeight - row.top + 6}px`;
+    }
+
+    function content(button) {
+      detail.replaceChildren(button.nextElementSibling.content.cloneNode(true));
+      detail.setAttribute("aria-label", button.dataset.heartbeatName);
+      button.setAttribute("aria-expanded", "true");
+    }
+
+    panel.addEventListener("click", ev => {
+      const button = ev.target.closest("[data-heartbeat-name]");
+      if (!button) return;
+      ev.preventDefault();                         // use the invoker's light dismissal, with our own content and focus
+      if (open() && selected === button.dataset.heartbeatName) { detail.hidePopover(); return; }
+      trigger()?.setAttribute("aria-expanded", "false");
+      selected = button.dataset.heartbeatName;
+      content(button);
+      if (!open()) detail.showPopover();
+      if (button.getBoundingClientRect().top < detail.offsetHeight + 14) button.scrollIntoView({ block: "end" });
+      position();
+      detail.focus({ preventScroll: true });
+    });
+    detail.addEventListener("toggle", () => {
+      if (open()) return;
+      const button = trigger();
+      button?.setAttribute("aria-expanded", "false");
+      if (button?.getClientRects().length) button.focus({ preventScroll: true });
+      selected = null;
+    });
+    document.addEventListener("keydown", ev => {
+      if (ev.key !== "Escape" || !open()) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      detail.hidePopover();
+    }, true);
+    panel.addEventListener("shaft:swapped", () => {
+      rings();
+      const button = trigger();
+      if (open() && button) content(button);
+      position();
+    });
+    rail.addEventListener("shaft:swapped", ev => {
+      if (ev.target !== rail) return;
+      const current = inCycle();
+      const ended = [...active].some(name => !current.has(name));
+      active = current;
+      rings();
+      position();
+      if (ended) panel._tick();
+    });
+    nav.addEventListener("scroll", position, { passive: true });
+    window.addEventListener("resize", position);
+    let visible = !!panel.getClientRects().length;
+    new ResizeObserver(() => {
+      const shown = !!panel.getClientRects().length;
+      if (shown && !visible) panel._tick();
+      if (!shown && open()) detail.hidePopover();
+      visible = shown;
+    }).observe(panel);
+    setInterval(() => {
+      if (visible && document.visibilityState === "visible") rings();
+    }, 60000);
   }
 
 
@@ -633,7 +731,6 @@
     const form = ev.target.closest("form[data-post]");
     if (!form) return;
     ev.preventDefault();
-    if (dictation?.form === form) stopDictation();
     const applying = ev.submitter && ev.submitter.hasAttribute && ev.submitter.hasAttribute("data-diff-apply");
     if (form.dataset.diff && !applying) {       // the diff first; Apply is what saves. No confirm over it.
       try {
@@ -980,7 +1077,6 @@
   document.addEventListener("paste", (ev) => {
     const form = ev.target.closest && ev.target.closest("form[data-files]");
     if (!form) return;
-    if (dictation?.box === ev.target) stopDictation();
     const files = [...(ev.clipboardData && ev.clipboardData.files || [])];
     if (files.length) { ev.preventDefault(); addFiles(form, files); return; }
     const text = ev.clipboardData?.getData("text/plain") || "";
@@ -1039,7 +1135,9 @@
 
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const dictationLangKey = "shaft.dictation-lang";
-  const dictationButtons = "form.composer button.dictate";
+  const dictationButtons = "button.dictate";
+  const dictationFields = "textarea, input[type=text]";
+  const composerMic = ".composer .cbox > button.dictate";
   let dictationLang, dictation, dictationInput;
 
   function showDictation(button, listening = false) {
@@ -1059,7 +1157,8 @@
   }
 
   function dictationAttached({ button, box, form }) {
-    return form.isConnected && form.contains(button) && form.contains(box);
+    // The mic follows its field in the same form.
+    return form.isConnected && button.form === form && button.previousElementSibling === box;
   }
 
   function dictationError(code) {
@@ -1130,10 +1229,16 @@
     const refresh = () => {
       const replaced = dictation && !dictationAttached(dictation) ? dictation : null;
       if (replaced) stopDictation();
+      const mic = document.getElementById("dictate-template")?.content.firstElementChild;
+      if (mic) {
+        document.querySelectorAll(".dictation-field").forEach(field => {
+          if (field.lastElementChild?.matches(dictationFields)) field.append(mic.cloneNode(true));
+        });
+      }
       document.querySelectorAll(dictationButtons).forEach(button => {
-        if (replaced) {
-          const form = button.closest("form.composer");
-          const box = form.querySelector("textarea[name=text]");
+        if (replaced?.main && button.matches(composerMic)) {
+          const form = button.form;
+          const box = button.previousElementSibling;
           if (box && box !== replaced.box && !box.value && form.dataset.draft === replaced.form.dataset.draft) {
             box.value = replaced.box.value;
             box.setSelectionRange(replaced.caret, replaced.caret);
@@ -1147,10 +1252,11 @@
           const wasListening = dictation?.button === button;
           stopDictation();
           if (wasListening) return;
-          const form = button.closest("form.composer");
-          const box = form.querySelector("textarea[name=text]");
-          if (!box) return;
-          dictation = { button, form, box, value: box.value, caret: box.selectionStart, restarts: [] };
+          const form = button.form;
+          const box = button.previousElementSibling;
+          if (!form || !box?.matches(dictationFields) || box.disabled || box.readOnly) return;
+          dictation = { button, form, box, main: button.matches(composerMic),
+            value: box.value, caret: box.selectionStart, restarts: [] };
           showDictation(button, true);
           listen(dictation);
         });
@@ -1171,6 +1277,26 @@
     document.addEventListener("visibilitychange", () => { if (document.hidden) stopDictation(); });
     window.addEventListener("pagehide", stopDictation);
   }
+
+  function stopForEdit(ev) {
+    if (dictation?.box === ev.target && ev !== dictationInput) stopDictation();
+  }
+  document.addEventListener("submit", (ev) => {   // captured: before any form reads its payload
+    if (dictation?.form === ev.target) stopDictation();
+  }, true);
+  document.addEventListener("input", stopForEdit, true);
+  document.addEventListener("paste", stopForEdit, true);
+  document.addEventListener("keydown", (ev) => {   // stop before a dialog can close on Escape
+    if (ev.key !== "Escape" || !dictation) return;
+    const { box, button, form } = dictation;
+    const dialog = form.closest("dialog, [role=dialog]");
+    if (!dialog && ev.target !== box && ev.target !== button) return;
+    stopDictation();
+    if (dialog) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    }
+  }, true);
 
   window.addEventListener("beforeunload", (ev) => {
     const form = composer();
@@ -1230,7 +1356,6 @@
       : "Unsaved edit restored";
   }
   document.addEventListener("input", (ev) => {
-    if (dictation?.box === ev.target && ev !== dictationInput) stopDictation();
     const reviewing = ev.target.closest && ev.target.closest("form[data-diff]");
     if (reviewing && ev.target.name === "text") hideDiff(reviewing);   // the shown diff is no longer this text
     const keeping = ev.target.closest && ev.target.closest("form[data-keep]");
@@ -1461,9 +1586,6 @@
   });
 
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && dictation && (ev.target === dictation.box || ev.target === dictation.button)) {
-      stopDictation();
-    }
     const busySummary = ev.target && ev.target.closest && ev.target.closest('details[data-key="busy-state"] > summary');
     if (busySummary && (ev.key === "Enter" || ev.key === " ")) {
       ev.preventDefault();
@@ -1813,7 +1935,10 @@
       answer.setAttribute("aria-label", quotes.length > 1 ? `Your answer to quote ${i + 1} of ${quotes.length}` : "Your answer to the quote");
       answer.value = quote.a;
       answer.addEventListener("focus", () => answer.scrollIntoView({block: "nearest"}));
-      chip.append(shown, x, answer);
+      const field = document.createElement("div");
+      field.className = "dictation-field";
+      field.append(answer);
+      chip.append(shown, x, field);
       return chip;
     }));
     chips.querySelectorAll("textarea.quoteanswer").forEach(answer => grow(answer));
@@ -1944,7 +2069,7 @@
     const thumb = sending ? group.dataset.feedbackThumb : "down";
     dialog.innerHTML = '<form><label id="feedback-label" for="feedback-reason">What was ' +
       (thumb === "up" ? 'good' : 'wrong') + '? (optional)</label>' +
-      '<textarea id="feedback-reason" name="reason" maxlength="2000" rows="4"></textarea>' +
+      '<div class="dictation-field"><textarea id="feedback-reason" name="reason" maxlength="2000" rows="4"></textarea></div>' +
       '<div class="feedback-actions"><button type="submit" class="primary" value="send">Send to ' +
       group.dataset.feedbackName + '</button>' +
       (sending ? '' : '<button type="submit" value="keep">Just keep it</button>') +
@@ -4200,6 +4325,8 @@
       syncPinnedCards(slot);
     });
     document.querySelectorAll("[data-poll]").forEach(poll);
+    const heartbeat = document.querySelector(".heartbeat[data-poll]");
+    if (heartbeat) bindHeartbeat(heartbeat);
     document.querySelectorAll("[data-follow]").forEach(el => { decorate(el); openFeed(el); syncQueue(el); });
     unreadState();                                  // after openFeed: what it scrolled past is now seen
     document.querySelectorAll(".docview").forEach(decorate);

@@ -40,7 +40,13 @@ class QuestionCardTest(unittest.TestCase):
         self.assertEqual(html.count('type="radio"'), 2)
         self.assertIn('name="picked" value="0"', html)
         self.assertIn('class="dim question-detail">&lt;soon&gt;</span>', html)
-        self.assertIn('Other…<input type="text" name="other" maxlength="2000">', html)
+        self.assertIn('<label for="other-q&quot;&lt;.md">Other…</label>', html)
+        self.assertRegex(
+            html,
+            r'<input id="other-q&quot;&lt;.md" type="text" name="other" maxlength="2000">'
+            r'<button type="button" class="dictate iconbtn" hidden aria-pressed="false" '
+            r'title="Dictate" aria-label="Dictate"><svg[^>]*aria-hidden="true"[^>]*>.*?</svg></button>',
+        )
         self.assertIn('method="post" action="/chat/wisp/answer"', html)
         self.assertIn('data-post="/chat/wisp/answer" data-answer="1"', html)
         self.assertIn('<button type="submit">Send</button>', html)

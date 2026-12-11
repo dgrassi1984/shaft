@@ -9,6 +9,7 @@ struct QuestionCard: View {
     @State private var picked: Set<Int> = []
     @State private var usesOther = false
     @State private var other = ""
+    @State private var dictation = FieldDictation()
 
     private var pending: QuestionAnswers.Pending? {
         message.file.flatMap { screen.chat.questionAnswers.pending[$0] }
@@ -56,15 +57,20 @@ struct QuestionCard: View {
                     if usesOther && !choices.multiple { picked.removeAll() }
                 }
                 if usesOther {
-                    TextField("Your answer", text: $other, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.body)
-                        .padding(Design.Space.s8)
-                        .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card))
-                        .accessibilityLabel("Other answer")
+                    HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                        TextField("Your answer", text: $other, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(.body)
+                            .frame(minHeight: DictateButton.compactSide)      // one line centred on 🎙
+                            .accessibilityLabel("Other answer")
+                        DictateButton(dictation, text: $other, instance: screen.instance)
+                    }
+                    .padding(Design.Space.s8)
+                    .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card))
                 }
                 Button("Send") {
                     guard let file = message.file else { return }
+                    dictation.stopNow()                          // what is sent is what the field shows
                     let selection = picked.sorted()
                     let text = otherText.isEmpty ? nil : otherText
                     Task { await screen.chat.answerQuestion(file: file, picked: selection, other: text) }

@@ -1,5 +1,6 @@
 """Thread replies in the fixture: the seeded cycle answer shows in its thread, the answer for an ended thread in From
 with `re`, and Next cycle sent from a thread (`cid` with `mode=background`) stays in that thread."""
+import ast
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,18 @@ import fixture_server as fixture
 
 THREAD = "web-3f9a1c0d7e2b4a65"
 ENDED = "web-77ab02c4e9d15f30"
+
+
+class FixtureActsTest(unittest.TestCase):
+    def test_no_function_shadows_a_module_import(self):
+        """`act rich`, the long chat the feed's checks are run on, died with UnboundLocalError: the `reminder` branch of
+        the same function imported timedelta again, which made the name local to all of it."""
+        tree = ast.parse(Path(fixture.__file__).read_text())
+        top = {a.asname or a.name for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+        for function in (n for n in tree.body if isinstance(n, ast.FunctionDef)):
+            inner = {a.asname or a.name for n in ast.walk(function) if isinstance(n, (ast.Import, ast.ImportFrom))
+                     for a in n.names}
+            self.assertEqual(inner & top, set(), function.name)
 
 
 class FixtureThreadRepliesTest(unittest.TestCase):

@@ -7,9 +7,10 @@ struct PinnedCardTests {
     private static let stamp = "2026-12-10T12:00:00+01:00"
 
     private func cardJSON(state: String = "active", rev: Int = 1, title: String = "Reading list",
+                          body: String = "**Three books**", open: String = "notes/books.md",
                           closedBy: String = "null", closedAt: String = "null") -> String {
         """
-        {"id":"books","title":"\(title)","body":"**Three books**","open":"notes/books.md","rev":\(rev),
+        {"id":"books","title":"\(title)","body":"\(body)","open":"\(open)","rev":\(rev),
          "created":"\(Self.stamp)","updated":"\(Self.stamp)","state":"\(state)",
          "closed_by":\(closedBy),"closed_at":\(closedAt)}
         """
@@ -135,6 +136,64 @@ struct PinnedCardTests {
         #expect(chat.closedCards.map(\.closedBy) == ["instance"])
         #expect(chat.actionError?.status == 409)
         #expect(chat.actionError?.message == "Four cards are already active.")
+    }
+
+    @Test func artifactSendsOnceAndSurvivesOlderFeedsWithoutAnOptimisticChange() async throws {
+        let target = "notes/artifacts/reading-list"
+        let body = "This card is now an artifact."
+        let confirmed = cardJSON(rev: 2, body: body, open: target)
+        let response = StubServer.Response.json(200, "{\"card\":\(confirmed)}")
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        var held = response
+        held.beforeReply = { for await _ in release.stream { break } }
+        let heldResponse = held
+        let server = StubServer { _ in heldResponse }
+        let folder = try temporaryFolder("card-artifact")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try StoresTests().makeStore(server, folder: folder)
+        let chat = store.chat("wisp", .from)
+        let original = cardJSON(open: "")
+        chat.apply(.feed(try feed(cards: original)))
+        let before = chat.activeCards
+
+        let make = Task { await chat.makeCardArtifact("books") }
+        try await waitUntil { !server.requests.isEmpty }
+        let request = try #require(server.requests.first)
+        #expect(request.path == "/app/v1/chat/wisp/card")
+        #expect(request.method == "POST")
+        #expect(request.json as? [String: String] == ["cid": "from", "id": "books", "op": "artifact"])
+        #expect(chat.activeCards == before)
+
+        server.setAnswer { _ in response }
+        let duplicate = await chat.makeCardArtifact("books")
+        #expect(duplicate == nil)
+        #expect(server.requests.count == 1)
+
+        release.continuation.finish()
+        let result = await make.value
+        let artifact = try #require(result)
+        #expect(artifact.rev == 2)
+        #expect(artifact.open == target)
+        #expect(artifact.body == body)
+        chat.apply(.feed(try feed(cards: original, version: "v2")))
+        #expect(chat.activeCards == [artifact])
+    }
+
+    @Test func refusedArtifactLeavesTheCardAndShowsTheServerError() async throws {
+        let server = StubServer { _ in .json(409, #"{"error":{"code":"refused","message":"The card cannot become an artifact."}}"#) }
+        let folder = try temporaryFolder("card-artifact-refused")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try StoresTests().makeStore(server, folder: folder)
+        let chat = store.chat("wisp", .thread("web-books"))
+        chat.apply(.feed(try feed(cards: cardJSON(open: ""))))
+        let before = chat.activeCards
+
+        let artifact = await chat.makeCardArtifact("books")
+        #expect(artifact == nil)
+        #expect(chat.activeCards == before)
+        #expect(chat.actionError?.status == 409)
+        #expect(chat.actionError?.message == "The card cannot become an artifact.")
     }
 
     @Test func oldDraftLoadsAndACardQuoteSurvivesReload() throws {

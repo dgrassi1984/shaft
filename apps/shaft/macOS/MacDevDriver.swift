@@ -51,6 +51,7 @@ import WebKit
 ///     cardopen <id>                 expand that pinned card
 ///     cardfold                      fold the expanded card
 ///     cardclose <id>                close that pinned card
+///     cardartifact <id>             make that pinned card an artifact and open it
 ///     cardundo                      undo the last card close while its status is showing
 ///     cardquote <id>                Reply with the whole pinned card
 ///     cardselect <id>               open Select text on that card (use sheetpick to quote a passage)
@@ -100,8 +101,9 @@ import WebKit
 ///     feedgeom                      log where the feed is scrolled, how tall it is, and whether what is on screen of it
 ///                                   draws anything (a chat that opens blank until scrolled draws nothing)
 ///     latest                        what a click on "↓ Latest" or "↓ New below" does
-///     dictation                     log the composer's dictation (idle, starting, listening, downloading) and the draft
-///     dictationwait <phase> <seconds>  wait up to <seconds> for the composer's dictation to reach <phase>
+///     dictation                     log the dictation last started (the composer's, a Reply card's, a comment's), else the
+///                                   composer's: idle, starting, listening, downloading; and the draft
+///     dictationwait <phase> <seconds>  wait up to <seconds> for that dictation to reach <phase>
 ///     voicestate                    log the voice session on screen (VoiceDebug.current): state, transcript, the
 ///                                   sentence spoken, status line, substitution, last delay, muted
 ///     voicewait <state> <seconds>   wait up to <seconds> for the voice session to reach <state> (listening,
@@ -402,8 +404,8 @@ enum MacDevDriver {
             try? rep.representation(using: .png, properties: [:])?.write(to: url)
             log("shot \(url.path) \(Int(host.bounds.width))x\(Int(host.bounds.height))")
         case "dictation":
-            log("dictation: \(ComposerDictation.shown.map { String(describing: $0.phase) } ?? "no composer") "
-                + "problem=\(ComposerDictation.shown?.problem?.message ?? "-") "
+            log("dictation: \(FieldDictation.shown.map { String(describing: $0.phase) } ?? "no composer") "
+                + "problem=\(FieldDictation.shown?.problem?.message ?? "-") "
                 + "draft=\(String(reflecting: state.screen?.chat.draft.text ?? ""))")
         case "dictationwait":
             let parts = rest.split(separator: " ")
@@ -413,14 +415,14 @@ enum MacDevDriver {
             let wanted = String(parts[0])
             let start = Date()
             func reached() -> Bool {
-                ComposerDictation.shown.map { String(describing: $0.phase).hasPrefix(wanted) } ?? false
+                FieldDictation.shown.map { String(describing: $0.phase).hasPrefix(wanted) } ?? false
             }
             while !reached(), Date().timeIntervalSince(start) < seconds {
                 try? await Task.sleep(for: .milliseconds(50))
             }
             let took = String(format: "%.2f", Date().timeIntervalSince(start))
             log(reached() ? "dictation reached \(wanted) after \(took) s"
-                : "dictation did not reach \(wanted) in \(parts[1]) s: \(ComposerDictation.shown.map { String(describing: $0.phase) } ?? "no composer")")
+                : "dictation did not reach \(wanted) in \(parts[1]) s: \(FieldDictation.shown.map { String(describing: $0.phase) } ?? "no composer")")
         case "voicestate":
             log(voiceState())
         case "voicewait":
@@ -686,12 +688,13 @@ enum MacDevDriver {
             let shown = screen.cardsShown
             let active = screen.chat.activeCards
             log("cards=\(active.map(\.id)) open=\(shown.openID ?? "-") updated=\(active.filter(shown.hasUpdate).map(\.id)) closed=\(screen.chat.closedCards.map(\.id)) undo=\(screen.justClosedCard ?? "-") quotes=\(screen.chat.draft.quotes.compactMap(\.card))")
-        case "cardopen", "cardclose", "cardquote", "cardselect":
+        case "cardopen", "cardclose", "cardartifact", "cardquote", "cardselect":
             guard let screen = state.screen, let card = screen.chat.activeCards.first(where: { $0.id == rest })
             else { return log("\(verb): no active card \(rest)") }
             switch verb {
             case "cardopen": screen.openPinnedCard(card)
             case "cardclose": await screen.closePinnedCard(card)
+            case "cardartifact": await screen.makePinnedCardArtifact(card)
             case "cardquote": screen.replyToPinnedCard(card)
             default: screen.selectPinnedCard(card)
             }

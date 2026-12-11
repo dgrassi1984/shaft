@@ -71,6 +71,11 @@ public final class InstancesStore {
     @ObservationIgnored private var threadsReadAt: [String: InstanceRow] = [:]
     /// The newest request per instance: an older answer arriving after a newer one is dropped.
     @ObservationIgnored private var threadsGeneration: [String: Int] = [:]
+    public private(set) var heartbeats: [InstanceHeartbeat] = []
+    @ObservationIgnored private var heartbeatSidebars: Set<UUID> = []
+    @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
+    @ObservationIgnored private var heartbeatETag: String?
+    @ObservationIgnored private var heartbeatDue: ContinuousClock.Instant?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored let sleep: @Sendable (Duration) async throws -> Void
 
@@ -89,6 +94,7 @@ public final class InstancesStore {
 
     /// Load the list once (`If-None-Match`: a `304` confirms the known badge too).
     public func refresh() async {
+        defer { if !Task.isCancelled { refreshHeartbeatIfDue() } }
         let generation = seenGeneration
         let listGeneration = self.listGeneration
         let pinGeneration = self.pinGeneration
@@ -108,6 +114,12 @@ public final class InstancesStore {
                 if instancesRev != answer.instancesRev {
                     threadsReadAt.removeAll()
                     instancesRev = answer.instancesRev
+                }
+                if !heartbeatSidebars.isEmpty {
+                    let running = Set(answer.instances.filter { $0.state == "in a cycle" }.map(\.name))
+                    if instances.contains(where: { $0.state == "in a cycle" && !running.contains($0.name) }) {
+                        heartbeatDue = nil
+                    }
                 }
                 instances = answer.instances
                 paused = answer.paused ?? []
@@ -228,6 +240,40 @@ public final class InstancesStore {
         compatibility = ServerCompatibility.verdict(result)
     }
 
+    /// Each visible, active sidebar shares the list poll. Leaving the last one cancels its request.
+    public func setHeartbeatSidebar(_ id: UUID, visible: Bool) {
+        if visible {
+            heartbeatSidebars.insert(id)
+            if loaded { refreshHeartbeatIfDue() }
+        } else {
+            heartbeatSidebars.remove(id)
+            if heartbeatSidebars.isEmpty { cancelHeartbeat() }
+        }
+    }
+
+    private func cancelHeartbeat() {
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        heartbeatDue = nil
+    }
+
+    private func refreshHeartbeatIfDue() {
+        let now = ContinuousClock.now
+        guard !heartbeatSidebars.isEmpty, heartbeatTask == nil, heartbeatDue.map({ $0 <= now }) ?? true else { return }
+        heartbeatDue = now.advanced(by: .seconds(60))
+        heartbeatTask = Task { [weak self, client, heartbeatETag] in
+            let answer = try? await client.heartbeat(etag: heartbeatETag)
+            guard !Task.isCancelled, let self else { return }
+            if case .value(let response, let etag) = answer {
+                self.heartbeatETag = etag
+                if self.heartbeats != response.instances { self.heartbeats = response.instances }
+            }
+            self.heartbeatTask = nil
+            // A cycle may have ended while the request was in flight.
+            if self.heartbeatDue == nil { self.refreshHeartbeatIfDue() }
+        }
+    }
+
     /// Poll the list while it is on screen (§3: "every few seconds"), and the threads of each instance whose row moved.
     public func start(every interval: Duration = .seconds(4)) {
         guard pollTask == nil else { return }
@@ -243,6 +289,7 @@ public final class InstancesStore {
 
     public func stop() {
         services.stop()
+        cancelHeartbeat()
         pollTask?.cancel()
         pollTask = nil
     }
@@ -660,7 +707,12 @@ public final class ChatStore {
     /// A folder from the composer's Folder… is being shared or looked up: its mention is not in the draft yet.
     public private(set) var sharingFolders = false
 
-    private var pendingCards: [String: PinnedCard] = [:]
+    private enum PendingCard {
+        case stateChange(PinnedCard)
+        case artifact
+    }
+
+    private var pendingCards: [String: PendingCard] = [:]
     private var confirmedCards: [String: PinnedCard] = [:]
 
     @ObservationIgnored private weak var owner: InstancesStore?
@@ -723,7 +775,7 @@ public final class ChatStore {
                 cards.append(confirmed)
             }
         }
-        for pending in pendingCards.values {
+        for case .stateChange(let pending) in pendingCards.values {
             if let index = cards.firstIndex(where: { $0.id == pending.id }) {
                 cards[index].state = pending.state
                 cards[index].closedBy = pending.closedBy
@@ -1079,25 +1131,45 @@ public final class ChatStore {
     }
 
     private func setCardClosed(_ id: String, closed: Bool) async {
+        _ = await updateCard(id, closed: closed) { client, cid in
+            try await client.setCardClosed(instance, cid: cid, id: id, closed: closed)
+        }
+    }
+
+    public func makeCardArtifact(_ id: String) async -> PinnedCard? {
+        await updateCard(id) { client, cid in
+            try await client.makeCardArtifact(instance, cid: cid, id: id)
+        }
+    }
+
+    private func updateCard(_ id: String, closed: Bool? = nil,
+                            request: (APIClient, String) async throws -> PinnedCard) async -> PinnedCard? {
+        let state = closed == false ? "closed" : "active"
         guard !isEarlier, let client, let chatID, pendingCards[id] == nil,
-              var card = cards.first(where: { $0.id == id && $0.state == (closed ? "active" : "closed") }) else { return }
-        card.state = closed ? "closed" : "active"
-        card.closedBy = closed ? "operator" : nil
-        card.closedAt = closed ? Date() : nil
-        pendingCards[id] = card
+              var card = cards.first(where: { $0.id == id && $0.state == state }) else { return nil }
+        if let closed {
+            card.state = closed ? "closed" : "active"
+            card.closedBy = closed ? "operator" : nil
+            card.closedAt = closed ? Date() : nil
+            pendingCards[id] = .stateChange(card)
+        } else {
+            pendingCards[id] = .artifact
+        }
         defer { pendingCards[id] = nil }
         do {
-            let confirmed = try await client.setCardClosed(instance, cid: chatID, id: id, closed: closed)
+            let confirmed = try await request(client, chatID)
             let feedRevision = content?.cards.first { $0.id == id }?.rev
             let feedHasChange = feedRevision.map { $0 >= confirmed.rev } ?? false
             confirmedCards[id] = feedHasChange ? nil : confirmed
             said = nil
             actionError = nil
             reconnectIfWaiting()
+            return confirmed
         } catch {
-            guard let error = APIError.from(error) else { return }
+            guard let error = APIError.from(error) else { return nil }
             actionError = error
             owner?.report(error)
+            return nil
         }
     }
 

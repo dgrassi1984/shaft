@@ -78,7 +78,8 @@ struct NativeChromePinTests {
 
     /// Bug 2026-12-06: the iPhone locked itself while dictating.
     @Test func dictationKeepsTheIPhoneAwake() throws {
-        #expect(try shared("Shared/Composer/ComposerView.swift").contains(#"ScreenAwake.shared.hold("dictation")"#))
+        #expect(try shared("Shared/Composer/FieldDictation.swift").contains(
+            "didSet { isActive ? ScreenAwake.shared.hold(awakeReason) : ScreenAwake.shared.release(awakeReason) }"))
         #expect(try shared("iOS/SHAFTApp.swift").contains("isIdleTimerDisabled"))
     }
 
@@ -256,10 +257,34 @@ struct NativeChromePinTests {
     /// (dictation stops, its last words kept, before the send reads the draft).
     @Test func dictationSitsBesideSendAndStopsBeforeASend() throws {
         let source = try shared("Shared/Composer/ComposerView.swift")
-        #expect(source.contains("field($chat.draft.text)\n                    dictateButton.padding(.bottom, controlLift)\n                    if !chat.draft.isEmpty {"))
-        #expect(source.contains("await dictation.stop()\n            await chat.send(mode: mode, looking: looking)"))
-        #expect(source.contains(".onChange(of: scenePhase)"))
-        #expect(source.contains(".onDisappear {\n            ScreenAwake.shared.release(\"dictation\")\n            Task { await dictation.stop() }\n        }"))
+        let field = try #require(source.range(of: "field(draftText)\n                    DictateButton(dictation, text: draftText,"))
+        let ways = try #require(source.range(of: "moreWaysToSend.padding(.bottom, controlLift)"))
+        #expect(field.upperBound < ways.lowerBound)
+        #expect(source.contains("await FieldDictation.stopAny()\n            await chat.send(mode: mode, looking: looking)"))
+        let button = try shared("Shared/Composer/DictateButton.swift")
+        #expect(button.contains("if phase == .background { dictation.stopNow() }"))
+        #expect(button.contains(".onDisappear { dictation.stopNow() }"))
+    }
+
+    /// Reply cards are drawn by their place: with the same passage quoted twice, removing the card being dictated into
+    /// sent the next words into the other card (review, 2026-12-11).
+    @Test func removingAReplyCardStopsACardsDictationFirst() throws {
+        let source = try shared("Shared/Composer/ComposerView.swift")
+        #expect(source.contains("FieldDictation.stopAny(except: dictation)\n                                    chat.removeQuote(at: index)"))
+    }
+
+    /// Bug 2026-12-11: only the composer's main field had 🎙, so the answer to a selection (↩ Reply) could not be
+    /// dictated. Every field for words to an instance has it, and what is sent is what the field shows.
+    @Test func everyFieldForWordsToAnInstanceCanBeDictated() throws {
+        let composer = try shared("Shared/Composer/ComposerView.swift")
+        let card = composer[try #require(composer.range(of: "struct QuoteCard: View {")).lowerBound...]
+        #expect(card.contains("answerField\n                DictateButton(dictation, text: $quote.answer,"))
+        for path in ["Shared/Documents/CommentViews.swift", "Shared/Cycles/CyclesPanel.swift", "Shared/Chat/ChatSheets.swift",
+                     "Shared/Feed/QuestionCard.swift", "Shared/Contacts/ContactConversation.swift"] {
+            let source = try shared(path)
+            #expect(source.contains("DictateButton(dictation, text:"), "\(path) has no 🎙")
+            #expect(source.contains("dictation.stopNow()"), "\(path) sends while it still writes")
+        }
     }
 
     /// Bug: Queue after reply and Next cycle were hidden behind a long press on Send and the + menu.

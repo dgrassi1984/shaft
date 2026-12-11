@@ -303,6 +303,31 @@ def setup(base: Path, port: int):
                     restart.update(state="done", pid=restart["pid"] + 1)
             return app_api._json(200, restart)
 
+    started = datetime.now().astimezone()
+    heartbeat_bars = [5, 1, 0, 0, 1, 5, 7, 0, 1, 3, 3, 3, 3, 7, 5, 10, 6, 4, 1, 0, 2, 2, 2, 3]
+
+    def heartbeat(req):
+        hour = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
+        rows = []
+        for index, name in enumerate(names(), 1):
+            if core.paused_alone(name):
+                continue
+            inputs = [bar * (1_250_000 // index) for bar in heartbeat_bars] if name in INSTANCES else [0] * 24
+            day = sum(inputs)
+            rows.append({
+                "name": name,
+                "last_cycle": (started - timedelta(minutes=5 * index)).isoformat(timespec="seconds") if day else None,
+                "cycles_24h": 52 // index if day else 0,
+                "interval_s": 1098 * index if day else None,
+                "windows": [{"hours": hours, "input_tokens": count, "cached_tokens": count * 9 // 10,
+                             "output_tokens": count // 330} for hours, count in ((1, inputs[-1]), (24, day), (168, day * 7))],
+                "hourly": [{"hour": datetime.fromtimestamp(hour.timestamp() + (offset - 23) * 3600)
+                                             .strftime("%Y-%m-%dT%H"),
+                            "input_tokens": count, "output_tokens": count // 330}
+                           for offset, count in enumerate(inputs)],
+            })
+        return app_api._etagged(req, {"instances": rows})
+
     # Keep the real dispatcher's device and verb checks for the faked actions.
     fixture_routes = {
         r"/messengers/(?P<app>signal|whatsapp)/chats": {"GET": messenger_chats},
@@ -310,7 +335,8 @@ def setup(base: Path, port: int):
         r"/server/restart": {"GET": server_restart, "POST": server_restart},
     }
     routes = [(pattern, fixture_routes.get(pattern, methods))
-              for pattern, methods in app_api.ROUTES]
+              for pattern, methods in app_api.ROUTES if pattern != r"/heartbeat"]
+    routes.append((r"/heartbeat", {"GET": heartbeat}))
 
     def run_json(args, timeout=60, who="top", input=None):
         # The setup verbs (docs/app-api.md §18), faked over this folder: never the real subprocess runner, which would

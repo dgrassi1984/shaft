@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import BinaryIO, Callable
 
 from . import apns, mailbox, speech, web_icons, web_pages
+from .artifacts import TEXT_HEADER_POLICY as TEXT_ARTIFACT_CSP
 from .artifacts import HEADER_POLICY as ARTIFACT_CSP    # an artifact page's own policy (_secured, _artifact)
 from .web_views import TEXT_TYPES                  # files shown as text: Files, messages, the documents panel
 from .web_pages import Html
@@ -421,7 +422,7 @@ def _secured(r: Response) -> Response:
     # An artifact's page (_artifact) keeps its own policy, a sandbox that lets it reach nothing, and is framed by the
     # artifacts tab of this origin; every other answer is this site's own page under CSP, framed by no one.
     policy = r.headers.get("Content-Security-Policy")
-    own = policy == ARTIFACT_CSP
+    own = policy in (ARTIFACT_CSP, TEXT_ARTIFACT_CSP)
     if policy and not own and policy.startswith("sandbox allow-scripts allow-modals;"):
         from . import deck
         try:
@@ -762,6 +763,9 @@ def _post(req: Request, dev: str) -> Response:
         except app_api.Refusal as e:
             error = json.loads(e.response.body)["error"]
             return _html(e.response.status, web_pages.h("<p>{t}</p>", t=error["message"]))
+        if req.form().get("op") == "artifact":
+            return _html(200, web_pages.h("<p>Artifact created</p>"),
+                         {"X-Shaft-Artifact": card["open"].rpartition("/")[2]})
         return _html(200, web_pages.h("<p>{t}</p>", t="Card closed" if card["state"] == "closed" else "Card reopened"))
     if m := re.match(r"^/chat/([A-Za-z0-9_-]+)/send$", req.path):
         from . import web_chat, reply_links
@@ -975,6 +979,15 @@ def _names() -> list[str]:
     return order.instances(core.instance_names())
 
 
+def _instance_lists(names: list[str]) -> tuple[list[str], list[str]]:
+    """Names in sidebar order, split into visible and individually paused."""
+    from . import core
+    visible, paused = [], []
+    for name in names:
+        (paused if core.paused_alone(name) else visible).append(name)
+    return visible, paused
+
+
 def _get(req: Request, csrf: str) -> Response | None:
     from . import dashboard, panel, web_views as v
     path, qs = req.path, req.query
@@ -1010,6 +1023,10 @@ def _get(req: Request, csrf: str) -> Response | None:
     if path == "/fragment/changelog":
         from . import version
         return _html(200, web_pages.changelog_body(version.changelog()))
+    if path == "/fragment/heartbeat":
+        from . import heartbeat
+        visible, _ = _instance_lists(names)
+        return _html(200, web_pages.heartbeat_rows(heartbeat.summary(visible)["instances"]))
     if path == "/fragment/rail":
         current = qs.get("c", "")
         return _html(200, web_pages.rail(names, current, overview(), _rail_chats(names),
@@ -1563,7 +1580,8 @@ def _artifact(name: str, qs: dict, dest: str) -> Response:
                                                    "Content-Security-Policy": ARTIFACT_CSP})
     try:
         page = artifacts._page(name, qs.get("a", ""), expected)
-        policy = deck.header_policy() if page["kind"] == "deck" else ARTIFACT_CSP
+        policy = (deck.header_policy() if page["kind"] == "deck" else
+                  TEXT_ARTIFACT_CSP if page["source"] == artifacts.TEXT else ARTIFACT_CSP)
     except (artifacts.KindChanged, deck.Missing):
         if not download:
             return _artifact_kind_changed()

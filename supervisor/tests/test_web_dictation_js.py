@@ -11,7 +11,7 @@ PAGE = r"""
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 const storage = new Map(), langKey = "shaft.dictation-lang";
 function page(api = "SpeechRecognition", language = "en-GB") {
-  const handlers = {}, windowHandlers = {}, elements = {}, runs = [];
+  const handlers = {}, capture = {}, windowHandlers = {}, elements = {}, runs = [];
   let observer, now = 0, sent;
   function emit(list, type, event) {
     for (const fn of list[type] || []) {
@@ -23,34 +23,37 @@ function page(api = "SpeechRecognition", language = "en-GB") {
     return { target, preventDefault() { this.defaultPrevented = true; },
       stopImmediatePropagation() { this.stopped = true; }, ...extra };
   }
-  function makeComposer() {
+  function makeField(main = true, dialog = null) {
     const attrs = {}, buttonHandlers = {}, classes = new Set();
-    const button = { hidden: true, attrs, classes, closest: q => q === "form.composer" ? form : null,
+    const button = { hidden: true, attrs, classes, matches: q => main && q === ".composer .cbox > button.dictate",
       classList: { toggle: (k, on) => on ? classes.add(k) : classes.delete(k) },
       setAttribute: (k, v) => { attrs[k] = v; },
       addEventListener: (k, fn) => { (buttonHandlers[k] ||= []).push(fn); },
       fire(type) { const ev = event(this); emit(buttonHandlers, type, ev); return ev; } };
     const box = { name: "text", tagName: "TEXTAREA", value: "", maxLength: 20000, style: {}, scrollHeight: 120,
       selectionStart: 0, selectionEnd: 0,
-      closest: q => ["form[data-draft]", "form[data-files]"].includes(q) ? form : null,
+      matches: q => q === "textarea, input[type=text]",
+      closest: q => main && ["form[data-draft]", "form[data-files]"].includes(q) ? form : null,
       setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
-      dispatchEvent(ev) { ev.target = this; emit(handlers, ev.type, ev); } };
+      dispatchEvent(ev) { dispatch(ev.type, Object.assign(ev, { target: this })); } };
     const mid = { value: "" }, files = { files: [] };
     const form = { dataset: { post: "/chat/example/send", draft: "example", multipart: "1" },
-      isConnected: true, contains: el => el === button || el === box,
-      closest: q => q === "form[data-post]" ? form : null,
+      isConnected: true,
+      closest: q => q === "dialog, [role=dialog]" ? dialog : main && q === "form[data-post]" ? form : null,
       querySelector: q => ({ "textarea[name=text]": box, "input[name=mid]": mid, "input[type=file]": files })[q] || null,
       querySelectorAll: () => [] };
+    Object.assign(button, { form, previousElementSibling: box });
     return { form, box, button };
   }
-  let composer = makeComposer();
+  let composer = makeField();
+  const extraFields = [];
   const menu = { open: false };
   const document = { readyState: "loading", visibilityState: "visible", hidden: false,
     body: { appendChild() {} },
-    addEventListener: (k, fn) => { (handlers[k] ||= []).push(fn); },
+    addEventListener(k, fn, useCapture) { ((useCapture ? capture : handlers)[k] ||= []).push(fn); },
     querySelector: q => ["form[data-draft]", "form[data-files]"].includes(q) ? composer.form : null,
     querySelectorAll(q) {
-      if (q === "form.composer button.dictate") return [composer.button];
+      if (q === "button.dictate") return [composer.button, ...extraFields.map(f => f.button)];
       if (q === "details.menu[open]" && menu.open) return [menu];
       return [];
     },
@@ -79,15 +82,25 @@ function page(api = "SpeechRecognition", language = "en-GB") {
     fetch(url, { body }) { sent = { text: body.text, stopped: runs.at(-1).aborted }; return new Promise(() => {}); },
     setTimeout() {}, clearTimeout() {}, setInterval() {}
   });
-  const fire = (type, target, extra) => {
-    const ev = event(target, extra); emit(handlers, type, ev); return ev;
-  };
+  function dispatch(type, ev, targetHandler) {
+    emit(capture, type, ev);
+    if (!ev.stopped) targetHandler?.(ev);
+    if (!ev.stopped) emit(handlers, type, ev);
+    return ev;
+  }
+  const fire = (type, target, extra, targetHandler) => dispatch(type, event(target, extra), targetHandler);
   fire("DOMContentLoaded", document);
   return { ...composer, menu, runs, fire, sent: () => sent, toast: () => elements.toast.textContent,
     tick: ms => { now += ms; },
     hide: () => { document.hidden = true; document.visibilityState = "hidden"; fire("visibilitychange", document); },
     leave: () => emit(windowHandlers, "pagehide", event()),
-    replace: () => { composer.form.isConnected = false; composer = makeComposer(); observer(); return composer; },
+    replace: () => { composer.form.isConnected = false; composer = makeField(); observer(); return composer; },
+    dialog(kind) {
+      const field = makeField(false, { tagName: kind });
+      extraFields.push(field);
+      observer();
+      return field;
+    },
     feed: () => { fire("shaft:swapped", { dataset: { follow: "1" }, closest: () => null,
       querySelector: () => null, querySelectorAll: () => [] }); observer(); } };
 }
@@ -240,6 +253,30 @@ p.fire("submit", p.form);
 assert.deepEqual(p.sent(), { text: "send this", stopped: true });
 """)
 
+    def test_dialog_escape_and_submit_are_handled_before_local_listeners(self):
+        self.run_page(r"""
+for (const kind of ["DIALOG", "FORM"]) {
+  const p = page(), { box, button, form } = p.dialog(kind);
+  button.fire("click");
+  p.runs[0].result(["keep this", false]);
+  const esc = () => p.fire("keydown", box, { key: "Escape" }, () => { closed = true; });
+  let closed = false;
+  assert.equal(esc().defaultPrevented, true);
+  assert.equal(closed, false);
+  assert.equal(p.runs[0].aborted, true);
+  assert.equal(box.value, "keep this");
+  assert.equal(esc().defaultPrevented, undefined);
+  assert.equal(closed, true);
+  button.fire("click");
+  p.runs[1].result(["and this", false]);
+  p.fire("submit", form, {}, ev => {
+    assert.equal(p.runs[1].aborted, true);
+    assert.equal(box.value, "keep this and this");
+    ev.stopped = true;
+  });
+}
+""")
+
     def test_typing_or_pasting_stops_without_overwriting_the_edit(self):
         self.run_page(r"""
 for (const type of ["input", "paste"]) {
@@ -357,6 +394,16 @@ for (const stop of ["hide", "leave", "replace"]) {
 
 
 class DictationMarkupTest(unittest.TestCase):
+    def test_cycle_feedback_renders_a_hidden_mic_after_its_textarea(self):
+        from supervisor.web_views import _cycle_feedback_form
+
+        markup = str(_cycle_feedback_form("example", "About your cycle"))
+        self.assertRegex(
+            markup,
+            r'</textarea><button type="button" class="dictate iconbtn" hidden aria-pressed="false" '
+            r'title="Dictate" aria-label="Dictate"><svg[^>]*aria-hidden="true"[^>]*>.*?</svg></button>',
+        )
+
     def test_composer_renders_the_hidden_mic_between_the_textarea_and_send_group(self):
         from supervisor.web_views import _composer
 

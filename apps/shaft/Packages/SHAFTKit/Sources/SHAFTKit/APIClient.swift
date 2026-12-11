@@ -161,6 +161,14 @@ public final class APIClient: Sendable {
         try await conditionalGet("/app/v1/instances", etag: etag)
     }
 
+    public func heartbeat(etag: String? = nil) async throws -> Conditional<HeartbeatResponse> {
+        do {
+            return try await conditionalGet("/app/v1/heartbeat", etag: etag)
+        } catch let error as APIError where error.status == 404 {
+            return .value(HeartbeatResponse(instances: []), etag: nil)
+        }
+    }
+
     // MARK: The feed (§4)
 
     /// One feed request. With `since`/`live` from the feed the app holds and `wait` > 0 it is the long-poll: `304`
@@ -251,9 +259,17 @@ public final class APIClient: Sendable {
     // MARK: Sending and actions (§6, §7)
 
     public func setCardClosed(_ instance: String, cid: String, id: String, closed: Bool) async throws -> PinnedCard {
+        try await updateCard(instance, cid: cid, id: id, op: closed ? "close" : "reopen")
+    }
+
+    public func makeCardArtifact(_ instance: String, cid: String, id: String) async throws -> PinnedCard {
+        try await updateCard(instance, cid: cid, id: id, op: "artifact")
+    }
+
+    private func updateCard(_ instance: String, cid: String, id: String, op: String) async throws -> PinnedCard {
         struct Response: Decodable { let card: PinnedCard }
         let response: Response = try await post("/app/v1/chat/\(instance)/card",
-                                                json: ["cid": cid, "id": id, "op": closed ? "close" : "reopen"])
+                                                json: ["cid": cid, "id": id, "op": op])
         return response.card
     }
 

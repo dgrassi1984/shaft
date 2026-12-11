@@ -128,8 +128,10 @@ private struct OpenPinnedCard: View {
                 }
                 Button("Select text") { screen.selectPinnedCard(card) }
                 Button("Copy") { Clipboard.copy(card.body) }
-                if let target = openTarget {
+                if let target = card.openTarget {
                     Button("Open") { screen.openDocument(target) }
+                } else if !screen.archived {
+                    Button("Make artifact") { Task { await screen.makePinnedCardArtifact(card) } }
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -152,13 +154,15 @@ private struct OpenPinnedCard: View {
         }
         .foregroundStyle(Color.textSecondary)
     }
+}
 
-    private var openTarget: String? {
-        let artifact = card.open.hasSuffix("/") ? card.open : card.open + "/"
+extension PinnedCard {
+    var openTarget: String? {
+        let artifact = open.hasSuffix("/") ? open : open + "/"
         if let slug = ArtifactTarget.slug(of: artifact), slug != ".", slug != ".." { return artifact }
         let prefix = "notes/docs/"
-        guard card.open.hasPrefix(prefix) else { return nil }
-        let path = card.open.dropFirst(prefix.count)
+        guard open.hasPrefix(prefix) else { return nil }
+        let path = open.dropFirst(prefix.count)
         guard !path.isEmpty, path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({
             !$0.isEmpty && $0 != "." && $0 != ".."
         }) else { return nil }

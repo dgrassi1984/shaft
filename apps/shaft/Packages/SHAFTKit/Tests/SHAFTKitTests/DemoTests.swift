@@ -108,6 +108,9 @@ struct DemoTests {
         let instances = try await decode(InstancesResponse.self, "instances")
         #expect(instances.instances.map(\.name) == ["tundra", "wisp", "ada"])
         #expect(instances.badge > 0)
+        let heartbeat = try await decode(HeartbeatResponse.self, "heartbeat")
+        #expect(heartbeat.instances.map(\.name) == instances.instances.map(\.name))
+        #expect(heartbeat.instances.allSatisfy { $0.hourly.count == 24 && $0.windows.map(\.hours) == [1, 24, 168] })
         for name in ["tundra", "wisp", "ada"] {
             let threads = try await decode(ThreadsResponse.self, "threads/\(name)")
             #expect(!threads.threads.isEmpty)

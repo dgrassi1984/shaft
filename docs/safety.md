@@ -350,6 +350,7 @@ call allowance.
 | Resource | Enforced limit |
 |---|---|
 | Messages | 10 per run, plus `SHAFT_OPERATOR_PER_DAY` for operator messages when nonzero. |
+| New threads | 3 per run. A cycle opens none while 5 threads the instance opened wait for the operator's first message. |
 | Mail | 30 calls and 100 MiB of attachments per run; at most 5 of the calls are drafts. |
 | Drive | 30 calls and 100 MiB of downloads per run. |
 | Google Chat | 30 calls and 100 MiB of downloads per run; 25,000,000 bytes per uploaded file. |

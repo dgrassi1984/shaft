@@ -234,6 +234,13 @@ final class ChatScreenModel {
         Announce.say(String(localized: "Card closed"))
     }
 
+    func makePinnedCardArtifact(_ card: PinnedCard) async {
+        guard !archived, card.openTarget == nil, let cardChat,
+              let confirmed = await chat.makeCardArtifact(card.id), self.cardChat == cardChat,
+              let target = confirmed.openTarget else { return }
+        openDocument(target)
+    }
+
     func reopenPinnedCard(_ id: String) async {
         guard !archived, let cardChat else { return }
         if justClosedCard == id { justClosedCard = nil }

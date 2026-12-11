@@ -239,6 +239,25 @@ app offers Resume from Settings. Pause-all hides nothing.
 }
 ```
 
+### `GET /app/v1/heartbeat`
+
+Returns `{"instances": [...]}` in the same order and with the same visible names as `GET /app/v1/instances`.
+The route uses the same paired bearer and supports `ETag` and `If-None-Match`. Older servers return 404.
+
+Each row contains these fields:
+
+| Field | Value |
+|---|---|
+| `name` | Instance name |
+| `last_cycle` | End of the newest live cycle, as a timestamp (§1.6), or null |
+| `cycles_24h` | Number of live cycles that ended in the last 24 hours |
+| `interval_s` | Median gap in seconds between consecutive starts of those cycles, rounded to the nearest second. Uses the end timestamp when the start is unavailable. Null with fewer than two cycles. |
+| `windows` | Three rows with `hours` of 1, 24 and 168 and integer `input_tokens`, `cached_tokens` and `output_tokens`. The windows roll at local minute precision. Input counts the whole prompt, including cached tokens. |
+| `hourly` | 24 rows with `hour` (`YYYY-MM-DDTHH`, local time), `input_tokens` and `output_tokens`. Oldest first, ending at the current local hour. |
+
+Empty token windows and hours have zero totals. If an episode log cannot be read, the server logs the error and returns
+null, zero and null for that instance's cycle fields.
+
 ### 3.1 `GET /app/v1/threads/<n>`
 
 Returns `{"threads": [...], "from": {"line": str, "last": timestamp or null, "unread": bool, "state": str,
@@ -1022,12 +1041,15 @@ An unknown instance or a chat that does not belong to it answers `404 not_found`
 
 ### 7.9 `POST /app/v1/chat/<n>/card`
 
-Send `{"cid": str, "id": str, "op": "close"|"reopen"}`. Use `"from"` for Main.
+Send `{"cid": str, "id": str, "op": "close"|"reopen"|"artifact"}`. Use `"from"` for Main.
 The 200 response is `{"card": {...}}` with the same card fields and timestamps as the feed (§4.2).
 Closing records `"operator"` in `closed_by`. Reopening clears both closure fields.
+`"artifact"` makes the card's text an artifact (`notes/artifacts/<slug>/index.md`). The card stays active: its `body`
+becomes one line that says so and `open` names the artifact. Offer it only when `open` is `""`.
 
 An invalid body returns `400 bad_request`. An unknown chat or card returns `404 not_found`.
-An ended chat or a reopen when four cards are already active returns `409 refused`.
+An ended chat, a reopen when four cards are already active, or `artifact` on a closed card or one whose `open` is set
+returns `409 refused`. A server older than this operation answers `400 bad_request`.
 
 ## 8. Files
 
@@ -1212,7 +1234,8 @@ app reads the document again (§10.2).
 
 ### 10.7 `GET /app/v1/artifacts/<n>`
 
-The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder contains a page (`index.html`) or a
+The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder contains a page (`index.html`, or
+`index.md` for a page of text) or a
 [slide deck](decks.md) (`deck.json`). The last changed first, at most 100, and any pinned one (§10.9) past those.
 
 | Field | Type | |
@@ -1221,7 +1244,7 @@ The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder conta
 | `can_delete` | bool | `true` when the server supports artifact deletion (§10.9.1). Offer Delete only when this is true. |
 | `artifacts` | list | `{slug, title, kind, mtime, bytes, version, problems, open_comments, comments_rev, pinned}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
-| `title` | str | The page's `<title>` or the deck's title. Falls back to the slug. |
+| `title` | str | The page's `<title>` (an `index.md`'s first `# ` heading) or the deck's title. Falls back to the slug. |
 | `kind` | str | `page` or `deck` |
 | `mtime` | timestamp | its newest file |
 | `bytes` | int | the assembled page's size (0 when it cannot be assembled) |
@@ -1473,6 +1496,7 @@ plugin grants or global settings (those are §15.4's).
 | POST | `/settings/<n>/resume` | 200, `{"settings": <fresh settings>}` |
 | POST | `/instances/<n>/delete` | 200, `{"deleted": str, "archive": str or null}`, loopback only (§3.3) |
 | GET | `/usage/<n>` | 200, the usage object (§15.3) |
+| GET | `/heartbeat` | 200, the sidebar heartbeat (§3), or 304 |
 | GET | `/version` | 200, `{"server": str, "api": int}`, plus `project` on loopback and `local_port`, `local_id` with `SHAFT_WEB_LOCAL` on (§19) |
 | GET | `/local` | 200, `{"local_id": str}`, loopback only, no bearer; 404 over the tailnet (§19) |
 | GET | `/changelog` | 200, `{"releases": [{"tag": str, "date": "YYYY-MM-DD", "title": str, "body": str, "running": bool}]}`, newest first (§19) |

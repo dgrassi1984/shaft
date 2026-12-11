@@ -117,9 +117,14 @@ changed. **Reply** quotes the whole card, a selection quotes part of it (**Selec
 it, with Undo. Closed cards can be reopened from the chat's ⋯ menu. Clear conversation closes them; an ended thread
 shows them read-only. Telegram, the watch and CarPlay do not show cards.
 
+**Make artifact** (a button on the web, in the card's ⋯ menu in the apps) turns a card that links to nothing into an
+artifact of the instance and opens it. The text moves to `notes/artifacts/<card id>/index.md` (`-2`, `-3`, … when the
+name is taken), and the card becomes a link to it, so there is one copy. The instance can do the same with
+`card_artifact`. Each later reply tells it to change that file. `card_pin` on that card's id is refused.
+
 `supervisor/pinned_cards.py` keeps them in `.supervisor/web/cards/<chat id>.json`, apart from the chat's own file, which
-only the web service writes. The broker's tools are `card_pin` (create, or replace by the same id), `card_close` and
-`card_list`. In a reply they act on that reply's chat. From a cycle, or for another thread, they name it with
+only the web service writes. The broker's tools are `card_pin` (create, or replace by the same id), `card_close`,
+`card_list` and `card_artifact`. In a reply they act on that reply's chat. From a cycle, or for another thread, they name it with
 `conversation`, and the thread must have been read first, as for `send_message` below. A card the operator closed is
 refused to `card_pin` unless it says `reopen`, which is for when the operator asks for it back. Each reply's request
 tells the instance the active cards in full and the last ones the operator closed (`web_chat._pinned_note`), as a
@@ -148,6 +153,16 @@ conversation with no web thread (a terminal talk, Telegram) goes to From. Trial 
 threads: the send is simulated. The check runs again after the orders check, just before delivery. A reply's request
 always ends with the operator's message: an answer routed in at or after it goes before it. A next-cycle note written in an open thread (the composer sends `cid`, or `thread` on the plain chat
 page) records `thread` too and shows there; one from From or for an ended thread stays in From.
+
+**A thread the instance opens.** `send_message(to="operator", new_thread="<title>")` opens a thread and puts the message
+in it as its first: it shows in the sidebar of every device, and a web or app push opens it. The message follows the
+usual routing: it can wait for the digest, or go to Telegram, which has no threads. The broker writes the new chat file
+itself (`web_chat.open_by_instance`), after the standing-orders check of the title and text, so a refused message leaves no thread. The file
+records `opened_by` and, from a web conversation, `opened_from`: the thread's replies are told which thread it came from
+(`web_chat._opened_note`). The result gives the thread's id, which `card_pin` and a later `send_message` take as
+`conversation` in the same run without a read. A title already open is refused with that thread's id. A run opens at most
+3. A cycle opens no more while 5 threads it opened wait for the operator's first message; a conversation may, since the
+operator may have asked for it. Trial replays open nothing.
 
 ### `/v1` wire contract
 
@@ -310,10 +325,12 @@ and chat design. The native chat apps talk to the same service through a JSON AP
 - Failed replies show the reason, a separate recovery instruction, Retry when available and Technical details.
   Failed replies have no rating controls. The composer puts Send at the right edge, with its send menu on the
   left. Its tooltip lists keyboard shortcuts, which continue to work.
-- In browsers with speech recognition, click the composer's microphone to dictate at the cursor. Click it again or
-  press Escape in the text field to stop; typing, pasting or sending stops it too, keeping what was heard. Right-click
-  the microphone to switch between English and Italian. The browser does the recognition: Chrome sends the audio to
-  Google's speech service, Safari to Apple's. The native apps dictate on the device instead (apps/shaft/README.md, "Dictation").
+- In browsers with speech recognition, click the microphone to dictate at the cursor in the composer, a ↩ Reply
+  answer, a document or artifact comment, cycle feedback, a thumbs reason, or a question card's Other answer.
+  Click it again or press Escape in the field to stop. Typing, pasting or submitting stops it too, keeping what was
+  heard. Right-click the microphone to switch between English and Italian. The browser does the recognition:
+  Chrome sends the audio to Google's speech service, Safari to Apple's. The native apps dictate on the device
+  (apps/shaft/README.md, "Dictation").
 - **Experiments** (`/experiments`, next to Trials) shows saved results for each instance: Cards (both controls),
   Attention, Commitments, Forecast, Monitors, Choice blindness, Resource shock, Privileged prediction,
   Recognition, and Battery perturbation. It defaults to the first instance with saved experiment records; the
@@ -334,6 +351,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `checked out: …` linking to Services. Services shows the checkout above the live table and a version for
   every service, including the scheduler, alongside the existing older-code warning. Older records use their
   saved commit; a service without a record says `unknown — restart to record`.
+- Above **What's new**, the sidebar shows one heartbeat row per visible instance. Its ring fills between cycles
+  and shows a centre dot during a cycle. The row shows the recent cycle cadence, hourly tokens read and the last
+  24 hours' tokens read and written. Open the row for cycle details and rolling totals for 1 hour, 24 hours and
+  7 days, including the share of tokens read from cache in 24 hours. Escape or a click outside closes the popover.
 - **What's new** at the foot of the rail (as at the foot of the apps' sidebar), or the running version in the
   navigation footer, opens the release notes. The popup shows the 20 newest release tag messages (a subject's summary
   after the tag's name as a bold title, never repeated in the notes), their dates, and which release the web service
@@ -603,7 +624,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   They appear in the chat drawer, at `/i/<name>/artifacts`, and in the apps' side panel. Each is a folder
   `notes/artifacts/<slug>/` (lowercase letters, digits, `-`, `_`). An HTML artifact has `index.html`
   (its `<title>` is the name shown), an optional `data.json`, and `.js` and `.css` files
-  beside them. The supervisor (`supervisor/artifacts.py`) makes one self-contained page of it: each
+  beside them. A page of text alone can be an `index.md` instead: it is shown with a plain style, its first `# `
+  heading is its name, and on the web its links open a new tab (an HTML page's do not). `index.html` wins when both are
+  there. The supervisor (`supervisor/artifacts.py`) makes one self-contained page of it: each
   `<script src="x.js">` and `<link rel="stylesheet" href="x.css">` naming a file in the folder is inlined, and
   `data.json` becomes `window.SHAFT_DATA` (null when there is none; `window.SHAFT_ARTIFACT` holds `slug`, `version` and
   `problems`). Each named file is put in once; inlined, a script runs where its tag stands (`defer` and `async` mean
@@ -1005,7 +1028,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | GET | `/experiments`, `/trials`, `/trials/<n>/<id>` | Experiment and trial pages |
 | GET | `/bakeoffs`, `/bakeoffs/<n>/<id>`, `/bakeoffs/<n>/<id>/judge`, `/bakeoffs/<n>/judge-all` | Bake-off list, results and blind judging. The single bake-off judge accepts repeated `vs` model indices. |
 | GET | `/settings`, `/services` | Settings and service status |
-| GET | `/fragment/overview`, `/fragment/changelog`, `/fragment/rail`, `/fragment/calendar-proposals` | Incremental page fragments |
+| GET | `/fragment/overview`, `/fragment/changelog`, `/fragment/rail`, `/fragment/heartbeat`, `/fragment/calendar-proposals` | Incremental page fragments |
 | GET | `/fragment/i/<n>/cycles-next`, `/fragment/i/<n>/live` | Instance cycle plan and live state |
 | GET | `/fragment/chat/<n>`, `/fragment/chat/<n>/header`, `/fragment/chat/<n>/live`, `/fragment/docs/<n>` | Chat, activity, and document fragments; `/fragment/chat/<n>?away=1&at=<Unix-ms>` clears watching and returns 204 |
 | GET | `/fragment/from/<n>`, `/fragment/from/<n>/header` | Main's feed and header. The feed accepts `all=1`. `?away=1&at=<Unix-ms>` clears watching and returns 204. |

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// An in-memory app API for a single demo run. Only the reserved demo origin is answered.
@@ -95,17 +96,17 @@ public final class DemoServer: URLProtocol, @unchecked Sendable {
     private func deliver(_ response: DemoResponse, url: URL) {
         deliveryLock.withLock {
             guard !stopped else { return }
-            emit(response.status, url: url, type: response.type)
+            emit(response.status, url: url, type: response.type, headers: response.headers)
             emit(response.body)
             end()
         }
     }
 
-    private func emit(_ status: Int, url: URL, type: String) {
+    private func emit(_ status: Int, url: URL, type: String, headers: [String: String] = [:]) {
         deliveryLock.withLock {
             guard !stopped else { return }
             let http = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
-                                       headerFields: ["Content-Type": type])!
+                                       headerFields: headers.merging(["Content-Type": type]) { current, _ in current })!
             client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         }
     }
@@ -148,6 +149,7 @@ private struct DemoResponse {
     var status = 200
     var type = "application/json; charset=utf-8"
     var body: Data
+    var headers: [String: String] = [:]
 
     static func json(_ value: Any) -> Self {
         // Every value is built here from JSON primitives, never from external data.
@@ -379,6 +381,17 @@ private final class DemoState: @unchecked Sendable {
                 return .json(["releases": [["tag": "demo", "date": DemoData.day(now), "running": true, "title": "a sample server",
                                             "body": "- This is the demo server: a real one lists its release notes here, newest first.\n- Pair with your own SHAFT server to see what changed in each release."]]])
             }
+            if parts == ["heartbeat"], method == "GET" {
+                var response = DemoResponse.json(DemoData.heartbeat(names: names, started: now, now: Date()))
+                let digest = SHA256.hash(data: response.body).prefix(8).map { String(format: "%02x", $0) }.joined()
+                let tag = "\"\(digest)\""
+                response.headers = ["ETag": tag, "Cache-Control": "no-store"]
+                if request.value(forHTTPHeaderField: "If-None-Match") == tag {
+                    response.status = 304
+                    response.body = Data()
+                }
+                return response
+            }
             if parts == ["instances"], method == "GET" {
                 return .json(["instances": names.map { name -> [String: Any] in
                     ["name": name, "state": "idle", "since": "", "model": "Demo", "usd_today": 0,
@@ -548,6 +561,7 @@ private final class DemoState: @unchecked Sendable {
                           let index = cards.firstIndex(where: { $0["id"] as? String == id }) else {
                         return .error(404, code: "not_found", message: "There is no card with that id.")
                     }
+                    // The demo only serves sample artifacts.
                     guard op == "close" || op == "reopen" else { return .unavailable }
                     let closed = op == "close"
                     let state = closed ? "closed" : "active"
