@@ -12,7 +12,8 @@ struct ContactTopicDocuments: View {
 
     var body: some View {
         Section {
-            ForEach($fields) { $document in
+            // By path, never by place: a row going away still asks its switch for a value.
+            ForEach(fields) { document in
                 VStack(alignment: .leading, spacing: Design.Space.s8) {
                     Text(verbatim: document.path).font(.body.weight(.medium))
                     if let saved = shared.first(where: { $0.path == document.path }) {
@@ -33,7 +34,7 @@ struct ContactTopicDocuments: View {
                             .font(.subheadline)
                             .foregroundStyle(Color.textSecondary)
                     }
-                    Toggle("Always share the latest version", isOn: $document.follow)
+                    Toggle("Always share the latest version", isOn: follow(document.path))
                         .accessibilityHint("Whatever the instance writes in \(document.path) later can be told to this contact.")
                         .disabled(isDemo)
                     if !isDemo {
@@ -44,9 +45,17 @@ struct ContactTopicDocuments: View {
                         .accessibilityLabel("Remove \(document.path)")
                     }
                 }
+                // One tap in a form's row presses every button in it, Remove too, unless each has a style of its own.
+                .buttonStyle(.borderless)
             }
             if !isDemo {
+                // The sheet hangs from this one row: a form hands a section's modifiers to each of its rows, and their
+                // sheets closed the editor around them.
                 Button("Choose Documents…") { choosing = true }.disabled(instance.isEmpty)
+                    .sheet(isPresented: $choosing) {
+                        ContactDocumentPicker(instance: instance, client: client, selected: fields) { fields = $0 }
+                            .id(instance)
+                    }
             }
         } header: {
             Text("Documents")
@@ -60,10 +69,14 @@ struct ContactTopicDocuments: View {
             }
         }
         .listRowBackground(Color.elevated)
-        .sheet(isPresented: $choosing) {
-            ContactDocumentPicker(instance: instance, client: client, selected: fields) { fields = $0 }
-                .id(instance)
-        }
+    }
+}
+
+extension ContactTopicDocuments {
+    private func follow(_ path: String) -> Binding<Bool> {
+        Binding(get: { fields.first { $0.path == path }?.follow ?? false }, set: { on in
+            if let place = fields.firstIndex(where: { $0.path == path }) { fields[place].follow = on }
+        })
     }
 }
 
