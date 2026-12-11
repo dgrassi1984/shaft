@@ -42,10 +42,9 @@ def _at(value) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        at = datetime.fromisoformat(value)
-    except ValueError:
+        return _local(datetime.fromisoformat(value))
+    except (ValueError, OverflowError):
         return None
-    return _local(at)
 
 
 def _local(at: datetime) -> datetime:

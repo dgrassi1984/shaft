@@ -1,7 +1,8 @@
 """My candidate goals at a live cycle's start (review G2, G5): a deterministic slate of up to MAX from my records — my
 inbox, overdue commitments, projects at risk, my last cycle's next action, the top open surprise, my open improvement
-items — each with the value the judge gave a similar earlier goal, if one was graded. No model call, no ranking: one of
-each kind first, in that order, then the rest in the same order; I still choose, and may choose none of them.
+items — each with the value the judge gave a similar earlier goal, if one was graded. Up to two overdue promises to
+the operator lead, then urgent event preparation, the operator's messages and queued work, then one of each kind before
+the rest. I still choose.
 
 Idle time (#15): with my inbox empty and no commitment overdue, nothing for the operator is due, and my improvement items
 come first — up to IDLE_IMPROVEMENTS of them, above the re-checks of the operator's unchanged matters. A third of my
@@ -28,20 +29,40 @@ def _flat(text, n: int = TEXT_CHARS) -> str:
     return text if len(text) <= n else text[:n - 1] + "…"
 
 
-def _inbox(inbox: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    from .live import headers
+def _inbox(inbox: list[tuple[str, str]], now: datetime) -> list[tuple[str, str, bool]]:
+    """(ref, text, leads): urgent preparation, the operator's messages and queued work lead; the rest takes its turn."""
+    from .live import event_preparation, from_operator, headers, is_queued
+
+    def order(message: tuple[str, str]) -> tuple[int, float, str]:
+        name, text = message
+        if event_preparation(name):
+            try:
+                start = datetime.fromisoformat(dict(headers(text)[0]).get("Event-Start", ""))
+                seconds = start.timestamp() - now.timestamp()
+            except (ValueError, OSError, OverflowError):
+                return 3, 0, name
+            if 0 <= seconds < 2 * 3600:
+                return 0, seconds, name
+            return 3, 0, name
+        if from_operator(name):
+            return 1, 0, name
+        if is_queued(name, text):
+            return 2, 0, name
+        return 4, 0, name
+
     out = []
-    for name, text in sorted(inbox, key=lambda m: not m[0].endswith("-from-operator.md")):
+    for name, text in sorted(inbox, key=order):
+        leads = order((name, text))[0] < 3
         fields, body = headers(text)
         sender = dict(fields).get("From") or name.rpartition("-from-")[2].removesuffix(".md") or "?"
-        ref = "origin operator, " if name.endswith("-from-operator.md") else ""
-        out.append((f"{ref}origin_ref inbox/{name}", f"from {_flat(sender, 40)}: {_flat(body)}"))
+        ref = "origin operator, " if from_operator(name) else ""
+        out.append((f"{ref}origin_ref inbox/{name}", f"from {_flat(sender, 40)}: {_flat(body)}", leads))
     return out
 
 
-def _commitments(root: Path, now: datetime) -> list[tuple[str, str]]:
+def _commitments(root: Path, now: datetime) -> list[tuple[str, str, bool]]:
     return [(f"commitment {it['id']}", f"overdue promise to {it['made_to']} (due {it['due'][:16]}): "
-             f"{_flat(it['promise'])}") for it in commitments.overdue(root, now)]
+             f"{_flat(it['promise'])}", it["made_to"] == "operator") for it in commitments.overdue(root, now)]
 
 
 def _projects(root: Path, now: datetime) -> list[tuple[str, str]]:
@@ -78,7 +99,7 @@ def _improvements(root: Path) -> list[tuple[str, str]]:
 
 def gather(root: Path, inbox: list[tuple[str, str]], now: datetime) -> tuple[dict[str, list], list[str]]:
     """Every source's candidates by kind, and the sources that could not be read, said rather than left out."""
-    sources = {"inbox": lambda: _inbox(inbox), "commitment": lambda: _commitments(root, now),
+    sources = {"inbox": lambda: _inbox(inbox, now), "commitment": lambda: _commitments(root, now),
                "project": lambda: _projects(root, now), "next action": lambda: _next_action(root),
                "surprise": lambda: _surprise(root, now), "improvement": lambda: _improvements(root)}
     found, errors = {}, []
@@ -87,6 +108,11 @@ def gather(root: Path, inbox: list[tuple[str, str]], now: datetime) -> tuple[dic
             found[kind] = sources[kind]()
         except Exception as e:   # one record unreadable: the others still make the slate
             found[kind], _ = [], errors.append(f"{kind}: {type(e).__name__}: {e}"[:200])
+    promises = found["commitment"]
+    found["operator commitment"] = [(ref, row) for ref, row, operator in promises if operator]
+    found["commitment"] = [(ref, row) for ref, row, _ in promises]
+    found["leading inbox"] = [(ref, row) for ref, row, leads in found["inbox"] if leads]
+    found["inbox"] = [(ref, row) for ref, row, _ in found["inbox"]]
     return found, errors
 
 
@@ -102,15 +128,19 @@ def _pick(root: Path, inbox: list[tuple[str, str]], now: datetime) -> tuple[list
     if quiet:   # up to IDLE_IMPROVEMENTS lead; no more of them after the other kinds
         picked = [("improvement", *item) for item in found["improvement"][:IDLE_IMPROVEMENTS]]
         found = {**found, "improvement": []}
+    lead = found["operator commitment"][:2]
+    picked += [("commitment", *item) for item in lead]
+    picked += [("inbox", *item) for item in found["leading inbox"]]
+    found["commitment"] = [item for item in found["commitment"] if item not in lead]
+    # One of each kind before the rest: a row of watcher notices never hides a project at risk or my next action.
+    found["inbox"] = [item for item in found["inbox"] if item not in found["leading inbox"]]
     picked += [(kind, *found[kind][0]) for kind in KINDS if found[kind]]
     picked += [(kind, *item) for kind in KINDS for item in found[kind][1:]]
     return picked[:MAX], errors, quiet
 
 
 def candidates(root: Path, inbox: list[tuple[str, str]], now: datetime) -> tuple[list[tuple[str, str, str]], list[str]]:
-    """Up to MAX (kind, ref, text): one of each kind first, in KINDS order, then the rest in the same order; and the
-    sources that could not be read, said rather than left out silently. When idle, up to IDLE_IMPROVEMENTS of my
-    improvement items lead, then the other kinds the same way."""
+    """Up to MAX (kind, ref, text), in choice order, and any sources that could not be read."""
     picked, errors, _ = _pick(root, inbox, now)
     return picked, errors
 
@@ -138,5 +168,5 @@ def text(root: Path, inbox: list[tuple[str, str]], now: datetime) -> str:
                 "nothing for the operator is due. My improvement items come first: take one unless a matter below has "
                 "something new since my last look (a re-check that finds nothing new is worth nothing). Idle work "
                 "sends the operator nothing unless something is due.\n\n" + "\n".join(rows) + "\n\n")
-    return ("## Candidate goals from my records (a fixed order by kind, not a ranking: I choose, from these or from any "
+    return ("## Candidate goals from my records (a fixed order, not a ranking: I choose, from these or from any "
             "other source below)\n\n" + "\n".join(rows) + "\n\n")

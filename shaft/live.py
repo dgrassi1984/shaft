@@ -12,8 +12,9 @@ answers with what goals like this one have cost me (forecast.py); before a kind 
 first such call is held while I see what comparable ones led to (cards.py); finish_cycle and commit_to record the
 promises I make (commitments.py).
 
-Before I choose, my inbox is the operator's messages whole and one line per other message (INBOX_CHARS) and a slate of up to six candidate goals from my
-records stands before step 1 (slate.py, GOAL_SLATE); declare_intent adds where the judge found my newest similar
+Before I choose, I see the operator's messages whole, queued work, event preparations, other inbox messages
+(INBOX_CHARS), and a slate of up to six candidate goals from my records (slate.py, GOAL_SLATE).
+declare_intent adds where the judge found my newest similar
 goal that fell short first went wrong (forecast.first_error, FIRST_ERROR).
 """
 from __future__ import annotations
@@ -27,7 +28,7 @@ from . import (agent, base_rate, broker, cards, clock, commitments, forecast, im
                pausing, projects, prompts, recovery, slate, surprises, workspace, x_probes)
 from .agent import Control
 from .llm import Client, LLMError
-from .state import State
+from .state import State, _atomic_write
 from .tools import MAX_RESULT_CHARS, Toolbox, _spec, completed, for_log
 
 S = {"type": "string"}
@@ -42,6 +43,16 @@ CONFIDENCE_OF_SHOWN = "criterion_met=yes;base_rate_shown"
 CONFIDENCE_OF_CLAUSES = "criterion_met=yes;clauses"
 
 DELIVERY_CHANNELS = ("message", "mail", "notion", "web_document", "none")
+QUEUED_OUTCOMES = ("answered", "settled", "committed", "dropped")
+QUEUED_RULE = ("Queued work stays in your inbox until you close it in finish_cycle's queued with file, outcome "
+               "and how, or deliver a message into its conversation in a cycle when it is the only pending item there.")
+THREAD_SEND_RECEIPT = re.compile(
+    r"(?:delivered to the operator \((?:note|question)\)"
+    r"|delivered to the operator's inbox; no notification: you notified on topic .*?; next digest at "
+    r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}; sent as a (?:note|question))"
+    r"(?: with \d+ attachment\(s\))? as part of the thread «.*»;"
+    r"(?: their reply, if any, will arrive in your inbox;)? message_file ([^\s;]+\.md)"
+    r"(?:; thread_ids (web-[A-Za-z0-9]+(?: [A-Za-z0-9_-]+)*)(?=;|$))?")
 MAX_PREDICTIONS = 3
 # declare_intent's attention schema (PLAN-consciousness B3), and finish_cycle's promises (C2)
 ATTENTION = {"type": "array", "description": "optional, up to 4: where you expect to look this cycle — a source "
@@ -113,6 +124,71 @@ def headers(text: str) -> tuple[list[tuple[str, str]], str]:
     return (fields, body.strip()) if fields else ([], text.strip())
 
 
+def is_queued(name: str, text: str) -> bool:
+    return (name.endswith("-from-self.md")
+            and dict(headers(text)[0]).get("Kind") == "queued from conversation")
+
+
+def event_preparation(name: str) -> bool:
+    return name.endswith("-from-supervisor-events.md")
+
+
+def queued_left(fields: dict) -> int:
+    value = fields.get("Left", "")
+    return int(value) if re.fullmatch(r"[0-9]{1,18}", value) else 0
+
+
+def queued_view(name: str, text: str) -> str:
+    fields = dict(headers(text)[0])
+    written = fields.get("Conversation-Written")
+    return (inbox_line(name, text) + f" [waiting, left by {queued_left(fields)} cycles: answer it, or close it in "
+            "finish_cycle's queued" + (f"; I already wrote in this conversation after its Date ({written})"
+                                         if written else "") + "]")
+
+
+def leave_queued(state: State, name: str, written: str) -> None:
+    path = state.root / "inbox" / name
+    try:
+        if path.is_symlink() or not is_queued(name, text := path.read_text()):
+            return
+    except FileNotFoundError:
+        return
+    head, sep, body = text.partition("\n\n")
+    fields = dict(headers(text)[0])
+    head = re.sub(r"(?m)^Left:[^\n]*\n?", "", head).rstrip("\n")
+    if written:
+        head = re.sub(r"(?m)^Conversation-Written:[^\n]*\n?", "", head).rstrip("\n")
+        head += f"\nConversation-Written: {written}"
+    _atomic_write(path, f"{head}\nLeft: {queued_left(fields) + 1}{sep}{body}")
+
+
+def check_queued(value, pending: dict, state: State) -> list[dict]:
+    if not isinstance(value, list):
+        raise ValueError("queued must be an array")
+    closed = {}
+    for row in value:
+        if not isinstance(row, dict):
+            raise ValueError("each queued entry needs file, outcome and how")
+        file, outcome, how = row.get("file"), row.get("outcome"), row.get("how")
+        file = file.removeprefix("inbox/") if isinstance(file, str) else ""
+        if file not in pending or file in closed:
+            raise ValueError(f"queued file {file!r} is unknown or listed twice")
+        if outcome not in QUEUED_OUTCOMES or not isinstance(how, str) or not how.strip():
+            raise ValueError("queued needs outcome answered, settled, committed or dropped, and non-empty how")
+        if outcome == "committed":
+            # A plan to create a commitment later still leaves the work without a record.
+            ledger = commitments.fold(state.root, clock.now())
+            ids = re.findall(r"\b" + commitments.ID.pattern + r"\b", how)
+            if not any(ledger.get(cid, {}).get("status") in ("open", "overdue") for cid in ids):
+                raise ValueError("queued outcome committed needs the id of an existing open commitment in how")
+        closed[file] = {"file": file, "outcome": outcome, "how": how.strip()}
+    return list(closed.values())
+
+
+def conversation_id(fields: dict) -> str:
+    return next(iter(fields.get("Conversation", "").split()), "")
+
+
 def _clip(text: str, n: int) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
@@ -122,7 +198,7 @@ def inbox_line(name: str, text: str) -> str:
     part is bounded, so one message's line can never take the inbox's whole room."""
     fields, body = headers(text)
     head = _clip(" · ".join(f"{key}: {_clip(value, TRUST_CHARS if key == 'Trust' else HEADER_CHARS)}"
-                            for key, value in fields if key != "To"), HEAD_CHARS)
+                            for key, value in fields if key not in ("To", "Left", "Conversation-Written")), HEAD_CHARS)
     flat = " ".join(body.split())
     opening = flat if len(flat) <= INBOX_LINE_CHARS else f"{flat[:INBOX_LINE_CHARS]}… ({len(body)} characters)"
     pictures = len(images.LISTED.findall(body))
@@ -143,31 +219,37 @@ def operator_entry(name: str, text: str) -> str:
 
 
 def inbox_view(messages: list[tuple[str, str]], budget: int = 0) -> tuple[str, list[str]]:
-    """My inbox as a live cycle shows it, and the names of the messages it lists: the operator's whole and first, then
-    one line per other message by time, within `budget` characters (0: all), keeping room for the line that counts the
-    rest; read_file inbox/<file> shows one whole. It pasted every message whole, with no limit. A message past the
-    budget stays in my inbox for a later cycle unless I read it whole (read_whole): one I never saw is not handled."""
+    """Always show operator messages, queued work and event preparation. Fit other messages into the budget."""
     if not messages:
         return "Your inbox is empty.", []
-    ordered = sorted(messages, key=lambda m: not from_operator(m[0]))   # stable: by time within each
-    rows = [(name, operator_entry(name, text) if from_operator(name) else inbox_line(name, text)) for name, text in ordered]
-    if budget > 0 and sum(len(row) + 1 for _, row in rows) > budget:
-        kept, used = [], 0
-        for name, row in rows:
-            if used + len(row) + 1 > budget - MORE_RESERVE and not from_operator(name):
-                break
-            kept.append((name, row))
+    operator, queued, events, other = [], [], [], []
+    for name, text in messages:
+        if from_operator(name):
+            operator.append((name, operator_entry(name, text)))
+        elif is_queued(name, text):
+            queued.append((name, queued_view(name, text)))
+        elif event_preparation(name):
+            events.append((name, _clip(operator_entry(name, text), 1400)))
+        else:
+            other.append((name, inbox_line(name, text)))
+    rows = operator + queued + events
+    used = sum(len(row) + 1 for _, row in rows)
+    if budget > 0 and used + sum(len(row) + 1 for _, row in other) > budget:
+        for name, row in other:
             used += len(row) + 1
-        rows = kept
+            if used > budget - MORE_RESERVE:
+                break
+            rows.append((name, row))
+    else:
+        rows += other
     lines = [row for _, row in rows]
-    if len(rows) < len(ordered):
-        lines.append(f"- … and {len(ordered) - len(rows)} more message(s), past my inbox budget of {budget} "
+    if len(rows) < len(messages):
+        lines.append(f"- … and {len(messages) - len(rows)} more message(s), past my inbox budget of {budget} "
                      "characters: list_files inbox names them; they stay in my inbox until a cycle shows them or I "
                      "read one whole.")
-    return (f"You have {len(messages)} new message(s): the operator's whole, the others one line each; read_file "
-            "inbox/<file> shows one whole. Reply "
-            "with send_message if you want to; the ones listed here will be archived in memory/messages/ after this "
-            "cycle.\n\n" + "\n".join(lines)), [name for name, _ in rows]
+    return (f"You have {len(messages)} inbox message(s). read_file inbox/<file> shows any message whole. "
+            "Ordinary messages listed here are archived after a successful cycle.\n\n"
+            + "\n".join(lines)), [name for name, _ in rows]
 
 
 def inbox_text(messages: list[tuple[str, str]], budget: int = 0) -> str:
@@ -274,6 +356,10 @@ def run(cfg, state: State, client: Client) -> str:
     held = cards.Cards(state.root, cfg.OUTCOME_CARDS, clock.now())
     ws = workspace.Workspace("off")   # built below, once the prompt's sources are read
     attention_on = cfg.ATTENTION_SCHEMA == "on"
+    inbox = read_inbox(state)
+    pending = {name: text for name, text in inbox if is_queued(name, text)}
+    conversations = {name: conversation_id(dict(headers(text)[0])) for name, text in pending.items()}
+    sent, written = {}, {}
 
     def declare(args: dict) -> str:
         if record["intent"]:
@@ -399,9 +485,15 @@ def run(cfg, state: State, client: Client) -> str:
         delivered = args.get("delivered_via") or "none"   # left out (a forced wrap-up turn): nothing claimed
         if delivered not in DELIVERY_CHANNELS:
             return "ERROR: delivered_via must be message, mail, notion, web_document or none"
+        try:
+            closed = check_queued(args.get("queued", []), pending, state)
+        except (ValueError, OSError) as e:
+            return f"ERROR: {e}"
         record["finish"] = {"delivered_via": delivered, "what_happened": args.get("what_happened", ""), "criterion_met": met,
                             "learned": args.get("learned", ""), "surprises": surprises.clean(args.get("surprises")),
                             "resolves": resolves(args.get("resolves"))}
+        if closed:
+            record["finish"]["queued"] = closed
         record["finish"]["doubts"] = [{"step": d["step"], "what": d["what"]}
                                      for d in args.get("doubts", []) if isinstance(d, dict)
                                      and type(d.get("step")) is int and d["step"] >= 1
@@ -455,6 +547,11 @@ def run(cfg, state: State, client: Client) -> str:
                                      "required": ["expected", "observed", "so_what"]}},
              "resolves": {"type": "array", "description": "open surprises (by id) this cycle answered, and how",
                           "items": {"type": "object", "properties": {"id": S, "how": S}, "required": ["id", "how"]}},
+             "queued": {"type": "array", "description": "queued inbox work you are closing. For committed, cite an "
+                        "existing open commitment id in how.",
+                        "items": {"type": "object", "properties": {"file": S, "how": S,
+                                  "outcome": {"type": "string", "enum": list(QUEUED_OUTCOMES)}},
+                                  "required": ["file", "outcome", "how"]}},
              **({"commitments": PROMISES} if cfg.COMMITMENTS == "on" else {})},
             ["what_happened", "criterion_met", "learned", "delivered_via"]), finish, stops=True),
     }
@@ -499,10 +596,26 @@ def run(cfg, state: State, client: Client) -> str:
         if hold:   # not run: what comparable actions led to, once per kind; calling it again runs it
             toolbox.log.append({"tool": name, "args": for_log(raw_args), "result": hold})
             return hold
-        return real_run(name, raw_args)
+        result = real_run(name, raw_args)
+        if pending and name in ("send_message", "read_thread") and not result.startswith("ERROR"):
+            # Use the call's arguments before the tool log clips long messages.
+            args = json.loads(raw_args or "{}")
+            ref = args.get("conversation" if name == "send_message" else "id") if isinstance(args, dict) else None
+            conv = ref.strip() if isinstance(ref, str) else ""
+            if conv:
+                if name == "send_message":
+                    if receipt := THREAD_SEND_RECEIPT.match(result):
+                        refs = receipt[2].split() if receipt[2] else [conv]
+                        sent[refs[0]] = (set(refs), receipt[1], bool(receipt[2]))
+                        written.update(dict.fromkeys(refs, clock.now().isoformat()))
+                elif conv in conversations.values():
+                    stamps = re.findall(rf"(?m)^{re.escape(cfg.NAME)} \(([^)]+)\):", result)
+                    own = [at for stamp in stamps if (at := commitments._at(stamp)) is not None]
+                    if own:
+                        written[conv] = max(max(own).isoformat(), written.get(conv, ""))
+        return result
     toolbox.run = gated_run
 
-    inbox = read_inbox(state)
     toolbox.commit_inbox = [n for n, _ in inbox]   # what woke this cycle: an operator message sources a promise (#238)
     seed = f"{cfg.NAME}|{started:%Y-%m-%dT%H:%M}"
     queued = surprises.queue(state.root, started)
@@ -553,10 +666,11 @@ def run(cfg, state: State, client: Client) -> str:
     except LLMError as e:
         # The model failed for good after its retries (#241: a hung call lost 34 tool calls of work on 11-16): this
         # cycle still writes its record of what it did, so my next cycle's hand-off has it, then ends as a failure.
-        # Its inbox stays unread: a message it may not have answered is not archived.
-        if getattr(e, "outcome", None) is None:
+        # Leave the inbox unread except for queue items with a confirmed answer.
+        if getattr(e, "outcome", None) is None and not sent:
             raise
-        failure, outcome = e, e.outcome
+        failure = e
+        outcome = getattr(e, "outcome", None) or agent.Outcome(None, "llm_error", assistant_turns(messages))
 
     intent, fin = record["intent"], record["finish"]
     actions = [e["tool"] for e in toolbox.log if e["tool"] not in controls]
@@ -594,9 +708,45 @@ def run(cfg, state: State, client: Client) -> str:
     if failure:
         episode["llm_error"] = str(failure)[:300]
     whole = set(read_whole(state, toolbox.log))
-    handled = [] if failure else [n for n, _ in inbox if n in listed or n in whole]
-    deferred = [n for n, _ in inbox if n not in handled]
-    if deferred:   # found at the start ("inbox", what a replay restores), but neither listed nor read: still pending
+    read = [] if failure else [n for n, _ in inbox if n in listed or n in whole]
+    closed = [] if failure else list((fin or {}).get("queued", []))
+    closed_names = {row["file"] for row in closed}
+    current = conversations.copy()
+    if sent:
+        # A reply can queue more work while this cycle is paused.
+        for path in (state.root / "inbox").glob("*-from-self.md"):
+            if path.name not in pending and not path.is_symlink():
+                try:
+                    text = path.read_text()
+                except FileNotFoundError:
+                    continue
+                if is_queued(path.name, text):
+                    current[path.name] = conversation_id(dict(headers(text)[0]))
+    for refs, receipt, has_aliases in sent.values():
+        # An old receipt has no aliases. A talk queued while paused can also postdate the receipt.
+        if any(ref and ref not in refs and (not has_aliases or (name not in pending and not ref.startswith("web-")))
+               for name, ref in current.items()):
+            continue
+        matching = [name for name, ref in current.items() if ref in refs]
+        if len(matching) == 1 and (name := matching[0]) in pending and name not in closed_names:
+            closed.append({"file": name, "outcome": "answered", "how": f"send_message: {receipt}"})
+            closed_names.add(name)
+    if failure and getattr(failure, "outcome", None) is None:
+        if not closed:
+            raise failure
+        failure.outcome = outcome
+    left = [n for n in pending if n not in closed_names]
+    if pending:
+        # A replay needs the starting headers even if this cycle changed them and a later one archived the file.
+        episode.update(inbox_left=left, queued_closed=closed, inbox_queued=pending)
+    if not failure:
+        for name in left:
+            fields = dict(headers(pending[name])[0])
+            at = written.get(conversations[name], "")
+            date = commitments._at(fields.get("Date"))
+            leave_queued(state, name, at if date and at and commitments._at(at) > date else "")
+    deferred = [n for n, _ in inbox if n not in read and n not in closed_names]
+    if deferred:   # Readers use this field to distinguish inbox entries the cycle did not handle as read.
         episode["inbox_deferred"] = deferred
     episode.update(toolbox.loop_guard.record())
     env = broker.envelope()
@@ -621,15 +771,19 @@ def run(cfg, state: State, client: Client) -> str:
                 f"{r['id']} ({'no how given' if not r['how'] else 'no open surprise by that id'})" for r in stale))
     if curiosity["drawn"]:
         lines.append(f"**Curiosity cycle** (drawn): selected outward surprise {curiosity['selected']}.")
-    if handled:
-        lines.append(f"**Messages read:** {', '.join(handled)}")
+    if read:
+        lines.append(f"**Messages read:** {', '.join(read)}")
+    if left:
+        lines.append(f"**Queued work still waiting:** {', '.join(left)}")
+    if closed:
+        lines.append("**Queued work closed:** " + ", ".join(f"{r['file']} ({r['outcome']})" for r in closed))
     if deferred:
         lines.append(f"**Left in my inbox** ({'the cycle failed' if failure else 'past its budget, not read'}): "
                      f"{', '.join(deferred)}")
     body = "\n\n".join(lines)
     state.append_journal(title, body, when=ended)
     state.append_episode(episode)
-    archive_inbox(state, handled)
+    archive_inbox(state, [n for n in read if n not in pending] + [row["file"] for row in closed])
     if failure:
         raise failure
     return f"## {title}\n\n{body}"

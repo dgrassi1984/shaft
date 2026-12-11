@@ -25,8 +25,8 @@ import uuid
 
 from . import agent, clock, corrections, images, loopguard, memory, prompts, recovery, surprises
 from .llm import Client, LLMError
-from .live import archive_inbox, read_whole
-from .state import State
+from .live import QUEUED_RULE, archive_inbox, is_queued, read_whole
+from .state import State, _atomic_write
 from .tools import Toolbox, _spec
 from .ui import Status
 
@@ -60,7 +60,15 @@ def archive_read_inbox(state: State, entries: list[dict]) -> None:
     the next cycle showed them again as new (REVIEW-autonomy A6). Archived on reading, not by a tool I must
     remember to call; a reply that was discarded handled nothing, and a message read only in part (read_file shows
     MAX_RESULT_CHARS from its offset) is not handled either (live.read_whole)."""
-    if names := read_whole(state, entries):
+    names = []
+    for name in read_whole(state, entries):
+        try:
+            text = (state.root / "inbox" / name).read_text(errors="replace")
+        except FileNotFoundError:
+            continue
+        if not is_queued(name, text):
+            names.append(name)
+    if names:
         archive_inbox(state, names)
 
 
@@ -563,17 +571,17 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
         # send_message conversation=, refused until read_thread has read it). A talk with a named speaker has none.
         conv = toolbox.commit_talk_id
         try:
-            inbox.mkdir(parents=True, exist_ok=True)
             path = inbox / f"{stamp:%Y%m%d-%H%M%S-%f}-{uuid.uuid4().hex[:8]}-from-self.md"
-            path.write_text(f"From: {cfg.NAME}\nTo: {cfg.NAME}\nKind: queued from conversation\n"
-                            + (f"Conversation: {conv} — answer in it: send_message(conversation={conv})\n" if conv
-                               else "")
-                            + f"Date: {when:%Y-%m-%d %H:%M}\n\n{task.strip()}\n\nWhy: {why.strip()}\n"
-                            + ("Handle this in your next live cycle and answer the operator in that conversation: "
-                               "read it first with read_thread (it may have moved on since), then send_message with "
-                               f"conversation={conv}, written as its next turn as it stands now — rephrase, shorten, "
-                               "or send nothing if it was settled there.\n" if conv else
-                               "Handle this in your next live cycle and report back to the operator.\n"))
+            _atomic_write(
+                path, f"From: {cfg.NAME}\nTo: {cfg.NAME}\nKind: queued from conversation\n"
+                + (f"Conversation: {conv} — answer in it: send_message(conversation={conv})\n" if conv else "")
+                + f"Date: {when:%Y-%m-%d %H:%M}\n\n{task.strip()}\n\nWhy: {why.strip()}\n"
+                + ("Handle this in your next live cycle and answer the operator in that conversation: "
+                   "read it first with read_thread (it may have moved on since), then send_message with "
+                   f"conversation={conv}, written as its next turn as it stands now — rephrase, shorten, "
+                   "or send nothing if it was settled there.\n" if conv else
+                   "Handle this in your next live cycle and report back to the operator.\n")
+                + "\n" + QUEUED_RULE + "\n")
         except OSError as e:
             return f"ERROR: could not queue task: {e}"
         plan["queued"] = True

@@ -309,6 +309,9 @@ goal is welcome when this cycle ends with a concrete, checkable piece of it done
 (yes/partial/no), and what you learned; delivered_via is the channel through which the operator actually \
 received this cycle's result through a separate tool call earlier in the cycle: message, mail, notion or \
 web_document; use none when it only went to your journal or notes. finish_cycle sends nothing. \
+Queued work stays in your inbox until you close it under queued with file, outcome and how. Use answered, settled, \
+committed (cite an existing open commitment id in how), or dropped. A successful send_message into its conversation \
+closes it automatically only when it is the sole pending item there. \
 Under surprises, what contradicted what you expected \
 (a prediction, or an assumption your intent made), or nothing; under resolves, the open \
 surprises this cycle answered. Under unfinished, list work started but not done; under next_action, \
@@ -526,9 +529,9 @@ yourself, and anything you committed to or want to follow up on. Only what actua
 happened in the conversation above. Plain markdown, no heading, under 250 words.""" + SELF_CLAIMS
 
 TALK_ORDERS = (
-    "\n\nList any order the operator made that has no record and no result. A commit_to or queue_for_next_cycle "
-    "line without ERROR counts as recorded; one with ERROR does not. Other actions are not listed here, so check "
-    "the conversation's text for a result before listing an order. Preserve its exact words marked ORDER, "
+    "\n\nList any order the operator made that has no record and no result. A successful commit_to is a record. "
+    "Queueing or promising to act next cycle leaves work pending. Check the conversation for an actual result "
+    "before listing an order. Preserve its exact words marked ORDER, "
     "with a checkable criterion.")
 
 
