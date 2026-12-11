@@ -680,6 +680,23 @@ class PinnedCardRoutesTest(ChatRoutesCase):
                             body=b"cid=from&id=plan&op=reopen")
         self.assertEqual(response.status, 200, response.body)
         self.assertEqual(pinned_cards.active("wisp", main["id"])[0]["id"], "plan")
+        self.assertNotIn(b'data-card-op="artifact"', fragment)              # it opens something already
+        pinned_cards.pin("wisp", main["id"], "books", "Books", "[One](https://example.test/1)")
+        self.assertIn(b'data-card-op="artifact"', self.req("/fragment/chat/wisp", cookie=self.cookie).body)
+        response = self.req(path, "POST", cookie=self.cookie, headers=headers,
+                            body=b"cid=from&id=books&op=artifact")
+        self.assertEqual((response.status, response.headers["X-Shaft-Artifact"]), (200, "books"), response.body)
+        fragment = self.req("/fragment/chat/wisp", cookie=self.cookie).body
+        self.assertIn(b'data-open-artifact="books"', fragment)
+        self.assertNotIn(b'data-card-op="artifact"', fragment)
+        frame = self.req("/i/wisp/artifact?a=books", cookie=self.cookie,
+                         headers={"sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin"})
+        self.assertEqual(frame.status, 200, frame.body)                     # its links can open a tab; an HTML page's never
+        self.assertIn("allow-popups", frame.headers["Content-Security-Policy"].split(";")[0])
+        (root / "notes/artifacts/books/index.html").write_text("<title>Live</title>")
+        frame = self.req("/i/wisp/artifact?a=books", cookie=self.cookie,
+                         headers={"sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin"})
+        self.assertEqual(frame.headers["Content-Security-Policy"].split(";")[0], "sandbox allow-scripts")
         thread = self.chat_with([], state="ended")
         pinned_cards.pin("wisp", thread["id"], "plan", "Read only", "Step", "notes/docs/example.md")
         ended = self.req(f"/fragment/chat/wisp?id={thread['id']}", cookie=self.cookie).body

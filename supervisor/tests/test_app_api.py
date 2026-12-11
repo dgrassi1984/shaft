@@ -908,6 +908,11 @@ class PinnedCardTest(AppTest):
         pinned_cards.close("wisp", cid, "card-0", "instance")
         reopened = self.get(path, method="POST", data={**data, "op": "reopen"})["card"]
         self.assertEqual((reopened["state"], reopened["closed_at"]), ("active", None))
+        made = self.get(path, method="POST", data={**data, "op": "artifact"})["card"]
+        self.assertEqual((made["open"], made["state"]), ("notes/artifacts/plan", "active"))
+        self.assertEqual(self.get("/app/v1/artifacts/wisp")["artifacts"][0]["title"], "Plan")
+        self.assertIn("First step", self.get("/app/v1/artifacts/wisp/page?slug=plan")["html"])
+        self.error(self.api(path, "POST", {**data, "op": "artifact"}), 409, "refused")
         thread = web_chat.new_thread("wisp", "")
         thread["state"] = "ended"
         web_chat.save(thread)

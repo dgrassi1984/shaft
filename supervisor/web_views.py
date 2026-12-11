@@ -188,12 +188,14 @@ def artifact_frame(name: str, shown: dict | None, chosen: str) -> Html:
                  '<span hidden data-art-last>: what shows is its last version</span>.</p>', s=chosen) if chosen else Html("")
     problems = (h('<div class="artprob" role="status"><p class="bad">{t} has problems:</p>{list}</div>',
                   t=shown["title"], list=lines(shown["problems"])) if shown["problems"] else Html(""))
+    from . import artifacts
     deck = shown.get("kind") == "deck"
     return h('{problems}<iframe class="artifact" title="{t}" sandbox="{sandbox}" referrerpolicy="no-referrer" '
              'src="/i/{n}/artifact?a={s}{versioned}" data-art-instance="{instance}" data-art-slug="{slug}" '
              'data-art-version="{v}"{kind}></iframe>',
              problems=problems, t=shown["title"], n=q(name), s=q(shown["slug"]), v=shown["version"],
-             instance=name, slug=shown["slug"], sandbox="allow-scripts allow-modals" if deck else "allow-scripts",
+             instance=name, slug=shown["slug"], sandbox="allow-scripts allow-modals" if deck else
+             artifacts.TEXT_SANDBOX if shown.get("source") == artifacts.TEXT else "allow-scripts",
              versioned=Html("&amp;kind=deck") if deck else h("&amp;v={v}", v=shown["version"]),
              kind=Html(' data-art-kind="deck"') if deck else "")
 
@@ -2083,20 +2085,22 @@ def _card_panel(model: dict, *, from_feed: bool) -> Html:
             doc = path.removeprefix(docs.DIR + "/")
             target = h('<a class="button" href="?doc={u}{thread}" data-open-doc="{doc}" '
                        'data-focus="open-{key}">Open</a>', u=q(doc), thread=thread, doc=doc, key=key)
-        reply, close = Html(""), Html("")
+        reply, close, artifact = Html(""), Html(""), Html("")
         if not model["archived"] and model["chat"]["state"] != "ended":
             reply = h('<button type="button" data-card-reply data-focus="reply-{key}">Reply</button>', key=key)
             close = _card_action_button(name, cid, card_id, "close", f"Close {title}")
+            if not path:
+                artifact = _card_action_button(name, cid, card_id, "artifact", "Make artifact")
         panels.append(h('<article class="pinned-card" id="{key}" data-k="{key}" data-card-id="{id}" '
                         'data-card-title="{title}" data-card-rev="{rev}" data-raw="{raw}" hidden>'
                         '<header><div class="pinned-card-title"><strong>{title}</strong> {when}</div>'
                         '<div class="pinned-card-actions">{reply}'
                         '<button type="button" data-copy data-card-copy data-focus="copy-{key}">Copy</button>'
-                        '{target}{close}</div></header>'
+                        '{artifact}{target}{close}</div></header>'
                         '<div class="pinned-card-body" data-scroll-key="card-body" data-card-scroll '
                         'data-focus="body-{key}" tabindex="0" role="region" aria-label="{title}">{body}</div></article>',
                         key=key, id=card_id, title=title, rev=rev, raw=card["body"], when=_turn_time(card["updated"]),
-                        reply=reply, target=target, close=close, body=render(card["body"])))
+                        reply=reply, artifact=artifact, target=target, close=close, body=render(card["body"])))
     return h('<div class="pinned-card-chips" data-k="pinned-chips-{cid}" data-card-chat="{cid}" '
              'role="group" aria-label="Pinned cards">{chips}</div>{panels}', cid=cid, chips=join(chips), panels=join(panels))
 

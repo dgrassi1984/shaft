@@ -258,6 +258,48 @@ class PinnedCardsTest(unittest.TestCase):
             with self.subTest(rel=rel), self.assertRaises(pinned_cards.Refused):
                 pinned_cards.pin(self.name, self.cid, "result", "Result", "Draft", rel)
 
+    def test_a_card_becomes_an_artifact_and_the_instance_changes_the_page_not_the_card(self):
+        from supervisor import artifacts
+        for module in (core, artifacts):
+            self.enterContext(mock.patch.object(module, "instance_root", return_value=self.root))
+        self.addCleanup(artifacts._cache.clear)
+        (self.root / "notes/artifacts/books").mkdir(parents=True)          # taken: never written into
+        b = self.broker()
+        b.talk_id = "api-first"
+        self.chat("replying", talks=[b.talk_id])
+        table = "| Book | Price |\n|---|---|\n| [One](https://example.test/1) | 10 |"
+        pinned_cards.pin(self.name, self.cid, "books", "Three <books>", table)
+        card = pinned_cards.to_artifact(self.name, self.cid, "books")
+        self.assertEqual((card["open"], card["rev"], card["state"]), ("notes/artifacts/books-2", 2, "active"))
+        self.assertEqual(list((self.root / "notes/artifacts/books").iterdir()), [])
+        self.assertEqual((self.root / "notes/artifacts/books-2/index.md").read_text(), f"# Three <books>\n\n{table}\n")
+        [listed] = artifacts.listing(self.name)
+        self.assertEqual((listed["slug"], listed["title"], listed["problems"]), ("books-2", "Three <books>", []))
+        with self.assertRaisesRegex(pinned_cards.Refused, "already opens notes/artifacts/books-2"):
+            pinned_cards.to_artifact(self.name, self.cid, "books")
+        denied = b.call("card_pin", {"id": "books", "title": "Three books", "body": "Later", "reopen": True})
+        self.assertIn("became the artifact notes/artifacts/books-2", denied["error"])
+        for _ in range(2):                        # said while the card shows, and after the operator closed it
+            self.assertIn("notes/artifacts/books-2/index.md", pinned_cards.prompt_block(self.name, self.cid))
+            pinned_cards.close(self.name, self.cid, "books", "operator")
+        with self.assertRaisesRegex(pinned_cards.Refused, "is closed"):
+            pinned_cards.to_artifact(self.name, self.cid, "books")
+        b.call("card_pin", {"id": "plan", "title": "Plan", "body": "# Plan\n\nStep"})
+        said = b.call("card_artifact", {"id": "plan"})
+        self.assertEqual(json.loads(said["result"])["page"], "notes/artifacts/plan/index.md")
+        self.assertEqual((self.root / "notes/artifacts/plan/index.md").read_text(), "# Plan\n\nStep")
+
+    def test_a_refused_artifact_leaves_the_card_as_it_was(self):
+        from supervisor import artifacts
+        self.enterContext(mock.patch.object(artifacts, "instance_root", return_value=self.root))
+        (self.root / "notes").mkdir()
+        (self.root / "notes/artifacts").symlink_to(self.folder)             # never written through a link
+        before = pinned_cards.pin(self.name, self.cid, "books", "Books", "One")
+        with self.assertRaises(pinned_cards.Refused):
+            pinned_cards.to_artifact(self.name, self.cid, "books")
+        self.assertEqual(pinned_cards.active(self.name, self.cid), [before])
+        self.assertFalse((self.folder / "books").exists())
+
     def test_replay_checks_arguments_and_records_writes_without_looking_up_cards(self):
         import threading
         b = broker.ReplayBroker(self.name, self.folder, {}, self.folder / "broker.log", state_root=self.root,
@@ -268,6 +310,9 @@ class PinnedCardsTest(unittest.TestCase):
         args = {"conversation": self.cid, "id": "result", "title": "Result", "body": "Draft"}
         self.assertFalse(b.call("card_pin", {**args, "id": "../result"})["ok"])
         self.assertTrue(b.call("card_pin", args)["ok"])
+        self.assertTrue(b.call("card_artifact", {"id": "result", "conversation": self.cid})["ok"])
+        self.assertIn("simulated: not saved", b.trace[-1]["tags"])
+        self.assertFalse((self.root / "notes").exists())
         self.assertTrue(b.call("card_close", {"id": "result", "conversation": self.cid})["ok"])
         self.assertIn("simulated: not saved", b.trace[-1]["tags"])
         listed = json.loads(b.call("card_list", {"conversation": self.cid})["result"])

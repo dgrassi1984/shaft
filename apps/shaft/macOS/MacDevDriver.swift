@@ -51,6 +51,7 @@ import WebKit
 ///     cardopen <id>                 expand that pinned card
 ///     cardfold                      fold the expanded card
 ///     cardclose <id>                close that pinned card
+///     cardartifact <id>             make that pinned card an artifact and open it
 ///     cardundo                      undo the last card close while its status is showing
 ///     cardquote <id>                Reply with the whole pinned card
 ///     cardselect <id>               open Select text on that card (use sheetpick to quote a passage)
@@ -684,12 +685,13 @@ enum MacDevDriver {
             let shown = screen.cardsShown
             let active = screen.chat.activeCards
             log("cards=\(active.map(\.id)) open=\(shown.openID ?? "-") updated=\(active.filter(shown.hasUpdate).map(\.id)) closed=\(screen.chat.closedCards.map(\.id)) undo=\(screen.justClosedCard ?? "-") quotes=\(screen.chat.draft.quotes.compactMap(\.card))")
-        case "cardopen", "cardclose", "cardquote", "cardselect":
+        case "cardopen", "cardclose", "cardartifact", "cardquote", "cardselect":
             guard let screen = state.screen, let card = screen.chat.activeCards.first(where: { $0.id == rest })
             else { return log("\(verb): no active card \(rest)") }
             switch verb {
             case "cardopen": screen.openPinnedCard(card)
             case "cardclose": await screen.closePinnedCard(card)
+            case "cardartifact": await screen.makePinnedCardArtifact(card)
             case "cardquote": screen.replyToPinnedCard(card)
             default: screen.selectPinnedCard(card)
             }
