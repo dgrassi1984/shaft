@@ -378,7 +378,10 @@ struct NativeChromePinTests {
         #expect(!feed.contains(".onChange(of: pill"))
         #expect(!feed.contains(".onChange(of: end"))
         #expect(feed.contains("let distance = Self.distance(context.geometry)"))
-        #expect(feed.contains("case .idle, .decelerating: end.released(at: distance)"))
+        #expect(feed.contains("case .idle, .decelerating: if end.released(at: distance) { stickToBottom() }"))
+        #expect(feed.contains(".task(id: landings) { await land() }"))
+        // At an estimated end nothing is drawn (iPhone Simulator, 2026-12-11): the end alone is not a landing.
+        #expect(feed.contains("if distance == .atEnd && lastOnScreen == rows.last?.id {"))
         #expect(try !shared("Shared/Chat/ChatScreenModel.swift").contains("var latestPill"))
     }
 

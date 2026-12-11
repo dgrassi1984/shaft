@@ -26,6 +26,8 @@ public struct FeedEnd: Equatable, Sendable {
     public private(set) var newBelow = false
     /// A finger (or the wheel) is moving the feed.
     public private(set) var interacting = false
+    /// The feed was sent to its end and has not been seen to stay there yet (`landed`).
+    public private(set) var landing = false
 
     public init() {}
 
@@ -49,16 +51,20 @@ public struct FeedEnd: Equatable, Sendable {
     public mutating func moving(touched: Bool, at new: Distance) {
         distance = new
         interacting = true
+        landing = false
         if !touched { pinned = false }
     }
 
     /// The reader let go or the feed came to rest, `new` from its end as measured now: a band reported earlier may be
-    /// one that SwiftUI skipped an update of.
-    public mutating func released(at new: Distance) {
+    /// one that SwiftUI skipped an update of. True when the feed should go to its end: a jump there came to rest short
+    /// of it, since the feed grew (or its rows were measured) on the way.
+    public mutating func released(at new: Distance) -> Bool {
+        let short = landing && new != .atEnd
         interacting = false
         distance = new
-        pinned = new == .atEnd
+        pinned = new == .atEnd || short
         if pinned { newBelow = false }
+        return short
     }
 
     /// The feed moves by itself (a jump's animation).
@@ -66,16 +72,23 @@ public struct FeedEnd: Equatable, Sendable {
 
     /// A new last row. True when the feed should go to it.
     public mutating func arrived() -> Bool {
-        if !pinned { newBelow = true }
+        if pinned { landing = true } else { newBelow = true }
         return pinned
     }
 
     /// The reader asked for the end.
     public mutating func jumped() {
+        landing = true
         pinned = true
         newBelow = false
     }
 
+    /// The feed stayed at its end, or enough was tried.
+    public mutating func landed() { landing = false }
+
     /// The reader asked for another place in the feed.
-    public mutating func left() { pinned = false }
+    public mutating func left() {
+        pinned = false
+        landing = false
+    }
 }

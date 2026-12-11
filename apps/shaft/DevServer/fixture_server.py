@@ -1135,7 +1135,6 @@ def _run(web_chat, relay) -> None:
 # -- the seed -----------------------------------------------------------------------------------------------------------
 def _png(path: Path) -> int:
     """A real 320x200 PNG (a gradient) made with the stdlib, so the app's thumbnail has something to show."""
-    import struct
     import zlib
     w, h = 320, 200
     rows = b"".join(b"\0" + bytes(v for x in range(w) for v in (40 + x * 180 // w, 90 + y * 120 // h, 160))

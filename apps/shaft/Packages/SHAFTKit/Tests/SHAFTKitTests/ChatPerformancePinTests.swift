@@ -42,7 +42,7 @@ struct ChatPerformancePinTests {
     @Test func scrollingUpdatesTheFeedOnlyWhenTheDistanceBandChanges() throws {
         let feed = try source("Shared/Feed/FeedView.swift")
         #expect(feed.contains("@State private var end = FeedEnd()"))
-        #expect(feed.contains(".onScrollGeometryChange(for: FeedEnd.Distance.self, of: Self.distance)"))
+        #expect(feed.contains(".onScrollGeometryChange(for: FeedEnd.Distance.self)"))
         #expect(!feed.contains(".onScrollGeometryChange(for: CGFloat.self) { geometry in\n            geometry.contentSize.height + geometry.contentInsets.bottom"))
     }
 

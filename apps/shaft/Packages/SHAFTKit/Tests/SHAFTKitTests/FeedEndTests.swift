@@ -8,7 +8,7 @@ struct FeedEndTests {
         var end = FeedEnd()
         end.moving(touched: false, at: .near)
         end.measured(.far)
-        end.released(at: .far)
+        _ = end.released(at: .far)
         #expect(end.pill == .latest)
         let follows = end.arrived()
         #expect(!follows)
@@ -28,7 +28,7 @@ struct FeedEndTests {
         end.moving(touched: false, at: .far)
         end.measured(.atEnd)
         #expect(end.pill == nil)
-        end.released(at: .atEnd)
+        _ = end.released(at: .atEnd)
         #expect(end.pill == nil && end.pinned && !end.newBelow)
     }
 
@@ -37,7 +37,7 @@ struct FeedEndTests {
     @Test func restingAtTheEndClearsThePillWhenTheBandChangeWasSkipped() {
         var end = readingAbove()
         end.moving(touched: false, at: .far)       // no `measured(.atEnd)` follows: skipped
-        end.released(at: .atEnd)
+        _ = end.released(at: .atEnd)
         #expect(end.pill == nil && end.pinned)
     }
 
@@ -46,6 +46,40 @@ struct FeedEndTests {
         var end = readingAbove()
         end.jumped()
         #expect(end.pill == nil && end.follows)
+    }
+
+    /// A reply that grows while the jump runs must not leave the feed short of its end, unpinned and with no pill.
+    @Test func aJumpThatComesToRestShortGoesOnToTheEnd() {
+        var end = readingAbove()
+        end.jumped()
+        end.animating()
+        let goesOn = end.released(at: .near)
+        #expect(goesOn && end.follows && end.pill == nil)
+        end.landed()
+        let again = end.released(at: .near)        // landed: a rest away from the end is the reader's own
+        #expect(!again && !end.pinned)
+    }
+
+    /// Bug (iPhone Simulator, 2026-12-11): a tap on "New below" stopped a paragraph short of the end, with no pill.
+    @Test func aMoveToTheEndIsFollowedUntilItLands() {
+        var end = FeedEnd()
+        #expect(!end.landing)
+        _ = end.arrived()
+        #expect(end.landing)
+        end.measured(.far)
+        #expect(end.landing && end.follows)
+        end.measured(.atEnd)
+        #expect(end.landing)                       // it has to stay there
+        end.landed()
+        #expect(!end.landing)
+    }
+
+    @Test func aReaderWhoCatchesTheJumpKeepsTheirPlace() {
+        var end = readingAbove()
+        end.jumped()
+        end.moving(touched: false, at: .far)
+        let goesOn = end.released(at: .far)
+        #expect(!goesOn && !end.pinned && !end.landing && end.pill == .latest)
     }
 
     @Test func aReaderWhoScrolledUpIsNotMoved() {

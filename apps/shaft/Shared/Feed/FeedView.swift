@@ -1,3 +1,4 @@
+import os
 import SHAFTKit
 import SwiftUI
 
@@ -18,9 +19,17 @@ struct FeedView: View {
     /// Where the reader is relative to the feed's end, in the bands the feed acts on: only a change of band updates the
     /// view (a distance in points re-evaluated the whole feed on every scroll event).
     @State private var end = FeedEnd()
+    /// Counts the times the feed was sent to its end: each is followed until it has landed (`land`).
+    @State private var landings = 0
+    /// The distance SwiftUI last worked out, kept as it works it out: `end` hears of it through an action that SwiftUI
+    /// skips when it would run several times in one frame, and can be left with an earlier one.
+    @State private var latest = OSAllocatedUnfairLock(initialState: FeedEnd.Distance.atEnd)
     /// Which row's end is on screen. Keyed by row, so a report from the row that was newest cannot speak for the new one,
     /// whichever order the two arrive in.
     @State private var endOnScreen: String?
+    /// The last row whose end is on screen: at the feed's end it must be the last one, else the lazy feed is at an
+    /// estimated end where nothing is built (a blank chat).
+    @State private var lastOnScreen: String?
     /// "Show the N earlier messages" was tapped: land on the first of them once they are there.
     @State private var toTop = false
 
@@ -56,6 +65,14 @@ struct FeedView: View {
                                     }
                             }
                         }
+                        .background(alignment: .bottom) {
+                            if row.id == rows.last?.id {
+                                Color.clear.frame(height: 1)
+                                    .onScrollVisibilityChange { visible in
+                                        if visible { lastOnScreen = row.id } else if lastOnScreen == row.id { lastOnScreen = nil }
+                                    }
+                            }
+                        }
                 }
                 // The foot: the feed's end is this view's end, so scrolling to it by id lands on the very end. At rest at
                 // either end nothing lies in the fades (`feedEdges`): the turn's spacing above counts towards the foot.
@@ -70,7 +87,13 @@ struct FeedView: View {
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollGeometryChange(for: FeedEnd.Distance.self, of: Self.distance) { _, new in end.measured(new) }
+        .onScrollGeometryChange(for: FeedEnd.Distance.self) { [latest] geometry in
+            let distance = Self.distance(geometry)
+            latest.withLock { $0 = distance }
+            return distance
+        } action: { _, new in
+            end.measured(new)
+        }
         .onScrollGeometryChange(for: FeedHeight.self) { geometry in
             FeedHeight(content: geometry.contentSize.height, viewport: geometry.containerSize.height,
                        topInset: geometry.contentInsets.top, bottomInset: geometry.contentInsets.bottom)
@@ -83,7 +106,7 @@ struct FeedView: View {
             switch phase {
             case .tracking: end.moving(touched: true, at: distance)
             case .interacting: end.moving(touched: false, at: distance)
-            case .idle, .decelerating: end.released(at: distance)
+            case .idle, .decelerating: if end.released(at: distance) { stickToBottom() }
             default: end.animating()
             }
         }
@@ -99,7 +122,10 @@ struct FeedView: View {
             position.scrollTo(edge: .top)
         }
         .onChange(of: rows.last?.id) { _, _ in
-            if end.arrived() { stickToBottom() }
+            if end.arrived() {
+                stickToBottom()
+                landings += 1
+            }
         }
         .onChange(of: screen.jumpToQuestion) { _, key in
             guard let key else { return }
@@ -110,7 +136,9 @@ struct FeedView: View {
         .onChange(of: screen.jumpToLatest) {
             end.jumped()
             withAnimation(reduceMotion ? nil : .default) { position.scrollTo(id: Self.bottomID, anchor: .bottom) }
+            landings += 1
         }
+        .task(id: landings) { await land() }
         // The pill is read from `end` here, never copied to the chat screen: a copy made with `onChange` missed an update
         // and stayed over the last lines (`FeedEnd`).
         .feedEdges(pillVisible: end.pill != nil) {
@@ -131,6 +159,27 @@ struct FeedView: View {
     /// How far the end of the feed is below the visible part.
     private nonisolated static func distance(_ geometry: ScrollGeometry) -> FeedEnd.Distance {
         FeedEnd.Distance(geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
+    }
+
+    /// Sees a move to the end through. The lazy feed places its foot by estimated heights: rows measured on arrival can
+    /// leave the feed short of its end with nothing more to report, a paragraph hidden below and no pill to say so, or past
+    /// its last row, where it draws nothing.
+    private func land() async {
+        var rests = 0
+        try? await Task.sleep(for: .milliseconds(300))       // the jump's animation
+        for _ in 0..<40 where rests < 3 {
+            guard !Task.isCancelled, end.landing else { return }
+            let distance = latest.withLock { $0 }
+            if distance != end.distance { end.measured(distance) }
+            if distance == .atEnd && lastOnScreen == rows.last?.id {
+                rests += 1
+            } else {
+                rests = 0
+                stickToBottom()
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        if !Task.isCancelled { end.landed() }
     }
 
     private func stickToBottom() {
