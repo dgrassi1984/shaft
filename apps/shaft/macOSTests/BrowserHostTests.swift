@@ -17,7 +17,7 @@ struct BrowserHostTests {
         let answer = Data(#"{"ok":true}"#.utf8)
         let first = try BrowserHost.frame(hello)
         #expect(Array(first.prefix(4)) == [11, 0, 0, 0])
-        try withInput(first + BrowserHost.frame(answer)) { input in
+        try withInput(first + BrowserHost.frame(answer)) { (input: FileHandle) throws in
             #expect(try BrowserHost.readFrame(from: input) == hello)
             #expect(try BrowserHost.readFrame(from: input) == answer)
             #expect(try BrowserHost.readFrame(from: input) == nil)
@@ -30,20 +30,20 @@ struct BrowserHostTests {
         #expect(throws: BrowserHost.FrameError.invalidLength) {
             try BrowserHost.frame(Data(count: 1_048_577))
         }
-        try withInput(Data([1, 0, 16, 0]) + Data(count: 1_048_577)) { input in
+        try withInput(Data([1, 0, 16, 0]) + Data(count: 1_048_577)) { (input: FileHandle) throws in
             #expect(try BrowserHost.readFrame(from: input)?.count == 1_048_577)
         }
-        try withInput(Data([1, 0, 0, 4])) { input in
+        try withInput(Data([1, 0, 0, 4])) { (input: FileHandle) throws in
             #expect(throws: BrowserHost.FrameError.invalidLength) { try BrowserHost.readFrame(from: input) }
         }
-        try withInput(Data([0, 0, 0, 4])) { input in
+        try withInput(Data([0, 0, 0, 4])) { (input: FileHandle) throws in
             #expect(throws: BrowserHost.FrameError.incomplete) { try BrowserHost.readFrame(from: input) }
         }
     }
 
     @Test(arguments: [[UInt8(2), 0], [2, 0, 0, 0, 1]])
     func partialFramesAreErrors(_ bytes: [UInt8]) throws {
-        try withInput(Data(bytes)) { input in
+        try withInput(Data(bytes)) { (input: FileHandle) throws in
             #expect(throws: BrowserHost.FrameError.incomplete) { try BrowserHost.readFrame(from: input) }
         }
     }
