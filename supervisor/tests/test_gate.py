@@ -14,6 +14,7 @@ from unittest import mock
 
 from supervisor import core, gate
 from supervisor.gate_suite import UNDER_TEST   # spelled out, the name would put this module in the instance part
+from supervisor.tests.process_helpers import assert_process_gone
 
 
 class GateTest(unittest.TestCase):
@@ -538,8 +539,7 @@ class StageEndTest(unittest.TestCase):
         t.join(timeout=20)
         self.assertFalse(t.is_alive())
         self.assertLess(time.monotonic() - t0, 30)                  # ended, not timed out at 60 s
-        with self.assertRaises(ProcessLookupError):                  # what it started went too
-            os.kill(int(child.read_text()), 0)
+        assert_process_gone(self, int(child.read_text()))
         self.assertEqual(gate._STAGES, set())
 
     def test_a_git_that_does_not_answer_is_killed_and_raises(self):
