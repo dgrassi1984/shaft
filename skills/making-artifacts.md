@@ -8,7 +8,10 @@ whenever I change it. A document (`notes/docs/*.md`) is for reading; an artifact
 
 One folder per artifact: `notes/artifacts/<name>/` (lowercase letters, digits, `-`, `_`).
 
-- `index.html` (required): the page — layout, style, script. Its `<title>` is the name the operator sees.
+- `index.html`: the page — layout, style, script. Its `<title>` is the name the operator sees.
+- Or `index.md`, for a page of text and tables: plain Markdown, shown with a simple style. Its first `# ` heading is
+  the name. A pinned card becomes one with `card_artifact`. When it needs more (charts, filters), I write an
+  `index.html` beside it, which then shows instead, and delete the `index.md`.
 - `data.json` (optional): what it shows. The page reads it as `window.SHAFT_DATA` (null when there is none).
 - `*.js`, `*.css` beside them (optional): a library or my own code. `<script src="chart.min.js"></script>` and
   `<link rel="stylesheet" href="look.css">` naming a file in the same folder are put into the page.
