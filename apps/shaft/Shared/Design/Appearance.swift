@@ -60,6 +60,13 @@ enum ChatTextSize: String, CaseIterable {
         case .huge: .xxxLarge
         }
     }
+
+    /// The size body text is drawn at over its standard size, as `readingTextSize` picks it.
+    func readingScale(inherited: DynamicTypeSize) -> CGFloat {
+        let size = inherited.isAccessibilitySize ? inherited : dynamicTypeSize ?? inherited
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+        return UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize / 17
+    }
     #endif
 }
 

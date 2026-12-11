@@ -61,6 +61,8 @@ struct ArtifactWindow: View {
             }
         }
         .navigationTitle(title)
+        .focusedArtifact(artifacts.open?.slug == ref.slug && !presenting ? deck : nil,
+                         zoom: artifacts.zoomPage(ref.slug))
         .background(WindowReader { found in
             guard let found, window !== found else { return }
             window = found
@@ -74,6 +76,18 @@ struct ArtifactWindow: View {
             if !presenting {
                 ToolbarItem(placement: .primaryAction) {
                     ArtifactDownloadButton(slug: ref.slug, artifacts: artifacts, saver: saver)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == ref.slug)
+                        .help(Text("Print…", tableName: "Deck"))
+                }
+                if let page = artifacts.zoomPage(ref.slug) {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu { ArtifactZoomButtons(page: page) } label: {
+                            Label { Text("Zoom", tableName: "Deck") } icon: { Image(systemName: "textformat.size") }
+                        }
+                        .help(Text("Zoom", tableName: "Deck"))
+                    }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button(action: toggleFullScreen) {
@@ -121,6 +135,7 @@ struct ArtifactWindow: View {
             if !ref.notes, handledRequest == session.request?.id { session.request = nil }
         }
         .confirmDeckExit(deck)
+        .artifactPrintAlert(deck)
         .documentSaver(saver)
         .task {
             await artifacts.refresh()

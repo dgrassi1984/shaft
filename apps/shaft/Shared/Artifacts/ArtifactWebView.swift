@@ -19,6 +19,8 @@ struct ArtifactWebView {
     let openLink: (URL) -> Void
     /// The supervisor's selection script reports the selected text and its context for an HTML page.
     var onSelection: ((CommentAnchor?) -> Void)? = nil
+    /// The page's zoom (ArtifactZoom); a deck fits its slides to the window and ignores it.
+    var zoom: CGFloat = 1
 
     var deckHost: DeckHost? = nil
     var deckState: DeckState? = nil
@@ -63,6 +65,7 @@ struct ArtifactWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.preferences.shouldPrintBackgrounds = true
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController.add(rules)
         if page.kind == "deck" {
@@ -122,6 +125,10 @@ struct ArtifactWebView {
         private var flushingEdits: Task<String?, Never>?
         private var discarded = false
         private var exportTask: Task<Void, Never>?
+        // A print can come from any artifact window. A native export already rendering in another window must finish first.
+        private static var activeExports = 0
+        private static var printInProgress = false
+        private var renderingDeckPDF = false
         private var position: DeckPosition?
         private var images: [String: DeckImage] = [:]
         #if os(macOS)
@@ -165,8 +172,11 @@ struct ArtifactWebView {
             onDeckMessage = host.onDeckMessage
             fetchDeckImage = host.fetchDeckImage
             deckEnabled = page.kind == "deck"
+            webView = view
+            host.deckHost?.printer = self
+            let zoom = deckEnabled ? 1 : host.zoom
+            if view.pageZoom != zoom { view.pageZoom = zoom }
             if deckEnabled {
-                webView = view
                 host.deckHost?.bridge = self
             }
             let key = deckEnabled ? page.slug : "\(page.slug)\n\(page.version)"
@@ -241,12 +251,20 @@ struct ArtifactWebView {
             case .history:
                 if capabilities?.history == true { onDeckMessage?(message) }
             case .file(let file):
-                if !file.google || capabilities?.google == true { host?.deckFile?(file) }
+                if Self.printInProgress {
+                    host?.deckFailure?(ArtifactPrintError.busy.localizedDescription)
+                } else if !file.google || capabilities?.google == true {
+                    host?.deckFile?(file)
+                }
             case .print:
-                if exportTask == nil, host?.deckFile != nil {
+                if !Self.printInProgress, exportTask == nil, host?.deckFile != nil {
                     export { try await self.printDeck(in: view) }
                 } else {
-                    Task { _ = try? await view.evaluateJavaScript("window.shaftDeck.printed()") }
+                    if Self.printInProgress { host?.deckFailure?(ArtifactPrintError.busy.localizedDescription) }
+                    // printDeck removes the layout when the current render finishes.
+                    if !renderingDeckPDF {
+                        Task { _ = try? await view.evaluateJavaScript("window.shaftDeck.printed()") }
+                    }
                 }
             case .failed(let what, let reason):
                 if what == "png", reason.localizedCaseInsensitiveContains("taint") {
@@ -305,9 +323,17 @@ struct ArtifactWebView {
         }
 
         private func export(action: @escaping @MainActor () async throws -> DeckExport) {
+            if Self.printInProgress {
+                host?.deckFailure?(ArtifactPrintError.busy.localizedDescription)
+                return
+            }
             guard exportTask == nil, host?.deckFile != nil else { return }
+            Self.activeExports += 1
             exportTask = Task {
-                defer { exportTask = nil }
+                defer {
+                    exportTask = nil
+                    Self.activeExports -= 1
+                }
                 do {
                     let file = try await action()
                     if !Task.isCancelled { host?.deckFile?(file) }
@@ -420,6 +446,8 @@ struct ArtifactWebView {
         }
 
         private func printDeck(in view: WKWebView) async throws -> DeckExport {
+            renderingDeckPDF = true
+            defer { renderingDeckPDF = false }
             do {
                 let file = try await renderPDF(in: view)
                 _ = try? await view.evaluateJavaScript("window.shaftDeck.printed()")
@@ -429,6 +457,158 @@ struct ArtifactWebView {
                 throw error
             }
         }
+
+        func printArtifact() async throws {
+            guard !Self.printInProgress, Self.activeExports == 0 else { throw ArtifactPrintError.busy }
+            guard let view = webView, let host, view.window != nil,
+                  host.deckHost?.printer === self, host.deckHost?.canPrint == true,
+                  !view.isLoading, !deckEnabled || ready else { throw ArtifactPrintError.unavailable }
+            #if os(macOS)
+            guard view.window?.attachedSheet == nil else { throw ArtifactPrintError.unavailable }
+            #endif
+            Self.printInProgress = true
+            defer { Self.printInProgress = false }
+
+            var title = host.page.title
+            let data: Data?
+            if deckEnabled {
+                if let problem = await flushEdits() { throw ArtifactPrintError.unsaved(problem) }
+                guard host.deckHost?.printer === self, host.deckHost?.canPrint == true else {
+                    throw ArtifactPrintError.unavailable
+                }
+                data = try await printDeck(in: view).data
+                title = state?.title ?? title
+            } else {
+                _ = try? await view.evaluateJavaScript("window.shaftPrint && window.shaftPrint(); null")
+                data = nil
+            }
+            guard host.deckHost?.printer === self, host.deckHost?.canPrint == true,
+                  self.host?.page.slug == host.page.slug,
+                  deckEnabled || self.host?.page.version == host.page.version else {
+                throw ArtifactPrintError.unavailable
+            }
+            var destination: URL?
+            #if DEBUG
+            if let folder = ProcessInfo.processInfo.environment["SHAFT_DEV_SAVE_DIR"] {
+                let name = "\(host.page.slug)-print.pdf"
+                destination = URL(filePath: folder).appending(path: SavedDocument.name(name, path: name))
+            }
+            #endif
+            try await printContent(in: view, data: data, title: title, destination: destination)
+        }
+
+        #if os(macOS)
+        private func printContent(in view: WKWebView, data: Data?, title: String, destination: URL?) async throws {
+            guard let window = view.window, window.attachedSheet == nil,
+                  let info = NSPrintInfo.shared.copy() as? NSPrintInfo else { throw ArtifactPrintError.unavailable }
+            info.topMargin = 36
+            info.bottomMargin = 36
+            info.leftMargin = 36
+            info.rightMargin = 36
+            info.horizontalPagination = .fit
+            info.verticalPagination = .automatic
+            info.isVerticallyCentered = false
+            if let destination {
+                info.jobDisposition = .save
+                info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL.rawValue] = destination
+            } else {
+                info.jobDisposition = .spool
+            }
+            let operation: NSPrintOperation
+            let pdf = data.flatMap { PDFDocument(data: $0) }
+            if data != nil {
+                info.orientation = .landscape
+                guard let printOperation = pdf?.printOperation(for: info, scalingMode: .pageScaleDownToFit,
+                                                               autoRotate: true) else { throw ArtifactPrintError.failed }
+                operation = printOperation
+            } else {
+                operation = view.printOperation(with: info)
+                operation.view?.frame = CGRect(origin: .zero, size: view.bounds.size)
+            }
+            operation.jobTitle = title
+            operation.showsPrintPanel = destination == nil
+            operation.showsProgressPanel = destination == nil
+            let completed = await runPrintOperation(operation, for: window)
+            withExtendedLifetime(pdf) {}
+            if !completed, destination != nil || operation.printInfo.jobDisposition != .cancel {
+                throw ArtifactPrintError.failed
+            }
+        }
+
+        private func runPrintOperation(_ operation: NSPrintOperation, for window: NSWindow) async -> Bool {
+            await withCheckedContinuation { continuation in
+                let delegate = DeckPrintDelegate(continuation)
+                operation.runModal(for: window, delegate: delegate,
+                                   didRun: #selector(DeckPrintDelegate.finished(_:success:context:)),
+                                   contextInfo: Unmanaged.passRetained(delegate).toOpaque())
+            }
+        }
+        #else
+        private func printContent(in view: WKWebView, data: Data?, title: String, destination: URL?) async throws {
+            let formatter = data == nil ? view.viewPrintFormatter() : nil
+            formatter?.perPageContentInsets = UIEdgeInsets(top: 36, left: 36, bottom: 36, right: 36)
+            if let destination {
+                let pdf: Data
+                if let data { pdf = data }
+                else if let formatter {
+                    pdf = try renderPDF(formatter, size: CGSize(width: 595.28, height: 841.89))
+                } else { throw ArtifactPrintError.failed }
+                try pdf.write(to: destination, options: .atomic)
+                return
+            }
+            guard view.window != nil, UIPrintInteractionController.isPrintingAvailable else {
+                throw ArtifactPrintError.unavailable
+            }
+            let controller = UIPrintInteractionController.shared
+            let info = UIPrintInfo(dictionary: nil)
+            info.outputType = .general
+            info.jobName = title
+            info.orientation = data == nil ? .portrait : .landscape
+            controller.printInfo = info
+            if let data { controller.printingItem = data }
+            else { controller.printFormatter = formatter }
+            defer {
+                controller.printingItem = nil
+                controller.printFormatter = nil
+            }
+            let (results, result) = AsyncStream<Result<Void, Error>>.makeStream(bufferingPolicy: .bufferingOldest(1))
+            defer { result.finish() }
+            let completion: UIPrintInteractionController.CompletionHandler = { _, _, error in
+                result.yield(error.map { .failure($0) } ?? .success(()))
+                result.finish()
+            }
+            let presented: Bool
+            if view.traitCollection.userInterfaceIdiom == .pad {
+                let anchor = CGRect(x: view.bounds.maxX - 1, y: view.bounds.minY, width: 1, height: 1)
+                presented = controller.present(from: anchor, in: view, animated: true, completionHandler: completion)
+            } else {
+                presented = controller.present(animated: true, completionHandler: completion)
+            }
+            guard presented else { throw ArtifactPrintError.failed }
+            var iterator = results.makeAsyncIterator()
+            guard let outcome = await iterator.next() else { throw CancellationError() }
+            try outcome.get()
+        }
+
+        private func renderPDF(_ formatter: UIPrintFormatter, size: CGSize, expectedPages: Int? = nil) throws -> Data {
+            let rect = CGRect(origin: .zero, size: size)
+            let renderer = UIPrintPageRenderer()
+            renderer.setValue(NSValue(cgRect: rect), forKey: "paperRect")
+            renderer.setValue(NSValue(cgRect: rect), forKey: "printableRect")
+            renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
+            let pages = renderer.numberOfPages
+            guard pages > 0, expectedPages == nil || pages == expectedPages else { throw ArtifactPrintError.failed }
+            let bytes = NSMutableData()
+            UIGraphicsBeginPDFContextToData(bytes, rect, nil)
+            renderer.prepare(forDrawingPages: NSRange(location: 0, length: pages))
+            for page in 0..<pages {
+                UIGraphicsBeginPDFPageWithInfo(rect, nil)
+                renderer.drawPage(at: page, in: rect)
+            }
+            UIGraphicsEndPDFContext()
+            return bytes as Data
+        }
+        #endif
 
         private func renderPDF(in view: WKWebView) async throws -> DeckExport {
             guard let state else { throw DeckRenderError.pdf }
@@ -476,33 +656,17 @@ struct ArtifactWebView {
             operation.showsPrintPanel = false
             operation.showsProgressPanel = false
             operation.view?.frame = CGRect(origin: .zero, size: size)
-            let completed = await withCheckedContinuation { continuation in
-                let delegate = DeckPrintDelegate(continuation)
-                operation.runModal(for: window, delegate: delegate,
-                                   didRun: #selector(DeckPrintDelegate.finished(_:success:context:)),
-                                   contextInfo: Unmanaged.passRetained(delegate).toOpaque())
-            }
+            let completed = await runPrintOperation(operation, for: window)
             guard completed else { throw DeckRenderError.pdf }
             data = try Data(contentsOf: file)
             #else
-            let rect = CGRect(origin: .zero, size: size)
-            let renderer = UIPrintPageRenderer()
-            renderer.setValue(NSValue(cgRect: rect), forKey: "paperRect")
-            renderer.setValue(NSValue(cgRect: rect), forKey: "printableRect")
             let formatter = view.viewPrintFormatter()
             formatter.perPageContentInsets = .zero
-            renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
-            let pages = renderer.numberOfPages
-            guard pages == count else { throw DeckRenderError.pdf }
-            let bytes = NSMutableData()
-            UIGraphicsBeginPDFContextToData(bytes, rect, nil)
-            renderer.prepare(forDrawingPages: NSRange(location: 0, length: pages))
-            for page in 0..<pages {
-                UIGraphicsBeginPDFPageWithInfo(rect, nil)
-                renderer.drawPage(at: page, in: rect)
+            do {
+                data = try renderPDF(formatter, size: size, expectedPages: count)
+            } catch {
+                throw DeckRenderError.pdf
             }
-            UIGraphicsEndPDFContext()
-            data = bytes as Data
             #endif
             guard let pdf = PDFDocument(data: data), pdf.pageCount == count,
                   (0..<count).allSatisfy({ pdf.page(at: $0)?.bounds(for: .mediaBox).size == size })
@@ -598,6 +762,7 @@ struct ArtifactWebView {
             if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             #endif
             if host?.deckHost?.bridge === self { host?.deckHost?.bridge = nil }
+            if host?.deckHost?.printer === self { host?.deckHost?.printer = nil }
             if deckEnabled, ready, !discarded {
                 Task {
                     _ = await flushEdits()
@@ -636,6 +801,19 @@ struct ArtifactWebView {
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
             nil
+        }
+    }
+}
+
+enum ArtifactPrintError: LocalizedError {
+    case unavailable, busy, failed, unsaved(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: String(localized: "This artifact is not ready to print.", table: "Deck")
+        case .busy: String(localized: "Wait for the current print or export to finish.", table: "Deck")
+        case .failed: String(localized: "The print operation failed.", table: "Deck")
+        case .unsaved(let problem): problem
         }
     }
 }

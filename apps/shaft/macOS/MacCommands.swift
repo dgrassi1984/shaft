@@ -11,6 +11,8 @@ struct MacCommands: Commands {
     /// What the menus may do now. Menu commands are not redrawn when observable state they read changes, so the
     /// window publishes this snapshot (`MacMenu.publish`) and the commands observe it.
     @ObservedObject var menu: MacMenu
+    @FocusedValue(\.printableArtifact) private var printableArtifact
+    @FocusedValue(\.zoomableArtifact) private var zoomableArtifact
 
     private var screen: ChatScreenModel? { state.currentScreen }
     private var now: MacMenu.Snapshot { menu.snapshot }
@@ -30,6 +32,11 @@ struct MacCommands: Commands {
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(!now.canClear)
             }
+        }
+        CommandGroup(replacing: .printItem) {
+            Button(String(localized: "Print…", table: "Deck")) { printableArtifact?.print() }
+                .keyboardShortcut("p")
+                .disabled(printableArtifact == nil)
         }
         CommandMenu("Chat") {
             Button("Stop the Reply") { if let chat = screen?.chat { Task { await chat.stopReply() } } }
@@ -99,6 +106,8 @@ struct MacCommands: Commands {
                 .disabled(!now.paired)
         }
         CommandGroup(after: .sidebar) {
+            ArtifactZoomButtons(page: zoomableArtifact)
+            Divider()
             if now.hasContacts {
                 Button("Show Contacts") { state.show(.contacts) }
             }
@@ -170,6 +179,10 @@ final class MacMenu: ObservableObject {
     func publish(_ snapshot: Snapshot) {
         guard self.snapshot != snapshot else { return }
         self.snapshot = snapshot
+        Self.refreshItems()
+    }
+
+    static func refreshItems() {
         // SwiftUI redraws the commands at once but brings the menu bar's items up to date only as a menu opens:
         // until then a key equivalent (⌘., ⌥↓) found its item as it was, off. Do now what opening them does.
         DispatchQueue.main.async {
@@ -179,5 +192,23 @@ final class MacMenu: ObservableObject {
                 menu.update()
             }
         }
+    }
+}
+
+extension FocusedValues {
+    @Entry var printableArtifact: DeckHost?
+    @Entry var zoomableArtifact: ArtifactZoom.Page?
+}
+
+extension View {
+    func focusedArtifact(_ deck: DeckHost?, zoom: ArtifactZoom.Page?) -> some View {
+        focusedSceneValue(\.printableArtifact, deck)
+            .focusedSceneValue(\.zoomableArtifact, zoom)
+            .onChange(of: zoom.map(ArtifactZoom.shared.factor)) { MacMenu.refreshItems() }
+            .onChange(of: deck.map(ObjectIdentifier.init), initial: true) { MacMenu.refreshItems() }
+            .onDisappear { MacMenu.refreshItems() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+                MacMenu.refreshItems()
+            }
     }
 }
