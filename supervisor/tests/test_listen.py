@@ -8,8 +8,10 @@ import os
 import random
 import struct
 import subprocess
+import sys
 import tempfile
 import time
+import types
 import unittest
 import wave
 from pathlib import Path
@@ -399,10 +401,6 @@ class LanguageRetryTest(unittest.TestCase):
     SHAFT_LISTEN_LANGUAGES is transcribed again in each of them and the likeliest reading is kept."""
 
     def test_a_turn_heard_outside_the_languages_is_asked_again_in_each(self):
-        import sys
-        import types
-        from unittest import mock
-        from supervisor import listen_worker
         calls = []
 
         def transcribe(samples, **kw):
@@ -415,15 +413,83 @@ class LanguageRetryTest(unittest.TestCase):
                     "segments": seg(-0.2 if kw["language"] == "it" else -0.9)}
 
         fake = types.SimpleNamespace(transcribe=transcribe)
+        mx = types.SimpleNamespace(set_cache_limit=mock.Mock())
         sound = types.SimpleNamespace(SoundFile=mock.MagicMock())
         sound.SoundFile.return_value.__enter__.return_value.__len__.return_value = 32_000
         sound.SoundFile.return_value.__enter__.return_value.read.return_value = [0.0] * 16_000
-        with mock.patch.dict(sys.modules, {"mlx_whisper": fake, "soundfile": sound}), \
+        modules = {"mlx": types.SimpleNamespace(core=mx), "mlx.core": mx, "mlx_whisper": fake, "soundfile": sound}
+        with mock.patch.dict(sys.modules, modules), \
                 mock.patch.object(listen_worker, "LANGUAGES", ("it", "en")):
             out = listen_worker.Engines().transcribe(Path("x.wav"), 0.0, 1.0, "Allora, Foresight.")
         self.assertEqual((out["text"], out["lang"]), ("Allora.", "it"))
         self.assertEqual(calls, [None, "it", "en"])
         self.assertNotEqual(out["lang"], "pt")
+
+
+class EngineCacheTest(unittest.TestCase):
+    """Bug 2026-12-11: the Listen worker grew to 37 GB."""
+
+    def test_mlx_cache_is_capped_once_before_the_first_decode(self):
+        calls = mock.Mock()
+        calls.transcribe.return_value = {"text": "Hello.", "language": "en", "segments": []}
+        mx = types.SimpleNamespace(set_cache_limit=calls.set_cache_limit)
+        whisper = types.SimpleNamespace(transcribe=calls.transcribe)
+        sound = types.SimpleNamespace(SoundFile=mock.MagicMock())
+        source = sound.SoundFile.return_value.__enter__.return_value
+        samples = [0.0]
+        source.__len__.return_value = len(samples)
+        source.read.return_value = samples
+        modules = {"mlx": types.SimpleNamespace(core=mx), "mlx.core": mx,
+                   "mlx_whisper": whisper, "soundfile": sound}
+        engines = listen_worker.Engines()
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(listen_worker, "LANGUAGES", ("en",)):
+            engines.transcribe(Path("x.wav"), 0.0, 1.0)
+            engines.transcribe(Path("x.wav"), 0.0, 1.0)
+
+        self.assertEqual([call[0] for call in calls.mock_calls], ["set_cache_limit", "transcribe", "transcribe"])
+        calls.set_cache_limit.assert_called_once_with(512 * 1024 ** 2)
+
+    def test_mps_cache_is_emptied_after_successful_and_failed_diarisation(self):
+        turn = types.SimpleNamespace(start=0.0, end=1.0)
+        annotation = mock.MagicMock()
+        annotation.__iter__.return_value = [(turn, "S1")]
+        annotation.labels.return_value = ["S1"]
+        result = types.SimpleNamespace(exclusive_speaker_diarization=[(turn, "S1")],
+                                       speaker_diarization=annotation, speaker_embeddings=[[1.0]])
+        samples = mock.MagicMock()
+        samples.__len__.return_value = 1
+        sound = types.SimpleNamespace(read=mock.Mock(return_value=(samples, 16_000)))
+        pyannote_audio = types.SimpleNamespace(Pipeline=mock.Mock())
+        for error in (None, RuntimeError("diarisation failed")):
+            with self.subTest(error=error):
+                calls = mock.Mock()
+                calls.pipeline.return_value = result
+                calls.pipeline.side_effect = error
+                torch = types.SimpleNamespace(
+                    backends=types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: True)),
+                    mps=types.SimpleNamespace(empty_cache=calls.empty_cache),
+                    from_numpy=mock.Mock(return_value=mock.sentinel.waveform),
+                )
+                modules = {"torch": torch, "soundfile": sound,
+                           "pyannote": types.SimpleNamespace(audio=pyannote_audio), "pyannote.audio": pyannote_audio}
+                engines = listen_worker.Engines()
+                engines.pipeline = calls.pipeline
+                with mock.patch.dict(sys.modules, modules):
+                    if error is None:
+                        turns, vectors = engines.diarise(Path("x.wav"))
+                        self.assertEqual(turns, [(0.0, 1.0, "S1")])
+                        self.assertEqual(turns.original, [(0.0, 1.0, "S1")])
+                        self.assertEqual(vectors, {"S1": [1.0]})
+                    else:
+                        with self.assertRaises(RuntimeError) as raised:
+                            engines.diarise(Path("x.wav"))
+                        self.assertIs(raised.exception, error)
+
+                self.assertEqual(calls.mock_calls, [
+                    mock.call.pipeline({"waveform": mock.sentinel.waveform, "sample_rate": 16_000}, hook=None),
+                    mock.call.empty_cache(),
+                ])
+                self.assertIs(engines.pipeline, calls.pipeline)
 
 
 class ProgressTest(unittest.TestCase):
