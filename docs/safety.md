@@ -450,7 +450,8 @@ run that fails or times out deletes that key's record. A lock allows one shared 
 is bounded by the shared part's limit and fails closed. That limit is derived (`gate.shared_limit`): twice the 95th
 percentile of the shared part's passing runs of the last 14 days that no other run of a part overlapped (the newest
 20), never under `SHAFT_GATE_TIMEOUT_S`; with fewer than five such runs it is `SHAFT_GATE_TIMEOUT_S`, and the gate's
-output says which. Every run of a part, timed out ones included, is a row of `.supervisor/gate-parts.jsonl`. Each part passes only with exit 0 and its runner's successful
+output says which. An instance's own tests have a limit derived the same way from their own runs (`gate.own_limit`).
+Every run of a part, timed out ones included, is a row of `.supervisor/gate-parts.jsonl`. Each part passes only with exit 0 and its runner's successful
 report carrying the token given on stdin. The shared part sets `SHAFT_UNDER_TEST` to an unreadable folder and blocks
 instance-part modules from import, so reaching the instance through a route the split missed fails it. `load_tests`
 hooks fail their part. A test that hides the variable's name AND skips when the folder is unreadable can escape this;

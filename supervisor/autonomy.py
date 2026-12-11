@@ -34,7 +34,8 @@ from pathlib import Path
 
 from . import gate, localmodel
 from .core import (CYCLE_TIMEOUT_S, INSTANCES, PROJECT, PYTHON, SLEEP_TIMEOUT_S, SUP_DIR, instance_config,
-                   instance_names, knob, list_beneath, log, paused, positive_int, say, set_update_queued, update_queued)
+                   instance_names, knob, list_beneath, log, paused, positive_int, say, set_update_queued,
+                   set_update_retry, update_queued, update_retry)
 from .runner import Busy, is_busy, run_agent
 
 AGENTS = Path.home() / "Library" / "LaunchAgents"
@@ -531,10 +532,32 @@ def updating(name: str, children: dict) -> bool:
     return f"update {name}" in children or update_queued(name) is not None
 
 
-def update_ended(name: str, returncode: int) -> None:
+def requeue_updates(names: list[str], now: datetime | None = None) -> None:
+    """Queue again the updates whose checks ran out of time, once their wait is over (cmd_update sets it). Until then
+    they hold no wake back."""
+    for name in names:
+        if (rec := update_retry(name)) and rec.get("at"):
+            try:
+                due = datetime.fromisoformat(rec["at"]) <= (now or datetime.now())
+            except (TypeError, ValueError):
+                due = True
+            if due:
+                set_update_retry(name, rec["tries"])
+                set_update_queued(name, True)
+                log(f"scheduler: {name}'s update queued again: its checks ran out of time before")
+
+
+def update_ended(name: str, returncode: int, started: datetime | None = None) -> None:
     """A queued update dequeues itself once it holds the lock, and re-queues itself when it finds the instance busy
-    (exit 0). One that failed before either is dropped, not retried every tick while it holds the wakes back."""
-    if returncode != 0 and update_queued(name) is not None:
+    (exit 0). One that failed before either is dropped, not retried every tick while it holds the wakes back. A request
+    made while it ran (`started`: when) is another update, and stays: a deploy's was dropped with the failure of the one
+    before it, and the instance stayed on the old template (2026-12-11)."""
+    if returncode != 0 and (since := update_queued(name)) is not None:
+        try:
+            if started and datetime.fromisoformat(since) > started:
+                return
+        except ValueError:                        # a flag without a readable time: as before
+            pass
         set_update_queued(name, False)
         log(f"scheduler: {name}'s queued update failed before it could run (exit {returncode}); dropped — "
             f"run `shaft update {name}` to see why")
@@ -594,7 +617,8 @@ def serve(poll_s: int = 30) -> int:
                 if job == "sleep" and proc.returncode not in (0, 3):   # 3: some paused; a crash must not loop
                     record("sleep")
                 if job.startswith("update "):
-                    update_ended(job.removeprefix("update "), proc.returncode)
+                    update_ended(job.removeprefix("update "), proc.returncode,
+                                 datetime.now() - timedelta(seconds=time.monotonic() - started))
                 del children[job]
         drain, what = drain_tick(children, drain)
         if what == "drained":
@@ -605,6 +629,7 @@ def serve(poll_s: int = 30) -> int:
             time.sleep(poll_s)
             continue
         # Before the pause check, as `shaft update` itself runs while paused.
+        requeue_updates(instance_names())
         for name in update_jobs(children, instance_names(), _awake):
             children[f"update {name}"] = (_start(["update", name]), time.monotonic())
         # Calendar expiry belongs to the supervisor, including when all instances are paused (plan M2).

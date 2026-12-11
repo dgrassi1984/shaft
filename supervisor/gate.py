@@ -598,19 +598,20 @@ def _shared_lock(tree: Path, timeout_s: int, stage: str):
 
 
 PARTS_LOG = "gate-parts.jsonl"   # under SUP_DIR: every run of a part of the supervisor's tests, timed out ones included
-LIMIT_RUNS = 5                   # passing runs of the shared part, measured alone, a derived limit needs (#243)
+OWN = "own"                      # the part of an instance's own tests in it, with the instance's name
+LIMIT_RUNS = 5                   # passing runs of a part, measured alone, a derived limit needs (#243)
 LIMIT_KEEP = 20                  # the newest this many of them are read: the limit follows the suite as it grows
 LIMIT_DAYS = 14                  # and none older than this
 LIMIT_PERCENTILE = 0.95
 
 
 def _log_part(part: str, label: str, started: datetime, ok: bool | None, tests_run: int | None,
-              limit_s: int) -> None:
-    """One row of PARTS_LOG, best effort: `ok` None is a run that timed out. What shared_limit learns from."""
+              limit_s: int, instance: str = "") -> None:
+    """One row of PARTS_LOG, best effort: `ok` None is a run that timed out. What the derived limits learn from."""
     from .core import SUP_DIR
     row = {"part": part, "label": label, "start": started.isoformat(timespec="milliseconds"),
            "end": datetime.now().isoformat(timespec="milliseconds"), "ok": ok, "tests_run": tests_run,
-           "limit_s": limit_s, "pid": os.getpid()}
+           "limit_s": limit_s, "pid": os.getpid(), **({"instance": instance} if instance else {})}
     try:
         SUP_DIR.mkdir(parents=True, exist_ok=True)
         with (SUP_DIR / PARTS_LOG).open("a") as f:
@@ -619,8 +620,8 @@ def _log_part(part: str, label: str, started: datetime, ok: bool | None, tests_r
         _log(f"gate: a run of the {part} part could not be recorded in {PARTS_LOG}: {e}")
 
 
-def _alone_passes(now: datetime | None = None) -> list[dict]:
-    """The shared part's passing runs (tests run) of the last LIMIT_DAYS that no other run of a part overlapped — the
+def _alone_passes(part: str = "shared", instance: str = "", now: datetime | None = None) -> list[dict]:
+    """A part's passing runs (tests run; of that instance, for OWN) of the last LIMIT_DAYS that no other run of a part overlapped — the
     gate measured alone, as the operator asked (#243) — newest LIMIT_KEEP, oldest first, each with its seconds."""
     from .core import SUP_DIR, jsonl_lines
     now = now or datetime.now()
@@ -639,7 +640,7 @@ def _alone_passes(now: datetime | None = None) -> list[dict]:
             runs.append(r)   # a run that began before the window still overlaps one inside it (Codex review)
     alone = []
     for r in runs:
-        if r.get("part") != "shared" or r.get("ok") is not True or not isinstance(r.get("tests_run"), int) \
+        if r.get("part") != part or r.get("instance", "") != instance or r.get("ok") is not True or not isinstance(r.get("tests_run"), int) \
                 or r["tests_run"] <= 0 or r["_start"] < now - timedelta(days=LIMIT_DAYS):
             continue
         if any(o is not r and o["_start"] < r["_end"] and r["_start"] < o["_end"] for o in runs):
@@ -651,11 +652,20 @@ def _alone_passes(now: datetime | None = None) -> list[dict]:
 
 
 def shared_limit(floor_s: int = GATE_TIMEOUT_S) -> tuple[int, str, list[dict]]:
-    """The shared part's time limit (#243): BUDGET_SHARE × the LIMIT_PERCENTILE of its recent passing runs measured
-    alone (_alone_passes), never under `floor_s` (SHAFT_GATE_TIMEOUT_S). With fewer than LIMIT_RUNS such runs,
-    `floor_s`, and it says so. (seconds, how it was set, the runs it came from)."""
+    """The shared part's time limit (#243), from its own runs (_derived_limit)."""
+    return _derived_limit(floor_s, _alone_passes())
+
+
+def own_limit(instance: str, floor_s: int = GATE_TIMEOUT_S) -> tuple[int, str, list[dict]]:
+    """The time limit of an instance's own tests, from their runs: they grow with what it writes."""
+    return _derived_limit(floor_s, _alone_passes(OWN, instance))
+
+
+def _derived_limit(floor_s: int, runs: list[dict]) -> tuple[int, str, list[dict]]:
+    """BUDGET_SHARE × the LIMIT_PERCENTILE of a part's recent passing runs measured alone (_alone_passes), never under
+    `floor_s` (SHAFT_GATE_TIMEOUT_S). With fewer than LIMIT_RUNS such runs, `floor_s`, and it says so. (seconds, how it
+    was set, the runs it came from)."""
     import math
-    runs = _alone_passes()
     if len(runs) < LIMIT_RUNS:
         return floor_s, (f"{floor_s} s, the stage limit: {len(runs)} of the {LIMIT_RUNS} passing runs measured alone "
                          f"in {LIMIT_DAYS} days that a limit derived from them needs"), runs
@@ -872,11 +882,14 @@ class Output(str):
     fails there too is the baseline's). `refused`: profile infrastructure is unavailable; no check failed and the
     caller must leave the change unsettled. `waits`: the only failure was the shared part running out of its limit
     and every check of the change passed — the caller holds the change on the code instead of taking it off (#243).
+    `late`: a stage reading the change ran out of time and nothing failed, so nothing was found against the change.
+    It still failed the gate: only the operator's template update, which the instance did not write, is tried again.
     `shared_only`: shared tests failed or timed out after starting, and all instance-side checks ran and passed.
     Only the operator's template update uses it. `failed_checks`: all failed checks, for the update's report."""
     refused = False   # profile infrastructure unavailable: leave the change unsettled, never a failed check
     waits = False     # only the shared part's clock failed: hold the change on the code (#243)
     shared_only = False
+    late = False      # a check of the change ran out of time and no check failed: no verdict (a template update retries)
     failed_checks: tuple[str, ...] = ()
     own_only = False  # the instance's own tests are the only check that failed (a template merge compares them, #243)
     own_signatures: dict[str, str] | None = None  # from the original, uncut own-test report
@@ -936,7 +949,7 @@ def own_tests_failures(instance_root: Path, home: Path, env_root: Path, data_roo
         tmp = safe_mkdir(instance_root, ".tmp")
         prof = _test_profile(instance_root, home, env_root, data_root)
         env = sandbox.agent_env(_test_env(), TMPDIR=str(tmp), SHAFT_PYTHON=py)
-        passed, _, whole = _instance_tests(instance_root, prof, env, py, timeout_s)
+        passed, _, whole = _instance_tests(instance_root, prof, env, py, timeout_s, Path(data_root or env_root).name)
     except Exception as e:   # StageTimedOut included: no answer, never a guess
         _log(f"gate: the instance's own tests on {instance_root} could not be run for comparison: "
              f"{type(e).__name__}: {e}")
@@ -1038,6 +1051,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
     outputs, ok = [], True
     full: list[str] = []   # each stage uncut, in step with outputs, kept in a file when the gate fails (keep_log)
     baseline: list[str] = []      # the supervisor's side failed: why, one line each
+    stage_late = False            # a stage reading the change ran out of time: the checks after it did not run
     shared_late = False           # the shared part ran out of its limit (#243)
     shared_only = False           # the shared part alone failed, and the instance part passed
     candidate: list[str] = []     # a check that reads the change failed: which
@@ -1092,7 +1106,8 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
             if plug.returncode:
                 candidate.append("the plugins check fails")
         if (instance_root / "tests").is_dir():
-            passed, out, whole = _instance_tests(instance_root, prof, env, py, timeout_s)
+            passed, out, whole = _instance_tests(instance_root, prof, env, py, timeout_s,
+                                                 Path(data_root or env_root).name)
             outputs.append("== instance tests ==\n" + out)
             full.append("== instance tests ==\n" + whole)
             ok &= passed
@@ -1109,6 +1124,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
         outputs.append(f"== {t.stage} ==\n" + (t.tail + "\n" if t.tail else "")
                        + f"{t}; the checks after it did not run")
         ok = False   # the shared part's timeout never reaches here: _supervisor_tests goes on to the change's checks
+        stage_late = True
         candidate.append(f"{t.stage} ran out of time ({t.seconds} s)")
     except Exception as e:
         # Fail closed, like a timeout: any failure of the gate's own machinery (no sandbox-exec, a link where .tmp
@@ -1140,6 +1156,7 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
     # One baseline line is the shared part's own: an error of the gate after it adds another, a failed check of the
     # instance a candidate.
     out.shared_only = shared_only and len(baseline) == 1 and not candidate
+    out.late = stage_late and len(candidate) == 1 and len(baseline) == shared_late
     out.failed_checks = (*candidate, *baseline)
     out.own_only = candidate == ["my own tests fail"] and not baseline
     if out.own_only:
@@ -1198,11 +1215,29 @@ def run_instance_tests(instance_root: Path, prof: Path, env: dict, py: str, time
     return passed, section
 
 
-def _instance_tests(instance_root: Path, prof: Path, env: dict, py: str, timeout_s: int) -> tuple[bool, str, str]:
-    """run_instance_tests, with the whole stderr for the kept log: (passed, section, whole)."""
+def _instance_tests(instance_root: Path, prof: Path, env: dict, py: str, timeout_s: int,
+                    instance: str = "") -> tuple[bool, str, str]:
+    """run_instance_tests, with the whole stderr for the kept log: (passed, section, whole). With the instance's name,
+    the run is recorded and its limit comes from its earlier ones (own_limit)."""
+    how = ""
+    if instance:
+        timeout_s, how, _ = own_limit(instance, timeout_s)
+    started = datetime.now()
+
+    def ran(ok: bool | None, tests: int | None) -> None:
+        if instance:
+            _log_part(OWN, instance, started, ok, tests, timeout_s, instance)
     top = ["-t", "."] if (instance_root / "tests" / "__init__.py").exists() else []
-    agent = _stage("instance tests", sandbox.wrap(prof, [py, "-E", "-s", "-m", "unittest", "discover", "-s", "tests",
-                                                         *top]), timeout_s, cwd=instance_root, env=env)
+    try:
+        agent = _stage("instance tests", sandbox.wrap(prof, [py, "-E", "-s", "-m", "unittest", "discover", "-s", "tests",
+                                                             *top]), timeout_s, cwd=instance_root, env=env)
+    except StageTimedOut:
+        ran(None, None)
+        if how:
+            _log(f"gate: {instance}: its own tests ran out of time; their limit: {how}")
+        raise
+    counts = re.findall(r"^Ran (\d+) tests? in ", agent.stderr, re.M)
+    ran(agent.returncode == 0, int(counts[-1]) if counts else None)
     section = _test_output(agent.stderr)
     if agent.returncode == NO_TESTS_RAN:
         # A tests/ folder with nothing in it (kiln's held only a stale __pycache__) is not a failing suite: read as
