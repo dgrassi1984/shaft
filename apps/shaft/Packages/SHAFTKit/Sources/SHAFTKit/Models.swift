@@ -936,6 +936,23 @@ public struct DocsList: Codable, Sendable, Equatable {
 public struct ArtifactsList: Codable, Sendable, Equatable {
     public var dir: String
     public var artifacts: [ArtifactEntry]
+    public var canDelete = false
+
+    private enum CodingKeys: String, CodingKey { case dir, artifacts, canDelete }
+}
+
+extension ArtifactsList {
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dir = try c.decode(String.self, forKey: .dir)
+        artifacts = try c.decode([ArtifactEntry].self, forKey: .artifacts)
+        canDelete = try c.decodeIfPresent(Bool.self, forKey: .canDelete) ?? false
+    }
+}
+
+public struct ArtifactDeletion: Codable, Sendable, Equatable {
+    public var said: String
+    public var pins: [PinnedArtifact]
 }
 
 public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
@@ -1288,6 +1305,7 @@ public struct ServerError: Codable, Sendable, Equatable {
     public var settings: InstanceSettings? = nil
     public var done: [String]? = nil
     public var answer: ChoiceAnswer? = nil
+    public var cleaned: String? = nil
     public var state: DeckState? = nil
 
     public init(code: String, message: String, sha: String? = nil, diff: String? = nil, version: String? = nil) {

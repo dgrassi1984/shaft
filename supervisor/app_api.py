@@ -1085,7 +1085,7 @@ def _artifacts(req: Request, n: str) -> Response:
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
         counts, revs = {}, {}
     pins = order.pinned(n)
-    return _json(200, {"dir": artifacts.DIR, "artifacts": [
+    return _json(200, {"dir": artifacts.DIR, "can_delete": True, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
          "version": a["version"], "problems": a["problems"], "kind": a["kind"],
          "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
@@ -1112,6 +1112,23 @@ def _pin(req: Request, n: str) -> Response:
     except order.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
     return _json(200, {"pins": order.pins(_visible_names())})
+
+
+def _delete_artifact(req: Request, n: str) -> Response:
+    """§10.9.1: delete one artifact and return the sidebar's pins."""
+    from . import artifacts
+    slug = _str(_body(req), "slug")
+    if not artifacts.SLUG.fullmatch(slug):
+        raise Refusal(400, "bad_request", "Invalid artifact name: use one folder in notes/artifacts/.")
+    who = _who(req)
+    try:
+        deleted = artifacts.delete(n, slug)
+    except artifacts.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except artifacts.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    log(f"{who}: operator deleted {n}'s artifact {slug}")
+    return _json(200, {"said": f"{deleted['title']} deleted.", "pins": order.pins(_visible_names())})
 
 
 def _artifact_page(req: Request, n: str) -> Response:
@@ -1315,6 +1332,111 @@ def _latest(req: Request) -> Response:
     return _json(200, {"events": events, "badge": web_seen.badge(req.device)})
 
 
+# -- contacts ---------------------------------------------------------------------------------------------------------
+def _contacts_json(result=None, *, invitation=None, trial=None):
+    from . import contacts
+
+    data = contacts.listing()
+    data["contacts"] = [_contact_row(value) for value in data["contacts"]]
+    if result is not None:
+        data["contact"] = _contact_row(result)
+    if invitation is not None:
+        data["invitation"] = invitation
+    if trial is not None:
+        data["trial"] = trial
+    return data
+
+
+def _contact_row(value):
+    return {**value, **{key: stamp(value[key]) for key in ("created_at", "expires_at", "last_at")},
+            "topics": [{**topic, "documents": [{**doc, "shared_at": stamp(doc["shared_at"])}
+                                              for doc in topic["documents"]]} for topic in value["topics"]]}
+
+
+def _contact_messages(req: Request, ident: str, act: str | None = None, mid: str | None = None) -> Response:
+    from . import contacts, contacts_messages
+
+    body = _body(req) if act else {}
+    try:
+        if act:
+            contacts_messages.action(ident, act, body, mid)
+        data = contacts_messages.listing(ident, req.query.get("before") if not act else None)
+    except contacts_messages.Conflict as exc:
+        raise Refusal(409, exc.code, str(exc), **exc.extra) from None
+    except contacts.Refused as exc:
+        raise Refusal(409, "refused", str(exc)) from None
+    except Exception:
+        raise Refusal(500, "internal", "Could not read or update Contacts messages.") from None
+    data["contact"] = _contact_row(data["contact"])
+    for row in data["messages"]:
+        row["at"] = stamp(row["at"])
+    return _json(200, data) if act else _etagged(req, data)
+
+
+def _contacts(req: Request) -> Response:
+    from . import contacts
+    data = _contacts_json()
+    if not data["stopped"] and any(row["state"] in contacts.PAIRING for row in data["contacts"]):
+        contacts.tick(interactive=True)
+    return _etagged(req, data)
+
+
+def _contact_action(req: Request, act: str, ident: str | None = None) -> Response:
+    from . import contacts
+    data = _body(req)
+    result = invitation = None
+    try:
+        if act == "setup":
+            contacts.setup()
+        elif act == "invite":
+            result = contacts.invite(data)
+        elif act == "open":
+            invitation = contacts.open_invitation(data.get("link"))
+        elif act == "accept":
+            result = contacts.accept(data)
+        elif act == "stop":
+            contacts.stop(data.get("stopped"))
+        elif act == "confirm":
+            result = contacts.confirm(ident, data.get("same"))
+        elif act == "edit":
+            result = contacts.edit(ident, data)
+        elif act in ("block", "unblock"):
+            result = contacts.block(ident, act == "block")
+        elif act == "remove":
+            result = contacts.remove(ident)
+    except contacts.Refused as exc:
+        raise Refusal(409, "refused", str(exc)) from None
+    except contacts.MailboxError as exc:
+        raise Refusal(502, "mailbox", str(exc)) from None
+    return _json(200, _contacts_json(result, invitation=invitation))
+
+
+def _contact_topic(req: Request, ident: str, tid: str | None = None, op: str | None = None) -> Response:
+    from . import contacts, contacts_messages, contacts_topics
+
+    try:
+        if op == "document":
+            document = contacts_topics.document(ident, tid, req.query.get("path"))
+            return _json(200, {**document, "shared_at": stamp(document["shared_at"])})
+        body = _body(req)
+        if op == "try":
+            trial = contacts_messages.trial(ident, body)
+            return _json(200, _contacts_json(contacts._result(ident), trial=trial))
+        if op == "share":
+            result = contacts_topics.share(ident, tid, body.get("path"), body.get("sha"))
+        elif op == "remove":
+            result = contacts_topics.remove(ident, tid)
+        elif tid is not None:
+            result = contacts_topics.change(ident, tid, body)
+        else:
+            result = contacts_topics.add(ident, body)
+    except contacts_topics.Changed as exc:
+        raise Refusal(409, "changed", str(exc)) from None
+    except contacts.Refused as exc:
+        raise Refusal(409, "refused", str(exc)) from None
+    return _json(200, _contacts_json(result))
+
+
 # -- the operator's location (location.py) ----------------------------------------------------------------------------
 def _location(req: Request) -> Response:
     """The last report kept, the instances that see it and the days kept (the apps' Settings › Location)."""
@@ -1467,7 +1589,7 @@ def _create_reminder(req: Request) -> Response:
 
 
 def _reminder_action(req: Request, rid: str, act: str) -> Response:
-    """complete | cancel | reopen | snooze {preset: 15m|1h|3h|tomorrow | until, timezone?} |
+    """complete | cancel | reopen | snooze {preset: 15m|1h|3h|tomorrow|3d|1w | until, timezone?} |
     update {title?, body?, due_at?, timezone?}; each takes expect_rev (409 when it changed)."""
     from . import reminders
     data = _body(req)
@@ -2467,6 +2589,7 @@ def _meeting_metadata(row: dict) -> dict:
     private = {"notified", "notification_owed", "ready_revision", "account_suggestion_dismissed"}
     public = {key: value for key, value in row.items() if key not in private}
     return {**public, "has_transcript": meetings.has_transcript(row),
+            "unnamed_speakers": meetings.unnamed_speakers(row),
             **{key: stamp(row[key]) for key in ("created", "started", "ended", "audio_deleted") if key in row}}
 
 
@@ -2673,6 +2796,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/artifacts/{N}/deck/(?P<action>google)", {"GET": deck_route, "POST": deck_route}),
     (rf"/artifacts/{N}/deck/image", {"GET": lambda req, n: deck_data(n, req.query, image=True)}),
     (rf"/artifacts/{N}/pin", {"POST": _pin}),
+    (rf"/artifacts/{N}/delete", {"POST": _delete_artifact}),
     (r"/push/register", {"POST": _register, "DELETE": _unregister}),
     (r"/push/status", {"GET": _push_status}),
     (r"/push/latest", {"GET": _latest}),
@@ -2681,6 +2805,18 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/browser/work", {"GET": _browser_work}),
     (r"/browser/answer", {"POST": _browser_answer}),
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
+    (r"/contacts", {"GET": _contacts}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/messages", {"GET": _contact_messages}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>send)", {"POST": _contact_messages}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/messages/(?P<mid>[0-9a-f]{16})/"
+     r"(?P<act>approve|reject|draft|dismiss|pass)", {"POST": _contact_messages}),
+    (r"/contacts/(?P<act>setup|invite|open|accept|stop)", {"POST": _contact_action}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>confirm|edit|block|unblock|remove)", {"POST": _contact_action}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/topics", {"POST": _contact_topic}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})", {"POST": _contact_topic}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})/(?P<op>share|remove)", {"POST": _contact_topic}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})/(?P<op>document)", {"GET": _contact_topic}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<op>try)", {"POST": _contact_topic}),
     (r"/approvals", {"GET": _approvals}),
     (r"/approvals/(?P<pid>[0-9a-f]{32})/(?P<act>approve|decline|overreach)", {"POST": _approval_action}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),

@@ -20,6 +20,10 @@ final class MacState {
     /// What the menu commands may do now.
     let menu = MacMenu()
     @ObservationIgnored var openWindow: OpenWindowAction?
+    #if DEBUG
+    let contactsDevRequest = ContactsDevRequest()
+    @ObservationIgnored var openDevSettings: OpenSettingsAction?
+    #endif
 
     /// The screen of the chat on display; none while Meetings or Reminders show (the shell keeps the last chat's,
     /// and the menu's chat commands acted on that hidden chat: review 2026-11-30).
@@ -168,6 +172,10 @@ struct MacRoot: View {
     let setup: MacSetup
     let recorder: MeetingRecorder
     @Environment(\.openWindow) private var openWindow
+    @State private var pendingInvitation: ContactInvitationLink?
+    #if DEBUG
+    @Environment(\.openSettings) private var openSettings
+    #endif
 
     var body: some View {
         Group {
@@ -202,9 +210,28 @@ struct MacRoot: View {
         .containerBackground(Color.canvas, for: .window)
         .onAppear {
             state.openWindow = openWindow
+            #if DEBUG
+            state.openDevSettings = openSettings
+            #endif
         }
+        .modifier(ContactInvitationPresenter(session: model.session, pending: $pendingInvitation))
+        #if DEBUG
+        .task {
+            if let link = ProcessInfo.processInfo.environment["SHAFT_DEV_CONTACT_LINK"] {
+                pendingInvitation = ContactInvitationLink(link)
+            }
+        }
+        #endif
         // shaft://chat/<instance>[/<cid>]: the chat a notification click opens, from a link too.
         .onOpenURL { url in
+            if url.scheme?.lowercased() == "shaft", url.host?.lowercased() == "invite" {
+                if let link = ContactInvitationLink(url.absoluteString) { pendingInvitation = link }
+                return
+            }
+            if AppLinks.opensContacts(url) {
+                model.openContacts = true
+                return
+            }
             let target = AppLinks.target(in: url)
             model.notificationTapped(instance: target?.instance, cid: target?.cid)
         }
@@ -218,6 +245,8 @@ struct MacChats: View {
     let recorder: MeetingRecorder
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
+    @Environment(ContactsStore.self) private var contactsStore
+    @State private var contactsVisit = 0
     @State private var presence = MacPresence()
     @State private var columns = NavigationSplitViewVisibility.automatic
     /// The sidebar made room for the documents, and comes back when they go.
@@ -233,6 +262,7 @@ struct MacChats: View {
                               if let chosen { state.open(chosen) }
                           }), settings: { openSettings() }, meetings: { state.show(.meetings) },
                           approvals: { state.show(.approvals) },
+                          contacts: { state.show(.contacts) },
                           reminders: { state.show(.reminders) }, place: state.place,
                           recordingSince: recorder.recordingStarted,
                           meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { pin in
@@ -310,12 +340,18 @@ struct MacChats: View {
             if state.store === store { state.store = nil }
             state.menu.publish(MacMenu.Snapshot())
         }
-        .onChange(of: MacMenu.snapshot(state), initial: true) { _, now in state.menu.publish(now) }
+        .onChange(of: MacMenu.snapshot(state, hasContacts: contactsStore.hasConversations), initial: true) { _, now in state.menu.publish(now) }
         .onChange(of: store.instances.map(\.name) + store.paused.map(\.name)) { restore() }
         .onChange(of: model.openChat) { restore() }
         // Threads read: the default named by its thread, an ended thread given way.
         .onChange(of: store.threadStates) { settle() }
         // A notification about a reminder or a meeting shows it here (AppDelegate brings the window forward).
+        .onChange(of: model.openContacts, initial: true) { _, requested in
+            guard requested else { return }
+            contactsVisit += 1
+            state.place = .contacts
+            model.openContacts = false
+        }
         .onChange(of: model.openApproval, initial: true) { _, approval in if approval != nil { state.place = .approvals } }
         .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { state.place = .reminders } }
         .onChange(of: model.openMeeting, initial: true) { _, meeting in if meeting != nil { state.place = .meetings } }
@@ -329,6 +365,10 @@ struct MacChats: View {
         case .meetings:
             MeetingsWindow(client: store.client, recorder: recorder, model: model, layout: .pane)
                 .id(ObjectIdentifier(store.client))
+        case .contacts:
+            ContactsScreen(instances: store, isDemo: session.isDemo)
+                .environment(contactsStore)
+                .id(contactsVisit)
         case .approvals:
             ApprovalsScreen(client: store.client).environment(store)
         case .reminders:

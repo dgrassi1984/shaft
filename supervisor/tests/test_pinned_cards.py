@@ -1,7 +1,9 @@
 """Cards an instance keeps pinned in a web chat: the store, the tools, and what each reply is told (pinned_cards.py)."""
 from __future__ import annotations
 
+import inspect
 import json
+import sys
 import tempfile
 import unittest
 from datetime import datetime
@@ -9,6 +11,15 @@ from pathlib import Path
 from unittest import mock
 
 from supervisor import api, broker, core, messages, pinned_cards, web_chat
+
+
+class BrokerToolContractTest(unittest.TestCase):
+    def test_all_tool_handlers_are_annotated_to_return_text(self):
+        for cls in (broker.Broker, broker.ReplayBroker):
+            for tool in broker.SPECS:
+                with self.subTest(broker=cls.__name__, tool=tool):
+                    handler = getattr(cls, f"_{tool}")
+                    self.assertIn(inspect.signature(handler).return_annotation, (str, "str"))
 
 
 def _pin_in_process(folder, cid, card_id, ready):
@@ -48,6 +59,44 @@ class PinnedCardsTest(unittest.TestCase):
     def broker(self):
         return broker.Broker(self.name, self.folder, {}, self.folder / "broker.log", root=self.root)
 
+    def test_agent_answers_after_pinning_listing_and_closing_a_card(self):
+        # 2026-12-11: card_pin saved the card, then the reply died on a dict.
+        template = Path(__file__).resolve().parents[2] / "template"
+        self.enterContext(mock.patch.object(sys, "path", [str(template), *sys.path]))
+        from shaft import agent
+        from shaft.llm import Client
+        from shaft.tools import Toolbox
+        from supervisor.tests.fakellm import FakeLLM
+
+        b = self.broker()
+        b.talk_id = "api-first"
+        self.chat("replying", talks=[b.talk_id], turns=[self.turn("user", "Check the card tools")])
+        self.enterContext(mock.patch("supervisor.telegram.reachable", return_value=""))
+        self.enterContext(mock.patch.object(b, "_channel_line", return_value=""))
+        url = b.start()
+        self.addCleanup(b.stop)
+        fake = FakeLLM([
+            {"tool_calls": [("card_pin", {"id": "result", "title": "Résumé", "body": "Ready"})]},
+            {"tool_calls": [("card_list", {})]},
+            {"tool_calls": [("card_close", {"id": "result"})]},
+            {"content": "The card was pinned and closed."},
+        ])
+        self.addCleanup(fake.close)
+        with mock.patch.dict("os.environ", {"SHAFT_BROKER_URL": url, "SHAFT_BROKER_TOKEN": b.token,
+                                           "SHAFT_ROOT": str(self.root), "SHAFT_DEADLINE": ""}):
+            client = Client(fake.url, "m", "", 30, self.root / "usage.jsonl")
+            out = agent.run(client, [{"role": "user", "content": "Check the card tools"}], Toolbox(self.root),
+                            max_tokens=100, purpose="talk", max_steps=0, ledger=False)
+        self.assertEqual(out.ended_by, "answer")
+        self.assertEqual(out.reply.content, "The card was pinned and closed.")
+        pin, listing, close = [m["content"] for m in fake.requests[-1]["messages"] if m["role"] == "tool"]
+        for content in (pin, listing, close):
+            self.assertIsInstance(content, str)
+        self.assertIn("Résumé", pin)
+        self.assertEqual(json.loads(pin), {"id": "result", "title": "Résumé", "rev": 1, "state": "active"})
+        self.assertEqual(json.loads(listing)[0]["body"], "Ready")
+        self.assertEqual(json.loads(close), {"id": "result", "title": "Résumé", "rev": 2, "state": "closed"})
+
     def test_two_processes_lose_no_write(self):
         import multiprocessing
         ctx = multiprocessing.get_context("spawn")
@@ -57,7 +106,7 @@ class PinnedCardsTest(unittest.TestCase):
         for worker in workers:
             worker.start()
         for worker in workers:
-            worker.join(4)
+            worker.join(60)   # a loaded Mac takes over 4 s to start two spawned Pythons
         for worker in workers:
             if worker.is_alive():
                 worker.terminate()
@@ -221,7 +270,8 @@ class PinnedCardsTest(unittest.TestCase):
         self.assertTrue(b.call("card_pin", args)["ok"])
         self.assertTrue(b.call("card_close", {"id": "result", "conversation": self.cid})["ok"])
         self.assertIn("simulated: not saved", b.trace[-1]["tags"])
-        self.assertEqual(b.call("card_list", {"conversation": self.cid})["result"][0]["closed_by"], "instance")
+        listed = json.loads(b.call("card_list", {"conversation": self.cid})["result"])
+        self.assertEqual(listed[0]["closed_by"], "instance")
         self.assertEqual(self.store.read_text(), "invalid JSON")
         with self.assertRaises((ValueError, RuntimeError)):
             pinned_cards.pin(self.name, self.cid, "result", "Result", "Draft")

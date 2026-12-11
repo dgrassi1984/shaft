@@ -812,6 +812,21 @@ def _post(req: Request, dev: str) -> Response:
         except order.Refused as e:
             return _html(400, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t="Pinned to the sidebar." if on else "Unpinned."))
+    if m := re.fullmatch(r"/artifacts/([A-Za-z0-9_-]+)/delete", req.path):
+        from . import artifacts
+        name = m[1]
+        if name not in _names():
+            return _not_found(req.path)
+        slug = req.form().get("slug", "")
+        try:
+            deleted = artifacts.delete(name, slug)
+        except artifacts.Missing as e:
+            return _html(404, web_pages.h("<p>{t}</p>", t=str(e)))
+        except artifacts.Refused as e:
+            return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
+        login = (req.headers.get("tailscale-user-login") or "").lower()
+        log(f"web {login}: operator deleted {name}'s artifact {slug}")
+        return _html(200, web_pages.h("<p>{t} deleted.</p>", t=deleted["title"]))
     if m := re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/pin", req.path):
         from . import order
         if m[1] not in _names():

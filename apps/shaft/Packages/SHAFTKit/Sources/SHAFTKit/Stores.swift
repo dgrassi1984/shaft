@@ -39,8 +39,10 @@ public final class InstancesStore {
     @ObservationIgnored private var listGeneration = 0
     /// Pin writes on their way: a list read meanwhile keeps the pins shown (it may predate the write).
     @ObservationIgnored private var pinning = 0
-    /// Moves at each pin write: a list read that began before one never sets the pins.
+    /// Moves at the start and end of each write so overlapping reads cannot set the pins.
     @ObservationIgnored private var pinGeneration = 0
+    /// A concurrent pin reply or rollback can still contain a pin that deletion removed.
+    @ObservationIgnored private var deletedPins: Set<String> = []
     @ObservationIgnored private var migrated: Set<String> = []
     /// Created ids stay open until a successful list read checks them.
     @ObservationIgnored private var createdThreads: [String: Set<String>] = [:]
@@ -134,26 +136,46 @@ public final class InstancesStore {
         let was = pins.firstIndex { $0.id == pin.id }
         if pinned, was == nil { pins.insert(pin, at: 0) }
         if !pinned, let was { pins.remove(at: was) }
+        return await withPinWrite {
+            do {
+                let answer = try await client.setPin(instance, slug: slug, pinned: pinned)
+                adoptPins(answer.pins)
+                return true
+            } catch {
+                // Only this pin goes back as it was: another write meanwhile keeps its own result
+                if pinned, was == nil { pins.removeAll { $0.id == pin.id } }
+                if !pinned, let was, !deletedPins.contains(pin.id), !pins.contains(where: { $0.id == pin.id }) {
+                    pins.insert(pin, at: min(was, pins.count))
+                }
+                if let error = APIError.from(error) { report(error) }
+                return false
+            }
+        }
+    }
+
+    func withPinWrite<T>(_ write: @MainActor () async throws -> T) async rethrows -> T {
         pinning += 1
         pinGeneration += 1
         defer {
             pinning -= 1
-            etag = nil                              // the next poll reads the pins again, whatever happened here
+            pinGeneration += 1
+            if pinning == 0 { deletedPins.removeAll() }
+            etag = nil
         }
-        do {
-            let answer = try await client.setPin(instance, slug: slug, pinned: pinned)
-            if pinning == 1 { pins = answer.pins }  // another write on its way: its own answer follows
-            pinsSupported = true
-            return true
-        } catch {
-            // Only this pin goes back as it was: another write meanwhile keeps its own result
-            if pinned, was == nil { pins.removeAll { $0.id == pin.id } }
-            if !pinned, let was, !pins.contains(where: { $0.id == pin.id }) {
-                pins.insert(pin, at: min(was, pins.count))
-            }
-            if let error = APIError.from(error) { report(error) }
-            return false
-        }
+        return try await write()
+    }
+
+    private func adoptPins(_ updated: [PinnedArtifact]) {
+        if pinning == 1 { pins = updated.filter { !deletedPins.contains($0.id) } }
+        pinsSupported = true
+    }
+
+    func forgetArtifactPin(_ instance: String, slug: String, pins updated: [PinnedArtifact]?) {
+        let id = "\(instance)/\(slug)"
+        deletedPins.insert(id)
+        pins.removeAll { $0.id == id }
+        if artifactRequest?.id == id { artifactRequest = nil }
+        if let updated { adoptPins(updated) }
     }
 
     public func isPinned(_ instance: String, slug: String) -> Bool {

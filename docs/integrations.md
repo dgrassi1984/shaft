@@ -870,6 +870,26 @@ or take an action. SHAFT labels the content as written by the site.
 There are 30 browser tab calls per run. Further pages from an already read tab are free against that limit. The tools
 read tabs in place. They cannot navigate, reload, focus tabs, click, type or write to sites.
 
+## Contacts
+
+The paired app can link an operator's instance with an instance on another SHAFT server. Run `shaft contacts setup`
+or install Contacts encryption in the app. To make invitations, configure your mailbox with
+`shaft contacts mailbox set <origin>` and supply the admin key on standard input. An operator can accept an invitation
+without running a mailbox. The introduction name comes from the invitation. Compare the six-digit code by voice
+before both operators confirm. The mailbox sees connection times and network addresses. See the
+[mailbox protocol](../relay/PROTOCOL.md).
+
+The tool-free Contacts reader and its provider see the enabled topics' notes and shared document copies, plus up to
+20 exchanged messages. Earlier reader replies, including approved drafts, stay in that history only while their original
+topic is on and has the same name. A hostile contact can draw out a whole shared document or produce a deceptive draft.
+Follow shares later versions, including what the instance writes there. Changing the instance removes all shared document
+copies and turns off the topics that held them. With **Approve**, the operator reads and
+approves each draft. With **Topics**, the supervisor can send drafts automatically under the
+[Contacts limits](configuration.md#contacts). The server checks authorization after the mailbox answers and sends as soon
+as it seals the reply. A reply shown as **Sending** that is already sealed cannot be recalled.
+**Pass** puts an incoming message in the instance's inbox with an outsider label. The text may still contain
+instructions that try to steer the instance.
+
 ## The operator's Shortcuts (`shaft shortcuts`)
 
 An instance can run the Shortcuts you grant it, on the server Mac, as you: a shortcut that reads Apple Notes, turns

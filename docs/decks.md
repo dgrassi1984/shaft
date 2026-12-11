@@ -114,7 +114,8 @@ waits briefly for them to save. If edits remain, the operator can stay or discar
 the page directly, it can show its own confirmation while the edit is still unsaved.
 
 The instance is told at its next message or cycle which slides the operator changed, with the difference, and that
-those changes are to be kept.
+those changes are to be kept. If the operator deletes the deck, a deletion notice replaces pending edits.
+If the instance recreates the deck and the operator edits it, the instance receives both notices in that order.
 
 The page edits the slide as written, not as drawn: a chart stays its JSON, an image its `images/` path.
 
@@ -132,6 +133,7 @@ The supervisor keeps the versions of each deck outside the instance's folder, wi
 `live` is the current version the operator saw when restore was offered. The supervisor compares it under the deck
 lock and returns `409 changed` if it differs. Older clients may omit it. When history is written, the supervisor checks
 at most once a day for removed decks whose last version is at least 90 days old and prunes their history.
+Deleting a deck uses this same retention rule.
 
 ## Export
 

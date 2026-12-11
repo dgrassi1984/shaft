@@ -1218,6 +1218,7 @@ The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder conta
 | Field | Type | |
 |---|---|---|
 | `dir` | str | `"notes/artifacts"` |
+| `can_delete` | bool | `true` when the server supports artifact deletion (§10.9.1). Offer Delete only when this is true. |
 | `artifacts` | list | `{slug, title, kind, mtime, bytes, version, problems, open_comments, comments_rev, pinned}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
 | `title` | str | The page's `<title>` or the deck's title. Falls back to the slug. |
@@ -1264,9 +1265,17 @@ web rail shows the same pins. A new pin goes to the top. Both are idempotent. Th
 `GET /app/v1/instances` lists them (§3). Every client shows a pinned artifact under **Pinned**, above the chats, and
 opens it in its instance's chat (the chat already open when it is that instance's), in the Artifacts panel.
 
-A pin whose artifact is gone (its folder deleted) is left out of the list but kept: an instance that writes it again
-has it pinned again. Pins of a paused instance are hidden with it. `404 not_found` when pinning an artifact that does not
-exist; `400 bad_request` for a bad slug or a `pinned` that is not a boolean.
+A pin is hidden while its artifact is missing. If the instance writes that artifact again, the pin reappears.
+Deletion by the operator forgets the pin. Pins of a paused instance are hidden with it. `404 not_found` when
+pinning an artifact that does not exist. `400 bad_request` for a bad slug or a `pinned` that is not a boolean.
+
+### 10.9.1 `POST /app/v1/artifacts/<n>/delete`
+
+Body `{"slug": str}`. Delete the artifact's folder, forget its pin and close its open comment threads.
+Returns `200 {"said": "<title> deleted.", "pins": [...]}` with the same pins as `GET /app/v1/instances` (§3).
+An artifact listed with problems can still be deleted. The instance receives a notice with the next operator
+message or at its next cycle. `400 bad_request` for an invalid slug, `404 not_found` for a missing artifact and
+`409 refused` if deletion is refused.
 
 ### 10.10 Read a deck and its images
 
@@ -2027,7 +2036,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `event_threads` | bool | its relevant calendar events open as threads it prepares (needs a calendar grant) |
 | `event_threads_quiet` | bool | new event threads stay hidden until the instance sends a message there, the operator writes there, or the operator pins them. Applies while `event_threads` is on |
 | `location` | bool | the instance sees the operator's location as the iPhone and Mac apps share it (§22) |
-| `browser_tabs` | {`on`: bool, `alone`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§25). Each `linked` row has the fields returned by `GET /browser`. |
+| `browser_tabs` | {`on`: bool, `alone`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§26). Each `linked` row has the fields returned by `GET /browser`. |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
 | `shortcuts_problem` | str or null | why they could not be listed (no Shortcuts on this computer, or `shortcuts list` failed) |
@@ -2243,6 +2252,8 @@ within one attempt; `eta_seconds` is `null` until the worker can estimate it. Th
 step durations it measured on recent meetings, per second of audio. `progress.updated` is the worker's offset
 timestamp and can include fractional seconds. `progress` is absent in every other state.
 `has_transcript` says whether a published transcript is saved.
+`unnamed_speakers` counts speakers without names in that transcript. It is `null` if the transcript is unpublished,
+missing, unreadable, or has invalid speaker data.
 
 `GET /meetings/<id>/transcript.md` returns the whole saved transcript as one Markdown document (title, date,
 duration, mode, account, speakers, then one paragraph per turn with its time and speaker name, and any gaps). It
@@ -2373,8 +2384,11 @@ A stale revision or a store refusal returns `409 refused`. Including `notify_ope
 | Action | Additional fields |
 |---|---|
 | `complete`, `cancel`, `reopen` | None. Reopening clears the snooze and restores the original time, if any. |
-| `snooze` | `preset` of `15m`, `1h`, `3h`, or `tomorrow` (09:00 the next day), or a date-time `until` with optional `timezone`. |
+| `snooze` | `preset` of `15m`, `1h`, `3h`, `tomorrow`, `3d`, or `1w`, or a date-time `until`. Accepts `timezone`. |
 | `update` | One or more of `title`, `body`, and `due_at`. Omit `due_at` to leave the time as is, or pass null or an empty string to clear the time and end any snooze. A new time may include `timezone`. |
+
+`tomorrow` fires at 09:00 the next day. `3d` and `1w` fire at the current wall-clock time 3 or 7 calendar days
+later, using the supplied `timezone` or the server's local zone.
 
 ## 22. Location
 
@@ -2458,7 +2472,166 @@ Send `{}` with action `approve`, `decline`, or `overreach`. Returns `200 {approv
 including state `failed` if submission to Google fails. An already decided or expired proposal returns
 `409 refused`. An unknown ID returns `404 not_found`. The app displays the error message from the response.
 
-## 25. Open browser tabs
+## 25. Contacts
+
+A contact links one instance of this operator with one instance of another operator, on another Mac, through an
+encrypted mailbox ([protocol](../relay/PROTOCOL.md)). These routes make, confirm, block and remove contacts, and show and
+answer their messages.
+
+### `GET /app/v1/contacts`
+
+ETagged. It answers from the local store and never waits for the mailbox.
+
+```json
+{"ready": true, "setting_up": false, "problem": null, "can_invite": true, "mailbox": "https://mailbox.example",
+ "stopped": false, "contacts": [{
+   "id": "c1f0a2b3c4d5e6f7", "name": "Marco", "instance": "example", "level": "approve",
+   "topics": [{"id": "3f1c9a2b", "name": "Business plan", "note": "We launch in spring.", "on": true, "documents": [
+     {"path": "plans/business-plan.md", "state": "current", "shared_at": "2026-12-10T10:00:00+01:00", "follow": false}]}],
+   "side": "invited", "state": "compare", "code": "482913", "invite": null, "expires_at": "2026-12-11T10:00:00+01:00",
+   "mailbox": "https://mailbox.example", "reason": null, "created_at": "2026-12-10T10:00:00+01:00"}]}
+```
+
+`ready` is false until the encryption library is installed (`POST /contacts/setup`); `setting_up` is true while it
+installs and `problem` says why it failed. `can_invite` is true when this server has a mailbox of its own (`mailbox`,
+else null); accepting an invitation needs none. `stopped` is the switch that holds every contact.
+
+| `state` | Meaning | `code` | `invite` |
+|---|---|---|---|
+| `invited` | The link was made; nobody has used it. | null | the link |
+| `joining` | This server accepted; the other server has not answered. | null | null |
+| `compare` | Both are there; this operator has not confirmed the code. | six digits | null |
+| `waiting` | This operator confirmed; the other has not. | six digits | null |
+| `active` | Both confirmed. | null | null |
+| `blocked` | This operator blocked it. | null | null |
+| `ended` | Over; `reason` is `expired`, `used` (someone else used the link), `declined` (this operator's no, or the other's), `changed` (a key did not match: somebody may be in the middle), `restored` (the channel shows signs of a restore or a reused message sequence), `removed` (the other side removed it) or `lost`. | null | null |
+
+`side` is `invited` (this operator made the link) or `accepted`. The name is the operator's own label for the contact.
+`expires_at` is null when the deadline is unknown locally.
+During `compare` and `waiting`, the server polls until the mailbox ends pairing or up to one hour past the local deadline.
+
+### `POST /app/v1/contacts/<action>`
+
+Every change answers `200` with the `GET` object, plus `contact` (the row) where there is one. A refusal is `409 refused`
+with a sentence to show; a mailbox that cannot be reached is `502 mailbox`.
+
+| Request | Body | Does |
+|---|---|---|
+| `setup` | none | installs the library in the background |
+| `invite` | `{name, instance, topics?, from?}` | makes a link valid for 23 hours and 50 minutes to allow for clock skew. `from` (at most 60 characters) is how the link introduces this operator |
+| `open` | `{link}` | reads a link without using it and adds `invitation: {from, mailbox}`. The server cleans `from` for display. It is an unverified name supplied by the link. |
+| `accept` | `{link, name, instance, topics?}` | uses the link |
+| `stop` | `{stopped}` | holds or releases every contact |
+| `<id>/confirm` | `{same}` | the operator compared the code: true confirms, false ends the contact on both sides |
+| `<id>/edit` | `{name?, instance?, level?}` | changing the instance removes all documents and their shared copies and switches off each topic that had documents |
+| `<id>/block`, `<id>/unblock` | none | only an active contact can be blocked |
+| `<id>/remove` | none | ends the channel on the mailbox and forgets the contact; an unreachable mailbox is retried in the background |
+
+While a contact is `invited`, `joining`, `compare` or `waiting`, the app reads `GET /contacts` every 3 seconds with its
+screen open. Such a read makes the server look at the mailbox in the background, at most every 3 seconds per contact.
+
+Names are 1 to 60 characters. Links open as `https://<mailbox>/i#…` (a page with a button) or
+`shaft://invite#…`, and can be pasted.
+
+### Topics
+
+What can be talked about with a contact is a list of topics, each its own for each contact. A contact with no topic on
+gets no draft: everything waits for the operator. A topic has a name, a note in the operator's words, and documents of the
+contact's instance (`notes/docs/`, Markdown). **The reader is given nothing else**, so a question outside the topics cannot
+be answered from what the instance knows; what is in a chosen document can be told to the contact.
+
+The server keeps its own copy of each document as the operator shared it. When the instance or the operator changes the
+document, the contact goes on getting the shared copy until the operator shares the new one, unless `follow` is true: then
+each new version is taken as it is, whoever wrote it.
+
+| Document `state` | Meaning |
+|---|---|
+| `current` | the shared copy is the document as it is now |
+| `changed` | the document changed since; the shared copy is still the one used. With `follow` it means the new version was refused: it holds a secret or is too long |
+| `missing` | the document is gone; the shared copy is still the one used |
+
+| Request | Body | Does |
+|---|---|---|
+| `<id>/topics` | `{name, note?, on?, documents?: [{path, follow?}]}` | adds a topic, on unless `on` is false; `invite` and `accept` take a list of the same |
+| `<id>/topics/<tid>` | `{name?, note?, on?, documents?}` | changes it; `documents` replaces the list, and a path kept in it keeps its shared copy |
+| `<id>/topics/<tid>/share` | `{path, sha}` | updates an existing shared copy. A removed path returns `409 refused`. If `sha` differs from the current version (§10.2), returns `409 changed` |
+| `<id>/topics/<tid>/remove` | none | removes the topic and its copies |
+| `<id>/try` | `{text}` | asks the reader as if the contact had written `text`, without the earlier messages. Adds `trial: {topic, text, why}`, with the topic name. Uses eligible followed versions without saving them. Sends and stores no message and counts as a reader call |
+
+`GET /app/v1/contacts/<id>/topics/<tid>/document?path=` returns `{path, text, shared_at, state, now}`: the copy the contact's
+replies draw on, and the document as it is now when it differs (else null, also
+when it holds a secret or is too long to share).
+
+Limits: 12 topics a contact, names 1 to 60 characters and unique in the contact, notes at most 4,000 characters, 10 documents
+a topic, and 100,000 characters of enabled notes and documents per contact. Shared document copies across all topics,
+including disabled topics, are limited to 300,000 characters per contact. Topics and messages use the same credential
+checks, including the Contacts mailbox admin key and the redactor's minimum length for known values.
+
+### Messages
+
+What a contact writes never reaches the instance by itself. The server asks a model for a reply in one call that has no
+tools, files, memory or network of its own (the **reader**): it gets fixed instructions, the contact's topics that are on
+and up to 20 exchanged messages. History includes earlier reader replies, even those the operator approved, only if
+their original topic is still on and has the same name. The reader returns a draft on one of the enabled topics or
+holds the message for the operator. Texts, drafts and
+the reader's errors stay in the operator's store (`.supervisor/contacts/`); no log, ledger, record or inbox of an instance
+holds them. The one exception is `pass`, one message at a time, pressed by the operator.
+
+Each contact has a `level`, changed with `<id>/edit` `{level}`:
+
+| `level` | A draft from the reader |
+|---|---|
+| `approve` (initial) | waits for the operator |
+| `topics` | is sent at once |
+
+An automatic reply must still match the contact revision it was drafted under. Changes to the level, instance, topics,
+shared copies, or block state raise the revision. Stopping or resuming Contacts raises it for every contact. A queued
+automatic reply whose revision has changed returns to waiting if it has yet to be sealed. The server polls the mailbox
+before sealing, checks the revision again at sealing, and sends immediately. A reply shown as **Sending** that is
+already sealed cannot be recalled.
+
+Limits per contact: 20 messages a day each way (`SHAFT_CONTACTS_PER_DAY`, the server's local day), 10 automatic replies in
+a row without an operator's press or text (`SHAFT_CONTACTS_AUTO_RUN`), and `SHAFT_CONTACTS_DAILY_USD` (1) a day for the
+reader over all contacts, and 200 reader calls a day whatever they cost. Incoming messages over a limit are kept as `held`
+and cost no model call. Those, and dismissed ones, are never shown to the reader later either.
+
+The contact row adds `level`, `waiting` (messages and drafts that need the operator) and `last_at` (or null).
+
+### `GET /app/v1/contacts/<id>/messages?before=`
+
+ETagged: `{contact, messages, more, limits: {day, in, out, per_day, auto, auto_run}}`, oldest first, at most 50, `before` an id to
+page back. A message:
+
+| Field | Meaning |
+|---|---|
+| `id`, `at` | 16 hex digits; when it was received or written |
+| `from` | `them`, `operator` (written or edited by the operator) or `reader` |
+| `text` | plain text; null for one that could not be read |
+| `state` | incoming: `new` (the reader has not answered yet), `drafted`, `held`, `answered`, `dismissed`, `unreadable`. Outgoing: `waiting` (a draft), `sending`, `sent` (in the mailbox), `received` (the other server's signed receipt), `unconfirmed` (7 days without one), `rejected`, `failed` |
+| `why` | a short fixed sentence for `held` and `failed`, else null. Never the model's own words |
+| `reply_to` | the incoming message a draft answers, or null |
+| `topic` | for a reader's draft, the name of the topic it was drawn from when it was made; else null |
+| `passed` | true once the operator passed an incoming message to the instance |
+
+### `POST /app/v1/contacts/<id>/…`
+
+| Request | Body | Does |
+|---|---|---|
+| `send` | `{text, reply_to?, key}` | the operator's own text, at most 4,000 characters. `key` (up to 64 characters, chosen by the app) makes a repeat harmless |
+| `messages/<mid>/approve` | `{text}` | sends that draft. `text` must be exactly the draft as the server holds it, else `409 changed`: what was seen is what goes |
+| `messages/<mid>/reject` | none | drops a draft |
+| `messages/<mid>/draft` | none | asks the reader again about a `held` or `drafted` message |
+| `messages/<mid>/dismiss` | none | nothing more to do with an incoming message |
+| `messages/<mid>/pass` | none | leaves the text in the instance's inbox as written by an outsider, with no authority; it does not wake the instance |
+
+A text that holds one of the server's secrets, or something shaped like a key, is refused before it is sent: `409 secret`,
+with `cleaned`, the text without it, for the operator to look at and send. A reader's draft is cleaned before it is stored.
+Answers are the `GET` object of the messages.
+
+A message that needs the operator sends a push titled with the contact's name and no text. An automatic exchange sends one
+push a day at most, with the count.
+
+## 26. Open browser tabs
 
 These routes use the paired-device bearer in §1.2. The browser extension reaches them through the SHAFT Mac app's
 native messaging host. This is the operator's browser session. The Access field `browser` still describes the
@@ -2473,9 +2646,9 @@ instances' shared Chromium.
 
 The operation `tabs` takes empty arguments and returns `{tabs: [{tab, window, title, url, active, focused, last_used,
 asleep}]}`. The `last_used` timestamp is Unix time in milliseconds or null. Both `read` and `image` take
-`{tab}`, the browser's integer tab ID. A read returns `{url, title, kind, text, selection, truncated}`. The read
+`{tab}`, the browser's integer tab ID. A read returns `{url, title, kind, text, selection, truncated}` and, for a page, `frames`: `[{url, text}]`. The read
 kinds are `page`, `gdoc`, `gsheet`, `gslides` and `pdf`. The native host sends PDF text after extraction.
-An image returns `{url, title, jpeg}` with base64 JPEG data. Errors are `no-tab`, `no-access`, `asleep`,
+An image returns `{url, title, jpeg, frames}` with base64 JPEG data and the frame addresses. Errors are `no-tab`, `no-access`, `asleep`,
 `not-visible`, `blocked-download`, `too-large` and `failed`.
 
 The supervisor uses a private file spool under `.supervisor/browser/`. It publishes files by atomic rename,
@@ -2584,6 +2757,7 @@ returned when it is not one: the routes answer 404). `whole`: every turn (`?all=
   `feedback-response`, `retried`, `plan`, `cycles`, `cycle`, `stream` (the events of §6.1, as a list).
   `supervisor/tests/test_app_api_setup.py` writes the setup ones (§18) the same way (`write_or_check_fixtures`):
   `setup-instance`, `setup-drives`, `setup-provider`, `setup-check`, `setup-autonomy`, `setup-hello`, `setup-errors`, `access`,
-  `google-labels`, `google-calendars`; `supervisor/tests/test_app_api_settings.py` writes `version` (§19). SHAFTKit reads only this folder, or
+  `google-labels`, `google-calendars`; `supervisor/tests/test_app_api_settings.py` writes `version` (§19).
+  `supervisor/tests/test_app_contacts.py` writes `contacts` (§25) with every state and end reason. SHAFTKit reads only this folder, or
   `SHAFT_APP_API_FIXTURES` when set; it has no copied contract fixtures. Their times are stamped in
   `Europe/Rome` (the test sets `TZ`), so they carry `+01:00`. `errors` maps each code to `{status, body}`.

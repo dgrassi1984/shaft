@@ -43,4 +43,23 @@ struct ThreadArtifactsTests {
         #expect(restored.slug("example", .thread("one")) == "report")
         #expect(restored.slug("example", .earlier("one")) == nil)
     }
+
+    @Test func forgettingAnArtifactClearsEveryMatchingThreadOfThatInstance() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let artifacts = ThreadArtifacts(defaults: defaults)
+        artifacts.remember("example", .current, slug: "board")
+        artifacts.remember("example", .thread("one"), slug: "board")
+        artifacts.remember("example", .thread("two"), slug: "plan")
+        artifacts.remember("other", .current, slug: "board")
+        artifacts.forget("example", slug: "board")
+
+        let restored = ThreadArtifacts(defaults: defaults)
+        #expect(restored.slug("example", .current) == nil)
+        #expect(restored.slug("example", .thread("one")) == nil)
+        #expect(restored.slug("example", .thread("two")) == "plan")
+        #expect(restored.slug("other", .current) == "board")
+    }
 }

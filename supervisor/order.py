@@ -264,8 +264,8 @@ def _pin_id(name: str, slug: str) -> str:
 
 def pins(names: list[str]) -> list[dict]:
     """The pinned artifacts of `names` (the instances the sidebar shows) that exist now, the last pinned first: instance,
-    slug, title and version (a client marks one changed since it looked). A pin whose artifact is gone is left out, not
-    forgotten: an instance that writes it again gets it back pinned."""
+    slug, title and version (a client marks one changed since it looked). A pin is hidden while its artifact is
+    missing. Deletion by the operator removes the pin."""
     from . import artifacts
     shown = set(names)
     with _lock:
@@ -296,9 +296,9 @@ def set_pin(name: str, slug: str, on: bool) -> dict:
     of instances that no longer exist are dropped as the list is written."""
     from . import artifacts
     pid = _pin_id(name, slug)
-    if on and artifacts.summary(name, slug) is None:
-        raise Missing(f"{name} has no artifact {slug}.")
-    with _lock:
+    with _lock:                                 # looked for under the lock: a pin never outlives artifacts.delete
+        if on and artifacts.summary(name, slug) is None:
+            raise Missing(f"{name} has no artifact {slug}.")
         path = _pins_path()
         data = _read(path)
         names = set(core.instance_names())

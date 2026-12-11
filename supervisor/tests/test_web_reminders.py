@@ -104,8 +104,15 @@ class WebRemindersTest(test_web.WebTest):
                          ("Follow up", "example", "Details", "operator", True))
         self.assertEqual(row["due_at"], datetime.fromisoformat(when).astimezone().isoformat())
         rid = row["id"]
+        page = self.get("/reminders")
+        labels = (">Snooze until tomorrow at 9:00</button>", ">Snooze 3 days</button>", ">Snooze 1 week</button>")
+        positions = [page.index(label) for label in labels]
+        self.assertEqual(positions, sorted(positions))
+        wall = self.now.replace(tzinfo=None)
         for preset, at in (("15m", self.now + timedelta(minutes=15)), ("1h", self.now + timedelta(hours=1)),
-                           ("tomorrow", (self.now.replace(tzinfo=None) + timedelta(days=1)).replace(hour=9, minute=0).astimezone())):
+                           ("tomorrow", (wall + timedelta(days=1)).replace(hour=9, minute=0).astimezone()),
+                           ("3d", (wall + timedelta(days=3)).astimezone()),
+                           ("1w", (wall + timedelta(days=7)).astimezone())):
             with self.subTest(preset=preset):
                 result = self.post("snooze", id=rid, expect_rev=row["rev"], preset=preset)
                 self.assertEqual(result.status, 200, result.body)

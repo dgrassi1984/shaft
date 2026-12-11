@@ -258,7 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
-        let instance = NotificationContent.approval(from: userInfo) == nil
+        let instance = NotificationContent.approval(from: userInfo) == nil && !NotificationContent.contacts(from: userInfo)
             ? NotificationContent.instance(from: userInfo) : nil
         let cid = NotificationContent.cid(from: userInfo)
         let model = model
@@ -274,6 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let meeting = NotificationContent.meeting(from: userInfo)
         let reminder = NotificationContent.reminder(from: userInfo)
         let approval = NotificationContent.approval(from: userInfo)
+        let contacts = NotificationContent.contacts(from: userInfo)
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
             if let approval, response.notification.request.content.categoryIdentifier == ApprovalNotification.category,
@@ -292,8 +293,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return
         }
         await MainActor.run {
-            model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
-                                    approval: approval)
+            if contacts {
+                model.openContacts = true
+            } else {
+                model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
+                                         approval: approval)
+            }
             // A meeting's or a reminder's shows in the main window's detail pane (MacChats); a chat's opens that chat.
             state.bringForward()
         }
@@ -331,6 +336,9 @@ struct MacSettings: View {
         }
         .environment(model)
         .environment(\.appUpdates, updates)
+        #if DEBUG
+        .environment(\.contactsDevRequest, state.contactsDevRequest)
+        #endif
         .containerBackground(Color.canvas, for: .window)
     }
 }

@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from email.message import Message
@@ -196,6 +197,66 @@ class MeetingTest(AppTest):
         (self.sup / "meetings" / unfiled / "meeting.json").mkdir()        # unreadable
         self.assertEqual(meetings.counts(), {"processing": 0, "unfiled": 0})
         self.assertEqual(self.get("/app/v1/instances")["meetings"], {"processing": 0, "unfiled": 0})
+
+    def test_unnamed_speakers_uses_the_saved_transcript_and_reuses_the_count_until_it_changes(self):
+        path, folder = self.create()
+        self.assertEqual(self.finish(path, b"", 0).status, 200)
+        meetings.set_state(folder.name, "processing")
+        transcript = {"meeting": folder.name, "segments": [], "processed_with": {"engine": "example"},
+                      "speakers": {"S1": {"name": ""}, "S2": {"name": "Example"}, "S3": {}}}
+        meetings.complete_processing(folder.name, transcript, "")
+        metadata = meetings.get(folder.name)
+        with mock.patch.object(meetings.json, "loads", wraps=json.loads) as parse:
+            self.assertEqual(meetings.unnamed_speakers(metadata), 2)
+            self.assertEqual(meetings.unnamed_speakers(metadata), 2)
+            self.assertEqual(parse.call_count, 1)
+        self.assertEqual(self.get(MEETINGS)["meetings"][0]["unnamed_speakers"], 2)
+        self.assertEqual(self.get(path)["unnamed_speakers"], 2)
+
+        # Name S1 and shorten S2's name so the rewrite changes the mtime but keeps the size.
+        saved = folder / "transcript.json"
+        before = saved.stat()
+        transcript["speakers"]["S1"]["name"] = "Voice"
+        transcript["speakers"]["S2"]["name"] = "Ex"
+        meetings._write_transcript(folder, transcript, "")
+        os.utime(saved, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+        self.assertEqual(saved.stat().st_size, before.st_size)
+        self.assertEqual(self.get(MEETINGS)["meetings"][0]["unnamed_speakers"], 1)
+        self.assertEqual(self.get(path)["unnamed_speakers"], 1)
+        self.assertEqual(self.api(path, "DELETE").status, 200)
+        self.assertNotIn(folder.name, meetings._UNNAMED_CACHE)
+
+    def test_unnamed_speakers_is_null_when_the_list_cannot_count_a_published_transcript(self):
+        path, folder = self.create()
+        saved = folder / "transcript.json"
+        saved.write_text('{"speakers":{}}')
+        self.assertIsNone(self.get(MEETINGS)["meetings"][0]["unnamed_speakers"])
+        self.assertEqual(self.finish(path, b"", 0).status, 200)
+        meetings.set_state(folder.name, "processing")
+        meetings.set_state(folder.name, "ready")
+        saved.unlink()
+        self.assertIsNone(self.get(MEETINGS)["meetings"][0]["unnamed_speakers"])
+        self.assertIsNone(self.get(path)["unnamed_speakers"])
+        saved.mkdir()
+        self.assertIsNone(self.get(MEETINGS)["meetings"][0]["unnamed_speakers"])
+        saved.rmdir()
+        for data in ("{", "null", "{}", '{"speakers":[]}', '{"speakers":{"S1":null}}'):
+            with self.subTest(data=data):
+                with meetings._atomic_output(saved) as out:
+                    out.write(data.encode())
+                self.assertIsNone(self.get(MEETINGS)["meetings"][0]["unnamed_speakers"])
+        with meetings._atomic_output(saved) as out:
+            out.write(b'{"speakers":{}}')
+        self.assertEqual(self.get(MEETINGS)["meetings"][0]["unnamed_speakers"], 0)
+        stat = type(saved).stat
+
+        def stat_without_transcript(path, *args, **kwargs):
+            if path == saved:
+                raise PermissionError
+            return stat(path, *args, **kwargs)
+
+        with mock.patch.object(type(saved), "stat", stat_without_transcript):
+            self.assertIsNone(self.get(MEETINGS)["meetings"][0]["unnamed_speakers"])
 
     def test_progress_is_accepted_only_while_processing_and_served_by_the_app_api(self):
         path, folder = self.create()

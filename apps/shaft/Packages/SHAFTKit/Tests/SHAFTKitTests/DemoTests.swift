@@ -20,6 +20,44 @@ struct DemoTests {
         return feed
     }
 
+    @Test func demoDeletionRemovesTheArtifactAndItsPinUntilTheNextRun() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let list = try await client.artifacts("tundra")
+        #expect(list.canDelete)
+        let artifact = try #require(list.artifacts.first)
+        #expect(try await client.setPin("tundra", slug: artifact.slug, pinned: true).pins.map(\.slug) == [artifact.slug])
+
+        let answer = try await client.deleteArtifact("tundra", slug: artifact.slug)
+        #expect(!answer.said.isEmpty)
+        #expect(answer.pins.isEmpty)
+        #expect(try await client.artifacts("tundra").artifacts.isEmpty)
+        guard case .value(let instances, _) = try await client.instances() else {
+            Issue.record("Expected an instances list")
+            return
+        }
+        #expect(instances.pins?.isEmpty == true)
+        do {
+            _ = try await client.artifactPage("tundra", slug: artifact.slug)
+            Issue.record("Expected the deleted page to be missing")
+        } catch let error as APIError {
+            #expect(error.status == 404)
+            #expect(error.code == "not_found")
+        }
+        do {
+            _ = try await client.deleteArtifact("tundra", slug: artifact.slug)
+            Issue.record("Expected repeated deletion to return not_found")
+        } catch let error as APIError {
+            #expect(error.status == 404)
+            #expect(error.code == "not_found")
+        }
+        session.leaveDemo()
+        session.startDemo()
+        let restarted = try #require(session.store?.client)
+        #expect(try await restarted.artifacts("tundra").artifacts.map(\.slug) == [artifact.slug])
+    }
+
     @Test func DemoOpensWithoutSavingPairingAndLeavesNoFiles() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }

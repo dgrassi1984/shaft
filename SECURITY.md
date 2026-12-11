@@ -24,6 +24,19 @@ is granting it to the instance and to anyone who can put text in front of it.
 | Local network | The egress proxy (`supervisor/egress.py`) and the broker's `fetch_page` and `http_request` refuse non-public addresses (localhost, LAN, link-local, tailnet), check the address for every connection and redirect, and connect to the address they checked. The sandbox opens only the supervisor's own local ports. | One opt-in exception: `SHAFT_TAILNET_GRANTS` lets one instance's keyed `http_request` reach named tailnet `host:port` pairs. The granted service sees whatever that key may do there. |
 | Leftover processes | When a run ends, the supervisor ends its process group and any orphan still working in the instance's folder before it settles the run. | A process that starts its own session and leaves that folder is not found; only the sandbox limits it. |
 
+**Contacts.** Pairing is available to the operator through the paired app. The supervisor keeps contact keys and labels
+in its private Contacts store. Mailbox connections use HTTPS to checked public addresses with certificate verification
+and no redirects. A mailbox can observe connection metadata and refuse or delay requests. The operators establish peer
+identity by comparing the code. See the [Contacts protocol](relay/PROTOCOL.md).
+
+The tool-free Contacts reader's provider sees the enabled topics' notes and shared document copies, plus exchanged
+messages. The reader sees an earlier reader reply only while its original topic is on and has the same name, even if the
+operator approved it. The server checks the draft's contact revision after the mailbox answers, before the sealed reply
+enters the outbox. A reply shown as **Sending** that is already sealed cannot be recalled. A hostile contact can draw out
+an entire shared document or produce a deceptive draft. Follow shares
+later versions, including what the instance writes there. Passing an incoming message puts hostile text within
+the instance's reach. The inbox labels it as an outsider's words with no authority, and the instance may still act on it.
+
 ## What it does not protect
 
 - **The public internet is open.** An instance can send anything it has read to any public address, and can act on

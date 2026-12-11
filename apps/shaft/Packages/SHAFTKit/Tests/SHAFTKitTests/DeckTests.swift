@@ -240,6 +240,46 @@ struct DeckTests {
         #expect(store.open?.version == "v4")
     }
 
+    @Test func aSaveThatReturnsAfterDeletionDoesNotReopenTheDeck() async throws {
+        let page = try Self.page(version: "v1", revision: "", threads: [])
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let server = StubServer { request in
+            switch request.path {
+            case Self.route: return .json(200, Self.list("v1", ""))
+            case Self.route + "/page": return .data(page)
+            case Self.route + "/deck":
+                var response = StubServer.Response.json(200, Self.state("v2"))
+                response.beforeReply = {
+                    for await _ in release.stream { break }
+                }
+                return response
+            case Self.route + "/delete": return .json(200, #"{"said":"deleted","pins":[]}"#)
+            default: return .json(404, "{}")
+            }
+        }
+        let store = ArtifactsStore(client: server.client, instance: "example")
+        await store.refresh()
+        await store.load("ledger-board")
+        try #require(store.deckState?.version == "v1")
+        let edit = try JSONDecoder().decode(DeckEdit.self, from: Data(
+            #"{"base":{"deck":"manifest","slides":{"costs":"slide"}},"slides":{"costs":null}}"#.utf8))
+        let save = Task { try await store.editDeck(slug: "ledger-board", edit: edit) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !server.requests.contains(where: { $0.path == Self.route + "/deck" }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(server.requests.contains { $0.path == Self.route + "/deck" })
+
+        #expect(await store.delete("ledger-board"))
+        release.continuation.finish()
+        _ = try await save.value
+        #expect(store.open == nil)
+        #expect(store.deckState == nil)
+        #expect(store.deckHTMLVersion == nil)
+        #expect(store.list?.artifacts.isEmpty == true)
+    }
+
     @Test func historyRestoreAndGoogleExportUseTheDeckRoutes() async throws {
         let page = try Self.page(version: "v1", revision: "", threads: [])
         let server = StubServer { request in

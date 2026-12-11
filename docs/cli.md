@@ -576,6 +576,21 @@ confirmations, retries and early finishes can change the actual count. See the e
 
 ## Operator controls
 
+### Contacts
+
+`shaft contacts` shows setup, mailbox and hold status and lists local contacts by ID. Under each contact it shows
+the names of enabled topics and their document counts. A hostile contact can draw out a whole shared document.
+Follow shares later versions, including what the instance writes there.
+`shaft contacts setup` installs the encryption dependency in its own environment.
+`shaft contacts mailbox set <origin>` configures a public HTTPS mailbox and reads its admin key from standard input.
+`shaft contacts mailbox off` removes the admin key and disables new invitations from that server.
+
+`shaft contacts stop` holds contact polling. `shaft contacts resume` releases it.
+`shaft contacts remove <id>` hides the contact and retires its channel. The scheduler retries retirement if the
+mailbox is down. Create invitations and compare codes in the paired app.
+
+### Other operator commands
+
 ```text
 shaft top
 shaft recap [names]

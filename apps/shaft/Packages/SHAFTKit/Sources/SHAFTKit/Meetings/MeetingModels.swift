@@ -29,6 +29,7 @@ public struct Meeting: Decodable, Sendable, Equatable, Identifiable {
     /// The people besides the operator the operator gave for this meeting (`others`): caps the speakers found.
     public let others: Int?
     public let hasTranscript: Bool?
+    public let unnamedSpeakers: Int?
     public let transcript: MeetingTranscript?
 
     /// The sidebar's "to file" count predicate. Keep in step with counts() in supervisor/meetings.py.

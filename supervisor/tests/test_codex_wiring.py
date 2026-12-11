@@ -16,6 +16,7 @@ from unittest import mock
 from supervisor import (bakeoff, broker, cloudllm, codexcli, consult, consultstats, core, experiments,
                         judge, ledger, localmodel, opconfig, panel, planchannel, runner, settings, trial, version, vision)
 from supervisor import __main__ as cli
+from supervisor.tests.process_helpers import assert_process_gone
 
 MODEL = "codex/gpt-6-astra"
 FALLBACK = "openrouter/test/fallback"
@@ -1079,9 +1080,7 @@ echo "Successfully logged in"
         self.assertEqual(code, 1)
         self.assertEqual(rows, [self.binary_row(), *self.BANNER_ROWS, *self.PROMPT_ROWS, self.CAUTION_ROW,
                                 self.TIMEOUT_ROW])
-        pid = int((home / "pid").read_text())
-        with self.assertRaises(ProcessLookupError):          # the fake Codex is gone, not left polling
-            os.kill(pid, 0)
+        assert_process_gone(self, int((home / "pid").read_text()))
         (home / "entered").touch()
         time.sleep(0.3)
         self.assertFalse((home / "auth.json").exists())
@@ -1096,8 +1095,7 @@ echo "Successfully logged in"
         self.assertLess(time.monotonic() - started, 10)
         self.assertEqual(code, 1)
         self.assertEqual(rows, [self.binary_row(), *self.PROMPT_ROWS, self.TIMEOUT_ROW])
-        with self.assertRaises(ProcessLookupError):
-            os.kill(int((home / "pid").read_text()), 0)
+        assert_process_gone(self, int((home / "pid").read_text()))
         (home / "entered").touch()
         time.sleep(0.3)
         self.assertFalse((home / "auth.json").exists())
@@ -1115,8 +1113,7 @@ echo "Successfully logged in"
         self.assertEqual(code, 1)
         self.assertEqual(rows, [self.binary_row(), *self.PROMPT_ROWS,
                                 {"ok": False, "error": "the app that started this sign-in quit"}])
-        with self.assertRaises(ProcessLookupError):
-            os.kill(int((home / "pid").read_text()), 0)
+        assert_process_gone(self, int((home / "pid").read_text()))
 
     def test_codex_login_json_sigterm_stops_codex(self):
         """The app's Cancel terminates `shaft codex login --json`: Codex goes with it and no login is written later."""
@@ -1132,9 +1129,7 @@ echo "Successfully logged in"
         self.assertEqual(rows, [self.binary_row(), *self.BANNER_ROWS, *self.PROMPT_ROWS,
                                 {"ok": False, "error": "Codex sign-in stopped (SIGTERM)"}])
         self.assertIs(signal.getsignal(signal.SIGTERM), before)
-        pid = int((home / "pid").read_text())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(pid, 0)
+        assert_process_gone(self, int((home / "pid").read_text()))
         (home / "entered").touch()
         time.sleep(0.3)
         self.assertFalse((home / "auth.json").exists())

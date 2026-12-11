@@ -30,6 +30,11 @@ public enum NotificationContent {
         return approval
     }
 
+    public static func contacts(from userInfo: [AnyHashable: Any]) -> Bool {
+        guard let address = userInfo["url"] as? String, let url = URL(string: address) else { return false }
+        return AppLinks.opensContacts(url)
+    }
+
     /// The firing of the reminder the notification shows (`reminder_at`), for its buttons.
     public static func reminderAt(from userInfo: [AnyHashable: Any]) -> String? {
         userInfo["reminder_at"] as? String
@@ -227,6 +232,12 @@ public final class NotificationDelivery: @unchecked Sendable {
 public enum AppLinks {
     public static func chat(_ instance: String, cid: String? = nil) -> URL? {
         URL(string: "shaft://chat/\(instance)" + (cid.map { "/\($0)" } ?? ""))
+    }
+
+    public static func opensContacts(_ url: URL) -> Bool {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains {
+            $0.name == "contacts" && $0.value == "1"
+        } == true
     }
 
     /// The instance a link names, nil for any other link (or a name the server could not have: §1.3).
