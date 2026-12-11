@@ -56,6 +56,8 @@ class ArtifactsTest(unittest.TestCase):
         self.assertEqual(page["html"].count("<script"), 1)                  # the supervisor's own, for comments
         self.assertIn("&lt;script&gt;alert(1)", page["html"])
         self.assertIn('href="https://example.test/1"', page["html"])
+        (d / "index.html").write_text((d / "index.md").read_text())         # an open preview must notice even this
+        self.assertNotEqual(artifacts.page("wisp", "books")["version"], listed["version"])
         (d / "index.html").write_text("<title>Live</title>")                # grown into a page of its own
         page = artifacts.page("wisp", "books")
         self.assertEqual((page["title"], page["source"]), ("Live", "index.html"))

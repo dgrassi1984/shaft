@@ -1149,7 +1149,7 @@ def _artifact_page(req: Request, n: str) -> Response:
         if artifacts.SLUG.match(s) and artifacts.summary(n, s) is None:
             raise Refusal(404, "not_found", str(e)) from None
         raise Refusal(409, "refused", str(e)) from None
-    page.pop("source")                           # for the web frame's policy; the document is whole either way
+    page.pop("source", None)                          # for the web frame's policy; the document is whole either way
     from . import doc_comments
     # Its comment threads (on the whole artifact: doc_comments.is_artifact), with "doc_changed" against this version
     target = f"{artifacts.DIR}/{page['slug']}/"

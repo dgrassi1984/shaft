@@ -24,6 +24,7 @@ or anything on the network, is told so in `problems`: a dashboard that silently 
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import html
 import json
@@ -34,7 +35,7 @@ import shutil
 import stat as stat_mod
 from pathlib import Path
 
-from .core import TooBig, UnsafePath, dir_beneath, instance_root, open_beneath, read_beneath, safe_write_bytes
+from .core import TooBig, UnsafePath, dir_beneath, instance_root, open_beneath, read_beneath
 
 DIR = "notes/artifacts"
 PAGE = "index.html"
@@ -354,11 +355,20 @@ def create(name: str, base: str, text: str) -> str:
                     continue
             else:
                 raise Refused(f"{DIR}/ has too many artifacts named {base}")
+            # Through the folder's own descriptor: one the running instance puts in its place is never written or removed
+            own = os.open(s, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             try:
-                safe_write_bytes(root, f"{DIR}/{s}/{TEXT}", data, exclusive=True)
+                with os.fdopen(os.open(TEXT, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=own),
+                               "wb") as f:
+                    f.write(data)
             except BaseException:
-                shutil.rmtree(s, ignore_errors=True, dir_fd=fd)
+                with contextlib.suppress(OSError):
+                    os.unlink(TEXT, dir_fd=own)
+                with contextlib.suppress(OSError):
+                    os.rmdir(s, dir_fd=fd)                 # only an empty one
                 raise
+            finally:
+                os.close(own)
         finally:
             os.close(fd)
     except (OSError, UnsafePath) as e:
@@ -383,7 +393,7 @@ def _text_page(name: str, s: str, files: dict[str, os.stat_result]) -> tuple[byt
     body = str(web_md.render(raw.decode("utf-8", errors="replace")))
     found = re.search(r"<h2[^>]*>(.*?)</h2>", body, re.S)          # web_md: "# " is the page's h2
     title = " ".join(html.unescape(re.sub(r"<[^>]*>", "", found[1])).split())[:TITLE_MAX] if found else ""
-    version = hashlib.sha256(raw).hexdigest()[:16]
+    version = hashlib.sha256(TEXT.encode() + b"\0" + raw).hexdigest()[:16]    # never an index.html's of the same bytes
     head = (f'<meta http-equiv="Content-Security-Policy" content="{POLICY}"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f"<title>{html.escape(title or s)}</title><style>{TEXT_CSS}</style><script>{SELECTION_JS}</script>")
