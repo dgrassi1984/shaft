@@ -26,7 +26,7 @@ class AnticipatedStorageTest(measurement.InstanceDirCase):
         with mock.patch.object(judge, "available", return_value=True), \
              mock.patch.object(judge, "ask", side_effect=verdicts), \
              mock.patch.object(metrics, "second_sampled", return_value=False), \
-             mock.patch.object(metrics, "write_stats"), \
+             mock.patch.object(metrics, "_after_cycle_stats"), \
              mock.patch.object(metrics, "_written_files", return_value=""), \
              mock.patch.object(metrics, "_provenance_evidence", return_value=""):
             self.assertEqual(metrics.judge_pending("m"), len(episodes))
@@ -61,7 +61,7 @@ class AnticipatedStorageTest(measurement.InstanceDirCase):
         old = {"episode_ts": ts, "judge": judge.JUDGE_MODELS[0], "criterion_met": "yes"}
         path.write_text(json.dumps(old) + "\n")
         with mock.patch.object(judge, "ask", return_value={**measurement.JudgingTest.VERDICT, "anticipated": True}), \
-             mock.patch.object(metrics, "write_stats"), \
+             mock.patch.object(metrics, "_after_cycle_stats"), \
              mock.patch.object(metrics, "_written_files", return_value=""), \
              mock.patch.object(metrics, "_provenance_evidence", return_value=""):
             self.assertEqual(metrics.backfill("m"), 1)

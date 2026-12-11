@@ -404,7 +404,10 @@ def check(name: str, fact: dict, episodes: list[dict] | None = None, journal: st
 
 def checked(name: str) -> list[tuple[dict, str]]:
     """Every fact with its check; index the episode results once for the whole rebuild (review C1)."""
-    rows = facts(name)
+    return _checked_facts(name, facts(name))
+
+
+def _checked_facts(name: str, rows: list[dict]) -> list[tuple[dict, str]]:
     evidence = _evidence(name)
     return [(row, evidence.check(row)) for row in rows]
 
@@ -460,7 +463,7 @@ def section(name: str) -> list[str]:
     if not any(row["src"] for row in rows):
         return []
     counts = Counter((row["src"] or "unknown").split(":", 1)[0] for row in rows)
-    checks = Counter(status for _, status in checked(name))
+    checks = Counter(status for _, status in _checked_facts(name, rows))
     return ["## Where my facts come from", "",
             "Sources: " + ", ".join(f"{key} {n}" for key, n in sorted(counts.items())) + ".",
             f"Observation claims: {checks['matched']} matched the record; "
@@ -471,7 +474,7 @@ def report(names: list[str]) -> str:
     lines = []
     for name in names:
         rows = facts(name)
-        pairs = checked(name)
+        pairs = _checked_facts(name, rows)
         counts = Counter(status for _, status in pairs)
         lines += [f"## {name}", "", "| Source | Facts |", "| --- | ---: |"]
         sources = Counter((row["src"] or "unknown").split(":", 1)[0] for row in rows)

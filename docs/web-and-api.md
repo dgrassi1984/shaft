@@ -184,7 +184,7 @@ again (and the model session starts again) only when something it shows changed 
 personality, skills, drive, improvement plan, last sleep, projects, corrections, open surprises, commitments — or the
 tools and their descriptions (the standing orders are in `record_order`'s). It is written as of its own time and says
 so in its "Now" section. The current time, new journal entries, inbox messages and unwritten conversations come with
-each message instead; `self/stats.md`, rewritten after every cycle, does not count as a change. Before a turn, a process started from code or a
+each message instead; rewrites of `self/stats.md` do not count as a change. Before a turn, a process started from code or a
 `config.env` that is no longer the instance's (a cycle in the pause kept a code change, `shaft update`, a changed
 setting) is ended and a new one answers. The session ends after `SHAFT_VOICE_SESSION_IDLE_S` (300) without a turn,
 when its conversation ends (`/v1/chat/end`, or the idle write-up), when the instance is paused (a kill pauses it first),

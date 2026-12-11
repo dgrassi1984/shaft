@@ -236,6 +236,14 @@ if __name__ == "__main__":
 
 
 class DocumentedValuesTest(unittest.TestCase):
+    def test_bug199_stats_interval_defaults_and_allows_zero(self):
+        key = "SHAFT_STATS_EVERY_MIN"
+        knob = settings.load_all()[key]
+        self.assertEqual(knob.default, "15")
+        self.assertEqual(knob.parse("0"), 0)
+        with self.assertRaises(ValueError):
+            knob.parse("-1")
+
     def test_a_knob_takes_the_zero_or_empty_its_description_gives_a_meaning(self):
         """Found in review: SHAFT_MODEL_IDLE_MINUTES (0 = never exit) took a parser that refuses 0, so the 0 was
         warned about and ignored and the model server exited after 15 idle minutes all the same."""

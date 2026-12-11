@@ -73,7 +73,7 @@ class PredictToolTest(IsolatedCase):
             self.enterContext(mock.patch.object(module, name, return_value=0))
         for error in (None, ValueError("broken prediction")):
             with self.subTest(error=error), mock.patch.object(predictions, "score", side_effect=error) as score, \
-                 mock.patch.object(metrics, "write_stats") as write:
+                 mock.patch.object(metrics, "_after_cycle_stats") as write:
                 metrics.after_cycle("ember")
                 score.assert_called_once_with("ember")
                 write.assert_called_once_with("ember")

@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import core, judge, metacog, metrics, panel, provenance
+from supervisor import core, judge, judge_probe, metacog, metrics, panel, predictions, provenance, runner, surprise, unrecorded
 from supervisor.tests.test_metacog import row
 
 NOW = datetime(2026, 11, 3, 12)
@@ -70,6 +70,95 @@ def fixture(count=20, padding=0):
 
 
 class StatsRebuildTest(unittest.TestCase):
+    def test_bug199_cycle_defers_only_the_report_and_sleep_flushes_it(self):
+        with fixture(6) as (root, _, _), contextlib.ExitStack() as stack:
+            (root / "shaft").mkdir()
+            clock = stack.enter_context(mock.patch.object(metrics.time, "time", return_value=1000))
+            stack.enter_context(mock.patch.object(metrics, "STATS_EVERY_MIN", 15))
+            logged = stack.enter_context(mock.patch.object(metrics, "log"))
+            probation = stack.enter_context(mock.patch.object(metrics, "check_probation"))
+            grade = stack.enter_context(mock.patch.object(metrics, "judge_pending", return_value=1))
+            for mod, func in ((judge_probe, "prepare"), (judge_probe, "run"), (predictions, "score"),
+                              (unrecorded, "run"), (metrics, "use_regrade_run")):
+                stack.enter_context(mock.patch.object(mod, func))
+            rebuild = stack.enter_context(mock.patch.object(metrics, "_rebuild_stats", wraps=metrics._rebuild_stats))
+            metrics.after_cycle("bird")
+            self.assertIn("stats updated", logged.call_args.args[0])
+            report = root / metrics.STATS_FILE
+            stamp = core.file_stamp(report)
+            ledger = metrics.SUP_DIR / "surprises/bird.json"
+            ledger_stamp = core.file_stamp(ledger)
+            calibration = root / metrics.CALIBRATION_FILE
+            previous = json.loads(calibration.read_text())
+            verdict_path = metrics._judgments_path("bird")
+            new = json.loads(verdict_path.read_text().splitlines()[-1])
+            new.update(episode_ts=NOW.isoformat(), criterion_met="yes")
+            with verdict_path.open("a") as out:
+                out.write(json.dumps(new) + "\n")
+            # A verdict already written must reach calibration even if the judge step later fails.
+            grade.side_effect = RuntimeError("judge stopped after writing")
+            clock.return_value += 20
+            logged.reset_mock()
+            metrics.after_cycle("bird")
+            self.assertNotEqual(json.loads(calibration.read_text()), previous)
+            self.assertEqual((core.file_stamp(report), core.file_stamp(ledger)), (stamp, ledger_stamp))
+
+            calibration_stamp = core.file_stamp(calibration)
+            grade.side_effect = None
+            logged.reset_mock()
+            clock.return_value += 20
+            metrics.after_cycle("bird")
+            self.assertEqual(core.file_stamp(calibration), calibration_stamp)
+            rebuild.assert_called_once_with("bird")
+            logged.assert_called_once_with("bird: judged 1 cycle(s)")
+            self.assertEqual(probation.call_args_list, [mock.call("bird")] * 3)
+
+            # Stop the launch after the pre-sleep refresh so the normal entry point can be checked without an agent.
+            with mock.patch.object(runner, "log"), mock.patch.object(runner, "_clean_tmp", side_effect=RuntimeError):
+                with self.assertRaises(RuntimeError):
+                    runner._run("bird", root, "sleep", [], False)
+            self.assertEqual(rebuild.call_count, 2)
+            self.assertIn("from 7 judged cycles", report.read_text())
+            metrics.stats_before_sleep("bird")
+            self.assertEqual(rebuild.call_count, 2)
+
+    def test_bug199_forced_rebuilds_retry_failed_and_partial_writes(self):
+        with fixture(6) as (root, _, _), mock.patch.object(metrics.time, "time", return_value=1000) as clock, \
+                mock.patch.object(metrics, "STATS_EVERY_MIN", 15), mock.patch.object(metrics, "log"):
+            (root / "shaft").mkdir()
+            self.assertTrue(metrics._after_cycle_stats("bird"))
+            clock.return_value += 60
+            self.assertFalse(metrics._after_cycle_stats("bird"))
+            clock.return_value -= 1
+            self.assertTrue(metrics._after_cycle_stats("bird"))
+            report = root / metrics.STATS_FILE
+            report.unlink()
+            self.assertTrue(metrics._after_cycle_stats("bird"))
+            report.write_text("partial")
+            self.assertTrue(metrics._after_cycle_stats("bird"))
+            with mock.patch.object(surprise, "_write_ledger", side_effect=OSError):
+                metrics.write_stats("bird")
+            self.assertTrue(metrics._after_cycle_stats("bird"))
+            with mock.patch.object(metrics, "_rebuild_stats", wraps=metrics._rebuild_stats) as rebuild:
+                self.assertIsNone(metrics.write_stats("bird"))
+                rebuild.assert_called_once_with("bird")
+            clock.return_value += 15 * 60
+            self.assertTrue(metrics._after_cycle_stats("bird"))
+            with mock.patch.object(metrics, "STATS_EVERY_MIN", 0):
+                self.assertTrue(metrics._after_cycle_stats("bird"))
+
+    def test_bug199_full_rebuild_shares_surprise_snapshot_and_episode_parse(self):
+        with fixture(6) as (root, _, _), mock.patch.object(metrics, "safe_read", wraps=metrics.safe_read) as read, \
+                mock.patch.object(surprise, "fold", wraps=surprise.fold) as fold, \
+                mock.patch.object(surprise, "_events", wraps=surprise._events) as events:
+            (root / "shaft").mkdir()
+            metrics.write_stats("bird")
+            self.assertEqual(sum(call.args[1].startswith("memory/episodes/") for call in read.call_args_list), 1)
+            fold.assert_called_once()
+            events.assert_called_once()
+            expected = Path(__file__).with_name("stats_rebuild_expected_6.txt").read_bytes()
+            self.assertEqual((root / metrics.STATS_FILE).read_bytes(), expected)
+
     def test_stats_tables_and_panel_alerts_omit_old_summary(self):
         with fixture(6) as (_, path, _):
             with path.open("a") as stream:

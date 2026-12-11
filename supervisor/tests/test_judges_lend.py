@@ -171,7 +171,7 @@ class AfterCycleLendsDuringJudgesTest(unittest.TestCase):
              mock.patch.object(judge_probe, "prepare", side_effect=lambda n: order.append("catch read")), \
              mock.patch.object(judge_probe, "run", side_effect=lambda n, p: order.append("catch asked")), \
              mock.patch.object(predictions, "score", stub), mock.patch.object(unrecorded, "run", stub), \
-             mock.patch.object(metrics, "use_regrade_run", stub), mock.patch.object(metrics, "write_stats", stub), \
+             mock.patch.object(metrics, "use_regrade_run", stub), mock.patch.object(metrics, "_after_cycle_stats", stub), \
              mock.patch.object(metrics, "check_probation", stub), mock.patch.object(metrics, "log"):
             metrics.after_cycle("m", yielding=yielding)
         self.assertEqual(order[:4], ["catch read", "cases read", "lent", "judges asked"])

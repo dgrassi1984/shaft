@@ -35,7 +35,7 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
              mock.patch.object(judge_probe, "prepare", stub), \
              mock.patch.object(predictions, "score", stub), mock.patch.object(unrecorded, "run", stub), \
              mock.patch.object(self.metrics, "use_regrade_run", stub), \
-             mock.patch.object(self.metrics, "write_stats", slow_step), \
+             mock.patch.object(self.metrics, "_after_cycle_stats", slow_step), \
              mock.patch.object(self.metrics, "check_probation",
                                lambda name: seen.update(probation_held=held.stack is not None)):
             with self.runner._YieldToReplies("shaft", "live", held) as yielding:
@@ -116,7 +116,7 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
              mock.patch.object(judge_probe, "run", stub), mock.patch.object(judge_probe, "prepare", stub), \
              mock.patch.object(predictions, "score", stub), \
              mock.patch.object(unrecorded, "run", stub), mock.patch.object(self.metrics, "use_regrade_run", stub), \
-             mock.patch.object(self.metrics, "write_stats", stub), \
+             mock.patch.object(self.metrics, "_after_cycle_stats", stub), \
              mock.patch.object(self.metrics, "check_probation", stub):
             yielding = runner._YieldToReplies("shaft", "live", held)
             done = threading.Event()
