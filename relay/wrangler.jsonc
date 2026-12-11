@@ -1,0 +1,19 @@
+{
+  "name": "contacts-mailbox",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-10",
+  "vars": {
+    "ADMIN_PUBLIC_KEY": ""
+  },
+  "secrets": { "required": ["ID_SECRET"] },
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [
+      { "name": "CHANNELS", "class_name": "Channel" },
+      { "name": "REGISTRY", "class_name": "Registry" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Channel", "Registry"] }
+  ]
+}

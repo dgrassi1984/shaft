@@ -612,8 +612,9 @@ def serve(poll_s: int = 30) -> int:
         calendar_proposals.expire()
         # Reminders fall due whatever is paused: the operator's notice goes now, a paused instance reads its note
         # after the resume (reminders.fire_due; it never raises).
-        from . import reminders
+        from . import contacts, reminders
         reminders.fire_due()
+        contacts.tick()
         if not (SUP_DIR / "paused").exists():
             st, now = _state(), datetime.now()
             _batteries(children, now, sleep_due(now, st))
@@ -822,7 +823,7 @@ def drain_tick(children: dict, drain: dict | None) -> tuple[dict | None, str]:
     """The scheduler's drain, every tick after its children are reaped: (the drain now, what — '' to schedule as usual,
     'draining' to start nothing, 'drained' to restart now). Says each step in the log and in scheduler-drain.json.
     Under _request_lock: a cancel lands either before the restart is committed (it resumes) or after (too late)."""
-    from . import watch
+    from . import contacts, watch
     with _request_lock():
         req = restart_request(os.getpid())
         if req is None:
@@ -830,7 +831,12 @@ def drain_tick(children: dict, drain: dict | None) -> tuple[dict | None, str]:
                 log("scheduler: restart cancelled — scheduling resumes")
                 _write_json(_drain_path(), {**drain, "state": "cancelled", "ended": _now_iso()})
             return None, ""
-        what, waiting = drain_step(children, time.time(), req["deadline"], watch.busy())
+        now = time.time()
+        what, waiting = drain_step(children, now, req["deadline"], watch.busy())
+        if contacts.busy():
+            waiting.append("Contacts")
+            if what == "done":
+                what = "abandon" if now >= req["deadline"] else "wait"
         by = datetime.fromtimestamp(req["deadline"])
         if drain is None or drain.get("at") != req["at"]:
             drain = {**req, "state": "draining", "waiting": None}

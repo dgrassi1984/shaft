@@ -1,0 +1,20 @@
+# Pair the Mac developer build with the fixture server and seed a fresh fixture with `act contact`.
+# Use SHAFT_DEV_PRESENCE=shown when the Mac window is fully covered.
+wait 5
+place contacts
+wait 2
+shot contacts-list
+tablerow 0
+wait 2
+shot contact-conversation
+contacts detail
+wait 2
+in Settings
+in sheet
+shot contact-detail
+in main
+contacts topic
+wait 2
+in Settings
+in sheet
+shot contact-topic

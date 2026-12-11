@@ -1,0 +1,181 @@
+{
+  "contact": {
+    "level": "approve",
+    "waiting": 4,
+    "last_at": "2026-12-10T10:00:12+01:00",
+    "id": "0000000000000001",
+    "name": "Example contact",
+    "instance": "example",
+    "side": "invited",
+    "mailbox": "https://mailbox.example",
+    "created_at": "2026-12-10T10:00:00+01:00",
+    "topics": [
+      {
+        "id": "01234567",
+        "name": "Example topic",
+        "note": "Example note",
+        "on": true,
+        "documents": []
+      }
+    ],
+    "state": "active",
+    "code": null,
+    "invite": null,
+    "reason": null,
+    "expires_at": null
+  },
+  "messages": [
+    {
+      "id": "0000000000000001",
+      "at": "2026-12-10T10:00:00+01:00",
+      "from": "them",
+      "text": "Example new message",
+      "state": "new",
+      "why": null,
+      "reply_to": null,
+      "topic": null,
+      "passed": false
+    },
+    {
+      "id": "0000000000000002",
+      "at": "2026-12-10T10:00:01+01:00",
+      "from": "them",
+      "text": "Example drafted message",
+      "state": "drafted",
+      "why": null,
+      "reply_to": null,
+      "topic": null,
+      "passed": false
+    },
+    {
+      "id": "0000000000000003",
+      "at": "2026-12-10T10:00:02+01:00",
+      "from": "them",
+      "text": "Example held message",
+      "state": "held",
+      "why": "The reader left this message for the operator.",
+      "reply_to": null,
+      "topic": null,
+      "passed": false
+    },
+    {
+      "id": "0000000000000004",
+      "at": "2026-12-10T10:00:03+01:00",
+      "from": "them",
+      "text": "Example answered message",
+      "state": "answered",
+      "why": null,
+      "reply_to": null,
+      "topic": null,
+      "passed": true
+    },
+    {
+      "id": "0000000000000005",
+      "at": "2026-12-10T10:00:04+01:00",
+      "from": "them",
+      "text": "Example dismissed message",
+      "state": "dismissed",
+      "why": null,
+      "reply_to": null,
+      "topic": null,
+      "passed": false
+    },
+    {
+      "id": "0000000000000006",
+      "at": "2026-12-10T10:00:05+01:00",
+      "from": "them",
+      "text": null,
+      "state": "unreadable",
+      "why": null,
+      "reply_to": null,
+      "topic": null,
+      "passed": false
+    },
+    {
+      "id": "0000000000000007",
+      "at": "2026-12-10T10:00:06+01:00",
+      "from": "reader",
+      "text": "Example waiting message",
+      "state": "waiting",
+      "why": null,
+      "reply_to": "0000000000000002",
+      "topic": "Example topic",
+      "passed": false
+    },
+    {
+      "id": "0000000000000008",
+      "at": "2026-12-10T10:00:07+01:00",
+      "from": "operator",
+      "text": "Example sending message",
+      "state": "sending",
+      "why": null,
+      "reply_to": null,
+      "topic": null,
+      "passed": false
+    },
+    {
+      "id": "0000000000000009",
+      "at": "2026-12-10T10:00:08+01:00",
+      "from": "operator",
+      "text": "Example sent message",
+      "state": "sent",
+      "why": null,
+      "reply_to": null,
+      "topic": null,
+      "passed": false
+    },
+    {
+      "id": "000000000000000a",
+      "at": "2026-12-10T10:00:09+01:00",
+      "from": "operator",
+      "text": "Example received message",
+      "state": "received",
+      "why": null,
+      "reply_to": null,
+      "topic": null,
+      "passed": false
+    },
+    {
+      "id": "000000000000000b",
+      "at": "2026-12-10T10:00:10+01:00",
+      "from": "operator",
+      "text": "Example unconfirmed message",
+      "state": "unconfirmed",
+      "why": null,
+      "reply_to": null,
+      "topic": null,
+      "passed": false
+    },
+    {
+      "id": "000000000000000c",
+      "at": "2026-12-10T10:00:11+01:00",
+      "from": "reader",
+      "text": "Example rejected message",
+      "state": "rejected",
+      "why": null,
+      "reply_to": null,
+      "topic": "Example topic",
+      "passed": false
+    },
+    {
+      "id": "000000000000000d",
+      "at": "2026-12-10T10:00:12+01:00",
+      "from": "operator",
+      "text": "Example failed message",
+      "state": "failed",
+      "why": "The mailbox could not take this message.",
+      "reply_to": null,
+      "topic": null,
+      "passed": false
+    }
+  ],
+  "more": false,
+  "limits": {
+    "day": "2026-12-10",
+    "in": 6,
+    "out": 0,
+    "per_day": 20,
+    "auto": 0,
+    "auto_run": 10
+  }
+}

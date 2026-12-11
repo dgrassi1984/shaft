@@ -42,6 +42,23 @@ def log_path(name: str) -> Path:
     return SUP_DIR / "egress" / f"{name}.jsonl"
 
 
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+
+
+def is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return is_public_ip(ip.ipv4_mapped)
+        if ip in _NAT64 or ip in _IPV4_COMPATIBLE:
+            return is_public_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if ip.sixtofour is not None and not is_public_ip(ip.sixtofour):
+            return False
+        if ip.teredo is not None and not all(map(is_public_ip, ip.teredo)):
+            return False
+    return ip.is_global and not ip.is_multicast
+
+
 def public_address(host: str, port: int) -> list[str]:
     """The addresses to connect to for host:port — refused unless every address the name resolves to is public."""
     try:
@@ -52,7 +69,7 @@ def public_address(host: str, port: int) -> list[str]:
         raise Refused(f"cannot resolve {host}")
     for info in infos:
         ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if not ip.is_global:
+        if not is_public_ip(ip):
             raise Refused(f"{host} is a non-public address ({ip}): localhost, your LAN and the tailnet are not "
                           f"reachable from your sandbox")
     return list(dict.fromkeys(info[4][0] for info in infos))

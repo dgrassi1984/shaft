@@ -1,8 +1,66 @@
 import Foundation
 
+public enum MeetingStatus: CaseIterable, Sendable, Hashable {
+    case failed, sending, waiting, transcribing, needsAccount, unnamedVoices, ready
+
+    public init?(_ meeting: Meeting) {
+        switch meeting.state {
+        case "failed": self = .failed
+        case "uploading": self = .sending
+        case "queued": self = .waiting
+        case "processing": self = .transcribing
+        case "ready" where meeting.needsAccount: self = .needsAccount
+        case "ready":
+            guard let count = meeting.unnamedSpeakers, count >= 0 else { return nil }
+            self = count > 0 ? .unnamedVoices : .ready
+        default: return nil
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .failed: "exclamationmark.circle.fill"
+        case .sending: "arrow.up.circle"
+        case .waiting: "hourglass"
+        case .transcribing: "waveform"
+        case .needsAccount: "tray.and.arrow.down.fill"
+        case .unnamedVoices: "person.crop.circle.badge.questionmark"
+        case .ready: "checkmark.circle"
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .failed: "Failed"
+        case .sending: "Sending"
+        case .waiting: "Waiting to be transcribed"
+        case .transcribing: "Transcribing"
+        case .needsAccount: "Needs an account"
+        case .unnamedVoices: "Voices to name"
+        case .ready: "Ready"
+        }
+    }
+
+    public var explanation: String {
+        switch self {
+        case .failed: "The meeting could not be processed."
+        case .sending: "The recording is uploading to the server."
+        case .waiting: "The recording is in the transcription queue."
+        case .transcribing: "Listen is processing the recording."
+        case .needsAccount: "Choose an account to file the meeting under."
+        case .unnamedVoices: "The transcript has speakers without names."
+        case .ready: "The meeting is filed and all voices have names."
+        }
+    }
+}
+
 /// How the meetings screens arrange what the server sends: the list by day, a transcript by turns of speech, and the
 /// short durations both show. Pure, so the arrangement is tested here rather than read off a screenshot.
 public enum MeetingPresentation {
+    public static func voicesToName(_ count: Int) -> String {
+        count == 1 ? "1 voice to name" : "\(count) voices to name"
+    }
+
     public static func transcriptionLabel(_ progress: Meeting.Progress?) -> String {
         guard let progress else { return "Transcribing…" }
         return "Transcribing… \(transcriptionPercent(progress.fraction))%"

@@ -85,6 +85,22 @@ class PublicAddressTest(unittest.TestCase):
         with mock.patch.object(egress.socket, "getaddrinfo", return_value=fake):
             self.assertEqual(egress.public_address("example.com", 443), ["93.184.215.14"])
 
+    def test_embedded_ipv4_addresses_are_checked(self):
+        # IPv6 classifications differ by Python version. A global outer address must still be checked.
+        for ip in ("64:ff9b::a00:1", "::a00:1", "::ffff:a00:1", "2002:a00:1::",
+                   "2001:0:808:808:0:ffff:f5ff:fffe", "2001:0:a00:1:0:ffff:f7f7:f7f7",
+                   "ff0e::1", "64:ff9b::808:808"):
+            dns = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (ip, 443, 0, 0))]
+            with self.subTest(ip=ip), mock.patch.object(egress.socket, "getaddrinfo", return_value=dns), \
+                    mock.patch.object(egress.ipaddress.IPv6Address, "is_global", True):
+                if ip == "64:ff9b::808:808":
+                    self.assertEqual(egress.public_address("example.com", 443), [ip])
+                else:
+                    with self.assertRaises(egress.Refused):
+                        egress.public_address("example.com", 443)
+                    with self.assertRaises(broker.BlockedAddress):   # the broker's own fetches: the same rule
+                        broker.resolve_public("example.com", 443)
+
 
 class SummaryTest(unittest.TestCase):
     def test_todays_hosts_and_refusals(self):

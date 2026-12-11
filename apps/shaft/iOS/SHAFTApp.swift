@@ -12,11 +12,13 @@ struct SHAFTApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AppTheme.storageKey) private var rawTheme = AppTheme.system.rawValue
 
+    @State private var pendingInvitation: ContactInvitationLink?
+
     private var meetingClient: APIClient? { delegate.meetingClient }
 
     var body: some Scene {
         WindowGroup {
-            IOSRoot(model: delegate.model, recorder: delegate.meetings)
+            IOSRoot(model: delegate.model, recorder: delegate.meetings, pendingInvitation: $pendingInvitation)
                 .environment(delegate.locationSharing)
                 .onChange(of: scenePhase, initial: true) {
                     updateMeetingUploads()
@@ -30,9 +32,24 @@ struct SHAFTApp: App {
                     delegate.locationSharing.updateSession()
                     delegate.watch.updateMailboxKey()
                 }
+                #if DEBUG
+                .task {
+                    if let link = ProcessInfo.processInfo.environment["SHAFT_DEV_CONTACT_LINK"] {
+                        pendingInvitation = ContactInvitationLink(link)
+                    }
+                }
+                #endif
                 .preferredColorScheme(AppTheme.stored(rawTheme).colorScheme)
                 // shaft://chat/<instance>: the chat a notification tap opens, from a link or a shortcut.
                 .onOpenURL { url in
+                    if url.scheme?.lowercased() == "shaft", url.host?.lowercased() == "invite" {
+                        if let link = ContactInvitationLink(url.absoluteString) { pendingInvitation = link }
+                        return
+                    }
+                    if AppLinks.opensContacts(url) {
+                        delegate.model.openContacts = true
+                        return
+                    }
                     let target = AppLinks.target(in: url)
                     delegate.model.notificationTapped(instance: target?.instance, cid: target?.cid)
                 }
@@ -176,7 +193,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
-        let instance = NotificationContent.approval(from: userInfo) == nil
+        let instance = NotificationContent.approval(from: userInfo) == nil && !NotificationContent.contacts(from: userInfo)
             ? NotificationContent.instance(from: userInfo) : nil
         let cid = NotificationContent.cid(from: userInfo)
         let model = model
@@ -204,6 +221,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let meeting = NotificationContent.meeting(from: userInfo)
         let reminder = NotificationContent.reminder(from: userInfo)
         let approval = NotificationContent.approval(from: userInfo)
+        let contacts = NotificationContent.contacts(from: userInfo)
         if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
             guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
             if let approval, response.notification.request.content.categoryIdentifier == ApprovalNotification.category,
@@ -222,8 +240,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             return
         }
         await MainActor.run {
-            model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
-                                     approval: approval)
+            if contacts {
+                model.openContacts = true
+            } else {
+                model.notificationTapped(instance: instance, cid: cid, meeting: meeting, reminder: reminder,
+                                         approval: approval)
+            }
         }
     }
 

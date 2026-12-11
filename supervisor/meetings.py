@@ -269,6 +269,36 @@ def counts() -> dict:
     return {"processing": processing, "unfiled": unfiled}
 
 
+_UNNAMED_CACHE: dict[str, tuple[tuple[int, int], int | None]] = {}
+"""Each meeting's (mtime, size) of transcript.json -> its voices without a name, as _COUNT_CACHE: a polled list stats
+the transcripts instead of parsing them."""
+
+
+def unnamed_speakers(metadata: dict) -> int | None:
+    """How many voices of the published transcript have no name, or None when there is no transcript to count in (or it
+    cannot be read: it must never fail the list). Read without the meeting lock: transcript.json is only ever replaced
+    whole. A read that a deletion overtakes may leave its small entry behind; meeting ids are never used again."""
+    if not is_published(metadata):
+        return None
+    meeting_id = metadata["id"]
+    path = _root() / meeting_id / "transcript.json"
+    try:
+        stat = path.stat()
+        key = (stat.st_mtime_ns, stat.st_size)
+        cached = _UNNAMED_CACHE.get(meeting_id)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        data = path.read_bytes()
+    except OSError:
+        return None  # Tried again at the next poll.
+    try:
+        count = sum(not speaker.get("name") for speaker in json.loads(data)["speakers"].values())
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        count = None
+    _UNNAMED_CACHE[meeting_id] = (key, count)
+    return count
+
+
 def _account_alias(alias, *, configured=True) -> str:
     from . import google
 
@@ -377,6 +407,7 @@ def _require_audio(folder: Path, metadata: dict) -> Path:
 def _delete_folder(folder: Path) -> None:
     with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".delete-") as trash:
         os.replace(folder, Path(trash) / folder.name)
+        _UNNAMED_CACHE.pop(folder.name, None)
 
 
 def upload_status(metadata: dict) -> dict:
@@ -755,7 +786,10 @@ def is_published(metadata: dict) -> bool:
 
 
 def has_transcript(metadata: dict) -> bool:
-    return is_published(metadata) and (_root() / metadata["id"] / "transcript.json").is_file()
+    try:
+        return is_published(metadata) and (_root() / metadata["id"] / "transcript.json").is_file()
+    except OSError:
+        return False
 
 
 def detail(meeting_id: str, page: int) -> dict:

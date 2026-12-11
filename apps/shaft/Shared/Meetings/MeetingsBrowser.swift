@@ -38,8 +38,9 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     @State private var deleting: [String]?
     /// The confirmation starts at Whole meeting, voices learned in them included: old meetings swept up by age.
     @State private var deletingWhole = false
-    /// The list's filter (the Mac's toolbar search field): on title, account and a meeting not ready's state.
+    /// The list's filter matches the title, account and status.
     @State private var filter = ""
+    @State private var showingIconLegend = false
     #if os(iOS)
     @State private var editMode: EditMode = .inactive
     #endif
@@ -84,6 +85,22 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                     }
                 }
             }
+            #if os(iOS)
+            // The toolbar menu closes after selection, so the browser owns the sheet.
+            .sheet(isPresented: $showingIconLegend) {
+                NavigationStack {
+                    ScrollView { iconLegend }
+                        .navigationTitle("What the Icons Mean")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { showingIconLegend = false }
+                            }
+                        }
+                }
+                .presentationDetents([.medium, .large])
+            }
+            #endif
             .task { await loadAccounts() }
             .task(id: refreshID) { await store.refresh() }
             .task(id: store.needsPolling) { await store.poll() }
@@ -165,7 +182,8 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         guard !query.isEmpty else { return store.meetings }
         return store.meetings.filter { meeting in
             [meeting.displayTitle, meeting.account ?? (meeting.needsAccount ? "Needs an account" : "Unfiled"),
-             meeting.state == "ready" ? "" : meeting.state]
+             meeting.state == "ready" ? "" : meeting.state, MeetingStatus(meeting)?.label ?? "",
+             voicesToName(meeting).map { "\(MeetingStatus.unnamedVoices.label) \($0)" } ?? ""]
                 .contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
@@ -287,11 +305,11 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         // Old meetings by age, done ones only: the same confirmation, starting at the whole meeting. Beside Refresh on
         // the Mac; in the toolbar's ⋯ menu on iPhone and iPad.
         #if os(macOS)
-        let oldPlacement = ToolbarItemPlacement.primaryAction
+        let placement = ToolbarItemPlacement.primaryAction
         #else
-        let oldPlacement = ToolbarItemPlacement.secondaryAction
+        let placement = ToolbarItemPlacement.secondaryAction
         #endif
-        ToolbarItem(placement: oldPlacement) {
+        ToolbarItem(placement: placement) {
             Menu {
                 ForEach(MeetingPresentation.deleteAges, id: \.label) { age in
                     let old = MeetingPresentation.olderThan(age, store.meetings)
@@ -304,6 +322,15 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             .menuOrder(.fixed)
             .help("Delete Old Meetings")
             .disabled(store.meetings.isEmpty || store.mutating)
+        }
+        ToolbarItem(placement: placement) {
+            Button("What the Icons Mean", systemImage: "questionmark.circle") { showingIconLegend = true }
+                #if os(macOS)
+                .help("What the Icons Mean")
+                .popover(isPresented: $showingIconLegend, arrowEdge: .bottom) {
+                    iconLegend.frame(width: 340)
+                }
+                #endif
         }
         #if os(iOS)
         ToolbarItem(placement: .primaryAction) {
@@ -398,7 +425,62 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             .padding(Design.Space.s12)
     }
 
+    private func voicesToName(_ meeting: Meeting) -> String? {
+        guard meeting.state == "ready", let count = meeting.unnamedSpeakers, count > 0 else { return nil }
+        return MeetingPresentation.voicesToName(count)
+    }
+
+    private func statusColor(_ status: MeetingStatus) -> Color {
+        switch status {
+        case .failed: .danger
+        case .needsAccount, .unnamedVoices: .warning
+        case .sending, .waiting, .transcribing: .textSecondary
+        case .ready: .textTertiary
+        }
+    }
+
+    private var iconLegend: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s12) {
+            ForEach(MeetingStatus.allCases, id: \.self) { status in
+                HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
+                    Image(systemName: status.symbol)
+                        .foregroundStyle(statusColor(status))
+                        .frame(width: Design.Space.s20)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: Design.Space.s4) {
+                        Text(status.label).font(.body.weight(.medium)).foregroundStyle(Color.textPrimary)
+                        Text(status.explanation).font(.caption).foregroundStyle(Color.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Design.Space.s16)
+    }
+
     private func meetingRow(_ meeting: Meeting) -> some View {
+        let voices = voicesToName(meeting)
+        return HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
+            // Keep the text aligned even when the server does not supply enough information for an icon.
+            Group {
+                if let status = MeetingStatus(meeting) {
+                    let label = voices.map { "\(status.label), \($0)" } ?? status.label
+                    Image(systemName: status.symbol)
+                        .foregroundStyle(statusColor(status))
+                        .help(label)
+                        .accessibilityLabel(label)
+                } else {
+                    Color.clear.frame(height: 0).accessibilityHidden(true)
+                }
+            }
+            .frame(width: Design.Space.s20)
+            meetingRowText(meeting, voices: voices)
+        }
+        .padding(.vertical, Design.Space.s4)
+    }
+
+    private func meetingRowText(_ meeting: Meeting, voices: String?) -> some View {
         let color: Color = switch meeting.state {
         case "failed": .danger
         case "ready": .brand
@@ -411,12 +493,6 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         let ready = meeting.state == "ready"
         return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
-                if meeting.state == "failed" {
-                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.danger)
-                } else if !ready {
-                    Image(systemName: "hourglass").foregroundStyle(Color.textSecondary)
-                        .accessibilityLabel(meetingStateLabel(meeting))
-                }
                 Text(meeting.displayTitle)
                     .font(.body.weight(.medium))
                     .foregroundStyle(Color.textPrimary)
@@ -434,12 +510,10 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 } else if let account = meeting.account {
                     Text(account).foregroundStyle(Color.textSecondary)
                 } else if meeting.needsAccount {
-                    HStack(spacing: Design.Space.s4) {
-                        Image(systemName: "tray.and.arrow.down")
-                            .accessibilityHidden(true)
-                        Text("Needs an account")
-                    }
-                    .foregroundStyle(Color.brand)
+                    Text("Needs an account").foregroundStyle(Color.warning)
+                }
+                if let voices {
+                    Text(voices).foregroundStyle(Color.warning)
                 }
                 if meeting.account == nil, meeting.accountSuggestion != nil {
                     Circle().fill(Color.brand).frame(width: 6, height: 6)
@@ -455,6 +529,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                     Text(MeetingPresentation.duration(ended.timeIntervalSince(meeting.started)))
                         .monospacedDigit()
                         .foregroundStyle(Color.textSecondary)
+                        .fixedSize()
                 }
             }
             .font(.caption)
@@ -463,7 +538,6 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 Text(error).font(.caption).foregroundStyle(Color.danger).lineLimit(2)
             }
         }
-        .padding(.vertical, Design.Space.s4)
     }
 }
 

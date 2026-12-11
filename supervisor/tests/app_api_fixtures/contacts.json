@@ -1,0 +1,361 @@
+{
+  "ready": true,
+  "setting_up": false,
+  "problem": null,
+  "can_invite": true,
+  "mailbox": "https://mailbox.example",
+  "stopped": false,
+  "contacts": [
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "0000000000000001",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "invited",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        },
+        {
+          "id": "89abcdef",
+          "name": "Example documents",
+          "note": "",
+          "on": true,
+          "documents": [
+            {
+              "path": "current.md",
+              "follow": true,
+              "shared_at": "2026-12-10T10:00:00+01:00",
+              "state": "current"
+            },
+            {
+              "path": "changed.md",
+              "follow": false,
+              "shared_at": "2026-12-10T10:00:00+01:00",
+              "state": "changed"
+            },
+            {
+              "path": "missing.md",
+              "follow": false,
+              "shared_at": "2026-12-10T10:00:00+01:00",
+              "state": "missing"
+            }
+          ]
+        }
+      ],
+      "state": "invited",
+      "code": null,
+      "invite": "https://mailbox.example/i#eyJ2IjoxLCJyIjoiaHR0cHM6Ly9tYWlsYm94LmV4YW1wbGUiLCJjIjoiQUFBQUFBQUFBQUVBQUFBQUFBQUFBQUFBQUFBQUFBQUEiLCJ0IjoiQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImsiOiJBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBIn0",
+      "reason": null,
+      "expires_at": "2026-12-11T10:00:00+01:00"
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "0000000000000002",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "accepted",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "joining",
+      "code": null,
+      "invite": null,
+      "reason": null,
+      "expires_at": null
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "0000000000000003",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "invited",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "compare",
+      "code": "922774",
+      "invite": null,
+      "reason": null,
+      "expires_at": null
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "0000000000000004",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "accepted",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "waiting",
+      "code": "922774",
+      "invite": null,
+      "reason": null,
+      "expires_at": null
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "0000000000000005",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "invited",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "active",
+      "code": null,
+      "invite": null,
+      "reason": null,
+      "expires_at": null
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "0000000000000006",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "accepted",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "blocked",
+      "code": null,
+      "invite": null,
+      "reason": null,
+      "expires_at": null
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "0000000000000007",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "accepted",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "ended",
+      "code": null,
+      "invite": null,
+      "reason": "expired",
+      "expires_at": null
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "0000000000000008",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "accepted",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "ended",
+      "code": null,
+      "invite": null,
+      "reason": "used",
+      "expires_at": null
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "0000000000000009",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "accepted",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "ended",
+      "code": null,
+      "invite": null,
+      "reason": "declined",
+      "expires_at": null
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "000000000000000a",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "accepted",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "ended",
+      "code": null,
+      "invite": null,
+      "reason": "changed",
+      "expires_at": null
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "000000000000000b",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "accepted",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "ended",
+      "code": null,
+      "invite": null,
+      "reason": "restored",
+      "expires_at": null
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "000000000000000c",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "accepted",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "ended",
+      "code": null,
+      "invite": null,
+      "reason": "removed",
+      "expires_at": null
+    },
+    {
+      "level": "approve",
+      "waiting": 0,
+      "last_at": null,
+      "id": "000000000000000d",
+      "name": "Example contact",
+      "instance": "example",
+      "side": "accepted",
+      "mailbox": "https://mailbox.example",
+      "created_at": "2026-12-10T10:00:00+01:00",
+      "topics": [
+        {
+          "id": "01234567",
+          "name": "Example topic",
+          "note": "Example note",
+          "on": true,
+          "documents": []
+        }
+      ],
+      "state": "ended",
+      "code": null,
+      "invite": null,
+      "reason": "lost",
+      "expires_at": null
+    }
+  ]
+}

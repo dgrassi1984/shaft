@@ -5,7 +5,7 @@ import SwiftUI
 /// and on a wide iPad; on an iPhone, and in the iPad's sheet, the same list pushes each pane, as the system's Settings
 /// app does. Before pairing it holds General and Appearance only.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, appearance, notifications, meetings, instances, server, supervisor, serverKeys, device, location
+    case general, appearance, notifications, meetings, instances, server, supervisor, serverKeys, device, location, contacts
 
     var id: String { rawValue }
 
@@ -24,6 +24,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: "Server keys"
         case .device: "This device"
         case .location: "Location"
+        case .contacts: "Contacts"
         }
     }
 
@@ -40,6 +41,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: String(localized: "Server keys")
         case .device: String(localized: "This device")
         case .location: String(localized: "Location")
+        case .contacts: String(localized: "Contacts")
         }
     }
 
@@ -55,6 +57,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: "key.fill"
         case .device: "laptopcomputer.and.iphone"
         case .location: "location.fill"
+        case .contacts: "person.crop.rectangle.stack.fill"
         }
     }
 
@@ -71,6 +74,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: .yellow
         case .device: .indigo
         case .location: .blue
+        case .contacts: .indigo
         }
     }
 
@@ -91,6 +95,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .serverKeys: ["keys", "token", "env", "api key", "secret"]
         case .device: ["pairing", "unpair", "forget", "name", "demo", "leave"]
         case .location: ["share", "permission", "places", "gps"]
+        case .contacts: ["invite", "pair", "mailbox", "compare", "block"]
         }
     }
 
@@ -229,6 +234,10 @@ struct SettingsView: View {
                 #endif
             case .device: if let session { DevicePane(session: session) }
             case .location: if session?.isPaired == true, session?.isDemo == false { LocationSettingsPane() }
+            case .contacts:
+                if let session, let store = session.store {
+                    ContactsSettingsPane(instances: store, isDemo: session.isDemo).id(ObjectIdentifier(store))
+                }
             }
         }
         .navigationTitle(pane.name)
