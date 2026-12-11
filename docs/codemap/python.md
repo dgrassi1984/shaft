@@ -246,7 +246,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_driven_bound.py` | `BoundDriven` | — |
 | `supervisor/tests/test_egress.py` | `Upstream`, `PublicAddressTest`, `SummaryTest`, `ProxyTest`, `SandboxedRunTest`, `ReplayEgressTest`, `AddressFallbackTest` | `pretend_public` |
 | `supervisor/tests/test_embed_memory.py` | `EmbedCacheBoundTest` | — |
-| `supervisor/tests/test_episode_parse_once.py` | `EpisodeParseOnceTest` | — |
+| `supervisor/tests/test_episode_parse_once.py` | `EpisodeParseOnceTest`, `WordSearchTest` | — |
 | `supervisor/tests/test_event_threads.py` | `Base`, `RelevanceTest`, `SyncTest`, `TidyTest`, `OrderTest`, `MeetingTest`, `SwitchTest`, `QuietTest`, `ReviewFixesTest` | `event` |
 | `supervisor/tests/test_exam_isolation.py` | `Case`, `ExamFolderTest`, `NoProcessOutlivesItsItemTest` | `alive`, `tree` |
 | `supervisor/tests/test_families.py` | `FamiliesTest` | — |
@@ -290,7 +290,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_ledger.py` | `LedgerTest` | `whole_file` |
 | `supervisor/tests/test_ledger_mirror.py` | `LedgerMirrorTest`, `WithinARunTest` | — |
 | `supervisor/tests/test_limits.py` | `LimitsTest` | — |
-| `supervisor/tests/test_listen.py` | `FakeEngines`, `ListenTest`, `ListenRouteTest`, `LanguageRetryTest`, `ProgressTest`, `ConversationTest`, `AttributionTest`, `HintsTest`, `CalendarTitleTest`, `ListenSetupTest`, `DecodingLoopTest` | `spoken`, `segment`, `caf_chunk`, `mac_ima4_caf` |
+| `supervisor/tests/test_listen.py` | `FakeEngines`, `ListenTest`, `ListenRouteTest`, `LanguageRetryTest`, `EngineCacheTest`, `ProgressTest`, `ConversationTest`, `AttributionTest`, `HintsTest`, `CalendarTitleTest`, `ListenSetupTest`, `DecodingLoopTest` | `spoken`, `segment`, `caf_chunk`, `mac_ima4_caf` |
 | `supervisor/tests/test_listen_progress.py` | `ProgressETATest` | — |
 | `supervisor/tests/test_live_goal_choice.py` | `LiveGoalChoiceTest` | — |
 | `supervisor/tests/test_live_llm_failure_template.py` | `LiveModelFailureTest` | — |
