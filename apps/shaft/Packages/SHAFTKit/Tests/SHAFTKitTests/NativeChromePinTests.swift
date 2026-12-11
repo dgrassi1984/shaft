@@ -399,8 +399,7 @@ struct NativeChromePinTests {
         #expect(feed.contains("if let pill = end.pill {"))
         #expect(!feed.contains(".onChange(of: pill"))
         #expect(!feed.contains(".onChange(of: end"))
-        #expect(feed.contains("let distance = Self.distance(context.geometry)"))
-        #expect(feed.contains("case .idle, .decelerating: if end.released(at: distance) { stickToBottom() }"))
+        #expect(feed.contains("case .idle, .decelerating: if end.released(at: Self.distance(context.geometry)) { stickToBottom() }"))
         #expect(feed.contains(".task(id: landings) { await land() }"))
         // At an estimated end nothing is drawn (iPhone Simulator, 2026-12-11): the end alone is not a landing.
         #expect(feed.contains("let there = hear() == .atEnd && lastOnScreen == rows.last?.id"))

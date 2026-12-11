@@ -30,6 +30,8 @@ struct FeedView: View {
     /// The last row whose end is on screen: at the feed's end it must be the last one, else the lazy feed is at an
     /// estimated end where nothing is built (a blank chat).
     @State private var lastOnScreen: String?
+    /// Landings made for a feed that drew nothing at its end, since its last row was last on screen.
+    @State private var rescues = 0
     /// "Show the N earlier messages" was tapped: land on the first of them once they are there.
     @State private var toTop = false
 
@@ -39,6 +41,7 @@ struct FeedView: View {
 
     /// The foot of the feed: its end is the feed's end.
     private static let bottomID = "feed-bottom"
+    private static let log = Logger(subsystem: "SHAFT", category: "Feed")
 
     var body: some View {
         let newest = FeedRows.newestKey(feed)
@@ -102,11 +105,10 @@ struct FeedView: View {
             if end.follows { stickToBottom() }
         }
         .onScrollPhaseChange { _, phase, context in
-            let distance = Self.distance(context.geometry)
             switch phase {
-            case .tracking: end.moving(touched: true, at: distance)
-            case .interacting: end.moving(touched: false, at: distance)
-            case .idle, .decelerating: if end.released(at: distance) { stickToBottom() }
+            case .tracking: end.moving(touched: true)
+            case .interacting: end.moving(touched: false)
+            case .idle, .decelerating: if end.released(at: Self.distance(context.geometry)) { stickToBottom() }
             default: end.animating()
             }
         }
@@ -139,6 +141,15 @@ struct FeedView: View {
             landings += 1
         }
         .task(id: landings) { await land() }
+        .task(id: stranded) {
+            guard stranded else { return }
+            try? await Task.sleep(for: .milliseconds(300))      // a row being measured shows in a frame or two
+            guard !Task.isCancelled, stranded, rescues < 3 else { return }
+            rescues += 1
+            end.jumped()
+            landings += 1
+        }
+        .onChange(of: lastOnScreen) { _, row in if row != nil { rescues = 0 } }
         // The pill is read from `end` here, never copied to the chat screen: a copy made with `onChange` missed an update
         // and stayed over the last lines (`FeedEnd`).
         .feedEdges(pillVisible: end.pill != nil) {
@@ -161,6 +172,12 @@ struct FeedView: View {
         FeedEnd.Distance(geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
     }
 
+    /// Following its end with the last row not on screen: the lazy feed lies where it has built nothing and is blank. A
+    /// resize or a panel opening can leave it there, with no move under way to see through.
+    private var stranded: Bool {
+        end.follows && !end.landing && lastOnScreen != rows.last?.id && !rows.isEmpty
+    }
+
     /// Sees a move to the end through. The lazy feed places its foot by estimated heights: rows measured on arrival can
     /// leave the feed short of its end with nothing more to report, a paragraph hidden below and no pill to say so, or past
     /// its last row, where it draws nothing.
@@ -172,24 +189,37 @@ struct FeedView: View {
             return distance
         }
         var rests = 0
+        var moves = 0
         try? await Task.sleep(for: .milliseconds(300))       // the jump's animation
         for _ in 0..<40 where rests < 3 {
             guard !Task.isCancelled, move == landings, end.landing else { return }
             let there = hear() == .atEnd && lastOnScreen == rows.last?.id
-            // Also on first getting there: "at the end" allows for some points, and the last line could rest in the fade.
-            if !there || rests == 0 { stickToBottom() }
+            if !there {
+                moves += 1
+                // The foot can lie past rows the feed has not built, and going to it again changes nothing. The last row
+                // is built to be gone to; the foot is then right below it.
+                if moves.isMultiple(of: 3), let last = rows.last?.id { stick(to: last) } else { stickToBottom() }
+            } else if rests == 0 {
+                // "At the end" allows for some points, and the last line could rest in the fade.
+                stickToBottom()
+            }
             rests = there ? rests + 1 : 0
             try? await Task.sleep(for: .milliseconds(50))
         }
         guard !Task.isCancelled, move == landings, end.landing else { return }
         _ = hear()
         end.landed()
+        if rests < 3 || moves > 5 {
+            Self.log.notice("feed \(rests < 3 ? "did not land" : "landed", privacy: .public) after \(moves) moves")
+        }
     }
 
-    private func stickToBottom() {
+    private func stickToBottom() { stick(to: Self.bottomID) }
+
+    private func stick(to id: String) {
         var transaction = Transaction()
         transaction.disablesAnimations = true
-        withTransaction(transaction) { position.scrollTo(id: Self.bottomID, anchor: .bottom) }
+        withTransaction(transaction) { position.scrollTo(id: id, anchor: .bottom) }
     }
 }
 

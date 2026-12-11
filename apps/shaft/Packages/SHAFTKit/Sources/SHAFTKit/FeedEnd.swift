@@ -48,21 +48,21 @@ public struct FeedEnd: Equatable, Sendable {
     }
 
     /// The reader began to move the feed (`touched`: a finger is down, not moving yet).
-    public mutating func moving(touched: Bool, at new: Distance) {
-        distance = new
+    public mutating func moving(touched: Bool) {
         interacting = true
         landing = false
         if !touched { pinned = false }
     }
 
-    /// The reader let go or the feed came to rest, `new` from its end as measured now: a band reported earlier may be
-    /// one that SwiftUI skipped an update of. True when the feed should go to its end: a jump there came to rest short
-    /// of it, since the feed grew (or its rows were measured) on the way.
+    /// The reader let go or the feed came to rest, `new` from its end as measured now, which holds over the band
+    /// reported: SwiftUI may have skipped a report. Except for a feed still pinned, which no reader moved: it can
+    /// rest while a reply grows or its rows are being measured, and unpinned there it would stop following its end.
+    /// True when the feed should go to its end: a move there came to rest short of it.
     public mutating func released(at new: Distance) -> Bool {
         let short = landing && new != .atEnd
         interacting = false
-        distance = new
-        pinned = new == .atEnd || short
+        if new == .atEnd || !pinned { distance = new }
+        pinned = distance == .atEnd || short
         if pinned { newBelow = false }
         return short
     }

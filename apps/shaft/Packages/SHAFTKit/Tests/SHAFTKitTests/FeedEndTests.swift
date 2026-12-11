@@ -6,7 +6,7 @@ struct FeedEndTests {
     /// Scrolled up, with a reply that landed below.
     private func readingAbove() -> FeedEnd {
         var end = FeedEnd()
-        end.moving(touched: false, at: .near)
+        end.moving(touched: false)
         end.measured(.far)
         _ = end.released(at: .far)
         #expect(end.pill == .latest)
@@ -25,7 +25,7 @@ struct FeedEndTests {
 
     @Test func reachingTheEndClearsThePillAndPins() {
         var end = readingAbove()
-        end.moving(touched: false, at: .far)
+        end.moving(touched: false)
         end.measured(.atEnd)
         #expect(end.pill == nil)
         _ = end.released(at: .atEnd)
@@ -36,9 +36,26 @@ struct FeedEndTests {
     /// skipped an update that came several times in one frame; coming to rest measures again, so a skipped band heals.
     @Test func restingAtTheEndClearsThePillWhenTheBandChangeWasSkipped() {
         var end = readingAbove()
-        end.moving(touched: false, at: .far)       // no `measured(.atEnd)` follows: skipped
+        end.moving(touched: false)       // no `measured(.atEnd)` follows: skipped
         _ = end.released(at: .atEnd)
         #expect(end.pill == nil && end.pinned)
+    }
+
+    @Test func aReaderWhoLetsGoAwayFromTheEndIsNotPulledBackByASkippedReport() {
+        var end = FeedEnd()
+        end.moving(touched: false)                 // no `measured(.far)` follows: skipped
+        let goes = end.released(at: .far)
+        #expect(!goes && !end.pinned && end.pill == .latest)
+    }
+
+    /// A feed at rest whose reply grew in the same frame measures away from its end before it is moved there.
+    @Test func aRestWhileRowsAreMeasuredKeepsThePin() {
+        var end = FeedEnd()
+        let goes = end.released(at: .near)
+        #expect(!goes && end.follows)
+        end.measured(.far)                         // reported away from the end: scrolled there by a key
+        _ = end.released(at: .far)
+        #expect(!end.pinned)
     }
 
     /// The same bug: a tap on the pill did nothing, as nothing changed in the feed's own state.
@@ -85,7 +102,7 @@ struct FeedEndTests {
     @Test func aReaderWhoCatchesTheJumpKeepsTheirPlace() {
         var end = readingAbove()
         end.jumped()
-        end.moving(touched: false, at: .far)
+        end.moving(touched: false)
         let goesOn = end.released(at: .far)
         #expect(!goesOn && !end.pinned && !end.landing && end.pill == .latest)
     }
@@ -101,11 +118,11 @@ struct FeedEndTests {
 
     @Test func theFeedDoesNotFollowUnderAFinger() {
         var end = FeedEnd()
-        end.moving(touched: true, at: .atEnd)
+        end.moving(touched: true)
         #expect(end.pinned && !end.follows)
         let moves = end.arrived()                  // a reply that lands under a resting finger
         #expect(!moves && !end.landing && end.newBelow)
-        end.moving(touched: false, at: .atEnd)
+        end.moving(touched: false)
         end.measured(.atEnd)
         #expect(!end.follows)
     }
