@@ -371,6 +371,8 @@ def take_notices(name):
 def put_back_notices(name, taken):
     for slug, changes in taken.items():
         with lock(name, slug):
+            if "deleted" not in changes and deck.artifacts.summary(name, slug) is None:
+                continue                          # deleted since, and the instance may have heard: its edits are moot
             path = _notice_path(name, slug)
             _write(path, json.dumps(_merge(changes, _json(path, {}))).encode())
 

@@ -506,6 +506,8 @@ async function click(href, popout = "", blocked = false) {
         self.assertEqual(doc_comments.open_counts("wisp"), {})
         self.assertEqual(doc_comments.waiting("wisp"), "")
         self.assertEqual(doc_comments.take_notices("wisp"), [])
+        late = {"pid": "p-" + "9" * 16, "doc": target, "sha": "old", "text": "Too late", "send": ""}
+        self.error(self.api("/app/v1/docs/wisp/comment", "POST", late), 409, "refused")     # still open elsewhere
         self.assertEqual((self.inst / "wisp/notes/artifact-comments/board.md").read_text(),
                          "# Comments on notes/artifacts/board/\n")
         self.assertNotIn(("wisp", "board"), artifacts._cache)

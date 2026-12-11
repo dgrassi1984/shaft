@@ -8,7 +8,6 @@ public final class ArtifactsStore: CommentWriting {
     public private(set) var deckState: DeckState?
     public private(set) var deckHTMLVersion: String?
     public private(set) var error: APIError?
-    public private(set) var openArtifactMissing = false
     /// Why what shows may be out of date: a refresh that failed, or the open artifact gone from the list. Never
     /// silent: the open page stays, with this above it.
     public private(set) var stale: String?
@@ -88,7 +87,6 @@ public final class ArtifactsStore: CommentWriting {
             deckHTMLVersion = nil
             error = nil
             stale = nil
-            openArtifactMissing = false
         } else if let loadTask {
             await loadTask.value
             return
@@ -169,14 +167,12 @@ public final class ArtifactsStore: CommentWriting {
         if open != page { open = page }
         error = nil
         stale = nil
-        openArtifactMissing = false
     }
 
     public func close() {
         generation += 1
         pending = nil
         stale = nil
-        openArtifactMissing = false
         requestedSlug = nil
         open = nil
         deckState = nil
@@ -214,12 +210,10 @@ public final class ArtifactsStore: CommentWriting {
         }
         guard turn == generation, loadTask == nil, let slug = requestedSlug else { return }
         guard let entry = list?.artifacts.first(where: { $0.slug == slug }) else {
-            openArtifactMissing = true
             stale = open == nil ? "This artifact is not there any more."
                 : "This artifact is not there any more: what shows is its last version."
             return
         }
-        openArtifactMissing = false
         guard let page = open else {
             await load(slug)
             return
@@ -269,9 +263,7 @@ public final class ArtifactsStore: CommentWriting {
     }
 
     private func writeDeck(slug: String, action: () async throws -> DeckState) async throws -> DeckState {
-        guard open?.slug == slug, open?.kind == "deck", !openArtifactMissing, !deckWriteInFlight else {
-            throw CancellationError()
-        }
+        guard open?.slug == slug, open?.kind == "deck", !deckWriteInFlight else { throw CancellationError() }
         deckWriteInFlight = true
         listWriteRevision += 1
         generation += 1

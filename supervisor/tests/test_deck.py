@@ -427,6 +427,14 @@ class DeckTest(test_app_api.AppTest):
         deck_history.put_back_notices("wisp", both)
         self.assertEqual(deck_history.take_notices("wisp")[0], notices)
 
+    def test_edits_put_back_after_the_deletion_was_heard_are_dropped(self):
+        deck.edit("wisp", "show", self.edit_one('<section id="one">Old edit</section>'))
+        _, edits = deck_history.take_notices("wisp")        # a reply that then fails
+        artifacts.delete("wisp", "show")
+        self.assertEqual(len(deck_history.take_notices("wisp")[0]), 1)
+        deck_history.put_back_notices("wisp", edits)
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+
     def test_history_retains_versions_and_blobs_and_can_restore_slide_or_deck(self):
         first = deck.state("wisp", "show")
         self.write("images/a.png", "new image")

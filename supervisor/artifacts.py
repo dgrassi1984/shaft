@@ -221,6 +221,11 @@ def delete(name: str, slug: str) -> dict:
                     deck_history.log_error(f"{name}: could not remove renamed {target}: {e}")
             finally:
                 os.close(fd)
+            # Before the notice: a message that carries it never asks for answers to the artifact's comments
+            try:
+                doc_comments.close_threads(name, target)
+            except (Exception, SystemExit) as e:
+                deck_history.log_error(f"{name}: could not close comments on {target}: {e}")
             try:
                 deck_history.deleted(name, slug, title)
             except (Exception, SystemExit) as e:
@@ -231,10 +236,6 @@ def delete(name: str, slug: str) -> dict:
         order.set_pin(name, slug, False)
     except (Exception, SystemExit) as e:
         deck_history.log_error(f"{name}: could not forget the pin for {target}: {e}")
-    try:
-        doc_comments.close_threads(name, target)
-    except (Exception, SystemExit) as e:
-        deck_history.log_error(f"{name}: could not close comments on {target}: {e}")
     _cache.pop((name, slug), None)
     deck_history.log_error(f"{name}: {target} deleted by the operator")
     return {"slug": slug, "title": title}

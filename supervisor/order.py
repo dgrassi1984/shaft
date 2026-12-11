@@ -296,9 +296,9 @@ def set_pin(name: str, slug: str, on: bool) -> dict:
     of instances that no longer exist are dropped as the list is written."""
     from . import artifacts
     pid = _pin_id(name, slug)
-    if on and artifacts.summary(name, slug) is None:
-        raise Missing(f"{name} has no artifact {slug}.")
-    with _lock:
+    with _lock:                                 # looked for under the lock: a pin never outlives artifacts.delete
+        if on and artifacts.summary(name, slug) is None:
+            raise Missing(f"{name} has no artifact {slug}.")
         path = _pins_path()
         data = _read(path)
         names = set(core.instance_names())

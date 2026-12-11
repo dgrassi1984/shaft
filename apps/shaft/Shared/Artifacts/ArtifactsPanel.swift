@@ -743,7 +743,7 @@ struct ArtifactPageView: View {
         }
     }
 
-    private var canEdit: Bool { versionsSupported && !readOnly && !presenting && !artifacts.openArtifactMissing }
+    private var canEdit: Bool { versionsSupported && !readOnly && !presenting }
 
     private func flushInBackground() {
         guard let bridge = deck?.bridge else { return }

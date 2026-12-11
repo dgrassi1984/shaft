@@ -185,6 +185,10 @@ def add_thread(name: str, pid: str, doc: str, anchor: dict | None, sha: str, tex
         doc = _rel(doc)
         anchor = _anchor(anchor, doc)
         _text(text)
+        if is_artifact(doc):
+            from . import artifacts
+            if artifacts.summary(name, ARTIFACT.fullmatch(doc)[1]) is None:      # a page still open elsewhere
+                raise Refused(f"{doc} is not there (any more)")
         return _new(store, pid, doc, anchor, sha, text, by)
 
 
