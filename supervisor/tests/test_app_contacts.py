@@ -1,8 +1,7 @@
 """Contacts app contract and polling, with real link state and a mailbox in process."""
-from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import fcntl
 import io
-from itertools import chain, repeat
 import json
 import os
 from pathlib import Path
@@ -15,7 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import DEFAULT, patch
+from unittest.mock import patch
 
 from supervisor import app_api, autonomy, contacts, contacts_link, contacts_setup, core, docs, watch, web
 from supervisor.__main__ import main
@@ -95,9 +94,22 @@ class ContactAppCase(unittest.TestCase):
         self.assertTrue(reply["message"])
         return reply["message"]
 
-    def busy_snapshot(self):
-        return patch.object(contacts, "_snapshots", wraps=contacts._snapshots,
-                            side_effect=chain((None,), repeat(DEFAULT)))
+    @contextmanager
+    def locked_database(self, release=None):
+        """Hold the link database as a WAL recovery does, so even a reader is refused; for `release` seconds, or throughout."""
+        db = sqlite3.connect(contacts._dir() / "links.db", isolation_level=None, check_same_thread=False)
+        timer = threading.Timer(release, db.close) if release else None
+        try:
+            db.execute("PRAGMA locking_mode=EXCLUSIVE")
+            db.execute("BEGIN EXCLUSIVE")
+            db.execute("COMMIT")
+            if timer:
+                timer.start()
+            yield
+        finally:
+            if timer:
+                timer.join()
+            db.close()
 
     def seed(self, state, *, ident="0123456789abcdef", side="invited", pairing=None, reason=None, blocked=False,
              channel=None):
@@ -188,9 +200,45 @@ class Routes(ContactAppCase):
 
     def test_block_retries_a_busy_snapshot(self):
         ident = self.seed("active")
-        with self.busy_snapshot():
+        with self.locked_database(release=0.2):
             row = self.request_json(f"/{ident}/block", {})["contact"]
         self.assertEqual(row["state"], "blocked")
+
+    def test_a_wal_under_recovery_does_not_fail_the_listing(self):
+        """v0.149.0: two readers opening the file together got SQLITE_BUSY_RECOVERY, an extended code, and a 500."""
+        ident = self.seed("active")
+        self.request_json()
+        busy = sqlite3.OperationalError("database is locked")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY_RECOVERY
+        connect, refused = sqlite3.connect, []
+
+        def open_database(database, *args, **kwargs):
+            if "links.db?mode=ro" in str(database):
+                refused.append(database)
+                raise busy
+            return connect(database, *args, **kwargs)
+
+        with patch.object(contacts.sqlite3, "connect", side_effect=open_database):
+            rows = self.request_json()["contacts"]
+        self.assertTrue(refused)
+        self.assertEqual([(row["id"], row["state"]) for row in rows], [(ident, "active")])
+
+    def test_a_locked_database_is_never_read_as_ended(self):
+        ident = self.seed("active")
+        with self.locked_database():
+            self.assertEqual(self.request_json(status=409)["error"]["code"], "refused")   # nothing read yet
+        self.assertEqual(self.request_json()["contacts"][0]["state"], "active")
+        with self.locked_database():
+            self.assertEqual(self.request_json()["contacts"][0]["state"], "active")       # the last one read
+            with patch.object(contacts, "_step") as step, patch.object(core, "log") as log:
+                contacts._run_pass(interactive=False)
+            step.assert_not_called()
+            log.assert_not_called()
+            before = contacts._data()["contacts"][ident]
+            with patch.object(core, "log") as log:
+                contacts._step(before, NOW)
+            log.assert_not_called()
+            self.assertEqual(contacts._data()["contacts"][ident], before)
 
     def test_edit_block_stop_and_file_modes_through_cli(self):
         ident = self.seed("active")
@@ -599,7 +647,7 @@ class PairingRoutes(MailboxCase):
 
     def test_confirm_retries_a_busy_snapshot(self):
         ident, _ = self.seed_link(active=False)
-        with self.busy_snapshot():
+        with self.locked_database(release=0.2):
             row = self.request_json(f"/{ident}/confirm", {"same": True})["contact"]
         self.assertEqual(row["state"], "waiting")
 

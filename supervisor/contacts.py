@@ -130,18 +130,21 @@ def _link(guard=None, wait=0):
 
 
 def _snapshots():
-    """Read committed link state without its flock or a SQLite busy wait."""
+    """Read committed link state without its flock. Readers never wait for a writer in WAL: the short busy wait is for the
+    moment another process recovers or closes the WAL, when even a reader finds the file locked. A file still busy
+    after it is refused: read as empty, it would show every contact as ended."""
     path = _dir() / "links.db"
     try:
-        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
             db.row_factory = sqlite3.Row
             return {row["handle"]: row for row in db.execute("SELECT handle, channel, state, reason, pairing FROM channels")}
     except sqlite3.OperationalError as exc:
         # A writer can be between creating the file and committing the schema, or checkpointing WAL.
         if not path.exists() or str(exc) == "no such table: channels":
             return {}
-        if exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-            return None
+        # The code is extended (SQLITE_BUSY_RECOVERY); its low byte is the primary one.
+        if exc.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise Refused("Contacts state is busy. Try again.") from None
         raise
 
 
@@ -204,17 +207,18 @@ def listing():
 
     global _last_snapshot
     data = _listing_data()
-    snapshots = _snapshots()
     mailbox = _read(_dir() / "mailbox.json")
     setting_up = _setting_up()
     installed = not setting_up and ready()
     # A busy SQLite read is transient. Use the last snapshot for this web process rather than show false endings.
     directory = _dir()
-    if snapshots is None:
-        path, cached = _last_snapshot
-        snapshots = cached if path == directory else {}
-    else:
+    try:
+        snapshots = _snapshots()
         _last_snapshot = directory, snapshots
+    except Refused:
+        path, snapshots = _last_snapshot
+        if path != directory:
+            raise
     rows = []
     summaries = contacts_messages.summaries()
     for contact in data["contacts"].values():
@@ -437,7 +441,7 @@ def accept(data):
     fields = _fields(data)
     invitation = _invitation(data.get("link"))
     handle = "redeem:" + invitation["c"]
-    snapshots = _snapshots() or {}
+    snapshots = _snapshots()
     with _store() as store:
         row = next((item for item in store["contacts"].values() if item.get("handle") == handle), None)
         if row:
@@ -525,15 +529,7 @@ def confirm(ident, same):
 
 
 def _check_state(contact, states, message):
-    snapshots = _snapshots()
-    for _ in range(5):
-        if snapshots is not None:
-            break
-        time.sleep(0.02)
-        snapshots = _snapshots()
-    if snapshots is None:
-        raise Refused("Contacts state is busy. Try again.")
-    row = _row_for(snapshots, contact)
+    row = _row_for(_snapshots(), contact)
     if not row or _view(contact, row)["state"] not in states:
         raise Refused(message)
     return row["channel"]
@@ -573,7 +569,7 @@ def block(ident, blocked):
 def remove(ident):
     with _store() as data:
         contact = _contact(data, ident)
-        row = _row_for(_snapshots() or {}, contact)
+        row = _row_for(_snapshots(), contact)
         result = {**_view(contact, row), "state": "ended", "code": None, "invite": None, "reason": "removed"}
         contact.update(removing=True, next_poll=0, retry=0, topics=[])
         contact.pop("topics_request", None)
@@ -603,8 +599,10 @@ def _step(contact, now, *, read_messages=False):
     from . import contacts_messages
 
     ident = contact["id"]
-    snapshots = _snapshots() or {}
-    row = _row_for(snapshots, contact)
+    try:
+        row = _row_for(_snapshots(), contact)
+    except Refused:
+        return
     before = _view(contact, row)
     activity = False
     failed = False
@@ -633,8 +631,10 @@ def _step(contact, now, *, read_messages=False):
         return
     except (ContactsError, MailboxError, ValueError):
         failed = True
-    snapshots = _snapshots() or {}
-    after = _view(contact, _row_for(snapshots, contact))
+    try:
+        after = _view(contact, _row_for(_snapshots(), contact))
+    except Refused:
+        return
     activity = activity or (before["state"], before["reason"]) != (after["state"], after["reason"])
     if activity:
         _log(ident, after["state"])
@@ -679,7 +679,10 @@ def _run_pass(interactive):
                 contacts_topics.refresh(contact)
     if _setting_up() or not ready():
         return
-    snapshots = _snapshots() or {}
+    try:
+        snapshots = _snapshots()
+    except Refused:
+        return
     initial = _data()
     for ident, contact in initial["contacts"].items():
         now = time.time()
