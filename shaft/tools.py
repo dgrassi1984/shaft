@@ -387,26 +387,43 @@ class Toolbox:
         """A cut read says how much is left and the call that reads on: a plain cut at 6,000 characters read as
         the whole file (2026-10-31). The marker fits within MAX_RESULT_CHARS, so run() never cuts it off."""
         target = self._path(path)
-        seen = self._doc_digest(target)            # before the text: an edit landing between the two reads as unseen
-        text = target.read_text(errors="replace")
-        if seen:
-            self.docs_seen[str(target)] = seen
+        data = target.read_bytes()
         offset = int(offset)
+        if self._is_doc(target):
+            digest, key = hashlib.sha256(data).hexdigest(), str(target)
+            if offset == 0:
+                self.docs_seen[key] = digest
+            elif self.docs_seen.get(key, digest) != digest:   # two pages of two versions are no version at all
+                return f"ERROR: {path} changed since you read its start: read it again from offset 0."
+        text = data.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")   # as read_text
         offset = max(0, len(text) + offset if offset < 0 else offset)   # a negative offset reads the tail
         if len(text) - offset <= MAX_RESULT_CHARS:
             return text[offset:] or "(empty)"
         end = offset + MAX_RESULT_CHARS - READ_MARKER_ROOM
         return (text[offset:end] + f"\n[… {len(text) - end} more characters; read_file({path!r}, offset={end})]")
 
-    def _doc_digest(self, target: Path) -> str | None:
-        """The digest of a document the operator may edit too (notes/docs/); None for any other file."""
-        if not target.is_relative_to(self.root) or target.relative_to(self.root).parts[:2] != DOCS_DIR:
-            return None                                # a shared folder's file is outside my own
-        return hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else None
+    def _is_doc(self, target: Path) -> bool:
+        """A document the operator may edit too (notes/docs/)."""
+        return target.is_relative_to(self.root) and target.relative_to(self.root).parts[:2] == DOCS_DIR
 
-    def _doc_seen(self, target: Path) -> None:
-        if digest := self._doc_digest(target):
-            self.docs_seen[str(target)] = digest
+    def _doc_moved(self, target: Path, path: str) -> str | None:
+        """Why this document may not be rewritten now. I write it whole: from a copy older than the operator's last
+        edit, that edit was undone (2026-12-11)."""
+        key = str(target)
+        if not self._is_doc(target):
+            return None
+        if not target.is_file():
+            if self.docs_seen.pop(key, None):
+                return (f"ERROR: not written. {path} is gone since you read it: the operator may have deleted it. Write it "
+                        "again only if it should be there.")
+            return None
+        seen = self.docs_seen.get(key)
+        if seen == hashlib.sha256(target.read_bytes()).hexdigest():
+            return None
+        why = "changed since you last read it (the operator edits it too)" if seen else (
+            "may hold the operator's edits, and you have not read it in this run")
+        return (f"ERROR: not written. {path} {why}. Read it with read_file, put your change into the text as it is now, "
+                "and write it again.")
 
     def _t_write_file(self, path: str, content: str, replace: bool = False) -> str:
         target = self._path(path, for_write=True)
@@ -420,15 +437,12 @@ class Toolbox:
             return (f"ERROR: not written. {path} has {len(old)} lines and this write would drop {len(gone)} of "
                     f"them, e.g. {gone[0][:120]!r}. To add an entry, use append_file. To replace this record on "
                     f"purpose, call write_file again with replace=true.")
-        if gone and (now := self._doc_digest(target)) and (seen := self.docs_seen.get(str(target))) != now:
-            # I write a document whole: from a copy older than the operator's last edit, that edit was lost (2026-12-11).
-            why = "changed since you last read it (the operator edits it too)" if seen else (
-                "may hold the operator's edits, and you have not read it in this run")
-            return (f"ERROR: not written. {path} {why}. Read it with read_file, put your change into the text as it is "
-                    "now, and write it again.")
+        if moved := self._doc_moved(target, path):
+            return moved
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
-        self._doc_seen(target)
+        if self._is_doc(target):
+            self.docs_seen[str(target)] = hashlib.sha256(content.encode()).hexdigest()
         if not gone:
             return f"wrote {len(content)} chars to {path}"
         # I once rewrote a running record and silently dropped its earlier entries: say what went — and say
@@ -443,12 +457,13 @@ class Toolbox:
         target = self._path(path, for_write=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         before = target.read_text(errors="replace") if target.is_file() else ""
-        known = self.docs_seen.get(str(target)) == self._doc_digest(target)
+        known = self._is_doc(target) and (not target.exists() or self.docs_seen.get(str(target))
+                                          == hashlib.sha256(target.read_bytes()).hexdigest())
         sep = "" if not before or before.endswith("\n") else "\n"
         with target.open("a") as f:
             f.write(sep + content + ("" if content.endswith("\n") else "\n"))
         if known:
-            self._doc_seen(target)
+            self.docs_seen[str(target)] = hashlib.sha256(target.read_bytes()).hexdigest()
         return f"appended {len(content)} chars to {path}"
 
     def _shared_list(self) -> str:
