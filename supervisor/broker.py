@@ -1186,7 +1186,8 @@ class Broker:
         self.begun = False                      # the run asked for a model answer, or a tool but `record`, which only
                                                 # reads and which a sleep's preparation asks (runner._unbegun)
         self.counts: dict[str, int] = {}
-        self.threads_opened = 0                  # send_message's new_thread, this run
+        self.threads_opened = 0                  # send_message's new_thread, this run (a warm session: this reply)
+        self.thread_lock = threading.Lock()
         self.thread_reads: dict[str, tuple[int, str]] = {}   # thread id -> what read_thread saw (web_chat.thread_mark)
         self.channel = None
         self.channel_down: str | None = None
@@ -2006,19 +2007,21 @@ class Broker:
             thread, re_, where = self._conversation_target(conversation)   # refused before anything is checked or sent
             if new_thread:
                 self._new_thread_allowed(new_thread)
-            check, checked = self._check_orders(text, f"{stem}.md", stamp)   # refused here when it goes against one
+            seen = f"New thread titled: {new_thread}\n\n{text}" if new_thread else text     # the title is shown too
+            check, checked = self._check_orders(seen, f"{stem}.md", stamp)   # refused here when it goes against one
             if conversation:   # the orders check can take seconds: what the operator did in the thread meanwhile counts
                 thread, re_, where = self._conversation_target(conversation)
-            if new_thread:   # only now: a message refused by an order leaves no empty thread
-                thread, where = self._open_thread(new_thread), f" as the first message of the new thread «{new_thread}»"
-            thread_ids = f"; thread_ids {thread}" if new_thread else ""
-            if thread and not new_thread:
+            thread_ids = ""
+            if thread:
                 from . import web_chat
                 if chat := web_chat.load(thread):
                     talks = chat.get("talks") or []
                     thread_ids = "; thread_ids " + " ".join(dict.fromkeys([thread, conversation, *talks]))
             atts = self._store(self.project / ".supervisor" / "operator-inbox", f"attachments/{stem}", files)
             body = text.strip() + messages.attachment_lines(atts, "path")
+            if new_thread:   # just before its message: one refused or not stored leaves no empty thread
+                thread = self._open_thread(new_thread)
+                where, thread_ids = f" as the first message of the new thread «{new_thread}»", f"; thread_ids {thread}"
             held = self._deliver("operator", f"{stem}.md",
                                  f"From: {self.name}\nTo: operator\nKind: {kind}\nDate: {stamp:%Y-%m-%d %H:%M}\n\n{body}\n",
                                  kind, stamp, body, atts, urgent=urgent, thread=thread, re_=re_, choices=choices,
@@ -2277,8 +2280,10 @@ class Broker:
     def _open_thread(self, title: str) -> str:
         """The new thread's id. It counts as read: there is nothing in it but what this run writes."""
         from . import web_chat
-        chat = web_chat.open_by_instance(self.name, title, self._own_thread())
-        self.threads_opened += 1
+        with self.thread_lock:       # checked again: the orders check takes seconds, and calls can run side by side
+            self._new_thread_allowed(title)
+            chat = web_chat.open_by_instance(self.name, title, self._own_thread())
+            self.threads_opened += 1
         self.thread_reads[chat["id"]] = web_chat.thread_mark(chat, [])
         return chat["id"]
 

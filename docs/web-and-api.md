@@ -150,8 +150,9 @@ always ends with the operator's message: an answer routed in at or after it goes
 page) records `thread` too and shows there; one from From or for an ended thread stays in From.
 
 **A thread the instance opens.** `send_message(to="operator", new_thread="<title>")` opens a thread and puts the message
-in it as its first: it shows in the sidebar of every device and the push opens it. The broker writes the new chat file
-itself (`web_chat.open_by_instance`), after the standing-orders check, so a refused message leaves no thread. The file
+in it as its first: it shows in the sidebar of every device, and a web or app push opens it. The message follows the
+usual routing: it can wait for the digest, or go to Telegram, which has no threads. The broker writes the new chat file
+itself (`web_chat.open_by_instance`), after the standing-orders check of the title and text, so a refused message leaves no thread. The file
 records `opened_by` and, from a web conversation, `opened_from`: the thread's replies are told which thread it came from
 (`web_chat._opened_note`). The result gives the thread's id, which `card_pin` and a later `send_message` take as
 `conversation` in the same run without a read. A title already open is refused with that thread's id. A run opens at most

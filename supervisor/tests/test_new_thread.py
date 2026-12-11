@@ -89,6 +89,31 @@ class NewThreadTest(unittest.TestCase):
             self.assertFalse(self.open(b)["ok"])
         self.assertEqual((self.opened(), messages.history()), ([], []))
 
+    def test_the_orders_check_reads_the_title_too(self):
+        b = self.broker()
+        with mock.patch.object(b, "_check_orders", return_value=(None, "")) as check:
+            self.assertTrue(self.open(b)["ok"])
+        self.assertIn("The trip", check.call_args[0][0])
+        self.assertIn(TEXT, check.call_args[0][0])
+        self.assertEqual(messages.history()[0]["text"], TEXT)
+
+    def test_two_calls_side_by_side_open_one_thread_of_a_title(self):
+        import threading
+        b, both = self.broker(), threading.Barrier(2)
+        results = []
+
+        def check(*_):
+            both.wait(20)                       # both passed the first look before either opened
+            return None, ""
+        with mock.patch.object(b, "_check_orders", side_effect=check):
+            calls = [threading.Thread(target=lambda: results.append(self.open(b)["ok"])) for _ in range(2)]
+            for c in calls:
+                c.start()
+            for c in calls:
+                c.join(30)
+        self.assertEqual(sorted(results), [False, True])
+        self.assertEqual((len(self.opened()), len(messages.history())), (1, 1))
+
     def test_what_is_refused(self):
         b = self.broker()
         self.source()
