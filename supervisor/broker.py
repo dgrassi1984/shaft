@@ -2047,7 +2047,9 @@ class Broker:
                 else:
                     notice = (f"; its notification is held for the operator's digest at {due} ({reason}): "
                               "it is in his inbox now, and only urgent=true notifies him at once")
-            return (f"{delivery}; their reply, if any, will arrive in your inbox; message_file {stem}.md"
+            answer = "they can reply in it, as a conversation" if new_thread else \
+                "their reply, if any, will arrive in your inbox"
+            return (f"{delivery}; {answer}; message_file {stem}.md"
                     + thread_ids
                     + (f"; pushes to the operator today: {push['today']} of budget {push['budget']}" if push else "")
                     + notice
