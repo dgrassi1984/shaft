@@ -1085,7 +1085,7 @@ def _artifacts(req: Request, n: str) -> Response:
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
         counts, revs = {}, {}
     pins = order.pinned(n)
-    return _json(200, {"dir": artifacts.DIR, "artifacts": [
+    return _json(200, {"dir": artifacts.DIR, "can_delete": True, "artifacts": [
         {"slug": a["slug"], "title": a["title"], "mtime": stamp(a["mtime"]), "bytes": a["bytes"],
          "version": a["version"], "problems": a["problems"], "kind": a["kind"],
          "open_comments": counts.get(f"{artifacts.DIR}/{a['slug']}/", 0),
@@ -1112,6 +1112,23 @@ def _pin(req: Request, n: str) -> Response:
     except order.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
     return _json(200, {"pins": order.pins(_visible_names())})
+
+
+def _delete_artifact(req: Request, n: str) -> Response:
+    """§10.9.1: delete one artifact and return the sidebar's pins."""
+    from . import artifacts
+    slug = _str(_body(req), "slug")
+    if not artifacts.SLUG.fullmatch(slug):
+        raise Refusal(400, "bad_request", "Invalid artifact name: use one folder in notes/artifacts/.")
+    who = _who(req)
+    try:
+        deleted = artifacts.delete(n, slug)
+    except artifacts.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except artifacts.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    log(f"{who}: operator deleted {n}'s artifact {slug}")
+    return _json(200, {"said": f"{deleted['title']} deleted.", "pins": order.pins(_visible_names())})
 
 
 def _artifact_page(req: Request, n: str) -> Response:
@@ -2616,6 +2633,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/artifacts/{N}/deck/(?P<action>google)", {"GET": deck_route, "POST": deck_route}),
     (rf"/artifacts/{N}/deck/image", {"GET": lambda req, n: deck_data(n, req.query, image=True)}),
     (rf"/artifacts/{N}/pin", {"POST": _pin}),
+    (rf"/artifacts/{N}/delete", {"POST": _delete_artifact}),
     (r"/push/register", {"POST": _register, "DELETE": _unregister}),
     (r"/push/status", {"GET": _push_status}),
     (r"/push/latest", {"GET": _latest}),

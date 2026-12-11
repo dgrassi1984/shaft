@@ -765,6 +765,7 @@
       if (r.ok && form.dataset.after === "doc-deleted") {   // back to the folder it was in
         docsList(form.querySelector("input[name=path]").value.split("/").slice(0, -1).join("/"));
       }
+      if (r.ok && form.dataset.after === "artifact-deleted") artifactDeleted(form);
       if (r.ok && form.dataset.after === "comment-saved") refreshDocs();
       if (r.ok && mid && mid.value === sentMid) mid.value = "";               // sent: the next message gets an id of its own
       if (r.ok && shown) {                            // goes when the feed brings the turn as the server saved it —
@@ -2868,6 +2869,30 @@
   });
   function artifactChoiceKey(url) {
     return `shaft.drawer.artifact.${url.pathname}?${url.searchParams.get("id") || ""}`;
+  }
+
+  function artifactDeleted(form) {
+    const slug = form.querySelector("input[name=slug]").value;
+    const url = new URL(location.href);
+    const panel = document.getElementById("docs");
+    if (!panel) {
+      const frame = activeDeck();
+      if (frame?.dataset.artSlug === slug) frame.remove();
+      location.assign(url.pathname);
+      return;
+    }
+    const chosen = url.searchParams.get("art");
+    const showing = chosen === slug || chosen === "-";
+    try {
+      const key = artifactChoiceKey(url);
+      if (showing || localStorage.getItem(key) === slug) localStorage.removeItem(key);
+    } catch (e) { /* storage refused */ }
+    if (!showing) return;
+    // showDocs reads the picker before the refresh brings the next artifact.
+    panel.querySelector(".artpickrow")?.remove();
+    panel.querySelector("[data-art-comment]")?.remove();
+    panel.querySelector("[data-art-stage]")?.remove();
+    openArtifact("-", "", null);
   }
 
   function openArtifact(slug, thread, opener, slide = "") {

@@ -13,6 +13,10 @@ struct ArtifactsPanel: View {
     @Environment(InstancesStore.self) private var store
     @State private var path: [String] = []
     @State private var seen = ArtifactsSeen.shared
+    @State private var deleteTarget: ArtifactDeleteTarget?
+    @State private var deleting = false
+
+    private var canDelete: Bool { artifacts.list?.canDelete == true && !screen.archived }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -25,10 +29,25 @@ struct ArtifactsPanel: View {
                 .listRowSeparatorTint(Color.hairline)
                 .contextMenu {
                     if store.pinsSupported { PinButton(instance: screen.instance, entry: entry) }
+                    if canDelete {
+                        if store.pinsSupported { Divider() }
+                        Button(role: .destructive) {
+                            deleteTarget = ArtifactDeleteTarget(slug: entry.slug, title: entry.title)
+                        } label: { Label("Delete…", systemImage: "trash") }
+                        .disabled(deleting)
+                    }
                 }
                 #if os(iOS)
                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                     if store.pinsSupported { PinButton(instance: screen.instance, entry: entry).tint(Color.brand) }
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if canDelete {
+                        Button(role: .destructive) {
+                            deleteTarget = ArtifactDeleteTarget(slug: entry.slug, title: entry.title)
+                        } label: { Label("Delete", systemImage: "trash") }
+                        .disabled(deleting)
+                    }
                 }
                 #endif
             }
@@ -48,10 +67,17 @@ struct ArtifactsPanel: View {
                     ProgressView()
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if path.isEmpty, artifacts.list != nil, let error = artifacts.error {
+                    DocumentStatus(text: error.message, color: Color.danger)
+                }
+            }
+            .confirmArtifactDeletion($deleteTarget, instance: screen.instance, delete: confirmDelete)
             .refreshable { await artifacts.refresh() }
             .navigationTitle("Artifacts")
             .navigationDestination(for: String.self) { slug in
-                ArtifactDetail(slug: slug, artifacts: artifacts)
+                ArtifactDetail(slug: slug, artifacts: artifacts, canDelete: canDelete, deleting: deleting,
+                               confirmDelete: confirmDelete)
                     // NavigationStack reuses the destination when [A] becomes [B]. A new view starts the load, selection, and comments fresh.
                     .id(slug)
             }
@@ -77,6 +103,49 @@ struct ArtifactsPanel: View {
                 if let slug = artifacts.open?.slug { screen.clearDeckLooking(slug: slug) }
                 artifacts.close()
             }
+        }
+        #if os(macOS) && DEBUG
+        .onAppear { screen.devDeleteArtifact = delete }
+        .onDisappear { screen.devDeleteArtifact = nil }
+        #endif
+    }
+
+    private func confirmDelete(_ slug: String) {
+        Task { _ = await delete(slug) }
+    }
+
+    private func delete(_ slug: String) async -> Bool {
+        guard canDelete, !deleting else { return false }
+        deleting = true
+        defer { deleting = false }
+        let deck = path.last == slug ? screen.panelDeck : nil
+        guard await artifacts.delete(slug, updating: store) else { return false }
+        deck?.discardDeletedArtifact()
+        ThreadArtifacts.shared.forget(screen.instance, slug: slug)
+        seen.forget(screen.instance, slug: slug)
+        if screen.openArtifactRequest == slug { screen.openArtifactRequest = nil }
+        screen.clearDeckLooking(slug: slug)
+        if screen.shownArtifact == slug { screen.shownArtifact = nil }
+        if path.last == slug { path.removeAll() }
+        return true
+    }
+}
+
+private struct ArtifactDeleteTarget {
+    let slug: String
+    let title: String
+}
+
+private extension View {
+    func confirmArtifactDeletion(_ target: Binding<ArtifactDeleteTarget?>, instance: String,
+                                 delete: @escaping (String) -> Void) -> some View {
+        confirmationDialog("Delete “\(target.wrappedValue?.title ?? "")”?", isPresented: Binding(
+            get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } }
+        ), titleVisibility: .visible, presenting: target.wrappedValue) { artifact in
+            Button("Delete", role: .destructive) { delete(artifact.slug) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("It leaves every device and its open comments are closed. \(instance) hears of it with your next message or at its next cycle.")
         }
     }
 }
@@ -186,6 +255,9 @@ private struct ArtifactRow: View {
 private struct ArtifactDetail: View {
     let slug: String
     let artifacts: ArtifactsStore
+    let canDelete: Bool
+    let deleting: Bool
+    let confirmDelete: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
@@ -199,6 +271,7 @@ private struct ArtifactDetail: View {
     /// What is selected in the page now (its script reports it): Comment on the selection.
     @State private var selection: CommentAnchor?
     @State private var deck = DeckHost()
+    @State private var deleteTarget: ArtifactDeleteTarget?
     #if os(iOS)
     @State private var presenting = false
     #endif
@@ -220,13 +293,28 @@ private struct ArtifactDetail: View {
         }
     }
 
+    @ViewBuilder
+    private func actions(_ title: String) -> some View {
+        if canDelete {
+            Menu {
+                Button(role: .destructive) {
+                    deleteTarget = ArtifactDeleteTarget(slug: slug, title: title)
+                } label: { Label("Delete…", systemImage: "trash") }
+                .disabled(deleting)
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .accessibilityLabel("Artifact actions")
+        }
+    }
+
     var body: some View {
         let title = ArtifactPageView.title(of: slug, in: artifacts)
         VStack(spacing: 0) {
             ArtifactPageView(slug: slug, artifacts: artifacts, onSelection: { selection = $0 }, deck: deck,
                              onDeckMessage: { message in
                 deck.receive(message, present: presentDeck)
-                if case .view(let position, _) = message {
+                if case .view(let position, _) = message, artifacts.open?.slug == slug {
                     screen.updateDeckLooking(slug: slug, position: position)
                 }
             }, readOnly: screen.archived)
@@ -234,6 +322,7 @@ private struct ArtifactDetail: View {
         }
             .navigationTitle(title)
             .confirmDeckExit(deck)
+            .confirmArtifactDeletion($deleteTarget, instance: artifacts.instance, delete: confirmDelete)
             .onAppear { screen.panelDeck = deck }
             .onDisappear {
                 if screen.panelDeck === deck { screen.panelDeck = nil }
@@ -242,7 +331,8 @@ private struct ArtifactDetail: View {
             #if os(macOS)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .toolbar {
-                InspectorHeader(title: title, width: pageWidth, buttons: store.pinsSupported ? 2 : 1, menus: 0,
+                InspectorHeader(title: title, width: pageWidth, buttons: store.pinsSupported ? 2 : 1,
+                                menus: canDelete ? 1 : 0,
                                 symbol: "chevron.left", label: "Back", action: { deck.leave { dismiss() } }) {
                     pinControl(title)
                     Button {
@@ -251,6 +341,7 @@ private struct ArtifactDetail: View {
                     } label: { Image(systemName: "macwindow.badge.plus") }
                         .accessibilityLabel("Open in New Window")
                         .help("Open in New Window")
+                    actions(title)
                 }
             }
             .inspectorPage()
@@ -272,6 +363,7 @@ private struct ArtifactDetail: View {
                         Label("Pop Out", systemImage: "arrow.up.forward.app")
                     }
                 }
+                ToolbarItem(placement: .primaryAction) { actions(title) }
             }
             .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
             .sheet(isPresented: $poppedOut) {

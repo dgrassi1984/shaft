@@ -21,7 +21,7 @@ public final class ArtifactsStore: CommentWriting {
     @ObservationIgnored private var pending: (entry: ArtifactEntry?, comments: Bool)?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var deckWriteInFlight = false
-    @ObservationIgnored private var deckWriteRevision = 0
+    @ObservationIgnored private var listWriteRevision = 0
     @ObservationIgnored private var followTask: Task<Void, Never>?
     @ObservationIgnored private var needsFollow = false
 
@@ -38,6 +38,44 @@ public final class ArtifactsStore: CommentWriting {
         } catch {
             if requestedSlug == nil, let apiError = APIError.from(error) { self.error = apiError }
         }
+    }
+
+    public func delete(_ slug: String, updating instances: InstancesStore? = nil) async -> Bool {
+        do {
+            if let instances {
+                try await instances.withPinWrite {
+                    let answer = try await requestDeletion(slug)
+                    instances.forgetArtifactPin(instance, slug: slug, pins: answer?.pins)
+                }
+            } else {
+                _ = try await requestDeletion(slug)
+            }
+            return true
+        } catch {
+            if let failure = APIError.from(error) { self.error = failure }
+            return false
+        }
+    }
+
+    private func requestDeletion(_ slug: String) async throws -> ArtifactDeletion? {
+        let answer: ArtifactDeletion?
+        do {
+            answer = try await client.deleteArtifact(instance, slug: slug)
+        } catch let failure as APIError where failure.status == 404 {
+            answer = nil
+        }
+        listWriteRevision += 1
+        list?.artifacts.removeAll { $0.slug == slug }
+        if requestedSlug == slug { close() }
+        error = nil
+        if answer == nil {
+            let previous = listTask
+            Task {
+                _ = try? await previous?.value
+                await refresh()
+            }
+        }
+        return answer
     }
 
     public func load(_ slug: String) async {
@@ -227,12 +265,12 @@ public final class ArtifactsStore: CommentWriting {
     private func writeDeck(slug: String, action: () async throws -> DeckState) async throws -> DeckState {
         guard open?.slug == slug, open?.kind == "deck", !deckWriteInFlight else { throw CancellationError() }
         deckWriteInFlight = true
-        deckWriteRevision += 1
+        listWriteRevision += 1
         generation += 1
         pending = nil
         let turn = generation
         defer {
-            deckWriteRevision += 1
+            listWriteRevision += 1
             deckWriteInFlight = false
         }
         do {
@@ -333,13 +371,18 @@ public final class ArtifactsStore: CommentWriting {
 
     private func refreshList() async throws {
         if listTask == nil {
+            let revision = listWriteRevision
             listTask = Task {
                 defer { listTask = nil }
-                let revision = deckWriteRevision
-                let updated = try await client.artifacts(instance)
-                guard revision == deckWriteRevision else { return false }
-                if list != updated { list = updated }
-                return true
+                do {
+                    let updated = try await client.artifacts(instance)
+                    guard revision == listWriteRevision else { return false }
+                    if list != updated { list = updated }
+                    return true
+                } catch {
+                    if revision != listWriteRevision { return false }
+                    throw error
+                }
             }
         }
         if try await listTask?.value == false { throw CancellationError() }

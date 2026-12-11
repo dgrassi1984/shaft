@@ -137,10 +137,11 @@ def files_page(name: str, parts: tuple, entries: list[dict], total: int, page_nu
     return instance_frame(name, "files", "Files", section("Files", body), names, csrf)
 
 
-def artifacts_list(name: str, listing: list[dict], chosen: str) -> Html:
-    """The shared picker. The browser adds changed markers using its own seen versions."""
+def artifacts_list(name: str, listing: list[dict], chosen: str, *, archived: bool = False) -> Html:
+    """The shared picker. The browser adds changed markers using its own seen versions. An archived chat reads only."""
     options = []
-    if chosen and not any(a["slug"] == chosen for a in listing):
+    shown = next((a for a in listing if a["slug"] == chosen), None)
+    if chosen and not shown:
         options.append(h('<option value="{s}" selected aria-current="page">{s}</option>', s=chosen))
     elif listing and not chosen:
         options.append(Html('<option value="" selected disabled>Choose an artifact</option>'))
@@ -152,8 +153,19 @@ def artifacts_list(name: str, listing: list[dict], chosen: str) -> Html:
     if not options:
         return Html('<p class="dim">No artifacts yet. Ask the instance for a dashboard or a page.</p>')
     return h('<div class="artpickrow"><label class="artpicker">Artifact <select data-art-picker="{n}" '
-             'data-focus="artifact-picker">{options}</select></label>{pin}</div>', n=name, options=join(options),
-             pin=pin_button(name, chosen) if any(a["slug"] == chosen for a in listing) else "")
+             'data-focus="artifact-picker">{options}</select></label>{pin}{delete}</div>', n=name, options=join(options),
+             pin=pin_button(name, chosen) if shown else "",
+             delete=_artifact_delete_button(name, shown) if shown and not archived else "")
+
+
+def _artifact_delete_button(name: str, shown: dict) -> Html:
+    from .web_actions import post_attrs
+    return h('<form class="act artpin" data-post="/artifacts/{n}/delete" data-after="artifact-deleted" '
+             'data-confirm="Delete {title}? It leaves every device and its open comments are closed. '
+             '{name} hears of it with your next message or at its next cycle."{a}>'
+             '<input type="hidden" name="slug" value="{s}"><button type="submit" class="small" '
+             'aria-label="Delete the artifact" title="Delete the artifact">{i}</button></form>',
+             n=q(name), name=name, title=shown["title"], s=shown["slug"], i=ICONS["delete"], a=post_attrs("Artifacts"))
 
 
 def pin_button(name: str, slug: str) -> Html:
@@ -234,7 +246,7 @@ def drawer_switch(name: str, listing: list[dict], active: bool) -> Html:
 def artifact_drawer(name: str, listing: list[dict], chosen: str, shown: dict | None, threads: list[dict],
                     thread: str, archived: bool, problem: Html) -> Html:
     picker = h('<div data-k="artifact-picker">{picker}</div>',
-               picker=problem or artifacts_list(name, listing, chosen))
+               picker=problem or artifacts_list(name, listing, chosen, archived=archived))
     stage = (_artifact_stage(name, _artifact_poll(name, chosen, "frame", artifact_frame(name, shown, chosen)),
                              chosen, drawer=True)
              if chosen else Html(""))

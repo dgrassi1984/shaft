@@ -6,6 +6,9 @@ optional .js and .css files beside them. No supervisor tool writes them: the ins
 a scheduled plugin job can keep data.json current without a cycle (`"publishes": {"notes/artifacts/<slug>/data.json":
 "data.json"}`, supervisor/jobs.py).
 
+The operator can delete a page or deck. Deletion removes the folder from the listing in one rename and leaves an
+instance notice in deck_history.
+
 The page is untrusted code: an instance wrote it, perhaps from what it read on the web. So it never runs with
 anything of the operator's. `assemble` makes one self-contained document of it — each `<script src="x.js">` and
 `<link rel="stylesheet" href="x.css">` naming a file beside it inlined, data.json inlined as `window.SHAFT_DATA` — and
@@ -24,6 +27,8 @@ import html
 import json
 import os
 import re
+import secrets
+import shutil
 import stat as stat_mod
 from pathlib import Path
 
@@ -66,6 +71,10 @@ _DOCTYPE = re.compile(r"(?:\ufeff|\s)*<!doctype[^>]*>", re.I)
 
 
 class Refused(Exception):
+    pass
+
+
+class Missing(Refused):
     pass
 
 
@@ -179,6 +188,57 @@ def summary(name: str, s: str) -> dict | None:
            "version": version, "problems": problems, "kind": "page"}
     _cache[(name, s)] = (stamp, out)
     return out
+
+
+def delete(name: str, slug: str) -> dict:
+    """Remove a live artifact and return its slug and title."""
+    from . import deck_history, doc_comments, order
+    if not isinstance(slug, str) or not SLUG.fullmatch(slug):
+        raise Refused("Invalid artifact name: use one folder in notes/artifacts/.")
+    target = f"{DIR}/{slug}/"
+    try:
+        with deck_history.lock(name, slug):
+            try:
+                fd = open_beneath(instance_root(name), Path(DIR).parts, os.O_RDONLY | os.O_DIRECTORY)
+            except FileNotFoundError:
+                raise Missing(f"{target} is not there (any more).") from None
+            try:
+                try:
+                    st = os.lstat(slug, dir_fd=fd)
+                except FileNotFoundError:
+                    raise Missing(f"{target} is not there (any more).") from None
+                if not stat_mod.S_ISDIR(st.st_mode):
+                    raise Refused(f"{target} is not a plain directory.")
+                found = summary(name, slug)
+                if found is None:
+                    raise Missing(f"{target} is not there (any more).")
+                title = found["title"]
+                hidden = ".deleted-" + secrets.token_hex(16)
+                os.rename(slug, hidden, src_dir_fd=fd, dst_dir_fd=fd)
+                try:
+                    shutil.rmtree(hidden, dir_fd=fd)
+                except Exception as e:
+                    deck_history.log_error(f"{name}: could not remove renamed {target}: {e}")
+            finally:
+                os.close(fd)
+            # Before the notice: a message that carries it never asks for answers to the artifact's comments
+            try:
+                doc_comments.close_threads(name, target)
+            except (Exception, SystemExit) as e:
+                deck_history.log_error(f"{name}: could not close comments on {target}: {e}")
+            try:
+                deck_history.deleted(name, slug, title)
+            except (Exception, SystemExit) as e:
+                deck_history.log_error(f"{name}: could not leave a deletion notice for {target}: {e}")
+    except (OSError, UnsafePath, SystemExit) as e:
+        raise Refused(f"Cannot delete {target} ({e}).") from None
+    try:
+        order.set_pin(name, slug, False)
+    except (Exception, SystemExit) as e:
+        deck_history.log_error(f"{name}: could not forget the pin for {target}: {e}")
+    _cache.pop((name, slug), None)
+    deck_history.log_error(f"{name}: {target} deleted by the operator")
+    return {"slug": slug, "title": title}
 
 
 def listing(name: str) -> list[dict]:

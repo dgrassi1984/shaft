@@ -1218,6 +1218,7 @@ The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder conta
 | Field | Type | |
 |---|---|---|
 | `dir` | str | `"notes/artifacts"` |
+| `can_delete` | bool | `true` when the server supports artifact deletion (§10.9.1). Offer Delete only when this is true. |
 | `artifacts` | list | `{slug, title, kind, mtime, bytes, version, problems, open_comments, comments_rev, pinned}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
 | `title` | str | The page's `<title>` or the deck's title. Falls back to the slug. |
@@ -1264,9 +1265,17 @@ web rail shows the same pins. A new pin goes to the top. Both are idempotent. Th
 `GET /app/v1/instances` lists them (§3). Every client shows a pinned artifact under **Pinned**, above the chats, and
 opens it in its instance's chat (the chat already open when it is that instance's), in the Artifacts panel.
 
-A pin whose artifact is gone (its folder deleted) is left out of the list but kept: an instance that writes it again
-has it pinned again. Pins of a paused instance are hidden with it. `404 not_found` when pinning an artifact that does not
-exist; `400 bad_request` for a bad slug or a `pinned` that is not a boolean.
+A pin is hidden while its artifact is missing. If the instance writes that artifact again, the pin reappears.
+Deletion by the operator forgets the pin. Pins of a paused instance are hidden with it. `404 not_found` when
+pinning an artifact that does not exist. `400 bad_request` for a bad slug or a `pinned` that is not a boolean.
+
+### 10.9.1 `POST /app/v1/artifacts/<n>/delete`
+
+Body `{"slug": str}`. Delete the artifact's folder, forget its pin and close its open comment threads.
+Returns `200 {"said": "<title> deleted.", "pins": [...]}` with the same pins as `GET /app/v1/instances` (§3).
+An artifact listed with problems can still be deleted. The instance receives a notice with the next operator
+message or at its next cycle. `400 bad_request` for an invalid slug, `404 not_found` for a missing artifact and
+`409 refused` if deletion is refused.
 
 ### 10.10 Read a deck and its images
 

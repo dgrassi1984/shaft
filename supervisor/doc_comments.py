@@ -3,6 +3,7 @@
 Each instance has a thread lock and a file lock. Changes replace its JSON file atomically; no chat lock or chat
 module is involved. The Markdown in notes/comments/ is an explicit, rebuildable copy: every post of an open thread, sent
 or not, so the operator can leave several comments and then ask for a review; of a resolved one, only what was sent.
+Deleting an artifact resolves its open threads and rebuilds their copy without queueing comment notices.
 
 A post's delivery: `sent` (a chat turn carried it as a message), `turn` (the instance's own answer), `seen` (left unsent
 but answered by the instance from the copy). Any of them freezes it: it can no longer be edited, deleted or sent.
@@ -184,6 +185,10 @@ def add_thread(name: str, pid: str, doc: str, anchor: dict | None, sha: str, tex
         doc = _rel(doc)
         anchor = _anchor(anchor, doc)
         _text(text)
+        if is_artifact(doc):
+            from . import artifacts
+            if artifacts.summary(name, ARTIFACT.fullmatch(doc)[1]) is None:      # a page still open elsewhere
+                raise Refused(f"{doc} is not there (any more)")
         return _new(store, pid, doc, anchor, sha, text, by)
 
 
@@ -248,6 +253,20 @@ def set_state(name: str, thread: str, state: str) -> None:
             item["state"] = state
             verb = "resolved" if state == "resolved" else "reopened"
             store["notices"].append(f"[The operator {verb} {thread} on {where(item['doc'])}]")
+
+
+def close_threads(name: str, doc: str) -> int:
+    """Resolve the document's open threads without queueing notices."""
+    doc = _rel(doc)
+    changed = 0
+    with _store(name, True) as store:
+        for item in store["threads"].values():
+            if item["doc"] == doc and item["state"] == "open":
+                item["state"] = "resolved"
+                changed += 1
+    if changed:
+        sync_copy(name, doc)
+    return changed
 
 
 def take_notices(name: str) -> list[str]:

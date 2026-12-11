@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 from unittest import mock
 
-from supervisor import artifacts, broker, core, deck, deck_history, doc_comments, google, gslides, web, web_chat
+from supervisor import artifacts, broker, core, deck, deck_history, doc_comments, google, gslides, jobs, web, web_chat
 from supervisor.tests import test_app_api
 
 
@@ -359,6 +359,80 @@ class DeckTest(test_app_api.AppTest):
         self.assertNotIn("intermediate", notices[0])
         deck_history.put_back_notices("wisp", taken)
         deck.edit("wisp", "show", self.edit_one(start))
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+
+    def test_deletion_supersedes_edits_and_reaches_the_next_chat_once(self):
+        self.manifest(title='The "show"\nNext line')
+        saved = deck.edit("wisp", "show", self.edit_one('<section id="one">Before deletion</section>'))
+        self.assertEqual(artifacts.delete("wisp", "show"), {"slug": "show", "title": 'The "show"\nNext line'})
+        self.assertFalse(self.root.exists())
+        self.assertEqual(deck_history.version("wisp", "show", saved["version"])["version"], saved["version"])
+        with self.assertRaises(deck.Missing):
+            deck.edit("wisp", "show", self.edit_one('<section id="one">Unsaved</section>', saved))
+        self.chat([])
+        with mock.patch.object(jobs, "declared", side_effect=OSError("cannot read jobs")):
+            response = self.send(text="Hello", cid=test_app_api.CID)
+        self.assertEqual(response.status, 200, response.body)
+        content = web_chat._api_messages(web_chat.load(test_app_api.CID))[-1]["content"]
+        self.assertIn(r'[The operator deleted the artifact "The \"show\"\nNext line" (notes/artifacts/show/). '
+                      'Do not make it again unless they ask.]', content)
+        self.assertNotIn("edited the deck", content)
+        self.chat([], cid="web-next")
+        response = self.send(text="Again", cid="web-next", mid="m-2")
+        self.assertEqual(response.status, 200, response.body)
+        content = web_chat._api_messages(web_chat.load("web-next"))[-1]["content"]
+        self.assertNotIn("deleted the artifact", content)
+
+    def test_page_deletion_reaches_the_cycle_once_and_names_its_publishers(self):
+        root = self.inst / "wisp"
+        page = self.root.parent / "board"
+        page.mkdir()
+        (page / "index.html").write_text("<title>Board</title>")
+        for plugin, target in (("refresh-board", "notes/artifacts/board/data.json"),
+                               ("refresh-other", "notes/artifacts/board-extra/data.json")):
+            folder = root / "plugins" / plugin
+            folder.mkdir(parents=True)
+            (folder / "main.py").touch()
+            (folder / "plugin.json").write_text(json.dumps({
+                "schedule": {"every_minutes": 60, "publishes": {target: "data.json"}}}))
+        artifacts.delete("wisp", "board")
+        with mock.patch.object(jobs, "uncommitted", return_value=set()):
+            deck_history.deliver_cycle("wisp", root)
+            deck_history.deliver_cycle("wisp", root)
+        [notice] = (root / "inbox").glob("*-from-supervisor-decks.md")
+        message = notice.read_text()
+        self.assertIn('deleted the artifact "Board" (notes/artifacts/board/)', message)
+        self.assertIn('Remove targets under notes/artifacts/board/ from `publishes` in "refresh-board"', message)
+        self.assertNotIn("refresh-other", message)
+
+    def test_put_back_keeps_the_latest_deletion_and_edits_to_a_recreated_deck(self):
+        deck.edit("wisp", "show", self.edit_one('<section id="one">Old edit</section>'))
+        _, old_edits = deck_history.take_notices("wisp")
+        artifacts.delete("wisp", "show")
+        deck_history.put_back_notices("wisp", old_edits)
+        notices, deletion = deck_history.take_notices("wisp")
+        self.assertEqual(notices, ['[The operator deleted the artifact "The show" (notes/artifacts/show/). '
+                                   'Do not make it again unless they ask.]'])
+        (self.root / "slides").mkdir(parents=True)
+        self.manifest(title="New show")
+        self.write("slides/one.html", '<section id="one">Recreated</section>')
+        deck.edit("wisp", "show", self.edit_one('<section id="one">New edit</section>'))
+        deck_history.put_back_notices("wisp", deletion)
+        notices, both = deck_history.take_notices("wisp")
+        self.assertEqual(len(notices), 2)
+        self.assertIn('deleted the earlier artifact "The show"', notices[0])
+        self.assertIn("edited the deck", notices[1])
+        self.assertIn("New edit", notices[1])
+        self.assertNotIn("Old edit", notices[1])
+        deck_history.put_back_notices("wisp", both)
+        self.assertEqual(deck_history.take_notices("wisp")[0], notices)
+
+    def test_edits_put_back_after_the_deletion_was_heard_are_dropped(self):
+        deck.edit("wisp", "show", self.edit_one('<section id="one">Old edit</section>'))
+        _, edits = deck_history.take_notices("wisp")        # a reply that then fails
+        artifacts.delete("wisp", "show")
+        self.assertEqual(len(deck_history.take_notices("wisp")[0]), 1)
+        deck_history.put_back_notices("wisp", edits)
         self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
 
     def test_history_retains_versions_and_blobs_and_can_restore_slide_or_deck(self):
