@@ -29,11 +29,17 @@ for (const changed of [true, false]) {
   let submit, finish, closed = false, refreshed = 0;
   const textarea = {value: 'first version'}, save = {}, result = {}, fields = {pid: 'p-1'};
   const draftKey = 'draft', mode = 'new', name = 'wisp', when = () => 'now';
-  const storage = new Map(), localStorage = {getItem:k=>storage.get(k), removeItem:k=>storage.delete(k)};
-  const draftValue = () => JSON.stringify({text:textarea.value});
+  const storage = new Map();
+  let keptDraft;
+  const saveDraft = () => {
+    keptDraft = JSON.stringify({text:textarea.value});
+    storage.set(draftKey, keptDraft);
+  };
+  const clearDraft = draft => {
+    if (storage.get(draftKey) === draft) storage.delete(draftKey);
+  };
   const form = {dataset:{}, addEventListener:(type, fn)=>{submit=fn;},
-    querySelector:q=>q === 'button[type=submit]' ? save : result,
-    _saveDraft:()=>storage.set(draftKey, draftValue())};
+    querySelector:q=>q === 'button[type=submit]' ? save : result};
   let box = form;
   const close = () => {closed=true; box=null;};
   const window = {shaftWeb:{csrf:()=>'', pairAgain:()=>false, textOf:s=>s, toast(){}, refreshDocs:()=>refreshed++}};
@@ -43,9 +49,10 @@ for (const changed of [true, false]) {
     return {ok:true, text:async()=> 'Sent'};
   };
   eval(process.argv[1]);
+  saveDraft();
   const pending = submit({preventDefault(){}});
   assert.equal(save.disabled, true);
-  if (changed) {textarea.value = 'later version'; form._saveDraft();}
+  if (changed) {textarea.value = 'later version'; saveDraft();}
   finish(); await pending;
   assert.equal(closed, !changed, 'later text must stay in the open editor');
   assert.equal(textarea.value, changed ? 'later version' : 'first version');
