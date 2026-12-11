@@ -1,4 +1,3 @@
-import AVFoundation
 import SHAFTKit
 import SwiftUI
 
@@ -579,7 +578,6 @@ private struct MeetingDetail: View {
     @State private var vocabulary = ""
     @State private var others = ""
     @State private var clipLabel: String?
-    @State private var player: AVAudioPlayer?
     @State private var playbackError: String?
 
     private var transcript: MeetingTranscript? {
@@ -875,7 +873,8 @@ private struct MeetingDetail: View {
                           otherLabels: labels.filter { $0 != label }, people: store.people,
                           proposals: store.proposals.filter { $0.meeting == meeting.id && $0.speaker == label },
                           playbackAllowed: clipPlaybackAllowed && meeting.audioDeleted == nil,
-                          loadingClip: clipLabel == label, play: { clipLabel = label },
+                          loadingClip: clipLabel == label, playingClip: ReadAloudPlayer.shared.playing == clipID(label),
+                          play: { toggleClip(label) },
                           save: { name in Task { await store.name(meeting.id, label: label, name: name) } },
                           merge: { target in Task { await store.merge(meeting.id, label: label, into: target) } },
                           decide: { proposal, approve in Task { await store.decide(proposal, approve: approve) } },
@@ -944,28 +943,50 @@ private struct MeetingDetail: View {
 
     // MARK: Clips
 
+    private var clipIDPrefix: String { "meeting-clip/\(meeting.id)/" }
+
+    private func clipID(_ label: String) -> String { clipIDPrefix + label }
+
+    private func toggleClip(_ label: String) {
+        if ReadAloudPlayer.shared.playing == clipID(label) {
+            stopClip()
+        } else {
+            ReadAloudRequests.shared.stop()
+            playbackError = nil
+            clipLabel = label
+        }
+    }
+
     private func play(_ label: String) async {
-        player?.stop()
-        playbackError = nil
-        defer { if !Task.isCancelled { clipLabel = nil } }
+        defer { if !Task.isCancelled, clipLabel == label { clipLabel = nil } }
         do {
             let data = try await store.clip(meeting.id, label: label)
             try Task.checkCancellation()
-            let audio = try AVAudioPlayer(data: data, fileTypeHint: "com.microsoft.waveform-audio")
-            guard audio.play() else {
-                playbackError = "Could not play the clip for Speaker \(label)."
-                return
+            guard clipLabel == label else { return }
+            ReadAloudPlayer.shared.toggle(id: clipID(label), audio: data) {
+                var message = "Could not play the clip for Speaker \(label)."
+                #if os(iOS)
+                switch IOSAudioUse.shared.owner {
+                case .voice: message += " Voice mode is using the audio."
+                case .dictation: message += " Dictation is using the audio."
+                case .meeting: message += " A recording is using the audio."
+                default: break
+                }
+                #endif
+                playbackError = message
             }
-            player = audio
         } catch {
-            if !Task.isCancelled, let error = APIError.from(error) { playbackError = error.message }
+            if !Task.isCancelled, clipLabel == label, let error = APIError.from(error) {
+                playbackError = error.message
+            }
         }
     }
 
     private func stopClip() {
         clipLabel = nil
-        player?.stop()
-        player = nil
+        if ReadAloudPlayer.shared.playing?.hasPrefix(clipIDPrefix) == true {
+            ReadAloudPlayer.shared.stop()
+        }
     }
 }
 
@@ -1092,6 +1113,7 @@ private struct MeetingSpeakerRow: View {
     let proposals: [MeetingSpeakerProposal]
     let playbackAllowed: Bool
     let loadingClip: Bool
+    let playingClip: Bool
     let play: () -> Void
     let save: (String) -> Void
     let merge: (String) -> Void
@@ -1106,22 +1128,35 @@ private struct MeetingSpeakerRow: View {
     @State private var confirmForget = false
 
     private var hasClip: Bool { speaker.clips?.isEmpty == false }
+    private var clipActionLabel: String {
+        "\(playingClip ? "Stop" : "Play") clip for \(speaker.name ?? "Speaker \(label)")"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             HStack(spacing: Design.Space.s12) {
                 Button(action: play) {
-                    if loadingClip {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "play.circle.fill").imageScale(.large)
+                    Group {
+                        if loadingClip {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: playingClip ? "stop.circle.fill" : "play.circle.fill").imageScale(.large)
+                        }
                     }
+                    #if os(iOS)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    #endif
                 }
                 .buttonStyle(.borderless)
+                #if os(iOS)
+                .padding(.horizontal, -Design.Space.s12)  // Use the row inset and gap around the icon for the tap area.
+                #else
                 .frame(width: 20)
+                #endif
                 .disabled(!playbackAllowed || !hasClip)
-                .help(hasClip ? "Play a clip of this voice" : "No clip available")
-                .accessibilityLabel("Play clip for \(speaker.name ?? "Speaker \(label)")")
+                .help(hasClip ? clipActionLabel : "No clip available")
+                .accessibilityLabel(clipActionLabel)
                 Circle().fill(color).frame(width: 8, height: 8)
                 if let current = speaker.name {
                     Text(current).fontWeight(.medium).foregroundStyle(Color.textPrimary)

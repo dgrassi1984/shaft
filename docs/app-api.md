@@ -2304,7 +2304,8 @@ speaker still works, its voiceprint being kept apart from the audio.
 an array of up to three `[start, end]` ranges in seconds. Named entries also have `person` (a person ID) and
 `name`. Anonymised entries have a generic `name`.
 
-Clip playback returns mono 16 kHz PCM WAV, up to 10 seconds from the label's channel. `n` is a zero-based index
+Clip playback returns mono 16 kHz PCM WAV, up to 10 seconds from the label's channel, a quiet one raised to a peak of
+−1 dBFS (the recording is not changed). `n` is a zero-based index
 and defaults to `0`. A missing label or clip returns `404 not_found`. Clip playback and label edits require a
 ready meeting.
 

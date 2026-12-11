@@ -178,9 +178,26 @@ class SpeakerTest(SpeakerBase):
         self.assertEqual(response.headers["Content-Type"], "audio/wav")
         with wave.open(io.BytesIO(response.body), "rb") as wav:
             self.assertEqual((wav.getnchannels(), wav.getframerate(), wav.getnframes()), (1, 16_000, 160_000))
-            self.assertEqual(struct.unpack("<h", wav.readframes(1)), (-2000,))
+            self.assertLess(struct.unpack("<h", wav.readframes(1))[0], 0)  # Ch1 is positive.
         for query in ("speaker=M1&n=0", "speaker=S1&n=1"):
             self.error(self.api(path + "/clip?" + query), 404, "not_found")
+
+    def test_quiet_speaker_clips_are_audible_without_changing_silence_or_full_scale(self):
+        _, path = self.meeting({"ch1": {"A": (1, 0)}})
+        for samples, expected, tail in (
+            ((1024, -512), (29204, -14602), b"\xff"),  # About -30 dBFS, plus an incomplete sample.
+            ((0, 0), (0, 0), b""),
+            ((32767, -32768), (32767, -32768), b""),
+        ):
+            with self.subTest(samples=samples), \
+                    mock.patch.object(listen_pipeline, "ffmpeg", return_value="ffmpeg"), \
+                    mock.patch.object(speakers.subprocess, "run",
+                                      return_value=SimpleNamespace(stdout=struct.pack("<hh", *samples) + tail)):
+                response = self.api(path + "/clip?speaker=M1")
+                self.assertEqual(response.status, 200, response.body[:100])
+                with wave.open(io.BytesIO(response.body), "rb") as wav:
+                    self.assertEqual(wav.getnframes(), 2)
+                    self.assertEqual(wav.readframes(3), struct.pack("<hh", *expected))
 
     def test_three_longest_clips_exclude_overlapping_speech(self):
         exclusive = [(0, 10, "A"), (10, 14, "B"), (20, 31, "A"), (40, 46, "A"),

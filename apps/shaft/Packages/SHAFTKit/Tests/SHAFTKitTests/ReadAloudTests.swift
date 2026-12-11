@@ -1,4 +1,5 @@
 import AVFoundation
+import Foundation
 import Testing
 @testable import SHAFTKit
 
@@ -8,6 +9,9 @@ private final class FakeReadAloudSynth: ReadAloudSynth {
     var voices: [AVSpeechSynthesisVoice?] = []
     var progress: [@MainActor () -> Void] = []
     var completions: [@MainActor () -> Void] = []
+    var clips: [Data] = []
+    var clipDuration: TimeInterval?
+    var clipCompletions: [@MainActor (Bool) -> Void] = []
     var startsImmediately = false
     var stops = 0
 
@@ -28,6 +32,13 @@ private final class FakeReadAloudSynth: ReadAloudSynth {
                onFinish: @escaping @MainActor () -> Void) {
         servers.append(server)
         speak(utterances, voice: voice, onProgress: onProgress, onFinish: onFinish)
+    }
+
+    func play(_ audio: Data, onProgress: @escaping @MainActor (TimeInterval) -> Void,
+              onFinish: @escaping @MainActor (Bool) -> Void) {
+        clips.append(audio)
+        clipCompletions.append(onFinish)
+        if let clipDuration { onProgress(clipDuration) }
     }
 
     /// The latest batch speaks a word.
@@ -207,6 +218,64 @@ private final class FakeReadAloudSynth: ReadAloudSynth {
         let player = ReadAloudPlayer(synth: synth)
         player.toggle(id: "a", markdown: "---\n\n", voiceIdentifier: nil, language: .it)
         #expect(synth.batches.isEmpty)
+        #expect(player.playing == nil)
+    }
+
+    // On iPhone (2026-12-11), speaker clips were muted with the silent switch on. They now use read-aloud playback.
+    @Test func speakerClipUsesReadAloudAndClearsOnFinish_20261211() {
+        let synth = FakeReadAloudSynth()
+        let player = ReadAloudPlayer(synth: synth)
+        let audio = Data([1, 2])
+        player.toggle(id: "clip/a", audio: audio, onFailure: { Issue.record("The clip finished normally.") })
+        #expect(synth.clips == [audio])
+        #expect(player.playing == "clip/a")
+        synth.clipCompletions[0](true)
+        #expect(player.playing == nil)
+    }
+
+    @Test func tappingSameSpeakerClipStopsWithoutReportingFailure_20261211() {
+        let synth = FakeReadAloudSynth()
+        let player = ReadAloudPlayer(synth: synth)
+        player.toggle(id: "clip/a", audio: Data(), onFailure: { Issue.record("The clip was stopped.") })
+        let before = synth.stops
+        player.toggle(id: "clip/a", audio: Data())
+        #expect(player.playing == nil)
+        #expect(synth.stops == before + 1)
+        #expect(synth.clips.count == 1)
+        synth.clipCompletions[0](false)  // A callback already queued before the stop.
+    }
+
+    @Test func tenSecondSpeakerClipOutlastsSpeechStallTimeout_20261211() async throws {
+        let synth = FakeReadAloudSynth()
+        synth.clipDuration = 10
+        let player = ReadAloudPlayer(synth: synth, stallTimeout: 0.05)
+        player.toggle(id: "clip/a", audio: Data(), onFailure: { Issue.record("The clip is still playing.") })
+        let before = synth.stops
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(player.playing == "clip/a")
+        #expect(synth.stops == before)
+        synth.clipCompletions[0](true)
+        #expect(player.playing == nil)
+    }
+
+    @Test func speakerClipFailureIsReportedAndClearsPlaying_20261211() {
+        let synth = FakeReadAloudSynth()
+        let player = ReadAloudPlayer(synth: synth)
+        var failures = 0
+        player.toggle(id: "clip/a", audio: Data(), onFailure: { failures += 1 })
+        synth.clipCompletions[0](false)
+        #expect(player.playing == nil)
+        #expect(failures == 1)
+    }
+
+    @Test func replacedSpeakerClipCannotClearNewPlayback_20261211() {
+        let synth = FakeReadAloudSynth()
+        let player = ReadAloudPlayer(synth: synth)
+        player.toggle(id: "clip/a", audio: Data(), onFailure: { Issue.record("The clip was replaced.") })
+        player.toggle(id: "clip/b", audio: Data())
+        synth.clipCompletions[0](true)
+        #expect(player.playing == "clip/b")
+        synth.clipCompletions[1](true)
         #expect(player.playing == nil)
     }
 }
