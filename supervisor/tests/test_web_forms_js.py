@@ -109,6 +109,58 @@ class FormJsTest(unittest.TestCase):
         script = HARNESS.replace("//CASE//", body)
         return subprocess.run([NODE, "-e", script, str(JS)], text=True, capture_output=True, timeout=NODE_TIMEOUT_S)
 
+    def test_artifact_delete_refreshes_the_drawer_and_returns_the_popout_to_its_tab(self):
+        result = self.run_js(r"""
+const form = formOf({post: "/artifacts/wisp/delete", confirm: "Delete Board?"});
+form.dataset.after = "artifact-deleted";
+const query = form.querySelector;
+form.querySelector = sel => sel === "input[name=slug]" ? {value: "board"} : query.call(form, sel);
+window.confirm = () => true;
+let ok = false, picked = true, framePresent = true, ticks = 0;
+const frame = {dataset: {artSlug: "board"}, remove() { framePresent = false; }};
+const panel = {
+  dataset: {poll: "/fragment/docs/wisp?id=web-a&art=board&thread=c1"},
+  querySelector(sel) {
+    if (sel === ".artpickrow" && picked) return {remove() { picked = false; }};
+    if (sel === "[data-art-stage]" && framePresent) return frame;
+    return null;
+  },
+  closest: () => ({classList: {remove() {}}}),
+  _tick() { ticks++; },
+};
+let inDrawer = true;
+document.getElementById = id => id === "toast" ? toastBox : id === "docs" && inDrawer ? panel : null;
+document.querySelector = sel => sel.includes('iframe.artifact[data-art-kind="deck"]') && framePresent ? frame : null;
+const removed = [];
+sandbox.localStorage = {removeItem(key) { removed.push(key); }};
+sandbox.history = {replaceState(state, title, url) { sandbox.location.href = url.href; }};
+sandbox.location.href = "https://shaft.test/i/wisp/chat?id=web-a&art=board&thread=c1&slide=one";
+sandbox.fetch = async () => ({ok, status: ok ? 200 : 409, headers: {get: () => null},
+  text: async () => ok ? "<p>Board deleted.</p>" : "<p>Cannot remove Board.</p>"});
+(async () => {
+  await submit(form);
+  assert.equal(toasts.at(-1), "Cannot remove Board.");
+  assert.equal(framePresent, true);
+  assert.equal(ticks, 0);
+  ok = true;
+  await submit(form);
+  assert.equal(framePresent, false);
+  assert.equal(picked, false);
+  assert.equal(sandbox.location.href, "https://shaft.test/i/wisp/chat?id=web-a&art=-");
+  assert.equal(panel.dataset.poll, "/fragment/docs/wisp?id=web-a&art=-");
+  assert.deepEqual(removed, ["shaft.drawer.artifact./i/wisp/chat?web-a"]);
+  assert.equal(ticks, 1);
+  inDrawer = false;
+  framePresent = true;
+  sandbox.location.href = "https://shaft.test/i/wisp/artifacts?a=board";
+  let destination;
+  sandbox.location.assign = url => { assert.equal(framePresent, false); destination = url; };
+  await submit(form);
+  assert.equal(destination, "/i/wisp/artifacts");
+})().catch(e => { console.error(e); process.exitCode = 1; });
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_w17_cancelling_a_queued_message_never_says_it_is_safe_to_repeat(self):
         """W17: the queued message's Cancel carries the message's id (input[name=mid]), so a lost answer took it for a
         chat send: "sending it again is safe", for an action that may have happened. Only the composer's send is."""

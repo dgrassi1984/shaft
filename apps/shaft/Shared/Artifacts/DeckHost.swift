@@ -260,6 +260,12 @@ final class DeckHost {
         }
     }
 
+    func discardDeletedArtifact() {
+        bridge?.discardEdits()
+        bridge = nil
+        finishLeaving(discard: false)
+    }
+
     func setMode(_ mode: DeckMode) {
         self.mode = mode
         modeRevision = UUID()

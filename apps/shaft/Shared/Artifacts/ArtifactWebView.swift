@@ -271,6 +271,7 @@ struct ArtifactWebView {
         }
 
         private func saveEdit(_ id: String, edit: DeckEdit, in view: WKWebView) {
+            guard !discarded else { return }
             let unavailable = String(localized: "The deck cannot be edited right now.", table: "Deck")
             guard capabilities?.edit == true, let save = host?.saveDeckEdit, editTask == nil else {
                 saveRefusal = unavailable
@@ -282,12 +283,13 @@ struct ArtifactWebView {
                 defer { editTask = nil }
                 do {
                     let updated = try await save(edit)
+                    guard !Task.isCancelled, !discarded else { return }
                     adopt(updated)
                     var reply: [String: Any] = ["id": id]
                     reply["state"] = Self.json(updated)
                     enqueue("saved", reply, in: view)
                 } catch {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, !discarded else { return }
                     let reason: String
                     if case .server(_, let refusal)? = error as? APIError { reason = refusal.message }
                     else { reason = APIError.from(error)?.message ?? unavailable }

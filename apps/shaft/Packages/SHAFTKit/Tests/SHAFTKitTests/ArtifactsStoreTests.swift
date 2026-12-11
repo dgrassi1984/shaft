@@ -7,6 +7,122 @@ import Testing
 struct ArtifactsStoreTests {
     nonisolated private static let list = #"{"dir":"notes/artifacts","artifacts":[{"slug":"board","title":"Board","mtime":"2026-11-28T18:00:00+01:00","bytes":10,"version":"v1","problems":[]}]}"#
     nonisolated private static let page = #"{"slug":"board","title":"Board","version":"v1","problems":[],"html":"<p>x</p>"}"#
+    nonisolated private static let empty = #"{"dir":"notes/artifacts","can_delete":true,"artifacts":[]}"#
+
+    @Test func deletionCapabilityIsOptIn() throws {
+        let decoder = SHAFTJSON.decoder()
+        #expect(try !decoder.decode(ArtifactsList.self, from: Data(Self.list.utf8)).canDelete)
+        #expect(try decoder.decode(ArtifactsList.self, from: Data(Self.empty.utf8)).canDelete)
+    }
+
+    @Test func deletionClosesThePageAndAdoptsPinsDespiteOlderPolls() async throws {
+        let folder = try temporaryFolder("artifact-deletion")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let board = #"{"instances":[],"badge":0,"pins":[{"instance":"wisp","slug":"board","title":"Board","version":"v1"}]}"#
+        let releaseList = AsyncStream<Void>.makeStream()
+        let releasePins = AsyncStream<Void>.makeStream()
+        defer {
+            releaseList.continuation.finish()
+            releasePins.continuation.finish()
+        }
+        let hold = Atomic(false)
+        let pending = Atomic(0)
+        let server = StubServer { request in
+            let body: String
+            switch request.path {
+            case "/app/v1/artifacts/wisp": body = Self.list
+            case "/app/v1/instances": body = board
+            case "/app/v1/artifacts/wisp/page": return .json(200, Self.page)
+            case "/app/v1/artifacts/wisp/delete":
+                return .json(200, #"{"said":"deleted","pins":[{"instance":"wisp","slug":"plan","title":"Plan","version":"v2"}]}"#)
+            default: return .json(404, "{}")
+            }
+            var response = StubServer.Response.json(200, body)
+            if hold.load(ordering: .relaxed) {
+                let release = request.path == "/app/v1/instances" ? releasePins.stream : releaseList.stream
+                response.beforeReply = {
+                    _ = pending.wrappingAdd(1, ordering: .relaxed)
+                    for await _ in release { break }
+                }
+            }
+            return response
+        }
+        let instances = InstancesStore(client: server.client, outbox: try Outbox(directory: folder),
+                                       drafts: DraftStore(directory: folder))
+        let store = ArtifactsStore(client: server.client, instance: "wisp")
+        await instances.refresh()
+        await store.refresh()
+        await store.load("board")
+        try #require(instances.isPinned("wisp", slug: "board"))
+        try #require(store.open?.slug == "board")
+
+        hold.store(true, ordering: .relaxed)
+        let listPoll = Task { await store.follow() }
+        let pinsPoll = Task { await instances.refresh() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while pending.load(ordering: .relaxed) < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(pending.load(ordering: .relaxed) == 2)
+
+        #expect(await store.delete("board", updating: instances))
+        #expect(store.list?.artifacts.isEmpty == true)
+        #expect(store.open == nil)
+        #expect(instances.pins == [PinnedArtifact(instance: "wisp", slug: "plan", title: "Plan", version: "v2")])
+        let request = try #require(server.requests.last)
+        #expect(request.method == "POST")
+        #expect(request.path == "/app/v1/artifacts/wisp/delete")
+        #expect(request.json as? [String: String] == ["slug": "board"])
+        releaseList.continuation.finish()
+        releasePins.continuation.finish()
+        await listPoll.value
+        await pinsPoll.value
+        #expect(store.list?.artifacts.isEmpty == true)
+        #expect(instances.pins.map(\.slug) == ["plan"])
+    }
+
+    @Test func aMissingArtifactCountsAsDeletedAndRefreshesTheList() async throws {
+        let deleted = Atomic(false)
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/artifacts/wisp": return .json(200, deleted.load(ordering: .relaxed) ? Self.empty : Self.list)
+            case "/app/v1/artifacts/wisp/page": return .json(200, Self.page)
+            default:
+                deleted.store(true, ordering: .relaxed)
+                return .json(404, #"{"error":{"code":"not_found","message":"Already gone."}}"#)
+            }
+        }
+        let store = ArtifactsStore(client: server.client, instance: "wisp")
+        await store.refresh()
+        await store.load("board")
+        #expect(await store.delete("board"))
+        #expect(store.open == nil)
+        #expect(store.list?.artifacts.isEmpty == true)
+        #expect(store.error == nil)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while store.list?.canDelete == false, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.list?.canDelete == true)
+    }
+
+    @Test func aRefusedDeletionKeepsTheListAndPage() async {
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/artifacts/wisp": return .json(200, Self.list)
+            case "/app/v1/artifacts/wisp/page": return .json(200, Self.page)
+            default: return .json(409, #"{"error":{"code":"refused","message":"Cannot delete this artifact."}}"#)
+            }
+        }
+        let store = ArtifactsStore(client: server.client, instance: "wisp")
+        await store.refresh()
+        await store.load("board")
+        #expect(!(await store.delete("board")))
+        #expect(store.open?.slug == "board")
+        #expect(store.list?.artifacts.map(\.slug) == ["board"])
+        #expect(store.error?.status == 409)
+        #expect(store.error?.message == "Cannot delete this artifact.")
+    }
 
     /// Bug (UX review 2026-11-29): an artifact whose page failed to load once (offline, a 500) stayed blank with the
     /// error for good: `follow()` only reloaded an artifact already open, never one that had failed.

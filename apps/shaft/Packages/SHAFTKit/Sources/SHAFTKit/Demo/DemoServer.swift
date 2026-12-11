@@ -195,6 +195,7 @@ private final class DemoState: @unchecked Sendable {
     private var artifactThreads: [[String: Any]] = []
     /// The demo artifact pinned to the sidebar (§10.9): only on this device, gone with the demo.
     private var artifactPinned = false
+    private var artifactDeleted = false
     /// Threads pinned to the top, per instance, the last pinned first: only on this device, gone with the demo.
     private var threadPins: [String: [String]] = [:]
     /// The unpinned threads in the order they were moved into by hand, per instance (none: by last update).
@@ -615,15 +616,26 @@ private final class DemoState: @unchecked Sendable {
                 entry["bytes"] = Self.artifactHTML.utf8.count
                 entry["open_comments"] = artifactThreads.count { $0["state"] as? String == "open" }
                 entry["pinned"] = artifactPinned
-                return .json(["dir": "notes/artifacts", "artifacts": name == "tundra" ? [entry] : []])
+                return .json(["dir": "notes/artifacts", "can_delete": true,
+                              "artifacts": name == "tundra" && !artifactDeleted ? [entry] : []])
+            case ("POST", "artifacts") where parts.count == 3 && action == "delete":
+                guard name == "tundra", !artifactDeleted,
+                      json["slug"] as? String == Self.artifact["slug"] as? String else {
+                    return .error(404, code: "not_found", message: "Artifact not found.")
+                }
+                artifactDeleted = true
+                artifactPinned = false
+                artifactThreads.removeAll()
+                return .json(["said": "kept on this device: the demo sends nothing", "pins": pinsJSON()])
             case ("POST", "artifacts") where parts.count == 3 && action == "pin":
-                guard name == "tundra", json["slug"] as? String == Self.artifact["slug"] as? String else {
+                guard name == "tundra", !artifactDeleted,
+                      json["slug"] as? String == Self.artifact["slug"] as? String else {
                     return .error(404, code: "not_found", message: "Artifact not found.")
                 }
                 artifactPinned = json["pinned"] as? Bool ?? true
                 return .json(["pins": pinsJSON()])
             case ("GET", "artifacts") where parts.count == 3 && action == "page":
-                guard name == "tundra", value("slug") == Self.artifact["slug"] as? String else {
+                guard name == "tundra", !artifactDeleted, value("slug") == Self.artifact["slug"] as? String else {
                     return .error(404, code: "not_found", message: "Artifact not found.")
                 }
                 var page = Self.artifact
@@ -631,6 +643,7 @@ private final class DemoState: @unchecked Sendable {
                 page["threads"] = artifactThreads
                 return .json(page)
             case ("POST", "docs") where parts.count == 3 && action == "comment" && name == "tundra":
+                guard !artifactDeleted else { return .error(404, code: "not_found", message: "Artifact not found.") }
                 guard let text = json["text"] as? String, !text.isEmpty else {
                     return .error(400, code: "bad_request", message: "A comment needs text.")
                 }

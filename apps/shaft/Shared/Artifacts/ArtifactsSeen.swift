@@ -47,5 +47,9 @@ final class ArtifactsSeen {
         save()
     }
 
+    func forget(_ instance: String, slug: String) {
+        if seen[instance]?.removeValue(forKey: slug) != nil { save() }
+    }
+
     private func save() { defaults.set(seen, forKey: Self.storageKey) }
 }

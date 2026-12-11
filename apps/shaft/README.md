@@ -103,6 +103,14 @@ The Mac Meetings window shows the microphone level while recording, plus a compu
 Open a meeting while it is transcribing to see progress, including the stage and a time estimate when available.
 When ready, **Copy Transcript** copies the full Markdown transcript. See [Meetings](../../docs/meetings.md).
 
+## Artifacts
+
+On servers that support artifact deletion, choose **Delete…** from an artifact row's context menu or the
+open artifact's **Artifact actions** menu in the Artifacts panel. On iPhone and iPad, swipe the row left
+and tap **Delete**. Confirm to remove the artifact and its sidebar pin and close its open comments.
+The instance hears of the deletion with the operator's next message or at its next cycle.
+Archived chats hide the action.
+
 ## The demo
 
 The iPhone and iPad pairing screen offers **Try the demo**: the real app over sample data built into SHAFTKit
@@ -219,6 +227,7 @@ with the transition under way; read them, with the transitions' own times, on an
 /usr/bin/log show --last 1h --predicate 'subsystem == "SHAFT" AND (category == "Hitches" OR category == "Transitions")'
 ```
 
+`artifactdelete <slug>` in the Mac dev driver runs the confirmed Delete action in the open Artifacts panel.
 `SHAFT_DEV_SAVE_DIR=<folder>` writes what an artifact's Download and a deck's Export make straight to that folder, with no
 save panel. The driver's `webjs <script>` step runs script in the window's web view (a window that is not in front gives
 its page no clicks).

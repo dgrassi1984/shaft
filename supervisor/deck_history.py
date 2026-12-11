@@ -1,4 +1,4 @@
-"""Private, bounded deck history and pending operator edits."""
+"""Private, bounded deck history and pending notices for deck edits and artifact deletions."""
 from __future__ import annotations
 
 import contextlib
@@ -263,6 +263,8 @@ def _text(raw):
 
 
 def _merge(first, last):
+    if "deleted" in last:
+        return last
     merged = dict(first)
     for key, (old, new) in last.items():
         merged[key] = [merged.get(key, [old])[0], new]
@@ -280,6 +282,30 @@ def pending(name, slug, before, after, old, new, writing):
                     for p in other if old.get(p) != new.get(p)})
     path = _notice_path(name, slug)
     _write(path, json.dumps(_merge(_json(path, {}), changes)).encode())
+
+
+def deleted(name, slug, title):
+    """Replace pending edits with an artifact deletion under the deck lock."""
+    _write(_notice_path(name, slug), json.dumps({"deleted": [title, None]}).encode())
+
+
+def _deleted_notice(name, slug, title, earlier):
+    from . import jobs
+    folder = f"notes/artifacts/{slug}/"
+    artifact = "the earlier artifact" if earlier else "the artifact"
+    message = f"The operator deleted {artifact} {prompt_text.one_line(title)} ({folder})."
+    message += " Do not make it again unless they ask."
+    try:
+        declared, _ = jobs.declared(name)
+        publishers = [prompt_text.one_line(job["plugin"]) for job in declared
+                      if any(target.startswith(folder) for target in job["publishes"])]
+    except (Exception, SystemExit) as e:
+        log_error(f"{name}: could not check jobs publishing to {folder}: {e}")
+    else:
+        if publishers:
+            message += (f" Remove targets under {folder} from `publishes` in {', '.join(publishers)}"
+                        " or those plugins will keep writing there.")
+    return f"[{message}]"
 
 
 def _notice(slug, changes, files):
@@ -324,13 +350,18 @@ def take_notices(name):
                 changes = _json(folder, {})
                 if not changes:
                     continue
-                try:
-                    _, files = deck._capture(name, slug)
-                except (deck.Refused, OSError):
-                    files = {}
-                notice = _notice(slug, changes, files)
+                edits = {key: pair for key, pair in changes.items() if key != "deleted"}
+                rendered = []
+                if "deleted" in changes:
+                    rendered.append(_deleted_notice(name, slug, changes["deleted"][0], bool(edits)))
+                if edits:
+                    try:
+                        _, files = deck._capture(name, slug)
+                    except (deck.Refused, OSError):
+                        files = {}
+                    rendered.append(_notice(slug, edits, files))
                 folder.unlink()
-                notices.append(notice)
+                notices.extend(rendered)
                 taken[slug] = changes
         except (OSError, ValueError, deck.Refused) as e:
             core.log(f"{name}: could not take notices for deck {slug}: {e}")

@@ -52,6 +52,9 @@ final class ChatScreenModel {
     /// The artifact on show in the panel: it opens again when the Artifacts segment or the panel comes back.
     var shownArtifact: String?
     @ObservationIgnored weak var panelDeck: DeckHost?
+    #if os(macOS) && DEBUG
+    @ObservationIgnored var devDeleteArtifact: ((String) async -> Bool)?
+    #endif
     private var deckContext: (looking: DeckLooking, position: DeckPosition)?
     private var lookingRemoved = false
 
