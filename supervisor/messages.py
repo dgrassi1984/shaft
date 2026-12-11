@@ -16,8 +16,8 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from .core import (jsonl_lines, INSTANCES, PROJECT, SUP_DIR, file_stamp, instance_root, list_beneath, log, safe_read,
-                   safe_write, safe_write_bytes)
+from .core import (jsonl_lines, INSTANCES, PROJECT, SUP_DIR, UnsafePath, file_stamp, instance_root, list_beneath, log,
+                   safe_read, safe_write, safe_write_bytes)
 
 OPERATOR_INBOX = SUP_DIR / "operator-inbox"
 LOG_NAME = "messages.jsonl"
@@ -225,6 +225,24 @@ def _unread(to: str) -> set[str]:
     return {n for n in list_beneath(INSTANCES / to, "inbox") if n.endswith(".md")}   # never the listing of a link
 
 
+def queued_headers(root: Path, file: str) -> dict[str, str]:
+    """Read the instance's queue markers without following links out of its inbox."""
+    if not file.endswith("-from-self.md"):
+        return {}
+    try:
+        text = safe_read(root, f"inbox/{file}", "", errors="replace")
+    except (OSError, UnsafePath):
+        return {}
+    head, sep, _ = text.strip().partition("\n\n")
+    fields = {}
+    for line in head.splitlines() if sep else []:
+        key, colon, value = line.partition(":")
+        if not colon or not re.fullmatch(r"[A-Za-z][A-Za-z-]*", key):
+            return {}
+        fields[key] = value.strip()
+    return fields if fields.get("Kind") == "queued from conversation" else {}
+
+
 def history() -> list[dict]:
     """Every logged message, oldest first, each with `read` (False while it sits in the recipient's inbox)."""
     path = SUP_DIR / LOG_NAME
@@ -307,20 +325,23 @@ BACKGROUND_NOTE = ("the web UI, for your next cycle — nobody is waiting on an 
 
 def _deliver(name: str, text: str, kind: str, in_reply_to: str | None = None, *, attachments: list[dict] | None = None,
              via: str = "", mid: str = "", shown: str | None = None, comments: list[dict] | None = None,
-             thread: tuple[str, str] | None = None, settled: bool = False) -> Path:
+             thread: tuple[str, str] | None = None, settled: bool = False, event_start: str = "") -> Path:
     root = instance_root(name)
     stamp = datetime.now()
     ref = f"In-Reply-To: {in_reply_to}\n" if in_reply_to else ""
     how = f"Via: {BACKGROUND_NOTE}\n" if via == BACKGROUND else ""
     # The thread it was written in (id, title): the instance answers there (send_message's conversation)
     conv = f"Conversation: {thread[0]} («{thread[1]}»)\n" if thread else ""
-    path = safe_write(root, f"inbox/{stamp:%Y%m%d-%H%M%S-%f}-from-operator.md",
-                      f"From: operator\nTo: {name}\nKind: {kind}\n{ref}{how}{conv}Date: {stamp:%Y-%m-%d %H:%M}\n\n"
+    sender, suffix = ("supervisor (event preparation)", "supervisor-events") if event_start else ("operator", "operator")
+    event = f"Event-Start: {event_start}\n" if event_start else ""
+    path = safe_write(root, f"inbox/{stamp:%Y%m%d-%H%M%S-%f}-from-{suffix}.md",
+                      f"From: {sender}\nTo: {name}\nKind: {kind}\n{ref}{how}{conv}{event}Date: {stamp:%Y-%m-%d %H:%M}\n\n"
                       f"{text.strip()}\n")
+    # The thread shows the same settled background row, regardless of the inbox file's sender.
     record(SUP_DIR, path, "operator", name, kind, stamp, text, attachments, via=via, mid=mid, shown=shown,
            comments=comments, thread=thread[0] if thread else None, settled=settled)
     from .autonomy import event_wake   # it wakes for this once idle, not at its next timed wake (review C15)
-    event_wake(name, "message from the operator")
+    event_wake(name, "event preparation from the supervisor" if event_start else "message from the operator")
     return path
 
 
@@ -338,6 +359,10 @@ def deliver_background(name: str, text: str, *, shown: str, in_reply_to: str | N
 def deliver_feedback(name: str, text: str, *, shown: str, mid: str = "") -> Path:
     """Explicit operator feedback, read in the next cycle and logged as feedback."""
     return _deliver(name, text, "feedback", via=BACKGROUND, mid=mid, shown=shown)
+
+
+def deliver_event_preparation(name: str, text: str, *, shown: str, thread: tuple[str, str], start: str) -> Path:
+    return _deliver(name, text, "message", via=BACKGROUND, shown=shown, thread=thread, settled=True, event_start=start)
 
 
 def sent_mid(name: str, mid: str) -> dict | None:

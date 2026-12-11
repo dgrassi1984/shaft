@@ -195,6 +195,7 @@ when it starts under the instance's run lock, a scheduled wake, `shaft live` or 
 wake whose last request came before a cycle began is dropped, since that cycle saw it. Job results and job inbox
 messages count toward timed wakes only if the job is currently declared with `can_wake: true`; other messages remain
 for the next cycle, including the idle wake. An unreadable declaration leaves mail counting toward a wake.
+Queued chat work remains unread. After six cycles leave it open, it stops triggering a timed wake on its own.
 `schedule.json` and `battery/schedule.json` are rewritten under a lock and replaced whole: the scheduler and every
 wake, sleep and battery write them. A scheduler child's stderr is read while it runs, and a pause a running
 cycle does not acknowledge within five minutes (or by its budget's end) becomes a request to wrap up.
@@ -346,6 +347,8 @@ checked outcomes with confidence. The tool is unavailable in exams and jobs; rep
 
 `supervisor/unrecorded.py`, `run`, checks ended, written-up conversations in `metrics.after_cycle` before stats.
 It excludes open conversations and rechecks that they remain closed before reading their transcripts.
+It defers conversations with work still queued in the inbox. Once that work closes, a commitment or actual
+delivery can cover the request. A promise to work on it next cycle leaves the request unrecorded.
 It makes one judge call per eligible conversation with visible operator text, up to `PER_RUN=3` calls per run.
 The first run writes a start marker even if the judge is down or nothing is pending.
 Write-ups more than `FIRST_RUN_HOURS=24` hours before that marker are skipped.
@@ -362,10 +365,13 @@ The check never creates a commitment or standing order itself: recording one is 
 
 ### Goals, handoffs and judging
 
-Before a live cycle calls `declare_intent`, its prompt shows the inbox (the operator's messages whole, every other one as one line, `INBOX_CHARS`), the
+Before a live cycle calls `declare_intent`, its prompt shows the inbox (see `INBOX_CHARS`), the
 operator briefing (`BRIEFING`), the handoff (`HANDOFF`) and a slate of up to six candidate goals from the instance's
-records, each with the judged value of a similar earlier goal (`GOAL_SLATE`) — in idle time (inbox empty, no commitment
-overdue) led by up to three open items of its improvement list; `declare_intent` answers with the judge's
+records, each with the judged value of a similar earlier goal (`GOAL_SLATE`). Up to two overdue commitments to the
+operator lead. Preparations for events starting within two hours come next, then operator messages, queued work
+oldest first, and one of each remaining kind (the rest of the inbox included) before more of any. In idle time, up to
+three open improvement items lead.
+`declare_intent` answers with the judge's
 first error on the newest similar goal that fell short (`FIRST_ERROR`). Every section of the standing context has a
 budget, all within `CONTEXT_CHARS`, stable sections first; tool results older than `RESULTS_KEEP_TURNS` turns shrink to
 a reference whose whole the instance re-reads with `read_file` (see [template knobs](configuration.md#instance-configenv)). The briefing is a local file written by the instance's own scheduled watchers, with no

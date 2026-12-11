@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from supervisor import commitments, core, judge, metrics, orders, runner, unrecorded
+from supervisor import commitments, core, judge, messages, metrics, orders, runner, unrecorded, web_chat
 
 NOW = datetime(2026, 11, 11, 12)
 WORDS = "Send the report tomorrow."
@@ -23,9 +23,9 @@ class UnrecordedTest(unittest.TestCase):
         (self.root / "memory/episodes").mkdir(parents=True)
         self.sup = self.base / "sup"
         self.sup.mkdir()
-        for module in (core, commitments, metrics):
+        for module in (core, commitments, messages, metrics):
             self.enterContext(mock.patch.object(module, "INSTANCES", self.root.parent))
-        for module in (core, commitments, metrics):
+        for module in (core, commitments, messages, metrics, web_chat):
             self.enterContext(mock.patch.object(module, "SUP_DIR", self.sup))
         self.opened = self.enterContext(mock.patch.object(runner, "open_conversations", return_value={}))
         self.available = self.enterContext(mock.patch.object(judge, "available", return_value=True))
@@ -88,6 +88,81 @@ class UnrecordedTest(unittest.TestCase):
         self.ask.assert_not_called()
         self.assertTrue(unrecorded.path("ember").exists())
         self.assertEqual(unrecorded.rows("ember"), [])
+
+    def test_bug197_pending_queue_delays_the_order_check_until_it_closes(self):
+        self.talk()
+        queue = self.root / "inbox" / "20261111-105900-from-self.md"
+        queue.parent.mkdir()
+        text = f"Conversation: talk-1 — answer in it\nLeft: 6\n\n{WORDS}\n"
+        queue.write_text("Kind: queued from conversation\n" + text)
+        self.assertEqual(unrecorded.run("ember", NOW), 0)
+        self.assertEqual(unrecorded.run("ember", NOW), 0)
+        self.ask.assert_not_called()
+        self.assertEqual(unrecorded.rows("ember"), [])
+        queue.write_text("Kind: note\n" + text)
+        self.assertEqual(unrecorded.run("ember", NOW), 1)
+        self.assertEqual(unrecorded.run("ember", NOW), 0)
+        self.assertEqual(len(list(queue.parent.glob("*-from-supervisor-orders.md"))), 1)
+        self.assertIn("Queueing or promising to act next cycle alone does not count.",
+                      " ".join(self.ask.call_args.args[0].split()))
+
+    def test_bug197_unreadable_queue_does_not_block_the_order_audit(self):
+        self.talk()
+        queue = self.root / "inbox" / "example-from-self.md"
+        queue.parent.mkdir()
+        queue.write_text("Kind: queued from conversation\nConversation: talk-1\n\nWork")
+        for error in (PermissionError, OSError, core.UnsafePath):
+            with self.subTest(error=error), mock.patch.object(messages, "safe_read", side_effect=error):
+                self.assertEqual(messages.queued_headers(self.root, queue.name), {})
+        with mock.patch.object(messages, "safe_read", side_effect=PermissionError):
+            self.assertEqual(unrecorded.run(self.root.name, NOW), 1)
+
+    def test_bug197_pending_queue_defers_its_talk_even_when_the_thread_has_other_talks(self):
+        first, second = "api-first", "api-second"
+        self.talk(first)
+        self.talk(second)
+        cid = "web-example"
+        name = self.root.name
+        chat = {"id": cid, "instance": name, "talks": [first, second]}
+        web_chat.save(chat)
+        queue = self.root / "inbox" / "example-from-self.md"
+        queue.parent.mkdir()
+        queue.write_text(f"Kind: queued from conversation\nConversation: {first}\n\nWork")
+        self.assertEqual(unrecorded.run(name, NOW), 1)
+        self.assertEqual([row["talk_id"] for row in unrecorded.rows(name)], [second])
+        queue.unlink()
+        self.assertEqual(unrecorded.run(name, NOW), 1)
+        self.assertEqual([row["talk_id"] for row in unrecorded.rows(name)], [second, first])
+
+    def test_bug197_web_alias_defers_a_talk_only_when_it_identifies_one(self):
+        first, second = "api-first", "api-second"
+        self.talk(first)
+        cid = "web-example"
+        name = self.root.name
+        chat = {"id": cid, "instance": name, "talks": [first]}
+        web_chat.save(chat)
+        queue = self.root / "inbox" / "example-from-self.md"
+        queue.parent.mkdir()
+        queue.write_text(f"Kind: queued from conversation\nConversation: {cid}\n\nWork")
+        self.assertEqual(unrecorded.run(name, NOW), 0)
+        self.talk(second)
+        web_chat.save({**chat, "talks": [first, second]})
+        self.assertEqual(unrecorded.run(name, NOW), 2)
+
+    def test_bug197_order_check_sees_delivery_from_the_next_cycle_even_before_writeup(self):
+        written = NOW - timedelta(hours=1)
+        self.talk(at=written)
+        cid = "web-example"
+        self.append(self.sup / messages.LOG_NAME, [{
+            "from": "ember", "to": "operator", "thread": cid, "text": "The checked report is ready.",
+            "file": "a.md", "kind": "note", "ts": (written - timedelta(seconds=30)).isoformat(),
+        }])
+        self.ask.side_effect = lambda _system, payload, *_args, **_kw: {"orders": [{
+            "words": WORDS, "recorded": json.loads(payload)["follow_up"] == "The checked report is ready."}]}
+        with mock.patch.object(web_chat, "thread_of_talk", return_value=cid):
+            self.assertEqual(unrecorded.run("ember", NOW), 1)
+        self.assertEqual(json.loads(self.ask.call_args.args[1])["follow_up"], "The checked report is ready.")
+        self.assertEqual(unrecorded.missing("ember", now=NOW), [])
 
     def test_once_per_write_up_and_again_after_resuming(self):
         """Repeated runs and duplicate markers cost nothing; a later write-up permits one new judgment."""

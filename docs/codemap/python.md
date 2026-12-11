@@ -95,7 +95,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/meetings.py` | `Error`, `Invalid`, `Missing`, `Conflict`, `TooLarge` | `create`, `get`, `list_meetings`, `counts`, `update`, `change_grant`, `delete`, `delete_audio`, `upload_status`, `put_chunk`, `finish`, `name_from_calendar`, `link_event`, `file_from_calendar`, `set_progress`, `set_state`, `tell_operator`, `reprocess`, `requeue_waiting`, `recover_processing`, `complete_processing`, `deliver_owed`, `is_published`, `has_transcript`, `detail`, `markdown_document`, `import_audio`, `command` |
 | `supervisor/meetings_access.py` | `NotVisible` | `visible`, `search`, `render_page` |
 | `supervisor/meetings_delete.py` | — | `delete` |
-| `supervisor/messages.py` | — | `record`, `attachment_name`, `size_text`, `store_attachments`, `from_operator`, `attachment_lines`, `logged_rows`, `cancel`, `blank`, `history`, `appended`, `pending`, `show_inbox`, `deliver_background`, `deliver_feedback`, `sent_mid`, `deliver_external`, `reply`, `answer_quoted`, `quoted_questions`, `send`, `clear_notes`, `dismissal` |
+| `supervisor/messages.py` | — | `record`, `attachment_name`, `size_text`, `store_attachments`, `from_operator`, `attachment_lines`, `logged_rows`, `cancel`, `blank`, `queued_headers`, `history`, `appended`, `pending`, `show_inbox`, `deliver_background`, `deliver_feedback`, `deliver_event_preparation`, `sent_mid`, `deliver_external`, `reply`, `answer_quoted`, `quoted_questions`, `send`, `clear_notes`, `dismissal` |
 | `supervisor/messages_reader.py` | `ReaderError` | `executable`, `close`, `call`, `allow_signal`, `status`, `problem` |
 | `supervisor/messengers.py` | `NotVisible`, `Refused`, `Conversation`, `Attachment`, `Message`, `Store`, `WhatsApp`, `Signal` | `marking`, `parse_handle`, `is_handle`, `local_day`, `whatsapp_id`, `store`, `clock`, `line`, `page`, `preview`, `recent` |
 | `supervisor/metacog.py` | — | `auroc`, `brier_decomposition`, `meta_i`, `cluster_ci`, `domain`, `claim_matrix`, `doubt_alignment`, `summary`, `weekly`, `paired_v3`, `section`, `review_line`, `report` |
@@ -330,13 +330,13 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_pause_notice.py` | `PauseNoticeTest` | — |
 | `supervisor/tests/test_people_models.py` | `SleepPredictionsTest` | — |
 | `supervisor/tests/test_personality.py` | `LayerWriterTest`, `CorePaceTest` | — |
-| `supervisor/tests/test_pinned_cards.py` | `PinnedCardsTest` | — |
+| `supervisor/tests/test_pinned_cards.py` | `BrokerToolContractTest`, `PinnedCardsTest` | — |
 | `supervisor/tests/test_planbridge.py` | `BridgeTest` | `require_sockets` |
 | `supervisor/tests/test_planchannel.py` | `MessageTest`, `WeeklyCapReasonTest`, `OutageTest`, `KillFallbackTest`, `BridgeChannel`, `SelectorTest` | — |
 | `supervisor/tests/test_predict_tool.py` | `PredictToolTest` | — |
 | `supervisor/tests/test_predictions.py` | `PredictionsTest` | — |
 | `supervisor/tests/test_profile_refusal_paths.py` | `ProfileRefusalPathsTest`, `EntryPointRefusalTest` | — |
-| `supervisor/tests/test_prompt_budget_template.py` | `Fixture`, `InboxTest`, `ContextOrderTest`, `SectionBudgetTest`, `RuntimeSummaryTest`, `GoalSlateTest`, `FirstErrorTest`, `VerdictValueTest`, `DeferredProvenanceTest` | — |
+| `supervisor/tests/test_prompt_budget_template.py` | `Fixture`, `InboxTest`, `QueuedInboxTest`, `ContextOrderTest`, `SectionBudgetTest`, `RuntimeSummaryTest`, `GoalSlateTest`, `FirstErrorTest`, `VerdictValueTest`, `DeferredProvenanceTest` | — |
 | `supervisor/tests/test_prompt_cache.py` | `PricingTest`, `ClaudeThinkingTest`, `InstanceLoopTest`, `CoderTest` | — |
 | `supervisor/tests/test_prompt_knobs_template.py` | `PromptKnobsTest` | — |
 | `supervisor/tests/test_protected_snapshot.py` | `ProtectedSnapshotTest` | — |

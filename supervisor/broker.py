@@ -1945,6 +1945,12 @@ class Broker:
             check, checked = self._check_orders(text, f"{stem}.md", stamp)   # refused here when it goes against one
             if conversation:   # the orders check can take seconds: what the operator did in the thread meanwhile counts
                 thread, re_, where = self._conversation_target(conversation)
+            thread_ids = ""
+            if thread:
+                from . import web_chat
+                if chat := web_chat.load(thread):
+                    talks = chat.get("talks") or []
+                    thread_ids = "; thread_ids " + " ".join(dict.fromkeys([thread, conversation, *talks]))
             atts = self._store(self.project / ".supervisor" / "operator-inbox", f"attachments/{stem}", files)
             body = text.strip() + messages.attachment_lines(atts, "path")
             held = self._deliver("operator", f"{stem}.md",
@@ -1973,6 +1979,7 @@ class Broker:
                     notice = (f"; its notification is held for the operator's digest at {due} ({reason}): "
                               "it is in his inbox now, and only urgent=true notifies him at once")
             return (f"{delivery}; their reply, if any, will arrive in your inbox; message_file {stem}.md"
+                    + thread_ids
                     + (f"; pushes to the operator today: {push['today']} of budget {push['budget']}" if push else "")
                     + notice
                     + (f"; should_have_waited=yes in your judged push cycles of the last 7 days: {waited}"
@@ -2382,6 +2389,7 @@ class Broker:
         file = Path(source).name
         messages = [r for r in pushes.records(self.project / ".supervisor")
                     if r.get("from") == "operator" and r.get("to") == self.name and r.get("file")
+                    and not r["file"].endswith("-from-supervisor-events.md")
                     and (cut is None or pushes._time(r["ts"]) <= cut)]
         if file and any(r["file"] == file for r in messages):
             return file

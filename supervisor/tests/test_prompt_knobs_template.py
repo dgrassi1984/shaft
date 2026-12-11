@@ -64,10 +64,14 @@ class PromptKnobsTest(InstanceFixture, unittest.TestCase):
                                                           knob: value})
                     self.assertEqual(getattr(cfg, knob), value)
 
-    def test_default_live_instruction_bytes_are_unchanged(self):
-        # SHA-256 of LIVE, including PUSHBACK; last changed for the improvement list (#15).
-        self.assertEqual(hashlib.sha256(prompts.live_instructions(self.cfg).encode()).hexdigest(),
-                         "82e0ddc2b4eda298a96614d9cb1e5eb04a507e75ff0a563437f6168e22bad344")
+    def test_bug197_default_live_instructions_include_queue_closure(self):
+        instruction = prompts.live_instructions(self.cfg)
+        self.assertIn("Queued work stays in your inbox until you close it under queued with file, outcome and how.",
+                      instruction)
+        self.assertIn("closes it automatically only when it is the sole pending item there.", instruction)
+        # SHA-256 of LIVE and PUSHBACK, with the queue closure instructions added in #197.
+        self.assertEqual(hashlib.sha256(instruction.encode()).hexdigest(),
+                         "a4baf3a8f547c8004b5e10bae67a2cb131e2c8be5198f29925f08b0586f89ca0")
 
     def test_doubts_on_keeps_the_original_optional_schema(self):
         _, tools = self.capture_live()
@@ -278,10 +282,9 @@ class PromptKnobsTest(InstanceFixture, unittest.TestCase):
                 self.assertEqual(prompts.TALK_ORDERS in request[1]["content"], not bool(speaker))
 
     def test_order_audit_distinguishes_failed_records_and_requires_checking_results(self):
-        self.assertIn("A commit_to or queue_for_next_cycle line without ERROR counts as recorded; one with ERROR does not.",
-                      prompts.TALK_ORDERS)
-        self.assertIn("Other actions are not listed here, so check the conversation's text for a result before listing an order.",
-                      prompts.TALK_ORDERS)
+        self.assertIn("A successful commit_to is a record.", prompts.TALK_ORDERS)
+        self.assertIn("Queueing or promising to act next cycle leaves work pending.", prompts.TALK_ORDERS)
+        self.assertIn("an actual result before listing an order", prompts.TALK_ORDERS)
         self.assertIn("exact words marked ORDER, with a checkable criterion", prompts.TALK_ORDERS)
 
 

@@ -198,7 +198,9 @@ def _tell(name: str, entry: dict, text: str, shown: str, *, preparing: bool = Fa
         else:
             entry.pop("hidden")
     try:
-        messages.deliver_background(name, text, shown=shown, thread=(entry["cid"], entry["title"]), settled=True)
+        start = datetime.fromisoformat(entry["start"])
+        messages.deliver_event_preparation(name, text, shown=shown, thread=(entry["cid"], entry["title"]),
+                                           start=(start if start.tzinfo else start.astimezone()).isoformat())
     except Exception as e:
         log(f"event threads: {name}: note for «{entry['title']}» not left: {type(e).__name__}: {e}")
         return False

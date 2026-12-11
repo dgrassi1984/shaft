@@ -24,8 +24,12 @@ sandboxed agent over JSON lines (`talk --json`); pipes and `--plain` get line mo
   Requests to take your time mean a brief reply and the full task queued for the next cycle.
   Running calls finish normally. `queue_for_next_cycle(task, why)` writes unfinished work to the
   instance's own inbox, marked `queued from conversation` with the conversation date and its id
-  (`Conversation: <talk id>`). The next live cycle sees it and answers in that conversation (see *Later answers in
-  their thread* below). Queuing itself sends nothing to the operator.
+  (`Conversation: <talk id>`). Live cycles keep showing it while it is open. An instance can close a file in
+  `finish_cycle` under `queued`, with the file, an outcome (`answered`, `settled`, `committed` or `dropped`), and
+  how. A committed outcome cites an existing open commitment. Delivery into the original conversation using the
+  file's conversation ID closes it automatically if it is the only pending task with that ID (see *Later answers
+  in their thread* below). Queueing
+  itself sends nothing to the operator.
 - Shift-Enter in iTerm2 needs
   Settings / Profiles / Keys / General / "Report modifiers using CSI u" (Option-Enter always works).
 

@@ -368,6 +368,8 @@ at least one other person invited (a room is not one). An event on two granted c
 `SHAFT_EVENT_THREADS_EVERY_S` (300) seconds, in the web server and with no model, opens the threads; the instance is
 asked in the thread, by a supervisor note nobody waits on, for a brief (the people and the last exchanges, the
 documents, earlier meetings, open points, what to decide), which it sends there with `send_message(conversation=…)`.
+The instance's inbox labels the request and event updates `From: supervisor (event preparation)` and includes an
+`Event-Start` header with the event's start and time zone offset.
 You write in the thread as in any other.
 
 With **Only when there's something to add** on (`shaft event-threads <name> quiet on`), a new event thread

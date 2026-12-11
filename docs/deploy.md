@@ -62,6 +62,9 @@ runs. Without recorded runs, the app says this can take several minutes. The upd
 
 ## Cutting a release
 
+Ship the supervisor and template together. Queued replies use the supervisor's thread IDs to match work saved by
+the template.
+
 Besides the annotated release tag `vX.Y.Z`, every release records its template commit as a lightweight tag:
 
 ```bash
