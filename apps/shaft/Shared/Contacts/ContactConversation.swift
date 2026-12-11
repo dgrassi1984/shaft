@@ -19,6 +19,7 @@ struct ContactConversation: View {
     @State private var actionError: String?
     @State private var passMessage: ContactMessage?
     @State private var review: Review?
+    @State private var dictation = FieldDictation()
 
     init(contact: Contact, instances: InstancesStore, isDemo: Bool) {
         self.contact = contact
@@ -289,11 +290,14 @@ struct ContactConversation: View {
                                 .disabled(acting)
                         }
                     }
-                    TextField("Message", text: $text, axis: .vertical)
-                        .lineLimit(2...5)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($composing)
-                        .disabled(acting)
+                    HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                        TextField("Message", text: $text, axis: .vertical)
+                            .lineLimit(2...5)
+                            .textFieldStyle(.roundedBorder)
+                            .focused($composing)
+                        DictateButton(dictation, text: $text, instance: current.instance)
+                    }
+                    .disabled(acting)
                     HStack {
                         if text.unicodeScalars.count > 4000 {
                             Text("Use 4,000 characters or fewer.").foregroundStyle(Color.warning)
@@ -373,6 +377,7 @@ struct ContactConversation: View {
     }
 
     private func send() {
+        dictation.stopNow()                                      // what is sent is what the field shows
         let body = text
         let target = replyTo
         let identity = SendIdentity(bytes: Data(body.utf8), replyTo: target)

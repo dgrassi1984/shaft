@@ -15,7 +15,8 @@ time is answered by a reply of its own once this one ends, as on Telegram. End a
 Files go in with a message: saved in the instance's folder by messages.from_operator (as Telegram's are), and the
 message says where. Messages sent during a reply belong to that thread. Cycle messages belong to the From feed.
 
-Chats are kept in .supervisor/web/chats/<id>.json, written only by this process.
+Chats are kept in .supervisor/web/chats/<id>.json, written only by this process, but for the file of a thread an
+instance opens, which its run creates (open_by_instance).
 
 The feed and rail share last_from; their internal last_count distinguishes instance items in the same second.
 """
@@ -880,6 +881,37 @@ def _new_thread(name: str, login: str, title: str, before_save=None) -> dict:
     return chat
 
 
+def open_by_instance(name: str, title: str, source: str | None = None) -> dict:
+    """A thread the instance opens (send_message's new_thread), from the conversation `source` when it was in one. Runs
+    in the process of the run, not the web service's: it writes only the new file, under an id nobody else holds yet,
+    and leaves edits waiting on an ended chat (_adopt_edits) to the next thread the operator starts."""
+    chat = {"id": f"web-{secrets.token_hex(8)}", "instance": name, "login": "", "created": _now(), "state": "idle",
+            "turns": [], "reply": None, "title": _title(title), "opened_by": name}
+    if source:
+        chat["opened_from"] = source
+    save(chat)
+    log(f"{name}: opened the thread {chat['id']}" + (f" from {source}" if source else ""))
+    return chat
+
+
+def unanswered(name: str, open_: list[dict]) -> list[dict]:
+    """Among `open_`, the threads the instance opened in which the operator has not written."""
+    from . import messages
+    mine = [c for c in open_ if c.get("opened_by") == name and not c.get("queued")]
+    history = messages.history() if mine else []
+    return [c for c in mine if not thread_mark(c, history)[0]]
+
+
+def _opened_note(chat: dict) -> str:
+    """Where a thread the instance opened came from: its replies are new conversations, which would not know."""
+    source = load(chat.get("opened_from") or "")
+    if not source:
+        return ""
+    where = "your main conversation" if is_from(source) else f"the thread «{title(source)}»"
+    return (f"You opened this thread at {chat['created'][:16].replace('T', ' ')} from {where}: "
+            f"read_thread(id='{source['id']}') reads what was said there.")
+
+
 def _adopt_edits(name: str, chat: dict) -> None:
     """Edits to its documents saved but not yet sent, left on a chat that was ended since: the new chat
     takes them, so the instance still hears of them with the next message (they were lost with the old chat)."""
@@ -1149,6 +1181,8 @@ def _api_messages(chat: dict) -> list[dict]:
     items = _dialogue(chat, fresh=True)
     if clears := chat.get("clears"):
         prefix += [{"role": "system", "content": CLEARED_NOTE.format(at=clears[-1]["at"][:16].replace("T", " "))}]
+    if opened := _opened_note(chat):
+        prefix += [{"role": "system", "content": opened}]
     if pinned := _pinned_note(chat):
         prefix += [{"role": "system", "content": pinned}]
     if is_from(chat):
@@ -1251,7 +1285,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         elif m["from"] == name:
             where = "into this thread" if m.get("thread") else "shown in From"
             role, who = "assistant", _sender(INSTANCE, name)
-            text = f"[sent from my cycle at {m['ts'][11:16]}, {where}]\n{m['text']}"
+            sent = "in another conversation" if m.get("talk") else "from my cycle"
+            text = f"[sent {sent} at {m['ts'][11:16]}, {where}]\n{m['text']}"
         else:
             role, who = "user", _sender(OPERATOR)
             text = f"[left for my next cycle at {m['ts'][11:16]}, not answered then]\n{m['text']}"
