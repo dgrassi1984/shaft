@@ -138,6 +138,7 @@ struct RatingSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var reason = ""
     @State private var busy = false
+    @State private var dictation = FieldDictation()
     @FocusState private var focused: Bool
     /// A compact sheet (spec §4): the field, its note and the two actions, with no dead space under them.
     private static let compactHeight: CGFloat = 340
@@ -146,12 +147,15 @@ struct RatingSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: Design.Space.s12) {
-                    TextField(target.thumb == "down" ? "What was wrong? (optional)" : "What was good? (optional)",
-                              text: $reason, axis: .vertical)
-                        .lineLimit(3...8)
-                        .textFieldStyle(.plain)
-                        .foregroundStyle(Color.textPrimary)
-                        .focused($focused)
+                    HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                        TextField(target.thumb == "down" ? "What was wrong? (optional)" : "What was good? (optional)",
+                                  text: $reason, axis: .vertical)
+                            .lineLimit(3...8)
+                            .textFieldStyle(.plain)
+                            .foregroundStyle(Color.textPrimary)
+                            .focused($focused)
+                        DictateButton(dictation, text: $reason, instance: instance)
+                    }
                         .padding(Design.Space.s12)
                         .elevatedBlock()
                     Text(deliveryNote)
@@ -194,6 +198,7 @@ struct RatingSheet: View {
     }
 
     private func finish(send: Bool) {
+        dictation.stopNow()                                      // what is kept is what the field shows
         busy = true
         Task {
             await target.finishRating(reason: reason, send: send)

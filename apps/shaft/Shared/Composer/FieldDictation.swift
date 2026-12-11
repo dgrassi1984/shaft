@@ -1,17 +1,19 @@
 import Foundation
 import Observation
 import SHAFTKit
+import SwiftUI
 
-/// Dictation into the composer (its 🎙 button): the microphone into the on-device transcriber, as voice mode hears,
-/// with what is heard written into the draft live, after what was already there (`DictationText`). Nothing is sent:
-/// you read it, fix it and send it as you would a typed message. The language is the one voice mode uses with the
-/// instance (VoicePreferences), switched from the button's menu.
+/// Dictation into a field (its 🎙, `DictateButton`): the composer's, a ↩ Reply card's answer, a comment, feedback. The
+/// microphone goes into the on-device transcriber, as voice mode hears, with what is heard written into the field live,
+/// after what was already there (`DictationText`). Nothing is sent: you read it, fix it and send it as you would typed
+/// words. The language is the one voice mode uses with the instance (VoicePreferences), switched from the button's menu.
 ///
-/// Dictation stops, keeping the text as it stands, on a second tap, on Send, when you type or paste into the field
-/// (the draft changed under it), when the chat changes or the composer goes away, and when the app goes to the
-/// background. A refused permission or a missing speech model is a `problem`, with its fix (Open Settings, Download).
+/// Each field has its own; one listens at a time, and starting in one field stops the other. Dictation stops, keeping
+/// the text as it stands, on a second tap, on Send, when you type or paste into the field (the text changed under it),
+/// when the field goes away, and when the app goes to the background. A refused permission or a missing speech model is
+/// a `problem`, with its fix (Open Settings, Download).
 @MainActor @Observable
-final class ComposerDictation {
+final class FieldDictation {
     enum Phase: Equatable {
         case idle
         /// Permissions, the speech model and the microphone are being readied.
@@ -21,45 +23,59 @@ final class ComposerDictation {
         case downloading(VoiceLanguage)
     }
 
-    private(set) var phase: Phase = .idle
-    /// Why dictation could not start, for the composer's alert.
+    private(set) var phase: Phase = .idle {
+        didSet { isActive ? ScreenAwake.shared.hold(awakeReason) : ScreenAwake.shared.release(awakeReason) }
+    }
+    /// Why dictation could not start, for the button's alert.
     var problem: VoiceStartProblem?
 
     var isActive: Bool { phase != .idle }
 
+    /// The dictation last started: the one that listens, if any does.
+    private static weak var latest: FieldDictation?
+    /// The last run still letting go of the microphone: the next start, in this field or another, waits for it.
+    private static var releasing: Task<Void, Never>?
+
     #if DEBUG
-    /// The composer's dictation on screen, for the Mac's scripted driver (`dictation`, `dictationwait`).
-    static weak var shown: ComposerDictation?
+    /// The composer's main field's, for the Mac's scripted driver.
+    static weak var composer: FieldDictation?
+    /// What the driver's `dictation` and `dictationwait` read: the one last started, else the main field's.
+    static var shown: FieldDictation? { latest ?? composer }
     #endif
+
+    /// This field's own reason, so one field's stop never lets the screen lock under another's start.
+    @ObservationIgnored private lazy var awakeReason = "dictation \(ObjectIdentifier(self))"
 
     @ObservationIgnored private var source: (any TranscriptSource)?
     @ObservationIgnored private var graph: VoiceAudioGraph?
     /// This run holds `IOSAudioUse` (the microphone and, on iOS, the audio session) as `.dictation`.
     @ObservationIgnored private var claimed = false
-    @ObservationIgnored private weak var chat: ChatStore?
+    @ObservationIgnored private var field: Binding<String>?
     @ObservationIgnored private var text = DictationText(base: "")
-    /// What dictation last wrote into the draft: a draft that no longer reads so was changed by hand.
+    /// What dictation last wrote into the field: a text that no longer reads so was changed by hand.
     @ObservationIgnored private var written: String?
     /// Bumped by every start and stop, so a late result or a start that finished after a stop does nothing.
     @ObservationIgnored private var generation = 0
 
-    /// Start dictating into `chat`'s draft in `language`, or stop when already dictating.
-    func toggle(chat: ChatStore, language: VoiceLanguage) async {
+    /// Start dictating into `field` in `language`, or stop when already dictating.
+    func toggle(_ field: Binding<String>, language: VoiceLanguage) async {
         if isActive {
             await stop()
         } else {
-            await start(chat: chat, language: language)
+            await start(field, language: language)
         }
     }
 
     /// Every start, stop and download takes its turn (`generation`) before its first wait, and gives up after any wait
-    /// once a later one has taken it: a stop, a send or the chat closing always wins over a start still on its way.
-    func start(chat: ChatStore, language: VoiceLanguage) async {
+    /// once a later one has taken it: a stop, a send or the field closing always wins over a start still on its way.
+    func start(_ field: Binding<String>, language: VoiceLanguage) async {
         generation += 1
         let mine = generation
         problem = nil
         phase = .starting
-        await release()                                  // a run before this one (a language switch)
+        if let other = Self.latest, other !== self { other.stopNow() }
+        Self.latest = self
+        await release()                                  // a run before this one (a language switch, another field)
         guard mine == generation else { return }
         let audioUse = IOSAudioUse.shared
         guard audioUse.claim(.dictation) else {
@@ -85,9 +101,9 @@ final class ComposerDictation {
         let (source, graph) = made
         self.source = source
         self.graph = graph
-        self.chat = chat
-        text = DictationText(base: chat.draft.text)
-        written = chat.draft.text
+        self.field = field
+        text = DictationText(base: field.wrappedValue)
+        written = field.wrappedValue
         do {
             try await source.start(language: language) { [weak self] event in
                 Task { @MainActor in self?.heard(event, generation: mine) }
@@ -109,18 +125,36 @@ final class ComposerDictation {
         phase = .listening
     }
 
-    /// Stop now, keeping the draft as it stands (the volatile words included). Safe when not dictating.
+    /// Stop, keeping the text as it stands (the volatile words included). Safe when not dictating.
     func stop() async {
-        generation += 1
-        phase = .idle
+        stopNow()
         await release()
     }
 
-    /// The problem's Download: the speech model, then dictation into `chat`.
-    func download(_ language: VoiceLanguage, chat: ChatStore) async {
+    /// Stop writing at once, for a send that reads the field next; the microphone is let go right after.
+    func stopNow() {
+        generation += 1
+        if isActive { phase = .idle }
+        letGo()
+    }
+
+    /// Stop whichever field is being dictated into (the composer's send takes its cards' answers too).
+    static func stopAny() async {
+        await latest?.stop()
+    }
+
+    /// The same at once, unless it is `kept`.
+    static func stopAny(except kept: FieldDictation) {
+        if let latest, latest !== kept { latest.stopNow() }
+    }
+
+    /// The problem's Download: the speech model, then dictation into `field`.
+    func download(_ language: VoiceLanguage, into field: Binding<String>) async {
         generation += 1
         let mine = generation
         problem = nil
+        if let other = Self.latest, other !== self { other.stopNow() }
+        Self.latest = self
         phase = .downloading(language)
         await release()
         guard mine == generation else { return }
@@ -133,43 +167,51 @@ final class ComposerDictation {
             return
         }
         guard mine == generation else { return }
-        await start(chat: chat, language: language)
+        await start(field, language: language)
     }
 
-    /// The draft changed: by dictation (nothing to do), or by hand while dictating, which stops it.
-    func draftChanged(to draft: String) {
-        guard phase == .listening, let written, draft != written else { return }
-        Task { await stop() }
+    /// The field's text changed: by dictation (nothing to do), or by hand while dictating, which stops it.
+    func textChanged(to text: String) {
+        guard phase == .listening, let written, text != written else { return }
+        stopNow()
     }
 
     private func heard(_ event: TranscriptEvent, generation mine: Int) {
-        guard mine == generation, phase == .listening, let chat else { return }
+        guard mine == generation, phase == .listening, let field else { return }
         // Typed into while a result was on its way: the hand wins, and dictation stops.
-        guard chat.draft.text == written else {
-            Task { await stop() }
-            return
-        }
+        guard field.wrappedValue == written else { return stopNow() }
         text.apply(event)
         let new = text.text
-        guard new != chat.draft.text else { return }
+        guard new != field.wrappedValue else { return }
         written = new
-        chat.draft.text = new
+        field.wrappedValue = new
+    }
+
+    /// Let go of the run, and wait until it and any run before it, in any field, has let go of the microphone.
+    private func release() async {
+        letGo()
+        await Self.releasing?.value
     }
 
     /// Let go of the run: what it holds is taken at once, so a release meanwhile never stops it twice, and the audio
     /// claim goes back only once the microphone and the audio session are let go.
-    private func release() async {
+    private func letGo() {
         let source = source
         let graph = graph
         let wasClaimed = claimed
         self.source = nil
         self.graph = nil
         claimed = false
-        chat = nil
+        field = nil
         written = nil
-        await source?.stop()
-        graph?.stop()
-        if wasClaimed { IOSAudioUse.shared.release(.dictation) }
+        guard source != nil || graph != nil || wasClaimed else { return }
+        let before = Self.releasing
+        Self.releasing = Task {
+            await before?.value
+            await source?.stop()
+            graph?.stop()
+            if wasClaimed { IOSAudioUse.shared.release(.dictation) }
+        }
     }
 
     private static func busy(_ owner: IOSAudioUse.Owner?) -> String {
@@ -177,7 +219,7 @@ final class ComposerDictation {
         case .meeting: "Stop the meeting recording before dictating."
         case .voice: "Voice mode is using the microphone. End it before dictating."
         case .readAloud: "Read-aloud is still stopping. Try dictating again in a moment."
-        case .dictation, nil: "Dictation is already running in another chat. Stop it there first."
+        case .dictation, nil: "Dictation is still stopping. Try again in a moment."
         }
     }
 

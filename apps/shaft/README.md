@@ -356,7 +356,11 @@ the iPhone locked (`UIBackgroundModes` `audio`). The hooks cannot show any of th
 
 The composer's 🎙 (beside Send; Chat → Dictate, ⇧⌘D, on the Mac) writes what you say into the field as you say it,
 after what is already there, with the same on-device transcriber and speech model as voice mode
-(`Shared/Composer/ComposerDictation.swift`, SHAFTKit's `DictationText`). Nothing is sent: tap 🎙 again, type, paste
+(`Shared/Composer/FieldDictation.swift`, SHAFTKit's `DictationText`). Every other field for words to an instance has
+its own 🎙 (`Shared/Composer/DictateButton.swift`): the answer in a ↩ Reply card, a comment on a document or artifact,
+the Cycles feedback, a thumb's reason, a question's Other answer and a message to a contact. One field listens at a
+time: starting in another stops the first, its words kept. ⇧⌘D goes to the Reply card whose answer has the keyboard,
+else to the main field. Nothing is sent: tap 🎙 again, type, paste
 or send to stop, and the text stays as it stands. Its menu (long press on iOS, right-click on the Mac) picks English or
 Italian, remembered per instance with voice mode's language. It plays nothing, so it listens without voice processing
 and other apps' sound is not ducked. A refused permission or a missing speech model comes up as an alert with Open
