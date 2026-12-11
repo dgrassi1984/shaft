@@ -470,7 +470,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_web_nav_js.py` | `NavigationJS`, `HeaderPolishJS` | `function` |
 | `supervisor/tests/test_web_notify_js.py` | `NotifyButtonJsTest` | — |
 | `supervisor/tests/test_web_open_latest_js.py` | `OpenAtLastMessageTest` | `feed` |
-| `supervisor/tests/test_web_pages.py` | `PagesTest`, `DrawerChromeTest`, `PausedSidebarTest`, `EveryPageShowsWhatItsTabShows`, `JournalTest`, `MarkdownTest`, `TranscriptsTest`, `MessagesTest`, `ActivityTest`, `NavTest`, `NoMarkupShownAsTextTest`, `AfterHandlersTest`, `StaticVersionTest`, `StylesTest` | — |
+| `supervisor/tests/test_web_pages.py` | `PagesTest`, `DrawerChromeTest`, `PrintShellTest`, `PausedSidebarTest`, `EveryPageShowsWhatItsTabShows`, `JournalTest`, `MarkdownTest`, `TranscriptsTest`, `MessagesTest`, `ActivityTest`, `NavTest`, `NoMarkupShownAsTextTest`, `AfterHandlersTest`, `StaticVersionTest`, `StylesTest` | — |
 | `supervisor/tests/test_web_plain_lines.py` | `FirstLineTest`, `SummariesTest`, `ClosedDrawerTest` | — |
 | `supervisor/tests/test_web_poll_js.py` | `PollRefreshTest`, `PageShowTest` | — |
 | `supervisor/tests/test_web_pwa.py` | `ShellTest`, `PairInTheAppTest`, `RenewTest` | — |

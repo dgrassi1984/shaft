@@ -221,7 +221,9 @@ def _artifact_stage(name: str, frame: Html, chosen: str, drawer: bool = False) -
         # Full screen acts on the stage, so the frame keeps its sandbox and can refresh in place.
         button = h('{full}<a class="button" data-html-download href="/i/{n}/artifact?a={s}&amp;download=1" '
                    'download="{s}.html">Download</a>', n=q(name), s=q(chosen), full=fullscreen)
-    return h('<div class="artstage" id="artstage"{attrs}><div class="artbar">{button}</div>'
+    return h('<div class="artstage" id="artstage"{attrs}><div class="artbar">{button}'
+             '<button type="button" data-print-artifact>Print</button></div>'
+             '<p class="bad" role="status" data-print-status hidden></p>'
              '<p class="bad" role="status" data-deck-status hidden></p>'
              '<p class="bad" role="status" data-deck-notes-status hidden></p>'
              '<p role="status" data-deck-export-status hidden></p>{frame}</div>',

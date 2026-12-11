@@ -123,6 +123,7 @@ struct ArtifactsPanel: View {
         deck?.discardDeletedArtifact()
         ThreadArtifacts.shared.forget(screen.instance, slug: slug)
         seen.forget(screen.instance, slug: slug)
+        ArtifactZoom.shared.reset(.init(instance: screen.instance, slug: slug))
         if screen.openArtifactRequest == slug { screen.openArtifactRequest = nil }
         screen.clearDeckLooking(slug: slug)
         if screen.shownArtifact == slug { screen.shownArtifact = nil }
@@ -293,19 +294,25 @@ private struct ArtifactDetail: View {
         }
     }
 
-    @ViewBuilder
     private func actions(_ title: String) -> some View {
-        if canDelete {
-            Menu {
+        Menu {
+            ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
+            if let page = artifacts.zoomPage(slug) {
+                Divider()
+                ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page))
+            }
+            if canDelete {
+                Divider()
                 Button(role: .destructive) {
                     deleteTarget = ArtifactDeleteTarget(slug: slug, title: title)
                 } label: { Label("Delete…", systemImage: "trash") }
                 .disabled(deleting)
-            } label: {
-                Image(systemName: "ellipsis")
             }
-            .accessibilityLabel("Artifact actions")
+        } label: {
+            Image(systemName: "ellipsis")
         }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Artifact actions")
     }
 
     var body: some View {
@@ -322,6 +329,7 @@ private struct ArtifactDetail: View {
         }
             .navigationTitle(title)
             .confirmDeckExit(deck)
+            .artifactPrintAlert(deck)
             .confirmArtifactDeletion($deleteTarget, instance: artifacts.instance, delete: confirmDelete)
             .onAppear { screen.panelDeck = deck }
             .onDisappear {
@@ -329,10 +337,11 @@ private struct ArtifactDetail: View {
                 deck.finishLeaving(discard: false)
             }
             #if os(macOS)
+            .menuArtifact(deck, printable: artifacts.open?.slug == slug && deck.canPrint, zoom: artifacts.zoomPage(slug))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .toolbar {
                 InspectorHeader(title: title, width: pageWidth, buttons: store.pinsSupported ? 2 : 1,
-                                menus: canDelete ? 1 : 0,
+                                menus: 1,
                                 symbol: "chevron.left", label: "Back", action: { deck.leave { dismiss() } }) {
                     pinControl(title)
                     Button {
@@ -409,16 +418,26 @@ private struct ArtifactPopout: View {
     @State private var fullScreen = false
     @State private var presenting = false
     @State private var deck = DeckHost()
+    @State private var fullScreenPage = DeckHost()
     @State private var saver = DocumentSaver()
 
     var body: some View {
         NavigationStack {
-            page.toolbar {
+            page(deck).toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { deck.leave { dismiss() } }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
+                    Menu {
+                        ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
+                        ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
+                        if let page = artifacts.zoomPage(slug) {
+                            Divider()
+                            ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page))
+                        }
+                    } label: {
+                        Label("Artifact actions", systemImage: "ellipsis")
+                    }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -430,22 +449,27 @@ private struct ArtifactPopout: View {
             }
         }
         .confirmDeckExit(deck)
+        .artifactPrintAlert(deck)
         .documentSaver(saver)
         .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
         .fullScreenCover(isPresented: $fullScreen) {
             NavigationStack {
-                page.toolbar {
+                page(fullScreenPage).toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button { fullScreen = false } label: {
                             Label("Close full screen", systemImage: "arrow.down.right.and.arrow.up.left")
                         }
                     }
+                    ToolbarItem(placement: .primaryAction) {
+                        ArtifactPrintButton(deck: fullScreenPage, loaded: artifacts.open?.slug == slug)
+                    }
                 }
+                .artifactPrintAlert(fullScreenPage)
             }
         }
     }
 
-    private var page: some View {
+    private func page(_ deck: DeckHost) -> some View {
         VStack(spacing: 0) {
             ArtifactPageView(slug: slug, artifacts: artifacts, deck: deck, onDeckMessage: {
                 deck.receive($0, present: { on, _ in presenting = on })
@@ -594,6 +618,13 @@ struct ArtifactComments: View {
     }
 }
 
+extension ArtifactsStore {
+    /// What the zoom commands act on: the open page, never a deck.
+    func zoomPage(_ slug: String) -> ArtifactZoom.Page? {
+        open?.slug == slug && open?.kind != "deck" ? .init(instance: instance, slug: slug) : nil
+    }
+}
+
 /// One artifact's page: what is wrong with it or out of date, then the page in its sandboxed web view
 /// (ArtifactWebView), with every link it follows confirmed first. The panel, the iPhone/iPad full-screen cover and the
 /// Mac's full-screen window (ArtifactWindow) all show it this way; the caller loads `slug` into `artifacts`.
@@ -618,6 +649,10 @@ struct ArtifactPageView: View {
     @State private var rules: WKContentRuleList?
     @State private var rulesFailed = false
     @State private var link: URL?
+    private var style = ReadingStyle()
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #endif
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
 
@@ -661,6 +696,7 @@ struct ArtifactPageView: View {
                     .padding()
             } else if let page, let rules {
                 ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: onSelection,
+                                zoom: zoom,
                                 deckHost: deck,
                                 deckState: artifacts.deckState, deckHTMLVersion: artifacts.deckHTMLVersion,
                                 deckMode: deck?.mode ?? .edit, deckModeRevision: deck?.modeRevision,
@@ -741,6 +777,17 @@ struct ArtifactPageView: View {
             rules = try? await ArtifactWebView.compileRules()
             rulesFailed = rules == nil
         }
+    }
+
+    /// The text size of messages and documents, times the page's own zoom.
+    private var zoom: CGFloat {
+        #if os(iOS)
+        let reading = style.size.readingScale(inherited: typeSize)
+        #else
+        let reading = style.size.scale
+        #endif
+        return ArtifactZoom.pageZoom(reading: reading,
+                                     factor: ArtifactZoom.shared.factor(.init(instance: artifacts.instance, slug: slug)))
     }
 
     private var canEdit: Bool { versionsSupported && !readOnly && !presenting }
