@@ -165,21 +165,25 @@ struct FeedView: View {
     /// leave the feed short of its end with nothing more to report, a paragraph hidden below and no pill to say so, or past
     /// its last row, where it draws nothing.
     private func land() async {
+        let move = landings
+        func hear() -> FeedEnd.Distance {
+            let distance = latest.withLock { $0 }
+            if distance != end.distance { end.measured(distance) }
+            return distance
+        }
         var rests = 0
         try? await Task.sleep(for: .milliseconds(300))       // the jump's animation
         for _ in 0..<40 where rests < 3 {
-            guard !Task.isCancelled, end.landing else { return }
-            let distance = latest.withLock { $0 }
-            if distance != end.distance { end.measured(distance) }
-            if distance == .atEnd && lastOnScreen == rows.last?.id {
-                rests += 1
-            } else {
-                rests = 0
-                stickToBottom()
-            }
+            guard !Task.isCancelled, move == landings, end.landing else { return }
+            let there = hear() == .atEnd && lastOnScreen == rows.last?.id
+            // Also on first getting there: "at the end" allows for some points, and the last line could rest in the fade.
+            if !there || rests == 0 { stickToBottom() }
+            rests = there ? rests + 1 : 0
             try? await Task.sleep(for: .milliseconds(50))
         }
-        if !Task.isCancelled { end.landed() }
+        guard !Task.isCancelled, move == landings, end.landing else { return }
+        _ = hear()
+        end.landed()
     }
 
     private func stickToBottom() {

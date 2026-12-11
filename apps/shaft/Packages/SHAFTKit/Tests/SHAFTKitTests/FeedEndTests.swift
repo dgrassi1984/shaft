@@ -74,6 +74,14 @@ struct FeedEndTests {
         #expect(!end.landing)
     }
 
+    @Test func aMoveThatNeverLandsGivesThePillBack() {
+        var end = FeedEnd()
+        end.jumped()
+        end.measured(.far)
+        end.landed()
+        #expect(end.pill == .latest)
+    }
+
     @Test func aReaderWhoCatchesTheJumpKeepsTheirPlace() {
         var end = readingAbove()
         end.jumped()
@@ -95,6 +103,8 @@ struct FeedEndTests {
         var end = FeedEnd()
         end.moving(touched: true, at: .atEnd)
         #expect(end.pinned && !end.follows)
+        let moves = end.arrived()                  // a reply that lands under a resting finger
+        #expect(!moves && !end.landing && end.newBelow)
         end.moving(touched: false, at: .atEnd)
         end.measured(.atEnd)
         #expect(!end.follows)

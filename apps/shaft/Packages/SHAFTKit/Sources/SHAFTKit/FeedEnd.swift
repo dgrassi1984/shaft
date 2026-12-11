@@ -72,8 +72,8 @@ public struct FeedEnd: Equatable, Sendable {
 
     /// A new last row. True when the feed should go to it.
     public mutating func arrived() -> Bool {
-        if pinned { landing = true } else { newBelow = true }
-        return pinned
+        if follows { landing = true } else { newBelow = true }
+        return follows
     }
 
     /// The reader asked for the end.
@@ -83,8 +83,11 @@ public struct FeedEnd: Equatable, Sendable {
         newBelow = false
     }
 
-    /// The feed stayed at its end, or enough was tried.
-    public mutating func landed() { landing = false }
+    /// The feed stayed at its end, or enough was tried: one still far from it is the reader's again, with the pill.
+    public mutating func landed() {
+        landing = false
+        if distance == .far { pinned = false }
+    }
 
     /// The reader asked for another place in the feed.
     public mutating func left() {
