@@ -66,7 +66,8 @@ nav button.whatsnew { display: block; width: 100%; text-align: left; margin-top:
                         border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent;
                         color: var(--dim); font-size: .85rem; }
 nav button.whatsnew:hover { color: var(--text); background: var(--hover); }
-.heartbeat { container-type: inline-size; }
+/* always at the foot: a long list of chats scrolls behind it */
+.heartbeat { container-type: inline-size; position: sticky; bottom: -1rem; z-index: 1; flex-shrink: 0; background: var(--bg); }
 .heartbeat-row { display: flex; align-items: center; gap: 5px; width: 100%; height: 30px; padding: 0 4px;
                  background: transparent; border: 0; white-space: nowrap; text-align: left; font-size: .79rem;
                  font-variant-numeric: tabular-nums; }

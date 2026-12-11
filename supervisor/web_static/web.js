@@ -567,7 +567,8 @@
     const rail = nav.querySelector(".rail");
     const detail = nav.querySelector("#heartbeat-detail");
     const buttons = () => [...panel.querySelectorAll("[data-heartbeat-name]")];
-    let active = new Set(), selected = null;
+    const inCycle = () => new Set([...rail.querySelectorAll("[data-in-cycle]")].map(el => el.dataset.name));
+    let active = inCycle(), selected = null;
     const trigger = () => buttons().find(b => b.dataset.heartbeatName === selected);
     const open = () => detail.matches(":popover-open");
 
@@ -633,7 +634,7 @@
     });
     rail.addEventListener("shaft:swapped", ev => {
       if (ev.target !== rail) return;
-      const current = new Set([...rail.querySelectorAll("[data-in-cycle]")].map(el => el.dataset.name));
+      const current = inCycle();
       const ended = [...active].some(name => !current.has(name));
       active = current;
       rings();

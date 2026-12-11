@@ -129,7 +129,7 @@ public struct InstanceHeartbeat: Decodable, Equatable, Sendable, Identifiable {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = today ? "HH:mm" : "EEE d MMM"
+        formatter.dateFormat = today ? "HH:mm" : "EEE d MMM HH:mm"
         return (formatter.string(from: lastCycle), today)
     }
 }

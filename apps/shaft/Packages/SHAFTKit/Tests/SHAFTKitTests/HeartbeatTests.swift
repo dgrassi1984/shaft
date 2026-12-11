@@ -98,7 +98,7 @@ struct HeartbeatTests {
         let last = try #require(active.lastCycle)
         #expect(active.detailLine(now: last, calendar: calendar) == "52 cycles in 24 h · every ~18 min · last 14:13")
         #expect(active.detailLine(now: last.addingTimeInterval(86400), calendar: calendar)
-                == "52 cycles in 24 h · every ~18 min · last Fri 11 Dec")
+                == "52 cycles in 24 h · every ~18 min · last Fri 11 Dec 14:13")
         #expect(samples.last?.detailLine(now: last, calendar: calendar) == "")
         let one = try rows(#"{"instances":[{"name":"example","cycles_24h":1}]}"#)
         #expect(one.first?.detailLine(now: last, calendar: calendar) == "1 cycle in 24 h")
