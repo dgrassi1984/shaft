@@ -108,9 +108,9 @@ import os, signal, sys, time
 from pathlib import Path
 tmp = Path(".tmp"); tmp.mkdir(exist_ok=True)
 me = os.getpid()
-(tmp / f"pausable-{me}").write_text(str(me))
 paused = {"now": False}
 signal.signal(signal.SIGUSR1, lambda *a: paused.update(now=True))
+(tmp / f"pausable-{me}").write_text(str(me))
 end = time.time() + 6
 while time.time() < end:
     if paused["now"]:
