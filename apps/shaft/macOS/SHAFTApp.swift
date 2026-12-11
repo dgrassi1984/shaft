@@ -81,9 +81,9 @@ struct SHAFTApp: App {
 
         // A separate window for a document opened from the inspector.
         WindowGroup("Document", id: DocumentWindowRef.windowID, for: DocumentWindowRef.self) { $ref in
-            if let ref, let client = delegate.model.session?.store?.client {
-                DocumentWindow(client: client, ref: ref)
-                    .id(ObjectIdentifier(client))
+            if let ref, let store = delegate.model.session?.store {
+                DocumentWindow(store: store, ref: ref, main: delegate.state)
+                    .id(ObjectIdentifier(store.client))
                     .modifier(MacAppearance())
             } else {
                 MarkMessage("Document unavailable", message: Text("Pair this Mac in the SHAFT window first."))

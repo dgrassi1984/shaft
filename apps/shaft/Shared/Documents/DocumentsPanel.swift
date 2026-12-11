@@ -31,7 +31,17 @@ struct DocumentsPanel: View {
                     Group {
                         switch route {
                         case .folder(let folder): DocsListView(folder: folder, newDocument: { creating = true })
-                        case .doc(let doc): DocumentDetailView(path: doc)
+                        case .doc(let doc):
+                            DocumentDetailView(path: doc, actions: DocumentActions(
+                                archived: screen.archived,
+                                openThread: Binding(get: { screen.openThread }, set: { screen.openThread = $0 }),
+                                hasQuotes: { !screen.chat.draft.quotes.isEmpty },
+                                reply: { text in
+                                    screen.quote(text, doc: doc)
+                                    if screen.documentsCover { screen.showDocuments = false }
+                                },
+                                openDocument: { screen.openDocument($0) }))
+                            .id(doc)
                         }
                     }
                     .environment(docs)
@@ -47,10 +57,10 @@ struct DocumentsPanel: View {
         .documentSaver(saver)
         .task {
             await docs.refresh()
-            // Live while it shows: a document the instance writes, a comment it answers.
+            // The detail page follows its own document so it can pause while a sheet is open.
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(3))
-                await docs.follow()
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                await docs.refreshList()
             }
         }
         .onAppear {

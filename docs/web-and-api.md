@@ -539,9 +539,13 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   not included.
   **Pop out** opens the rendered document in a read-only window that follows changes to the saved file.
   **Download** saves the Markdown file, and **Copy Markdown** copies its text. If the browser blocks the popup,
-  the page opens in a new tab. Edit and comment in the drawer. In the apps, a document's page has the same: the
-  Mac's **Open in New Window** opens a window per document (with Enter Full Screen), the iPhone/iPad's **Pop Out** a
-  sheet (with Full Screen); both read only, following the instance's writes, with **Download** and **Copy Markdown**.
+  the page opens in a new tab. Edit and comment in the drawer.
+  In the native apps, **Open in New Window** on the Mac and **Pop Out** on iPhone and iPad open the document with
+  the same actions as in the sidebar, plus **Full Screen**. You can edit, select text, comment, decide suggestions,
+  view and restore history when available, copy Markdown, download, or delete. Comments use the conversation you
+  opened the document from. On the Mac, **Reply** on a selection quotes it into the instance's open conversation in
+  the main window, or opens its Main conversation if none is shown. The pop-out follows saved changes every three
+  seconds while you are reading.
   Switching documents offers Save, Discard, or Stay before changing the address. If you type during Save,
   the editor keeps the newer text, based on the revision just saved.
   A text file an instance sends you (`send_message` with an attachment: `.md`, `.markdown`, `.txt`, `.csv`, `.json` and
