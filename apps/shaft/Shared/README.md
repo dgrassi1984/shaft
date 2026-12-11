@@ -117,6 +117,13 @@ shows the Mac updater if available and reloads the notes after a successful upda
 
 ## Artifacts
 
+Choose **Print…** in **Artifact actions** to print the page or deck shown. On iPhone and iPad, the pop-out
+groups **Print…** with **Download…**. On Mac, use **File → Print…** (⌘P) or the pop-out’s Print button.
+
+The text size in Appearance scales artifact pages in the panel, the pop-out and full screen. **Zoom In**, **Zoom Out**
+and **Actual Size** (⌘+, ⌘-, ⌘0) change one page on top of it, and the device remembers it (`ArtifactZoom`). Slides fit
+their window and are not zoomed.
+
 `ArtifactsPanel` offers **Delete…** in a row's context menu and an open artifact's **Artifact actions** menu
 when the server advertises deletion and the chat is current. On iPhone and iPad the row also has a trailing
 **Delete** swipe action. After confirmation and a successful deletion, the panel returns to the list if that
