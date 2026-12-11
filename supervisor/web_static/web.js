@@ -629,9 +629,6 @@
     hideDiff(back.closest("form"));
   });
 
-  document.addEventListener("submit", (ev) => {   // before any form reads its payload
-    if (dictation?.form === ev.target) stopDictation();
-  }, true);
   document.addEventListener("submit", async (ev) => {
     const form = ev.target.closest("form[data-post]");
     if (!form) return;
@@ -1186,6 +1183,9 @@
   function stopForEdit(ev) {
     if (dictation?.box === ev.target && ev !== dictationInput) stopDictation();
   }
+  document.addEventListener("submit", (ev) => {   // captured: before any form reads its payload
+    if (dictation?.form === ev.target) stopDictation();
+  }, true);
   document.addEventListener("input", stopForEdit, true);
   document.addEventListener("paste", stopForEdit, true);
   document.addEventListener("keydown", (ev) => {   // stop before a dialog can close on Escape
