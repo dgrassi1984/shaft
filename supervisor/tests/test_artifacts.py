@@ -2,6 +2,7 @@
 the operator's, told what it lacks; and the web UI and app routes that show it."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -53,7 +54,11 @@ class ArtifactsTest(unittest.TestCase):
         self.assertEqual((page["title"], page["source"], page["kind"], page["version"]),
                          ("Three books", "index.md", "page", listed["version"]))
         self.assertTrue(page["html"].startswith('<!doctype html><meta http-equiv="Content-Security-Policy"'))
-        self.assertEqual(page["html"].count("<script"), 1)                  # the supervisor's own, for comments
+        self.assertEqual(page["html"].count("<script"), 2)                  # the supervisor's own
+        digest = hashlib.sha256(b"index.md\0" + (d / "index.md").read_bytes()).hexdigest()[:16]
+        self.assertEqual(page["version"], digest)
+        self.assertLess(page["html"].index(artifacts.PRINT_CSS), page["html"].index(artifacts.TEXT_CSS))
+        self.assertIn(artifacts.PRINT_JS, page["html"])
         self.assertIn("&lt;script&gt;alert(1)", page["html"])
         self.assertIn('href="https://example.test/1"', page["html"])
         (d / "index.html").write_text((d / "index.md").read_text())         # an open preview must notice even this
@@ -95,7 +100,15 @@ class ArtifactsTest(unittest.TestCase):
         data = re.search(r"window\.SHAFT_DATA=(.*?);window\.SHAFT_ARTIFACT=", doc)[1]
         self.assertNotIn("<", data)
         self.assertEqual(json.loads(data)["note"], "</script><script>alert(1)</script>")
-        self.assertEqual(doc.count("</script>"), 3)        # the head's two (data, selection) and lib.js's: nothing the data opened
+        self.assertEqual(doc.count("</script>"), 4)        # the head's three and lib.js's: nothing the data opened
+
+    def test_print_defaults_precede_the_pages_rules_without_changing_the_version(self):
+        source = '<html><head><style>@media print{body{color:green}}</style></head><body>Board</body></html>'
+        self.put("board", index_html=source)
+        page = artifacts.page("wisp", "board")
+        self.assertEqual(page["version"], hashlib.sha256(source.encode()).hexdigest()[:16])
+        self.assertLess(page["html"].index(artifacts.PRINT_CSS), page["html"].index("@media print{body{color:green}"))
+        self.assertIn(artifacts.PRINT_JS, page["html"])
 
     def test_what_a_page_lacks_or_wants_from_the_network_is_said_never_dropped_silently(self):
         self.put("board", index_html='<html><head><script src="chart.js"></script>'
@@ -271,6 +284,7 @@ class RoutesTest(test_app_api.AppTest):
         self.assertEqual(page.status, 200, page.body)
         self.assertEqual(page.headers["Content-Type"], "text/html; charset=utf-8")
         self.assertEqual(page.headers["Content-Security-Policy"], artifacts.HEADER_POLICY)
+        self.assertNotIn("allow-modals", page.headers["Content-Security-Policy"])
         self.assertEqual(page.headers["X-Frame-Options"], "SAMEORIGIN")
         self.assertIn(b"window.SHAFT_DATA={\"n\":7}", page.body)
         # without the paired cookie, nothing: the page is the operator's like any other

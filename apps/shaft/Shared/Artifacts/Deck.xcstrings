@@ -21,6 +21,16 @@
         }
       }
     },
+    "Actual Size": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dimensione reale"
+          }
+        }
+      }
+    },
     "Choose a Google account": {
       "localizations": {
         "it": {
@@ -57,6 +67,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Impossibile aprire questa versione della presentazione."
+          }
+        }
+      }
+    },
+    "Could not print the artifact.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile stampare l’artefatto."
           }
         }
       }
@@ -191,6 +211,16 @@
         }
       }
     },
+    "Print…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stampa…"
+          }
+        }
+      }
+    },
     "Remove slide context": {
       "localizations": {
         "it": {
@@ -311,12 +341,42 @@
         }
       }
     },
+    "The print operation failed.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La stampa non è riuscita."
+          }
+        }
+      }
+    },
+    "This artifact is not ready to print.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo artefatto non è pronto per la stampa."
+          }
+        }
+      }
+    },
     "Unsaved deck edits": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Modifiche alle slide non salvate"
+          }
+        }
+      }
+    },
+    "Wait for the current print or export to finish.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attendi la fine della stampa o dell’esportazione in corso."
           }
         }
       }
@@ -407,6 +467,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "testo"
+          }
+        }
+      }
+    },
+    "Zoom": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zoom"
+          }
+        }
+      }
+    },
+    "Zoom In": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ingrandisci"
+          }
+        }
+      }
+    },
+    "Zoom Out": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riduci"
           }
         }
       }

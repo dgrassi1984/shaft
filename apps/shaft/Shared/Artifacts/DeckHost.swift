@@ -229,9 +229,25 @@ final class DeckHost {
     private(set) var mode: DeckMode = .edit
     private(set) var modeRevision = UUID()
     @ObservationIgnored weak var bridge: ArtifactWebView.Coordinator?
+    @ObservationIgnored weak var printer: ArtifactWebView.Coordinator?
+    var printProblem: String?
     private var leaving = false
     private var pendingExit: (() -> Void)?
     private(set) var exitProblem: String?
+
+    var canPrint: Bool { mode == .edit || mode == .grid }
+
+    func print() {
+        guard canPrint else { return }
+        Task {
+            do {
+                guard let printer else { throw ArtifactPrintError.unavailable }
+                try await printer.printArtifact()
+            } catch {
+                printProblem = error.localizedDescription
+            }
+        }
+    }
 
     func leave(_ action: @escaping () -> Void) {
         guard !leaving, pendingExit == nil else { return }
@@ -286,6 +302,16 @@ final class DeckHost {
 }
 
 extension View {
+    func artifactPrintAlert(_ deck: DeckHost) -> some View {
+        alert(Text("Could not print the artifact.", tableName: "Deck"), isPresented: Binding(
+            get: { deck.printProblem != nil }, set: { if !$0 { deck.printProblem = nil } }
+        ), presenting: deck.printProblem) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { problem in
+            Text(problem)
+        }
+    }
+
     func confirmDeckExit(_ deck: DeckHost) -> some View {
         alert(Text("Unsaved deck edits", tableName: "Deck"), isPresented: Binding(
             get: { deck.exitProblem != nil }, set: { if !$0 { deck.finishLeaving(discard: false) } }
@@ -299,6 +325,18 @@ extension View {
         } message: { problem in
             Text(problem)
         }
+    }
+}
+
+struct ArtifactPrintButton: View {
+    let deck: DeckHost
+    let loaded: Bool
+
+    var body: some View {
+        Button(action: deck.print) {
+            Label { Text("Print…", tableName: "Deck") } icon: { Image(systemName: "printer") }
+        }
+        .disabled(!loaded || !deck.canPrint)
     }
 }
 

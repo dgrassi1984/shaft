@@ -4,7 +4,8 @@ conversation, live, and the operator can edit. Stdlib only.
 No supervisor tool writes them for the instance: it writes them with the write_file it has, as any note. The operator's
 edits go through `shaft docs <name> set` (the web UI runs it), a compare-and-set on the sha they saw, so an edit never
 silently overwrites a write the instance made meanwhile. notes/ is the instance's mind: its next run commits the edit
-with the rest of it, and the instance hears of it as a diff in their next message.
+with the rest of it, and the instance hears of it as a diff in their next message and before its next cycle. Earlier
+versions are in doc_history.
 """
 from __future__ import annotations
 
@@ -177,8 +178,9 @@ def write(name: str, path: str, text: str, expect_sha: str) -> dict:
     data = text.replace("\r\n", "\n").encode()
     if len(data) > MAX_BYTES:
         raise Refused(f"{DIR}/{rel} would be {_kb(len(data))}: at most {_kb(MAX_BYTES)}")
+    from . import doc_history
     p = _path(name, rel, create=True)
-    with config_lock(p):
+    with config_lock(p), doc_history.lock(name, rel):
         old, now = read(name, rel)
         if now != expect_sha:
             raise Refused(f"{DIR}/{rel} changed since you looked" if expect_sha != "none" else f"{DIR}/{rel} exists already")
@@ -186,15 +188,19 @@ def write(name: str, path: str, text: str, expect_sha: str) -> dict:
             safe_write_bytes(instance_root(name), f"{DIR}/{rel}", data)
         except (UnsafePath, OSError) as e:
             raise Refused(f"{DIR}/{rel}: {e}") from None
+        if old is not None:                           # what they replace, if it was never seen
+            doc_history.record_best_effort(name, rel, old, now, name)
+        doc_history.record_best_effort(name, rel, data.decode(), sha(data), "operator")
     log(f"{name}: {DIR}/{rel} {'created' if old is None else 'edited'} by the operator")
     return {"path": rel, "old": old, "sha": sha(data)}
 
 
 def remove(name: str, path: str, expect_sha: str) -> dict:
     """The operator's deletion: only the existing document whose sha they saw may be removed."""
+    from . import doc_history
     rel = _rel(path)
     p = _path(name, rel)
-    with config_lock(p):
+    with config_lock(p), doc_history.lock(name, rel):
         old, now = read(name, rel)
         if old is None:
             raise Refused(f"{DIR}/{rel} is not there (any more)")
@@ -209,6 +215,8 @@ def remove(name: str, path: str, expect_sha: str) -> dict:
                 os.close(fd)
         except (UnsafePath, OSError) as e:
             raise Refused(f"{DIR}/{rel}: {e}") from None
+        doc_history.record_best_effort(name, rel, old, now, name)
+        doc_history.record_best_effort(name, rel, None, "none", "operator")
     log(f"{name}: {DIR}/{rel} deleted by the operator")
     return {"path": rel, "old": old, "sha": "none"}
 
@@ -234,7 +242,8 @@ def command(name: str, action: str | None, path: str | None, file: str | None, e
                 print(f"{name}: {doc_comments.copy_path(doc_comments._rel(path))} rewritten")
             else:
                 for thread in doc_comments.threads(name, path):
-                    first = thread["posts"][0]["text"].splitlines()[0]
+                    post = thread["posts"][0]
+                    first = (post["text"].splitlines() or [f"({len(post.get('suggestions') or [])} suggestion(s))"])[0]
                     print(f"{thread['id']}  {thread['state']}  {thread['doc']}  {first}")
             return 0
         if not path:

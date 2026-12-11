@@ -5,12 +5,17 @@ module is involved. The Markdown in notes/comments/ is an explicit, rebuildable 
 or not, so the operator can leave several comments and then ask for a review; of a resolved one, only what was sent.
 Deleting an artifact resolves its open threads and rebuilds their copy without queueing comment notices.
 
+An instance's post on a document can carry suggestions: an exact text of the file and what to put in its place, written in
+a ```suggestion fence. Nothing is written until the operator accepts one; `state` is open, accepted or rejected.
+
 A post's delivery: `sent` (a chat turn carried it as a message), `turn` (the instance's own answer), `seen` (left unsent
 but answered by the instance from the copy). Any of them freezes it: it can no longer be edited, deleted or sent.
 """
 from __future__ import annotations
 
 import contextlib
+import difflib
+import functools
 import json
 import os
 import re
@@ -155,6 +160,193 @@ def _thread(store: dict, tid: str) -> dict:
     if tid not in store["threads"]:
         raise Refused("no such thread")
     return store["threads"][tid]
+
+
+SUGGEST = ("To propose a change to the text for the operator to accept or reject, instead of making it, put in the same "
+           "section one fenced block per change, with the exact Markdown from the file, found there only once:\n"
+           "```suggestion\n<<<<<<<\nthe text now\n=======\nthe new text\n>>>>>>>\n```\n"
+           "Use a longer fence if the text itself has one. Make the change in the file yourself when they asked for it "
+           "to be done; suggest when the wording or the decision is theirs.")
+MAX_SUGGESTIONS = 30               # in one post
+_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*suggestion\s*$")
+
+
+def take_suggestions(text: str) -> tuple[str, list[dict], list[str]]:
+    """(the post without the fences of its suggestions, the suggestions, why one was not understood). One that was not
+    understood stays in the post as written."""
+    kept, found, wrong = [], [], []
+    fence, block, other = None, [], None
+
+    def close() -> None:
+        one = _suggestion(block[1:-1])
+        if not isinstance(one, str) and len(found) == MAX_SUGGESTIONS:
+            one = f"at most {MAX_SUGGESTIONS} in one answer"
+        if isinstance(one, str):
+            wrong.append(one)
+            kept.extend(block)
+        else:
+            found.append(one)
+    for line in text.splitlines():
+        if fence:
+            block.append(line)
+            if re.fullmatch(rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}\s*", line):
+                close()
+                fence = None
+            continue
+        run = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if other:                                    # a suggestion shown inside another fence is an example
+            if run and run[1][0] == other[0] and len(run[1]) >= len(other) and not run[2].strip():
+                other = None
+        elif m := _OPEN.match(line):
+            fence, block = m[1], [line]
+            continue
+        elif run and (run[1][0] == "~" or "`" not in run[2]):
+            other = run[1]
+        kept.append(line)
+    if fence:
+        wrong.append("its fence is not closed")
+        kept.extend(block)
+    return "\n".join(kept).strip(), found, wrong
+
+
+def _suggestion(block: list[str]) -> dict | str:
+    # words after <<<<<<< and >>>>>>> are let through: models write SEARCH and REPLACE there
+    marks = [[i for i, l in enumerate(block) if re.fullmatch(mark, l.rstrip())]
+             for mark in (r"<{7}(?: .*)?", r"={7}", r">{7}(?: .*)?")]
+    if [len(m) for m in marks] != [1, 1, 1] or not marks[0][0] < marks[1][0] < marks[2][0]:
+        return "it needs one line <<<<<<<, one ======= and one >>>>>>>, in this order"
+    a, b, c = (m[0] for m in marks)
+    if any(l.strip() for l in block[:a] + block[c + 1:]):
+        return "the fence holds words outside its marks: write them above it"
+    old, new = "\n".join(block[a + 1:b]), "\n".join(block[b + 1:c])
+    if not old.strip():
+        return "the text now is empty: to add text, quote the line beside it and repeat it in the new text"
+    if old == new:
+        return "the new text is the same as the text now"
+    if len(old) > MAX_TEXT or len(new) > MAX_TEXT:
+        return f"at most {MAX_TEXT} characters"
+    return {"old": old, "new": new, "state": "open"}
+
+
+def _place(text: str, one: dict) -> tuple[int, int, str] | None:
+    """(start, end, what goes there) in the document; None when the suggestion's text is not there exactly once. One
+    already in place (a save whose decision was lost) changes nothing. Removing whole lines takes their line break too."""
+    old, new = one["old"], one["new"]
+    at = text.find(old)
+    if at < 0 or text.find(old, at + 1) >= 0:
+        return None
+    if (inside := new.find(old)) >= 0 and at >= inside and text.startswith(new, at - inside):
+        return at, at, ""
+    end = at + len(old)
+    if not new and (at == 0 or text[at - 1] == "\n") and text[end:end + 1] == "\n":
+        end += 1
+    return at, end, new
+
+
+_WORDS = 250_000                   # words of one side times the other's: past it a diff is by line
+
+
+@functools.lru_cache(maxsize=512)
+def word_diff(old: str, new: str) -> tuple[tuple[str, str], ...]:
+    """((op, text), …): op "=" kept, "-" only in old, "+" only in new; by word, so every client shows the same."""
+    a, b = (re.findall(r"\s+|\w+|[^\w\s]", t) for t in (old, new))
+    head = 0
+    while head < min(len(a), len(b)) and a[head] == b[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(a), len(b)) - head and a[-1 - tail] == b[-1 - tail]:
+        tail += 1
+    start, stop = a[:head], a[len(a) - tail:]
+    a, b = a[head:len(a) - tail], b[head:len(b) - tail]
+    if len(a) * len(b) > _WORDS:
+        a, b = "".join(a).splitlines(keepends=True), "".join(b).splitlines(keepends=True)
+    out: list[list[str]] = []
+
+    def add(op: str, words: list[str]) -> None:
+        if words and out and out[-1][0] == op:
+            out[-1][1] += "".join(words)
+        elif words:
+            out.append([op, "".join(words)])
+    add("=", start)
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes():
+        if tag == "equal":
+            add("=", a[i1:i2])
+        else:
+            add("-", a[i1:i2])
+            add("+", b[j1:j2])
+    add("=", stop)
+    return tuple((op, text) for op, text in out)
+
+
+def shown_suggestions(post: dict, text: str | None) -> list[dict]:
+    """A post's suggestions as a client shows them: `n` names one, `applies`: it can be accepted on `text` as it is."""
+    return [{"n": n, "state": s["state"], "old": s["old"], "new": s["new"], "diff": word_diff(s["old"], s["new"]),
+             "applies": s["state"] == "open" and text is not None and _place(text, s) is not None}
+            for n, s in enumerate(post.get("suggestions") or [])]
+
+
+def _chosen(store: dict, doc: str, items: list) -> list[tuple[str, dict, dict]]:
+    """[(thread id, thread, suggestion)] for [{pid, n}], all of them on `doc`."""
+    if not isinstance(items, list) or not items or len(items) > 200:
+        raise Refused("name the suggestions: [{pid, n}]")
+    out = []
+    for item in items:
+        if not isinstance(item, dict) or type(item.get("n")) is not int:
+            raise Refused("name the suggestions: [{pid, n}]")
+        tid, thread, post = _find(store, item.get("pid"))
+        made = post.get("suggestions") or []
+        if thread["doc"] != doc or not 0 <= item["n"] < len(made):
+            raise Refused("no such suggestion")
+        if all(made[item["n"]] is not s for _, _, s in out):
+            out.append((tid, thread, made[item["n"]]))
+    return out
+
+
+def accepted_text(name: str, doc: str, items: list, text: str) -> str:
+    """`text` with the open ones among these suggestions applied; Refused when one cannot be."""
+    doc = _rel(doc)
+    places = []
+    with _store(name) as store:
+        for tid, _, one in _chosen(store, doc, items):
+            if one["state"] == "accepted":           # a retry of what went through
+                continue
+            if one["state"] != "open":
+                raise Refused(f"the suggestion in {tid} was rejected")
+            if (place := _place(text, one)) is None:
+                raise Refused(f"the text the suggestion in {tid} is on has changed")
+            places.append((*place, tid))
+    places.sort()
+    for (_, end, _, _), (start, _, _, tid) in zip(places, places[1:]):
+        if start < end:
+            raise Refused(f"the suggestion in {tid} overlaps another: accept one at a time")
+    for start, end, new, _ in reversed(places):     # every place is in the text as it was: from the end, none moves
+        text = text[:start] + new + text[end:]
+    return text
+
+
+def decide(name: str, doc: str, items: list, state: str) -> list[str]:
+    """Mark these suggestions accepted or rejected, resolve a thread left with none open, and tell the instance with the
+    operator's next message. The threads they are in."""
+    if state not in ("accepted", "rejected"):
+        raise Refused("a suggestion is accepted or rejected")
+    doc = _rel(doc)
+    with _store(name, True) as store:
+        chosen = _chosen(store, doc, items)
+        if any(one["state"] not in ("open", state) for _, _, one in chosen):
+            raise Refused("this suggestion was already decided")
+        done: dict[str, list[str]] = {}
+        for tid, _, one in chosen:
+            if one["state"] == "open":
+                one["state"] = state
+                done.setdefault(tid, []).append(prompt_text.one_line(one["new"][:200] or one["old"][:200]))
+        for tid, texts in done.items():
+            thread = store["threads"][tid]
+            if not any(s["state"] == "open" for p in thread["posts"] for s in p.get("suggestions") or []):
+                thread["state"] = "resolved"
+            said = "it is in the file now" if state == "accepted" else "the file is unchanged"
+            store["notices"].append(f"[The operator {state} your suggestion in {tid} on {where(doc)} ({said}): "
+                                    + "; ".join(texts) + "]")
+        return list(dict.fromkeys(tid for tid, _, _ in chosen))
 
 
 def _post(pid: str, text: str, by: str, turn: str | None = None) -> dict:
@@ -417,6 +609,8 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
     else:
         contract = (f'[Answer it in your final reply under a line "### {tid}". Open a thread of your own with a line '
                     '\'### comment on notes/docs/<doc>.md: "exact text from it"\' followed by your comment.]')
+    if not is_artifact(thread["doc"]):
+        contract += f"\n[{SUGGEST}]"
     return f"{intro}\n{body}\n{contract}"
 
 
@@ -443,6 +637,42 @@ def _sections(answer: str) -> list[tuple[str, str]]:
     if heading is not None:
         sections.append((heading, "\n".join(body).strip()))
     return sections
+
+
+def _attach(store: dict, name: str, tid: str, post: dict) -> None:
+    """Take the suggestions out of the instance's new post on a document. One that could not be read, or cannot be
+    accepted as the file is, is told to the instance: the operator would otherwise wait for it in vain."""
+    doc = store["threads"][tid]["doc"]
+    if is_artifact(doc):
+        return
+    text, found, wrong = take_suggestions(post["text"])
+    if not found and not wrong:
+        return
+    if found:
+        post["text"], post["suggestions"] = text, found
+        try:
+            raw = docs.read(name, doc)[0] or ""
+        except docs.Refused:
+            raw = ""
+        for one in found:
+            if _place(raw, one) is None:
+                times = raw.count(one["old"])
+                wrong.append(f"{prompt_text.one_line(one['old'][:200])} is in the file {times} times, not once"
+                             if times else f"{prompt_text.one_line(one['old'][:200])} is not in the file word for word")
+    if wrong:
+        store["notices"].append(f"[The operator cannot accept a suggestion of yours in {tid} on {where(doc)}: "
+                                + "; ".join(wrong) + "]")
+
+
+def _before_opened(answer: str) -> str:
+    """The answer without the sections that open threads of its own; all of it when there is nothing else."""
+    out = answer
+    for heading, body in _sections(answer):
+        if heading.startswith("### comment on notes/docs/"):
+            at = out.find(heading)
+            after = out.find(body, at) + len(body) if body else at + len(heading)
+            out = out[:at] + out[after:]
+    return out.strip() or answer.strip()
 
 
 def parse_answer(name: str, answer: str, sent_ids: list, started_by: str | None = None,
@@ -482,9 +712,11 @@ def parse_answer(name: str, answer: str, sent_ids: list, started_by: str | None 
                 continue
             tid = _new(store, "p-" + secrets.token_hex(8), doc, anchor, sha, body, name, chat_turn_ref)
             store["threads"][tid]["source"] = source
+            _attach(store, name, tid, store["threads"][tid]["posts"][0])
             result["opened"].append({"id": tid, "doc": doc})
         if started_by in eligible and sent == {started_by} and started_by not in found:
-            found[started_by] = answer.strip()
+            # a thread it opened in the same answer keeps its own section: its suggestion is not this thread's too
+            found[started_by] = _before_opened(answer) if result["opened"] else answer.strip()
         for tid, thread in eligible.items():
             if (any(p.get("turn") == chat_turn_ref for p in thread["posts"])
                     or chat_turn_ref in thread["unsectioned"]):
@@ -495,6 +727,7 @@ def parse_answer(name: str, answer: str, sent_ids: list, started_by: str | None 
                     if not delivered(post):
                         post["seen"] = chat_turn_ref
                 thread["posts"].append(_post("p-" + secrets.token_hex(8), found[tid], name, chat_turn_ref))
+                _attach(store, name, tid, thread["posts"][-1])
                 result["answered"].append(item)
             elif tid in sent:
                 thread["unsectioned"].append(chat_turn_ref)
@@ -507,6 +740,8 @@ def _copy(items: list[dict], doc: str) -> str:
     if any(t["state"] == "open" for t in items):
         out.append('Every comment of an open thread is here, sent as a message or not. Answer one in your final chat '
                    'reply under a line "### c<n>".')
+        if not is_artifact(doc):
+            out.append(SUGGEST)
     for thread in items:
         # Resolved: only what reached the instance; a note left unsent on it is the operator's.
         posts = [p for p in thread["posts"] if thread["state"] == "open" or delivered(p)]
@@ -520,7 +755,10 @@ def _copy(items: list[dict], doc: str) -> str:
                        else "On the whole artifact." if is_artifact(doc) else "On the whole document.")
         for post in posts:
             how = post.get("turn") or post.get("sent") or "not sent as a message"
-            out.append(f"### {post['by']} · {post['ts']} · {how}\n\n{post['text']}")
+            out.append(f"### {post['by']} · {post['ts']} · {how}\n\n{post['text']}".rstrip())
+            for one in post.get("suggestions") or []:
+                out.append(f"Suggestion, {one['state']}:\n\n" + prompt_text.fenced(
+                    f"<<<<<<<\n{one['old']}\n=======\n{one['new']}\n>>>>>>>"))
         for ref in thread["unsectioned"]:
             out.append(f"Answered in the chat, without a section for {thread['id']}: {ref}")
     return "\n\n".join(out) + "\n"

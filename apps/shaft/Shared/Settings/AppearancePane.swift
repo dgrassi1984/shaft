@@ -60,8 +60,8 @@ struct AppearancePane: View {
                 Text("Chat and documents")
             } footer: {
                 Text(showsWidth
-                     ? "Text size and typeface apply to messages and documents; code and tables keep their own type. Reading width also sets the composer's."
-                     : "Text size and typeface apply to messages and documents; code and tables keep their own type.")
+                     ? "Text size and typeface apply to messages and documents; code and tables keep their own type. Text size also scales artifact pages. Reading width also sets the composer's."
+                     : "Text size and typeface apply to messages and documents; code and tables keep their own type. Text size also scales artifact pages.")
                     .foregroundStyle(Color.textSecondary)
             }
             .listRowBackground(Color.elevated)

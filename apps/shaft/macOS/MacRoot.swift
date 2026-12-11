@@ -101,6 +101,22 @@ final class MacState {
         }
     }
 
+    func replyFromDocument(_ text: String, path document: String, instance: String, store: InstancesStore) {
+        let shown = path.isEmpty ? currentScreen : nil
+        let visible = shown.flatMap { screen in
+            selection?.instance == screen.instance && selection?.ref == screen.chat.ref ? screen : nil
+        }
+        guard let ref = store.addDocumentQuote(text, path: document, instance: instance, visible: visible?.chat)
+        else { return }
+        if let visible, visible.instance == instance, visible.chat.ref == ref {
+            visible.focusQuoteRequest = visible.chat.draft.quotes.indices.last
+        } else {
+            path.removeAll()
+            open(ChatSelection(instance, ref))
+        }
+        bringForward()
+    }
+
     /// Focus the composer ("/", New message).
     func focusComposer() {
         guard let screen = currentScreen else { return }

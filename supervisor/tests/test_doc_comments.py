@@ -244,7 +244,7 @@ class CommentsTest(unittest.TestCase):
         # Neighbours that span blocks stay on one line (JSON-escaped), not two more fenced quotes (2026-10-20)
         tid2, pid2 = self.add(anchor={"exact": "aa", "prefix": "end.\nNext", "suffix": "x\ny", "start": 0})
         self.assertIn('between "end.\\nNext" and "x\\ny".]', comments.block("wisp", tid2, pid2))
-        self.assertNotIn("```", comments.block("wisp", tid2, pid2))
+        self.assertNotIn("```", comments.block("wisp", tid2, pid2).split("[Answer it")[0])
         self.doc("**a**a")
         self.assertIn("text as shown on screen", comments.block("wisp", tid, pid))
 

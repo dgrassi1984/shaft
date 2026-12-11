@@ -277,6 +277,9 @@ targets:
       - path: Shared/Platform/TextViews.swift
       - path: Shared/Attachments/ItemImport.swift
       - path: Shared/Artifacts/ThreadArtifacts.swift
+      - path: Shared/Artifacts/ArtifactWebView.swift
+      - path: Shared/Artifacts/DeckHost.swift
+      - path: Shared/Artifacts/ArtifactZoom.swift
       - path: Shared/Contacts/ContactsStore.swift
       - path: Shared/Cards/CardsShown.swift
       - path: Shared/Design/Design.swift

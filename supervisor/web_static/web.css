@@ -520,9 +520,11 @@ aside.docs { min-height: 0; overflow-y: auto; background: var(--panel); border: 
 .doclist .mark { color: var(--accent); font-size: .7rem; }
 .docshead .crumbs { min-width: 0; overflow-wrap: anywhere; }
 .docview { border-top: 1px solid var(--line); padding-top: .4rem; }
-/* A document popped out on a page of its own (web_views.document_popout): the reading column, no drawer rule above */
-.docview.docpopout { border-top: 0; max-width: 75ch; margin: 0 auto; padding: 1rem; }
-.docpopout .doctitle [data-copy-doc] { display: inline-flex; align-items: center; gap: .35rem; white-space: nowrap; }
+.docpopout { max-width: 75ch; margin-inline: auto; }
+.docpopout .docview { border-top: 0; }
+.docversions { list-style: none; padding: 0; }
+.docversions li a { display: block; padding: .5rem 0; border-top: 1px solid var(--line); }
+.doc-history summary { cursor: pointer; margin-block: .4rem; }
 .doctitle { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .2rem; }
 .doctitle > b { min-width: 0; overflow-wrap: anywhere; }
 .doctitle > button, .doctitle > form { flex-shrink: 0; }
@@ -732,6 +734,11 @@ details.threads q { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; 
 details.threads .deck-thread-quote { display: block; max-width: 100%; margin: .2rem 0; text-align: start;
   overflow-wrap: anywhere; }
 .post { margin: .25rem 0; }                     /* not a grid: its Edit/Delete/Send buttons stay inline */
+.suggestion { border: 1px solid var(--line); border-radius: 6px; margin: .35rem 0; padding: .45rem; }
+.suggestion-count { margin: .4rem 0; }
+.worddiff { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: .35rem; }
+.worddiff del { color: var(--bad); }
+.worddiff ins { color: var(--good); }
 .post .who { margin-bottom: .1rem; }
 .post p { margin: 0; }
 .post.unsent { outline: 1px dashed var(--line); border-radius: 6px; padding: .15rem .3rem; }
@@ -1322,6 +1329,8 @@ details.pendingnotes > summary { display: inline-flex; padding: 0; border: 0; ba
 /* An instance's artifact (artifacts.py): its page in a sandboxed frame, as tall as the window allows */
 iframe.artifact { display: block; width: 100%; height: calc(100dvh - 12rem); min-height: 24rem; margin-top: .5rem;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+iframe.printframe { position: fixed; top: 0; left: -200vw; width: 100vw; height: 100vh; border: 0; }
+.artstage:not(:has(iframe.artifact:not([hidden]))) [data-print-artifact] { display: none; }
 [data-art-frame]:has(iframe[data-art-kind="deck"]), .artstage:has(iframe[data-deck-preview]) { container-type: inline-size; }
 /* A slide as wide as the frame, with the thumbnails and the bar under it: never past the window's end */
 iframe.artifact[data-art-kind="deck"] { height: min(calc(56.25cqw + 13rem), calc(100dvh - 17rem)); min-height: 22rem; }

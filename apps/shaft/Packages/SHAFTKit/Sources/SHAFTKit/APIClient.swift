@@ -514,9 +514,47 @@ public final class APIClient: Sendable {
     /// Save (or, with `sha` `"none"`, create) a document. `409 stale` carries the current `sha` and `diff`.
     public func saveDoc(_ instance: String, path: String, text: String, sha: String,
                         dir: String? = nil) async throws -> DocSaveResponse {
+        try await saveDoc(instance, path: path, text: text, sha: sha, dir: dir, cid: nil)
+    }
+
+    public func saveDoc(_ instance: String, path: String, text: String, sha: String,
+                        dir: String? = nil, cid: String?) async throws -> DocSaveResponse {
         var body = ["path": path, "text": text, "sha": sha]
-        if let dir { body["dir"] = dir }
+        body["dir"] = dir
+        body["cid"] = cid
         return try await post("/app/v1/docs/\(instance)/save", json: body)
+    }
+
+    public func docVersions(_ instance: String, path: String) async throws -> DocumentVersions {
+        try await get("/app/v1/docs/\(instance)/versions", query: [URLQueryItem(name: "path", value: path)])
+    }
+
+    public func docVersion(_ instance: String, path: String, id: Int) async throws -> DocumentVersionDetail {
+        try await get("/app/v1/docs/\(instance)/version",
+                      query: [URLQueryItem(name: "path", value: path), URLQueryItem(name: "id", value: String(id))])
+    }
+
+    public func restoreDoc(_ instance: String, path: String, id: Int, sha: String,
+                           cid: String? = nil) async throws -> DocSaveResponse {
+        struct Body: Encodable {
+            let path: String
+            let id: Int
+            let sha: String
+            let cid: String?
+        }
+        return try await post("/app/v1/docs/\(instance)/restore", json: Body(path: path, id: id, sha: sha, cid: cid))
+    }
+
+    public func decideSuggestions(_ instance: String, doc: String, items: [SuggestionItem], action: SuggestionAction,
+                                  cid: String? = nil) async throws -> SuggestionResponse {
+        struct Body: Encodable {
+            let doc: String
+            let items: [SuggestionItem]
+            let action: SuggestionAction
+            let cid: String?
+        }
+        return try await post("/app/v1/docs/\(instance)/suggestion",
+                              json: Body(doc: doc, items: items, action: action, cid: cid))
     }
 
     public func deleteDoc(_ instance: String, path: String, sha: String) async throws -> SaidResponse {

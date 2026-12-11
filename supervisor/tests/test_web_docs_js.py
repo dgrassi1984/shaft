@@ -161,8 +161,8 @@ const click = async (selector, el, extra = {}) => {
     def run_editor(self, scenario):
         script = r"""
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
-const handlers = {}, unloadHandlers = [], storage = new Map();
-let view, form, box, raw, sha, note, choice, resolve, submitted, pending;
+const handlers = {}, unloadHandlers = [], storageHandlers = [], storage = new Map();
+let view, form, box, raw, sha, note, choice, resolve, submitted, submittedUrl, pending;
 let url = 'https://shaft.test/i/wisp/chat?doc=p.md', ticks = 0;
 const classes = () => { const s = new Set(); return {contains: k => s.has(k),
   toggle(k, on) { on ? s.add(k) : s.delete(k); }, add:k=>s.add(k), remove:k=>s.delete(k)}; };
@@ -177,12 +177,12 @@ const document = {readyState:'loading', addEventListener(k, fn){(handlers[k] ||=
   createElement:element, dispatchEvent(){}};
 const context = {document, URL, URLSearchParams, AbortController, Event, navigator:{},
   location:{href:url}, history:{replaceState(a,b,u){url=String(u);}},
-  window:{addEventListener(k,fn){if(k==='beforeunload') unloadHandlers.push(fn);}, innerHeight:800, confirm:()=>true},
+  window:{addEventListener(k,fn){if(k==='beforeunload') unloadHandlers.push(fn);if(k==='storage') storageHandlers.push(fn);}, innerHeight:800, confirm:()=>true},
   localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
   setTimeout(){}, clearTimeout(){}, setInterval(){},
-  FormData:class {constructor(f){return [['text',box.value],['sha',sha.value],['path','p.md']];}},
+  FormData:class {constructor(f){return new URLSearchParams(f._fields || {text:box.value,sha:sha.value,path:'p.md'});}},
   DOMParser:class {parseFromString(t){return {body:{textContent:t,childNodes:[t]}};}},
-  fetch(u, opts){submitted=String(opts.body);return new Promise(r=>resolve=r);}};
+  fetch(u, opts){submittedUrl=u;submitted=String(opts.body);return new Promise(r=>resolve=r);}};
 vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),context);
 function mount(revision='s1', text='saved', instance='wisp', doc='p.md') {
   choice=null; raw={value:text}; sha={value:revision}; note={textContent:''};
@@ -287,6 +287,111 @@ await type('mine'); assert.equal(unload(),true);
 await type('saved'); assert.equal(unload(),false); assert.equal(storage.size,0);
 await type('mine'); pending=submit(); await answer(); assert.equal(unload(),false);
 """)
+
+    def test_document_editor_does_not_clear_a_newer_window_draft(self):
+        self.run_editor(r"""
+await click('[data-edit-doc]'); await type('from drawer');
+const drawer = {view, form, box, raw, sha, note};
+mount();
+panel.dataset.docPopout = 'web-a';
+await swap(); await type('from popout');
+const popout = {view, form, box, raw, sha, note};
+({view, form, box, raw, sha, note} = drawer);
+assert.equal(unload(), true);
+assert.equal(JSON.parse([...storage.values()][0]).text, 'from popout');
+pending = submit(); await answer();
+assert.equal(JSON.parse([...storage.values()][0]).text, 'from popout');
+assert.equal(new URLSearchParams(submitted).get('cid'), 'web-a');
+({view, form, box, raw, sha, note} = popout);
+await type('latest');
+({view, form, box, raw, sha, note} = drawer);
+await click('[data-cancel-edit]');
+assert.equal(JSON.parse([...storage.values()][0]).text, 'latest');
+""")
+
+    def test_a_draft_being_written_in_another_window_opens_no_editor_here(self):
+        """Found in the click-through (2026-12-11): while the pop-out was edited, the drawer's next refresh opened an
+        editor on the pop-out's unsaved text, and kept it after the pop-out had saved."""
+        self.run_editor(r"""
+const key = 'shaft.draft.doc./docs/wisp/save.p.md', other = JSON.stringify({text:'theirs', sha:'s1'});
+storage.set(key, other);
+for (const fn of storageHandlers) fn({key, newValue: other});
+mount('s2', 'saved'); await swap();
+assert.equal(view.classList.contains('editing'), false);
+const left = JSON.stringify({text:'left behind', sha:'s1'});
+storage.set(key, left);                                   // written before this page was there: restored
+mount('s2', 'saved'); await swap();
+assert.equal(box.value, 'left behind');
+storage.set(key, other); mount('s2', 'saved'); await swap();
+assert.equal(view.classList.contains('editing'), false);
+await click('[data-edit-doc]');                           // asked for here: the other window may be closed by now
+assert.equal(box.value, 'theirs');
+""")
+
+    def test_suggestion_form_confirms_posts_to_the_popout_thread_and_refreshes(self):
+        self.run_editor(r"""
+panel.dataset.docPopout = 'web-a';
+form.dataset = {post:'/docs/wisp/suggestion', after:'comment-saved', confirm:'Accept all applicable suggestions?'};
+form._fields = {doc:'p.md', action:'accept', items:'[{"pid":"p-a","n":0},{"pid":"p-a","n":1}]'};
+context.window.confirm = () => false;
+await submit();
+assert.equal(submitted, undefined);
+context.window.confirm = () => true;
+pending = submit();
+assert.equal(submittedUrl, '/docs/wisp/suggestion');
+assert.equal(new URLSearchParams(submitted).get('cid'), 'web-a');
+assert.equal(new URLSearchParams(submitted).get('items'), form._fields.items);
+await answer();
+assert.equal(ticks, 1);
+""")
+
+    def test_history_keeps_its_view_until_navigation_and_popout_quote_has_a_fallback(self):
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+let selected = false, editing = false, opened = "", handed = "", ticks = 0;
+const panel = {id:"docs", dataset:{docPopout:"web-a",
+  poll:"/fragment/docs/wisp?doc=p.md&popout=1&cid=web-a&history=1"},
+  classList:{contains:()=>false,add(){}}, setAttribute(){},
+  querySelector:q=>q==="[data-doc-version]"?{}:null,
+  querySelectorAll:q=>q===".editing"&&editing?[{getClientRects:()=>[1]}]:[],
+  contains:()=>true, _tick(){ticks++;}};
+panel.dataset.shown = panel.dataset.poll;
+const document = { readyState:"loading", addEventListener(){}, querySelector:()=>null,
+  querySelectorAll:()=>[], getElementById:id=>id==="docs"?panel:{setAttribute(){}} };
+const location = {href:"https://shaft.test/i/wisp/doc?path=p.md&cid=web-a&history=1"};
+const window = {addEventListener(){}, getSelection:()=>selected?{isCollapsed:false,rangeCount:1,
+  getRangeAt:()=>({commonAncestorContainer:{}}),removeAllRanges(){selected=false;}}:null,
+  open(href){opened=href;return {focus(){}};}};
+const source = fs.readFileSync(process.argv[1],"utf8").replace(/\}\)\(\);\s*$/,
+  "window.test = {busyIn, showDocHistory, replyFromPopout}; })();");
+vm.runInNewContext(source,{document,window,location,URL,URLSearchParams,navigator:{},
+  history:{replaceState(a,b,u){location.href=String(u);}},setTimeout(){},clearTimeout(){},setInterval(){}});
+const {busyIn, showDocHistory, replyFromPopout} = window.test;
+assert.equal(busyIn(panel), true);
+showDocHistory("", "p.md");
+assert.equal(panel.dataset.poll, "/fragment/docs/wisp?doc=p.md&popout=1&cid=web-a");
+assert.equal(location.href, "https://shaft.test/i/wisp/doc?path=p.md&cid=web-a");
+assert.equal(ticks, 1);
+assert.equal(busyIn(panel), false);
+selected = true; assert.equal(busyIn(panel), true);
+selected = false; editing = true; assert.equal(busyIn(panel), true);
+const quote = {text:"First\nSecond & more", doc:"p.md", chat:"/i/wisp/chat?id=web-a"};
+window.opener = {location:{href:"https://shaft.test/i/wisp/chat?id=web-a"},focus(){},
+  shaftWeb:{receiveDocQuote(text, doc){handed=text+doc;return true;}}};
+replyFromPopout(quote);
+assert.equal(handed, quote.text+quote.doc);
+assert.equal(opened, "");
+window.opener.location.href = "https://other.test/i/wisp/chat?id=web-a";
+replyFromPopout(quote);
+const fallback = new URL(opened);
+assert.equal(fallback.searchParams.get("id"), "web-a");
+assert.equal(new URLSearchParams(fallback.hash.slice(1)).get("docQuote"), quote.text);
+window.open = () => null;
+replyFromPopout(quote);
+assert.equal(location.href, opened);
+"""
+        result = subprocess.run([NODE, "-e", script, str(JS)], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_issue_58_load_with_doc_query_opens_closed_panel_and_clears_remembered_close(self):
         """Reverting #58 re-adds .hidedocs on load when shaft.docs.closed is set, leaving a ?doc= page with the panel closed."""

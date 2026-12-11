@@ -1,78 +1,6 @@
 import SHAFTKit
 import SwiftUI
 
-/// A read-only document in a Mac window or an iPhone or iPad sheet, with Download and Copy Markdown.
-/// The pop out polls one path in its own store every 3 s. A deleted document shows "Could not open it".
-/// After any other failure, it retries on the next tick.
-struct DocumentPopoutPage: View {
-    let path: String
-    let docs: DocumentsStore
-    var follows = true
-    @State private var saver = DocumentSaver()
-    @State private var retries = 0
-
-    private var doc: DocumentDetail? { docs.open?.path == path ? docs.open : nil }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Design.Space.turn) {
-                if let doc {
-                    if doc.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("(empty)").foregroundStyle(Color.textSecondary)
-                    } else {
-                        MarkdownText(source: doc.text)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } else if let error = docs.error {
-                    ContentUnavailableView {
-                        Label(error.code == "too_big" ? "Too big to show" : "Could not open it",
-                              systemImage: "doc.questionmark")
-                    } description: {
-                        Text(error.message)
-                    } actions: {
-                        if error.code == "too_big" {
-                            Button("Download…") { saver.download(path, from: docs) }
-                        } else {
-                            Button("Try again") { retries += 1 }
-                        }
-                    }
-                } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, Design.Space.s24)
-                }
-            }
-            .readingColumn()
-            .padding(.vertical, Design.Space.s16)
-        }
-        .readingTextSize()
-        .background(Color.canvas.ignoresSafeArea())
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                if let doc {
-                    Button { Clipboard.copy(doc.text) } label: { Label("Copy Markdown", systemImage: "doc.on.doc") }
-                        .help("Copy Markdown")
-                }
-                Button { saver.download(path, from: docs) } label: { Label("Download…", systemImage: "arrow.down.doc") }
-                    .help("Download")
-                    .disabled(saver.fetching != nil)
-            }
-        }
-        .documentSaver(saver)
-        .task(id: path) {
-            guard follows else { return }
-            while !Task.isCancelled {
-                await docs.followDocument(path)
-                do {
-                    try await Task.sleep(for: .seconds(3))
-                } catch {
-                    break
-                }
-            }
-        }
-        .task(id: retries) { if retries > 0 { await docs.followDocument(path) } }
-    }
-}
-
 /// Download in an artifact's pop out: the page as it is shown, one self-contained HTML file whose own policy lets it
 /// load and send nothing (artifacts.py), saved as `<slug>.html`.
 struct ArtifactDownloadButton: View {
@@ -97,21 +25,31 @@ struct ArtifactDownloadButton: View {
 }
 
 #if os(iOS)
-/// The iPhone's and iPad's pop out of a document: a page sheet with a store of its own, with Full Screen.
 struct DocumentPopout: View {
     let path: String
+    let archived: Bool
+    var hasQuotes: () -> Bool
+    var reply: (String) -> Void
+    var deleted: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var fullScreen = false
+    @State private var closePopout = false
     @State private var store: DocumentsStore
+    @State private var saver = DocumentSaver()
 
-    init(path: String, docs: DocumentsStore) {
+    init(path: String, docs: DocumentsStore, archived: Bool, hasQuotes: @escaping () -> Bool,
+         reply: @escaping (String) -> Void, deleted: @escaping () -> Void) {
         self.path = path
+        self.archived = archived
+        self.hasQuotes = hasQuotes
+        self.reply = reply
+        self.deleted = deleted
         _store = State(initialValue: docs.sibling())
     }
 
     var body: some View {
         NavigationStack {
-            page(follows: true).toolbar {
+            page(active: !fullScreen).toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
                     Button { fullScreen = true } label: {
@@ -120,9 +58,11 @@ struct DocumentPopout: View {
                 }
             }
         }
-        .fullScreenCover(isPresented: $fullScreen) {
+        .fullScreenCover(isPresented: $fullScreen, onDismiss: {
+            if closePopout { dismiss() }
+        }) {
             NavigationStack {
-                page(follows: false).toolbar {
+                page(active: true).toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button { fullScreen = false } label: {
                             Label("Close full screen", systemImage: "arrow.down.right.and.arrow.up.left")
@@ -133,10 +73,26 @@ struct DocumentPopout: View {
         }
     }
 
-    private func page(follows: Bool) -> some View {
-        DocumentPopoutPage(path: path, docs: store, follows: follows)
-            .navigationTitle((path as NSString).lastPathComponent)
-            .navigationBarTitleDisplayMode(.inline)
+    private func page(active: Bool) -> some View {
+        DocumentDetailView(path: path, actions: DocumentActions(archived: archived, hasQuotes: hasQuotes, reply: {
+            reply($0)
+            close()
+        }), popout: true, active: active, onDelete: {
+            deleted()
+            close()
+        })
+        .environment(store)
+        .environment(saver)
+        .documentSaver(saver)
+    }
+
+    private func close() {
+        if fullScreen {
+            closePopout = true
+            fullScreen = false
+        } else {
+            dismiss()
+        }
     }
 }
 #endif

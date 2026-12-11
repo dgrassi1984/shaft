@@ -48,7 +48,10 @@ MAX_TEXT = 20000                   # a message, at most
 DOCS_NOTE = ("[Web chat: a Markdown file you write under notes/docs/ appears beside this chat as a document the operator sees "
              "live and can edit. Write it whole (write_file with replace=true when you drop lines). His edits reach you "
              "as a diff in their next message. The operator's comments on notes/docs/X.md, sent or not, are in "
-             "notes/comments/X.md.]")
+             "notes/comments/X.md. To propose a change for him to accept or reject instead of making it, open a thread in "
+             "your final reply with a line '### comment on notes/docs/X.md: \"exact text from it\"', and under it a "
+             "```suggestion fence holding <<<<<<<, the exact Markdown now, =======, the new Markdown, >>>>>>>, each mark "
+             "on its own line.]")
 
 
 # A new instance's opening (opening): what setup asks it, as a user turn the operator never sees (`hidden`) — the API
@@ -63,10 +66,13 @@ class Refused(Exception):
 
 
 def _docs_now(name: str) -> dict[str, str]:
-    """The instance's documents as they are ({path: sha}); a reply's cards are what changed. Never fails a reply."""
-    from . import docs
+    """The instance's documents as they are ({path: sha}); a reply's cards are what changed. What moved since it was
+    last seen is kept as a version (doc_history). Never fails a reply."""
+    from . import doc_history, docs
     try:
-        return docs.snapshot(name)
+        now = docs.snapshot(name)
+        doc_history.observe(name, now)
+        return now
     except (Exception, SystemExit) as e:          # noqa: BLE001 — a folder it broke must not stop the chat; SystemExit
         #                                           is core.instance_root's way to say the instance is not there
         log(f"web: could not read {name}'s documents: {type(e).__name__}: {e}")

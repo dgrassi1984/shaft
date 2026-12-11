@@ -1137,6 +1137,7 @@ One document, with its comment threads.
 | `in_chat` | bool | as in the list |
 | `threads` | list | open threads first, then resolved, each in creation order (below) |
 | `overwritten` | object or null | lines the operator wrote that a later write of the instance dropped (the web's warning), null when none: `{lines, ts, diff, text}` — how many lines, when they saved, the unified diff of their version against now, and their whole version (Restore yours = save `text` with the current `sha`) |
+| `history` | bool | true: the server keeps versions (§10.7). Absent on an older server: show no History |
 
 A thread:
 
@@ -1164,6 +1165,7 @@ A post:
 | `sent` | str or null | how it was sent: `"<cid>#<k>"` (a chat turn), `"inbox/<file>"` ("⏾ for its next cycle", file = a message file), `"message:<file>"` ("in a message") |
 | `turn` | str or null | the instance's own post: the chat turn or message that wrote it, same forms |
 | `seen` | str or null | answered from the copy without being sent: the turn that answered it |
+| `suggestions` | list | changes the instance proposes in this post (§10.8), `[]` for none. `text` may then be `""` |
 
 - **Errors:** `404 not_found` (not there any more); `409 too_big` (download it: §10.3); `409 refused` (a path that
   is not a document's).
@@ -1231,6 +1233,38 @@ app reads the document again (§10.2).
 - `cid` is the optional conversation ID for delivery now or for the next cycle. Omit it to send to Main.
 - `pid` is made by the app (§1.3); posting the same `pid` again returns the thread that already holds it.
 - `text` at most 20000 characters; `anchor.exact` at most 2000, `prefix`/`suffix` at most 32, `start` ≥ 0.
+
+### 10.7 Versions
+
+The operator's saves are kept as they are written. The instance's are kept when they are seen: at the start and end of
+its replies and cycles, and when the document is read here; what it replaced in between is not kept. At most 100 versions
+and 20 MB a document.
+
+| Route | |
+|---|---|
+| `GET /app/v1/docs/<n>/versions?path=<p>` | `{"versions": [{id, sha, at, by, bytes, added, removed}]}`, the newest first: the first is what the document holds now. `by` is `"operator"` or the instance's name; `added` and `removed` count lines against the version before |
+| `GET /app/v1/docs/<n>/version?path=<p>&id=<id>` | the same fields with `path`, `text` (its Markdown), `changes` (the unified diff from the version before it, `""` when there is none) and `first` (no earlier version is kept) |
+| `POST /app/v1/docs/<n>/restore` `{path, id, sha, cid?}` | save that version's text over `sha`, the document as the app read it. Answers as a save (§10.4), `409 stale` included |
+
+`409 refused`: a path that is not a document's, or a version no longer kept.
+
+### 10.8 Suggestions
+
+A change the instance proposes in a comment post. The document changes only when the operator accepts it.
+
+| Field | Type | |
+|---|---|---|
+| `n` | int | its number in the post: `{pid, n}` names it |
+| `state` | str | `"open"`, `"accepted"` or `"rejected"` |
+| `old`, `new` | str | the Markdown it replaces, and what it puts there (`""`: it removes the text) |
+| `diff` | list of `[op, text]` | the two by words: `"="` kept, `"-"` only in `old`, `"+"` only in `new` |
+| `applies` | bool | it is open and `old` is in the document exactly once. Else it cannot be accepted: "the text has changed" |
+
+`POST /app/v1/docs/<n>/suggestion` `{"doc": str, "items": [{"pid": str, "n": int}], "action": "accept"|"reject", "cid"?}`
+answers `{"said": str, "threads": [str]}`. Several are accepted together or not at all. An accepted one is a save: the
+instance hears of it as of any edit, and it makes a version. A thread left with no open suggestion is resolved. `409
+refused` when one was already decided the other way, or its text has changed. `409 stale` when the instance kept writing
+the document meanwhile: read it again.
 
 ### 10.7 `GET /app/v1/artifacts/<n>`
 
