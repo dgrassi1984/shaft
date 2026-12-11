@@ -216,8 +216,12 @@ public final class MeetingsStore {
         do {
             let updated = try await client.renameMeeting(id, title: title)
             if let index = meetings.firstIndex(where: { $0.id == id }) {
+                // A title is saved while other actions run: the list refresh it drops may carry a speaker's new name,
+                // and nothing polls once every meeting is done, so ask again.
+                let dropped = loading
                 invalidateListRefresh()
                 meetings[index] = updated
+                if dropped { await refresh() }
             }
             return true
         } catch {

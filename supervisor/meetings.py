@@ -15,8 +15,6 @@ from contextlib import contextmanager
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
-from stat import S_ISREG
-from threading import Lock
 from uuid import UUID
 
 from . import core
@@ -272,39 +270,33 @@ def counts() -> dict:
 
 
 _UNNAMED_CACHE: dict[str, tuple[tuple[int, int], int | None]] = {}
-_UNNAMED_LOCK = Lock()
+"""Each meeting's (mtime, size) of transcript.json -> its voices without a name, as _COUNT_CACHE: a polled list stats
+the transcripts instead of parsing them."""
 
 
 def unnamed_speakers(metadata: dict) -> int | None:
-    """Count voices without names in the published transcript, reusing the count on each poll."""
+    """How many voices of the published transcript have no name, or None when there is no transcript to count in (or it
+    cannot be read: it must never fail the list). Read without the meeting lock: transcript.json is only ever replaced
+    whole. A read that a deletion overtakes may leave its small entry behind; meeting ids are never used again."""
     if not is_published(metadata):
         return None
     meeting_id = metadata["id"]
     path = _root() / meeting_id / "transcript.json"
-    # Keep a reader from putting an entry back after deletion evicts it.
-    with _UNNAMED_LOCK:
-        try:
-            stat = path.stat()
-            if not S_ISREG(stat.st_mode):
-                return None
-        except OSError:
-            return None
+    try:
+        stat = path.stat()
         key = (stat.st_mtime_ns, stat.st_size)
         cached = _UNNAMED_CACHE.get(meeting_id)
         if cached is not None and cached[0] == key:
             return cached[1]
+        data = path.read_bytes()
+    except OSError:
+        return None  # Tried again at the next poll.
+    try:
+        count = sum(not speaker.get("name") for speaker in json.loads(data)["speakers"].values())
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         count = None
-        try:
-            transcript = json.loads(path.read_bytes())
-            speakers = transcript.get("speakers") if isinstance(transcript, dict) else None
-            if isinstance(speakers, dict) and all(isinstance(s, dict) for s in speakers.values()):
-                count = sum(not speaker.get("name") for speaker in speakers.values())
-        except OSError:
-            return None  # Retry a read failure on the next poll.
-        except (ValueError, RecursionError):
-            pass
-        _UNNAMED_CACHE[meeting_id] = (key, count)
-        return count
+    _UNNAMED_CACHE[meeting_id] = (key, count)
+    return count
 
 
 def _account_alias(alias, *, configured=True) -> str:
@@ -414,9 +406,8 @@ def _require_audio(folder: Path, metadata: dict) -> Path:
 
 def _delete_folder(folder: Path) -> None:
     with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".delete-") as trash:
-        with _UNNAMED_LOCK:
-            os.replace(folder, Path(trash) / folder.name)
-            _UNNAMED_CACHE.pop(folder.name, None)
+        os.replace(folder, Path(trash) / folder.name)
+        _UNNAMED_CACHE.pop(folder.name, None)
 
 
 def upload_status(metadata: dict) -> dict:

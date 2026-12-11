@@ -54,6 +54,38 @@ struct MeetingsStoreTests {
         #expect(store.actionError == nil)
     }
 
+    /// Review 2026-12-11: a title's answer dropped the list refresh under way after a speaker was named, so the row kept
+    /// saying "1 voice to name" with nothing left to poll.
+    @Test func renameAsksAgainForTheListRefreshItDrops() async throws {
+        let lists = Mutex(0)
+        let renamed = Mutex(false)
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", Self.base):
+                let call = lists.withLock { $0 += 1; return $0 }
+                var answer = StubServer.Response.json(
+                    200, "{\"meetings\":[\(Self.metadata("ready", unnamedSpeakers: call == 1 ? 1 : 0))]}")
+                if call == 2 {
+                    answer.beforeReply = {
+                        while !renamed.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
+                    }
+                }
+                return answer
+            case ("POST", Self.detail):
+                return .json(200, Self.metadata("ready", unnamedSpeakers: 1))
+            default: return Self.unexpected
+            }
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.refresh()
+        let refreshing = Task { await store.refresh() }
+        while lists.withLock({ $0 }) < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await store.rename(Self.id, title: "Planning"))
+        renamed.withLock { $0 = true }
+        await refreshing.value
+        #expect(store.meetings.first?.unnamedSpeakers == 0)
+    }
+
     @Test func fileMeetingSendsAliasAndTitleOrExplicitNullAccount() async throws {
         let server = StubServer { request in
             guard request.method == "POST", request.path == Self.detail,

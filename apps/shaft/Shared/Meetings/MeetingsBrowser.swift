@@ -183,7 +183,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         return store.meetings.filter { meeting in
             [meeting.displayTitle, meeting.account ?? (meeting.needsAccount ? "Needs an account" : "Unfiled"),
              meeting.state == "ready" ? "" : meeting.state, MeetingStatus(meeting)?.label ?? "",
-             voicesToName(meeting) ?? ""]
+             voicesToName(meeting).map { "\(MeetingStatus.unnamedVoices.label) \($0)" } ?? ""]
                 .contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
