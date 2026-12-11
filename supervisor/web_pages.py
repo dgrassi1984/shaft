@@ -12,6 +12,7 @@ import hashlib
 import html
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -282,7 +283,7 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
                        '{chevron}</button>', n=n, expanded="true" if selected else "false", chevron=icon("back", 12)) if threads else Html("")
         line = "replying…" if c.get("from_state") == "replying" else "" if c.get("notes") else c.get("line") or ""
         notes = h('<div class="railpending">{notes}</div>', notes=pending_notes_html(n)) if c.get("notes") and c.get("from_state") != "replying" else Html("")
-        items.append(h('<section class="railinstance{selected}" data-order-id="{n}" data-name="{n}" data-title="{n}">'
+        items.append(h('<section class="railinstance{selected}" data-order-id="{n}" data-name="{n}" data-title="{n}"{cycle}>'
                        '<div class="railrow instrow"><a href="/i/{n}/chat" class="inst{on}" data-inst="{n}" '
                        'data-last="{last}" data-unread="{unread}" data-unread-main="{main}" '
                        'data-unread-threads="{count}" data-lasts="{lasts}"{inventory}{cur}>{dot}'
@@ -292,7 +293,8 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
                        '<form class="act newthread railcompose" data-post="/chat/{n}/new" data-after="open-thread"{a}>'
                        '<button type="submit" class="iconbtn" data-focus="compose-{n}" aria-label="New thread with {n}" '
                        'title="New thread with {n}">{compose}</button></form>{controls}{notes}</div>{threads}</section>',
-                       notes=notes, n=n, selected=" selected-instance" if selected else "", on=" on" if selected and thread in ("from", "current") else "",
+                       notes=notes, n=n, cycle=Html(" data-in-cycle") if instance_state == "in a cycle" else "",
+                       selected=" selected-instance" if selected else "", on=" on" if selected and thread in ("from", "current") else "",
                        cur=Html(' aria-current="page"') if selected and thread in ("from", "current") else "",
                        last=c.get("from_last") or "", unread=int(any(unread.values())), main=int(main), count=count,
                        inventory=Html(' data-inventory="1"') if "threads" in c else "",
@@ -322,8 +324,7 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
               for href, label in MANAGE]
     return h('{pins}<div class="railheading"><span class="group">Chats</span><button type="button" class="railedit" '
              'data-rail-edit aria-pressed="false">Edit</button></div>{items}{reminders}{approvals}'
-             '<details class="manage" data-key="manage"{opened}><summary>Manage{chevron}</summary>{manage}{version}</details>'
-             '<button type="button" class="whatsnew" data-changelog data-focus="whatsnew" aria-haspopup="dialog">What&#39;s new</button>',
+             '<details class="manage" data-key="manage"{opened}><summary>Manage{chevron}</summary>{manage}{version}</details>',
              pins=pinned_rows([n for n in names if not core.paused_alone(n)], current, thread), items=join(items),
              reminders=reminder_link, approvals=approval_link, manage=join(manage), version=_nav_version(current), chevron=icon("back", 12),
              opened="" if current.startswith("i:") else Html(" open"))
@@ -346,6 +347,70 @@ def _nav_version(current: str) -> Html:
     return running
 
 
+def _heartbeat_chart(hourly: list[dict], peak: int, height: int) -> Html:
+    bars = []
+    for i, hour in enumerate(hourly):
+        size = max(1.5, (height - 1) * hour["input_tokens"] / peak) if peak else 1.5
+        bars.append(h('<rect x="{x}" y="{y}" width="2.4" height="{size}"/>',
+                      x=f"{i * 4 + .8:.1f}", y=f"{height - size:.2f}", size=f"{size:.2f}"))
+    return h('<svg class="heartbeat-chart" viewBox="0 0 96 {height}" preserveAspectRatio="none" aria-hidden="true">'
+             '{bars}</svg>', height=height, bars=join(bars))
+
+
+def heartbeat_rows(rows: list[dict]) -> Html:
+    from .heartbeat import tokens
+    today = datetime.now().date()
+    ring = Html('<svg class="heartbeat-ring" viewBox="0 0 16 16" aria-hidden="true">'
+                '<circle cx="8" cy="8" r="6.5"/><circle class="heartbeat-arc" cx="8" cy="8" r="6.5" '
+                'pathLength="1" stroke-dasharray="0 1" transform="rotate(-90 8 8)"/>'
+                '<circle class="heartbeat-dot" cx="8" cy="8" r="2.5"/></svg>')
+    result = []
+    for row in rows:
+        name, hourly, interval = row["name"], row["hourly"], row["interval_s"]
+        count = row["cycles_24h"]
+        cadence, spoken, last = "idle", "idle", ""
+        if interval is not None:
+            amount, unit = ((int(interval / 60 + .5), "minute") if interval < 5400
+                            else (int(interval / 3600 + .5), "hour"))
+            cadence = f"~{amount} {'min' if unit == 'minute' else 'h'}"
+            spoken = f"a cycle every ~{amount} {unit}{'s' if amount != 1 else ''}"
+        if row["last_cycle"]:
+            at = datetime.fromisoformat(row["last_cycle"])
+            last = at.strftime("%H:%M" if at.date() == today else "%a %d %b %H:%M")
+        daily = row["windows"][1]
+        read, written = tokens(daily["input_tokens"]), tokens(daily["output_tokens"])
+        label = ", ".join(filter(None, (name, spoken, f"last at {last}" if last else "",
+                                       f"{read} tokens read and {written} written in 24 hours")))
+        detail = " · ".join(filter(None, (f"{count} cycle{'s' if count != 1 else ''} in 24 h" if count else "",
+                                          f"every {cadence}" if interval is not None else "",
+                                          f"last {last}" if last else "")))
+        peak = max(hour["input_tokens"] for hour in hourly)
+        ticks = join(h('<span>{hour}:00</span>', hour=hour["hour"][-2:]) for hour in hourly[::6])
+        windows = join(h('<tr><th scope="row">{span}</th><td>{read}</td><td>{written}</td></tr>',
+                         span=span, read=tokens(w["input_tokens"]), written=tokens(w["output_tokens"]))
+                       for span, w in zip(("1 h", "24 h", "7 days"), row["windows"]))
+        cached = (h('<p class="dim">Read includes cached tokens ({percent}% in 24 h).</p>',
+                    percent=round(100 * daily["cached_tokens"] / daily["input_tokens"]))
+                  if daily["input_tokens"] else "")
+        result.append(h('<div class="heartbeat-entry"><button type="button" class="heartbeat-row" '
+                        'data-heartbeat-name="{n}" data-focus="heartbeat-{n}" data-last-cycle="{ts}" data-interval="{interval}" '
+                        'aria-label="{label}" aria-haspopup="dialog" aria-controls="heartbeat-detail" '
+                        'aria-expanded="false" popovertarget="heartbeat-detail">'
+                        '{ring}<span class="heartbeat-name">{n}</span><span class="dim">{cadence}</span>'
+                        '{mini}<span>↓ {read}</span><span class="dim">↑ {written}</span></button>'
+                        '<template><h2>{n}</h2>{detail}<div class="heartbeat-legend"><span>Tokens read / h</span>'
+                        '<span class="dim">peak {peak}</span></div>{chart}<div class="heartbeat-ticks dim">{ticks}</div>'
+                        '<table class="md"><thead><tr><td></td><th scope="col">Read</th><th scope="col">Written</th></tr></thead>'
+                        '<tbody>{windows}</tbody></table>{cached}</template></div>',
+                        n=name, ts=row["last_cycle"] or "", interval=interval if interval is not None else "",
+                        label=label, ring=ring, cadence=cadence, mini=_heartbeat_chart(hourly, peak, 16),
+                        read=read, written=written, detail=h('<p class="dim">{detail}</p>', detail=detail) if detail else "",
+                        peak=tokens(peak, decimal_below=1000), chart=_heartbeat_chart(hourly, peak, 52),
+                        ticks=ticks, windows=windows,
+                        cached=cached))
+    return join(result)
+
+
 def nav(names: list[str], current: str = "overview", thread: str = "") -> Html:
     """The left nav: the rail (refreshed live: the chats, then MANAGE), then unpairing. `thread`: the thread the page
     is on (an id, "from", or "current" for the plain chat page), lit in the rail."""
@@ -354,6 +419,9 @@ def nav(names: list[str], current: str = "overview", thread: str = "") -> Html:
     return h('<nav><a class="brand" href="/">SHAFT</a><button type="button" class="small closenav" data-toggle-nav '
              'aria-label="Close the chats">{x}</button><div class="rail" data-poll="/fragment/rail?c={c}{t}" data-every="3000" '
              'data-now="1" data-hidden="1">{rail}</div>'
+             '<div class="heartbeat" data-poll="/fragment/heartbeat" data-every="60000" data-now="1" data-visible="1"></div>'
+             '<div id="heartbeat-detail" popover="auto" role="dialog" tabindex="-1"></div>'
+             '<button type="button" class="whatsnew" data-changelog data-focus="whatsnew" aria-haspopup="dialog">What&#39;s new</button>'
              '<form class="unpair" data-post="/unpair" data-after="reload" data-confirm="Unpair this browser? You will '
              'need a new link from `shaft web pair` to use it again."{a}><button type="submit">Unpair this browser'
              '</button></form></nav>', c=cur, rail=rail(names, cur, thread=thread), a=post_attrs("this page"),

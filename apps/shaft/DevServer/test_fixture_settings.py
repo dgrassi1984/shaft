@@ -72,6 +72,13 @@ class FixtureSettingsTest(unittest.TestCase):
                 self.assertEqual(web_config.run("channel", "tundra", {"value": "web"})[0], 200)
                 self.assertEqual(core._tool_settings("tundra")["channel"], "web")
                 self.assertTrue(api(path + "/pause", "POST")["settings"]["paused"])
+                active = [row["name"] for row in api("/app/v1/instances")["instances"]]
+                self.assertNotIn("tundra", active)
+                heartbeat = api("/app/v1/heartbeat")["instances"]
+                self.assertEqual([row["name"] for row in heartbeat], active)
+                self.assertTrue(all(len(row["hourly"]) == 24 for row in heartbeat))
+                self.assertTrue(all([window["hours"] for window in row["windows"]] == [1, 24, 168]
+                                    for row in heartbeat))
                 self.assertFalse(api(path + "/resume", "POST")["settings"]["paused"])
 
                 services = api("/app/v1/services")["services"]

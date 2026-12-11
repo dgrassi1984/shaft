@@ -409,6 +409,7 @@ struct InstancesList: View {
     var meetingsWindow: (() -> Void)? = nil
     /// Show a pinned artifact in its instance's chat (§10.9); nil: no Pinned section.
     var openArtifact: ((PinnedArtifact) -> Void)? = nil
+    var sidebarVisible = true
     @Environment(InstancesStore.self) private var store
     @Environment(ContactsStore.self) private var contactsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -495,7 +496,12 @@ struct InstancesList: View {
         .background(QuietListSelection())
         #endif
         .overlay { if !store.loaded && store.error == nil { ProgressView() } }
-        .safeAreaInset(edge: .bottom, spacing: 0) { WhatsNewFooter { whatsNew = true } }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                HeartbeatFooter(sidebarVisible: sidebarVisible)
+                WhatsNewFooter { whatsNew = true }
+            }
+        }
         .sheet(isPresented: $whatsNew) {
             WhatsNewSheet(store: store)
                 #if os(macOS)
