@@ -9,9 +9,12 @@ import SwiftUI
 /// words. The language is the one voice mode uses with the instance (VoicePreferences), switched from the button's menu.
 ///
 /// Each field has its own; one listens at a time, and starting in one field stops the other. Dictation stops, keeping
-/// the text as it stands, on a second tap, on Send, when you type or paste into the field (the text changed under it),
-/// when the field goes away, and when the app goes to the background. A refused permission or a missing speech model is
-/// a `problem`, with its fix (Open Settings, Download).
+/// the text as it stands, on a second tap, on Send, and when you type or paste into the field (the text changed under
+/// it). On iOS it also stops when the field goes away or the app goes to the background. On the Mac it goes on behind
+/// another app's window, minimized or hidden, and a chat's (`of`) goes on while something else is on show: its text is
+/// the chat's draft, and `DictationPill` shows that it listens. Elsewhere the text goes with the field, so dictation
+/// stops with it. Closing the window stops it. A refused permission or a missing speech model is a `problem`, with its
+/// fix (Open Settings, Download).
 @MainActor @Observable
 final class FieldDictation {
     enum Phase: Equatable {
@@ -24,12 +27,48 @@ final class FieldDictation {
     }
 
     private(set) var phase: Phase = .idle {
-        didSet { isActive ? ScreenAwake.shared.hold(awakeReason) : ScreenAwake.shared.release(awakeReason) }
+        didSet {
+            isActive ? ScreenAwake.shared.hold(awakeReason) : ScreenAwake.shared.release(awakeReason)
+            tell()
+        }
     }
     /// Why dictation could not start, for the button's alert.
-    var problem: VoiceStartProblem?
+    var problem: VoiceStartProblem? { didSet { tell() } }
 
     var isActive: Bool { phase != .idle }
+
+    private func tell() {
+        if isActive || problem != nil {
+            DictationUnderWay.shared.dictation = self
+        } else if DictationUnderWay.shared.dictation === self {
+            DictationUnderWay.shared.dictation = nil
+        }
+    }
+
+    /// The chat whose draft it writes (`of`); nil for a field whose text is its view's own.
+    @ObservationIgnored private(set) weak var chat: ChatStore?
+    /// In that chat, the Reply card whose answer it writes; nil for the main field.
+    @ObservationIgnored private var answer: Int?
+    /// How many of its buttons are on show: a view made anew comes before the old one goes.
+    private var buttons = 0
+    /// Its field is on show.
+    var onShow: Bool { buttons > 0 }
+
+    /// Every chat's own, as long as its store lives: the chat shown again finds the dictation it left.
+    private static let ofChats = NSMapTable<ChatStore, ChatDictations>.weakToStrongObjects()
+    private final class ChatDictations { var fields: [Int?: FieldDictation] = [:] }
+
+    /// The dictation of `chat`'s main field, or of its Reply card number `answer`.
+    static func of(_ chat: ChatStore, answer: Int? = nil) -> FieldDictation {
+        let held = ofChats.object(forKey: chat) ?? ChatDictations()
+        ofChats.setObject(held, forKey: chat)
+        if let made = held.fields[answer] { return made }
+        let new = FieldDictation()
+        new.chat = chat
+        new.answer = answer
+        held.fields[answer] = new
+        return new
+    }
 
     /// The dictation last started: the one that listens, if any does.
     private static weak var latest: FieldDictation?
@@ -138,14 +177,32 @@ final class FieldDictation {
         letGo()
     }
 
-    /// Stop whichever field is being dictated into (the composer's send takes its cards' answers too).
+    /// Stop whichever field is being dictated into.
     static func stopAny() async {
         await latest?.stop()
     }
 
-    /// The same at once, unless it is `kept`.
-    static func stopAny(except kept: FieldDictation) {
-        if let latest, latest !== kept { latest.stopNow() }
+    /// Stop dictating into `chat`, its main field or a card's answer (its send takes them all).
+    static func stop(in chat: ChatStore) async {
+        if let latest, latest.chat === chat { await latest.stop() }
+    }
+
+    /// Stop dictating into an answer of `chat`'s Reply cards, at once.
+    static func stopAnswers(in chat: ChatStore) {
+        if let latest, latest.chat === chat, latest.answer != nil { latest.stopNow() }
+    }
+
+    /// Its button came on show.
+    func shown() { buttons += 1 }
+
+    /// Its button went: so does dictation, but for a chat's on the Mac.
+    func gone() {
+        buttons -= 1
+        guard buttons <= 0 else { return }
+        #if os(macOS)
+        if chat != nil { return }
+        #endif
+        stopNow()
     }
 
     /// The problem's Download: the speech model, then dictation into `field`.
@@ -230,4 +287,11 @@ final class FieldDictation {
         }
         return VoiceStartProblem(message: "Dictation could not start: \(error.localizedDescription)", fix: nil)
     }
+}
+
+/// The dictation that runs, or that could not start: what `DictationPill` shows while its field is not on show.
+@MainActor @Observable
+final class DictationUnderWay {
+    static let shared = DictationUnderWay()
+    fileprivate(set) var dictation: FieldDictation?
 }

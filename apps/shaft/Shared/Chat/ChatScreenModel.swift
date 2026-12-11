@@ -174,6 +174,7 @@ final class ChatScreenModel {
         guard !ending else { return }
         ending = true
         defer { ending = false }
+        await FieldDictation.stop(in: chat)
         guard await chat.end() else { return }
         leaveEnded?()
     }

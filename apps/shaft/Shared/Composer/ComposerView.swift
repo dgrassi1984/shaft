@@ -36,7 +36,6 @@ struct ComposerView: View {
     @State private var probingFolder = false
     @State private var sending = false
     @State private var stopping = false
-    @State private var dictation = FieldDictation()
     @FocusState private var focusedAnswer: Int?
 
     /// The button's disc grows with the text, up to what the capsule can hold beside the field at the largest sizes.
@@ -54,6 +53,8 @@ struct ComposerView: View {
     private let controlLift: CGFloat = 0
     #endif
     private var chat: ChatStore { screen.chat }
+    /// The chat's, not this view's: on the Mac it goes on while another chat is on show.
+    private var dictation: FieldDictation { .of(chat) }
     private var replying: Bool { chat.feed?.reply != nil }
     private var nextCycle: String { store.row(screen.instance)?.nextCycle ?? "" }
     private var draftText: Binding<String> {
@@ -93,7 +94,7 @@ struct ComposerView: View {
                                 QuoteCard(quote: quoteBinding(index), index: index, focused: $focusedAnswer, sending: sending,
                                           onKey: { key in send(key == .send ? .now : .queue) }) {
                                     // The cards after it take its place: a card's dictation would write into the next.
-                                    FieldDictation.stopAny(except: dictation)
+                                    FieldDictation.stopAnswers(in: chat)
                                     chat.removeQuote(at: index)
                                 }
                             }
@@ -115,7 +116,7 @@ struct ComposerView: View {
                     attachMenu.padding(.bottom, controlLift)
                     field(draftText)
                     DictateButton(dictation, text: draftText, instance: screen.instance, side: control)
-                        .id(screen.instance)                     // its language is the instance's
+                        .id(ObjectIdentifier(dictation))         // another chat's is another button
                         .disabled(sending)
                         .padding(.bottom, controlLift)
                     if !chat.draft.isEmpty {
@@ -176,9 +177,8 @@ struct ComposerView: View {
         }
         .onChange(of: screen.dictateRequest) { dictateFromMenu() }
         #if DEBUG
-        .onAppear { FieldDictation.composer = dictation }
+        .onChange(of: ObjectIdentifier(chat), initial: true) { FieldDictation.composer = dictation }
         #endif
-        .onChange(of: ObjectIdentifier(chat)) { dictation.stopNow() }       // never on for a chat no longer on show
     }
 
     /// What the empty field says: that it listens, or that the speech model is on its way.
@@ -391,7 +391,7 @@ struct ComposerView: View {
         Task {
             // What is sent is what the fields show: dictation, into the main one or a card's, stops first, its last
             // words kept.
-            await FieldDictation.stopAny()
+            await FieldDictation.stop(in: chat)
             await chat.send(mode: mode, looking: looking)
             sending = false
         }
@@ -426,7 +426,6 @@ struct QuoteCard: View {
     var onKey: (ComposerKey) -> Void = { _ in }
     var remove: () -> Void
     @State private var expanded = false
-    @State private var dictation = FieldDictation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(ChatScreenModel.self) private var screen
     #if os(iOS)
@@ -434,6 +433,8 @@ struct QuoteCard: View {
     @State private var answerFocused = false
     @State private var focusRequest = 0
     #endif
+
+    private var dictation: FieldDictation { .of(screen.chat, answer: index) }
 
     private var source: Text? {
         if let card = quote.card {
@@ -477,6 +478,7 @@ struct QuoteCard: View {
             HStack(alignment: .bottom, spacing: Design.Space.s4) {
                 answerField
                 DictateButton(dictation, text: $quote.answer, instance: screen.instance)
+                    .id(ObjectIdentifier(dictation))
                     .disabled(sending)
             }
             .padding(Design.Space.s4)

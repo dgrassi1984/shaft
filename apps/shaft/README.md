@@ -361,7 +361,10 @@ its own 🎙 (`Shared/Composer/DictateButton.swift`): the answer in a ↩ Reply 
 the Cycles feedback, a thumb's reason, a question's Other answer and a message to a contact. One field listens at a
 time: starting in another stops the first, its words kept. ⇧⌘D goes to the Reply card whose answer has the keyboard,
 else to the main field. Nothing is sent: tap 🎙 again, type, paste
-or send to stop, and the text stays as it stands. Its menu (long press on iOS, right-click on the Mac) picks English or
+or send to stop, and the text stays as it stands. On the Mac dictation goes on while the window is covered, minimized
+or hidden, and while another chat or pane is on show: a capsule under the header ("Dictating to …",
+`macOS/DictationPill.swift`) opens the chat it writes to or stops it. Closing the window stops it. On iOS it stops when
+the app goes to the background or the field goes away. Its menu (long press on iOS, right-click on the Mac) picks English or
 Italian, remembered per instance with voice mode's language. It plays nothing, so it listens without voice processing
 and other apps' sound is not ducked. A refused permission or a missing speech model comes up as an alert with Open
 Settings or Download. The iOS 27 Simulator reports no on-device transcriber, so it shows that alert; drive it on the
