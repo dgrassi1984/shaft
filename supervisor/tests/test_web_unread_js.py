@@ -81,7 +81,7 @@ const document = {readyState: "loading", visibilityState: "visible", title: "Con
   querySelector: q => q === "nav .rail" ? rail : null,
   querySelectorAll: q => q === ".feed [data-seen-reply], .feed [data-sent-at]" ? replies :
     q === "[data-toggle-nav]" ? [button] : q === "[data-poll]" ? [panel] : [],
-  getElementById: () => ({setAttribute() {}, remove() {}}),
+  getElementById: () => ({dataset: {}, setAttribute() {}, remove() {}}),
 };
 const context = {document, navigator: {setAppBadge: async n => {badge = n;}, clearAppBadge: async () => {badge = 0;}},
   window: {addEventListener(k, f) { (winHandlers[k] ||= []).push(f); }, innerHeight: 0, scrollY: 0,

@@ -35,8 +35,11 @@ struct CommentThreadView: View {
     var edit: (CommentPost) -> Void
     var quoteHeading: String? = nil
     var showAnchor: (() -> Void)? = nil
+    var documentArchived: Bool? = nil
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @State private var deleting: CommentPost?
+
+    private var archived: Bool { documentArchived ?? screen?.archived ?? false }
 
     /// The operator's own posts not delivered yet: only those can be edited, deleted or sent (§10.2).
     private var unsent: [CommentPost] { thread.posts.filter(\.mineUnsent) }
@@ -79,12 +82,20 @@ struct CommentThreadView: View {
                 }
             }
             ForEach(thread.posts) { post in
-                PostView(post: post, instance: screen?.instance ?? (docs as? ArtifactsStore)?.instance ?? "")
+                PostView(post: post)
+                if post.by != "operator", let store = docs as? DocumentsStore {
+                    ForEach(post.suggestions) { suggestion in
+                        let item = SuggestionItem(pid: post.pid, n: suggestion.n)
+                        SuggestionCard(suggestion: suggestion, item: item, path: thread.doc, docs: store,
+                                       writable: !archived)
+                            .id(item)
+                    }
+                }
             }
             if !thread.unsectioned.isEmpty {
                 Text("answered in the chat, without a section").font(.caption).foregroundStyle(Color.textSecondary)
             }
-            if screen?.archived != true { actions }
+            if !archived { actions }
         }
         .padding(Design.Space.s12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -183,7 +194,6 @@ struct QuotedPassage: View {
 /// One post: who, when, how it went, its Markdown.
 struct PostView: View {
     let post: CommentPost
-    let instance: String
 
     var status: String? {
         if post.mineUnsent { return String(localized: "not sent") }
@@ -218,9 +228,79 @@ struct PostView: View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
             // One Text, so at the largest sizes it wraps as a line rather than as columns.
             Text("\(author) \(time)\(state)")
-            MarkdownText(source: post.text)
+            if !post.text.isEmpty { MarkdownText(source: post.text) }
         }
         .accessibilityElement(children: .contain)
+    }
+}
+
+private struct SuggestionCard: View {
+    let suggestion: DocumentSuggestion
+    let item: SuggestionItem
+    let path: String
+    let docs: DocumentsStore
+    let writable: Bool
+
+    private var diff: AttributedString {
+        suggestion.diff.reduce(into: AttributedString()) { result, part in
+            var text = AttributedString(part.text)
+            switch part.op {
+            case "-":
+                text.foregroundColor = .danger
+                text.strikethroughStyle = .single
+            case "+":
+                text.foregroundColor = .codeString
+                text.underlineStyle = .single
+            default:
+                break
+            }
+            result += text
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            Text(diff)
+                .accessibilityLabel(suggestion.new.isEmpty
+                                    ? Text("Replace \(suggestion.old) with nothing")
+                                    : Text("Replace \(suggestion.old) with \(suggestion.new)"))
+            switch suggestion.state {
+            case "open":
+                if !suggestion.applies {
+                    Text("The text has changed: ask for it again")
+                        .font(.footnote).foregroundStyle(Color.warning)
+                }
+                if writable {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Design.Space.s12) { actions }
+                        VStack(alignment: .leading, spacing: Design.Space.s8) { actions }
+                    }
+                    .disabled(docs.loading)
+                }
+            case "accepted":
+                Text("Accepted").font(.footnote).foregroundStyle(Color.textSecondary)
+            case "rejected":
+                Text("Rejected").font(.footnote).foregroundStyle(Color.textSecondary)
+            default:
+                EmptyView()
+            }
+        }
+        .padding(Design.Space.s12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.canvas, in: .rect(cornerRadius: Design.Radius.card))
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if suggestion.applies {
+            Button("Accept") { decide(.accept) }.compactPrimary()
+        }
+        Button("Reject") { decide(.reject) }.buttonStyle(.bordered).controlSize(.small)
+    }
+
+    private func decide(_ action: SuggestionAction) {
+        Task { await docs.decideSuggestions(path: path, items: [item], action: action) }
     }
 }
 
@@ -229,8 +309,8 @@ struct PostView: View {
 struct CommentThreadsSheet: View {
     let ids: [String]
     let rendered: String
+    let archived: Bool
     @Environment(DocumentsStore.self) private var docs
-    @Environment(ChatScreenModel.self) private var screen
     @Environment(\.dismiss) private var dismiss
     @State private var composing: CommentDraft?
 
@@ -243,7 +323,8 @@ struct CommentThreadsSheet: View {
                     ForEach(threads) { thread in
                         CommentThreadView(thread: thread, rendered: rendered, docs: docs,
                                           reply: { composing = CommentDraft(thread: thread.id) },
-                                          edit: { post in composing = CommentDraft(editing: post) })
+                                          edit: { post in composing = CommentDraft(editing: post) },
+                                          documentArchived: archived)
                     }
                 }
                 .readingColumn()
@@ -264,7 +345,7 @@ struct CommentThreadsSheet: View {
         .sheetFrame()
         .presentationDetents([.medium, .large])
         .sheet(item: $composing) { draft in
-            CommentComposer(draft: draft, docs: docs).environment(screen)
+            CommentComposer(draft: draft, docs: docs)
         }
     }
 }
@@ -285,7 +366,9 @@ struct CommentComposer: View {
     @State private var dictation = FieldDictation()
     @FocusState private var focused: Bool
 
-    private var instance: String { screen?.instance ?? (docs as? ArtifactsStore)?.instance ?? "" }
+    private var instance: String {
+        (docs as? DocumentsStore)?.instance ?? screen?.instance ?? (docs as? ArtifactsStore)?.instance ?? ""
+    }
 
     private var title: String {
         if draft.editing != nil { return String(localized: "Edit comment") }

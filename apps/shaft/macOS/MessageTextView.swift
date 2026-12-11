@@ -28,7 +28,7 @@ struct MessageOperatorText: View {
 /// A document's text drawn as a message's (DocumentMarkdown on the Mac), so it selects in place: 💬 Comment beside the
 /// selection and first in its menu, ↩ Reply quoting it from the document; a commented passage opens its threads.
 struct MessageDocument {
-    let path: String
+    let actions: DocumentActions
     /// A comment on the selection: the text view's whole text and the selected range in it. Nil in an earlier chat.
     var comment: ((_ text: String, _ range: NSRange) -> Void)?
     var opens: ([String]) -> Void
@@ -41,7 +41,7 @@ struct MessageTextView: NSViewRepresentable {
     private var style = ReadingStyle()
     @Environment(\.messageMenu) private var menu
     @Environment(\.quoteSource) private var quoteSource
-    @Environment(ChatScreenModel.self) private var screen
+    @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
 
     func makeNSView(context: Context) -> MessageNSView {
         let view = MessageNSView()
@@ -68,17 +68,24 @@ struct MessageTextView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         /// The chat screen and the message's menu, as of the last update.
-        var screen: ChatScreenModel
+        var screen: ChatScreenModel?
         var menu: MessageMenuContext?
         var quoteSource = ""
         var document: MessageDocument?
         weak var view: MessageNSView?
         private var shown: (source: String, markdown: Bool, scale: CGFloat, design: NSFontDescriptor.SystemDesign)?
 
-        init(screen: ChatScreenModel) { self.screen = screen }
+        init(screen: ChatScreenModel?) { self.screen = screen }
 
         var quoteTitle: String {
-            screen.chat.draft.quotes.isEmpty ? String(localized: "\u{21A9}\u{FE0E} Reply") : String(localized: "+ Quote")
+            if let document { return document.actions.quoteTitle }
+            return screen?.chat.draft.quotes.isEmpty != false ? String(localized: "\u{21A9}\u{FE0E} Reply")
+                                                               : String(localized: "+ Quote")
+        }
+
+        var canQuote: Bool {
+            if let document { return !document.actions.archived }
+            return screen?.archived == false
         }
 
         /// Draw `source` unless it is what is shown: a refresh of the feed keeps a selection made meanwhile.
@@ -117,7 +124,8 @@ struct MessageTextView: NSViewRepresentable {
                 return true
             }
             if let path = ChatLink.document(url) {
-                screen.openDocument(path)
+                if let document { document.actions.openDocument(path) }
+                else { screen?.openDocument(path) }
                 return true
             }
             return !ChatLink.opensOutside(url)
@@ -131,10 +139,9 @@ struct MessageTextView: NSViewRepresentable {
         func quoteSelection() {
             guard let view, let selected = view.selectedText else { return }
             if let document {
-                screen.quote(selected, doc: document.path)
-                if screen.documentsCover { screen.showDocuments = false }
+                document.actions.reply(selected)
             } else {
-                screen.quote(Quote.selectionText(selected, source: quoteSource))
+                screen?.quote(Quote.selectionText(selected, source: quoteSource))
             }
             view.collapseSelection()
         }
@@ -150,7 +157,7 @@ struct MessageTextView: NSViewRepresentable {
             ReadOnlyTextMenu.trim(menu)
             var top: [NSMenuItem] = []
             // A selection made before the right-click (not the word the click itself selects, for Look Up).
-            if !screen.archived, let message = self.view, message.selectedBeforeMenu, message.selectedText != nil {
+            if canQuote, let message = self.view, message.selectedBeforeMenu, message.selectedText != nil {
                 if document?.comment != nil {
                     top.append(MenuAction.item(String(localized: "Comment"), symbol: "text.bubble") { [weak self] in
                         self?.commentOnSelection()
@@ -178,9 +185,9 @@ struct MessageTextView: NSViewRepresentable {
                 bottom.append(MenuAction.item(String(localized: "Copy message"), symbol: "doc.on.doc") {
                     Clipboard.copy(source)
                 })
-                if !screen.archived {
+                if screen?.archived == false {
                     bottom.append(MenuAction.item(String(localized: "Reply to message"), symbol: "arrowshape.turn.up.left") {
-                        [weak self] in self?.screen.reply(with: source, file: context.file)
+                        [weak self] in self?.screen?.reply(with: source, file: context.file)
                     })
                 }
             }
@@ -196,7 +203,7 @@ struct MessageTextView: NSViewRepresentable {
                                               : (lit ? "Remove thumbs down" : "Thumbs down")
                     bottom.append(MenuAction.item(String(localized: String.LocalizationValue(title)),
                                                   symbol: "hand.thumbs\(thumb)\(lit ? ".fill" : "")") { [weak self] in
-                        self?.screen.thumb(thumb, k: context.k, file: context.file, current: rating)
+                        self?.screen?.thumb(thumb, k: context.k, file: context.file, current: rating)
                     })
                 }
             }
@@ -380,7 +387,7 @@ final class MessageNSView: NSView {
 
     /// Show ↩ Reply (or + Quote) under the selection's end while there is one, in the current chat.
     func updateReplyButton() {
-        guard let coordinator, !coordinator.screen.archived, selectedText != nil, holdsKeyboard,
+        guard let coordinator, coordinator.canQuote, selectedText != nil, holdsKeyboard,
               let any = parts.first?.text else {
             replyButton.removeFromSuperview()
             return

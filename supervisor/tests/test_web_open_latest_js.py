@@ -60,7 +60,7 @@ const document = { readyState: "loading", visibilityState: "visible", title: "wi
   querySelectorAll: q => q === "[data-poll]" || q === "[data-follow]" ? [feed] :
     q === ".feed [data-seen-reply], .feed [data-sent-at]" ? items.filter(n => n.dataset.seenReply || n.dataset.sentAt) :
     q === ".feed [data-seen-reply]" ? items.filter(n => n.dataset.seenReply) : [],
-  getElementById: () => ({ setAttribute() {}, remove() {} }) };
+  getElementById: () => ({ dataset: {}, setAttribute() {}, remove() {} }) };
 const observers = [];
 class ResizeObserver { constructor(f) { this.f = f; this.seen = []; observers.push(this); } observe(n) { this.seen.push(n); } }
 const queued = [];

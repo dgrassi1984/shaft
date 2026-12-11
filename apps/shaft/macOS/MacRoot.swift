@@ -101,6 +101,22 @@ final class MacState {
         }
     }
 
+    func replyFromDocument(_ text: String, path document: String, instance: String, store: InstancesStore) {
+        let shown = path.isEmpty ? currentScreen : nil
+        let visible = shown.flatMap { screen in
+            selection?.instance == screen.instance && selection?.ref == screen.chat.ref ? screen : nil
+        }
+        guard let ref = store.addDocumentQuote(text, path: document, instance: instance, visible: visible?.chat)
+        else { return }
+        if let visible, visible.instance == instance, visible.chat.ref == ref {
+            visible.focusQuoteRequest = visible.chat.draft.quotes.indices.last
+        } else {
+            path.removeAll()
+            open(ChatSelection(instance, ref))
+        }
+        bringForward()
+    }
+
     /// Focus the composer ("/", New message).
     func focusComposer() {
         guard let screen = currentScreen else { return }
@@ -296,6 +312,13 @@ struct MacChats: View {
                 if case .recording(let started, let online) = recorder.phase, state.place != .meetings {
                     RecordingPill(title: online ? "Recording the call" : "Recording in person", since: started,
                                   open: { state.show(.meetings) }, stop: { Task { await recorder.stop() } })
+                } else if let dictation = DictationUnderWay.shared.dictation, !dictation.onShow, let chat = dictation.chat {
+                    DictationPill(chat: chat.ref.isFrom ? chat.instance : "\(chat.instance) · \(chat.title ?? "")",
+                                  failed: dictation.problem != nil, open: { state.open(ChatSelection(chat.instance, chat.ref)) },
+                                  stop: {
+                                      dictation.stopNow()
+                                      dictation.problem = nil
+                                  })
                 }
             }
             // The frame wraps the stack and its inset so the split view uses the column's own least. Outside the
@@ -337,6 +360,7 @@ struct MacChats: View {
             restore()
         }
         .onDisappear {
+            Task { await FieldDictation.stopAny() }          // unpaired: its chats and the capsule are gone
             if state.store === store { state.store = nil }
             state.menu.publish(MacMenu.Snapshot())
         }
@@ -449,6 +473,11 @@ struct MacChats: View {
     }
 
     private func settle() {
+        // A thread ended elsewhere while dictated into: nothing sends its draft any more.
+        if let dictation = DictationUnderWay.shared.dictation, let chat = dictation.chat,
+           store.resolve(chat.instance, chat.ref).isEarlier {
+            dictation.stopNow()
+        }
         if let settled = store.settle(state.selection) { state.selection = settled }
     }
 }
@@ -494,6 +523,7 @@ final class MacPresence {
 
     private func update(closing: Bool) {
         if let window { width = window.frame.width }
+        if closing { Task { await FieldDictation.stopAny() } }    // nothing left on screen says that it listens
         #if DEBUG
         // A dev run on a locked or sleeping screen (MacDevSession): every window there counts as covered.
         switch MacDevSession.directory != nil ? ProcessInfo.processInfo.environment["SHAFT_DEV_PRESENCE"] : nil {

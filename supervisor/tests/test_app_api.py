@@ -22,7 +22,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from supervisor import apns, app_api, autonomy, calendar_proposals, commitments, core, dashboard, docs, feedback, messages, metrics, panel, projects, web
+from supervisor import apns, app_api, autonomy, calendar_proposals, commitments, core, dashboard, doc_comments, doc_history, docs, feedback, messages, metrics, panel, projects, web
 from supervisor import listen_setup, mailbox, redact, web_chat, web_seen, webpush, reply_links, outcomes
 from supervisor.tests.test_web import HOST, ME, WebTest, live_snap, snap
 
@@ -1532,6 +1532,46 @@ class DocsTest(AppTest):
         self.error(self.api("/app/v1/docs/wisp/comment", "POST", {"pid": "bad", "doc": "plan.md", "anchor": None,
                                                                   "sha": sha, "text": "x"}), 409, "refused")
 
+    def test_versions_and_restore(self):
+        sha = self.doc("plan.md", "first\n")
+        saved = self.get("/app/v1/docs/wisp/save", method="POST", data={"path": "plan.md", "text": "second\n", "sha": sha})
+        rows = self.get("/app/v1/docs/wisp/versions?path=plan.md")["versions"]
+        self.assertEqual([r["by"] for r in rows], ["operator", "wisp"])
+        old = self.get(f"/app/v1/docs/wisp/version?path=plan.md&id={rows[1]['id']}")
+        self.assertEqual((old["text"], old["first"]), ("first\n", True))
+        self.assertIn("-first", self.get(f"/app/v1/docs/wisp/version?path=plan.md&id={rows[0]['id']}")["changes"])
+        body = {"path": "plan.md", "id": rows[1]["id"], "sha": sha}
+        self.error(self.api("/app/v1/docs/wisp/restore", "POST", body), 409, "stale")
+        self.get("/app/v1/docs/wisp/restore", method="POST", data={**body, "sha": saved["sha"]})
+        doc = self.get("/app/v1/docs/wisp/doc?path=plan.md")
+        self.assertEqual((doc["text"], doc["history"]), ("first\n", True))
+        self.assertEqual(len(self.get("/app/v1/docs/wisp/versions?path=plan.md")["versions"]), 3)
+        self.error(self.api("/app/v1/docs/wisp/version?path=plan.md&id=99"), 409, "refused")
+        self.error(self.api("/app/v1/docs/wisp/version?path=plan.md&id=x"), 400, "bad_request")
+        self.error(self.api("/app/v1/docs/wisp/restore", "POST", {**body, "id": "1"}), 400, "bad_request")
+
+    def test_a_suggestion_is_accepted_into_the_document_as_it_is_now(self):
+        self.doc("plan.md", "Alpha beta.\n\nGamma.\n")
+        fence = "```suggestion\n<<<<<<<\n{}\n=======\n{}\n>>>>>>>\n```\n"
+        doc_comments.parse_answer("wisp", '### comment on notes/docs/plan.md: "Alpha"\nShorter.\n'
+                                  + fence.format("Alpha beta.", "Alpha.") + fence.format("Gamma.", "Delta."), [], None)
+        [thread] = self.get("/app/v1/docs/wisp/doc?path=plan.md")["threads"]
+        [post] = thread["posts"]
+        self.assertEqual((post["text"], [s["applies"] for s in post["suggestions"]]), ("Shorter.", [True, True]))
+        self.doc("plan.md", "Alpha beta.\n\nGamma.\n\nIts later line.\n")
+        route, item = "/app/v1/docs/wisp/suggestion", {"pid": post["pid"], "n": 0}
+        got = self.get(route, method="POST", data={"doc": "plan.md", "items": [item], "action": "accept", "cid": CID})
+        self.assertEqual(got["threads"], [thread["id"]])
+        self.get(route, method="POST", data={"doc": "plan.md", "items": [item], "action": "accept"})      # a retry
+        self.get(route, method="POST", data={"doc": "plan.md", "items": [{**item, "n": 1}], "action": "reject"})
+        doc = self.get("/app/v1/docs/wisp/doc?path=plan.md")
+        self.assertEqual(doc["text"], "Alpha.\n\nGamma.\n\nIts later line.\n")
+        self.assertEqual(doc["threads"][0]["state"], "resolved")
+        self.assertEqual([s["state"] for s in doc["threads"][0]["posts"][0]["suggestions"]], ["accepted", "rejected"])
+        self.error(self.api(route, "POST", {"doc": "plan.md", "items": [{**item, "n": 1}], "action": "accept"}), 409, "refused")
+        self.error(self.api(route, "POST", {"doc": "plan.md", "items": [], "action": "accept"}), 409, "refused")
+        self.error(self.api(route, "POST", {"doc": "plan.md", "items": [item], "action": "maybe"}), 409, "refused")
+
     def test_sent_comments_follow_the_open_conversation_instead_of_main(self):
         doc = {"doc": "plan.md", "sha": self.doc("plan.md", "A plan")}
         route = "/app/v1/docs/wisp/comment"
@@ -1984,7 +2024,10 @@ class FixturesTest(AppTest):
                        {"pid": "p-1e2d3c4b5a697887", "by": "operator", "text": "Per account or overall?",
                         "ts": "2026-11-03T13:50:12", "sent": None, "seen": f"{CID}#1"},
                        {"pid": "p-9a8b7c6d5e4f3021", "by": "wisp", "text": "Per account, then summed.",
-                        "ts": "2026-11-03T14:01:12", "sent": None, "turn": f"{CID}#1"}]},
+                        "ts": "2026-11-03T14:01:12", "sent": None, "turn": f"{CID}#1", "suggestions": [
+                            {"old": "rounded once, at the end", "new": "summed per account, then rounded once",
+                             "state": "open"},
+                            {"old": "# Ledger (old)", "new": "# Ledger", "state": "rejected"}]}]},
             "c2": {"doc": "ledger.md", "by": "wisp", "state": "resolved", "sha": docs.sha(ledger.encode()),
                    "anchor": None, "created": "2026-11-03T13:00:00", "unsectioned": [f"{CID}#1"], "posts": [
                        {"pid": "p-0000000000000002", "by": "wisp", "text": "Is this the right place?",
@@ -1997,6 +2040,16 @@ class FixturesTest(AppTest):
         (self.sup / "web" / "comments" / "wisp.json").write_text(json.dumps(store))
         self.keep("docs", self.get(f"/app/v1/docs/wisp?cid={CID}"))
         self.keep("doc-comments", self.get(f"/app/v1/docs/wisp/doc?path=ledger.md&cid={CID}"))
+        shutil.rmtree(self.sup / "web" / "doc-history")      # what reading it just kept: these two versions instead
+        with doc_history.lock("wisp", "ledger.md"):
+            doc_history.record("wisp", "ledger.md", "# Ledger\n\nNet totals are rounded.\n", docs.sha(b"first"), "wisp")
+            doc_history.record("wisp", "ledger.md", ledger, docs.sha(ledger.encode()), "operator")
+        index, = (self.sup / "web" / "doc-history" / "wisp").glob("*/index.jsonl")
+        rows = [{**json.loads(line), "at": f"2026-11-03T13:0{i}:00+00:00"}
+                for i, line in enumerate(index.read_text().splitlines())]
+        index.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.keep("doc-versions", self.get("/app/v1/docs/wisp/versions?path=ledger.md"))
+        self.keep("doc-version", self.get("/app/v1/docs/wisp/version?path=ledger.md&id=2"))
         art = self.inst / "wisp" / "notes" / "artifacts" / "ledger-board"
         art.mkdir(parents=True)
         (art / "index.html").write_text('<!doctype html><html><head><title>Ledger board</title>'
@@ -2095,7 +2148,7 @@ class FixturesTest(AppTest):
 
     def check(self) -> None:
         names = {"idle", "live", "live-partial", "queued", "quotes", "attachments", "sent", "feedback", "failed",
-                 "earlier", "ended", "cleared", "instances", "threads", "docs", "doc-comments", "artifacts", "artifact-page", "pin", "push-latest", "errors", "pair", "chats",
+                 "earlier", "ended", "cleared", "instances", "threads", "docs", "doc-comments", "doc-versions", "doc-version", "artifacts", "artifact-page", "pin", "push-latest", "errors", "pair", "chats",
                  "send", "feedback-response", "retried", "plan", "cycles", "cycle", "stream", "from", "mailbox-key"}
         self.assertEqual(set(self.out), names)
         write_or_check_fixtures(self, self.out)

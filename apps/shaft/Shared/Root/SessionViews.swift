@@ -362,6 +362,7 @@ extension InstancesStore {
     /// instance's Main for a thread, as an empty thread's close does; nil when it stays (Main, or the end refused). It
     /// stayed on the ended thread as an earlier chat, stuck on "Loading the chat…" (2026-12-04).
     func end(_ ended: ChatSelection) async -> ChatSelection? {
+        if let ref = ended.ref { await FieldDictation.stop(in: chat(ended.instance, ref)) }
         guard let ref = ended.ref, await chat(ended.instance, ref).end(), case .thread = ref else { return nil }
         return ChatSelection(ended.instance, defaultRef(ended.instance))
     }

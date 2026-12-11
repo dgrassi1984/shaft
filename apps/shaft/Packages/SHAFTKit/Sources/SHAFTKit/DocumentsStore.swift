@@ -26,7 +26,7 @@ public final class DocumentsStore: CommentWriting {
 
     public let instance: String
     /// The chat the sheet is over (`in_chat` marks are about it); nil for the current one.
-    public let cid: String?
+    public var cid: String?
     public private(set) var list: DocsList?
     public private(set) var open: DocumentDetail?
     public private(set) var loading = false
@@ -62,12 +62,15 @@ public final class DocumentsStore: CommentWriting {
 
     /// Read one document without a spinner. A deletion clears it, and other failures leave any shown text open.
     public func followDocument(_ path: String) async {
+        guard !loading, !Task.isCancelled else { return }
+        let previous = open
         do {
             let detail = try await client.doc(instance, path: path, cid: cid)
+            guard !Task.isCancelled, !loading, open == previous else { return }
             if detail != open { open = detail }
-            error = nil
+            if previous?.path != path { error = nil }
         } catch {
-            guard let apiError = APIError.from(error) else { return }
+            guard !Task.isCancelled, !loading, open == previous, let apiError = APIError.from(error) else { return }
             if apiError.code == "not_found" {
                 open = nil
                 self.error = apiError
@@ -94,11 +97,11 @@ public final class DocumentsStore: CommentWriting {
     /// as `.stale`: save again with its `sha` to replace the newer version knowingly, or take that version.
     public func save(path: String, text: String, sha: String, dir: String? = nil) async -> SaveOutcome {
         do {
-            let answer = try await client.saveDoc(instance, path: path, text: text, sha: sha, dir: dir)
+            let answer = try await client.saveDoc(instance, path: path, text: text, sha: sha, dir: dir, cid: cid)
             said = answer.said
             error = nil
             await reload(answer.path)
-            await refreshQuietly()
+            await refreshList()
             return .saved(answer)
         } catch {
             guard let apiError = APIError.from(error) else { return .cancelled }
@@ -116,9 +119,50 @@ public final class DocumentsStore: CommentWriting {
         let ok = await run { [self] in said = try await client.deleteDoc(instance, path: path, sha: sha).said }
         if ok {
             if open?.path == path { open = nil }
-            await refreshQuietly()
+            await refreshList()
         }
         return ok
+    }
+
+    // MARK: Versions and suggestions (§10.7, §10.8)
+
+    public func versions(path: String) async throws -> [DocumentVersion] {
+        try await client.docVersions(instance, path: path).versions
+    }
+
+    public func version(path: String, id: Int) async throws -> DocumentVersionDetail {
+        try await client.docVersion(instance, path: path, id: id)
+    }
+
+    public func restore(path: String, id: Int, sha: String) async -> Bool {
+        await revise(path) { [self] in
+            try await client.restoreDoc(instance, path: path, id: id, sha: sha, cid: cid).said
+        }
+    }
+
+    public func decideSuggestions(path: String, items: [SuggestionItem], action: SuggestionAction) async -> Bool {
+        guard !items.isEmpty else { return false }
+        return await revise(path) { [self] in
+            try await client.decideSuggestions(instance, doc: path, items: items, action: action, cid: cid).said
+        }
+    }
+
+    private func revise(_ path: String, _ action: @MainActor () async throws -> String) async -> Bool {
+        guard !loading else { return false }
+        loading = true
+        defer { loading = false }
+        do {
+            said = try await action()
+            error = nil
+            await reload(path)
+            await refreshList()
+            return true
+        } catch {
+            guard let apiError = APIError.from(error) else { return false }
+            self.error = apiError
+            if apiError.status == 409 { await reload(path) }
+            return false
+        }
     }
 
     // MARK: Comments (§10.6)
@@ -172,7 +216,7 @@ public final class DocumentsStore: CommentWriting {
     private func write(_ action: @escaping @MainActor () async throws -> String) async -> Bool {
         let ok = await run { [self] in said = try await action() }
         if let path = open?.path { await reload(path) }
-        await refreshQuietly()
+        await refreshList()
         return ok
     }
 
@@ -180,14 +224,14 @@ public final class DocumentsStore: CommentWriting {
         if let detail = try? await client.doc(instance, path: path, cid: cid), detail != open { open = detail }
     }
 
-    private func refreshQuietly() async {
+    public func refreshList() async {
         if let list = try? await client.docs(instance, cid: cid), list != self.list { self.list = list }
     }
 
     /// Read the list and the open document again without a spinner or an error on a failure: the panel follows the
     /// instance's writes and answers while it is on screen, as the web's documents panel does.
     public func follow() async {
-        await refreshQuietly()
+        await refreshList()
         if let path = open?.path { await reload(path) }
     }
 

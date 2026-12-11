@@ -170,6 +170,141 @@ struct CommentRoutingTests {
 
 @MainActor
 struct DocumentsStoreTests {
+    @Test func versionsAndSuggestionsDecodeAcrossServerVersions() throws {
+        let decoder = SHAFTJSON.decoder()
+        let current = try DecodingTests.fixture("doc-comments")
+        let detail = try decoder.decode(DocumentDetail.self, from: current)
+        #expect(detail.history)
+        let suggestions = try #require(detail.threads.first?.posts.last?.suggestions)
+        #expect(suggestions.map(\.state) == ["open", "rejected"])
+        #expect(suggestions.first?.diff.map(\.op) == ["+", "=", "-"])
+        #expect(suggestions.first?.applies == true)
+
+        var old = try #require(JSONSerialization.jsonObject(with: current) as? [String: Any])
+        old.removeValue(forKey: "history")
+        let threads = try #require(old["threads"] as? [[String: Any]])
+        old["threads"] = try threads.map { thread in
+            var older = thread
+            let posts = try #require(thread["posts"] as? [[String: Any]])
+            older["posts"] = posts.map { $0.filter { $0.key != "suggestions" } }
+            return older
+        }
+        let older = try decoder.decode(DocumentDetail.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(!older.history)
+        #expect(older.threads.flatMap(\.posts).allSatisfy { $0.suggestions.isEmpty })
+
+        let newer = fixtureText(current)
+            .replacingOccurrences(of: #""state": "open","#, with: #""state": "deferred","#)
+            .replacingOccurrences(of: #""=""#, with: #""~""#)
+        let future = try decoder.decode(DocumentDetail.self, from: Data(newer.utf8))
+        #expect(future.threads.first?.posts.last?.suggestions.first?.state == "deferred")
+        #expect(future.threads.first?.posts.last?.suggestions.first?.diff.map(\.op) == ["+", "~", "-"])
+
+        let rows = try decoder.decode(DocumentVersions.self, from: DecodingTests.fixture("doc-versions")).versions
+        let version = try decoder.decode(DocumentVersionDetail.self, from: DecodingTests.fixture("doc-version"))
+        #expect(rows.map(\.id) == [2, 1])
+        #expect(version.version == rows.first)
+        #expect(version.path == "ledger.md")
+        #expect(!version.first && version.changes.contains("+Net daily totals"))
+    }
+
+    @Test func acceptingSeveralSuggestionsPostsOnceAndReloadsTheDocument() async throws {
+        let detail = fixtureText(try DecodingTests.fixture("doc-comments"))
+        let accepted = detail.replacingOccurrences(of: "rounded once, at the end", with: "rounded after summing")
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/docs/example/suggestion":
+                return .json(200, #"{"said":"Accepted suggestions.","threads":["c3"]}"#)
+            case "/app/v1/docs/example/doc":
+                return .json(200, accepted)
+            default:
+                return .json(200, #"{"dir":"notes/docs","max_bytes":262144,"docs":[]}"#)
+            }
+        }
+        let store = DocumentsStore(client: server.client, instance: "example", cid: "conversation")
+        let items = [SuggestionItem(pid: "p-first", n: 0), SuggestionItem(pid: "p-second", n: 2)]
+        #expect(await store.decideSuggestions(path: "ledger.md", items: items, action: .accept))
+        #expect(!store.loading && store.error == nil)
+        #expect(store.said == "Accepted suggestions.")
+        #expect(store.open?.text.contains("rounded after summing") == true)
+        let request = try #require(server.requests.first)
+        #expect(request.path == "/app/v1/docs/example/suggestion")
+        #expect(request.json?["doc"] as? String == "ledger.md")
+        #expect(request.json?["action"] as? String == "accept")
+        #expect(request.json?["cid"] as? String == "conversation")
+        let posted = try #require(request.json?["items"] as? [[String: Any]])
+        #expect(posted.compactMap { $0["pid"] as? String } == items.map(\.pid))
+        #expect(posted.compactMap { $0["n"] as? Int } == items.map(\.n))
+        #expect(server.requests.dropFirst().first?.query("cid") == "conversation")
+    }
+
+    @Test(arguments: ["stale", "refused"])
+    func aSuggestionConflictReloadsAndKeepsTheServerMessage(_ code: String) async throws {
+        let detail = fixtureText(try DecodingTests.fixture("doc-comments"))
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/docs/example/suggestion":
+                return .json(409, """
+                    {"error":{"code":"\(code)","message":"The text changed."}}
+                    """)
+            default:
+                return .json(200, detail)
+            }
+        }
+        let store = DocumentsStore(client: server.client, instance: "example")
+        let item = SuggestionItem(pid: "p-first", n: 0)
+        #expect(await store.decideSuggestions(path: "ledger.md", items: [item], action: .reject) == false)
+        #expect(!store.loading)
+        #expect(store.error?.code == code && store.error?.message == "The text changed.")
+        #expect(store.open?.path == "ledger.md")
+        #expect(server.requests.first?.json?["action"] as? String == "reject")
+        await store.followDocument("ledger.md")
+        #expect(store.error?.code == code)
+    }
+
+    @Test func restoringAHistoryVersionUsesTheCurrentSHAAndReloadsOnSuccessOrStale() async throws {
+        let list = fixtureText(try DecodingTests.fixture("doc-versions"))
+        let version = fixtureText(try DecodingTests.fixture("doc-version"))
+        let detail = fixtureText(try DecodingTests.fixture("doc-comments"))
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/docs/example/versions":
+                return .json(200, list)
+            case "/app/v1/docs/example/version":
+                return .json(200, version)
+            case "/app/v1/docs/example/restore":
+                if request.json?["sha"] as? String == "stale" {
+                    return .json(409, #"{"error":{"code":"stale","message":"The document changed."}}"#)
+                }
+                return .json(200, #"{"said":"Restored.","path":"ledger.md","sha":"new"}"#)
+            case "/app/v1/docs/example/doc":
+                return .json(200, detail)
+            default:
+                return .json(200, #"{"dir":"notes/docs","max_bytes":262144,"docs":[]}"#)
+            }
+        }
+        let store = DocumentsStore(client: server.client, instance: "example", cid: "conversation")
+        let rows = try await store.versions(path: "ledger.md")
+        let current = try #require(rows.first)
+        let preview = try await store.version(path: "ledger.md", id: current.id)
+        #expect(preview.version == current)
+        #expect(server.requests[0].query("path") == "ledger.md")
+        #expect(server.requests[1].query("id") == String(current.id))
+
+        #expect(await store.restore(path: "ledger.md", id: 1, sha: "stale") == false)
+        #expect(store.error?.message == "The document changed.")
+        #expect(!store.loading)
+
+        #expect(await store.restore(path: "ledger.md", id: 1, sha: current.sha))
+        #expect(store.error == nil && !store.loading)
+        #expect(store.said == "Restored.")
+        let post = try #require(server.requests.last { $0.method == "POST" }?.json)
+        #expect(post["id"] as? Int == 1)
+        #expect(post["sha"] as? String == current.sha)
+        #expect(post["cid"] as? String == "conversation")
+        #expect(server.requests.filter { $0.path == "/app/v1/docs/example/doc" }.count == 2)
+    }
+
     @Test func aPopoutNoticesWhenItsDocumentIsDeleted() async {
         let server = StubServer { _ in
             .json(200, fixtureText(try DecodingTests.fixture("doc-comments")))
@@ -238,7 +373,7 @@ struct DocumentsStoreTests {
                 return .json(404, #"{"error": {"code": "not_found", "message": "no"}}"#)
             }
         }
-        let store = DocumentsStore(client: server.client, instance: "tundra")
+        let store = DocumentsStore(client: server.client, instance: "tundra", cid: "conversation")
         let stale = await store.save(path: "ledger.md", text: "mine", sha: "old")
         guard case .stale(let conflict) = stale else { Issue.record("not stale: \(stale)"); return }
         #expect(conflict.sha == "new")
@@ -251,6 +386,8 @@ struct DocumentsStoreTests {
         #expect(answer.sha == "newer")
         #expect(store.open?.path == "ledger.md")                         // read again after the save
         #expect(store.said?.hasPrefix("saved") == true)
+        let saves = server.requests.filter { $0.path == "/app/v1/docs/tundra/save" }
+        #expect(saves.count == 2 && saves.allSatisfy { $0.json?["cid"] as? String == "conversation" })
     }
 
     @Test func aCommentReadsTheDocumentAgainAndARefusalIsSaid() async throws {
@@ -307,6 +444,26 @@ struct ChatStoreUITests {
     func makeStore(_ server: StubServer, folder: URL) throws -> InstancesStore {
         InstancesStore(client: server.client, outbox: try Outbox(directory: folder.appending(path: "outbox")),
                        drafts: DraftStore(directory: folder.appending(path: "drafts")))
+    }
+
+    @Test func aDocumentReplyUsesTheOpenThreadOrOpensItsInstancesMain() throws {
+        let folder = try temporaryFolder("document-reply")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { _ in .json(200, "{}") }
+        let store = try makeStore(server, folder: folder)
+        let open = store.chat("example", .thread("thread"))
+        let other = store.chat("other", .thread("other-thread"))
+        let archived = store.chat("example", .earlier("ended"))
+        let main = store.chat("example", .from)
+
+        #expect(store.addDocumentQuote(" text ", path: "ledger.md", instance: "example", visible: open) == open.ref)
+        #expect(open.draft.quotes.map(\.quote) == ["text"])
+        #expect(open.draft.quotes.map(\.doc) == ["ledger.md"])
+        #expect(store.addDocumentQuote("second", path: "ledger.md", instance: "example", visible: other) == .from)
+        #expect(store.addDocumentQuote("third", path: "ledger.md", instance: "example", visible: nil) == .from)
+        #expect(store.addDocumentQuote("fourth", path: "ledger.md", instance: "example", visible: archived) == .from)
+        #expect(main.draft.quotes.map(\.quote) == ["second", "third", "fourth"])
+        #expect(other.draft.quotes.isEmpty && archived.draft.quotes.isEmpty)
     }
 
     @Test func ratingsPostWhatTheContractAsks() async throws {

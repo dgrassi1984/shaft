@@ -1050,7 +1050,7 @@ def _doc_path(req: Request) -> str:
 
 
 def _doc(req: Request, n: str) -> Response:
-    from . import doc_comments, docs, web_views
+    from . import doc_comments, doc_history, docs, web_views
     chat, rel = _doc_chat(req, n), _doc_path(req)
     try:
         text, sha = docs.read(n, rel)
@@ -1060,20 +1060,41 @@ def _doc(req: Request, n: str) -> Response:
         raise Refusal(409, "refused", str(e)) from None
     if text is None:
         raise Refusal(404, "not_found", f"notes/docs/{rel} is not there (any more).")
+    doc_history.observe(n, {rel: sha})                # a version they saw is one they can go back to
     over = web_views.overwritten(((chat or {}).get("saved_docs") or {}).get(rel), sha, text)
     return _json(200, {"path": rel, "text": text, "sha": sha, "in_chat": rel in web_views.in_chat(chat),
-                       "overwritten": over and {**over, "ts": stamp(over["ts"])},
-                       "threads": [_thread(t, sha) for t in doc_comments.threads(n, rel)]})
+                       "overwritten": over and {**over, "ts": stamp(over["ts"])}, "history": True,
+                       "threads": [_thread(t, sha, text) for t in doc_comments.threads(n, rel)]})
 
 
-def _thread(t: dict, sha: str) -> dict:
+def _doc_versions(req: Request, n: str) -> Response:
+    from . import doc_history, docs
+    try:
+        return _json(200, {"versions": doc_history.versions(n, _doc_path(req))})
+    except (docs.Refused, OSError, ValueError) as e:
+        raise Refusal(409, "refused", str(e)) from None
+
+
+def _doc_version(req: Request, n: str) -> Response:
+    from . import doc_history, docs
+    vid = req.query.get("id", "")
+    if not re.fullmatch(r"[0-9]{1,9}", vid):
+        raise Refusal(400, "bad_request", "Name the version: &id=<id>.")
+    try:
+        return _json(200, doc_history.version(n, _doc_path(req), int(vid)))
+    except (docs.Refused, OSError, ValueError) as e:
+        raise Refusal(409, "refused", str(e)) from None
+
+
+def _thread(t: dict, sha: str, text: str | None = None) -> dict:
     from . import doc_comments
     return {"id": t["id"], "doc": t["doc"], "by": t.get("by", "operator"), "state": t["state"],
             "created": stamp(t.get("created")), "anchor": t.get("anchor"), "doc_changed": t.get("sha") != sha,
             "unsectioned": list(t.get("unsectioned") or []),
             "posts": [{"pid": p["pid"], "by": p["by"], "text": p["text"], "ts": stamp(p.get("ts")),
                        "unsent": not doc_comments.delivered(p), "sent": p.get("sent") or None,
-                       "turn": p.get("turn") or None, "seen": p.get("seen") or None} for p in t["posts"]]}
+                       "turn": p.get("turn") or None, "seen": p.get("seen") or None,
+                       "suggestions": doc_comments.shown_suggestions(p, text)} for p in t["posts"]]}
 
 
 def _artifacts(req: Request, n: str) -> Response:
@@ -1237,11 +1258,38 @@ def _raw(req: Request, n: str) -> Response:
 
 
 def _save(req: Request, n: str) -> Response:
-    from . import docs
     data = _body(req)
     form = {k: _str(data, k, "") for k in ("path", "text", "sha", "dir")}
+    return _write_doc(form, lambda: web.save_doc(n, _login(req), form))
+
+
+def _doc_restore(req: Request, n: str) -> Response:
+    data = _body(req)
+    form = {k: _str(data, k, "") for k in ("path", "sha", "cid")}
+    if type(data.get("id")) is not int:
+        raise Refusal(400, "bad_request", "id is a version's number.")
+    form["id"] = data["id"]
+    return _write_doc(form, lambda: web.restore_doc(n, _login(req), form))
+
+
+def _suggestion(req: Request, n: str) -> Response:
+    from . import doc_comments, docs, web_chat
+    data = _body(req)
+    doc, action, cid = (_str(data, k, "") for k in ("doc", "action", "cid"))
     try:
-        said, rel, sha = web.save_doc(n, _login(req), form)
+        said, threads = web.suggestion_action(n, _login(req), action, doc, data.get("items"), cid)
+    except web.DocStale as e:
+        raise Refusal(409, "stale" if e.changed else "refused", str(e)) from None
+    except (doc_comments.Refused, docs.Refused, web_chat.Refused) as e:
+        raise Refusal(409, "refused", f"refused: {e}") from None
+    return _said(said, threads=threads)
+
+
+def _write_doc(form: dict, write) -> Response:
+    """A save or a restore: what it says, or why not, as §10.4."""
+    from . import docs
+    try:
+        said, rel, sha = write()
     except docs.Refused as e:
         raise Refusal(409, "refused", f"refused: {e}") from None
     except web.DocStale as e:
@@ -2798,6 +2846,10 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/raw", {"GET": _raw}),
     (rf"/docs/{N}/save", {"POST": _save}),
     (rf"/docs/{N}/delete", {"POST": _delete}),
+    (rf"/docs/{N}/versions", {"GET": _doc_versions}),
+    (rf"/docs/{N}/version", {"GET": _doc_version}),
+    (rf"/docs/{N}/restore", {"POST": _doc_restore}),
+    (rf"/docs/{N}/suggestion", {"POST": _suggestion}),
     (rf"/docs/{N}/comment(?:/(?P<act>edit|delete|send|state))?", {"POST": _comment}),
     (rf"/artifacts/{N}", {"GET": _artifacts}),
     (rf"/artifacts/{N}/page", {"GET": _artifact_page}),
