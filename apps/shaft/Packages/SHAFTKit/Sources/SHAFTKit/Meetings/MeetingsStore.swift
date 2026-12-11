@@ -155,8 +155,11 @@ public final class MeetingsStore {
         await mutate {
             defer { proposals.removeAll { $0.id == proposal.id } }
             try await client.decideMeetingProposal(proposal.id, approve: approve)
-            if approve, requestedID == proposal.meeting { await load(proposal.meeting) }
-            if approve { await loadPeople() }
+            if approve {
+                await refresh()
+                if requestedID == proposal.meeting { await load(proposal.meeting) }
+                await loadPeople()
+            }
         }
         await loadProposals()
     }
@@ -165,6 +168,7 @@ public final class MeetingsStore {
     public func renamePerson(_ person: String, name: String, meeting id: String) async {
         await mutate {
             _ = try await client.renameSpeaker(person, name: name)
+            await refresh()
             if requestedID == id { await load(id) }
             await loadPeople()
         }
@@ -175,6 +179,7 @@ public final class MeetingsStore {
     public func forgetPerson(_ person: String, anonymise: Bool, meeting id: String) async {
         await mutate {
             _ = try await client.forgetSpeaker(person, anonymise: anonymise)
+            await refresh()
             if requestedID == id { await load(id) }
             await loadPeople()
         }
@@ -183,6 +188,7 @@ public final class MeetingsStore {
     public func name(_ id: String, label: String, name: String) async {
         await mutate {
             _ = try await client.nameMeetingSpeaker(id, label: label, name: name)
+            await refresh()
             if requestedID == id { await load(id) }
             await loadPeople()
         }
@@ -191,6 +197,7 @@ public final class MeetingsStore {
     public func merge(_ id: String, label: String, into target: String) async {
         await mutate {
             _ = try await client.mergeMeetingSpeakers(id, label: label, into: target)
+            await refresh()
             if requestedID == id { await load(id) }
         }
     }

@@ -16,11 +16,12 @@ struct MeetingsStoreTests {
 
     nonisolated private static func metadata(
         _ state: String, id: String = MeetingsStoreTests.id, transcript: String? = nil,
-        audioDeleted: String? = nil, progress: String? = nil
+        audioDeleted: String? = nil, progress: String? = nil, unnamedSpeakers: Int? = nil
     ) -> String {
         let transcriptField = transcript.map { ", \"transcript\": \($0)" } ?? ""
         let audioDeletedField = audioDeleted.map { ", \"audio_deleted\": \"\($0)\"" } ?? ""
         let progressField = progress.map { ", \"progress\": \($0)" } ?? ""
+        let countField = unnamedSpeakers.map { ", \"unnamed_speakers\": \($0)" } ?? ""
         return """
         {
           "id": "\(id)", "title": "Planning", "created": "2026-11-25T14:02:31+01:00",
@@ -28,7 +29,7 @@ struct MeetingsStoreTests {
           "mode": "online", "device": "example", "account": null, "state": "\(state)",
           "error": null, "size": 10, "sha256": null, "ext": "m4a", "channels": null,
           "chunk_size": 8388608, "chunks_received": [],
-          "processed_with": \(state == "ready" ? processing : "null")\(transcriptField)\(audioDeletedField)\(progressField)
+          "processed_with": \(state == "ready" ? processing : "null")\(transcriptField)\(audioDeletedField)\(progressField)\(countField)
         }
         """
     }
@@ -252,10 +253,18 @@ struct MeetingsStoreTests {
         #expect(server.requests.count == 4)
     }
 
-    @Test func namesLabelAndReloadsTranscriptAndGallery() async throws {
+    @Test(arguments: [false, true])
+    func namesLabelAndReloadsTranscriptAndGalleryEvenIfTheListFails(listFails: Bool) async throws {
         let named = Mutex(false)
         let server = StubServer { request in
             switch (request.method, request.path) {
+            case ("GET", Self.base):
+                let didName = named.withLock { $0 }
+                if didName, listFails {
+                    return .json(500, #"{"error":{"code":"internal","message":"Could not refresh meetings."}}"#)
+                }
+                let row = Self.metadata("ready", unnamedSpeakers: didName ? 0 : 1)
+                return .json(200, "{\"meetings\":[\(row)]}")
             case ("GET", Self.detail):
                 return .json(200, Self.metadata("ready", transcript: Self.transcript(named: named.withLock { $0 })))
             case ("POST", "\(Self.detail)/speakers"):
@@ -269,6 +278,8 @@ struct MeetingsStoreTests {
             }
         }
         let store = MeetingsStore(client: server.client)
+        await store.refresh()
+        #expect(store.meetings.first?.unnamedSpeakers == 1)
         await store.load(Self.id)
         let before = try #require(store.detail?.transcript?.speakers["S2"])
         #expect(before.name == nil)
@@ -279,7 +290,9 @@ struct MeetingsStoreTests {
         #expect(store.detail?.transcript?.speakers["S2"]?.name == "Ada")
         #expect(store.people.map { (p: SpeakerPerson) in p.name } == ["Ada"])
         #expect(store.people.first?.count == 2)
-        #expect(server.requests.map { (r: StubServer.Request) in r.path } == [Self.detail, "\(Self.detail)/speakers", Self.detail, Self.gallery])
+        #expect(store.meetings.first?.unnamedSpeakers == (listFails ? 1 : 0))
+        #expect(store.listError == (listFails ? "Could not refresh meetings." : nil))
+        #expect(store.actionError == nil)
         let post = try #require(server.requests.first { $0.method == "POST" })
         #expect(post.json as? [String: String] == ["label": "S2", "name": "Ada"])
     }
@@ -494,6 +507,9 @@ struct MeetingsStoreTests {
         let proposal = #"{"id":"0123456789abcdef0123456789abcdef","instance":"wisp","meeting":"\#(Self.id)","speaker":"S2","name":"Ada","why":"The invite lists her.","created":"2026-11-25T14:02:31+01:00","state":"pending","revision":"r"}"#
         let server = StubServer { request in
             switch (request.method, request.path) {
+            case ("GET", Self.base):
+                let row = Self.metadata("ready", unnamedSpeakers: decided.withLock { $0 } ? 0 : 1)
+                return .json(200, "{\"meetings\":[\(row)]}")
             case ("GET", "\(Self.base)/proposals"):
                 return .json(200, decided.withLock { $0 } ? #"{"proposals":[]}"# : "{\"proposals\":[\(proposal)]}")
             case ("POST", "\(Self.base)/proposals"):
@@ -519,6 +535,7 @@ struct MeetingsStoreTests {
         #expect(store.actionError == nil)
         #expect(store.proposals.isEmpty)
         #expect(store.detail?.transcript?.speakers["S2"]?.name == "Ada")
+        #expect(store.meetings.first?.unnamedSpeakers == 0)
     }
 
     @Test func renamesAndForgetsAGalleryPerson() async throws {

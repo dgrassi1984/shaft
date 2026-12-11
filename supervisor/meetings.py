@@ -15,6 +15,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
+from stat import S_ISREG
+from threading import Lock
 from uuid import UUID
 
 from . import core
@@ -269,6 +271,42 @@ def counts() -> dict:
     return {"processing": processing, "unfiled": unfiled}
 
 
+_UNNAMED_CACHE: dict[str, tuple[tuple[int, int], int | None]] = {}
+_UNNAMED_LOCK = Lock()
+
+
+def unnamed_speakers(metadata: dict) -> int | None:
+    """Count voices without names in the published transcript, reusing the count on each poll."""
+    if not is_published(metadata):
+        return None
+    meeting_id = metadata["id"]
+    path = _root() / meeting_id / "transcript.json"
+    # Keep a reader from putting an entry back after deletion evicts it.
+    with _UNNAMED_LOCK:
+        try:
+            stat = path.stat()
+            if not S_ISREG(stat.st_mode):
+                return None
+        except OSError:
+            return None
+        key = (stat.st_mtime_ns, stat.st_size)
+        cached = _UNNAMED_CACHE.get(meeting_id)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        count = None
+        try:
+            transcript = json.loads(path.read_bytes())
+            speakers = transcript.get("speakers") if isinstance(transcript, dict) else None
+            if isinstance(speakers, dict) and all(isinstance(s, dict) for s in speakers.values()):
+                count = sum(not speaker.get("name") for speaker in speakers.values())
+        except OSError:
+            return None  # Retry a read failure on the next poll.
+        except (ValueError, RecursionError):
+            pass
+        _UNNAMED_CACHE[meeting_id] = (key, count)
+        return count
+
+
 def _account_alias(alias, *, configured=True) -> str:
     from . import google
 
@@ -376,7 +414,9 @@ def _require_audio(folder: Path, metadata: dict) -> Path:
 
 def _delete_folder(folder: Path) -> None:
     with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".delete-") as trash:
-        os.replace(folder, Path(trash) / folder.name)
+        with _UNNAMED_LOCK:
+            os.replace(folder, Path(trash) / folder.name)
+            _UNNAMED_CACHE.pop(folder.name, None)
 
 
 def upload_status(metadata: dict) -> dict:
@@ -755,7 +795,10 @@ def is_published(metadata: dict) -> bool:
 
 
 def has_transcript(metadata: dict) -> bool:
-    return is_published(metadata) and (_root() / metadata["id"] / "transcript.json").is_file()
+    try:
+        return is_published(metadata) and (_root() / metadata["id"] / "transcript.json").is_file()
+    except OSError:
+        return False
 
 
 def detail(meeting_id: str, page: int) -> dict:

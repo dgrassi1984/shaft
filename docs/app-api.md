@@ -2239,6 +2239,8 @@ within one attempt; `eta_seconds` is `null` until the worker can estimate it. Th
 step durations it measured on recent meetings, per second of audio. `progress.updated` is the worker's offset
 timestamp and can include fractional seconds. `progress` is absent in every other state.
 `has_transcript` says whether a published transcript is saved.
+`unnamed_speakers` counts speakers without names in that transcript. It is `null` if the transcript is unpublished,
+missing, unreadable, or has invalid speaker data.
 
 `GET /meetings/<id>/transcript.md` returns the whole saved transcript as one Markdown document (title, date,
 duration, mode, account, speakers, then one paragraph per turn with its time and speaker name, and any gaps). It
