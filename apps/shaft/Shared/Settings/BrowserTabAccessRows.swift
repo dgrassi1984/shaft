@@ -16,13 +16,16 @@ struct BrowserTabAccessRows: View {
     #endif
 
     var body: some View {
-        Toggle(isOn: Binding(get: { tabs.on }, set: { on in
-            if on { confirming = true }
-            else { setGrant(.browserTabs(on: false), nil) }
-        })) {
-            Label("Read my open tabs", systemImage: "macwindow")
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Toggle(isOn: Binding(get: { tabs.on }, set: { on in
+                if on { confirming = true }
+                else { setGrant(.browserTabs(on: false), nil) }
+            })) {
+                Label("Read my open tabs", systemImage: "macwindow")
+            }
+            .toggleStyle(.switch)
+            AccessNote("When you write to it, it can list and read the tabs open in your browser. It never clicks or types.")
         }
-        .toggleStyle(.switch)
         .alert("Allow access to your open tabs?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
             Button("Allow") { setGrant(.browserTabs(on: true), nil) }

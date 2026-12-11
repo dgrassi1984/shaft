@@ -256,7 +256,7 @@ def _rows(result: dict, never: list[str]) -> list[dict]:
             and 0 <= row["tab"] < 10**16 and isinstance(row.get("url"), str) and visible(row["url"], never)]
 
 
-def call(op, args, timeout=20) -> dict:
+def call(op, args, timeout=30) -> dict:
     """Ask the live hosts concurrently for tabs, or route a read or image by its tab handle."""
     deadline = time.monotonic() + timeout
     with _locked() as path:

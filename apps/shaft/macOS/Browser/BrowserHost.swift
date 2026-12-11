@@ -209,7 +209,7 @@ enum BrowserHost {
                     waitingFor = nil
                     answer = nil
                 }
-                let deadline = ContinuousClock.now.advanced(by: .seconds(20))   // as long as the server waits (tabs.call): longer would hold up the next request
+                let deadline = ContinuousClock.now.advanced(by: .seconds(30))   // as long as the server waits (tabs.call): longer would hold up the next request
                 while answer == nil, ContinuousClock.now < deadline {
                     try await Task.sleep(for: .milliseconds(100))
                 }
