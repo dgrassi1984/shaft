@@ -104,6 +104,9 @@ final class VoiceScreenModel {
         generation += 1
         let mine = generation
         phase = .checking
+        // Talking takes the composer's place and the microphone from dictating, from the choice of a voice on.
+        await FieldDictation.stopAny()
+        guard mine == generation, !closed else { return }
         if !inCar, !VoiceChoiceMemory.systemVoiceAccepted(instance: instance, language: language),
            let voices = await client.voices(instance, within: .seconds(3)) {
             guard mine == generation, !closed else { return }
@@ -213,7 +216,6 @@ final class VoiceScreenModel {
 
     private func start(_ mine: Int, mayPrompt: Bool? = nil) async {
         let audioUse = IOSAudioUse.shared
-        await FieldDictation.stopAny()                   // talking takes the microphone from dictating
         // A voice just previewed or a message just read lets the audio go in a moment.
         for _ in 0..<20 where audioUse.owner == .readAloud { try? await Task.sleep(for: .milliseconds(100)) }
         guard mine == generation, !closed else { return }

@@ -297,8 +297,12 @@ struct MacChats: View {
                     RecordingPill(title: online ? "Recording the call" : "Recording in person", since: started,
                                   open: { state.show(.meetings) }, stop: { Task { await recorder.stop() } })
                 } else if let dictation = DictationUnderWay.shared.dictation, !dictation.onShow, let chat = dictation.chat {
-                    DictationPill(instance: chat.instance, open: { state.open(ChatSelection(chat.instance, chat.ref)) },
-                                  stop: { dictation.stopNow() })
+                    DictationPill(chat: chat.ref.isFrom ? chat.instance : "\(chat.instance) · \(chat.title ?? "")",
+                                  failed: dictation.problem != nil, open: { state.open(ChatSelection(chat.instance, chat.ref)) },
+                                  stop: {
+                                      dictation.stopNow()
+                                      dictation.problem = nil
+                                  })
                 }
             }
             // The frame wraps the stack and its inset so the split view uses the column's own least. Outside the
@@ -340,6 +344,7 @@ struct MacChats: View {
             restore()
         }
         .onDisappear {
+            Task { await FieldDictation.stopAny() }          // unpaired: its chats and the capsule are gone
             if state.store === store { state.store = nil }
             state.menu.publish(MacMenu.Snapshot())
         }
@@ -452,6 +457,11 @@ struct MacChats: View {
     }
 
     private func settle() {
+        // A thread ended elsewhere while dictated into: nothing sends its draft any more.
+        if let dictation = DictationUnderWay.shared.dictation, let chat = dictation.chat,
+           store.resolve(chat.instance, chat.ref).isEarlier {
+            dictation.stopNow()
+        }
         if let settled = store.settle(state.selection) { state.selection = settled }
     }
 }

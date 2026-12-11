@@ -29,17 +29,21 @@ final class FieldDictation {
     private(set) var phase: Phase = .idle {
         didSet {
             isActive ? ScreenAwake.shared.hold(awakeReason) : ScreenAwake.shared.release(awakeReason)
-            if isActive {
-                DictationUnderWay.shared.dictation = self
-            } else if DictationUnderWay.shared.dictation === self {
-                DictationUnderWay.shared.dictation = nil
-            }
+            tell()
         }
     }
     /// Why dictation could not start, for the button's alert.
-    var problem: VoiceStartProblem?
+    var problem: VoiceStartProblem? { didSet { tell() } }
 
     var isActive: Bool { phase != .idle }
+
+    private func tell() {
+        if isActive || problem != nil {
+            DictationUnderWay.shared.dictation = self
+        } else if DictationUnderWay.shared.dictation === self {
+            DictationUnderWay.shared.dictation = nil
+        }
+    }
 
     /// The chat whose draft it writes (`of`); nil for a field whose text is its view's own.
     @ObservationIgnored private(set) weak var chat: ChatStore?
@@ -285,7 +289,7 @@ final class FieldDictation {
     }
 }
 
-/// The dictation that runs, if any: what `DictationPill` shows while its field is not on show.
+/// The dictation that runs, or that could not start: what `DictationPill` shows while its field is not on show.
 @MainActor @Observable
 final class DictationUnderWay {
     static let shared = DictationUnderWay()
