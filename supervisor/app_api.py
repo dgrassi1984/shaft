@@ -1420,7 +1420,7 @@ def _create_reminder(req: Request) -> Response:
 
 
 def _reminder_action(req: Request, rid: str, act: str) -> Response:
-    """complete | cancel | reopen | snooze {preset: 15m|1h|3h|tomorrow | until, timezone?} |
+    """complete | cancel | reopen | snooze {preset: 15m|1h|3h|tomorrow|3d|1w | until, timezone?} |
     update {title?, body?, due_at?, timezone?}; each takes expect_rev (409 when it changed)."""
     from . import reminders
     data = _body(req)
