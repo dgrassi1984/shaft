@@ -1230,6 +1230,9 @@ def _bound_driven(name: str, kind: str, proc: subprocess.Popen, root: Path, budg
 def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: bool,
          output: list[str] | None = None, driver=None, held: _Held | None = None, talk_id: str | None = None) -> int:
     log(f"{name}: start {kind} {describe_knobs()}")
+    if kind == "sleep":
+        from . import metrics
+        metrics.stats_before_sleep(name)
     _clean_tmp(root)
     run = {"before": _snapshot(root, _reconcile(name, root)), "seen": 0, "cseen": 0}
     # A terminal talk is a whole conversation and has no budget. A driven reply (kind "api": one turn of a chat) does:

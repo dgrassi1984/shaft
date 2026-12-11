@@ -128,6 +128,60 @@ class EpisodeParseOnceTest(unittest.TestCase):
         surprises.episodes(self.root)[0]["kind"] = "changed"
         self.assertEqual(surprises.episodes(self.root)[0]["kind"], "live")
 
+    def test_bug200_a_cycle_prepares_with_one_parse_and_keeps_none_for_its_work(self):
+        """A reply that comes before a cycle's first model call starts its preparation again, and that preparation read
+        the whole history sixteen times: on a busy Mac the work promised in the chat never began (2026-12-11)."""
+        from shaft import agent, live
+        from shaft.llm import Client
+        cfg = _config(self.root)
+        parsed, kept = [], []
+        real = surprises._day
+
+        def day(path):
+            if surprises._PARSED.get(path, (None,))[0] != (path.stat().st_size, path.stat().st_mtime_ns):
+                parsed.append(path.name)
+            return real(path)
+
+        def stop(*args, **kwargs):
+            kept.append(dict(surprises._PARSED))
+            raise KeyboardInterrupt   # the first model call: the preparation is over
+
+        with mock.patch.object(surprises, "_day", side_effect=day), mock.patch.object(agent, "run", side_effect=stop), \
+                self.assertRaises(KeyboardInterrupt):
+            live.run(cfg, State(self.root), Client("http://127.0.0.1:9", "m", "", 1, self.root / "usage.jsonl"))
+        self.assertEqual(parsed.count("2026-11-30.jsonl"), 1, f"an unchanged day was parsed again: {parsed}")
+        self.assertEqual(kept, [{}], "the parsed history stayed in memory for the whole cycle")
+
+
+class WordSearchTest(unittest.TestCase):
+    def test_bug200_word_ranking_is_the_one_every_file_gave_for_every_word(self):
+        """The ranking is kept while each file is asked only for the words it holds."""
+        import math
+        import random
+        from shaft import memory
+        rng = random.Random(200)
+        words = [f"term{i}" for i in range(60)]
+        docs = [(f"d{i}", " ".join(rng.choices(words, k=rng.randint(1, 40)))) for i in range(120)]
+        shards = [docs[:50], docs[50:51], docs[51:]]
+        self.addCleanup(setattr, memory, "_lexical", memory._lexical)
+        self.addCleanup(setattr, memory, "_lexical_docs", memory._lexical_docs)
+        memory._lexical_docs, memory._lexical = docs, [memory._word_index(shard) for shard in shards]
+        for size in (1, 3, 200):
+            query = " ".join(rng.choices([*words, "absent"], k=size))
+            tokens = [memory._tokens(text) for _, text in docs]
+            avg = sum(map(len, tokens)) / len(docs)
+            scores = [0.0] * len(docs)
+            for w in memory._tokens(query):
+                df = sum(w in t for t in tokens)
+                for i, t in enumerate(tokens):
+                    if tf := t.count(w):
+                        scores[i] += (math.log(1 + (len(docs) - df + 0.5) / (df + 0.5)) * tf * 2.5
+                                      / (tf + 1.5 * (0.25 + 0.75 * len(t) / avg)))
+            got = memory._bm25(docs, query)
+            self.assertEqual(set(got), {i for i, score in enumerate(scores) if score})
+            for before, after in zip(got, got[1:]):
+                self.assertGreaterEqual(scores[before] + 1e-9, scores[after])
+
 
 if __name__ == "__main__":
     unittest.main()

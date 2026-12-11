@@ -365,7 +365,7 @@ class JudgingTest(Fixture):
         case = object()   # read by prepare() while the instance is held, asked by run() once it may be lent
         with mock.patch.object(metrics, 'judge_pending', return_value=0), mock.patch.object(judge_probe, 'run') as run, \
                 mock.patch.object(judge_probe, 'prepare', return_value=case), \
-                mock.patch.object(metrics, 'write_stats'), mock.patch.object(metrics, 'check_probation'):
+                mock.patch.object(metrics, '_after_cycle_stats'), mock.patch.object(metrics, 'check_probation'):
             metrics.after_cycle('m')
         run.assert_called_once_with('m', case)
 

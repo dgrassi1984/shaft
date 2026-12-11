@@ -378,6 +378,7 @@ class RefusedWriteTest(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(mock.patch.object(metrics, "INSTANCES", self.instances))
+        stack.enter_context(mock.patch.object(metrics, "SUP_DIR", Path(tmp.name) / "supervisor"))
         stack.enter_context(mock.patch.object(metrics, "log", side_effect=self.logged.append))
         stack.enter_context(mock.patch.object(metrics, "judgments", return_value=[judged(80, "yes")]))
         for name in ("_sample_note", "_battery_section", "_code_section", "_traits_section", "_trials_section"):
@@ -427,7 +428,7 @@ class RefusedWriteTest(unittest.TestCase):
 
     def test_each_step_of_after_cycle_runs_whatever_the_one_before_did(self):
         with mock.patch.object(metrics, "judge_pending", side_effect=RuntimeError("judge broke")), \
-                mock.patch.object(metrics, "write_stats", side_effect=RuntimeError("stats broke")) as stats:
+                mock.patch.object(metrics, "_after_cycle_stats", side_effect=RuntimeError("stats broke")) as stats:
             metrics.after_cycle("x")
         stats.assert_called_once_with("x")
         self.probation.assert_called_once_with("x")

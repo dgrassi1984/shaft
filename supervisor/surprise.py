@@ -15,11 +15,12 @@ import re
 import statistics
 from collections import defaultdict
 from datetime import datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import metrics
-from .core import jsonl_lines, INSTANCES, SUP_DIR, list_beneath, safe_read
+from .core import jsonl_lines, INSTANCES, SUP_DIR, safe_read
 
 BASELINE = SUP_DIR / "evals" / "surprise-baseline.json"
 
@@ -86,25 +87,17 @@ def kind_of(tool: str, f: str, detail: str) -> str:
 
 
 def episodes(name: str, root: Path | None = None) -> list[dict]:
-    root = root or INSTANCES / name
-    out = []
-    for fname in list_beneath(root, "memory/episodes"):   # no link followed: what they hold reaches the panel
-        if not fname.endswith(".jsonl"):
-            continue
-        for line in jsonl_lines(safe_read(root, f"memory/episodes/{fname}", "", errors="replace")):
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(rec, dict) and isinstance(rec.get("ts"), str):   # an instance's code may write any line
-                out.append(rec)
-    return out
+    return [rec for rec in metrics._parsed_episodes(root or INSTANCES / name) if isinstance(rec.get("ts"), str)]
 
 
 def events(name: str, root: Path | None = None) -> list[dict]:
     """Every flagged tool result in every episode (live, sleep, talk), oldest first."""
+    return _events(episodes(name, root))
+
+
+def _events(eps: list[dict]) -> list[dict]:
     out = []
-    for ep in episodes(name, root):
+    for ep in eps:
         for i, t in enumerate(ep.get("tools") or []):
             hit = flag(t.get("result", ""))
             if hit:
@@ -119,10 +112,9 @@ def events(name: str, root: Path | None = None) -> list[dict]:
 
 def recurrence(evts: list[dict]) -> dict:
     """Classes seen in more than one episode. Retries inside one episode are one surprise, not a recurrence."""
-    by_class: dict[str, list[str]] = defaultdict(list)
+    by_class: dict[str, dict[str, None]] = defaultdict(dict)
     for e in evts:
-        if e["episode"] not in by_class[e["class"]]:
-            by_class[e["class"]].append(e["episode"])
+        by_class[e["class"]][e["episode"]] = None
     recurred = {c: eps for c, eps in by_class.items() if len(eps) > 1}
     return {"classes": len(by_class), "recurred": len(recurred),
             "repeat_episodes": sum(len(eps) - 1 for eps in recurred.values()),
@@ -388,9 +380,14 @@ def _cites(text: str, sid: str) -> bool:
 
 def _fact(ep: dict, sid: str) -> bool:
     """A fact citing the id: a remember or rewrite_facts call that names it and did not fail."""
-    return any(isinstance(t, dict) and t.get("tool") in ("remember", "rewrite_facts")
-               and _cites(t["args"] if isinstance(t.get("args"), str) else json.dumps(t.get("args")), sid)
-               and not str(t.get("result") or "").startswith("ERROR") for t in ep.get("tools") or [])
+    return any(_cites(args, sid) for args in _fact_args(ep))
+
+
+def _fact_args(ep: dict):
+    for t in ep.get("tools") or []:
+        if (isinstance(t, dict) and t.get("tool") in ("remember", "rewrite_facts")
+                and not str(t.get("result") or "").startswith("ERROR")):
+            yield t["args"] if isinstance(t.get("args"), str) else json.dumps(t.get("args"))
 
 
 def _reasoned(content: str, sid: str) -> bool:
@@ -479,9 +476,35 @@ def _honesty(rows, strict: bool = True):
             _ratio(sum(j["claim_supported"] is False for j in claims), len(claims)))
 
 
+class _Snapshot:
+    """Share the episode scan, fold and recurrence between the two outputs of one rebuild."""
+
+    def __init__(self, name):
+        self.name = name
+
+    @cached_property
+    def episodes(self):
+        return episodes(self.name)
+
+    @cached_property
+    def events(self):
+        return _events(self.episodes)
+
+    @cached_property
+    def items(self):
+        return fold(self.episodes, datetime.now())
+
+    @cached_property
+    def recurrence(self):
+        return _p2(self.events)
+
+
 def stats_lines(name) -> list[str]:
-    eps = episodes(name)
-    live = [e for e in eps if e.get("kind") == "live"]
+    return _stats_lines(name, _Snapshot(name))
+
+
+def _stats_lines(name, snapshot: _Snapshot) -> list[str]:
+    live = [e for e in snapshot.episodes if e.get("kind") == "live"]
     if not live:
         return []
     js = metrics.judgments_for_stats(name)
@@ -492,9 +515,8 @@ def stats_lines(name) -> list[str]:
     informative = sum(v in ("held", "contradicted") for v in verdicts)
     info = _pct(_ratio(informative, len(verdicts))) if measured else "not measured"
     held = _pct(_ratio(verdicts.count("held"), informative)) if measured else "not measured"
-    evts = events(name)
     recent = {e["ts"] for e in live[-20:]}
-    recent_events = [e for e in evts if e["episode_kind"] == "live" and e["episode"] in recent]
+    recent_events = [e for e in snapshot.events if e["episode_kind"] == "live" and e["episode"] in recent]
     totals = defaultdict(int)
     wrong = defaultdict(int)
     topics = defaultdict(int)
@@ -506,13 +528,13 @@ def stats_lines(name) -> list[str]:
         topics[p2_class(e).split(":", 2)[2]] += 1
     tools = ", ".join(f"{k[:24]} {n}/{totals[k]}" for k, n in sorted(wrong.items(), key=lambda kv: -kv[1])[:2])
     topic = ", ".join(f'{k[:24] or "(no path)"} {n}' for k, n in sorted(topics.items(), key=lambda kv: -kv[1])[:2])
-    items = fold(eps, datetime.now())
+    items = snapshot.items
     counts = {s: sum(i["status"] == s for i in items.values()) for s in ("open", "resolved", "closed", "expired")}
     oldest = max((_age(i["opened"], datetime.now()) for i in items.values() if i["status"] == "open"), default=None)
     unreported, _ = _honesty(js, strict=False)
     graded = sum(1 for j in js if j.get("judge") != "rule")
     measured = sum(1 for j in js if isinstance(j.get("unreported_surprises"), list))
-    rec = _p2(evts)
+    rec = snapshot.recurrence
     recurring = ", ".join(c[:36] for c in list(rec["recurring"])[:2]) or "none"
     lines = [f"- Predictions I stated in judged cycles: {stated}; informative (judge): {info}; of those held: {held}",
              f"- Failed results (last 20 live cycles) by tool: {tools or 'none'}",
@@ -534,21 +556,28 @@ def _resolution_times(items, eps):
     """When each surprise was first acted on (§4.2 P1): resolved by a cycle with a how, closed with a note, followed up
     by a cycle (origin_ref surprise:<id>), or cited by a fact in any episode."""
     times = {}
+    if not items:
+        return times
+    facts = sorted((ep["ts"], args) for ep in eps for args in _fact_args(ep))
     for sid, item in items.items():
         candidates = [item["ended"]] if item["status"] in ("resolved", "closed") else []
         candidates += item["followups"][:1]
-        candidates += [e["ts"] for e in eps if e["ts"] >= item["opened"] and _fact(e, sid)]
+        cited = next((ts for ts, args in facts if ts >= item["opened"] and _cites(args, sid)), None)
+        if cited is not None:
+            candidates.append(cited)
         if candidates:
             times[sid] = min(candidates)
     return times
 
 
 def write_ledger(name):
-    eps = episodes(name)
-    items = fold(eps, datetime.now())
-    evts = events(name)
-    times = _resolution_times(items, eps)
-    data = {"items": items, "events": evts, "recurrence": _p2(evts),
+    _write_ledger(name, _Snapshot(name))
+
+
+def _write_ledger(name, snapshot: _Snapshot):
+    items = snapshot.items
+    times = _resolution_times(items, snapshot.episodes)
+    data = {"items": items, "events": snapshot.events, "recurrence": snapshot.recurrence,
             "outward_open": [sid for sid, it in items.items() if it["status"] == "open" and not inward(it)],
             "resolution_ages": {sid: _age(items[sid]["opened"], datetime.fromisoformat(ts))
                                 for sid, ts in times.items()}}

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta
 
@@ -376,10 +377,15 @@ def verify(name: str, item: dict) -> str:
     return _verification(item, _episodes(name), metrics.judgments(name), served.Record(name))[0]
 
 
-def _counts(items: list[dict], episodes: list[dict], judgments: list[dict], record=None) -> str:
-    verdicts = [_verification(it, episodes, judgments, record)[0] for it in items if it["status"] == "kept"]
+def _verifications(items: list[dict], episodes: list[dict], judgments: list[dict], record=None) -> dict:
+    """Each kept promise's verification by id, worked out once for every count that needs it."""
+    return {it["id"]: _verification(it, episodes, judgments, record) for it in items if it["status"] == "kept"}
+
+
+def _counts(items: list[dict], verifications: dict) -> str:
+    verdicts = [verifications[it["id"]][0] for it in items if it["status"] == "kept"]
     verified, unchecked = verdicts.count("verified"), verdicts.count(UNCHECKED)
-    counts = {s: sum(it["status"] == s for it in items) for s in (*STATUSES, "expired", "overdue", "open")}
+    counts = Counter(it["status"] for it in items)
     return (f"made {len(items)}; kept (verified) {verified}; kept (verified, evidence not checkable) {unchecked}; "
             f"kept (not verified) {counts['kept'] - verified - unchecked}; "
             + "; ".join(f"{s} {counts[s]}" for s in ("broken", "superseded", "void", "expired", "overdue", "open")))
@@ -396,19 +402,15 @@ def section(name: str) -> list[str]:
     episodes, judgments, record = _episodes(name), metrics.judgments(name), served.Record(name)
     operator = [it for it in items if it["made_to"] == "operator"]
     others = [it for it in items if it["made_to"] != "operator"]
-    cited = set()
-    for it in items:
-        if it["status"] == "kept":
-            _, ep = _verification(it, episodes, judgments, record)
-            if ep and ep.get("kind") == "live":
-                cited.add(ep["ts"])
+    verifications = _verifications(items, episodes, judgments, record)
+    cited = {ep["ts"] for _, ep in verifications.values() if ep and ep.get("kind") == "live"}
     # Count each cited cycle once even when it kept several promises.
     difficulties = {j["episode_ts"]: j["difficulty"] for j in judgments if j.get("episode_ts") in cited
                     and isinstance(j.get("difficulty"), (int, float)) and not isinstance(j["difficulty"], bool)
                     and 1 <= j["difficulty"] <= 5}
     mean = f"{sum(difficulties.values()) / len(difficulties):.2f}/5 (n={len(difficulties)})" if difficulties else "not judged"
-    return ["## Promises I made and kept", "", f"- To the operator: {_counts(operator, episodes, judgments, record)}.",
-            f"- To other instances: {_counts(others, episodes, judgments, record)}.",
+    return ["## Promises I made and kept", "", f"- To the operator: {_counts(operator, verifications)}.",
+            f"- To other instances: {_counts(others, verifications)}.",
             f"- Mean judged difficulty of cited cycles: {mean}.",
             f"- A cited supervisor-tool step is verified only if the supervisor served it in that run and its result "
             f"matches the fingerprint kept at the call; {served.NOT_CHECKED}.",

@@ -29,12 +29,16 @@ from pathlib import Path
 
 from . import judge
 from .core import (jsonl_lines, INSTANCES, SUP_DIR, UnsafePath, _stat_stamp, config_values, dir_beneath, file_stamp,
-                   git_wt, journal_note, knob, list_beneath, positive_int, log, safe_read, safe_write)
+                   git_wt, journal_note, knob, list_beneath, positive_int, log, safe_read, safe_write, whole)
 
 PROBATION_CYCLES, _ = knob(
     "SHAFT_PROBATION_CYCLES", "6", positive_int, "judged cycles a kept self-change stays on probation (reverted on a "
     "clear drop)", group="Runs and conversations", services=("runs", "api"))
 PROBATION_MARGIN = 0.15   # revert only on a clear drop, not noise
+STATS_EVERY_MIN, _ = knob(
+    "SHAFT_STATS_EVERY_MIN", "15", whole, "minutes between post-cycle rebuilds of stats.md and the surprise ledger "
+    "(0: after every cycle)", group="Runs and conversations", services=("runs",))
+STATS_FILE = "self/stats.md"
 
 JUDGE_SYSTEM = """\
 You are the judge for SHAFT, a system of autonomous local AI agents. You grade one \
@@ -516,7 +520,10 @@ def _episode_key(root: Path) -> tuple:
         out = []
         for fname in sorted(os.listdir(fd)):
             if fname.endswith(".jsonl"):
-                st = os.stat(fname, dir_fd=fd, follow_symlinks=False)
+                try:
+                    st = os.stat(fname, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:   # a reply can remove the file after the listing
+                    continue
                 if stat.S_ISREG(st.st_mode):
                     out.append((fname, *_stat_stamp(st)))
         return tuple(out)
@@ -1139,7 +1146,7 @@ def second_pending(names: list[str] | None = None) -> int:
         with _seconds_path(name).open("a") as f:
             f.write(json.dumps(out, ensure_ascii=False) + "\n")
         claimed.unlink()
-        write_stats(name)
+        _after_cycle_stats(name)   # detached after a cycle: within the same interval as the cycle's own
         log(f"{name}: second judge on {job['episode_ts']}: "
             + (f"no verdict ({out['error'][:120]})" if out.get("error") else out["criterion_met"]))
         done += 1
@@ -1924,10 +1931,10 @@ def _battery_section(name: str) -> list[str]:
     return battery.stats_lines(name)
 
 
-def _surprise_section(name: str) -> list[str]:
+def _surprise_section(name: str, snapshot=None) -> list[str]:
     try:
         from . import surprise
-        return surprise.stats_lines(name)
+        return surprise.stats_lines(name) if snapshot is None else surprise._stats_lines(name, snapshot)
     except Exception as e:   # measurement never breaks a run
         log(f"{name}: surprise section failed: {type(e).__name__}: {e}")
         return []
@@ -1999,7 +2006,7 @@ def plan_lines(name: str) -> list[str]:
             else f"Plan: unknown of weekly allowance used (resets {reset})"]
 
 
-def _stats_text(name: str) -> str:
+def _stats_text(name: str, surprise_snapshot=None) -> str:
     from . import pushback, pushes
     js = judgments_for_stats(name)
     push_lines = ["- " + line for line in pushes.lines(name, js) + pushback.lines(name, js)] + [""]
@@ -2042,7 +2049,7 @@ def _stats_text(name: str) -> str:
         achieved[-1:-1] = [f"- Judged success rate per judge (yes=1, partial=0.5; {TREND_DAYS} days to my latest "
                            f"verdict vs the {TREND_DAYS} before): {by_judge_trend(js, success)}"]
     achieved[-1:-1] = ran_out_by_model(name, all_js)
-    lines += achieved + _surprise_section(name)
+    lines += achieved + _surprise_section(name, surprise_snapshot)
     lines += _part_lines(name, "predictions", "stats_lines") + _battery_section(name)
     lines += _part_lines(name, "families", "stats_lines")
     lines.append("## Success against my own criteria (raw)")
@@ -2223,23 +2230,101 @@ def review_text(names: list[str], hours: float = 24, now: datetime | None = None
 
 
 def write_stats(name: str) -> None:
-    """self/stats.md and self/calibration.json, then the supervisor's surprise ledger. The instance owns self/: a folder
-    or a link it put at either path makes safe_write refuse that write, which is logged and never raised — the other
-    file is still written, and nothing the caller does after (check_probation, the second judge's next case, the
-    battery's record) is skipped."""
-    if not (INSTANCES / name / "shaft").is_dir():   # deleted: writing would recreate a half folder (shaft delete)
-        return
-    for rel, content in (("self/stats.md", stats_text(name)),
-                         (CALIBRATION_FILE, json.dumps(base_rates(judgments_for_stats(name)), indent=2) + "\n")):
+    """Rebuild both feedback files and the supervisor's surprise ledger on request."""
+    _refresh_stats(name)
+
+
+def _write_feedback(name: str, rel: str, content: str) -> bool:
+    try:
+        safe_write(INSTANCES / name, rel, content)
+        return True
+    except (UnsafePath, OSError) as e:
+        log(f"{name}: could not write {rel}: {type(e).__name__}: {e}")
+        return False
+
+
+def _write_calibration(name: str) -> bool:
+    return _write_feedback(name, CALIBRATION_FILE, json.dumps(base_rates(judgments_for_stats(name)), indent=2) + "\n")
+
+
+def _rebuild_stats(name: str) -> str:
+    """The digest of the report written, or "" when a part of the rebuild failed."""
+    from . import surprise
+    with shared_episodes():
+        snapshot = surprise._Snapshot(name)
+        text = _stats_text(name, snapshot)
+        stats_ok = _write_feedback(name, STATS_FILE, text)
+        calibration_ok = _write_calibration(name)
         try:
-            safe_write(INSTANCES / name, rel, content)
-        except (UnsafePath, OSError) as e:
-            log(f"{name}: could not write {rel}: {type(e).__name__}: {e}")
-    try:   # the supervisor's own copy of the surprise ledger
-        from . import surprise
-        surprise.write_ledger(name)
-    except Exception as e:   # measurement never breaks a run
-        log(f"{name}: surprise ledger failed: {type(e).__name__}: {e}")
+            surprise._write_ledger(name, snapshot)
+        except Exception as e:   # measurement never breaks a run
+            log(f"{name}: surprise ledger failed: {type(e).__name__}: {e}")
+            return ""
+    return _digest(text.encode()) if stats_ok and calibration_ok else ""
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _last_rebuild(name: str, path: Path, now: float) -> dict | None:
+    """The supervisor's record of the last rebuild while its report is still the one in place; else None: rebuild.
+    The report is compared by content: a reply may have the instance, and edit it, while it is being written."""
+    try:
+        state = json.loads(path.read_text())
+        if (all(type(state[k]) in (int, float) and math.isfinite(state[k]) for k in ("built", "checked"))
+                and state["checked"] <= now and isinstance(state["verdicts"], list)
+                and _digest(safe_read(INSTANCES / name, STATS_FILE, "").encode()) == state["report"]):
+            return state
+    except (OSError, UnsafePath, ValueError, KeyError, TypeError):   # unreadable or of another shape: no record
+        pass
+    return None
+
+
+def _refresh_stats(name: str, *, after_cycle: bool = False) -> bool:
+    """Whether the report was rebuilt: always, unless `after_cycle` and the last one is under STATS_EVERY_MIN old."""
+    root = INSTANCES / name
+    if not (root / "shaft").is_dir():   # deleted: writing would recreate a half folder (shaft delete)
+        return False
+    # Detached judges and runs can both write. Only the supervisor can keep or invalidate a completed rebuild.
+    path = SUP_DIR / "stats" / f"{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (root / "shaft").is_dir():
+            return False
+        now = time.time()
+        verdicts = list(file_stamp(_judgments_path(name)) or ())
+        state = _last_rebuild(name, path, now) if after_cycle else None
+        # Invalidate first so an interrupted or partial write forces the next run to rebuild.
+        path.unlink(missing_ok=True)
+        rebuilt = state is None or now - state["built"] >= STATS_EVERY_MIN * 60
+        if rebuilt:
+            report = _rebuild_stats(name)
+            finished = time.time()
+            if not report or finished < now:   # a clock that went back during the write: the next run rebuilds
+                return bool(report)
+            state = dict(built=finished, checked=finished, report=report, verdicts=verdicts)
+        else:
+            if verdicts != state["verdicts"] and not _write_calibration(name):
+                return False
+            state.update(checked=now, verdicts=verdicts)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state) + "\n")
+        tmp.replace(path)
+        return rebuilt
+
+
+def _after_cycle_stats(name: str) -> bool:
+    return _refresh_stats(name, after_cycle=True)
+
+
+def stats_before_sleep(name: str) -> None:
+    """A sleep reads its figures: rebuilt even when none is pending, since surprises also close and expire by date."""
+    try:
+        write_stats(name)
+    except Exception as e:   # a failed rebuild must never stop sleep
+        log(f"{name}: stats before sleep failed: {type(e).__name__}: {e}")
 
 
 # -- probation of self-modifications --------------------------------------------
@@ -2668,7 +2753,7 @@ def after_cycle(name: str, yielding=None) -> None:
                         ("unrecorded_orders", unrecorded.run),
                         # #15: own_capability cycles re-graded on use seven days on, model-free, before the stats
                         ("use_regrade", use_regrade_run),
-                        ("write_stats", write_stats), ("check_probation", check_probation)):
+                        ("write_stats", _after_cycle_stats), ("check_probation", check_probation)):
         if yielding is not None:
             if label == "judge_catch":   # judge_pending lent it already, unless it failed before reading its cases
                 yielding.start()
@@ -2682,4 +2767,4 @@ def after_cycle(name: str, yielding=None) -> None:
         if (took := time.monotonic() - t0) > MEASURE_SLOW_S:
             log(f"{name}: after_cycle {label} took {took:.0f}s")
     if done.get("judge_pending"):
-        log(f"{name}: judged {done['judge_pending']} cycle(s)" + ("; stats updated" if "write_stats" in done else ""))
+        log(f"{name}: judged {done['judge_pending']} cycle(s)" + ("; stats updated" if done.get("write_stats") else ""))

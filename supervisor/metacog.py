@@ -9,6 +9,7 @@ import math
 import json
 import random
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from functools import lru_cache
 from datetime import datetime, timedelta
 
@@ -91,11 +92,21 @@ def cluster_ci(rows: list[dict], stat, *, key=lambda r: r["episode_ts"][:10], n_
     if len(clusters) < MIN_DAYS or n_boot < 1:
         return None
     groups = list(clusters.values())
+    counts = _bootstrap_counts(groups, stat)
     rng = random.Random(seed)
     values = []
     for _ in range(n_boot):
-        sample = [row for group in rng.choices(groups, k=len(groups)) for row in group]
-        value = stat(sample)
+        drawn = rng.choices(groups, k=len(groups))
+        if counts is None:
+            value = stat([row for group in drawn for row in group])
+        else:
+            days = Counter(map(id, drawn))
+            first = _counted_auc(days, *counts[0])
+            if len(counts) == 1 or first is None:
+                value = first
+            else:
+                final = _counted_auc(days, *counts[1])
+                value = final - first if final is not None else None
         if value is not None:
             values.append(value)
     if n_boot - len(values) > n_boot * 0.1 or not values:
@@ -108,6 +119,58 @@ def cluster_ci(rows: list[dict], stat, *, key=lambda r: r["episode_ts"][:10], n_
         return values[lo] + (values[hi] - values[lo]) * (at - lo)
 
     return percentile(0.025), percentile(0.975)
+
+
+def _bootstrap_counts(groups, stat):
+    if stat is _claim_auc:
+        scores = (lambda r: metrics.SCORE[r["claimed"]] * 2,)
+    elif stat is _difference:
+        scores = (lambda r: r["confidence_first"], lambda r: r["confidence"])
+    elif stat is _auc:
+        scores = (lambda r: r["confidence"],)
+    else:
+        return None
+    fields = []
+    for score in scores:
+        days = {}
+        distinct = set()
+        try:
+            for group in groups:
+                met, missed = Counter(), Counter()
+                for row in group:
+                    value = score(row)
+                    if type(value) not in (int, float) or (type(value) is float and math.isnan(value)):
+                        return None   # keep the original statistic's behavior for nonstandard scores
+                    (met if row["criterion_met"] == "yes" else missed)[value] += 1
+                distinct.update(met)
+                distinct.update(missed)
+                days[id(group)] = met, missed
+        except (KeyError, TypeError):
+            return None
+        rank = {value: i for i, value in enumerate(sorted(distinct))}
+        fields.append((len(rank), {day: ([(rank[v], n) for v, n in met.items()],
+                                        [(rank[v], n) for v, n in missed.items()])
+                                   for day, (met, missed) in days.items()}))
+    return fields
+
+
+def _counted_auc(days, size, counts):
+    pos, neg = [0] * size, [0] * size
+    for day, copies in days.items():
+        met, missed = counts[day]
+        for i, n in met:
+            pos[i] += n * copies
+        for i, n in missed:
+            neg[i] += n * copies
+    n_pos = sum(pos)
+    if not n_pos:
+        return None
+    below = twice_wins = 0
+    for met, missed in zip(pos, neg):
+        twice_wins += met * (2 * below + missed)
+        below += missed
+    # Count ties as half a win and keep the original final division.
+    return (twice_wins / 2) / (n_pos * below) if below else None
 
 
 def domain(ep: dict) -> str:

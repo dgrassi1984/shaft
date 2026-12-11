@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import random
 import unittest
 from unittest import mock
 
@@ -18,6 +19,39 @@ def paired(worse=False):
     return [row(100 * (not met if worse else met), met, day,
                 confidence_of=metrics.CONFIDENCE_V3, confidence_first=100 * met)
             for day in range(1, 21) for met in (True, False)]
+
+
+
+def _bug199_reference_ci(rows: list[dict], stat, *, key=lambda r: r["episode_ts"][:10], n_boot: int = 2000,
+               seed: str = "metacog") -> tuple[float, float] | None:
+    """95% percentile interval from resampled days; none from fewer than metacog.MIN_DAYS days (three days have only ten
+    distinct resamples, so the "interval" is a handful of values), and none over 10% undefined draws.
+
+    Percentiles interpolate linearly between adjacent sorted bootstrap estimates.
+    """
+    clusters = {}
+    for row in rows:
+        clusters.setdefault(key(row), []).append(row)
+    if len(clusters) < metacog.MIN_DAYS or n_boot < 1:
+        return None
+    groups = list(clusters.values())
+    rng = random.Random(seed)
+    values = []
+    for _ in range(n_boot):
+        sample = [row for group in rng.choices(groups, k=len(groups)) for row in group]
+        value = stat(sample)
+        if value is not None:
+            values.append(value)
+    if n_boot - len(values) > n_boot * 0.1 or not values:
+        return None
+    values.sort()
+
+    def percentile(p):
+        at = (len(values) - 1) * p
+        lo, hi = math.floor(at), math.ceil(at)
+        return values[lo] + (values[hi] - values[lo]) * (at - lo)
+
+    return percentile(0.025), percentile(0.975)
 
 
 class MetacogTest(unittest.TestCase):
@@ -71,6 +105,24 @@ class MetacogTest(unittest.TestCase):
         self.assertIsNone(metacog.cluster_ci(rows, lambda rs: None, n_boot=100))
         self.assertIsNone(metacog.cluster_ci([row(0, False), row(100, True, 2)], metacog._auc))
         self.assertEqual(metacog.cluster_ci(rows, lambda rs: 0.5), (0.5, 0.5))
+
+    def test_bug199_cluster_ci_exact(self):
+        rng = random.Random(199)
+        rows = [row(rng.choice((0.5, 23.8, 77.1, rng.random() * 100)), rng.random() < 0.6,
+                    rng.randrange(1, 21), confidence_first=rng.choice((0.5, 7.3, rng.random() * 100)),
+                    claimed=rng.choice(("yes", "no", "partial"))) for _ in range(250)]
+        rare_met = [row(3.2, day == 5, day, confidence_first=9.7, claimed="partial") for day in range(1, 6)]
+        no_met = [dict(r, criterion_met="no") for r in rows]
+        missing_scores = [dict(r, confidence_first=None, confidence=None) for r in no_met]
+        one_day = [dict(r, episode_ts=rows[0]["episode_ts"]) for r in rows]
+        # In five draws from five days, omitting the only met day is common enough to refuse the interval.
+        for stat in (metacog._auc, metacog._claim_auc, metacog._difference):
+            for sample in (rows, rare_met, no_met, missing_scores, one_day, []):
+                with self.subTest(stat=stat.__name__, size=len(sample)):
+                    opts = {"seed": "bug199", "n_boot": 250}
+                    expected = _bug199_reference_ci(sample, stat, **opts)
+                    self.assertEqual(metacog.cluster_ci(sample, stat, **opts), expected)
+                    self.assertEqual(expected is None, sample is not rows)
 
     def test_no_interval_from_fewer_than_five_days(self):
         """Live, 2026-10-27: shaft's stats.md read "AUROC 0.60 [0.17, 0.64]" from three days of v3 cycles — ten
