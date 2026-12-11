@@ -63,7 +63,7 @@ struct ContactsTests {
         #expect(active.waiting == 0)
         #expect(active.lastAt == nil)
         #expect(active.topics.contains { $0.name == "Example topic" && $0.on && !$0.note.isEmpty })
-        let documents = try #require(active.topics.first { $0.name == "Example documents" }).documents
+        let documents = try #require(answer.contacts.flatMap(\.topics).first { $0.name == "Example documents" }).documents
         #expect(documents.map(\.state) == [.current, .changed, .missing])
         #expect(documents.map(\.follow) == [true, false, false])
         #expect(documents[1].sharedAt == SHAFTJSON.parseStamp("2026-12-10T09:00:00Z"))

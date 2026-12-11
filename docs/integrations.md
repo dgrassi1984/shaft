@@ -856,10 +856,13 @@ before both operators confirm. The mailbox sees connection times and network add
 [mailbox protocol](../relay/PROTOCOL.md).
 
 The tool-free Contacts reader and its provider see the enabled topics' notes and shared document copies, plus up to
-20 exchanged messages. A hostile contact can draw out a whole shared document or produce a deceptive draft.
-Follow shares later versions, including what the instance writes there. With **Approve**, the operator reads and
+20 exchanged messages. Earlier reader replies, including approved drafts, stay in that history only while their original
+topic is on and has the same name. A hostile contact can draw out a whole shared document or produce a deceptive draft.
+Follow shares later versions, including what the instance writes there. Changing the instance removes all shared document
+copies and turns off the topics that held them. With **Approve**, the operator reads and
 approves each draft. With **Topics**, the supervisor can send drafts automatically under the
-[Contacts limits](configuration.md#contacts). Changing the level never releases a waiting draft.
+[Contacts limits](configuration.md#contacts). The server checks authorization after the mailbox answers and sends as soon
+as it seals the reply. A reply shown as **Sending** that is already sealed cannot be recalled.
 **Pass** puts an incoming message in the instance's inbox with an outsider label. The text may still contain
 instructions that try to steer the instance.
 

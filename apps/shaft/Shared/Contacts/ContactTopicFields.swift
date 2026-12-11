@@ -87,7 +87,7 @@ extension ContactTopic {
     var contentsLabel: String {
         let count = documents.count
         let hasNote = !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        switch (count, hasNote) {
+        return switch (count, hasNote) {
         case (0, false): String(localized: "No documents or note")
         case (0, true): String(localized: "A note")
         case (1, false): String(localized: "1 document")

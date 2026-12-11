@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ContactTopic: Codable, Identifiable, Sendable {
+public struct ContactTopic: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let note: String
@@ -18,7 +18,7 @@ public enum ContactTopicDocumentState: String, Codable, Sendable {
     }
 }
 
-public struct ContactTopicDocument: Codable, Identifiable, Sendable {
+public struct ContactTopicDocument: Codable, Equatable, Identifiable, Sendable {
     public let path: String
     public let state: ContactTopicDocumentState
     public let sharedAt: Date

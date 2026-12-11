@@ -291,7 +291,10 @@ def stop(stopped):
     if type(stopped) is not bool:
         raise Refused("Supply stopped as true or false.")
     with _store() as data:
-        data["stopped"] = stopped
+        if data["stopped"] != stopped:
+            data["stopped"] = stopped
+            for contact in data["contacts"].values():
+                contact["revision"] += 1
     core.log("contacts: stopped" if stopped else "contacts: resumed")
 
 
@@ -335,7 +338,8 @@ def open_invitation(link):
 
 
 def _new_contact(fields, side, origin):
-    return {**fields, "id": secrets.token_hex(8), "side": side, "mailbox": origin, "created_at": time.time()}
+    return {**fields, "id": secrets.token_hex(8), "side": side, "mailbox": origin, "created_at": time.time(),
+            "revision": 0}
 
 
 def _require_ready():
@@ -539,10 +543,13 @@ def edit(ident, data):
     fields = _fields(data, editing=True)
     with _store() as store:
         contact = _contact(store, ident)
-        if fields.get("instance", contact["instance"]) != contact["instance"]:
+        instance_changed = fields.get("instance", contact["instance"]) != contact["instance"]
+        if instance_changed or fields.get("level", contact["level"]) != contact["level"]:
+            contact["revision"] += 1
+        if instance_changed:
             for topic in contact["topics"]:
                 if topic["documents"]:
-                    topic["on"] = False
+                    topic.update(on=False, documents=[])
         contact.update(fields)
     result = _result(ident)
     if result:
@@ -556,6 +563,7 @@ def block(ident, blocked):
         _check_state(contact, {"active"} if blocked else {"blocked"},
                      "Only an active contact can be blocked." if blocked else "This contact is not blocked.")
         contact.update(blocked=blocked, next_poll=0)
+        contact["revision"] += 1
     result = _result(ident)
     if result:
         _log(ident, result["state"])
@@ -609,9 +617,11 @@ def _step(contact, now, *, read_messages=False):
         elif contact.get("pending_link"):
             _accept(contact)
         elif row and row["state"] == "active":
-            contacts_messages._flush(ident)
+            link = _work_link(ident)
             try:
-                result = _work_link(ident).sync(row["channel"])
+                result = link.sync(row["channel"])
+                if contacts_messages._flush(ident):
+                    link._send_queued(row["channel"])
             finally:
                 contacts_messages._copy(ident, row["channel"], now)
             activity = bool(result["received"] or result["more"])

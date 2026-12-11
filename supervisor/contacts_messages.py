@@ -1,5 +1,6 @@
 """Operator-only Contacts messages. The link database owns transport sequences and receipts."""
 from contextlib import closing, contextmanager
+from copy import deepcopy
 from datetime import datetime
 import fcntl
 from functools import partial
@@ -7,7 +8,7 @@ import secrets
 import sqlite3
 import time
 
-from . import contacts, contacts_reader, contacts_topics, core, messages, redact
+from . import contacts, contacts_reader, contacts_topics, core, messages
 from .contacts_link import Busy, ContactsError, ContactsLink, _number, _text as wire_text
 
 PER_DAY, _ = core.knob("SHAFT_CONTACTS_PER_DAY", "20", core.whole, "daily messages each way per contact",
@@ -19,7 +20,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT NOT NULL UNIQUE, contact TEXT NOT NULL, at REAL NOT NULL, sender TEXT NOT NULL,
     text TEXT, state TEXT NOT NULL, why TEXT, reply_to TEXT, passed INTEGER NOT NULL DEFAULT 0,
-    day TEXT NOT NULL, seq INTEGER, peer_id TEXT, send_key TEXT, level TEXT, topic TEXT, fingerprint TEXT,
+    day TEXT NOT NULL, seq INTEGER, peer_id TEXT, send_key TEXT, level TEXT, topic TEXT, topic_id TEXT, revision INTEGER,
     send_order INTEGER, sent_at REAL, attempts INTEGER NOT NULL DEFAULT 0, alert INTEGER NOT NULL DEFAULT 0,
     UNIQUE (contact, sender, seq), UNIQUE (contact, peer_id), UNIQUE (contact, send_key)
 );
@@ -141,17 +142,19 @@ def _view(row):
 
 
 def _insert(db, ident, now, day, sender, text, state, *, why=None, reply_to=None, seq=None, peer_id=None,
-            send_key=None, level=None, topic=None, alert=0):
+            send_key=None, level=None, topic=None, topic_id=None, revision=None, alert=0):
     mid = secrets.token_hex(8)
     db.execute("""
         INSERT INTO messages (id, contact, at, day, sender, text, state, why, reply_to, seq, peer_id, send_key,
-                              level, topic, alert) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (mid, ident, now, day, sender, text, state, why, reply_to, seq, peer_id, send_key, level, topic, alert))
+                              level, topic, topic_id, revision, alert)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (mid, ident, now, day, sender, text, state, why, reply_to, seq, peer_id, send_key,
+              level, topic, topic_id, revision, alert))
     return _get(db, ident, mid)
 
 
 def _redact(text, values=None):
-    return redact.scrub(text, contacts_topics._values() if values is None else values, replacement="[secret removed]")
+    return contacts_topics.scrub(text, contacts_topics._values() if values is None else values)
 
 
 def _active(data, contact):
@@ -167,16 +170,13 @@ def _out_limit(limits, automatic):
     return None
 
 
-def _queue(db, data, contact, row, text, day, *, fingerprint=None):
+def _queue(db, data, contact, row, text, day, *, automatic=False):
     """All sends reserve one durable row under the operator lock."""
     _active(data, contact)
     if row["text"] != text:
         raise Conflict("changed", "The draft changed. Read it again before sending.")
     contacts._text(text, "The message", 4000, 1)
     visible = wire_text(text)
-    automatic = fingerprint is not None
-    if automatic and (row["level"] != "topics" or contact.get("level", "approve") != "topics"):
-        raise contacts.Refused("This draft needs the operator's approval.")
     if why := _out_limit(_limits(db, contact["id"], day), automatic):
         raise contacts.Refused(why)
     cleaned, removed = _redact(visible)
@@ -185,9 +185,9 @@ def _queue(db, data, contact, row, text, day, *, fingerprint=None):
     if visible != text:
         raise contacts.Refused("Remove invisible control characters before sending.")
     db.execute("""
-        UPDATE messages SET state='sending', sender=?, day=?, alert=0, fingerprint=?,
+        UPDATE messages SET state='sending', sender=?, day=?, alert=0,
             send_order=(SELECT coalesce(max(send_order), 0)+1 FROM messages WHERE contact=?) WHERE id=?
-        """, ("reader" if automatic else "operator", day, fingerprint, contact["id"], row["id"]))
+        """, ("reader" if automatic else "operator", day, contact["id"], row["id"]))
     if row["reply_to"]:
         db.execute("UPDATE messages SET state='answered', why=NULL, alert=0 WHERE id=?", (row["reply_to"],))
         db.execute("UPDATE messages SET state='rejected', alert=0 WHERE reply_to=? AND id<>? AND state='waiting'",
@@ -273,25 +273,25 @@ def forget(ident):
 
 @contextmanager
 def _automatic_commit(ident, mid):
-    """Recheck before an automatic reply enters the durable outbox, after sealing."""
+    """Recheck before the sealed reply enters the durable outbox."""
     with contacts._store() as data:
         contact = contacts._contact(data, ident)
-        _active(data, contact)
+        contacts_topics.refresh(contact)
         with _db() as db:
             row = _get(db, ident, mid)
-            topics = contacts_topics.reader_input(contact)
-            valid = (row["level"] == contact["level"] == "topics"
-                     and row["fingerprint"] == contacts_topics.fingerprint(contact, topics))
+            valid = row["revision"] == contact["revision"]
             if not valid:
-                db.execute("UPDATE messages SET state='waiting', send_order=NULL, fingerprint=NULL, alert=1 WHERE id=?",
+                db.execute("UPDATE messages SET state='waiting', send_order=NULL, alert=1 WHERE id=?",
                            (mid,))
                 db.execute("""
                     UPDATE messages SET state='drafted' WHERE id=? AND state='answered' AND NOT EXISTS (
                         SELECT 1 FROM messages WHERE reply_to=? AND send_order IS NOT NULL)
                     """, (row["reply_to"], row["reply_to"]))
-        if not valid:
-            raise _StaleDraft
-        yield
+        if valid:
+            _active(data, contact)
+            yield
+    if not valid:
+        raise _StaleDraft
 
 
 def _flush(ident):
@@ -299,12 +299,13 @@ def _flush(ident):
     with contacts._store() as data, _db() as db:
         channel = _active(data, contacts._contact(data, ident))
         rows = db.execute("""
-            SELECT id, text, fingerprint FROM messages
+            SELECT id, text, sender FROM messages
             WHERE contact=? AND state='sending' AND seq IS NULL ORDER BY send_order
             """, (ident,)).fetchall()
+    queued = False
     for row in rows:                         # sealing takes a process: no lock of the operator's is held meanwhile
         link = contacts._work_link(ident)
-        if row["fingerprint"] is not None:
+        if row["sender"] == "reader":
             link._queue_commit = partial(_automatic_commit, ident)
         try:
             seq, failed = link._queue_text(channel, row["text"], ident=row["id"]), False
@@ -319,6 +320,8 @@ def _flush(ident):
                 db.execute("UPDATE messages SET state='failed', why=?, alert=1 WHERE id=?", (FAILED, row["id"]))
             else:
                 db.execute("UPDATE messages SET seq=? WHERE id=?", (seq, row["id"]))
+                queued = True
+    return queued
 
 
 def _contains(ranges, seq):
@@ -404,21 +407,24 @@ def _claim(ident):
                 _hold(db, row["id"], why)
                 continue
             db.execute("UPDATE messages SET attempts=attempts+1 WHERE id=?", (row["id"],))
-            history = db.execute("""
-                SELECT sender, text FROM messages WHERE contact=? AND rowid<=? AND text IS NOT NULL
-                AND (sender='them' AND state<>'dismissed' AND coalesce(why, '') NOT IN (?, ?, ?, ?)
-                     OR state IN ('sent','received','unconfirmed'))
-                ORDER BY rowid DESC LIMIT 20
-                """, (ident, row["rowid"], IN_LIMIT, OUT_LIMIT, RUN_LIMIT, SPEND_LIMIT)).fetchall()
             contacts_topics.refresh(contact)
             topics = contacts_topics.reader_input(contact)
-            fingerprint = contacts_topics.fingerprint(contact, topics) if level == "topics" else None
-            return row["id"], level, day, topics, fingerprint, [
+            pairs = [(topic["id"], topic["name"]) for topic in topics]
+            placeholders = ",".join(["(?,?)"] * len(pairs))
+            history = db.execute(f"""
+                SELECT sender, text FROM messages WHERE contact=? AND rowid<=? AND text IS NOT NULL
+                AND (sender='them' AND state<>'dismissed' AND coalesce(why, '') NOT IN (?, ?, ?, ?)
+                     OR state IN ('sent','received','unconfirmed')
+                        AND (level IS NULL OR (topic_id, topic) IN (VALUES {placeholders})))
+                ORDER BY rowid DESC LIMIT 20
+                """, (ident, row["rowid"], IN_LIMIT, OUT_LIMIT, RUN_LIMIT, SPEND_LIMIT,
+                      *(value for pair in pairs for value in pair))).fetchall()
+            return row["id"], level, day, topics, contact["revision"], [
                 {"from": "them" if r["sender"] == "them" else "us", "text": r["text"]} for r in reversed(history)]
     return None
 
 
-def _finish(ident, mid, level, fingerprint, reply, error):
+def _finish(ident, mid, level, revision, topics, reply, error):
     now = time.time()
     with contacts._store() as data, _db() as db:
         contact = data["contacts"].get(ident)
@@ -433,17 +439,19 @@ def _finish(ident, mid, level, fingerprint, reply, error):
             _hold(db, mid, READER_WHY["invalid"])
             return
         day = _day(db, now, save=True)
-        draft = _insert(db, ident, now, day, "reader", text, "waiting", reply_to=mid, level=level, topic=topic, alert=1)
+        topic_id = next(item["id"] for item in topics if item["name"] == topic)
+        draft = _insert(db, ident, now, day, "reader", text, "waiting", reply_to=mid, level=level,
+                        topic=topic, topic_id=topic_id, revision=revision, alert=1)
         if removed or wire_text(reply) != reply:
             _hold(db, mid, "The reader's draft was cleaned and needs review.")
             return
         db.execute("UPDATE messages SET state='drafted', alert=0 WHERE id=?", (mid,))
-        if level == contact.get("level", "approve") == "topics":
+        if level == "topics":
             contacts_topics.refresh(contact)
-            if fingerprint != contacts_topics.fingerprint(contact, contacts_topics.reader_input(contact)):
+            if revision != contact["revision"]:
                 return
             try:
-                _queue(db, data, contact, draft, text, day, fingerprint=fingerprint)
+                _queue(db, data, contact, draft, text, day, automatic=True)
             except contacts.Refused:
                 _hold(db, mid, "The draft could not be sent automatically. Review it before sending.")
 
@@ -457,9 +465,9 @@ def read_pending(ident):
         except BlockingIOError:
             return
         while claimed := _claim(ident):
-            mid, level, day, topics, fingerprint, history = claimed
+            mid, level, day, topics, revision, history = claimed
             reply, error = _read(day, topics, history)
-            _finish(ident, mid, level, fingerprint, reply, error)
+            _finish(ident, mid, level, revision, topics, reply, error)
 
 
 def _read(day, topics, history):
@@ -485,7 +493,7 @@ def trial(ident, body):
         except BlockingIOError:
             raise contacts.Refused("The Contacts reader is busy. Try again.") from None
         with contacts._store() as data:
-            contact = contacts._contact(data, ident)
+            contact = deepcopy(contacts._contact(data, ident))
             now = time.time()
             day = datetime.fromtimestamp(now).date().isoformat()
             if (contacts._dir() / "messages.db").is_file():

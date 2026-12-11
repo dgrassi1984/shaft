@@ -8,6 +8,7 @@ struct TryContactQuestion: View {
     @State private var trial: ContactTrial?
     @State private var error: String?
     @State private var trying = false
+    @State private var settingsVersion = UUID()
 
     private var trimmed: String { question.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -16,10 +17,7 @@ struct TryContactQuestion: View {
             TextField("Question", text: $question, axis: .vertical)
                 .lineLimit(1...4)
                 .disabled(trying)
-                .onChange(of: question) {
-                    trial = nil
-                    error = nil
-                }
+                .onChange(of: question) { clearResult() }
             Button("Try Question") { Task { await run() } }
                 .disabled(trimmed.isEmpty || trimmed.unicodeScalars.count > 4_000 || trying)
             if trying { ProgressView("Trying question…") }
@@ -32,8 +30,8 @@ struct TryContactQuestion: View {
                     Text(verbatim: answer).textSelection(.enabled)
                 } else {
                     Text("This message would wait for you.")
-                    if let why = trial.why { Text(verbatim: why).foregroundStyle(Color.textSecondary) }
                 }
+                if let why = trial.why { Text(verbatim: why).foregroundStyle(Color.textSecondary) }
             }
             if let error { Text(verbatim: error).foregroundStyle(Color.warning) }
         } header: {
@@ -42,6 +40,14 @@ struct TryContactQuestion: View {
             Text("Nothing is sent.").foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
+        .onChange(of: contact.topics) { clearResult() }
+        .onChange(of: contact.level) { clearResult() }
+    }
+
+    private func clearResult() {
+        settingsVersion = UUID()
+        trial = nil
+        error = nil
     }
 
     private func run() async {
@@ -49,12 +55,17 @@ struct TryContactQuestion: View {
         trying = true
         trial = nil
         error = nil
+        let version = settingsVersion
         defer { trying = false }
         do {
-            trial = try await client.tryContactQuestion(contact.id, text: trimmed).trial
+            let result = try await client.tryContactQuestion(contact.id, text: trimmed).trial
+            guard version == settingsVersion else { return }
+            trial = result
             if trial == nil { error = String(localized: "The server did not return a result.") }
         } catch {
-            self.error = APIError.from(error)?.message ?? error.localizedDescription
+            if version == settingsVersion {
+                self.error = APIError.from(error)?.message ?? error.localizedDescription
+            }
         }
     }
 }

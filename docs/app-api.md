@@ -2505,7 +2505,7 @@ with a sentence to show; a mailbox that cannot be reached is `502 mailbox`.
 | `accept` | `{link, name, instance, topics?}` | uses the link |
 | `stop` | `{stopped}` | holds or releases every contact |
 | `<id>/confirm` | `{same}` | the operator compared the code: true confirms, false ends the contact on both sides |
-| `<id>/edit` | `{name?, instance?, level?}` | changing the instance switches off every topic that has a document |
+| `<id>/edit` | `{name?, instance?, level?}` | changing the instance removes all documents and their shared copies and switches off each topic that had documents |
 | `<id>/block`, `<id>/unblock` | none | only an active contact can be blocked |
 | `<id>/remove` | none | ends the channel on the mailbox and forgets the contact; an unreachable mailbox is retried in the background |
 
@@ -2536,24 +2536,26 @@ each new version is taken as it is, whoever wrote it.
 |---|---|---|
 | `<id>/topics` | `{name, note?, on?, documents?: [{path, follow?}]}` | adds a topic, on unless `on` is false; `invite` and `accept` take a list of the same |
 | `<id>/topics/<tid>` | `{name?, note?, on?, documents?}` | changes it; `documents` replaces the list, and a path kept in it keeps its shared copy |
-| `<id>/topics/<tid>/share` | `{path, sha}` | shares the document as it is now; `sha` is the version the operator looked at (§10.2), else `409 changed` |
+| `<id>/topics/<tid>/share` | `{path, sha}` | updates an existing shared copy. A removed path returns `409 refused`. If `sha` differs from the current version (§10.2), returns `409 changed` |
 | `<id>/topics/<tid>/remove` | none | removes the topic and its copies |
-| `<id>/try` | `{text}` | asks the reader as if the contact had written `text`, without the earlier messages: adds `trial: {topic, text, why}`, `topic` being its name. Nothing is stored or sent; it counts as a reader call |
+| `<id>/try` | `{text}` | asks the reader as if the contact had written `text`, without the earlier messages. Adds `trial: {topic, text, why}`, with the topic name. Uses eligible followed versions without saving them. Sends and stores no message and counts as a reader call |
 
 `GET /app/v1/contacts/<id>/topics/<tid>/document?path=` returns `{path, text, shared_at, state, now}`: the copy the contact's
 replies draw on, and the document as it is now when it differs (else null, also
 when it holds a secret or is too long to share).
 
 Limits: 12 topics a contact, names 1 to 60 characters and unique in the contact, notes at most 4,000 characters, 10 documents
-a topic, 100,000 characters of notes and documents on at once for a contact (`409 refused` says by how much). A document
-that holds one of the server's secrets is refused.
+a topic, and 100,000 characters of enabled notes and documents per contact. Shared document copies across all topics,
+including disabled topics, are limited to 300,000 characters per contact. Topics and messages use the same credential
+checks, including the Contacts mailbox admin key and the redactor's minimum length for known values.
 
 ### Messages
 
 What a contact writes never reaches the instance by itself. The server asks a model for a reply in one call that has no
 tools, files, memory or network of its own (the **reader**): it gets fixed instructions, the contact's topics that are on
-and the messages the two sides really exchanged, and returns either a draft on one of those topics or "hold this for the
-operator". Texts, drafts and
+and up to 20 exchanged messages. History includes earlier reader replies, even those the operator approved, only if
+their original topic is still on and has the same name. The reader returns a draft on one of the enabled topics or
+holds the message for the operator. Texts, drafts and
 the reader's errors stay in the operator's store (`.supervisor/contacts/`); no log, ledger, record or inbox of an instance
 holds them. The one exception is `pass`, one message at a time, pressed by the operator.
 
@@ -2564,9 +2566,11 @@ Each contact has a `level`, changed with `<id>/edit` `{level}`:
 | `approve` (initial) | waits for the operator |
 | `topics` | is sent at once |
 
-A draft keeps the level it was made under. It is sent without a press only when that level and the contact's current one
-are both `topics` and neither the topics nor a document behind them changed meanwhile; changing the level never releases a waiting draft. Every send checks again, at that moment, that the
-contact is active, not blocked and not stopped, and the limits below.
+An automatic reply must still match the contact revision it was drafted under. Changes to the level, instance, topics,
+shared copies, or block state raise the revision. Stopping or resuming Contacts raises it for every contact. A queued
+automatic reply whose revision has changed returns to waiting if it has yet to be sealed. The server polls the mailbox
+before sealing, checks the revision again at sealing, and sends immediately. A reply shown as **Sending** that is
+already sealed cannot be recalled.
 
 Limits per contact: 20 messages a day each way (`SHAFT_CONTACTS_PER_DAY`, the server's local day), 10 automatic replies in
 a row without an operator's press or text (`SHAFT_CONTACTS_AUTO_RUN`), and `SHAFT_CONTACTS_DAILY_USD` (1) a day for the

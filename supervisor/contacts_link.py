@@ -649,6 +649,12 @@ class ContactsLink:
                            (time.time(), row["handle"], pending["seq"]))
                 db.execute("DELETE FROM outgoing WHERE handle = ? AND seq = ?", (row["handle"], pending["seq"]))
 
+    def _send_queued(self, channel):
+        with self._db() as db:
+            row = self._row(db, channel)
+            self._active(row)
+            self._send_pending(db, row, load(row["pairing"]))
+
     def _store_batch(self, db, row, pairing, messages):
         peer = "b" if row["side"] == "a" else "a"
         received = rejected = 0

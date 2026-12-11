@@ -109,25 +109,45 @@ class Messages(MailboxCase):
         self.assertEqual(self.rows()[1]["state"], "received")
         self.assertEqual([m["body"] for m in self.peer.status(self.channel)["messages"]], [draft["text"]])
 
-    def test_stopped_blocked_and_changed_level_during_reader(self):
+    def test_stop_during_reader(self):
         self.connected(level="topics")
         self.incoming("Unit test")
 
         def change(*args, **kwargs):
-            self.request_json(f"/{self.ident}/edit", {"level": "approve"})
             self.request_json("/stop", {"stopped": True})
             return self.answer(*args, **kwargs)
 
         with patch.object(modelcall, "ask", side_effect=change):
             self.background()
         draft = self.rows()[1]
-        self.assertEqual(draft["state"], "waiting")
+        self.assertEqual((self.rows()[0]["state"], draft["state"]), ("drafted", "waiting"))
         self.message_action(draft, "approve", {"text": draft["text"]}, status=409)
         self.request_json("/stop", {"stopped": False})
         self.request_json(f"/{self.ident}/block", {})
         self.message_action(draft, "approve", {"text": draft["text"]}, status=409)
         self.assertEqual(self.rows()[1]["state"], "waiting")
         self.assertEqual(self.peer.status(self.channel)["messages"], [])
+
+    def test_authorisation_changes_during_reader_even_when_undone(self):
+        self.connected(level="topics")
+        contact = f"/{self.ident}"
+        for changes in (
+            [(contact + "/edit", {"level": "approve"}), (contact + "/edit", {"level": "topics"})],
+            [(contact + "/edit", {"instance": "another"})],
+            [(self.topic, {"on": False}), (self.topic, {"on": True})],
+            [(contact + "/block", {}), (contact + "/unblock", {})],
+            [("/stop", {"stopped": True}), ("/stop", {"stopped": False})],
+        ):
+            with self.subTest(changes=changes):
+                def change(*args, **kwargs):
+                    for route, fields in changes:
+                        self.request_json(route, fields)
+                    return self.answer(*args, **kwargs)
+
+                self.incoming("Ask after changing permissions")
+                with patch.object(modelcall, "ask", side_effect=change):
+                    self.background()
+                self.assertEqual(self.rows()[-1]["state"], "waiting")
 
     def test_hostile_model_output_secrets_and_invisible_characters(self):
         self.connected(level="topics")
@@ -219,6 +239,29 @@ class Messages(MailboxCase):
         self.assertEqual(self.model.call_count, 1)
         self.assertEqual((self.sup / "contacts" / "messages.db").stat().st_mode & 0o777, 0o600)
 
+    def test_automatic_reply_is_recovered_after_sealing(self):
+        self.connected(level="topics")
+        self.incoming("Once automatically")
+        self.background()
+        queue = ContactsLink._queue_text
+
+        def interrupt(link, *args, **kwargs):
+            queue(link, *args, **kwargs)
+            raise Interrupted
+
+        self.mailbox.seen.clear()
+        with patch.object(ContactsLink, "_queue_text", interrupt), self.assertRaises(Interrupted):
+            self.background()
+        self.assertEqual([method for method, path, _, _ in self.mailbox.seen if "/messages" in path], ["GET"])
+        self.assertEqual(contacts._link().status(self.channel)["pending"], 1)
+        self.assertEqual(self.rows()[-1]["state"], "sending")
+        self.request_json(self.topic, {"on": False})
+        self.background()
+        self.peer.sync(self.channel)
+        self.background()
+        self.assertEqual([r["body"] for r in self.peer.status(self.channel)["messages"]], [self.reply])
+        self.assertEqual([r["state"] for r in self.rows()], ["answered", "received"])
+
     def test_reader_claim_does_not_hold_other_locks_and_crashes_stop(self):
         self.connected()
         self.incoming("Ask once at a time")
@@ -280,7 +323,7 @@ class Messages(MailboxCase):
         other = "0123456789abcdef"
         with self.second_server(), contacts._store() as data:
             data["contacts"][other] = {**FIELDS, "topics": [TOPIC], "side": "accepted", "id": other, "mailbox": ORIGIN,
-                                       "handle": handle, "created_at": self.now, "level": "topics"}
+                                       "handle": handle, "created_at": self.now, "level": "topics", "revision": 0}
         with patch.object(store, "AUTO_RUN", run), patch.object(store, "PER_DAY", daily):
             self.send("Start")
             for _ in range(8):
@@ -336,6 +379,35 @@ class Messages(MailboxCase):
         prompt = json.loads(self.model.call_args.args[2][0]["content"])
         self.assertEqual(prompt["messages"], [{"from": "them", "text": "Current"}])
 
+    def test_reader_history_excludes_disabled_and_renamed_topic_replies(self):
+        self.connected(level="topics")
+        self.request_json(f"/{self.ident}/topics", {"name": "Still enabled", "note": "Still allowed"})
+        self.incoming("First peer text")
+        self.reply = "Former automatic reply"
+        self.background()
+        self.background()
+        self.request_json(f"/{self.ident}/edit", {"level": "approve"})
+        self.incoming("Second peer text")
+        self.reply = "Former approved draft"
+        self.background()
+        self.message_action(self.rows()[-1], "approve", {"text": self.reply})
+        self.send("Operator text")
+        self.background()
+        self.incoming("Both still allowed")
+        self.background()
+        prompt = json.loads(self.model.call_args.args[2][0]["content"])
+        self.assertEqual([m["text"] for m in prompt["messages"] if m["from"] == "us"],
+                         ["Former automatic reply", "Former approved draft", "Operator text"])
+        for edit in ({"on": False}, {"on": True, "name": "Renamed topic"}):
+            with self.subTest(edit=edit):
+                self.request_json(self.topic, edit)
+                self.incoming("Ask again")
+                self.background()
+                prompt = json.loads(self.model.call_args.args[2][0]["content"])
+                self.assertEqual([m["text"] for m in prompt["messages"] if m["from"] == "us"], ["Operator text"])
+                self.assertEqual([m["text"] for m in prompt["messages"] if m["from"] == "them"][:2],
+                                 ["First peer text", "Second peer text"])
+
     def test_topic_edited_during_the_call_waits_for_the_operator(self):
         self.connected(level="topics")
         self.incoming("Unit test")
@@ -370,6 +442,30 @@ class Messages(MailboxCase):
         self.background()
         self.assertEqual(self.rows()[-1]["state"], "sent")
 
+    def test_mailbox_outage_leaves_automatic_reply_unsealed(self):
+        self.connected(level="topics")
+        self.incoming("Ask before outage")
+        self.background()
+        self.assertEqual(self.rows()[-1]["state"], "sending")
+        self.down = True
+        self.background()
+        self.assertEqual(contacts._link().status(self.channel)["pending"], 0)
+        self.request_json(self.topic, {"on": False})
+        self.request_json(self.topic, {"on": True})
+        self.down = False
+        self.background(seconds=120)
+        self.peer.sync(self.channel)
+        self.assertEqual(self.rows()[-1]["state"], "waiting")
+        self.assertEqual(self.peer.status(self.channel)["messages"], [])
+
+        self.incoming("Ask after recovery")
+        self.background()
+        self.mailbox.seen.clear()
+        self.background()
+        self.assertEqual([method for method, path, _, _ in self.mailbox.seen if "/messages" in path], ["GET", "PUT"])
+        self.peer.sync(self.channel)
+        self.assertEqual([r["body"] for r in self.peer.status(self.channel)["messages"]], [self.reply])
+
     def test_only_on_topics_and_shared_copies_reach_any_read(self):
         self.connected()
         doc_root = self.instances / "example" / "notes/docs"
@@ -401,7 +497,7 @@ class Messages(MailboxCase):
         path.write_text("original")
         self.request_json(self.topic, {"documents": [{"path": "follow.md", "follow": True}]})
         view = self.topic + "/document?path=follow.md"
-        for value in (SERVER_KEY, OTHER_KEY, SHORT_KEY, "z" * 100_001):
+        for value in (SERVER_KEY, OTHER_KEY, self.admin["private"], "z" * 100_001):
             path.write_text(value)
             self.background()
             doc = self.request_json(view)
@@ -427,6 +523,34 @@ class Messages(MailboxCase):
         self.request_json(f"/{self.ident}/remove", {})
         self.assertNotIn("during call", (contacts._dir() / "operator.json").read_text())
 
+    def test_unfollowed_edit_during_reader_keeps_draft_eligible(self):
+        self.connected(level="topics")
+        path = self.instances / "example" / "notes/docs/static.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("shared version")
+        self.request_json(self.topic, {"documents": [{"path": "static.md"}]})
+        self.incoming("Ask about the shared version")
+
+        def edit(*args, **kwargs):
+            self.assertEqual(json.loads(args[2][0]["content"])["topics"][0]["documents"], ["shared version"])
+            path.write_text("edited on disk")
+            return self.answer(*args, **kwargs)
+
+        self.model.side_effect = edit
+        self.background()
+        self.background()
+        self.peer.sync(self.channel)
+        self.assertEqual([r["body"] for r in self.peer.status(self.channel)["messages"]], [self.reply])
+
+    def test_topics_and_messages_use_the_same_secret_values(self):
+        self.connected()
+        self.request_json(self.topic, {"note": SHORT_KEY})
+        self.send(SHORT_KEY, "short")
+        for value in (SERVER_KEY, OTHER_KEY, self.admin["private"]):
+            self.assertEqual(self.refusal(self.topic, {"note": value}), "The topic or document contains a credential.")
+            refusal = self.send(value, "secret", status=409)["error"]
+            self.assertEqual((refusal["code"], refusal["cleaned"]), ("secret", "[secret removed]"))
+
     def test_no_topics_and_unknown_topic_are_held(self):
         self.connected()
         self.request_json(self.topic, {"on": False})
@@ -440,6 +564,16 @@ class Messages(MailboxCase):
         self.incoming("Unknown topic")
         self.background()
         self.assertEqual(self.rows()[-1]["why"], "The reader found no topic for this message.")
+
+    def test_reader_request_limits_answer_scope_and_requires_an_answer_in_the_topic(self):
+        self.connected()
+        self.incoming("What was asked?")
+        self.background()
+        system = self.model.call_args.args[1]
+        for instruction in ("Answer only what was asked, in one to three sentences.",
+                            "Offer nothing further.", "Do not summarize the rest.",
+                            "Hold if the topic does not contain the answer"):
+            self.assertIn(instruction, system)
 
     def test_try_while_stopped_checks_budget_and_stores_no_message(self):
         self.connected()
@@ -463,6 +597,22 @@ class Messages(MailboxCase):
         self.assertEqual(self.model.call_count, 2)
         self.assertEqual(self.rows(), before)
         self.assertNotIn(MARK, (contacts._dir() / "usage.jsonl").read_text())
+
+    def test_try_uses_latest_followed_version_without_saving_it(self):
+        self.connected()
+        path = self.instances / "example" / "notes/docs/follow.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("stored")
+        self.request_json(self.topic, {"documents": [{"path": "follow.md", "follow": True}]})
+        path.write_text("latest")
+        self.reply = "Cleaned " + SERVER_KEY
+        result = self.request_json(f"/{self.ident}/try", {"text": "Try the latest version"})["trial"]
+        self.assertEqual(result, {"topic": TOPIC["name"], "text": "Cleaned [secret removed]",
+                                  "why": "The reader's draft was cleaned and needs review."})
+        prompt = json.loads(self.model.call_args.args[2][0]["content"])
+        self.assertEqual(prompt["topics"][0]["documents"], ["latest"])
+        copy = self.request_json(self.topic + "/document?path=follow.md")
+        self.assertEqual((copy["text"], copy["now"]), ("stored", "latest"))
 
     def test_sealing_holds_no_operator_lock(self):
         self.connected()

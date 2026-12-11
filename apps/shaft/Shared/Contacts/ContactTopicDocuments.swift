@@ -11,7 +11,7 @@ struct ContactTopicDocuments: View {
     @State private var choosing = false
 
     var body: some View {
-        Section("Documents") {
+        Section {
             ForEach($fields) { $document in
                 VStack(alignment: .leading, spacing: Design.Space.s8) {
                     Text(verbatim: document.path).font(.body.weight(.medium))
@@ -48,6 +48,8 @@ struct ContactTopicDocuments: View {
             if !isDemo {
                 Button("Choose Documents…") { choosing = true }.disabled(instance.isEmpty)
             }
+        } header: {
+            Text("Documents")
         } footer: {
             if !fields.isEmpty {
                 VStack(alignment: .leading, spacing: Design.Space.s4) {

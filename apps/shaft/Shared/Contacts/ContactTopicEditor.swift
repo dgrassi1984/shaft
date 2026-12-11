@@ -205,10 +205,8 @@ private struct ContactDocumentReview: View {
             shared = version
             // The review route can withhold the current text. Only use the docs route to confirm its SHA.
             if let text = version.now, version.state == .changed, !isDemo {
-                let latest = try await store.client.doc(instance, path: document.path)
-                if latest.text.utf8.elementsEqual(text.utf8) {
-                    current = latest
-                } else {
+                current = try await store.reviewedVersion(instance: instance, path: document.path, shown: text)
+                if current == nil {
                     error = String(localized: "The document changed while you were loading it. Reload both versions.")
                 }
             }

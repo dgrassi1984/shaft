@@ -236,7 +236,10 @@ addresses, connects to a checked address, verifies the mailbox's certificate, an
 compare the six-digit code before pairing becomes active.
 
 The tool-free reader gets fixed instructions, the enabled topics' notes and shared document copies, and up to 20
-exchanged messages. Its model provider receives that context. A hostile message can draw out an entire shared
+exchanged messages. Earlier reader replies appear in history only while their original topic is on and has the same
+name, even when the operator approved those replies. The model provider receives that context. An automatic reply
+must match the contact revision when the server seals it after a successful mailbox poll. A reply shown as
+**Sending** that is already sealed cannot be recalled. A hostile message can draw out an entire shared
 document. Follow also shares later versions, including what the instance writes there. A draft can be deceptive.
 The operator can pass one incoming message to the
 instance's inbox. It is labelled as an outsider's text and can still try to steer the instance. Passing a message does

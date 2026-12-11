@@ -55,6 +55,7 @@ class ContactAppCase(unittest.TestCase):
         (self.instances / "example" / "shaft").mkdir(parents=True)
         (self.instances / "example" / ".git").touch()
         self.enterContext(patch.object(core, "secrets_env", return_value={}))
+        self.enterContext(patch.object(core, "read_secrets", return_value={}))
         for obj, attr, value in (
             (core, "SUP_DIR", self.sup), (core, "INSTANCES", self.instances),
             (web, "SUP_DIR", self.sup), (web, "LOCAL", False),
@@ -103,7 +104,7 @@ class ContactAppCase(unittest.TestCase):
         channel = channel or b64(bytes.fromhex(ident).ljust(24, b"\0"))
         with contacts._store() as data:
             data["contacts"][ident] = {**FIELDS, "topics": [TOPIC], "id": ident, "side": side, "mailbox": ORIGIN,
-                                       "created_at": NOW, "blocked": blocked}
+                                       "created_at": NOW, "blocked": blocked, "level": "approve", "revision": 0}
         with contacts._link()._db() as db, db:
             db.execute("INSERT INTO channels(handle, channel, origin, side, state, reason, pairing) VALUES (?,?,?,?,?,?,?)",
                        (ident, channel, ORIGIN, "a" if side == "invited" else "b", state, reason, dump(pairing or {})))
@@ -284,8 +285,39 @@ class Routes(ContactAppCase):
         edited = self.request_json(f"/{ident}/edit", {"instance": "another"})["contact"]
         self.assertTrue(edited["topics"][0]["on"])
         self.assertFalse(edited["topics"][1]["on"])
-        self.request_json(route + "/remove", {})
+        self.assertEqual(edited["topics"][1]["documents"], [])
+        self.assertEqual(self.refusal(route + "/share", {"path": "plan.md", "sha": old_sha}),
+                         "This document is no longer shared on the topic.")
         self.assertNotIn("new plan", (contacts._dir() / "operator.json").read_text())
+
+    def test_share_cannot_restore_a_removed_path(self):
+        ident = self.seed("active")
+        path = self.write_doc("plan.md", "shared plan")
+        route = f"/{ident}/topics/{TOPIC['id']}"
+        self.request_json(route, {"documents": [{"path": "plan.md"}]})
+        path.write_text("reviewed plan")
+        self.request_json(route, {"documents": []})
+        self.assertEqual(self.refusal(route + "/share", {"path": "plan.md", "sha": docs.sha(path.read_bytes())}),
+                         "This document is no longer shared on the topic.")
+        self.assertEqual(self.request_json()["contacts"][0]["topics"][0]["documents"], [])
+
+    def test_shared_copy_limit_includes_disabled_topics_and_refreshes(self):
+        ident = self.seed("active")
+        base = f"/{ident}/topics"
+        path = self.write_doc("large.md", "x" * 150_000)
+        for name in ("One", "Two"):
+            result = self.request_json(base, {"name": name, "on": False,
+                                              "documents": [{"path": "large.md", "follow": True}]})
+        tid = result["contact"]["topics"][-1]["id"]
+        path.write_text("x" * 150_001)
+        self.assertIn("300,000", self.refusal(base, {"name": "Three", "on": False,
+                                                   "documents": [{"path": "large.md"}]}))
+        self.assertIn("300,000", self.refusal(f"{base}/{tid}/share",
+                                             {"path": "large.md", "sha": docs.sha(path.read_bytes())}))
+        self.request_json("/stop", {"stopped": True})
+        contacts._run_pass(interactive=False)
+        copy = self.request_json(f"{base}/{tid}/document?path=large.md")
+        self.assertEqual((copy["state"], len(copy["text"])), ("changed", 150_000))
 
     def test_topic_paths_and_limits(self):
         ident = self.seed("active")

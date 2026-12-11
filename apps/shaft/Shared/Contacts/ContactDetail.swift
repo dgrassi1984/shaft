@@ -62,6 +62,10 @@ struct ContactDetail: View {
                 .disabled(isDemo)
 
             Section {
+                if fields.instance != contact.instance, contact.topics.contains(where: { !$0.documents.isEmpty }) {
+                    Text("Changing the instance removes documents from their topics and turns those topics off.")
+                        .foregroundStyle(Color.textSecondary)
+                }
                 Button("Save Changes") {
                     Task {
                         if let answer = await store.apply({
@@ -73,10 +77,6 @@ struct ContactDetail: View {
                     }
                 }
                 .disabled(!fields.isValid || fields.trimmedName == contact.name && fields.instance == contact.instance)
-                if fields.instance != contact.instance, contact.topics.contains(where: { !$0.documents.isEmpty }) {
-                    Text("Changing the instance turns off topics that have documents.")
-                        .foregroundStyle(Color.textSecondary)
-                }
                 if contact.state == .active {
                     Button("Block…", role: .destructive) { confirmation = .block }
                 } else if contact.state == .blocked {
