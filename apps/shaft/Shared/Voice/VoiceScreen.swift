@@ -104,6 +104,9 @@ final class VoiceScreenModel {
         generation += 1
         let mine = generation
         phase = .checking
+        // Talking takes the composer's place and the microphone from dictating, from the choice of a voice on.
+        await FieldDictation.stopAny()
+        guard mine == generation, !closed else { return }
         if !inCar, !VoiceChoiceMemory.systemVoiceAccepted(instance: instance, language: language),
            let voices = await client.voices(instance, within: .seconds(3)) {
             guard mine == generation, !closed else { return }
