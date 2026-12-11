@@ -192,6 +192,25 @@ class Routes(ContactAppCase):
             row = self.request_json(f"/{ident}/block", {})["contact"]
         self.assertEqual(row["state"], "blocked")
 
+    def test_a_wal_under_recovery_does_not_fail_the_listing(self):
+        """v0.149.0: two readers opening the file together got SQLITE_BUSY_RECOVERY, an extended code, and a 500."""
+        ident = self.seed("active")
+        self.request_json()
+        busy = sqlite3.OperationalError("database is locked")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY_RECOVERY
+        connect, refused = sqlite3.connect, []
+
+        def open_database(database, *args, **kwargs):
+            if "links.db?mode=ro" in str(database):
+                refused.append(database)
+                raise busy
+            return connect(database, *args, **kwargs)
+
+        with patch.object(contacts.sqlite3, "connect", side_effect=open_database):
+            rows = self.request_json()["contacts"]
+        self.assertTrue(refused)
+        self.assertEqual([(row["id"], row["state"]) for row in rows], [(ident, "active")])
+
     def test_edit_block_stop_and_file_modes_through_cli(self):
         ident = self.seed("active")
         edited = self.request_json(f"/{ident}/edit", {"name": "New example label"})

@@ -130,17 +130,19 @@ def _link(guard=None, wait=0):
 
 
 def _snapshots():
-    """Read committed link state without its flock or a SQLite busy wait."""
+    """Read committed link state without its flock. Readers never wait for a writer in WAL: the short busy wait is for the
+    moment another process recovers or closes the WAL, when even a reader finds the file locked."""
     path = _dir() / "links.db"
     try:
-        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
             db.row_factory = sqlite3.Row
             return {row["handle"]: row for row in db.execute("SELECT handle, channel, state, reason, pairing FROM channels")}
     except sqlite3.OperationalError as exc:
         # A writer can be between creating the file and committing the schema, or checkpointing WAL.
         if not path.exists() or str(exc) == "no such table: channels":
             return {}
-        if exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        # The code is extended (SQLITE_BUSY_RECOVERY); its low byte is the primary one.
+        if exc.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             return None
         raise
 
