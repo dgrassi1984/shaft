@@ -292,12 +292,23 @@ def clip(meeting_id: str, label, index: int) -> bytes:
             pcm = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
         except (OSError, subprocess.CalledProcessError):
             raise meetings.Conflict("Could not read speaker clip.") from None
+        size = min(len(pcm), 10 * rate * 2)
+        pcm = pcm[:size - size % 2]
         if not pcm:
             raise meetings.Missing("No such speaker clip.")
+        # iPhone recordings can be too quiet to audition. Raise only the listening copy, to a peak of -1 dBFS.
+        sample_format = f"<{len(pcm) // 2}h"
+        samples = struct.unpack(sample_format, pcm)
+        peak = max(max(samples), -min(samples))
+        target = 29204
+        if 0 < peak < target:
+            gain = target / peak
+            # The largest magnitude after scaling is target, so even the extremes fit in int16.
+            pcm = struct.pack(sample_format, *(round(sample * gain) for sample in samples))
         output = io.BytesIO()
         with wave.open(output, "wb") as wav:
             wav.setparams((1, 2, rate, 0, "NONE", ""))
-            wav.writeframes(pcm[:10 * rate * 2])
+            wav.writeframes(pcm)
         return output.getvalue()
 
 

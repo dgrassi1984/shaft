@@ -28,11 +28,32 @@ public protocol ReadAloudSynth: AnyObject {
     func speak(_ utterances: [String], server: ServerSpeech, voice: AVSpeechSynthesisVoice?,
                onProgress: @escaping @MainActor () -> Void,
                onFinish: @escaping @MainActor () -> Void)
+    /// Play a WAV. Progress gives its duration once playback starts. Completion is false on playback failure.
+    func play(_ audio: Data, onProgress: @escaping @MainActor (TimeInterval) -> Void,
+              onFinish: @escaping @MainActor (Bool) -> Void)
     func stop()
 }
 
 @MainActor
 public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynthesizerDelegate {
+    /// A callback already queued when its player stops still carries that clip's identity.
+    private final class ClipDelegate: NSObject, AVAudioPlayerDelegate {
+        let id = UUID()
+        let complete: @MainActor @Sendable (UUID, Bool) -> Void
+
+        init(complete: @escaping @MainActor @Sendable (UUID, Bool) -> Void) {
+            self.complete = complete
+        }
+
+        nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+            Task { @MainActor [id, complete] in complete(id, flag) }
+        }
+
+        nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+            audioPlayerDidFinishPlaying(player, successfully: false)
+        }
+    }
+
     private let synthesizer = AVSpeechSynthesizer()
     private var pending: [AVSpeechUtterance] = []
     /// A reading in a voice of the server's: what plays it, and how many utterances it has left.
@@ -43,6 +64,9 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     public private(set) var serverFailed = false
     private var onProgress: (@MainActor () -> Void)?
     private var onFinish: (@MainActor () -> Void)?
+    private var clip: AVAudioPlayer?
+    private var clipDelegate: ClipDelegate?
+    private var onClipFinish: (@MainActor (Bool) -> Void)?
     #if os(iOS)
     private var ownsSession = false
     private var teardown: UUID?
@@ -68,6 +92,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         NotificationCenter.default.removeObserver(self)
         if ownsSession {
             synthesizer.stopSpeaking(at: .immediate)
+            clip?.stop()
             Self.deactivateSession { IOSAudioUse.shared.release(.readAloud) }
         }
     }
@@ -76,8 +101,12 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
         Task { @MainActor [weak self] in
-            guard let self, !self.pending.isEmpty || self.output != nil else { return }
-            self.stop()
+            guard let self else { return }
+            if self.clip != nil {                    // cut short by a call or an alarm: a failure only if never heard
+                self.finish(clipSucceeded: self.starting == nil)
+            } else if !self.pending.isEmpty || self.output != nil {
+                self.stop()
+            }
         }
     }
     #endif
@@ -95,6 +124,26 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             return utterance
         }
         pending = batch
+        start()
+    }
+
+    public func play(_ audio: Data, onProgress: @escaping @MainActor (TimeInterval) -> Void,
+                     onFinish: @escaping @MainActor (Bool) -> Void) {
+        stop()
+        onClipFinish = onFinish
+        guard let player = try? AVAudioPlayer(data: audio, fileTypeHint: "com.microsoft.waveform-audio") else {
+            finish(clipSucceeded: false)
+            return
+        }
+        let delegate = ClipDelegate { [weak self] id, succeeded in
+            guard let self, self.clipDelegate?.id == id else { return }
+            self.finish(clipSucceeded: succeeded)
+        }
+        clip = player
+        clipDelegate = delegate
+        player.delegate = delegate
+        let duration = player.duration
+        self.onProgress = { onProgress(duration) }
         start()
     }
 
@@ -126,6 +175,11 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     private var texts: [String] = []
 
     private func begin() {
+        if let clip {
+            guard clip.play() else { finish(clipSucceeded: false); return }
+            onProgress?()
+            return
+        }
         for utterance in pending { synthesizer.speak(utterance) }
         guard let output else { return }
         for (id, text) in texts.enumerated() {
@@ -141,7 +195,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
 
     private func start() {
         #if os(iOS)
-        guard ownsSession || IOSAudioUse.shared.claim(.readAloud) else { finish(); return }
+        guard ownsSession || IOSAudioUse.shared.claim(.readAloud) else { finish(clipSucceeded: false); return }
         ownsSession = true
         teardown = nil
         let reading = UUID()
@@ -167,7 +221,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     private func sessionReady(_ ready: Bool, for reading: UUID) {
         guard starting == reading else { return }
         starting = nil
-        guard ready else { finish(); return }
+        guard ready else { finish(clipSucceeded: false); return }
         begin()
     }
 
@@ -233,9 +287,13 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         finish()
     }
 
-    private func finish() {
+    private func finish(clipSucceeded: Bool = true) {
         pending.removeAll()
         texts.removeAll()
+        clip?.delegate = nil
+        clip?.stop()
+        clip = nil
+        clipDelegate = nil
         output?.stopAll()
         output = nil
         if let graph {           // stopping an engine can block
@@ -252,8 +310,11 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         deactivateSession()
         #endif
         let completion = onFinish
+        let clipCompletion = onClipFinish
         onFinish = nil
+        onClipFinish = nil
         completion?()
+        clipCompletion?(clipSucceeded)
     }
 }
 
@@ -276,6 +337,27 @@ public final class ReadAloudPlayer {
         self.synth = synth
         self.stallTimeout = stallTimeout
         stall = stallTimeout
+    }
+
+    public func toggle(id: String, audio: Data, onFailure: @escaping @MainActor () -> Void = {}) {
+        let wasPlaying = playing == id
+        stop()
+        guard !wasPlaying else { return }
+        let mine = generation
+        playing = id
+        stall = stallTimeout
+        armWatchdog(for: mine, onStall: onFailure)
+        synth.play(audio, onProgress: { [weak self] duration in
+            guard let self, self.generation == mine, self.playing == id else { return }
+            self.stall = duration + self.stallTimeout
+            self.armWatchdog(for: mine, onStall: onFailure)
+        }, onFinish: { [weak self] succeeded in
+            guard let self, self.generation == mine, self.playing == id else { return }
+            self.watchdog?.cancel()
+            self.watchdog = nil
+            self.playing = nil
+            if !succeeded { onFailure() }
+        })
     }
 
     /// Read `markdown` in `language` with the voice `voiceIdentifier`, its closest installed stand-in,
@@ -331,13 +413,14 @@ public final class ReadAloudPlayer {
         }
     }
 
-    /// (Re)start the stall countdown for reading `mine`: it stops the reading unless speech shows progress first.
-    private func armWatchdog(for mine: Int) {
+    /// (Re)start the stall countdown for `mine`: playback must make progress or finish before it expires.
+    private func armWatchdog(for mine: Int, onStall: (@MainActor () -> Void)? = nil) {
         watchdog?.cancel()
         watchdog = Task { [weak self, stall] in
             do { try await Task.sleep(for: .seconds(stall)) } catch { return }
             guard !Task.isCancelled, let self, self.generation == mine else { return }
             self.stop()
+            onStall?()
         }
     }
 
