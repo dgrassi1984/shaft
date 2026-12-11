@@ -16,7 +16,7 @@ from shaft import agent, live   # noqa: E402 — the fixture module puts templat
 if "llm_error" not in inspect.getsource(live):
     raise unittest.SkipTest("template/ predates #241 (live cycles keep their record on a model failure): merge it first")
 from shaft import __main__ as instance_main   # noqa: E402
-from shaft.llm import Client, LLMError, Truncated   # noqa: E402
+from shaft.llm import Client, LLMError, Reply, Truncated   # noqa: E402
 
 
 class LiveModelFailureTest(InstanceFixture, unittest.TestCase):
@@ -71,6 +71,38 @@ class LiveModelFailureTest(InstanceFixture, unittest.TestCase):
         import sys
         self.assertIn("live failed, its record saved: LLM call", sys.stderr.getvalue())
 
+    def test_bug197_a_failed_cycle_archives_only_the_sole_queue_item_with_a_confirmed_send(self):
+        queued = self.root / "inbox" / "20261116-060000-from-self.md"
+        original = ("From: example\nKind: queued from conversation\nConversation: api-example\n"
+                    "Date: 2026-11-16 06:00\nLeft: 3\n\nCheck the report.\n")
+        queued.write_text(original)
+        other = self.root / "inbox" / "20261116-060001-from-self.md"
+        other_text = original.replace("api-example", "api-other")
+        other.write_text(other_text)
+        ordinary = self.root / "inbox" / "20261116-060002-from-operator.md"
+        ordinary.write_text("Please check the other report.")
+        file = "20261116-060100-000000-from-example.md"
+        self.fake_broker(lambda name, **args: "delivered to the operator (note) as part of the thread «Example»; "
+                         f"message_file {file}; thread_ids web-example api-example")
+        client = self.hanging_model([
+            {"tool_calls": [("declare_intent", {"goal": "Check the report", "success_criterion": "Result sent",
+                                                "confidence": 60, "origin": "self"})]},
+            {"tool_calls": [("send_message", {"to": "operator", "conversation": "api-example", "text": "Result."})]},
+        ], hang_on=3)
+        with self.assertRaises(LLMError):
+            live.run(self.cfg, self.state, client)
+        episode = self.state.last_episode()
+        self.assertIn("delivered to the operator", next(t["result"] for t in episode["tools"]
+                                                        if t["tool"] == "send_message"))
+        self.assertFalse(queued.exists())
+        self.assertEqual((self.root / "memory" / "messages" / queued.name).read_text(), original)
+        self.assertEqual(other.read_text(), other_text)
+        self.assertEqual(ordinary.read_text(), "Please check the other report.")
+        self.assertEqual(episode["inbox_left"], [other.name])
+        self.assertEqual(episode["inbox_deferred"], [other.name, ordinary.name])
+        self.assertEqual(episode["queued_closed"], [
+            {"file": queued.name, "outcome": "answered", "how": f"send_message: {file}"}])
+
     def test_cut_off_answer_still_saves_nothing(self):
         """llm.py's rule stands: a reply cut off twice is no answer, and the caller saves nothing of it."""
         self.fake_broker(lambda name, **args: "ok")
@@ -78,6 +110,24 @@ class LiveModelFailureTest(InstanceFixture, unittest.TestCase):
         with self.assertRaises(Truncated):
             live.run(self.cfg, self.state, client)
         self.assertIsNone(self.state.last_episode())
+
+    def test_bug197_truncated_model_reply_after_confirmed_send_still_closes_the_queue(self):
+        queued = self.root / "inbox" / "example-from-self.md"
+        queued.write_text("Kind: queued from conversation\nConversation: api-example\n\nCheck the report.")
+        declare = {"goal": "Check the report", "success_criterion": "Result sent", "confidence": 60, "origin": "self"}
+        send = {"to": "operator", "conversation": "api-example", "text": "Result."}
+        client = mock.Mock()
+        client.complete.side_effect = [
+            Reply("", tool_calls=[{"id": "1", "name": "declare_intent", "arguments": json.dumps(declare)}]),
+            Reply("", tool_calls=[{"id": "2", "name": "send_message", "arguments": json.dumps(send)}]),
+            Truncated("cut off"),
+        ]
+        receipt = ("delivered to the operator (note) as part of the thread «Example»; their reply, if any, "
+                   "will arrive in your inbox; message_file 20261116-060100-000000-from-example.md")
+        with mock.patch.object(live.Toolbox, "_dispatch", return_value=receipt), self.assertRaises(Truncated):
+            live.run(self.cfg, self.state, client)
+        self.assertFalse(queued.exists())
+        self.assertEqual(self.state.last_episode()["queued_closed"][0]["file"], queued.name)
 
 
 if __name__ == "__main__":

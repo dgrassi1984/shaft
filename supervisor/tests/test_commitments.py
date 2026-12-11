@@ -103,6 +103,12 @@ class CommitmentsTest(unittest.TestCase):
         local = aware.astimezone().replace(tzinfo=None)
         self.assertEqual(agent.parse_due("today", aware), local.replace(hour=23, minute=59, second=59, microsecond=999999))
 
+    def test_bug197_invalid_and_overflowing_dates_are_ignored_by_both_parsers(self):
+        for module in (agent, supervisor):
+            for value in ("not a date", "0001-01-01T00:00:00+23:59"):
+                with self.subTest(module=module.__name__, value=value):
+                    self.assertIsNone(module._at(value))
+
     def test_I10_self_expires_at_due_plus_24_hours_in_both_folds(self):
         due = NOW + timedelta(hours=1)
         for recipient in ("self", "own", self.root.name):

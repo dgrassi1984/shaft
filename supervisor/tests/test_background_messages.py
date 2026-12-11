@@ -335,7 +335,7 @@ class CycleReadsItTest(unittest.TestCase):
         from shaft import live
         state = mock.Mock(root=f.root)
         text = live.inbox_text(live.read_inbox(state))
-        self.assertIn("You have 1 new message(s)", text)
+        self.assertIn("You have 1 inbox message(s)", text)
         self.assertIn("Via: the web UI, for your next cycle", text)
         self.assertIn("rework section 2", text)
 

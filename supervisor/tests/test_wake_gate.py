@@ -121,6 +121,27 @@ class FactsTest(unittest.TestCase):
             self.assertEqual(autonomy.wake_facts(self.name, since, NOW + TEN),
                              WakeFacts(unread=1, due="c1103-0001-3 due 12:05", results=1, overdue=1))
 
+    def test_bug197_queue_stays_unread_but_stops_waking_after_six_misses(self):
+        path = self.root / "inbox" / "a-from-self.md"
+        since = NOW - TEN
+        for kind, count, wakes in (("queued from conversation", 5, True), ("queued from conversation", 6, False),
+                                  ("note", 6, True)):
+            with self.subTest(kind=kind, count=count):
+                path.write_text(f"Kind: {kind}\nLeft: {count}\n\nCheck the report.\n")
+                facts = autonomy.wake_facts(self.name, since, NOW + TEN)
+                self.assertEqual(facts.unread, 1)
+                self.assertEqual(wake_gate(NOW, since, NOW + TEN, IDLE, lambda: facts)[0], wakes)
+                self.assertEqual(wake_gate(NOW + IDLE, since, NOW + IDLE + TEN, IDLE, lambda: facts)[0], True)
+                self.assertTrue(path.exists())
+
+    def test_bug197_unreadable_queue_headers_do_not_break_wake_gate(self):
+        (self.root / "inbox" / "example-from-self.md").write_text("Kind: queued from conversation\nLeft: 6\n\nWork")
+        for error in (PermissionError, OSError, core.UnsafePath):
+            with self.subTest(error=error), mock.patch.object(messages, "safe_read", side_effect=error):
+                facts = autonomy.wake_facts(self.name, NOW - TEN, NOW + TEN)
+                self.assertEqual((facts.unread, facts.queued_waiting), (1, 0))
+                self.assertTrue(wake_gate(NOW, NOW - TEN, NOW + TEN, IDLE, lambda: facts)[0])
+
     def test_housekeeping_output_waits_for_idle_wake_and_stays_unread(self):
         file = self.root / "inbox" / f"{jobs._stem(NOW, 'job grading_packet_refresh')}.md"
         file.write_text("refresh ready")

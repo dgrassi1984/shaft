@@ -165,7 +165,7 @@ class UnrecordedOrdersReachInstanceTest(unittest.TestCase):
         rest = "e voci incerte e senza mandare la mail al cliente adesso"
         # the transcript is "operator: " + content: keep exactly `rest` and what follows it
         with mock.patch.object(unrecorded, "TRANSCRIPT_CHARS", len(content) - content.index(rest)):
-            text, turns, quoted = unrecorded._transcript("ember", "talk-cut", at.isoformat())
+            text, turns, quoted, _ = unrecorded._transcript("ember", "talk-cut", at.isoformat())
             self.assertTrue(text.startswith(rest))
             self.fx.ask.return_value = {"orders": [{"words": rest, "recorded": False}]}
             self.assertEqual(unrecorded.run("ember", NOW), 1)
