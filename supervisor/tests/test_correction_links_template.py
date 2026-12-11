@@ -104,7 +104,8 @@ class CorrectionReopenTest(unittest.TestCase):
     def test_no_embedding_service_records_as_sent(self):
         self.record(RECAP, 0)
         self.embed.side_effect = RuntimeError("no embedding service")
-        new, result = self.record(RECAP_AGAIN, 1)
+        with mock.patch("threading.excepthook"):
+            new, result = self.record(RECAP_AGAIN, 1)
         self.assertIsNone(self.reopens(new))
         self.assertEqual(result, f"correction {new} recorded")
 

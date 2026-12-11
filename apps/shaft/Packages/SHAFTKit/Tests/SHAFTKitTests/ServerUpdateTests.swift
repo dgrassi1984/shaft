@@ -247,6 +247,17 @@ struct ServerUpdaterTests {
         #expect(updater.releasePage("v0.61.0").absoluteString == "https://github.com/example/shaft/releases/tag/v0.61.0")
     }
 
+    @Test func aNewerReleaseTakesPrecedenceOverAnUnfinishedDeploy() async {
+        // An unfinished deploy used to hide a newer release.
+        let shaft = ScriptedShaft([
+            ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.142.0","latest":"v0.146.0","incomplete":"v0.142.0","incomplete_step":"update"}"#),
+        ])
+        let updater = updater(shaft)
+        updater.checkForUpdate()
+        await updater.finished()
+        #expect(updater.check == .available(latest: "v0.146.0", current: "v0.142.0"))
+    }
+
     @Test func theCheckSaysUpToDateOrTheRealError() async {
         let shaft = ScriptedShaft([
             ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.61.0","latest":null,"template_tag":true}"#),
@@ -377,6 +388,108 @@ struct ServerUpdaterTests {
         #expect(updater.phase == .failed("the primary checkout has tracked changes: supervisor/core.py"))
         #expect(updater.rows.map(\.ok) == [false])
         #expect(updater.check == .available(latest: "v0.61.0", current: "v0.60.0"))   // still offered: Try again
+    }
+
+    @Test func tryingAgainDeploysTheReleaseThatCameOutMeanwhile() async {
+        // Try again used to deploy the stale offer.
+        let shaft = ScriptedShaft([
+            ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.141.0","latest":"v0.142.0"}"#),
+            ScriptedShaft.lines(1, row("update", ok: false, detail: "tests failed")),
+            ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.142.0","latest":"v0.146.0","incomplete":"v0.142.0","incomplete_step":"update"}"#),
+            ScriptedShaft.lines(0, row("verify")),
+        ])
+        let updater = updater(shaft)
+        updater.checkForUpdate()
+        await updater.finished()
+        updater.update()
+        await updater.finished()
+        #expect(updater.phase == .failed("tests failed"))
+        updater.update()
+        #expect(updater.isBusy)
+        await updater.finished()
+        #expect(shaft.calls == [
+            ["deploy", "--check", "--json"], ["deploy", "v0.142.0", "--json"],
+            ["deploy", "--check", "--json"], ["deploy", "v0.146.0", "--json"],
+        ])
+        #expect(updater.tag == "v0.146.0")
+        #expect(updater.phase == .done)
+    }
+
+    @Test func tryingAgainStillFinishesWhenOriginIsUnreachable() async {
+        // A failed check must leave the earlier release available to finish.
+        let shaft = ScriptedShaft([
+            ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.142.0","latest":null,"incomplete":"v0.142.0","incomplete_step":"update"}"#),
+            ScriptedShaft.lines(1, row("update", ok: false)),
+            ScriptedShaft.lines(1, #"{"ok":false,"error":"git ls-remote origin failed: could not resolve host"}"#),
+        ])
+        let updater = updater(shaft)
+        shaft.answers.append { args in
+            #expect(updater.check == .incomplete(tag: "v0.142.0", step: "update", current: "v0.142.0"))
+            return try ScriptedShaft.lines(0, row("verify"))(args)
+        }
+        updater.checkForUpdate()
+        await updater.finished()
+        updater.update()
+        await updater.finished()
+        updater.update()
+        await updater.finished()
+        #expect(shaft.calls == [
+            ["deploy", "--check", "--json"], ["deploy", "v0.142.0", "--json"],
+            ["deploy", "--check", "--json"], ["deploy", "v0.142.0", "--json"],
+        ])
+        #expect(updater.phase == .done)
+    }
+
+    @Test func tryingAgainWhenUpToDateStartsNothing() async {
+        // Try again used to deploy even if the server had already been updated.
+        let shaft = ScriptedShaft([
+            ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.141.0","latest":"v0.142.0"}"#),
+            ScriptedShaft.lines(1, row("update", ok: false)),
+            ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.146.0","latest":null}"#),
+        ])
+        let updater = updater(shaft)
+        var finished = 0
+        updater.onFinished = { finished += 1 }
+        updater.checkForUpdate()
+        await updater.finished()
+        updater.update()
+        await updater.finished()
+        updater.update()
+        await updater.finished()
+        #expect(shaft.calls == [
+            ["deploy", "--check", "--json"], ["deploy", "v0.142.0", "--json"], ["deploy", "--check", "--json"],
+        ])
+        #expect(updater.check == .upToDate(current: "v0.146.0"))
+        #expect(updater.phase == .done)
+        #expect(updater.tag == "v0.146.0")
+        #expect(finished == 1)                              // "needs a newer server" and What's new read it again
+        #expect(updater.rows.isEmpty)
+    }
+
+    @Test func stoppingDuringTheRetryCheckStartsNothing() async {
+        // A retry check that returns after stop must not start a deploy.
+        let shaft = ScriptedShaft([
+            ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.141.0","latest":"v0.142.0"}"#),
+            ScriptedShaft.lines(1, row("update", ok: false)),
+        ])
+        let updater = updater(shaft)
+        shaft.answers.append { args in
+            #expect(updater.isBusy)
+            updater.stop()
+            #expect(Task.isCancelled)
+            return try ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.142.0","latest":"v0.146.0"}"#)(args)
+        }
+        updater.checkForUpdate()
+        await updater.finished()
+        updater.update()
+        await updater.finished()
+        updater.update()
+        await updater.finished()
+        #expect(shaft.calls == [
+            ["deploy", "--check", "--json"], ["deploy", "v0.142.0", "--json"], ["deploy", "--check", "--json"],
+        ])
+        #expect(updater.check == .available(latest: "v0.142.0", current: "v0.141.0"))
+        #expect(updater.phase == .idle)
     }
 
     @Test func aServerThatNeverAnswersAgainIsSaid() async {

@@ -70,12 +70,11 @@ public struct VerifiedCheckout {
     }
 }
 
-/// Settings → Services → Update server (Mac): `shaft deploy --check --json` says whether a newer release is out (or a
-/// deploy was left unfinished), and `shaft deploy <tag> --json` moves this Mac's server onto it (docs/deploy.md), each
-/// step a row as it arrives. Both run as local processes in `checkout` with the installed server's Python
-/// (`Installer.shaft`), not through the API: the web service restarts under them. They are offered only when the
-/// paired server says it runs from that same checkout. The updater owns its work, so closing Settings never cuts a
-/// deploy halfway; `stop()` does.
+/// Settings → Server → Update server (Mac) offers a newer release first, or an unfinished deploy if there is none.
+/// Try again checks for a new offer and uses the earlier offer if the check fails. The check and deploy run in
+/// `checkout` with the installed server's Python (`Installer.shaft`). The paired server must confirm that checkout.
+/// If the server is down, a local check can offer to finish a deploy in the last confirmed checkout.
+/// Each deploy step appears as it arrives. Closing Settings leaves the work running. `stop()` cancels it.
 @MainActor
 @Observable
 public final class ServerUpdater {
@@ -83,13 +82,15 @@ public final class ServerUpdater {
         case idle
         case checking
         case upToDate(current: String)
+        /// A newer deployable release takes precedence over an unfinished deploy.
         case available(latest: String, current: String)
-        /// A deploy moved the server to `tag` but did not finish (`step` is the first it did not): Finish runs it again.
+        /// With no newer release offered, Finish retries `tag`. `step` is the first unfinished step.
         case incomplete(tag: String, step: String, current: String)
         /// The paired server runs from another checkout: it is updated from there, not by this app.
         case elsewhere(project: String)
         /// The paired server does not say which checkout it runs from: nothing is offered.
         case unverified
+        /// The check could not complete.
         case failed(String)
     }
 
@@ -183,55 +184,13 @@ public final class ServerUpdater {
         let generation = self.generation
         check = .checking
         task = Task { [weak self] in
-            guard let self else { return }
-            let located = await self.locate()
-            guard generation == self.generation else { return }
-            var local = false
-            switch located {
-            case .unreachable(let why):
-                // A deploy may have left the web service down. Only a checkout the server was seen to run from may be
-                // finished from here, and only an unfinished deploy: nothing new is offered unverified.
-                guard let seen = self.verified.load(), Self.same(seen, self.checkout.path) else {
-                    self.check = .failed(why + " This app has not seen the server run from \(self.checkout.path), so it "
-                                         + "offers no update until the server answers.")
-                    return
-                }
-                local = true
-            case .notSaid:
-                self.check = .unverified
-                return
-            case .project(let project):
-                guard Self.same(project, self.checkout.path) else {
-                    self.verified.save(nil)
-                    self.check = .elsewhere(project: project)
-                    return
-                }
-                self.verified.save(Installer.canonical(project) ?? project)
-            }
-            let answer: Check
-            do {
-                let r = try await self.run(["deploy", "--check"] + (local ? ["--local"] : []) + ["--json"], nil)
-                answer = Self.checked(r)
-            } catch {
-                guard generation == self.generation else { return }
-                self.check = Self.isCancellation(error) ? .idle : .failed(Self.message(error))
-                return
-            }
-            guard generation == self.generation else { return }
-            if local, case .incomplete = answer {
-                self.check = answer
-            } else if local, case .failed = answer {
-                self.check = answer
-            } else if local {
-                self.check = .failed("The server does not answer, and no unfinished update is left to finish here: "
-                                     + "it must answer before anything else is offered.")
-            } else {
-                self.check = answer
-            }
+            guard let self, let answer = await self.lookForUpdate(run: generation),
+                  generation == self.generation else { return }
+            self.check = answer
         }
     }
 
-    /// Deploy the release the check offered, or finish the one left unfinished (each step skips what is done).
+    /// Deploy the offered release. After a failure, check again before deploying.
     public func update() {
         guard !isBusy else { return }
         switch check {
@@ -254,17 +213,85 @@ public final class ServerUpdater {
 
     // MARK: -
 
+    private func lookForUpdate(run: Int) async -> Check? {
+        guard generation == run else { return nil }
+        let located = await locate()
+        guard generation == run else { return nil }
+        var local = false
+        switch located {
+        case .unreachable(let why):
+            // A deploy may have left the web service down. Use the last verified checkout for local recovery.
+            guard let seen = verified.load(), Self.same(seen, checkout.path) else {
+                return .failed(why + " This app has not seen the server run from \(checkout.path), so it "
+                               + "offers no update until the server answers.")
+            }
+            local = true
+        case .notSaid:
+            return .unverified
+        case .project(let project):
+            guard Self.same(project, checkout.path) else {
+                verified.save(nil)
+                return .elsewhere(project: project)
+            }
+            verified.save(Installer.canonical(project) ?? project)
+        }
+        let answer: Check
+        do {
+            let result = try await self.run(["deploy", "--check"] + (local ? ["--local"] : []) + ["--json"], nil)
+            answer = Self.checked(result)
+        } catch {
+            return Self.isCancellation(error) ? .idle : .failed(Self.message(error))
+        }
+        guard local else { return answer }
+        switch answer {
+        case .incomplete, .failed:
+            return answer
+        default:
+            return .failed("The server does not answer, and no unfinished update is left to finish here: "
+                           + "it must answer before anything else is offered.")
+        }
+    }
+
     private func start(_ tag: String, servicesOnly: Bool) {
+        let recheck = if case .failed = phase { true } else { false }
         generation &+= 1
         let run = generation
         self.tag = tag
         rows = servicesOnly ? rows.filter { $0.step != "services" && $0.step != "verify" } : []
         phase = .running
         reconnecting = false
-        task = Task { [weak self] in await self?.deploy(tag, servicesOnly: servicesOnly, run: run) }
+        task = Task { [weak self] in
+            guard let self else { return }
+            var target = tag
+            if recheck {
+                guard let answer = await self.lookForUpdate(run: run), self.generation == run else { return }
+                switch answer {
+                case .available(let offered, _), .incomplete(let offered, _, _):
+                    self.check = answer
+                    self.tag = offered
+                    target = offered
+                case .failed:
+                    // Keep the earlier offer. Resuming a deploy can work without origin.
+                    break
+                case .upToDate(let current):
+                    // Updated meanwhile: the screens that wait for the deploy to end read the server again.
+                    self.check = answer
+                    self.tag = current
+                    self.phase = .done
+                    await self.onFinished?()
+                    return
+                default:
+                    self.check = answer
+                    self.phase = .idle
+                    return
+                }
+            }
+            await self.deploy(target, servicesOnly: servicesOnly, run: run)
+        }
     }
 
     private func deploy(_ tag: String, servicesOnly: Bool, run: Int) async {
+        guard generation == run else { return }
         let (lines, sink) = AsyncStream.makeStream(of: String.self)
         let reader = Task { @MainActor [weak self] in
             var stray: [String] = []
@@ -363,10 +390,10 @@ public final class ServerUpdater {
             let said = r.said
             return .failed("shaft deploy --check failed (exit \(r.status))" + (said.isEmpty ? "." : ": \(said)"))
         }
+        if let latest = object["latest"] as? String { return .available(latest: latest, current: current) }
         if let tag = object["incomplete"] as? String {
             return .incomplete(tag: tag, step: object["incomplete_step"] as? String ?? "", current: current)
         }
-        if let latest = object["latest"] as? String { return .available(latest: latest, current: current) }
         return .upToDate(current: current)
     }
 

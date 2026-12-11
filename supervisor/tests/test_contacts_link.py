@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from supervisor import contacts_link, contacts_setup
+from supervisor import contacts_link, contacts_setup, pyenv
 from supervisor.contacts_link import ContactsError, ContactsLink, InvalidCrypto, RelayError, _plaintext
 from supervisor.contacts_wire import b64, dump, load, unb64
 from supervisor.tests.contacts_worker import keep_worker
@@ -20,6 +20,11 @@ def contacts_python():
     if named := os.environ.get("SHAFT_CONTACTS_PYTHON"):
         return Path(named)
     if not contacts_setup.python().is_file():
+        try:
+            pyenv.uv_binary()
+        except RuntimeError as e:
+            # A Mac app install keeps uv in .runtime, which a gate's tree lacks: an update from a terminal has none.
+            raise unittest.SkipTest(f"the encryption library needs uv: {e}") from None
         contacts_setup.setup()
     return contacts_setup.python()
 
