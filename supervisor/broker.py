@@ -265,6 +265,8 @@ SPECS = {
                           "every one. You can attach files from your folder; files sent to you arrive in your "
                           "attachments/ folder (the message says where). Non-urgent device notifications may wait "
                           "for a digest during quiet hours or after the daily push budget (the result says when). "
+                          "You can also open a new thread (a separate conversation in their sidebar) with the operator: "
+                          "pass new_thread. When they ask you to open a thread about something, do it. "
                           "A message to the operator is checked against his standing orders (record_order).",
                           {"to": S, "text": S,
                            "urgent": {"type": "boolean", "default": False,
@@ -298,7 +300,16 @@ SPECS = {
                                             "with read_thread first (refused otherwise), then write as the next turn "
                                             "of that conversation as it stands now — rephrase, shorten, or send "
                                             "nothing if it was settled there. An ended thread's answer goes to the "
-                                            "From feed, linked to it"}},
+                                            "From feed, linked to it"},
+                           "new_thread": {"type": "string", "description":
+                                          "for the operator: open a new thread with this title (one line, at most 80 "
+                                          "characters) and put this message in it as its first. Use it when they ask "
+                                          "for a thread, or for a separate topic that needs a conversation of its own; "
+                                          "a report or an answer is an ordinary message. They see only this text there, "
+                                          "so make it stand on its own: what the thread is about, what you know so far, "
+                                          "what you need from them. The result gives the thread's id, which card_pin and "
+                                          "a later send_message take as conversation. Not together with conversation. At "
+                                          "most 3 per run"}},
                           ["to", "text"]),
     "record_order": _spec("record_order", "Record a standing order: a decision that stays decided. The supervisor "
                           "holds it, not your memory: you are shown it in every run and conversation, and what you send "
@@ -889,6 +900,8 @@ SPECS["card_list"] = _spec(
     "one must have been read first, with read_thread).",
     {"conversation": S}, [])
 CARD_TOOLS = ("card_pin", "card_close", "card_list")
+NEW_THREADS_PER_RUN = 3
+NEW_THREADS_UNANSWERED = 5   # open threads an instance opened that the operator never wrote in: a cycle opens no more
 
 CALENDAR_WRITE_TOOLS = ("calendar_create", "calendar_move")
 for _tool in CALENDAR_WRITE_TOOLS:
@@ -1173,6 +1186,7 @@ class Broker:
         self.begun = False                      # the run asked for a model answer, or a tool but `record`, which only
                                                 # reads and which a sleep's preparation asks (runner._unbegun)
         self.counts: dict[str, int] = {}
+        self.threads_opened = 0                  # send_message's new_thread, this run
         self.thread_reads: dict[str, tuple[int, str]] = {}   # thread id -> what read_thread saw (web_chat.thread_mark)
         self.channel = None
         self.channel_down: str | None = None
@@ -1947,7 +1961,7 @@ class Broker:
 
     def _send_message(self, to: str, text: str, kind: str = "note", attachments: list | None = None,
                       urgent: bool = False, conversation: str = "", choices: dict | None = None, *,
-                      topic: str = "") -> str:
+                      topic: str = "", new_thread: str = "") -> str:
         from . import messages
         if choices is not None:
             from .questions import validate_choices
@@ -1964,6 +1978,13 @@ class Broker:
         conversation = conversation.strip()
         if conversation and to != "operator":
             raise ValueError("conversation is for a message to the operator")
+        if not isinstance(new_thread, str):
+            raise ValueError("new_thread must be text: the title of the thread to open")
+        new_thread = " ".join(new_thread.split())
+        if new_thread and to != "operator":
+            raise ValueError("new_thread is for a message to the operator")
+        if new_thread and conversation:
+            raise ValueError("give conversation (a thread that exists) or new_thread (a title), not both")
         if not text.strip():
             raise ValueError("empty message")
         if self.counts["send_message"] > 10:
@@ -1983,11 +2004,15 @@ class Broker:
                                    f"(limit {OPERATOR_DAILY_LIMIT}); keep it for tomorrow")
             stem = f"{stamp:%Y%m%d-%H%M%S-%f}-from-{self.name}"
             thread, re_, where = self._conversation_target(conversation)   # refused before anything is checked or sent
+            if new_thread:
+                self._new_thread_allowed(new_thread)
             check, checked = self._check_orders(text, f"{stem}.md", stamp)   # refused here when it goes against one
             if conversation:   # the orders check can take seconds: what the operator did in the thread meanwhile counts
                 thread, re_, where = self._conversation_target(conversation)
-            thread_ids = ""
-            if thread:
+            if new_thread:   # only now: a message refused by an order leaves no empty thread
+                thread, where = self._open_thread(new_thread), f" as the first message of the new thread «{new_thread}»"
+            thread_ids = f"; thread_ids {thread}" if new_thread else ""
+            if thread and not new_thread:
                 from . import web_chat
                 if chat := web_chat.load(thread):
                     talks = chat.get("talks") or []
@@ -2220,8 +2245,45 @@ class Broker:
                   "was settled there)")
         return cid, None, f" as part of the thread {named}"
 
+    def _own_thread(self) -> str | None:
+        """The web thread this run replies in; None in a cycle and in a conversation outside the web chat."""
+        from . import api, web_chat
+        talk = self.talk_id
+        return web_chat.thread_of_talk(self.name, talk) or (
+            api.web_thread_of_talk(self.name, talk) if talk and talk.startswith("api-") else None)
+
+    def _new_thread_allowed(self, title: str) -> None:
+        """Refuses a thread that would be clutter. In a conversation the operator is there and may have asked for it,
+        so only a cycle is held to NEW_THREADS_UNANSWERED. A replay is never compared with today's threads."""
+        from . import web_chat
+        if len(title) > 80:
+            raise ValueError("new_thread: a title is at most 80 characters")
+        if self.threads_opened >= NEW_THREADS_PER_RUN:
+            raise RuntimeError(f"at most {NEW_THREADS_PER_RUN} new threads per run")
+        if self.as_of is not None:
+            return
+        open_ = web_chat.threads(self.name)
+        if same := next((c for c in open_ if web_chat.title(c).casefold() == title.casefold()), None):
+            raise ValueError(f"a thread «{web_chat.title(same)}» is open already: read_thread(id='{same['id']}'), then "
+                             f"send_message with conversation='{same['id']}', or choose another title")
+        if not self.talk_id:
+            waiting = web_chat.unanswered(self.name, open_)
+            if len(waiting) >= NEW_THREADS_UNANSWERED:
+                raise RuntimeError(
+                    f"the operator has not written yet in {len(waiting)} threads you opened ("
+                    + ", ".join(f"«{web_chat.title(c)}»" for c in waiting)
+                    + "): send this as an ordinary message, or in the thread it belongs to")
+
+    def _open_thread(self, title: str) -> str:
+        """The new thread's id. It counts as read: there is nothing in it but what this run writes."""
+        from . import web_chat
+        chat = web_chat.open_by_instance(self.name, title, self._own_thread())
+        self.threads_opened += 1
+        self.thread_reads[chat["id"]] = web_chat.thread_mark(chat, [])
+        return chat["id"]
+
     def _card_target(self, conversation: str, writing: bool) -> str:
-        from . import api, pinned_cards, web_chat
+        from . import pinned_cards, web_chat
         if not isinstance(conversation, str):
             raise pinned_cards.Refused("conversation must name a web chat")
         if self.as_of is not None:
@@ -2229,9 +2291,7 @@ class Broker:
                 self._conversation_target(conversation)
                 return conversation
         else:
-            talk = self.talk_id
-            own = web_chat.thread_of_talk(self.name, talk) or (
-                api.web_thread_of_talk(self.name, talk) if talk and talk.startswith("api-") else None)
+            own = self._own_thread()
             if conversation:
                 cid, ended, _ = self._conversation_target(conversation, own_thread=own or "")
                 if ended and writing:
@@ -4779,6 +4839,11 @@ class ReplayBroker(Broker):
     def envelope(self) -> dict:
         """The instance's envelope at the replayed cycle's start, with this run's call count."""
         return self._operational_envelope(self.as_of)
+
+    def _open_thread(self, title: str) -> str:
+        self._tag("simulated: not opened")
+        self.threads_opened += 1
+        return f"web-{secrets.token_hex(8)}"
 
     def _card_pin(self, id, title, body, open="", conversation="", reopen=False) -> str:
         from . import pinned_cards
