@@ -7,10 +7,11 @@ import json
 import os
 import unittest
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest import mock
 
 from supervisor.tests.test_autonomy_gaps_template import InstanceFixture
-from shaft import clock, config, corrections, live, prompts, recovery, sleep, talk
+from shaft import clock, config, corrections, live, prompts, recovery, reflect, sleep, talk
 from shaft.llm import Reply
 from shaft.tools import Toolbox
 from supervisor import core, corrections as correction_alerts, metrics, panel
@@ -101,10 +102,73 @@ class ReplyFirstTest(InstanceFixture, unittest.TestCase):
         # one line, its header but To and its opening (review E2/C4: the inbox was pasted whole), and the handle
         shown = captured[0][1]["content"]
         self.assertIn(live.inbox_line(inbox[0][0], body), shown)
-        self.assertIn("read_file inbox/<file> shows one whole", shown)
+        self.assertIn("read_file inbox/<file> shows any message whole", shown)
+        self.assertIn("Queued work stays in your inbox until you close it", body)
+        [(name, waiting)] = live.read_inbox(self.state)
+        self.assertIn("Left: 1", waiting)
+        self.assertEqual(self.state.last_episode()["inbox_left"], [name])
         for text in (f"From: {self.cfg.NAME}", "Kind: queued from conversation", "Date: 2026-10-28 14:05",
                      "Finish the orchard survey", "Why: Reply first"):
             self.assertIn(text, shown.split("\n\n## ", 1)[0])
+
+    def test_bug197_reading_a_queued_file_in_chat_does_not_archive_it(self):
+        self.respond([Reply("", tool_calls=[tool("queue_for_next_cycle", {
+            "task": "Check the report.", "why": "It takes longer."})]), Reply("Queued.")])
+        [(name, text)] = live.read_inbox(self.state)
+        talk.archive_read_inbox(self.state, [{"tool": "read_file", "args": json.dumps({"path": f"inbox/{name}"}),
+                                             "result": text}])
+        self.assertEqual(live.read_inbox(self.state), [(name, text)])
+
+    def test_bug197_queue_is_invisible_to_a_cycle_until_the_complete_file_is_published(self):
+        replace = os.replace
+        published = []
+
+        def check_replace(src, dest):
+            if Path(dest).parent == self.root.resolve() / "inbox":
+                self.assertEqual(live.read_inbox(self.state), [])
+                self.assertTrue(live.is_queued(Path(dest).name, Path(src).read_text()))
+                published.append(Path(dest).name)
+            return replace(src, dest)
+
+        with mock.patch.object(os, "replace", side_effect=check_replace):
+            self.respond([Reply("", tool_calls=[tool("queue_for_next_cycle", {
+                "task": "Check the report.", "why": "It takes longer."})]), Reply("Queued.")])
+        [(name, _)] = live.read_inbox(self.state)
+        self.assertEqual(published, [name])
+
+    def test_bug197_chat_skips_inbox_file_removed_after_whole_read_check(self):
+        path = self.root / "inbox" / "example.md"
+        path.write_text("A note.")
+
+        def removed_after_check(state, entries):
+            names = live.read_whole(state, entries)
+            self.assertEqual(names, [path.name])
+            path.unlink()
+            return names
+
+        with mock.patch.object(talk, "read_whole", side_effect=removed_after_check):
+            talk.archive_read_inbox(self.state, [{"tool": "read_file", "result": "A note.",
+                                                "args": json.dumps({"path": f"inbox/{path.name}"})}])
+        self.assertFalse((self.root / "memory" / "messages" / path.name).exists())
+
+    @mock.patch.object(sleep, "entry_problems", return_value=[])
+    def test_bug197_other_runs_leave_queued_work_for_live_cycles(self, _check):
+        queued = self.root / "inbox" / "20261028-140500-from-self.md"
+        text = "Kind: queued from conversation\nConversation: api-example\nLeft: 2\n\nCheck the report.\n"
+        queued.write_text(text)
+        for role, content in (("user", "Check the report."), ("assistant", "I will check it.")):
+            self.state.append_episode({"kind": "talk", "talk_id": "api-example", "role": role,
+                                       "content": content, "ts": NOW.isoformat()})
+        client = mock.Mock()
+        client.stream.return_value = Reply("The operator asked for the report.")
+        self.assertEqual(recovery.run(self.cfg, self.state, client), 1)
+        client.complete.side_effect = [Reply("", tool_calls=[tool("read_file", {"path": f"inbox/{queued.name}"})]),
+                                       Reply("Consolidated notes.")]
+        sleep.run(self.cfg, self.state, client)
+        client.complete.side_effect = None
+        client.complete.return_value = Reply("A reflection.")
+        reflect.run(self.cfg, self.state, client)
+        self.assertEqual(live.read_inbox(self.state), [(queued.name, text)])
 
     def test_queued_work_names_its_conversation_so_the_cycle_answers_there(self):
         """The 2026-11-10 case: a queued verdict was answered in the From feed, blind to the conversation. The note

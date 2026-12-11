@@ -109,6 +109,22 @@ class ReconstructTest(Fixture):
         self.assertEqual((dest / "shaft" / "live.py").read_bytes(), code["shaft/live.py"])
         self.assertFalse((dest / "logs").exists())
 
+    def test_bug197_replay_restores_the_original_queue_headers_without_touching_live_files(self):
+        queue = "20261010-095900-from-self.md"
+        original = "Kind: queued from conversation\nLeft: 2\n\nCheck the report.\n"
+        live = self.root / "inbox" / queue
+        live.parent.mkdir(exist_ok=True)
+        live.write_text(original.replace("Left: 2", "Left: 6"))
+        ep = {**self.ep, "inbox": [*self.ep["inbox"], queue], "inbox_left": [queue],
+              "inbox_queued": {queue: original}}
+        st = trial.state_of(self.project, NAME, ep)
+        dest = Path(self.enterContext(tempfile.TemporaryDirectory())) / NAME
+        trial.reconstruct(self.project, NAME, st, trial.committed_code(self.project, NAME), dest)
+        self.assertEqual((dest / "inbox" / queue).read_text(), original)
+        self.assertIn("Left: 2", trial.state_context(self.project, NAME, st))
+        (dest / "inbox" / queue).unlink()
+        self.assertIn("Left: 6", live.read_text())
+
     def test_the_copy_keeps_the_memory_index_in_either_format(self):
         """Bug: the template's memory search moved its vectors to .tmp/memory-index.bin and deletes the
         JSON once migrated; the trial copy carried only the JSON, so a replay of an updated instance embedded its whole

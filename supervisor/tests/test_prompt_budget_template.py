@@ -89,8 +89,7 @@ class InboxTest(Fixture, unittest.TestCase):
         self.assertTrue(rows[0].startswith("- inbox/20261103-095000-000000-from-operator.md — From: operator"))
         self.assertEqual(rows[1], "Please check row 7 " + "y" * 900)   # the operator's message whole, never a line
         self.assertNotIn("To: wisp", text)
-        self.assertIn("You have 15 new message(s): the operator's whole, the others one line each; read_file inbox/<file> "
-                      "shows one whole.", text)
+        self.assertIn("You have 15 inbox message(s). read_file inbox/<file> shows any message whole.", text)
         self.assertRegex(rows[-1], r"^- … and \d+ more message\(s\), past my inbox budget of 4000 characters: "
                                    r"list_files inbox names them; they stay in my inbox until a cycle shows them or "
                                    r"I read one whole\.$")
@@ -162,6 +161,180 @@ class InboxTest(Fixture, unittest.TestCase):
         inbox = user[0]["text"].split("\n\n## ", 1)[0]
         self.assertIn("[1 image(s) attached]", inbox)
         self.assertNotIn("w" * 300, inbox)
+
+    def test_bug198_event_preparation_follows_chat_work_and_keeps_the_request(self):
+        event = "20261103-090000-000000-from-supervisor-events.md"
+        operator = "20261103-090000-000000-from-operator.md"
+        names = ["watch.md", event, "c-from-self.md", operator]
+        self.message(names[0], "watcher", "A watcher result", Kind="note")
+        self.message(names[1], "supervisor (event preparation)",
+                     "Calendar context " * 22 + "Prepare the brief in the thread." + " Details" * 400,
+                     **{"Event-Start": "2026-11-03T11:00:00+01:00"})
+        self.message(names[2], "example", "Queued task", Kind="queued from conversation")
+        self.message(names[3], "operator", "Operator note", Kind="message")
+        view, shown = live.inbox_view(live.read_inbox(self.state), 300)
+        self.assertEqual(shown, names[:0:-1])
+        self.assertIn("Prepare the brief in the thread.", view)
+        self.assertIn("read_file inbox/<file>", view)
+        self.assertNotIn(" Details" * 400, view)
+        self.assertTrue((self.root / "inbox" / names[0]).exists())
+        self.assertFalse(live.commitments.operator_inbox(event))
+        self.assertTrue(live.commitments.operator_inbox(operator))
+        self.assertTrue(live.surprises.draw(1, True, [event], "fixed")["drawn"])
+        self.assertEqual(live.surprises.draw(1, True, [operator], "fixed")["skipped_for"], "operator_message")
+
+
+class QueuedInboxTest(Fixture, unittest.TestCase):
+    ONE = "20261103-090000-000000-from-self.md"
+    TWO = "20261103-090100-000000-from-self.md"
+    CONV = "api-example"
+    SENT = ("delivered to the operator (note) as part of the thread «Example»; their reply, if any, "
+            "will arrive in your inbox; message_file 20261103-100000-000000-from-wisp.md")
+
+    def queue(self, name=ONE, *, left="", kind="queued from conversation", conv=CONV, date="2026-11-03 09:00"):
+        path = self.root / "inbox" / name
+        path.write_text(f"From: example\nKind: {kind}\nDate: {date}\n"
+                        f"Conversation: {conv} — answer in it\n{left}\n"
+                        + ("\n" if left else "") + "Check the report.\n\nKeep this body.\n")
+        return path
+
+    def send(self, result, conv=CONV, finish=None):
+        with mock.patch.object(Toolbox, "_dispatch", return_value=result):
+            self.live([{"tool_calls": [("declare_intent", DECLARE)]}, {"tool_calls": [
+                ("send_message", {"to": "operator", "text": "The result", "conversation": conv})]},
+                {"tool_calls": [("finish_cycle", finish)]} if finish else {"content": "Done."}])
+        return self.state.last_episode()["queued_closed"]
+
+    def test_bug197_listing_or_reading_the_queue_does_not_close_it(self):
+        path = self.queue(left="Left: 2")
+        initial = path.read_text()
+        ordinary = self.queue(self.TWO, kind="note", left="Left: 9")
+        self.cfg.values["INBOX_CHARS"] = 1
+        fake = self.live([{"tool_calls": [("declare_intent", DECLARE)]},
+                          {"tool_calls": [("read_file", {"path": "inbox/" + path.name})]},
+                          {"tool_calls": [("finish_cycle", FINISH)]}])
+        self.assertIn("left by 2 cycles: answer it, or close it in finish_cycle's queued",
+                      fake.requests[0]["messages"][1]["content"])
+        self.assertEqual(path.read_text(), initial.replace("Left: 2", "Left: 3"))
+        episode = self.state.last_episode()
+        self.assertEqual(episode["inbox"], [path.name, ordinary.name])
+        self.assertEqual(episode["inbox_deferred"], [ordinary.name])
+        self.assertEqual(episode["inbox_left"], [path.name])
+        self.assertEqual(episode["queued_closed"], [])
+        self.assertEqual(episode["inbox_queued"], {path.name: initial})
+        self.live([{"content": "Nothing more this time."}])
+        self.assertEqual(path.read_text(), initial.replace("Left: 2", "Left: 4"))
+
+    def test_bug197_finish_retries_invalid_closures_and_requires_an_open_commitment(self):
+        path = self.queue()
+        (self.root / "memory" / "commitments.jsonl").write_text(json.dumps(
+            {"event": "made", "id": "c1103-0900-1", "at": "2026-11-03T09:00:00", "due": "2026-11-04",
+             "promise": "Check the report", "criterion": "Send the findings", "made_to": "operator",
+             "source": "cycle"}) + "\n")
+        good = {"file": "inbox/" + path.name, "outcome": "committed", "how": "Covered by c1103-0900-1."}
+        tries = [{**good, "file": "missing.md"}, {**good, "outcome": "ignored"}, {**good, "how": " "},
+                 {**good, "how": "Covered by c1103-0900-2."}, good]
+        self.live([{"tool_calls": [("finish_cycle", {**FINISH, "queued": [row]})]} for row in tries])
+        episode = self.state.last_episode()
+        self.assertEqual([call["result"].startswith("ERROR:") for call in episode["tools"]],
+                         [True, True, True, True, False])
+        self.assertFalse(path.exists())
+        self.assertTrue((self.root / "memory/messages" / path.name).exists())
+        self.assertEqual(episode["inbox_left"], [])
+        self.assertEqual(episode["queued_closed"], [{**good, "file": path.name}])
+
+    def test_bug197_only_a_successful_send_into_the_sole_conversation_closes_without_finish(self):
+        path = self.queue()
+        self.cfg.values["OUTCOME_CARDS"] = "off"   # a card holds the send after a failed one: it would not run here
+        for result, conv in (("ERROR: read the thread first", self.CONV), (self.SENT, "api-other"),
+                             (self.SENT.replace("as part of the thread", "in the From feed, linked to the thread"),
+                              self.CONV), (self.SENT, self.CONV)):
+            with self.subTest(result=result, conversation=conv):
+                with mock.patch.object(Toolbox, "_dispatch", return_value=result):
+                    self.live([{"tool_calls": [("declare_intent", DECLARE)]}, {"tool_calls": [
+                        ("send_message", {"to": "operator", "text": "The result", "conversation": conv})]},
+                        {"content": "Done."}])
+                closed = result == self.SENT and conv == self.CONV
+                self.assertEqual(path.exists(), not closed)
+                self.assertEqual([row["outcome"] for row in self.state.last_episode()["queued_closed"]],
+                                 ["answered"] if closed else [])
+
+    def test_bug197_one_send_cannot_close_two_queued_items_from_the_same_conversation(self):
+        one, two = self.queue(), self.queue(self.TWO)
+        with mock.patch.object(Toolbox, "_dispatch", return_value=self.SENT):
+            self.live([{"tool_calls": [("declare_intent", DECLARE)]}, {"tool_calls": [
+                ("send_message", {"to": "operator", "text": "The result", "conversation": self.CONV})]},
+                {"tool_calls": [("finish_cycle", FINISH)]}])
+        self.assertEqual(self.state.last_episode()["inbox_left"], [one.name, two.name])
+        self.assertEqual(self.state.last_episode()["queued_closed"], [])
+        self.assertIn("I already wrote in this conversation after its Date", live.inbox_text(live.read_inbox(self.state)))
+        self.assertTrue(all("Left: 1\n" in p.read_text() for p in (one, two)))
+
+    def test_bug197_repeat_topic_receipt_closes_only_an_in_thread_send(self):
+        path = self.queue()
+        receipt = self.SENT.replace("delivered to the operator (note)",
+                                    "delivered to the operator's inbox; no notification: you notified on topic "
+                                    "example at 09:00; next digest at 2026-11-03 11:00; sent as a note "
+                                    "with 1 attachment(s)")
+        self.assertEqual(self.send(receipt.replace("as part of the thread", "in the From feed, linked to the thread")), [])
+        self.assertTrue(path.exists())
+        self.assertEqual([row["outcome"] for row in self.send(receipt)], ["answered"])
+        self.assertFalse(path.exists())
+
+    def test_bug197_thread_aliases_close_one_item_and_count_all_talks(self):
+        cid = "web-example"
+        receipt = self.SENT + f"; thread_ids {cid} {self.CONV} api-other"
+        one, two = self.queue(), self.queue(self.TWO, conv="api-other")
+        self.assertEqual(self.send(receipt, cid), [])
+        self.assertTrue(one.exists() and two.exists())
+        two.unlink()
+        self.assertEqual([row["file"] for row in self.send(receipt, cid)], [one.name])
+        self.assertFalse(one.exists())
+        one = self.queue(conv=cid)
+        self.assertEqual([row["file"] for row in self.send(receipt)], [one.name])
+
+    def test_bug197_old_receipt_with_possible_aliases_can_still_close_explicitly(self):
+        one, two = self.queue(), self.queue(self.TWO, conv="web-example")
+        self.assertEqual(self.send(self.SENT), [])
+        close = {"file": one.name, "outcome": "answered", "how": "Sent the report."}
+        self.assertEqual(self.send(self.SENT, finish={**FINISH, "queued": [close]}), [close])
+        self.assertFalse(one.exists())
+        self.assertTrue(two.exists())
+
+    def test_bug197_replay_receipt_requires_explicit_closure(self):
+        path = self.queue()
+        receipt = self.SENT.replace("as part of the thread «Example»",
+                                    "to the conversation it names (a replay: not looked up)")
+        self.assertEqual(self.send(receipt), [])
+        self.assertTrue(path.exists())
+        close = {"file": path.name, "outcome": "answered", "how": "Sent the simulated reply."}
+        self.assertEqual(self.send(receipt, finish={**FINISH, "queued": [close]}), [close])
+        self.assertFalse(path.exists())
+
+    def test_bug197_invalid_queue_dates_do_not_abort_cycle_finalization(self):
+        one = self.queue(date="0001-01-01T00:00:00+23:59")
+        two = self.queue(self.TWO, date="not a date")
+        self.live([{"content": "Wait."}])
+        self.assertEqual(self.state.last_episode()["inbox_left"], [one.name, two.name])
+        for path in (one, two):
+            self.assertIn("Left: 1", path.read_text())
+
+    def test_bug197_read_thread_can_show_a_prior_reply_without_closing_the_queue(self):
+        path = self.queue()
+        with mock.patch.object(Toolbox, "_dispatch", return_value="wisp (2026-11-03T09:30:00): A progress update."):
+            self.live([{"tool_calls": [("declare_intent", DECLARE)]},
+                       {"tool_calls": [("read_thread", {"id": self.CONV})]}, {"content": "Wait."}])
+        self.assertIn("Conversation-Written: 2026-11-03T09:30:00", path.read_text())
+        self.assertEqual(self.state.last_episode()["inbox_left"], [path.name])
+
+    def test_bug197_explicit_outcomes_close_the_named_files(self):
+        files = [self.queue(name).name for name in (self.ONE, self.TWO, "c-from-self.md")]
+        closed = [{"file": name, "outcome": outcome, "how": detail}
+                  for name, outcome, detail in zip(files, ("answered", "settled", "dropped"),
+                                                   ("Sent the report.", "Resolved in a reply.", "Duplicate request."))]
+        self.live([{"tool_calls": [("finish_cycle", {**FINISH, "queued": closed})]}])
+        self.assertEqual(live.read_inbox(self.state), [])
+        self.assertEqual(self.state.last_episode()["queued_closed"], closed)
 
 
 class ContextOrderTest(Fixture, unittest.TestCase):
@@ -368,18 +541,59 @@ class GoalSlateTest(Fixture, unittest.TestCase):
         self.episode(2, "Tidy notes", finish={"next_action": {"action": "check the greenhouse log", "revise_if": "none"}})
         self.verdicts({"episode_ts": old, "reviewed_at": old, "criterion_met": "yes", "value": 4, "value_for": "operator"})
 
-    def test_g2_one_of_each_kind_in_order_with_the_judged_value(self):
+    def test_bug198_inbox_follows_the_lead_commitments_and_keeps_judged_value(self):
         self.records()
         text = slate.text(self.root, live.read_inbox(self.state), NOW)
         rows = [r for r in text.splitlines() if r.startswith("- [")]
         self.assertEqual([r.split(";")[0] for r in rows],
-                         ["- [inbox", "- [commitment", "- [project", "- [next action", "- [inbox"])
-        self.assertIn("origin operator, origin_ref inbox/20261103-090000-000000-from-operator.md", rows[0])
-        self.assertRegex(rows[0], r"was judged value 4/5$")
-        self.assertIn("project=p1101-0900-1] Orchard map: at risk: deadline; deadline 2026-11-04T09:00:00", rows[2])
-        self.assertIn("check the greenhouse log", rows[3])
+                         ["- [commitment", "- [inbox", "- [inbox", "- [project", "- [next action"])
+        self.assertIn("origin operator, origin_ref inbox/20261103-090000-000000-from-operator.md", rows[1])
+        self.assertRegex(rows[1], r"was judged value 4/5$")
+        self.assertIn("project=p1101-0900-1] Orchard map: at risk: deadline; deadline 2026-11-04T09:00:00", rows[3])
+        self.assertIn("check the greenhouse log", rows[4])
         self.assertNotRegex(text, r"\bmet\b|success|streak|rate")   # values only, never how often goals were met
         self.assertEqual(text, slate.text(self.root, live.read_inbox(self.state), NOW))   # deterministic
+
+    def test_bug198_two_overdue_operator_promises_lead_then_urgent_events_operator_and_oldest_queue(self):
+        promises = [{"id": f"c1101-0900-{i}", "made_to": "operator", "due": "2026-11-02T12:00:00", "promise": "act"}
+                    for i in range(1, 8)]
+        promises.insert(0, {**promises[0], "id": "c1101-0800-1", "made_to": "peer"})
+        inbox = [("a-from-supervisor-events.md", f"Event-Start: {(NOW - timedelta(seconds=1)).astimezone().isoformat()}"
+                  "\n\nPast event"),
+                 ("b-from-self.md", "Kind: queued from conversation\n\nOlder task"),
+                 ("c-from-self.md", "Kind: queued from conversation\n\nNewer task"),
+                 ("d-from-operator.md", "From: operator\n\nOperator request"),
+                 ("e-from-supervisor-events.md",
+                  f"Event-Start: {(NOW + timedelta(hours=2, seconds=-1)).astimezone().isoformat()}"
+                  "\n\nUrgent event"),
+                 ("f-from-supervisor-events.md", f"Event-Start: {(NOW + timedelta(hours=3)).astimezone().isoformat()}"
+                  "\n\nLater event"),
+                 ("0-from-watch.md", "From: watcher\n\nWatcher result")]
+        with mock.patch.object(slate.commitments, "overdue", return_value=promises):
+            rows, errors = slate.candidates(self.root, inbox[::-1], NOW)
+            self.assertEqual(len(rows), slate.MAX)
+            self.assertIn("a fixed order, not a ranking: I choose", slate.text(self.root, inbox, NOW))
+            with mock.patch.object(slate, "MAX", 20):
+                all_rows, _ = slate.candidates(self.root, inbox[::-1], NOW)
+        self.assertEqual(errors, [])
+        self.assertEqual([row[1].split()[-1] for row in rows], [
+            "c1101-0900-1", "c1101-0900-2", *(f"inbox/{inbox[i][0]}" for i in (4, 3, 1, 2))])
+        self.assertEqual([row[1].split()[-1] for row in all_rows[6:8]], [f"inbox/{inbox[0][0]}", "c1101-0800-1"])
+        self.assertLess(all_rows.index(next(r for r in all_rows if r[1].endswith(inbox[5][0]))),
+                        all_rows.index(next(r for r in all_rows if r[1].endswith(inbox[6][0]))))
+
+    def test_bug198_event_exactly_two_hours_away_does_not_lead(self):
+        event = ("a-from-supervisor-events.md", f"Event-Start: {(NOW + timedelta(hours=2)).isoformat()}\n\nPrepare")
+        task = ("b-from-self.md", "Kind: queued from conversation\n\nWaiting")
+        rows, _ = slate.candidates(self.root, [event, task], NOW)
+        self.assertEqual([row[1] for row in rows], [f"origin_ref inbox/{task[0]}", f"origin_ref inbox/{event[0]}"])
+
+    def test_bug198_watcher_notices_never_push_the_other_kinds_off_the_slate(self):
+        inbox = [(f"{i}-from-watch.md", f"From: watcher\n\nlog {i}") for i in range(9)]
+        with mock.patch.object(slate, "_projects", return_value=[("project=p1", "at risk")]), \
+                mock.patch.object(slate, "_next_action", return_value=[("from my cycle", "finish it")]):
+            rows, _ = slate.candidates(self.root, inbox, NOW)
+        self.assertEqual([row[0] for row in rows][:3], ["inbox", "project", "next action"])
 
     def test_at_most_six_and_the_live_prompt_shows_it_before_step_one(self):
         self.records()

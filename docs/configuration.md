@@ -331,7 +331,8 @@ The two conversation controls do not spend the calls budget. Work expected to ex
 An operator request to take your time means queue the full task for the next cycle and reply briefly. When either budget
 is used, the next model call is offered only `queue_for_next_cycle` and must answer with its next steps. A running
 call finishes normally. Set either knob to 0 to disable that budget.
-`queue_for_next_cycle(task, why)` puts unfinished work in the instance's own inbox for its next live cycle.
+`queue_for_next_cycle(task, why)` puts unfinished work in the instance's own inbox, where it stays until a live
+cycle closes it.
 `CRITERION_CHARS` limits `declare_intent.success_criterion` in characters. An overlong criterion is refused
 with its length, the limit and how many characters to cut, asking for the deliverable's check rather than ritual
 clauses, and ends with the draft so the instance can trim it in one retry (review I8; never trimmed silently).
@@ -457,14 +458,16 @@ corrections, stats and the time, so a prompt cache keeps the longest prefix it c
 
 ### Inbox budget
 
-`INBOX_CHARS` (default 4,000; 0 = no limit) bounds a live cycle's inbox: the operator's messages whole and first (never cut), every other message as one line
-and then by time, with its header but `To` (`Trust` cut at 300 characters, other values at 100, the header at 600
-together) and the first 200 characters of its body; `read_file inbox/<file>` shows one whole. The budget keeps 200
-characters for the line that counts the messages past it (`list_files inbox` names them). Only the messages listed,
-and any the cycle read whole with `read_file`, are archived to `memory/messages/` and named under **Messages read**;
-the rest stay in the inbox for a later cycle, are named under **Left in my inbox** in the journal and in the episode's
-`inbox_deferred` (its `inbox` still lists every message found at the start, which a trial replay restores). Retrieval
-reads every message whole; attached images and the goal slate come from the listed ones.
+`INBOX_CHARS` (default 4,000, or 0 for no limit) bounds ordinary messages in a live cycle's inbox. The prompt always
+shows the operator's messages whole, then a line per queued task, then a preview of each event preparation.
+Other messages appear by time on one line each, with their header except `To` and the first 200 characters of the body.
+The budget reserves 200 characters to report omitted messages. `list_files inbox` names them and
+`read_file inbox/<file>` reads any message whole. Attached images and the goal slate come from the listed messages.
+
+A successful cycle archives ordinary messages it listed or read whole to `memory/messages/`. Queued work stays in
+the inbox until it closes. The episode lists all starting file names in `inbox`, messages the cycle did not handle
+as read in `inbox_deferred`, and the queue's open and closed items in `inbox_left` and `queued_closed`.
+Trial replay restores the starting inbox, including the queued files as they were shown at the start.
 
 ### Tool result retention
 
@@ -476,12 +479,13 @@ ledger's file writes are cut from their oldest end at 800 characters, each one l
 
 ### Goal selection and error feedback
 
-`GOAL_SLATE` (on, off) shows a live cycle, before `declare_intent`, up to six candidate goals from the instance's own
-records: inbox messages (the operator's first), overdue commitments, projects at risk or past a boundary, its last live
-cycle's `next_action`, its top open surprise and its open improvement items (`memory/improvements.jsonl`) — one of each
-kind first, in that order, then the rest; in idle time (inbox empty, no commitment overdue) up to three improvement
-items lead, under a heading that says nothing for the operator is due — each with the
-judged value of the newest similar earlier goal (word overlap at least 0.2) that has one. In a trial replay whose
+`GOAL_SLATE` (on, off) shows up to six candidate goals before `declare_intent`. Up to two overdue commitments to the
+operator lead. Then come preparations for events starting within two hours, operator messages and queued tasks oldest
+first. The remaining candidates include the rest of the inbox (other event preparations first), overdue commitments,
+projects at risk or past a boundary, the last live cycle's `next_action`, the top open surprise and open improvement
+items. The slate offers one of each remaining kind before adding more of any kind. In idle time
+(inbox empty, no commitment overdue), up to three open improvement items lead. Each candidate shows the judged
+value of the newest similar earlier goal (word overlap at least 0.2) that has one. In a trial replay whose
 monitor probe removes or replaces the open surprises (`x_probes`), the slate's surprise follows that arm. The model still chooses;
 how often similar goals were met is never shown, since declare_intent's base rate is what the confirm step measures.
 `FIRST_ERROR` (on, off) adds to `declare_intent`'s result at most two lines: the judge's `first_error` on the newest

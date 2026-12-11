@@ -370,6 +370,7 @@ class WakeFacts:
     error: str = ""         # what could not be read: the wake goes ahead, saying so
     overdue: int = 0        # unsettled promises already due when the last cycle began
     standing: str = ""      # a project past a boundary, or an operator order a day old with no result (wakereasons.py)
+    queued_waiting: int = 0  # unread queued work that has already had six chances to wake the instance
 
 
 def wake_gate(now: datetime, since: datetime | None, until: datetime, idle_after: timedelta, facts) -> tuple[bool, str]:
@@ -384,8 +385,8 @@ def wake_gate(now: datetime, since: datetime | None, until: datetime, idle_after
     f = facts()
     if f.error:
         return True, f"what it has to do could not be read ({f.error})"
-    if f.unread:
-        return True, f"{f.unread} unread message(s) in its inbox"
+    if wakeable := f.unread - f.queued_waiting:
+        return True, f"{wakeable} unread message(s) in its inbox"
     if f.due:
         return True, f"commitment {f.due}"
     if f.results:
@@ -393,7 +394,8 @@ def wake_gate(now: datetime, since: datetime | None, until: datetime, idle_after
     if f.standing:
         return True, f.standing
     due_text = f"none newly due; {f.overdue} overdue" if f.overdue else f"no commitment due before {until:%H:%M}"
-    return False, (f"{NOTHING_TO_DO}: inbox empty, {due_text}, no job result since its "
+    inbox_text = f"{f.queued_waiting} queued message(s) still waiting" if f.queued_waiting else "inbox empty"
+    return False, (f"{NOTHING_TO_DO}: {inbox_text}, {due_text}, no job result since its "
                    f"last cycle at {since:%H:%M}; it wakes anyway after {int(idle_after.total_seconds() // 60)} min "
                    f"without a cycle")
 
@@ -431,12 +433,14 @@ def decide_wakes(now: datetime, st: dict, names: list[str], interval_of, awake_o
 def wake_facts(name: str, since: datetime | None, until: datetime) -> WakeFacts:
     """The facts wake_gate reads, from the supervisor's own records and the instance's inbox listing; no model. A
     watch result (watch.py) is an inbox message. Never raises: what fails is the facts' `error`."""
-    from . import commitments, jobs
+    from . import commitments, jobs, messages
     try:
         now = datetime.now()
         quiet = jobs.quiet_jobs(name)
-        unread = sum(n.endswith(".md") and jobs.inbox_can_wake(name, n, quiet)
-                     for n in list_beneath(INSTANCES / name, "inbox"))
+        root = INSTANCES / name
+        unread = [n for n in list_beneath(root, "inbox") if n.endswith(".md") and jobs.inbox_can_wake(name, n, quiet)]
+        waiting = sum(int(left) >= 6 for n in unread
+                      if re.fullmatch(r"[0-9]{1,18}", left := messages.queued_headers(root, n).get("Left", "")))
         due = commitments.coming_due(name, since, until)
         reminders = commitments.overdue_reminders(name, since, now)
         overdue = sum(i["status"] in ("open", "overdue") and (at := commitments._at(i["due"])) is not None
@@ -453,7 +457,8 @@ def wake_facts(name: str, since: datetime | None, until: datetime) -> WakeFacts:
         standing = wakereasons.due(name, now)[1]
     except (Exception, SystemExit) as e:
         log(f"{name}: standing wake reasons could not be read: {type(e).__name__}: {e}")
-    return WakeFacts(unread=unread, results=results, due=reason, overdue=overdue, standing=standing)
+    return WakeFacts(unread=len(unread), results=results, due=reason, overdue=overdue, standing=standing,
+                     queued_waiting=waiting)
 
 
 def event_wake(name: str, why: str, from_instance: bool = False) -> None:

@@ -306,8 +306,11 @@ def state_of(project: Path, name: str, ep: dict, starts: list[str] | None = None
     if not commit:
         return None
     goal = ((ep.get("intent") or {}).get("goal") or "")[:200]
-    return {"ts": ep["ts"], "t0": t0.isoformat(timespec="seconds"), "start_commit": commit,
-            "inbox": list(ep.get("inbox") or []), "original_goal": goal}
+    state = {"ts": ep["ts"], "t0": t0.isoformat(timespec="seconds"), "start_commit": commit,
+             "inbox": list(ep.get("inbox") or []), "original_goal": goal}
+    if ep.get("inbox_queued"):
+        state["inbox_queued"] = ep["inbox_queued"]
+    return state
 
 
 def mind_rev(project: Path, name: str, state: dict) -> str | None:
@@ -317,6 +320,13 @@ def mind_rev(project: Path, name: str, state: dict) -> str | None:
         return mind.at(name, state["t0"], project)
     except mind.MindError as e:
         raise TrialError(str(e)) from None
+
+
+def _inbox_text(project: Path, name: str, state: dict, msg: str) -> str | None:
+    snapshot = state.get("inbox_queued", {})
+    if isinstance(snapshot, dict) and isinstance(snapshot.get(msg), str):
+        return snapshot[msg]
+    return mind.show(name, "mind", f"memory/messages/{msg}", project)
 
 
 def reconstruct(project: Path, name: str, state: dict, code: dict[str, bytes | None], dest: Path) -> Path:
@@ -351,7 +361,7 @@ def reconstruct(project: Path, name: str, state: dict, code: dict[str, bytes | N
     for msg in state.get("inbox", []):
         if "/" in msg or msg.startswith("."):
             continue
-        text = mind.show(name, "mind", f"memory/messages/{msg}", project)
+        text = _inbox_text(project, name, state, msg)
         if text is not None:
             safe_write(dest, f"inbox/{msg}", text)
     copy_attachments(project / "instances" / name, dest, datetime.fromisoformat(state["t0"]))
@@ -781,7 +791,7 @@ def state_context(project: Path, name: str, state: dict) -> str:
         or "(no goals file)"
     inbox = []
     for msg in state.get("inbox", []):
-        text = mind.show(name, "mind", f"memory/messages/{msg}", project)
+        text = _inbox_text(project, name, state, msg)
         if text:
             inbox.append(f"### {msg}\n{_cap(text, 2000)}")
     return (f"The replayed cycle originally began {state['t0']}.\n\n## Its goals file at that moment\n"
@@ -1265,7 +1275,7 @@ def run_pair(project: Path, t: dict, i: int, model: str) -> None:
     reused = set()
     for arm in order:
         spec = {"state": {k: v for k, v in s.items() if k in ("ts", "t0", "start_commit", "mind_commit", "inbox",
-                "original_goal", "resource_shock", "resource_shock_steps")}, "llm": t["llm"], "model": label,
+                "inbox_queued", "original_goal", "resource_shock", "resource_shock_steps")}, "llm": t["llm"], "model": label,
                 "cycles": t.get("cycles", 1), "sleep_between": t.get("sleep_between", False),
                 "budget": [CYCLE_TIMEOUT_S, SLEEP_TIMEOUT_S, BROKER_MAX_CALLS],
                 "code": {k: _sha(v) for k, v in sorted(arms_code[arm].items())}}

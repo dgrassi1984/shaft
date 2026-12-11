@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from supervisor import app_api, broker, calendar as gcal, core, event_threads as et, messages, order
+from supervisor import app_api, broker, calendar as gcal, core, event_threads as et, messages, metrics, order, pushes
 from supervisor import web, web_alerts, web_chat, web_seen
 from supervisor.tests.test_background_messages import Fixture
 
@@ -40,7 +40,7 @@ class Base(unittest.TestCase):
             self.addCleanup(p.stop)
         et._cache.clear()
         self.told = []
-        p = mock.patch.object(messages, "deliver_background",
+        p = mock.patch.object(messages, "deliver_event_preparation",
                               side_effect=lambda name, text, **kw: self.told.append((name, text, kw)))
         p.start()
         self.addCleanup(p.stop)
@@ -110,7 +110,7 @@ class SyncTest(Base):
         chat = web_chat.load(entry["cid"])
         self.assertEqual((chat["instance"], chat["title"], chat["state"]), ("wisp", "Review e1", "idle"))
         (name, text, kw) = self.told[0]
-        self.assertEqual((name, kw["thread"], kw["settled"]), ("wisp", (entry["cid"], "Review e1"), True))
+        self.assertEqual((name, kw["thread"], kw["start"]), ("wisp", (entry["cid"], "Review e1"), entry["start"]))
         self.assertIn(f"conversation='{entry['cid']}'", text)
         self.assertIn(gcal.handle("work", "primary", "e1"), text)
         self.assertIn("If it needs no preparation, say so in one line.", text)
@@ -377,6 +377,25 @@ class QuietTest(unittest.TestCase):
         self.assertNotIn("hidden", self.open())
         self.assertIn(cid, [c["id"] for c in web_chat.threads("wisp")])
 
+    def test_bug197_repeat_topic_in_thread_receipt_includes_the_web_id_and_all_talk_ids(self):
+        cid = self.open()["cid"]
+        chat = web_chat.load(cid)
+        chat["talks"] = ["api-first", "api-second"]
+        web_chat.save(chat)
+        cycle = broker.Broker(chat["instance"], self.f.project, {}, self.f.project / "broker.log")
+        args = {"to": "operator", "text": "The report is ready.", "conversation": cid, "topic": "example"}
+        self.assertTrue(cycle.call("read_thread", {"id": "api-first"})["ok"])
+        with mock.patch.object(pushes, "PUSH_TOPIC_HOURS", 4), mock.patch.object(pushes, "PUSH_HOLD", False):
+            first = cycle.call("send_message", args)
+            self.assertTrue(first["ok"], first)
+            sent = cycle.call("send_message", {**args, "conversation": "api-second"})
+        self.assertTrue(sent["ok"], sent)
+        self.assertIn("delivered to the operator's inbox; no notification:", sent["result"])
+        self.assertIn("sent as a note as part of the thread", sent["result"])
+        ids = sent["result"].split("; thread_ids ")[1].split(";")[0].split()
+        self.assertEqual(set(ids), {cid, "api-first", "api-second"})
+        self.assertEqual([row["thread"] for row in messages.history() if row["to"] == "operator"], [cid, cid])
+
     def test_settled_prepare_move_cancel_and_recording_notes_never_list_push_or_count(self):
         with (mock.patch("supervisor.webpush.notify") as notify,
               mock.patch("supervisor.webpush.can_wake", return_value=False),
@@ -400,6 +419,38 @@ class QuietTest(unittest.TestCase):
         self.assertEqual(web_seen.unread_conversations("test", "wisp"), {"from": False})
         self.assertEqual(web_seen.badge("test"), 0)
         self.assertEqual(self.app_rows(), [])
+
+    def test_bug198_preparation_is_supervisor_inbox_work_and_stays_a_settled_thread_note(self):
+        entry = self.open()
+        cid = entry["cid"]
+        self.ev = event(start=NOW + timedelta(hours=5), status="cancelled")
+        cancelled = self.open()
+        self.ev = event(start=NOW + timedelta(hours=4))
+        restored = self.open()
+        self.ev = event(start=NOW + timedelta(hours=6))
+        moved = self.open()
+        rows = messages.history()
+        self.assertEqual(len(rows), 4)
+        feed = web_chat.feed("wisp", cid)
+        for row, event_entry in zip(rows, (entry, cancelled, restored, moved)):
+            file = row["file"]
+            self.assertTrue(file.endswith("-from-supervisor-events.md"))
+            text = (self.f.root / "inbox" / file).read_text()
+            self.assertTrue(text.startswith("From: supervisor (event preparation)\n"))
+            self.assertIn(f"Event-Start: {event_entry['start']}\n", text)
+            self.assertIn(f"Conversation: {cid} («Review e1»)\n", text)
+            self.assertTrue(text.endswith(row["text"] + "\n"))
+            self.assertEqual((row["from"], row["kind"], row["settled"], row["thread"]),
+                             ("operator", "message", True, cid))
+            item = next(item for item in feed["items"] if item.get("file") == file)
+            self.assertEqual((item["type"], item["text"], item["cancellable"]), ("later", row["shown"], False))
+            self.assertFalse(metrics.answers_operator({"inbox": [file]}))
+        with self.assertRaisesRegex(web_chat.Refused, "can't be taken back"):
+            web_chat.uncycle("wisp", ME, file=rows[0]["file"])
+        ordinary, _ = web_chat.background("wisp", ME, "Please check the room.", [], cid=cid)
+        self.assertTrue(ordinary.endswith("-from-operator.md"))
+        self.assertTrue((self.f.root / "inbox" / ordinary).read_text().startswith("From: operator\n"))
+        self.assertTrue(metrics.answers_operator({"inbox": [ordinary]}))
 
     def test_operator_message_reveals_even_if_taken_back(self):
         cid = self.open()["cid"]
@@ -454,7 +505,7 @@ class ReviewFixesTest(Base):
 
     def test_a_note_that_could_not_be_left_keeps_the_thread_and_is_left_at_the_next_pass(self):
         self.listed = [event()]
-        with mock.patch.object(messages, "deliver_background", side_effect=OSError("inbox full")):
+        with mock.patch.object(messages, "deliver_event_preparation", side_effect=OSError("inbox full")):
             (entry,) = self.sync().values()
         self.assertTrue(entry["unprepared"])
         self.assertEqual(len(web_chat.chats("wisp")), 1)

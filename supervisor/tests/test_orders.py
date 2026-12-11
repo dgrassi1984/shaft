@@ -109,6 +109,15 @@ class OrdersTest(unittest.TestCase):
         self.assertEqual(orders.listing("m")[1]["source"], "api-abc")
         self.assertNotIn("drop_order", broker.SPECS)
 
+    def test_bug198_event_preparation_cannot_source_an_operator_order(self):
+        path = self.sup / "20261028-120000-000000-from-supervisor-events.md"
+        fixtures.messages.record(self.sup, path, "operator", "m", "message", NOW, "Prepare for the meeting.",
+                                 via=fixtures.messages.BACKGROUND, thread="web-example", settled=True)
+        refused = self.b.call("record_order", {"text": "Prepare for the meeting.", "source": f"inbox/{path.name}"})
+        self.assertFalse(refused["ok"], refused)
+        self.assertNotIn(path.name, refused["error"].split("Recent operator messages to you: ")[1])
+        self.assertEqual(orders.listing("m"), [])
+
     def test_orders_shown_verbatim_in_the_tools_every_run_and_with_record_order_off(self):
         orders.add("m", "Retire the paper. Do not ask again.", "operator", "cli", now=NOW)
         self.correction(closed="fact")
