@@ -239,6 +239,25 @@ app offers Resume from Settings. Pause-all hides nothing.
 }
 ```
 
+### `GET /app/v1/heartbeat`
+
+Returns `{"instances": [...]}` in the same order and with the same visible names as `GET /app/v1/instances`.
+The route uses the same paired bearer and supports `ETag` and `If-None-Match`. Older servers return 404.
+
+Each row contains these fields:
+
+| Field | Value |
+|---|---|
+| `name` | Instance name |
+| `last_cycle` | End of the newest live cycle, as a timestamp (§1.6), or null |
+| `cycles_24h` | Number of live cycles that ended in the last 24 hours |
+| `interval_s` | Median gap in seconds between consecutive starts of those cycles, rounded to the nearest second. Uses the end timestamp when the start is unavailable. Null with fewer than two cycles. |
+| `windows` | Three rows with `hours` of 1, 24 and 168 and integer `input_tokens`, `cached_tokens` and `output_tokens`. The windows roll at local minute precision. Input counts the whole prompt, including cached tokens. |
+| `hourly` | 24 rows with `hour` (`YYYY-MM-DDTHH`, local time), `input_tokens` and `output_tokens`. Oldest first, ending at the current local hour. |
+
+Empty token windows and hours have zero totals. If an episode log cannot be read, the server logs the error and returns
+null, zero and null for that instance's cycle fields.
+
 ### 3.1 `GET /app/v1/threads/<n>`
 
 Returns `{"threads": [...], "from": {"line": str, "last": timestamp or null, "unread": bool, "state": str,
@@ -1511,6 +1530,7 @@ plugin grants or global settings (those are §15.4's).
 | POST | `/settings/<n>/resume` | 200, `{"settings": <fresh settings>}` |
 | POST | `/instances/<n>/delete` | 200, `{"deleted": str, "archive": str or null}`, loopback only (§3.3) |
 | GET | `/usage/<n>` | 200, the usage object (§15.3) |
+| GET | `/heartbeat` | 200, the sidebar heartbeat (§3), or 304 |
 | GET | `/version` | 200, `{"server": str, "api": int}`, plus `project` on loopback and `local_port`, `local_id` with `SHAFT_WEB_LOCAL` on (§19) |
 | GET | `/local` | 200, `{"local_id": str}`, loopback only, no bearer; 404 over the tailnet (§19) |
 | GET | `/changelog` | 200, `{"releases": [{"tag": str, "date": "YYYY-MM-DD", "title": str, "body": str, "running": bool}]}`, newest first (§19) |

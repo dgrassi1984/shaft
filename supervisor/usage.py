@@ -38,6 +38,7 @@ LEDGER = "cloud_usage.jsonl"       # in core.SUP_DIR, read when asked (tests poi
 PERIODS = (("today", 1), ("7 days", 7), ("30 days", 30))
 COUNTS = ("calls", "errors", "input_tokens", "cached_tokens", "output_tokens", "usd", "priced_calls", "plan_calls",
           "unpriced_calls", "api_equivalent_usd", "api_equivalent_calls", "seconds", "timed_calls")
+TOKEN_COUNTS = ("input_tokens", "cached_tokens", "output_tokens")
 WINDOW_NAMES = {300: "5 hours", 1440: "day", 10080: "week"}
 KEY_API = "https://openrouter.ai/api/v1/key"
 KEY_TTL_S = 300
@@ -55,9 +56,7 @@ def _prompt(r: dict) -> tuple[int, int]:
     return n("input_tokens"), n("cached_input_tokens") or n("cache_read_tokens")
 
 
-def _add(totals: dict, r: dict) -> None:
-    prompt, cached = _prompt(r)
-    out = r.get("output_tokens") if isinstance(r.get("output_tokens"), int) else 0
+def _add(totals: dict, r: dict, prompt: int, cached: int, out: int) -> None:
     # Late usage books tokens for a call already counted. Zero-token rows do not count as calls.
     call = r.get("stop_reason") != "late_usage" and bool(prompt or out)
     if call:
@@ -89,31 +88,50 @@ def _blank() -> dict:
     return {k: 0 for k in COUNTS} | {"usd": 0.0, "api_equivalent_usd": 0.0, "seconds": 0.0}
 
 
-def _book(buckets: dict, r: dict) -> bool:
+def _book(buckets: dict | None, minutes: dict, cutoff: str, r: dict) -> bool:
     ts, who, model = r.get("ts"), r.get("instance"), r.get("model")
     if not (isinstance(ts, str) and isinstance(who, str) and isinstance(model, str)):
         return False
-    _add(buckets.setdefault((who, ts[:13], model), _blank()), r)
+    prompt, cached = _prompt(r)
+    out = r.get("output_tokens") if isinstance(r.get("output_tokens"), int) else 0
+    if buckets is not None:
+        _add(buckets.setdefault((who, ts[:13], model), _blank()), r, prompt, cached, out)
+    minute = ts[:16]
+    if len(minute) == 16 and minute >= cutoff and (prompt or cached or out):
+        counts = minutes.setdefault((who, minute), [0, 0, 0])
+        counts[0] += prompt
+        counts[1] += cached
+        counts[2] += out
     return True
 
 
 def buckets(path=None) -> tuple[dict, int]:
     """{(instance, hour, model): totals} over the whole ledger, and how many lines could not be read. Only what was
     appended since the last call is read; a replaced or shrunk file (`shaft delete` rewrites it) is read again."""
+    hourly, _, bad = _read_fold(path, datetime.now(), hourly=True)
+    return hourly, bad
+
+
+def _read_fold(path, now: datetime, *, hourly: bool) -> tuple[dict, dict, int]:
     path = path or core.SUP_DIR / LEDGER
     key = str(path)
+    cutoff = (now - timedelta(days=8)).isoformat(timespec="minutes")
     with _lock:
         try:
             f = open(path, "rb")
         except FileNotFoundError:
             _fold.pop(key, None)
-            return {}, 0
+            return {}, {}, 0
         with f:
             st = os.fstat(f.fileno())
             c = _fold.get(key)
             if (not c or c["id"] != (st.st_dev, st.st_ino) or st.st_size < c["size"]
                     or (st.st_size == c["size"] and st.st_mtime_ns != c["mtime"])):
-                c = {"id": (st.st_dev, st.st_ino), "offset": 0, "buckets": {}, "bad": 0}
+                c = {"id": (st.st_dev, st.st_ino), "offset": 0, "buckets": {}, "minutes": {}, "bad": 0,
+                     "cutoff": cutoff}
+            if cutoff > c["cutoff"]:
+                c["minutes"] = {k: v for k, v in c["minutes"].items() if k[1] >= cutoff}
+                c["cutoff"] = cutoff
             f.seek(c["offset"])
             data = f.read(max(st.st_size - c["offset"], 0))
             done = data.rfind(b"\n") + 1               # whole lines: the rest is a line still being written
@@ -123,19 +141,45 @@ def buckets(path=None) -> tuple[dict, int]:
                 except ValueError:
                     c["bad"] += 1
                     continue
-                if not isinstance(row, dict) or not _book(c["buckets"], row):
+                if not isinstance(row, dict) or not _book(c["buckets"], c["minutes"], c["cutoff"], row):
                     c["bad"] += 1
             c.update(offset=c["offset"] + done, size=st.st_size, mtime=st.st_mtime_ns)
             _fold[key] = c
-            out = {k: dict(v) for k, v in c["buckets"].items()}
+            out = {k: dict(v) for k, v in c["buckets"].items()} if hourly else None
+            recent = {k: list(v) for k, v in c["minutes"].items()} if not hourly else {}
             for line in jsonl_lines(data[done:].decode("utf-8", "replace")):   # counted now, kept nowhere
                 try:
                     row = json.loads(line)
                 except ValueError:
                     continue
                 if isinstance(row, dict):
-                    _book(out, row)
-            return out, c["bad"]
+                    _book(out, recent, cutoff, row)
+            return out if out is not None else {}, recent, c["bad"]
+
+
+def rolling(names: list[str], now: datetime, path=None) -> dict:
+    """Rolling token totals at local-wall-minute precision, and 24 local hour labels through the current hour."""
+    _, minutes, _ = _read_fold(path, now, hourly=False)
+    end = now.isoformat(timespec="minutes")
+    windows = {h: (now - timedelta(hours=h)).isoformat(timespec="minutes") for h in (1, 24, 168)}
+    hour_labels = [(now - timedelta(hours=i)).isoformat(timespec="hours") for i in range(23, -1, -1)]
+    totals = {n: {h: dict.fromkeys(TOKEN_COUNTS, 0) for h in windows} for n in names}
+    hourly = {n: {h: {"input_tokens": 0, "output_tokens": 0} for h in hour_labels} for n in names}
+    for (name, minute), (prompt, cached, out) in minutes.items():
+        if name not in totals or minute > end:
+            continue
+        for hours, start in windows.items():
+            if minute >= start:
+                counts = totals[name][hours]
+                counts["input_tokens"] += prompt
+                counts["cached_tokens"] += cached
+                counts["output_tokens"] += out
+        if minute[:13] in hourly[name]:
+            counts = hourly[name][minute[:13]]
+            counts["input_tokens"] += prompt
+            counts["output_tokens"] += out
+    return {n: {"windows": [{"hours": h, **counts} for h, counts in totals[n].items()],
+                "hourly": [{"hour": h, **counts} for h, counts in hourly[n].items()]} for n in names}
 
 
 def periods(instance: str, today: date | None = None, path=None) -> tuple[list[dict], int]:

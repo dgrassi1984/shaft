@@ -209,7 +209,7 @@ struct ChatsLayout: View {
                           openArtifact: { pin in
                               showInstance(pin.instance)
                               store.artifactRequest = pin
-                          })
+                          }, sidebarVisible: columns != .detailOnly)
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 380)
         } detail: {
             NavigationStack(path: $path) {

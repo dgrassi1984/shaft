@@ -161,6 +161,14 @@ public final class APIClient: Sendable {
         try await conditionalGet("/app/v1/instances", etag: etag)
     }
 
+    public func heartbeat(etag: String? = nil) async throws -> Conditional<HeartbeatResponse> {
+        do {
+            return try await conditionalGet("/app/v1/heartbeat", etag: etag)
+        } catch let error as APIError where error.status == 404 {
+            return .value(HeartbeatResponse(instances: []), etag: nil)
+        }
+    }
+
     // MARK: The feed (§4)
 
     /// One feed request. With `since`/`live` from the feed the app holds and `wait` > 0 it is the long-poll: `304`

@@ -1,0 +1,5 @@
+# Open the first heartbeat detail in the default three-instance fixture.
+# Coordinates are window-local, measured from the bottom of the sidebar.
+wait 5
+clickat 64 116
+wait 1

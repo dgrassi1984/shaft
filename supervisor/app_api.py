@@ -304,24 +304,19 @@ def _set_mailbox(req: Request) -> Response:
 def _instances(req: Request) -> Response:
     from . import core, dashboard, messages, opconfig, web_chat, web_seen, web_views
     history = messages.history()
-    names = web._names()
+    names, paused_names = web._instance_lists(web._names())
     paused = []
-    visible = []
-    for n in names:
-        if core.paused_alone(n):
-            flag = core.SUP_DIR / f"paused-{n}"
+    for n in paused_names:
+        flag = core.SUP_DIR / f"paused-{n}"
+        try:
             try:
-                try:
-                    since = stamp(flag.read_text().strip())
-                except (OSError, UnicodeError):
-                    since = None
-                since = since or stamp(flag.stat().st_mtime)
-            except OSError:
+                since = stamp(flag.read_text().strip())
+            except (OSError, UnicodeError):
                 since = None
-            paused.append({"name": n, "since": since})
-        else:
-            visible.append(n)
-    names = visible
+            since = since or stamp(flag.stat().st_mtime)
+        except OSError:
+            since = None
+        paused.append({"name": n, "since": since})
     summaries = {n: web_chat.summary(n, history) for n in names}
     conversations = {n: web_seen.unread_conversations(req.device, n) for n in names}
     unread = {n: any(marks.values()) for n, marks in conversations.items()}
@@ -355,6 +350,12 @@ def _etagged(req: Request, data: dict) -> Response:
         return Response(304, b"", {"ETag": tag, "Cache-Control": "no-store"})
     return Response(200, body, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
                                 "ETag": tag})
+
+
+def _heartbeat(req: Request) -> Response:
+    from . import heartbeat
+    names, _ = web._instance_lists(web._names())
+    return _etagged(req, heartbeat.summary(names))
 
 
 # -- cycles -----------------------------------------------------------------------------------------------------------
@@ -2810,6 +2811,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/settings/{N}", {"GET": _get_settings, "POST": _set_settings}),
     (rf"/settings/{N}/(?P<act>pause|resume)", {"POST": _pause_resume}),
     (rf"/usage/{N}", {"GET": _usage}),
+    (r"/heartbeat", {"GET": _heartbeat}),
     (r"/voices/report", {"POST": _report_voices}),            # before /voices/<n>: "report" is not an instance
     (rf"/voices/{N}", {"GET": _voices, "POST": _set_voice}),
     (rf"/voices/{N}/proposals/(?P<pid>[A-Za-z0-9_-]{{1,64}})", {"POST": _decide_voice}),

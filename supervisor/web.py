@@ -982,6 +982,15 @@ def _names() -> list[str]:
     return order.instances(core.instance_names())
 
 
+def _instance_lists(names: list[str]) -> tuple[list[str], list[str]]:
+    """Names in sidebar order, split into visible and individually paused."""
+    from . import core
+    visible, paused = [], []
+    for name in names:
+        (paused if core.paused_alone(name) else visible).append(name)
+    return visible, paused
+
+
 def _get(req: Request, csrf: str) -> Response | None:
     from . import dashboard, panel, web_views as v
     path, qs = req.path, req.query
@@ -1017,6 +1026,10 @@ def _get(req: Request, csrf: str) -> Response | None:
     if path == "/fragment/changelog":
         from . import version
         return _html(200, web_pages.changelog_body(version.changelog()))
+    if path == "/fragment/heartbeat":
+        from . import heartbeat
+        visible, _ = _instance_lists(names)
+        return _html(200, web_pages.heartbeat_rows(heartbeat.summary(visible)["instances"]))
     if path == "/fragment/rail":
         current = qs.get("c", "")
         return _html(200, web_pages.rail(names, current, overview(), _rail_chats(names),

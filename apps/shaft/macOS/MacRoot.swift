@@ -291,7 +291,7 @@ struct MacChats: View {
                                   state.open(ChatSelection(pin.instance))
                               }
                               store.artifactRequest = pin
-                          })
+                          }, sidebarVisible: columns != .detailOnly)
                 .scrollContentBackground(.hidden)
                 .background(Color.elevated.ignoresSafeArea())
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }

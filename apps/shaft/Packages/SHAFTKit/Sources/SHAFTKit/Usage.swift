@@ -136,9 +136,21 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
 public enum UsageWords {
     /// 999, 1k, 253.9k, 104.8M, 1.5B — as the web page writes them.
     public static func tokens(_ n: Int) -> String {
-        for (size, unit) in [(1e9, "B"), (1e6, "M"), (1e3, "k")] where Double(n) >= size {
-            let text = String(format: "%.1f", Double(n) / size)
-            return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + unit
+        tokens(n, compact: false)
+    }
+
+    static func tokens(_ n: Int, compact: Bool) -> String {
+        let units: [(Double, String)] = [(1e9, "B"), (1e6, "M"), (1e3, "k")]
+        for (index, (size, unit)) in units.enumerated() where Double(n) >= size {
+            let scaled = Double(n) / size
+            if !compact {
+                let text = String(format: "%.1f", scaled)
+                return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + unit
+            }
+            let precision = scaled >= 10 ? 1.0 : 10.0
+            let rounded = (scaled * precision).rounded() / precision
+            if rounded >= 1000, index > 0 { return "1" + units[index - 1].1 }
+            return String(format: rounded == rounded.rounded() ? "%.0f" : "%.1f", rounded) + unit
         }
         return String(n)
     }
