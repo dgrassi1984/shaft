@@ -1232,6 +1232,34 @@ def cmd_location(target: str | None, action: str | None) -> int:
     return 0
 
 
+def cmd_tabs(target: str | None, action: str | None, value: str = "") -> int:
+    """Show or change access to the operator's open browser tabs."""
+    from . import tabs
+    from .core import browser_tabs_settings, set_browser_tabs
+
+    def show(name: str) -> None:
+        grant = browser_tabs_settings(name)
+        state = "off" if not grant["on"] else "on, including while working alone" if grant["alone"] else "on, in conversations"
+        print(f"{name}: operator's open tabs {state}; blocked hosts: " + (", ".join(grant["never"]) or "none"))
+
+    if not target:
+        for name in instance_names():
+            show(name)
+        linked = tabs.browsers()
+        print("Connected browsers: " + ", ".join(row["browser"] for row in linked) if linked else tabs.OFFLINE)
+        return 0
+    instance_root(target)
+    if action:
+        try:
+            set_browser_tabs(target, action, value)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+        log(f"{target}: operator's open tabs setting changed by the operator ({action})")
+    show(target)
+    return 0
+
+
 def cmd_shortcuts(target: str | None, action: str | None, shortcut: str | None, available: bool = False) -> int:
     """Show or change which of the operator's Shortcuts an instance may run (supervisor/shortcuts.py)."""
     from . import shortcuts
@@ -2436,6 +2464,10 @@ def main(argv: list[str]) -> int:
                                         "switches and the last report")
     p.add_argument("target", nargs="?", help="an instance, or forget")
     p.add_argument("action", nargs="?", choices=("on", "off"))
+    p = sub.add_parser("tabs", help="read the operator's open browser tabs through the SHAFT extension")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("on", "off", "alone", "never", "allow"))
+    p.add_argument("value", nargs="?", default="", help="on or off for alone, a host for never or allow")
     p = sub.add_parser("shortcuts", help="which of your Shortcuts (the macOS app) an instance may run: "
                                          "'<name> grant|revoke <shortcut>', '<name> off'; --available lists this "
                                          "Mac's; alone lists the grants")
@@ -2702,6 +2734,8 @@ def _dispatch(args, parser) -> int:
         if (args.action == "quiet") != (args.quiet_action is not None):
             parser.error("use event-threads <name> [on|off|quiet on|quiet off]")
         return cmd_event_threads(args.target, f"quiet {args.quiet_action}" if args.quiet_action else args.action)
+    if args.cmd == "tabs":
+        return cmd_tabs(args.target, args.action, args.value)
     if args.cmd == "location":
         return cmd_location(args.target, args.action)
     if args.cmd == "tailnet":

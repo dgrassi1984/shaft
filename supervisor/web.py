@@ -1994,17 +1994,25 @@ class Handler(BaseHTTPRequestHandler):
                 r"/(?:app/v1/artifacts|i)/[A-Za-z0-9_-]+/deck(?:/google)?", self.path.partition("?")[0]):
             from .gslides import BODY_LIMIT
             limit = BODY_LIMIT
+        browser_answer = method == "POST" and self.path.partition("?")[0] == "/app/v1/browser/answer"
+        if browser_answer:
+            from .tabs import BODY_LIMIT
+            limit = BODY_LIMIT
         chunk = method == "PUT" and re.fullmatch("/app/v1" + meetings.CHUNK_ROUTE, self.path.partition("?")[0])
         raw_length = self.headers.get("Content-Length")
         if chunk:
             limit = meetings.MAX_CHUNK_SIZE + 65_536
             # The route reads the stream after authentication. Close even if it refuses before reading.
             self.close_connection = True
-        if chunk and (self.headers.get("Transfer-Encoding") is not None
-                      or len(self.headers.get_all("Content-Length", [])) != 1
-                      or not re.fullmatch(r"[0-9]{1,20}", raw_length or "")):
+        if (chunk or browser_answer) and (self.headers.get("Transfer-Encoding") is not None
+                                          or len(self.headers.get_all("Content-Length", [])) != 1
+                                          or not re.fullmatch(r"[0-9]{1,20}", raw_length or "")):
             from . import app_api
-            r = _secured(app_api.error(400, "bad_request", "A chunk needs one valid Content-Length header."))
+            subject = "A chunk" if chunk else "A browser answer"
+            r = _secured(app_api.error(400, "bad_request", f"{subject} needs one valid Content-Length header."))
+            if browser_answer:
+                r.headers["Connection"] = "close"
+                self.close_connection = True
         elif (length := int(raw_length or 0)) > limit:
             # Plain text, as a refusal the page shows: send_error's own HTML page landed whole in the document view
             # (W15, review 2026-10-24); the apps get their JSON error. The body is never read, so the connection
