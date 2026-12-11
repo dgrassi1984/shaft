@@ -83,6 +83,11 @@ struct RemindersTests {
         #expect(ReminderNotification.action("reminder.done")! == (.complete, nil))
         #expect(ReminderNotification.action("reminder.snooze.15m")! == (.snooze, .fifteen))
         #expect(ReminderNotification.action("reminder.snooze.tomorrow")! == (.snooze, .tomorrow))
+        #expect(ReminderNotification.action("reminder.snooze.3d")! == (.snooze, .threeDays))
+        #expect(ReminderNotification.action("reminder.snooze.1w")! == (.snooze, .week))
+        for button in ReminderNotification.actions {
+            #expect(ReminderNotification.action(button.id) != nil)
+        }
         #expect(ReminderNotification.action("reminder.snooze.2d") == nil)
         #expect(ReminderNotification.action("choice.0") == nil)
     }

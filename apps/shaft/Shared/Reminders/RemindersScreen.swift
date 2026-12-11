@@ -477,6 +477,8 @@ private struct ReminderRow: View {
         Button(prefix + "1 hour") { act(.snooze, .hour) }
         Button(prefix + "3 hours") { act(.snooze, .threeHours) }
         Button(prefix + "Tomorrow 9:00") { act(.snooze, .tomorrow) }
+        Button(prefix + "3 days") { act(.snooze, .threeDays) }
+        Button(prefix + "1 week") { act(.snooze, .week) }
     }
 
     private var cancelButton: some View {

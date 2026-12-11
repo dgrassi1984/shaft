@@ -2369,8 +2369,11 @@ A stale revision or a store refusal returns `409 refused`. Including `notify_ope
 | Action | Additional fields |
 |---|---|
 | `complete`, `cancel`, `reopen` | None. Reopening clears the snooze and restores the original time, if any. |
-| `snooze` | `preset` of `15m`, `1h`, `3h`, or `tomorrow` (09:00 the next day), or a date-time `until` with optional `timezone`. |
+| `snooze` | `preset` of `15m`, `1h`, `3h`, `tomorrow`, `3d`, or `1w`, or a date-time `until`. Accepts `timezone`. |
 | `update` | One or more of `title`, `body`, and `due_at`. Omit `due_at` to leave the time as is, or pass null or an empty string to clear the time and end any snooze. A new time may include `timezone`. |
+
+`tomorrow` fires at 09:00 the next day. `3d` and `1w` fire at the current wall-clock time 3 or 7 calendar days
+later, using the supplied `timezone` or the server's local zone.
 
 ## 22. Location
 

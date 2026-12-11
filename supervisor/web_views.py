@@ -2468,7 +2468,8 @@ def reminders_body(rows: list[dict], selected: str) -> Html:
             acts = [button("reminder-complete", "Done", fields=fields)]
             acts.extend(button("reminder-snooze", label, fields={**fields, "preset": preset})
                         for preset, label in (("15m", "Snooze 15m"), ("1h", "Snooze 1h"),
-                                              ("tomorrow", "Snooze until tomorrow at 9:00")))
+                                              ("tomorrow", "Snooze until tomorrow at 9:00"),
+                                              ("3d", "Snooze 3 days"), ("1w", "Snooze 1 week")))
             acts.append(button("reminder-cancel", "Cancel", fields=fields))
         else:
             acts = [button("reminder-reopen", "Reopen", fields=fields)]

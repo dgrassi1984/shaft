@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import time
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 from unittest import mock
@@ -292,7 +294,6 @@ class RemindersTest(test_app_api.AppTest):
 
     def test_regression_tomorrow_keeps_nine_oclock_across_a_dst_change(self):
         """Bug: the Tomorrow preset carried today's UTC offset, so the night before DST it fired at 10:00."""
-        import os, time
         old = os.environ.get("TZ")
         os.environ["TZ"] = "Europe/Rome"
         time.tzset()
@@ -305,6 +306,34 @@ class RemindersTest(test_app_api.AppTest):
         finally:
             os.environ.pop("TZ") if old is None else os.environ.__setitem__("TZ", old)
             time.tzset()
+
+    def test_calendar_snoozes_keep_the_local_hour_across_a_dst_change(self):
+        self.addCleanup(time.tzset)
+        self.enterContext(mock.patch.dict(os.environ, {"TZ": "Europe/Rome"}))
+        time.tzset()
+        row = reminders.create(None, "x", iso(timedelta(hours=1)), by="operator")
+        eve = datetime(2026, 3, 28, 20, 0).astimezone()
+        with mock.patch.object(reminders, "_now", return_value=eve):
+            for preset, expected in (("3d", "2026-03-31T20:00:00+02:00"), ("1w", "2026-04-04T20:00:00+02:00")):
+                with self.subTest(preset=preset):
+                    got = reminders.snooze(row["id"], by="operator", preset=preset)
+                    self.assertEqual(got["snoozed_until"], expected)
+
+    def test_calendar_snooze_uses_the_requested_zone_and_dates_an_undated_reminder(self):
+        self.addCleanup(time.tzset)
+        self.enterContext(mock.patch.dict(os.environ, {"TZ": "UTC"}))
+        time.tzset()
+        row = reminders.create(None, "x", None, by="operator")
+        now = datetime(2026, 3, 28, 23, 10, 42, 900000).astimezone()
+        with mock.patch.object(reminders, "_now", return_value=now):
+            got = reminders.snooze(row["id"], by="operator", preset="3d", tz="Europe/Rome")
+        self.assertEqual((got["status"], got["due_at"], got["fire_at"]),
+                         ("open", "2026-04-01T00:10:42+02:00", "2026-04-01T00:10:42+02:00"))
+
+    def test_calendar_snooze_refuses_an_unknown_zone(self):
+        row = reminders.create(None, "x", None, by="operator")
+        with self.assertRaisesRegex(reminders.Refused, "unknown time zone"):
+            reminders.snooze(row["id"], by="operator", preset="1w", tz="Unknown/Zone")
 
     def test_regression_a_stale_notification_cannot_finish_a_moved_reminder(self):
         """Bug: Done on an old notification completed a reminder moved since; the button sends the firing it showed."""
