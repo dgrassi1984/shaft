@@ -30,6 +30,7 @@ class Channel {
 function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], archived = false, overrides = {}) {
   const receive = {}, events = {}, posted = [], requests = [], opens = [], comments = [], revealed = [];
   const status = { hidden: true }, notesStatus = { hidden: true }, storage = new Map(), confirmations = [];
+  const printStatus = { hidden: true }, printPosted = [];
   const dialogs = [], downloads = [], previews = [], blobs = [], regions = new Map(), timers = new Map();
   const replaced = [], navigated = [];
   function node(tag) {
@@ -40,6 +41,7 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
       append(...children) { this.children.push(...children); },
       replaceChildren(...children) { this.children = children; },
       addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      fire(type) { for (const fn of listeners[type] || []) fn(); },
       focus() {},
       querySelectorAll(tag) { return this.children.filter(n => n.tag === tag); },
       click() {
@@ -63,12 +65,13 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
   const panel = { id: "docs", dataset: {poll: "/fragment/docs/example?art=board"}, closest: () => grid, querySelector: q => q === "[data-deck-threads]" ? view : q === selector ? frame : null,
     querySelectorAll: q => q === selector ? [frame] : [] };
   const stage = { ...node("div"), classList: classList(),
-    querySelector: q => ({ [selector]: frame, "[data-deck-status]": status, "[data-deck-notes-status]": notesStatus })[q] || null };
-  const src = "/i/example/artifact?a=board&kind=deck";
+    querySelector: q => ({ [selector]: frame, "iframe.artifact:not([hidden])": frame,
+      "[data-deck-status]": status, "[data-deck-notes-status]": notesStatus, "[data-print-status]": printStatus })[q] || null };
+  const src = "/i/example/artifact?a=board" + (overrides.plain ? "&v=v1" : "&kind=deck");
   const frame = {
     ...node("iframe"), title: "Quarterly review", _artifactLoaded: true,
     getClientRects() { return this.hidden ? [] : [{}]; }, scrollIntoView() {},
-    dataset: { artKind: "deck", artInstance: "example", artSlug: "board", artVersion: "v1" },
+    dataset: { artKind: overrides.plain ? undefined : "deck", artInstance: "example", artSlug: "board", artVersion: "v1" },
     getAttribute: () => src, closest: q => q === ".artstage" ? stage : q === "[data-art-frame]" ? part : q === "#docs" && drawer ? panel
       : q === "[data-chat-archived]" && archived ? {} : null,
     contentWindow: { postMessage: (data, origin) => { assert.equal(origin, "*"); posted.push(clone(data)); } },
@@ -88,13 +91,17 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
   };
   const document = {
     activeElement: null, documentElement: { classList: classList() }, readyState: "loading", visibilityState: "visible",
-    body: node("body"),
+    body: node("body"), title: "Artifacts",
     querySelector: q => q === selector + ":not([data-deck-preview])" ? frame : q === "[data-looking]" ? chip : q === 'meta[name="csrf"]' ? { content: "token" } : null,
-    getElementById: id => id === "docs" && drawer ? panel : regions.get(id),
+    getElementById: id => id === "docs" && drawer ? panel : id === "artstage" ? stage : regions.get(id),
     querySelectorAll: q => [selector, "iframe.artifact", "iframe.artifact[data-art-instance]"].includes(q)
       ? [frame, ...previews.filter(f => f.isConnected)] : [],
     importNode: overrides.importNode,
     createElement(tag) {
+      if (tag === "iframe") return { ...node(tag), contentWindow: { postMessage(data, origin) {
+        assert.equal(origin, "*");
+        printPosted.push(clone(data));
+      } } };
       if (tag !== "template") return node(tag);
       return { set innerHTML(version) {
         const incoming = { title: "Costs", getAttribute: () => version === "plain" ? "/i/example/artifact?a=board&v=v2" : src, dataset: { artVersion: version }, remove() {} };
@@ -142,6 +149,18 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
   return {
     frame, view, status, notesStatus, posted, requests, opens, comments, revealed, confirmations, storage, window,
     dialogs, previews, downloads, blobs, toast, chip, chipLabel, stage, replaced, navigated,
+    document, printStatus, printPosted,
+    printClick() { this.drawerClick("[data-print-artifact]", { closest: () => stage }); },
+    printKey(fields = {metaKey: true}) {
+      const ev = {key: "p", metaKey: false, ctrlKey: false, target: {closest: () => null},
+        preventDefault() { this.defaultPrevented = true; }, ...fields};
+      for (const fn of events.keydown) fn(ev);
+      return ev.defaultPrevented;
+    },
+    printMessage(data, source = frame.contentWindow) {
+      for (const fn of receive.message) fn({ data, source });
+    },
+    printTimeout() { [...timers.values()].find(timer => timer.delay === 5000).fn(); },
     leave(next) { window.test.leaveDeck(next); },
     drawerClick(selector, target) {
       for (const fn of events.click) fn({target: {closest: q => q.split(", ").includes(selector) ? target : null},
@@ -222,6 +241,56 @@ class WebDecksJsTest(unittest.TestCase):
         script = HARNESS + "\n(async () => {\n" + checks + "\n})().catch(error => { console.error(error); process.exitCode = 1; });"
         result = subprocess.run([NODE, "-e", script, str(WEB_JS)], capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_artifact_print_uses_only_the_requested_snapshot_and_print_shell(self):
+        self.run_host(r"""
+const p = page(undefined, true, [], false, {plain: true});
+const snapshot = {shaft: "print", html: "<html><body>Board</body></html>"};
+p.printMessage(snapshot);
+assert.equal(p.document.body.children.length, 0);
+p.printClick();
+p.printClick();
+assert.deepEqual(p.posted, [{shaft: "print"}]);
+const [shell] = p.document.body.children;
+assert.equal(shell.className, "printframe");
+assert.equal(shell.attributes.sandbox, "allow-scripts allow-modals");
+assert.equal(shell.src, "https://shaft.test/i/example/artifact?print=1");
+p.printMessage(snapshot, {});
+p.printMessage({shaft: "print", html: 7});
+shell.fire("load");
+assert.deepEqual(p.printPosted, []);
+p.printMessage(snapshot);
+p.printMessage(snapshot);
+assert.deepEqual(p.printPosted, [{...snapshot, title: "Quarterly review"}]);
+assert.equal(p.document.title, "Quarterly review");
+p.printMessage({shaft: "printed"});
+assert.equal(shell.isConnected, true);
+p.printMessage({shaft: "printed"}, shell.contentWindow);
+assert.equal(shell.isConnected, false);
+assert.equal(p.document.title, "Artifacts");
+p.printClick();
+p.printTimeout();
+assert.equal(p.document.body.children.at(-1).isConnected, false);
+assert.equal(p.printStatus.hidden, false);
+assert.equal(p.printStatus.textContent, "Could not print this artifact. Reload the page and try again.");
+assert.equal(p.printKey(), undefined);
+""")
+
+    def test_print_button_and_artifacts_shortcut_use_deck_pdf_export(self):
+        self.run_host(r"""
+const drawer = page();
+drawer.printClick();
+const pdf = {shaft: "deck", type: "export", kind: "pdf", to: "save"};
+assert.deepEqual(drawer.posted, [pdf]);
+assert.equal(drawer.printKey(), undefined);
+const tab = page("/i/example/artifacts?a=board", false);
+assert.equal(tab.printKey({metaKey: true, ctrlKey: true}), undefined);
+assert.equal(tab.printKey({metaKey: true, shiftKey: true}), undefined);
+assert.equal(tab.printKey(), true);
+assert.equal(tab.printKey({ctrlKey: true}), true);
+assert.deepEqual(tab.posted, [pdf, pdf]);
+assert.equal(tab.document.body.children.length, 0);
+""")
 
     def test_morph_does_not_move_a_kept_stage_after_replacing_its_predecessor(self):
         self.run_host(r"""

@@ -1288,6 +1288,8 @@ details.pendingnotes > summary { display: inline-flex; padding: 0; border: 0; ba
 /* An instance's artifact (artifacts.py): its page in a sandboxed frame, as tall as the window allows */
 iframe.artifact { display: block; width: 100%; height: calc(100dvh - 12rem); min-height: 24rem; margin-top: .5rem;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+iframe.printframe { position: fixed; top: 0; left: -200vw; width: 100vw; height: 100vh; border: 0; }
+.artstage:not(:has(iframe.artifact:not([hidden]))) [data-print-artifact] { display: none; }
 [data-art-frame]:has(iframe[data-art-kind="deck"]), .artstage:has(iframe[data-deck-preview]) { container-type: inline-size; }
 /* A slide as wide as the frame, with the thumbnails and the bar under it: never past the window's end */
 iframe.artifact[data-art-kind="deck"] { height: min(calc(56.25cqw + 13rem), calc(100dvh - 17rem)); min-height: 22rem; }

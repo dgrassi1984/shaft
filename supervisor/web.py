@@ -38,6 +38,7 @@ The web UI adds no authority: what it shows comes from the supervisor's own read
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import hmac
@@ -60,6 +61,7 @@ from pathlib import Path
 from typing import BinaryIO, Callable
 
 from . import apns, mailbox, speech, web_icons, web_pages
+from .artifacts import POLICY as ARTIFACT_PAGE_POLICY
 from .artifacts import TEXT_HEADER_POLICY as TEXT_ARTIFACT_CSP
 from .artifacts import HEADER_POLICY as ARTIFACT_CSP    # an artifact page's own policy (_secured, _artifact)
 from .web_views import TEXT_TYPES                  # files shown as text: Files, messages, the documents panel
@@ -419,10 +421,9 @@ def _launch(name: str, versioned: bool) -> Response:
 
 
 def _secured(r: Response) -> Response:
-    # An artifact's page (_artifact) keeps its own policy, a sandbox that lets it reach nothing, and is framed by the
-    # artifacts tab of this origin; every other answer is this site's own page under CSP, framed by no one.
+    # Artifact frames and the print shell keep their own policies and can be framed by this origin.
     policy = r.headers.get("Content-Security-Policy")
-    own = policy in (ARTIFACT_CSP, TEXT_ARTIFACT_CSP)
+    own = policy in (ARTIFACT_CSP, TEXT_ARTIFACT_CSP, PRINT_POLICY)
     if policy and not own and policy.startswith("sandbox allow-scripts allow-modals;"):
         from . import deck
         try:
@@ -1542,12 +1543,52 @@ def _artifact_kind_changed():
                  {"Content-Security-Policy": ARTIFACT_CSP})
 
 
+_PRINT_SCRIPT = r"""window.addEventListener("message", async function receive(event) {
+    const data = event.data;
+    if (window.parent === window || event.source !== window.parent || data?.shaft !== "print" ||
+        typeof data.html !== "string" || typeof data.title !== "string") return;
+    window.removeEventListener("message", receive);
+    // Drop refresh directives before the snapshot enters a browsing context.
+    const root = new DOMParser().parseFromString(data.html, "text/html").documentElement;
+    for (const el of root.querySelectorAll("script, meta[http-equiv]")) el.remove();
+    document.open();
+    // The response hash starts this shell. Even that script is blocked in the snapshot.
+    document.write('<!doctype html><meta http-equiv="Content-Security-Policy" content="script-src \'none\'">');
+    document.close();
+    document.replaceChild(root, document.documentElement);
+    document.title = data.title;
+    const images = Array.from(document.images, img => {
+        img.loading = "eager";
+        return img.decode?.();
+    });
+    void document.body.offsetWidth;
+    let timer;
+    await Promise.race([
+        Promise.allSettled([...images, document.fonts?.ready]),
+        new Promise(resolve => { timer = setTimeout(resolve, 3000); }),
+    ]);
+    clearTimeout(timer);
+    // document.open removes event listeners, so attach this one to the replacement document's window.
+    window.addEventListener("afterprint", () => window.parent.postMessage({shaft: "printed"}, "*"), {once: true});
+    window.print();
+});"""
+_PRINT_HASH = base64.b64encode(hashlib.sha256(_PRINT_SCRIPT.encode()).digest()).decode()
+PRINT_POLICY = ("sandbox allow-scripts allow-modals; frame-ancestors 'self'; " +
+                ARTIFACT_PAGE_POLICY.replace("script-src 'unsafe-inline'", f"script-src 'sha256-{_PRINT_HASH}'"))
+_PRINT_SHELL = f'<!doctype html><title></title><script>{_PRINT_SCRIPT}</script>'
+
+
 def _artifact(name: str, qs: dict, dest: str) -> Response:
     """An artifact's page, for the sandboxed frame of the artifacts tab: the instance's code, so it carries its own
     policy (artifacts.HEADER_POLICY, kept by _secured) — an opaque origin that loads and sends nothing. Only as a frame
     (Sec-Fetch-Dest): opened as a tab of its own it could navigate that tab anywhere; in the tab's frame, without
     allow-top-navigation, it cannot reach the page around it. A download is an attachment that the browser saves
     instead of rendering, so it can be requested with any destination."""
+    if qs.get("print") == "1":
+        if dest != "iframe":
+            return Response(403, b"An artifact print view opens only in a frame.",
+                            {"Content-Type": "text/plain; charset=utf-8"})
+        return _html(200, _PRINT_SHELL, {"Content-Security-Policy": PRINT_POLICY})
     from . import artifacts, deck
     download = qs.get("download") == "1"
     if not download and dest != "iframe":

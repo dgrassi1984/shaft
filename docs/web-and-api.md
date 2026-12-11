@@ -672,7 +672,11 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   the address. In the web drawer, **Pop out** opens `/i/<name>/artifacts?a=<slug>` in a popup window for that instance
   and artifact. **Pop out** again brings that popup forward. If the browser blocks the popup, the link opens the page in a new tab. On that page, **Full screen**
   puts the preview on the whole screen or over the window if the browser lacks full-screen support. Esc or the
-  button leaves full screen. **Download** saves the assembled artifact as an HTML file with its content security
+  button leaves full screen. **Print** prints the artifact from the drawer or the Artifacts page. On the Artifacts
+  page, Cmd+P or Ctrl+P also prints the artifact when focus is on the page controls. A page prints the current view,
+  including its filters. A separate sandboxed frame opens the print dialog and blocks scripts in the snapshot.
+  The live page keeps its original sandbox. Decks use their PDF export.
+  **Download** saves the assembled artifact as an HTML file with its content security
   policy. The Mac app's Open in New Window opens an
   ordinary window per artifact, which enters and leaves full screen from its toolbar button, the green button or
   ⌃⌘F and stays open when it leaves it. The iPhone/iPad app's Pop Out opens a sheet over the app, whose Full Screen
@@ -1018,6 +1022,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | GET | `/overview`, `/i/<n>[/<tab>]`, `/costs`, `/messages`, `/messages/<file>` | Operator pages and instance tabs |
 | GET | `/i/<n>/files`, `/i/<n>/file`, `/i/<n>/transcript` | File browser, file download, and transcript detail |
 | GET | `/i/<n>/artifacts[?a=<slug>]`, `/i/<n>/artifact?a=<slug>`, `/fragment/artifacts/<n>?a=<slug>&part=list\|frame` | Artifacts tab, one artifact's sandboxed page (its own CSP; only as a frame of this site, `Sec-Fetch-Dest: iframe`), and the tab's two polled parts |
+| GET | `/i/<n>/artifact?print=1` | Sandboxed print shell, served only as a frame of this site (`Sec-Fetch-Dest: iframe`). It receives the current snapshot from the web UI. |
 | GET | `/i/<n>/deck?slug=<slug>`, `/i/<n>/deck/image?slug=<slug>&path=images/<file>` | Deck state and an individual image as JSON for the paired web UI |
 | GET | `/calendar/proposals` | Pending approval queue |
 | GET | `/reminders[?reminder=<id>]`, `/fragment/reminders[?reminder=<id>]` | Reminder page and its refreshed list |

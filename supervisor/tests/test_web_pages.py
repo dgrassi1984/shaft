@@ -3,8 +3,11 @@ reader and the same fixtures as test_control_panel (the strings asserted there a
 attachments are served only as the plan says — only files a message names, no links, never as a page."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -79,6 +82,15 @@ class DrawerChromeTest(PagesTest):
         self.assertNotIn('notes/docs/', head)
         self.assertIn('← plans</button>', head)
 
+    def test_artifact_stages_offer_print(self):
+        page = {"slug": "board", "title": "Board", "version": "1", "problems": [], "kind": "page"}
+        deck = {**page, "kind": "deck"}
+        for shown in (page, deck):
+            with mock.patch("supervisor.artifacts.listing", return_value=[shown]):
+                for path in ("/i/wisp/artifacts?a=board", "/fragment/docs/wisp?art=board"):
+                    self.has(path, '<button type="button" data-print-artifact>Print</button>',
+                             'role="status" data-print-status hidden')
+
     def test_drawer_read_errors_are_plain_and_logged_with_details(self):
         with mock.patch("supervisor.docs.listing", side_effect=OSError("document detail")), \
                 mock.patch("supervisor.artifacts.listing", side_effect=OSError("artifact detail")), \
@@ -89,6 +101,25 @@ class DrawerChromeTest(PagesTest):
         self.assertNotIn("artifact detail", artifacts)
         self.assertIn(mock.call("web: wisp's documents: OSError: document detail"), log.call_args_list)
         self.assertIn(mock.call("web: wisp's artifacts: OSError: artifact detail"), log.call_args_list)
+
+
+class PrintShellTest(PagesTest):
+    def test_print_shell_is_frame_only_and_keeps_its_script_hash(self):
+        path = "/i/wisp/artifact?print=1&a=board"
+        with mock.patch("supervisor.artifacts._page") as page:
+            for dest in ("document", ""):
+                self.assertEqual(self.req(path + "&download=1", cookie=self.cookie,
+                                          headers={"sec-fetch-dest": dest}).status, 403)
+            response = self.req(path, cookie=self.cookie, headers={"sec-fetch-dest": "iframe"})
+            page.assert_not_called()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers["X-Frame-Options"], "SAMEORIGIN")
+        policy = response.headers["Content-Security-Policy"]
+        self.assertEqual(policy, web.PRINT_POLICY)
+        self.assertTrue(policy.startswith("sandbox allow-scripts allow-modals; frame-ancestors 'self'; "))
+        [script] = re.findall(rb"<script>(.*?)</script>", response.body, re.S)
+        digest = base64.b64encode(hashlib.sha256(script).digest()).decode()
+        self.assertEqual(next(d for d in policy.split("; ") if d.startswith("script-src ")), f"script-src 'sha256-{digest}'")
 
 
 class PausedSidebarTest(PagesTest):

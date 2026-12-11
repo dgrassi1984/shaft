@@ -74,7 +74,20 @@ TEXT_CSS = (
     "code{padding:.1em .3em}pre{padding:.8em;overflow-x:auto}pre code{padding:0;background:none}"
     "blockquote{margin:1em 0;padding-left:1em;border-left:3px solid #8886}hr{border:0;border-top:1px solid #8884}"
     "li.task-item{list-style:none;margin-left:-1.2em}"
-    "@media(prefers-color-scheme:dark){body{color:#ececea;background:#1c1c1b}a{color:#7ab4ff}}")
+    "@media(prefers-color-scheme:dark){body{color:#ececea;background:#1c1c1b}a{color:#7ab4ff}}"
+    "@media print{body{max-width:none;padding:0}.tablewrap{overflow:visible}}")
+
+PRINT_CSS = (
+    "@media print{"
+    "*,*::before,*::after{-webkit-print-color-adjust:exact;print-color-adjust:exact}"
+    "html,body,[data-shaft-print]{height:auto!important;max-height:none!important;overflow:visible!important}"
+    "img,svg,canvas,video{max-width:100%}"
+    ":where(img:not([height]),canvas){height:auto}"
+    "tr,img,svg,canvas,figure,blockquote{break-inside:avoid}"
+    "thead{display:table-header-group}"
+    "h1,h2,h3,h4,h5,h6{break-after:avoid}"
+    "pre{white-space:pre-wrap}"
+    "}")
 
 _SCRIPT_SRC = (r"<script\b(?P<attrs>[^>]*?)\bsrc\s*=\s*(?P<q>[\"']?)(?P<src>[^\"'\s>]+)(?P=q)(?P<rest>[^>]*)>"
                r"\s*</script\s*>")
@@ -123,6 +136,94 @@ SELECTION_JS = (
     "if(h)h.postMessage(m);}catch(e){}}"
     "document.addEventListener('selectionchange',function(){if(t)clearTimeout(t);t=setTimeout(send,250);});"
     "})();")
+
+
+PRINT_JS = r"""(() => {
+    const mark = 'data-shaft-print';
+    const scrolls = value => value === 'auto' || value === 'scroll';
+    const clips = value => scrolls(value) || value === 'hidden';
+    function prepare() {
+        for (const el of document.querySelectorAll('[' + mark + ']')) el.removeAttribute(mark);
+        for (const el of document.querySelectorAll('*')) {
+            const css = getComputedStyle(el);
+            const x = el.scrollWidth - el.clientWidth, y = el.scrollHeight - el.clientHeight;
+            if (!(scrolls(css.overflowX) && x > 0) && !(scrolls(css.overflowY) && y > 0)) continue;
+            el.setAttribute(mark, '');
+            const rect = el.getBoundingClientRect();
+            const right = rect.left + el.clientLeft + el.scrollWidth;
+            const bottom = rect.top + el.clientTop + el.scrollHeight;
+            for (let box = el.parentElement; box; box = box.parentElement) {
+                const style = getComputedStyle(box), bounds = box.getBoundingClientRect();
+                if ((clips(style.overflowX) && right > bounds.left + box.clientLeft + box.clientWidth) ||
+                    (clips(style.overflowY) && bottom > bounds.top + box.clientTop + box.clientHeight))
+                    box.setAttribute(mark, '');
+            }
+        }
+    }
+    window.shaftPrint = prepare;
+
+    function snapshot() {
+        const root = document.documentElement.cloneNode(true);
+        const selector = 'canvas, img, input, textarea, select, option';
+        const originals = document.querySelectorAll(selector), copies = root.querySelectorAll(selector);
+        for (const [i, el] of originals.entries()) {
+            const copy = copies[i];
+            if (el instanceof HTMLInputElement) {
+                copy.setAttribute('value', el.value);
+                copy.toggleAttribute('checked', el.checked);
+            } else if (el instanceof HTMLTextAreaElement) {
+                copy.textContent = el.value.startsWith('\n') ? '\n' + el.value : el.value;
+            } else if (el instanceof HTMLSelectElement) {
+                if (!el.multiple && el.selectedIndex === -1) {
+                    const blank = document.createElement('option');
+                    blank.hidden = blank.defaultSelected = true;
+                    copy.prepend(blank);
+                }
+            } else if (el instanceof HTMLOptionElement) {
+                copy.toggleAttribute('selected', el.selected);
+            } else if (el instanceof HTMLCanvasElement || (el.currentSrc || el.src)?.startsWith('blob:')) {
+                try {
+                    let canvas = el;
+                    if (el instanceof HTMLImageElement) {
+                        canvas = document.createElement('canvas');
+                        canvas.width = el.naturalWidth;
+                        canvas.height = el.naturalHeight;
+                        canvas.getContext('2d').drawImage(el, 0, 0);
+                    }
+                    const img = document.createElement('img');
+                    for (const attr of copy.attributes)
+                        if (!attr.name.startsWith('on') && attr.name !== 'src' && attr.name !== 'srcset')
+                            img.setAttribute(attr.name, attr.value);
+                    if (el === canvas) {
+                        img.removeAttribute('width');
+                        img.removeAttribute('height');
+                    }
+                    img.src = canvas.toDataURL();
+                    const width = getComputedStyle(el).width;
+                    if (width !== 'auto') img.style.width = width;
+                    if (copy.parentElement?.localName === 'picture')
+                        for (const source of copy.parentElement.querySelectorAll('source')) source.remove();
+                    copy.replaceWith(img);
+                } catch (e) { /* A canvas or image can be unreadable. Keep its original element. */ }
+            }
+        }
+        for (const sheet of document.adoptedStyleSheets || []) {
+            const style = document.createElement('style');
+            style.textContent = Array.from(sheet.cssRules, rule => rule.cssText).join('\n').replace(/<\/style/gi, '<\\/style');
+            root.querySelector('head').append(style);
+        }
+        for (const el of root.querySelectorAll('script, meta[http-equiv="content-security-policy" i]')) el.remove();
+        return root.outerHTML;
+    }
+
+    window.addEventListener('message', ev => {
+        if (window.parent === window || ev.source !== window.parent || ev.data?.shaft !== 'print') return;
+        prepare();
+        window.parent.postMessage({shaft: 'print', html: snapshot()}, '*');
+    });
+})();"""
+
+_PRINT_HEAD = f"<style>{PRINT_CSS}</style><script>{PRINT_JS}</script>"
 
 
 def slug(value: str) -> str:
@@ -396,7 +497,7 @@ def _text_page(name: str, s: str, files: dict[str, os.stat_result]) -> tuple[byt
     version = hashlib.sha256(TEXT.encode() + b"\0" + raw).hexdigest()[:16]    # never an index.html's of the same bytes
     head = (f'<meta http-equiv="Content-Security-Policy" content="{POLICY}"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<title>{html.escape(title or s)}</title><style>{TEXT_CSS}</style><script>{SELECTION_JS}</script>")
+            f"<title>{html.escape(title or s)}</title>{_PRINT_HEAD}<style>{TEXT_CSS}</style><script>{SELECTION_JS}</script>")
     doc = _insert_head(f"<body>{body}</body>", head).encode("utf-8", errors="replace")
     if len(doc) > MAX_TOTAL:
         raise Refused(f"{DIR}/{s}/ makes a page of {_kb(len(doc))}: at most {_kb(MAX_TOTAL)}")
@@ -497,7 +598,7 @@ def _assemble(name: str, s: str, files: dict[str, os.stat_result]) -> tuple[byte
     head = (f'<meta http-equiv="Content-Security-Policy" content="{POLICY}">'
             f'<script>window.SHAFT_DATA={_safe_js(data_js)};'
             f'window.SHAFT_ARTIFACT={_safe_js(json.dumps(meta, ensure_ascii=True))};</script>'
-            f'<script>{SELECTION_JS}</script>')
+            f'<script>{SELECTION_JS}</script>{_PRINT_HEAD}')
     doc = _insert_head(text, head).encode("utf-8", errors="replace")
     if len(doc) > MAX_TOTAL:
         raise Refused(f"{DIR}/{s}/ makes a page of {_kb(len(doc))} with its files: at most {_kb(MAX_TOTAL)}")
