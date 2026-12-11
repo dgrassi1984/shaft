@@ -125,7 +125,7 @@ class SetupTest(LocalTest):
                 code = tailnet.command(args[1], args[2], args[3] if len(args) > 3 else None)
             lines = out.getvalue().strip().splitlines()
             return code == 0, lines[-1] if lines else ""
-        if args[0] == "messenger":   # the real verb too
+        if args[0] in ("messenger", "tabs"):   # the real verbs too
             from supervisor.__main__ import main
             with contextlib.redirect_stdout(io.StringIO()):
                 return main(args) == 0, ""
@@ -650,7 +650,9 @@ class AccessTest(SetupTest):
         self.assertEqual(got, {"instance": "wisp", "folders": [], "folder": None, "browser": {"installed": "1.64.0", "run": True},
                                "web_search": False, "telegram": False, "mail": [], "calendar": [], "drive": [],
                                "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
-                               "event_threads": False, "event_threads_quiet": False, "location": False, "messengers": [
+                               "event_threads": False, "event_threads_quiet": False, "location": False,
+                               "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},
+                               "messengers": [
                                    {"app": app, "name": name, "state": "needs-app", "all": False, "chats": [],
                                     "problem": messages_reader.PROBLEMS["needs-app"]}
                                    for app, name in (("signal", "Signal"), ("whatsapp", "WhatsApp"))],
@@ -873,6 +875,17 @@ class AccessTest(SetupTest):
             self.assertEqual(self.verbs()[-1], ["event-threads", "wisp", "quiet", op])
             self.assertIs(json.loads(r.body)["event_threads_quiet"], enabled)
             self.assertIs(self.get("/app/v1/access/wisp")["event_threads"], False)
+
+    def test_browser_tabs_grants_and_revokes(self):
+        for action, on, never in (("grant", True, ["example.com"]), ("revoke", False, [])):
+            for grant, fields in (("browser_tabs", {}), ("browser_tabs_alone", {}),
+                                  ("browser_never", {"what": "Example.COM."})):
+                r = self.grant(grant=grant, action=action, **fields)
+                self.assertEqual(r.status, 200, r.body)
+            self.assertEqual(json.loads(r.body)["browser_tabs"], {"on": on, "alone": on, "never": never, "linked": []})
+        self.assertEqual(self.verbs(), [["tabs", "wisp", "on"], ["tabs", "wisp", "alone", "on"],
+                                        ["tabs", "wisp", "never", "example.com"], ["tabs", "wisp", "off"],
+                                        ["tabs", "wisp", "alone", "off"], ["tabs", "wisp", "allow", "example.com"]])
 
     def test_browser_installs_once_and_needs_run(self):
         self.browser_version = None

@@ -228,6 +228,20 @@ supervisor, never the store; it is told the location is private. The supervisor 
 keeps reports `SHAFT_LOCATION_DAYS` (default 7), and deletes them all when sharing is turned off. See
 [Location](integrations.md#the-operators-location-shaft-location).
 
+### Open browser tabs
+
+The operator can grant read access to open tabs in their own browser with `shaft tabs <name> on`. Conversation
+replies can use it by default. Allowing reads while working alone takes a separate switch. Trial replays and battery
+exams cannot use the tools. The broker reads the grant on every call, including when it serves cached text. A blocked
+host also blocks subdomains, and the supervisor checks the final address returned after a read or image request.
+
+Browser tabs can expose banking, mail and WhatsApp Web beyond the mail label and messenger conversation grants.
+Site text can reach the model provider and can contain prompt injections. The broker attributes it to the site and
+escapes markers in the site's text. Browser tool entries in `broker.log` keep handles and sizes. The spool is
+private to the supervisor and removes request and answer files after use. See
+[open browser tabs](integrations.md#the-operators-open-browser-tabs-shaft-tabs), `supervisor/tabs.py`, and
+`supervisor/broker.py`, `Broker._browser_problem`.
+
 ## Broker
 
 ### Tools and delivery
