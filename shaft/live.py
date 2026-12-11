@@ -635,24 +635,28 @@ def run(cfg, state: State, client: Client) -> str:
                 curiosity["selected"] = selected["id"]
                 curiosity_text = prompts.CURIOSITY + "\n" + surprises._row(selected, started, surprises.QUEUE_CHARS)
         system = opening(cfg, state, toolbox)
-        ws, focus = front(cfg, state, inbox, system)
         inbox_shown, listed = inbox_view(inbox, cfg.INBOX_CHARS)
         seen = [m for m in inbox if m[0] in listed]   # what this cycle's prompt shows: its images, its slate
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": images.with_attached(   # images attached to my messages (PLAN-vision.md)
-                prompts.live_instructions(cfg).format(operator=cfg.OPERATOR_NAME, steps=cfg.MAX_STEPS_LIVE, inbox=inbox_shown,
-                                    briefing=prompts.briefing(state.root, cfg), handoff=prompts.handoff(state.root, cfg),
-                                    slate=goal_slate(cfg, state, seen))
-                + f"\n\nConfidence mode: {mode}. " + {
-                    "confirm": "Declare confidence 0-100; confirm it on a later turn if a base rate is shown.",
-                    "clauses": "Declare 1-4 clauses with a confidence 0-100 for each. Do not combine them. "
-                               "The supervisor multiplies their probabilities, assuming independence. No confirm step or base rate is shown.",
-                    "noconfirm": "Declare confidence 0-100. No confirm step or base rate is shown."}[mode]
-                + curiosity_text
-                + x_probes.envelope(state.root, broker.envelope(), agent.time_left())
-                + focus, state.root, listed_in=inbox_whole(seen))},
-        ]
+        handoff, candidates = prompts.handoff(state.root, cfg), goal_slate(cfg, state, seen)
+        if cfg.WORKSPACE != "off":   # its candidates read the history three times more
+            ws, focus = front(cfg, state, inbox, system)
+    if cfg.WORKSPACE == "off":   # recall alone reads none of it, and may wait on the embedding service: over a
+        ws, focus = front(cfg, state, inbox, system)   # gigabyte of parsed history is not kept for that
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": images.with_attached(   # images attached to my messages (PLAN-vision.md)
+            prompts.live_instructions(cfg).format(operator=cfg.OPERATOR_NAME, steps=cfg.MAX_STEPS_LIVE, inbox=inbox_shown,
+                                briefing=prompts.briefing(state.root, cfg), handoff=handoff,
+                                slate=candidates)
+            + f"\n\nConfidence mode: {mode}. " + {
+                "confirm": "Declare confidence 0-100; confirm it on a later turn if a base rate is shown.",
+                "clauses": "Declare 1-4 clauses with a confidence 0-100 for each. Do not combine them. "
+                           "The supervisor multiplies their probabilities, assuming independence. No confirm step or base rate is shown.",
+                "noconfirm": "Declare confidence 0-100. No confirm step or base rate is shown."}[mode]
+            + curiosity_text
+            + x_probes.envelope(state.root, broker.envelope(), agent.time_left())
+            + focus, state.root, listed_in=inbox_whole(seen))},
+    ]
 
     def max_steps() -> int:   # a shown base rate adds a step for the confirm turn, so it takes none from the work
         unlimited = cfg.MAX_STEPS_LIVE <= 0
