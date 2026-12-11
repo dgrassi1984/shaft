@@ -66,11 +66,12 @@ controls whether new messages in granted conversations leave an inbox note or al
 needs `setupServerAPI`, 1) gets `NeedsNewerServer` instead of the chat (Check
 again, and again whenever the app comes to the front). On the Mac, Settings → Server also has Update server when the
 app is paired with this Mac's own install (`MacSetup.updater`: a loopback pairing and `~/SHAFT`), and only once
-`/version`'s loopback `project` is that checkout (else it says where the server runs from): on appear it runs
-`shaft deploy --check --json`, which also names a deploy left unfinished ("Finish updating to vX.Y.Z"); "Update server to vX.Y.Z" runs
-`shaft deploy vX.Y.Z --json` as a local process, a row per step, "Reconnecting…" while the web service restarts, and a
-Retry (`--services-only`) when the services step waited for an open conversation. The updater (SHAFTKit
-`ServerUpdater`) owns its run, so closing Settings never cuts a deploy halfway.
+`/version`'s loopback `project` confirms that checkout. On appear it runs `shaft deploy --check --json` and offers the
+newer release first. If there is no newer release, it offers to finish any unfinished deploy. When the server is down,
+the last confirmed checkout can still be checked locally for an unfinished deploy. After a deploy fails, Try again
+checks for a new offer and uses the earlier offer if the check fails. The app runs `shaft deploy <tag> --json`
+locally and shows a row per step and "Reconnecting…" while the web service restarts. If the services step waits
+for an open conversation, Retry runs `--services-only`. Closing Settings leaves `ServerUpdater` running.
 
 Both settings screens show the Services section in the Server pane (`ServerSection`) using the paired session's shared `ServicesStore`, including in the Mac
 Settings scene, which does not inherit the main window's store environment. API restarts ask first and retain the

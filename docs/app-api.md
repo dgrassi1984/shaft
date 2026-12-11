@@ -2158,17 +2158,19 @@ updated from there; one that does not say (`project` absent) gets nothing offere
 `{"ok": true, "current": str, "latest": "vX.Y.Z" or null, "template_tag": bool, "incomplete": "vX.Y.Z" or null,
 "incomplete_step": str or null}`. `latest` is the newest `vX.Y.Z` on origin that also has `template-vX.Y.Z` and is
 newer than `current` (git describe of the primary checkout); `template_tag` is false while origin has a newer release
-still without its template tag. `incomplete` is a release a deploy moved the checkout to without finishing (a step
-failed, or services waited), from `.supervisor/deploy-state.json`, with the first step it did not finish: the app then
-offers "Finish updating to vX.Y.Z", which runs `shaft deploy <incomplete> --json` again (the steps already done are
-skipped, and origin is not asked again), also after a relaunch. The app remembers the checkout the server was last
-seen to run from (its own settings: a path, not a secret). When `/version` does not answer (a deploy may have left the
-web service down) and that remembered checkout is `~/SHAFT`, it runs `shaft deploy --check --local --json` (no origin;
-`latest` and `template_tag` null) and offers only "Finish updating" for a deploy left unfinished there; anything else,
-or no such record, offers nothing and says why. With `latest`, it offers "Update server to vX.Y.Z" (and the release's page) and runs
-`shaft deploy <latest> --json`, showing each step
-line `{"step", "ok", "detail"[, "error"]}` as it arrives (docs/deploy.md has the steps). The services line names what it
-restarted (`"restarted": [str]`); restarting the web service drops the app's connection, so it then shows
+still without its template tag. With `latest`, the app offers "Update server to vX.Y.Z" and the release page, even if a
+deploy is unfinished. If `latest` is null and `incomplete` names a release, the app offers "Finish updating to vX.Y.Z"
+and shows its first unfinished step (`incomplete_step`). A resumed deploy skips completed steps and can run
+without origin.
+
+The app remembers the last confirmed checkout. If `/version` is down and that checkout is `~/SHAFT`, it runs
+`shaft deploy --check --local --json`. This skips origin, leaves `latest` and `template_tag` null, and can only offer
+to finish an unfinished deploy. After a deploy fails, "Try again" checks again and deploys the resulting offer.
+If the check fails, it retries the earlier offer. If the check succeeds with no offer, it clears the deploy rows.
+
+The app runs `shaft deploy <tag> --json` and shows each step line `{"step", "ok", "detail"[, "error"]}` as it arrives
+(docs/deploy.md has the steps). The services line names what it restarted (`"restarted": [str]`). When the web service
+restarts, the app shows
 "Reconnecting…" until `/version` answers again. A services step that answers
 `"waiting": true` (a conversation is open) shows its reason and a Retry that runs
 `shaft deploy <tag> --json --services-only`. The iPhone and iPad apps have no Update server: they say to update from
