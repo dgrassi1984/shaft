@@ -1375,7 +1375,10 @@ def _contact_messages(req: Request, ident: str, act: str | None = None, mid: str
 
 def _contacts(req: Request) -> Response:
     from . import contacts
-    data = _contacts_json()
+    try:
+        data = _contacts_json()
+    except contacts.Refused as exc:
+        raise Refusal(409, "refused", str(exc)) from None
     if not data["stopped"] and any(row["state"] in contacts.PAIRING for row in data["contacts"]):
         contacts.tick(interactive=True)
     return _etagged(req, data)

@@ -123,8 +123,6 @@ def listing(ident, before=None):
     data = contacts._listing_data()
     contact = contacts._contact(data, ident)
     snapshots = contacts._snapshots()
-    if snapshots is None:
-        raise contacts.Refused("Contacts state is busy. Try again.")
     with _db() as db:
         cursor = _get(db, ident, before)["rowid"] if before is not None else None
         rows = db.execute("""
