@@ -637,9 +637,11 @@ import os, signal, sys
 from pathlib import Path
 from supervisor import gate, runner
 signal.signal(signal.SIGINT, signal.SIG_IGN)            # as _run does for a terminal conversation
+# "agent read" is printed inside the try: the test sends Ctrl-C as soon as it sees that line (2026-12-11).
 agent = ("import signal, sys\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n"
-         "print('agent ready', flush=True)\nprint('agent read', sys.stdin.readline().strip(), flush=True)\n"
-         "try:\n    sys.stdin.readline()\nexcept KeyboardInterrupt:\n    print('agent got ctrl-c', flush=True)\n")
+         "print('agent ready', flush=True)\n"
+         "try:\n    print('agent read', sys.stdin.readline().strip(), flush=True)\n    sys.stdin.readline()\n"
+         "except KeyboardInterrupt:\n    print('agent got ctrl-c', flush=True)\n")
 proc = runner._start([sys.executable, "-c", agent], Path.cwd(), dict(os.environ), False, True)
 take_back = runner._give_terminal(proc)
 print("terminal given", take_back is not None and os.tcgetpgrp(0) == proc.pid, flush=True)

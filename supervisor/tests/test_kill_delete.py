@@ -131,19 +131,23 @@ class KillTest(unittest.TestCase):
     def holder(self, agent_code: str) -> tuple[subprocess.Popen, int]:
         """`python -c … -m supervisor wake kdx` starting `python -c … -m shaft live` in the folder; (holder, agent)."""
         pidfile = self.tmp / "agent.pid"
+        # Publish the PID after the agent has installed any signal handler.
+        agent_code = ("import os, time\n"
+                      f"{agent_code}\n"
+                      f"with open({str(pidfile)!r}, 'w') as f: f.write(str(os.getpid()))\n"
+                      "time.sleep(60)\n")
         code = ("import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', %r, '-m', 'shaft', 'live'], "
-                "cwd=%r); open(%r, 'w').write(str(p.pid)); sys.exit(p.wait() or 0)") % (agent_code, str(self.root),
-                                                                                         str(pidfile))
+                "cwd=%r); sys.exit(p.wait() or 0)") % (agent_code, str(self.root))
         h = subprocess.Popen([PY, "-c", code, "-m", "supervisor", "wake", "kdx"], cwd=self.tmp)
         self.procs.append(h)
-        for _ in range(100):
+        for _ in range(400):   # 20 s: two Pythons start before the PID is there, slow on a loaded Mac
             if pidfile.exists() and pidfile.read_text():
                 return h, int(pidfile.read_text())
             time.sleep(0.05)
         self.fail("the stand-in agent did not start")
 
     def test_kill_pauses_and_stops_the_agent_not_its_holder_nor_the_operators_shell(self):
-        holder, agent = self.holder("import time; time.sleep(60)")
+        holder, agent = self.holder("")
         shell = subprocess.Popen(["sleep", "60"], cwd=self.root)   # the operator's, in the same folder
         self.procs.append(shell)
         said = []
@@ -155,8 +159,7 @@ class KillTest(unittest.TestCase):
         self.assertIsNone(shell.poll())                             # … and the operator's process is untouched
 
     def test_an_agent_that_ignores_sigterm_is_killed_after_the_grace(self):
-        holder, agent = self.holder("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                                    "time.sleep(60)")
+        holder, agent = self.holder("import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN)")
         with mock.patch.object(kill, "TERM_GRACE_S", 1):
             self.assertEqual(kill.kill("kdx", wait_s=20, say=lambda s: None), 0)
         holder.wait(timeout=10)
