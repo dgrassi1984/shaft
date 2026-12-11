@@ -280,7 +280,8 @@
     form.setAttribute("role", "dialog");
     form.setAttribute("aria-label", artifact ? "Artifact comment" : "Document comment");
     form._returnFocus = document.activeElement;
-    form.innerHTML = '<p class="comment-quote"></p><label>Comment<textarea name="text" rows="4" required></textarea></label>' +
+    form.innerHTML = '<p class="comment-quote"></p><div><label for="comment-text">Comment</label>' +
+      '<div class="dictation-field"><textarea id="comment-text" name="text" rows="4" required></textarea></div></div>' +
       // When it goes: now (a chat message, answered now), in its next cycle (its inbox),
       // or not sent (no reply starts, but the instance's copy holds it: it can read it).
       '<fieldset class="comment-send"><legend></legend>' +

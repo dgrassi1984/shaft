@@ -548,6 +548,7 @@ private final class DemoState: @unchecked Sendable {
                           let index = cards.firstIndex(where: { $0["id"] as? String == id }) else {
                         return .error(404, code: "not_found", message: "There is no card with that id.")
                     }
+                    // The demo only serves sample artifacts.
                     guard op == "close" || op == "reopen" else { return .unavailable }
                     let closed = op == "close"
                     let state = closed ? "closed" : "active"

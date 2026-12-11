@@ -677,7 +677,12 @@ public final class ChatStore {
     /// A folder from the composer's Folder… is being shared or looked up: its mention is not in the draft yet.
     public private(set) var sharingFolders = false
 
-    private var pendingCards: [String: PinnedCard] = [:]
+    private enum PendingCard {
+        case stateChange(PinnedCard)
+        case artifact
+    }
+
+    private var pendingCards: [String: PendingCard] = [:]
     private var confirmedCards: [String: PinnedCard] = [:]
 
     @ObservationIgnored private weak var owner: InstancesStore?
@@ -740,7 +745,7 @@ public final class ChatStore {
                 cards.append(confirmed)
             }
         }
-        for pending in pendingCards.values {
+        for case .stateChange(let pending) in pendingCards.values {
             if let index = cards.firstIndex(where: { $0.id == pending.id }) {
                 cards[index].state = pending.state
                 cards[index].closedBy = pending.closedBy
@@ -1096,25 +1101,45 @@ public final class ChatStore {
     }
 
     private func setCardClosed(_ id: String, closed: Bool) async {
+        _ = await updateCard(id, closed: closed) { client, cid in
+            try await client.setCardClosed(instance, cid: cid, id: id, closed: closed)
+        }
+    }
+
+    public func makeCardArtifact(_ id: String) async -> PinnedCard? {
+        await updateCard(id) { client, cid in
+            try await client.makeCardArtifact(instance, cid: cid, id: id)
+        }
+    }
+
+    private func updateCard(_ id: String, closed: Bool? = nil,
+                            request: (APIClient, String) async throws -> PinnedCard) async -> PinnedCard? {
+        let state = closed == false ? "closed" : "active"
         guard !isEarlier, let client, let chatID, pendingCards[id] == nil,
-              var card = cards.first(where: { $0.id == id && $0.state == (closed ? "active" : "closed") }) else { return }
-        card.state = closed ? "closed" : "active"
-        card.closedBy = closed ? "operator" : nil
-        card.closedAt = closed ? Date() : nil
-        pendingCards[id] = card
+              var card = cards.first(where: { $0.id == id && $0.state == state }) else { return nil }
+        if let closed {
+            card.state = closed ? "closed" : "active"
+            card.closedBy = closed ? "operator" : nil
+            card.closedAt = closed ? Date() : nil
+            pendingCards[id] = .stateChange(card)
+        } else {
+            pendingCards[id] = .artifact
+        }
         defer { pendingCards[id] = nil }
         do {
-            let confirmed = try await client.setCardClosed(instance, cid: chatID, id: id, closed: closed)
+            let confirmed = try await request(client, chatID)
             let feedRevision = content?.cards.first { $0.id == id }?.rev
             let feedHasChange = feedRevision.map { $0 >= confirmed.rev } ?? false
             confirmedCards[id] = feedHasChange ? nil : confirmed
             said = nil
             actionError = nil
             reconnectIfWaiting()
+            return confirmed
         } catch {
-            guard let error = APIError.from(error) else { return }
+            guard let error = APIError.from(error) else { return nil }
             actionError = error
             owner?.report(error)
+            return nil
         }
     }
 

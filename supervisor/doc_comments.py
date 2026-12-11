@@ -584,7 +584,7 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
         if last:
             intro += f"\n[Last answer:]\n{_quote(last['text'])}"
     elif thread["anchor"] is None:
-        whole = "the whole artifact (its page, index.html and what it shows)" if is_artifact(thread["doc"]) \
+        whole = "the whole artifact (its page, index.html or index.md, and what it shows)" if is_artifact(thread["doc"]) \
             else "the whole document"
         intro = f"[{who} commented on {on}, on {whole}:]"
     elif slide:
@@ -596,7 +596,7 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
         if is_artifact(thread["doc"]):          # text as the page showed it (its data may have put it there)
             intro += (f"\n[This is text the page showed, between {prompt_text.one_line(anchor['prefix'])} "
                       f"and {prompt_text.one_line(anchor['suffix'])}: it may come from its data, not "
-                      "from index.html as written.]")
+                      "from its page file as written.]")
         else:
             intro += _where_in_doc(name, thread["doc"], anchor)
     if slide:

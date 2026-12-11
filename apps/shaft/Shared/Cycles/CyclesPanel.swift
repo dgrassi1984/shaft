@@ -431,6 +431,7 @@ struct CycleFeedbackField: View {
     let quote: String
     @Environment(CyclesStore.self) private var cycles
     @Environment(ChatScreenModel.self) private var screen
+    @State private var dictation = FieldDictation()
     @FocusState private var focused: Bool
 
     private var text: Binding<String> {
@@ -446,7 +447,11 @@ struct CycleFeedbackField: View {
     var body: some View {
         if !screen.archived {
             HStack(alignment: .bottom, spacing: Design.Space.s8) {
-                field
+                HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                    field
+                        .frame(minHeight: DictateButton.compactSide)      // one line centred on 🎙
+                    DictateButton(dictation, text: text, instance: cycles.instance)
+                }
                     .padding(Design.Space.s8)
                     // The panel is `elevated` itself: the same colour would leave the field without an edge.
                     .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
@@ -514,6 +519,7 @@ struct CycleFeedbackField: View {
     }
 
     private func send() {
+        dictation.stopNow()                                      // what is sent is what the field shows
         let cid = screen.chat.chatID
         Task { await cycles.sendFeedback(page: page, quote: quote, cid: cid) }
     }

@@ -2,7 +2,9 @@
 to the operator in the web UI and the apps (docs/web-and-api.md, "Artifacts"). Stdlib only.
 
 An artifact is a folder: index.html (the page: layout, script, style), an optional data.json (what it shows), and
-optional .js and .css files beside them. No supervisor tool writes them: the instance writes them with write_file, and
+optional .js and .css files beside them. A page of text alone can be an index.md instead, drawn here with a plain
+style (`_text_page`); index.html, when there is one, is what shows. The instance writes them with write_file, the
+supervisor only when a pinned card becomes one (`create`, pinned_cards.to_artifact), and
 a scheduled plugin job can keep data.json current without a cycle (`"publishes": {"notes/artifacts/<slug>/data.json":
 "data.json"}`, supervisor/jobs.py).
 
@@ -22,6 +24,7 @@ or anything on the network, is told so in `problems`: a dashboard that silently 
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import html
 import json
@@ -32,10 +35,11 @@ import shutil
 import stat as stat_mod
 from pathlib import Path
 
-from .core import TooBig, UnsafePath, instance_root, open_beneath, read_beneath
+from .core import TooBig, UnsafePath, dir_beneath, instance_root, open_beneath, read_beneath
 
 DIR = "notes/artifacts"
 PAGE = "index.html"
+TEXT = "index.md"                         # a Markdown page, when there is no index.html
 DATA = "data.json"
 SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")                     # one folder name: what the URL carries
 ASSET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\.(js|css)$")    # a file beside index.html it may name
@@ -53,6 +57,24 @@ POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inl
           "object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'")
 # The header: `sandbox` (an opaque origin even when opened on its own) and who may frame it, which a <meta> cannot say.
 HEADER_POLICY = f"sandbox allow-scripts; frame-ancestors 'self'; {POLICY}"
+# A Markdown page holds no script of the instance's (web_md escapes all it is given), so its links may open a tab: only
+# a tap follows one. The header says it by what is served, so an index.html written meanwhile never gets it.
+TEXT_SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-sandbox"
+TEXT_HEADER_POLICY = f"sandbox {TEXT_SANDBOX}; frame-ancestors 'self'; {POLICY}"
+TEXT_CSS = (
+    ":root{color-scheme:light dark}"
+    "body{margin:0 auto;padding:1.25rem;max-width:46rem;font:1rem/1.6 -apple-system,system-ui,sans-serif;"
+    "overflow-wrap:break-word;color:#1d1d1b;background:#fff}"
+    "h2,h3,h4,h5,h6{line-height:1.25;margin:1.5em 0 .5em}h2{font-size:1.6rem}h3{font-size:1.3rem}h4{font-size:1.1rem}"
+    "h5,h6{font-size:1rem}.md>:first-child{margin-top:0}a{color:#0b62c4}"
+    ".tablewrap{overflow-x:auto;margin:1em 0}table{border-collapse:collapse;min-width:100%}"
+    "th,td{text-align:left;vertical-align:top;padding:.45rem .7rem;border-bottom:1px solid #8884;min-width:5rem}"
+    ".al-c{text-align:center}.al-r{text-align:right}"
+    "code,pre{font-family:ui-monospace,Menlo,monospace;font-size:.9em;background:#8882;border-radius:4px}"
+    "code{padding:.1em .3em}pre{padding:.8em;overflow-x:auto}pre code{padding:0;background:none}"
+    "blockquote{margin:1em 0;padding-left:1em;border-left:3px solid #8886}hr{border:0;border-top:1px solid #8884}"
+    "li.task-item{list-style:none;margin-left:-1.2em}"
+    "@media(prefers-color-scheme:dark){body{color:#ececea;background:#1c1c1b}a{color:#7ab4ff}}")
 
 _SCRIPT_SRC = (r"<script\b(?P<attrs>[^>]*?)\bsrc\s*=\s*(?P<q>[\"']?)(?P<src>[^\"'\s>]+)(?P=q)(?P<rest>[^>]*)>"
                r"\s*</script\s*>")
@@ -170,7 +192,7 @@ def summary(name: str, s: str) -> dict | None:
         except (Refused, OSError) as e:
             return {"slug": s, "title": s, "mtime": max((st.st_mtime for st in files.values()), default=0),
                     "bytes": 0, "version": "refused", "problems": [str(e)], "kind": "deck"}
-    if PAGE not in files:
+    if PAGE not in files and TEXT not in files:
         return None
     stamp = _stamp(files)
     hit = _cache.get((name, s))
@@ -185,7 +207,7 @@ def summary(name: str, s: str) -> dict | None:
         title, version, problems, size = (s, "failed-" + hashlib.sha256(str(stamp).encode()).hexdigest()[:16],
                                           [f"cannot be shown: {type(e).__name__}: {e}"], 0)
     out = {"slug": s, "title": title, "mtime": max(st.st_mtime for st in files.values()), "bytes": size,
-           "version": version, "problems": problems, "kind": "page"}
+           "version": version, "problems": problems, "kind": "page", "source": PAGE if PAGE in files else TEXT}
     _cache[(name, s)] = (stamp, out)
     return out
 
@@ -308,10 +330,50 @@ def _page(name: str, s: str, expected_kind: str | None = None) -> dict:
         raise KindChanged("The artifact changed kind.")
     if is_deck:
         return deck.page(name, s)
-    if PAGE not in files:
+    if PAGE not in files and TEXT not in files:
         raise Refused(f"{DIR}/{s}/ has no {PAGE}")
     doc, title, version, problems = _assemble(name, s, files)
-    return {"slug": s, "title": title, "version": version, "problems": problems, "html": doc.decode(), "kind": "page"}
+    return {"slug": s, "title": title, "version": version, "problems": problems, "html": doc.decode(), "kind": "page",
+            "source": PAGE if PAGE in files else TEXT}
+
+
+def create(name: str, base: str, text: str) -> str:
+    """A new Markdown artifact for the instance: its slug, `base` or the first of base-2, base-3, … not taken. Never
+    writes into a folder that is there already."""
+    data = text.encode()
+    if len(data) > MAX_PAGE:
+        raise Refused(f"the page would be {_kb(len(data))}: at most {_kb(MAX_PAGE)}")
+    try:
+        root = instance_root(name)
+        fd = dir_beneath(root, Path(DIR).parts, make=True)
+        try:
+            for s in (slug(base), *(slug(f"{base}-{n}") for n in range(2, MAX_ARTIFACTS + 1))):
+                try:
+                    os.mkdir(s, dir_fd=fd)
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise Refused(f"{DIR}/ has too many artifacts named {base}")
+            # Through the folder's own descriptor: one the running instance puts in its place is never written or removed
+            own = os.open(s, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                with os.fdopen(os.open(TEXT, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=own),
+                               "wb") as f:
+                    f.write(data)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(TEXT, dir_fd=own)
+                with contextlib.suppress(OSError):
+                    os.rmdir(s, dir_fd=fd)                 # only an empty one
+                raise
+            finally:
+                os.close(own)
+        finally:
+            os.close(fd)
+    except (OSError, UnsafePath) as e:
+        raise Refused(f"cannot make an artifact in {DIR}/ ({e})") from None
+    return s
 
 
 def _inline_text(text: str, closing: str) -> str:
@@ -319,8 +381,32 @@ def _inline_text(text: str, closing: str) -> str:
     return re.sub(rf"</({closing})", r"<\\/\1", text, flags=re.I)
 
 
+def _text_page(name: str, s: str, files: dict[str, os.stat_result]) -> tuple[bytes, str, str, list[str]]:
+    """index.md as `_assemble` gives index.html. Its title is its first level-1 heading; nothing in it can run."""
+    from . import web_md
+    try:
+        raw = _read(name, s, TEXT, MAX_PAGE)
+    except TooBig:
+        raise Refused(f"{DIR}/{s}/{TEXT} is {_kb(files[TEXT].st_size)}: at most {_kb(MAX_PAGE)}") from None
+    except (UnsafePath, OSError) as e:
+        raise Refused(f"{DIR}/{s}/{TEXT} cannot be read ({e})") from None
+    body = str(web_md.render(raw.decode("utf-8", errors="replace")))
+    found = re.search(r"<h2[^>]*>(.*?)</h2>", body, re.S)          # web_md: "# " is the page's h2
+    title = " ".join(html.unescape(re.sub(r"<[^>]*>", "", found[1])).split())[:TITLE_MAX] if found else ""
+    version = hashlib.sha256(TEXT.encode() + b"\0" + raw).hexdigest()[:16]    # never an index.html's of the same bytes
+    head = (f'<meta http-equiv="Content-Security-Policy" content="{POLICY}"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f"<title>{html.escape(title or s)}</title><style>{TEXT_CSS}</style><script>{SELECTION_JS}</script>")
+    doc = _insert_head(f"<body>{body}</body>", head).encode("utf-8", errors="replace")
+    if len(doc) > MAX_TOTAL:
+        raise Refused(f"{DIR}/{s}/ makes a page of {_kb(len(doc))}: at most {_kb(MAX_TOTAL)}")
+    return doc, title or s, version, []
+
+
 def _assemble(name: str, s: str, files: dict[str, os.stat_result]) -> tuple[bytes, str, str, list[str]]:
     """(the document, its title, its version, problems). Refused when index.html or the result is too big."""
+    if PAGE not in files:
+        return _text_page(name, s, files)
     problems: list[str] = []
     try:
         raw = _read(name, s, PAGE, MAX_PAGE)

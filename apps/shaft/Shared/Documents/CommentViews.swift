@@ -363,7 +363,12 @@ struct CommentComposer: View {
     @State private var sending = CommentDelivery.now
     @State private var busy = false
     @State private var problem: String?
+    @State private var dictation = FieldDictation()
     @FocusState private var focused: Bool
+
+    private var instance: String {
+        (docs as? DocumentsStore)?.instance ?? screen?.instance ?? (docs as? ArtifactsStore)?.instance ?? ""
+    }
 
     private var title: String {
         if draft.editing != nil { return String(localized: "Edit comment") }
@@ -438,7 +443,10 @@ struct CommentComposer: View {
                 Text("On the whole artifact: say which part you mean, or select it in the page first.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
             }
-            field
+            HStack(alignment: .bottom, spacing: Design.Space.s4) {
+                field
+                DictateButton(dictation, text: $text, instance: instance)
+            }
                 .padding(Design.Space.s12)
                 .elevatedBlock()
                 .overlay {
@@ -509,7 +517,7 @@ struct CommentComposer: View {
     }
 
     private var sendLabel: some View {
-        Text("Send to \((docs as? DocumentsStore)?.instance ?? screen?.instance ?? (docs as? ArtifactsStore)?.instance ?? "")")
+        Text("Send to \(instance)")
             .font(Design.Text.pill)
             .foregroundStyle(Color.textSecondary)
     }
@@ -553,6 +561,7 @@ struct CommentComposer: View {
     }
 
     private func submit() {
+        dictation.stopNow()                                      // what is sent is what the field shows
         busy = true
         Task {
             let ok: Bool

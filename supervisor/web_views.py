@@ -17,6 +17,8 @@ from .web_pages import Html, esc, etag, h, icon, join, nav, page, pagebar
 MARK = {"yes": ("✓", "good"), "partial": ("½", "warn"), "no": ("✗", "bad")}
 ICONS = {name: icon(name, 16) for name in ("copy", "reply", "delete", "edit", "download", "expand", "collapse", "select")}
 _CLOSE = icon("close")                         # the sheets' ✕, drawn
+_DICTATE = h('<button type="button" class="dictate iconbtn" hidden aria-pressed="false" title="Dictate" '
+             'aria-label="Dictate">{mic}</button>', mic=icon("mic"))
 _DOT = Html('<span class="mark" title="changed in this chat">●</span> ')
 # The documents drawer's full-screen toggle: both glyphs, CSS shows the one aria-pressed calls for (web.js flips it).
 FULLSCREEN = h('<button type="button" class="small icon" data-fullscreen-doc aria-pressed="false" title="Full screen" '
@@ -94,6 +96,7 @@ def frame(title: str, body: Html, names: list[str], csrf: str, current: str = ""
     the installed app has no browser Back, and the rail filled half the screen above every page (iPhone review I5)."""
     if bar:
         body = join([pagebar(title, current), body])
+    body = join([body, h('<template id="dictate-template">{mic}</template>', mic=_DICTATE)])
     return page(title, body, nav(names, current, thread), csrf)
 
 
@@ -188,12 +191,14 @@ def artifact_frame(name: str, shown: dict | None, chosen: str) -> Html:
                  '<span hidden data-art-last>: what shows is its last version</span>.</p>', s=chosen) if chosen else Html("")
     problems = (h('<div class="artprob" role="status"><p class="bad">{t} has problems:</p>{list}</div>',
                   t=shown["title"], list=lines(shown["problems"])) if shown["problems"] else Html(""))
+    from . import artifacts
     deck = shown.get("kind") == "deck"
     return h('{problems}<iframe class="artifact" title="{t}" sandbox="{sandbox}" referrerpolicy="no-referrer" '
              'src="/i/{n}/artifact?a={s}{versioned}" data-art-instance="{instance}" data-art-slug="{slug}" '
              'data-art-version="{v}"{kind}></iframe>',
              problems=problems, t=shown["title"], n=q(name), s=q(shown["slug"]), v=shown["version"],
-             instance=name, slug=shown["slug"], sandbox="allow-scripts allow-modals" if deck else "allow-scripts",
+             instance=name, slug=shown["slug"], sandbox="allow-scripts allow-modals" if deck else
+             artifacts.TEXT_SANDBOX if shown.get("source") == artifacts.TEXT else "allow-scripts",
              versioned=Html("&amp;kind=deck") if deck else h("&amp;v={v}", v=shown["version"]),
              kind=Html(' data-art-kind="deck"') if deck else "")
 
@@ -1076,9 +1081,10 @@ def _cycle_feedback_form(name: str, quote: str) -> Html:
     return h('<form class="cycle-feedback" data-cycle-feedback="{quote}" data-post="/chat/{n}/send"'
              ' data-multipart="1" data-reset="1">'
              '<input type="hidden" name="mid"><input type="hidden" name="background" data-always="1">'
-             '<textarea name="text" rows="2" required aria-label="{prompt}" placeholder="{prompt}"></textarea>'
+             '<div class="dictation-field"><textarea name="text" rows="2" required aria-label="{prompt}" '
+             'placeholder="{prompt}"></textarea>{mic}</div>'
              '<button type="submit" class="primary">Send feedback</button></form>',
-             n=q(name), quote=quote, prompt=f"Write feedback to {name}…")
+             n=q(name), quote=quote, prompt=f"Write feedback to {name}…", mic=_DICTATE)
 
 
 def cycles_page(name: str, plan: dict, days: dict, filt: str, names: list[str], csrf: str) -> Html:
@@ -2052,9 +2058,11 @@ def _question_card(name: str, cid: str, it: dict) -> Html:
              # would change the feed's HTML at every poll
              '<input type="hidden" name="mid" value="">'
              '<fieldset><legend class="sr">Choose an answer</legend>{options}</fieldset>'
-             '<label class="question-other">Other…<input type="text" name="other" maxlength="2000"></label>'
+             '<div class="question-other"><label for="other-{file}">Other…</label>'
+             '<div class="dictation-field"><input id="other-{file}" type="text" name="other" maxlength="2000">'
+             '{mic}</div></div>'
              '<button type="submit">Send</button></form>',
-             n=q(name), cid=cid, file=it["file"], options=options)
+             n=q(name), cid=cid, file=it["file"], options=options, mic=_DICTATE)
 
 
 def _message_item(name: str, it: dict, archived: bool, key: str | None = None) -> Html:
@@ -2169,20 +2177,22 @@ def _card_panel(model: dict, *, from_feed: bool) -> Html:
             doc = path.removeprefix(docs.DIR + "/")
             target = h('<a class="button" href="?doc={u}{thread}" data-open-doc="{doc}" '
                        'data-focus="open-{key}">Open</a>', u=q(doc), thread=thread, doc=doc, key=key)
-        reply, close = Html(""), Html("")
+        reply, close, artifact = Html(""), Html(""), Html("")
         if not model["archived"] and model["chat"]["state"] != "ended":
             reply = h('<button type="button" data-card-reply data-focus="reply-{key}">Reply</button>', key=key)
             close = _card_action_button(name, cid, card_id, "close", f"Close {title}")
+            if not path:
+                artifact = _card_action_button(name, cid, card_id, "artifact", "Make artifact")
         panels.append(h('<article class="pinned-card" id="{key}" data-k="{key}" data-card-id="{id}" '
                         'data-card-title="{title}" data-card-rev="{rev}" data-raw="{raw}" hidden>'
                         '<header><div class="pinned-card-title"><strong>{title}</strong> {when}</div>'
                         '<div class="pinned-card-actions">{reply}'
                         '<button type="button" data-copy data-card-copy data-focus="copy-{key}">Copy</button>'
-                        '{target}{close}</div></header>'
+                        '{artifact}{target}{close}</div></header>'
                         '<div class="pinned-card-body" data-scroll-key="card-body" data-card-scroll '
                         'data-focus="body-{key}" tabindex="0" role="region" aria-label="{title}">{body}</div></article>',
                         key=key, id=card_id, title=title, rev=rev, raw=card["body"], when=_turn_time(card["updated"]),
-                        reply=reply, target=target, close=close, body=render(card["body"])))
+                        reply=reply, artifact=artifact, target=target, close=close, body=render(card["body"])))
     return h('<div class="pinned-card-chips" data-k="pinned-chips-{cid}" data-card-chat="{cid}" '
              'role="group" aria-label="Pinned cards">{chips}</div>{panels}', cid=cid, chips=join(chips), panels=join(panels))
 
@@ -2435,8 +2445,7 @@ def _composer(name: str, *, cid: str, draft: str, replying: bool, mids: list[str
         # prose: the keyboard capitalises and corrects it (review C15)
         '<textarea name="text" rows="1" maxlength="20000" placeholder="Message {n}" aria-label="Message {n}" '
         'autocapitalize="sentences" autocorrect="on" spellcheck="true"></textarea>'
-        '<button type="button" class="dictate iconbtn" hidden aria-pressed="false" title="Dictate" '
-        'aria-label="Dictate">{mic}</button>'
+        '{mic}'
         # One send arrow; the other two ways to send behind it (the operator's call, 2026-10-27: "One arrow + menu").
         '<div class="sendgroup">'
         '<details class="menu sendmenu" data-key="send-menu"><summary class="iconbtn" title="More ways to send" '
@@ -2452,7 +2461,7 @@ def _composer(name: str, *, cid: str, draft: str, replying: bool, mids: list[str
         cid=h('<input type="hidden" name="cid" value="{c}">', c=cid) if cid else Html(""),
         thread=Html('<input type="hidden" name="thread" value="current">') if not cid else Html(""),
         draft=draft,
-        attach=icon("attach"), mic=icon("mic"), send=icon("send"), more=icon("more"),
+        attach=icon("attach"), mic=_DICTATE, send=icon("send"), more=icon("more"),
         qh="" if replying else Html(" hidden"), later=later or "for its next cycle",
         n=name, mf=messages.ATTACH_MAX_BYTES, mt=messages.ATTACH_MAX_TOTAL, mn=messages.ATTACH_MAX_FILES,
         mids=json.dumps(mids))

@@ -251,9 +251,17 @@ public final class APIClient: Sendable {
     // MARK: Sending and actions (§6, §7)
 
     public func setCardClosed(_ instance: String, cid: String, id: String, closed: Bool) async throws -> PinnedCard {
+        try await updateCard(instance, cid: cid, id: id, op: closed ? "close" : "reopen")
+    }
+
+    public func makeCardArtifact(_ instance: String, cid: String, id: String) async throws -> PinnedCard {
+        try await updateCard(instance, cid: cid, id: id, op: "artifact")
+    }
+
+    private func updateCard(_ instance: String, cid: String, id: String, op: String) async throws -> PinnedCard {
         struct Response: Decodable { let card: PinnedCard }
         let response: Response = try await post("/app/v1/chat/\(instance)/card",
-                                                json: ["cid": cid, "id": id, "op": closed ? "close" : "reopen"])
+                                                json: ["cid": cid, "id": id, "op": op])
         return response.card
     }
 

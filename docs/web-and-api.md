@@ -117,9 +117,14 @@ changed. **Reply** quotes the whole card, a selection quotes part of it (**Selec
 it, with Undo. Closed cards can be reopened from the chat's ⋯ menu. Clear conversation closes them; an ended thread
 shows them read-only. Telegram, the watch and CarPlay do not show cards.
 
+**Make artifact** (a button on the web, in the card's ⋯ menu in the apps) turns a card that links to nothing into an
+artifact of the instance and opens it. The text moves to `notes/artifacts/<card id>/index.md` (`-2`, `-3`, … when the
+name is taken), and the card becomes a link to it, so there is one copy. The instance can do the same with
+`card_artifact`. Each later reply tells it to change that file. `card_pin` on that card's id is refused.
+
 `supervisor/pinned_cards.py` keeps them in `.supervisor/web/cards/<chat id>.json`, apart from the chat's own file, which
-only the web service writes. The broker's tools are `card_pin` (create, or replace by the same id), `card_close` and
-`card_list`. In a reply they act on that reply's chat. From a cycle, or for another thread, they name it with
+only the web service writes. The broker's tools are `card_pin` (create, or replace by the same id), `card_close`,
+`card_list` and `card_artifact`. In a reply they act on that reply's chat. From a cycle, or for another thread, they name it with
 `conversation`, and the thread must have been read first, as for `send_message` below. A card the operator closed is
 refused to `card_pin` unless it says `reopen`, which is for when the operator asks for it back. Each reply's request
 tells the instance the active cards in full and the last ones the operator closed (`web_chat._pinned_note`), as a
@@ -320,10 +325,12 @@ and chat design. The native chat apps talk to the same service through a JSON AP
 - Failed replies show the reason, a separate recovery instruction, Retry when available and Technical details.
   Failed replies have no rating controls. The composer puts Send at the right edge, with its send menu on the
   left. Its tooltip lists keyboard shortcuts, which continue to work.
-- In browsers with speech recognition, click the composer's microphone to dictate at the cursor. Click it again or
-  press Escape in the text field to stop; typing, pasting or sending stops it too, keeping what was heard. Right-click
-  the microphone to switch between English and Italian. The browser does the recognition: Chrome sends the audio to
-  Google's speech service, Safari to Apple's. The native apps dictate on the device instead (apps/shaft/README.md, "Dictation").
+- In browsers with speech recognition, click the microphone to dictate at the cursor in the composer, a ↩ Reply
+  answer, a document or artifact comment, cycle feedback, a thumbs reason, or a question card's Other answer.
+  Click it again or press Escape in the field to stop. Typing, pasting or submitting stops it too, keeping what was
+  heard. Right-click the microphone to switch between English and Italian. The browser does the recognition:
+  Chrome sends the audio to Google's speech service, Safari to Apple's. The native apps dictate on the device
+  (apps/shaft/README.md, "Dictation").
 - **Experiments** (`/experiments`, next to Trials) shows saved results for each instance: Cards (both controls),
   Attention, Commitments, Forecast, Monitors, Choice blindness, Resource shock, Privileged prediction,
   Recognition, and Battery perturbation. It defaults to the first instance with saved experiment records; the
@@ -627,7 +634,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   They appear in the chat drawer, at `/i/<name>/artifacts`, and in the apps' side panel. Each is a folder
   `notes/artifacts/<slug>/` (lowercase letters, digits, `-`, `_`). An HTML artifact has `index.html`
   (its `<title>` is the name shown), an optional `data.json`, and `.js` and `.css` files
-  beside them. The supervisor (`supervisor/artifacts.py`) makes one self-contained page of it: each
+  beside them. A page of text alone can be an `index.md` instead: it is shown with a plain style, its first `# `
+  heading is its name, and on the web its links open a new tab (an HTML page's do not). `index.html` wins when both are
+  there. The supervisor (`supervisor/artifacts.py`) makes one self-contained page of it: each
   `<script src="x.js">` and `<link rel="stylesheet" href="x.css">` naming a file in the folder is inlined, and
   `data.json` becomes `window.SHAFT_DATA` (null when there is none; `window.SHAFT_ARTIFACT` holds `slug`, `version` and
   `problems`). Each named file is put in once; inlined, a script runs where its tag stands (`defer` and `async` mean

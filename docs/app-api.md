@@ -1022,12 +1022,15 @@ An unknown instance or a chat that does not belong to it answers `404 not_found`
 
 ### 7.9 `POST /app/v1/chat/<n>/card`
 
-Send `{"cid": str, "id": str, "op": "close"|"reopen"}`. Use `"from"` for Main.
+Send `{"cid": str, "id": str, "op": "close"|"reopen"|"artifact"}`. Use `"from"` for Main.
 The 200 response is `{"card": {...}}` with the same card fields and timestamps as the feed (§4.2).
 Closing records `"operator"` in `closed_by`. Reopening clears both closure fields.
+`"artifact"` makes the card's text an artifact (`notes/artifacts/<slug>/index.md`). The card stays active: its `body`
+becomes one line that says so and `open` names the artifact. Offer it only when `open` is `""`.
 
 An invalid body returns `400 bad_request`. An unknown chat or card returns `404 not_found`.
-An ended chat or a reopen when four cards are already active returns `409 refused`.
+An ended chat, a reopen when four cards are already active, or `artifact` on a closed card or one whose `open` is set
+returns `409 refused`. A server older than this operation answers `400 bad_request`.
 
 ## 8. Files
 
@@ -1246,7 +1249,8 @@ the document meanwhile: read it again.
 
 ### 10.7 `GET /app/v1/artifacts/<n>`
 
-The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder contains a page (`index.html`) or a
+The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder contains a page (`index.html`, or
+`index.md` for a page of text) or a
 [slide deck](decks.md) (`deck.json`). The last changed first, at most 100, and any pinned one (§10.9) past those.
 
 | Field | Type | |
@@ -1255,7 +1259,7 @@ The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder conta
 | `can_delete` | bool | `true` when the server supports artifact deletion (§10.9.1). Offer Delete only when this is true. |
 | `artifacts` | list | `{slug, title, kind, mtime, bytes, version, problems, open_comments, comments_rev, pinned}` |
 | `slug` | str | its folder: lowercase letters, digits, `-`, `_` |
-| `title` | str | The page's `<title>` or the deck's title. Falls back to the slug. |
+| `title` | str | The page's `<title>` (an `index.md`'s first `# ` heading) or the deck's title. Falls back to the slug. |
 | `kind` | str | `page` or `deck` |
 | `mtime` | timestamp | its newest file |
 | `bytes` | int | the assembled page's size (0 when it cannot be assembled) |
