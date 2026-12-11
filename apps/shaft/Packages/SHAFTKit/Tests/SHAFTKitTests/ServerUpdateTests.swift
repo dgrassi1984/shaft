@@ -448,6 +448,8 @@ struct ServerUpdaterTests {
             ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.146.0","latest":null}"#),
         ])
         let updater = updater(shaft)
+        var finished = 0
+        updater.onFinished = { finished += 1 }
         updater.checkForUpdate()
         await updater.finished()
         updater.update()
@@ -458,7 +460,9 @@ struct ServerUpdaterTests {
             ["deploy", "--check", "--json"], ["deploy", "v0.142.0", "--json"], ["deploy", "--check", "--json"],
         ])
         #expect(updater.check == .upToDate(current: "v0.146.0"))
-        #expect(updater.phase == .idle)
+        #expect(updater.phase == .done)
+        #expect(updater.tag == "v0.146.0")
+        #expect(finished == 1)                              // "needs a newer server" and What's new read it again
         #expect(updater.rows.isEmpty)
     }
 

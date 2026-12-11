@@ -461,6 +461,32 @@ class DeployTest(unittest.TestCase):
         self.assertIn(f"web pid {self.svc.pids['web']}", rows[-1]["detail"])
         self.assertIsNone(self.check()["incomplete"])
 
+    def test_a_newer_release_still_checks_a_service_the_unfinished_deploy_left_down(self):
+        """The app offers a newer release before an unfinished deploy. Web never came back from v1.1.0's restart: the
+        services step of v1.2.0 skips it (it is not running), so verify must still say it is down, never "updated"."""
+        real_kick = self.svc.launchctl
+
+        def kick_web_down(*args):
+            answer = real_kick(*args)
+            if args[0] == "kickstart" and args[2].endswith("com.shaft.web"):
+                self.svc.down.add("web")
+            return answer
+        with mock.patch.object(autonomy, "_launchctl", kick_web_down):
+            code, rows = self.deploy("v1.1.0")
+        self.assertEqual((code, rows[-1]["step"]), (1, "verify"))
+        commit(self.seed, "app.py", "3\n", "three")
+        git(self.seed, "tag", "v1.2.0")
+        git(self.seed, "tag", "template-v1.2.0", "template")
+        git(self.seed, "push", "-q", "origin", "main", "--tags")
+        with mock.patch.object(autonomy, "running", lambda n: self.svc.pid(n) is not None):
+            code, rows = self.deploy("v1.2.0")
+            self.assertEqual((code, rows[-1]["step"]), (1, "verify"), rows)
+            self.assertIn("web: no new process recorded itself", rows[-1]["error"])
+            self.svc.down.clear()
+            code, rows = self.deploy("v1.2.0")
+        self.assertEqual(code, 0, rows)
+        self.assertIsNone(self.check()["incomplete"])
+
     def test_a_retried_verify_without_the_record_checks_every_loaded_service(self):
         """A deploy-state.json from before the restarted services were kept: verify checks each loaded service it
         would restart (api, web; telegram is not loaded) runs on the checked-out code."""

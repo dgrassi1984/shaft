@@ -273,6 +273,13 @@ public final class ServerUpdater {
                 case .failed:
                     // Keep the earlier offer. Resuming a deploy can work without origin.
                     break
+                case .upToDate(let current):
+                    // Updated meanwhile: the screens that wait for the deploy to end read the server again.
+                    self.check = answer
+                    self.tag = current
+                    self.phase = .done
+                    await self.onFinished?()
+                    return
                 default:
                     self.check = answer
                     self.phase = .idle

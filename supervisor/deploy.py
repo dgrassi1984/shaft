@@ -27,7 +27,8 @@ success is all ok and restarts nothing. Each step's outcome is kept in .supervis
 the open conversations and restarts, new conversations are refused for a moment (core.restart_barrier), so none is cut.
 Run again for the same TAG after it stopped, it finishes the deploy from the step it stopped at (_resume_from): the steps
 recorded done that the checkout still shows are not repeated, and origin is not asked again; the services the services
-step restarted (with their old PIDs) are kept too, so a verify retried later checks those same services.
+step restarted (with their old PIDs) are kept too, so a verify retried later checks those same services, and so does the
+deploy of a newer release that takes an unfinished one's place.
 """
 from __future__ import annotations
 
@@ -424,11 +425,21 @@ def _resume_from(tag: str, state: dict | None) -> str | None:
     return first
 
 
+def _unverified(state: dict | None) -> dict[str, int | None]:
+    """The services an unfinished deploy restarted and never saw come back, for the deploy of another release that takes
+    its place: one still down is not running, so the services step skips it, and only verify can say so. A service
+    launchd no longer has was removed since."""
+    kicked = (state or {}).get("kicked")
+    if not isinstance(kicked, dict) or state["steps"].get("verify") == "ok":
+        return {}
+    return {name: old for name, old in kicked.items() if name in RESTARTED and _loaded(name)}
+
+
 def _run(tag: str, order: tuple[str, ...]) -> int:
     before = _load_state()
     resume = _resume_from(tag, before) if order == STEPS else None
     keep = resume or (order == SERVICES_ONLY and before and before.get("tag") == tag)
-    state = before if keep else {"tag": tag, "steps": {}, "kicked": {}}
+    state = before if keep else {"tag": tag, "steps": {}, "kicked": _unverified(before)}
     # What the services step restarted (old PIDs), kept with the state: a verify retried later checks the same
     # services. A state from before this was kept: None, verify checks every service the deploy would restart.
     recorded = state.get("kicked")

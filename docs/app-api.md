@@ -2166,7 +2166,7 @@ without origin.
 The app remembers the last confirmed checkout. If `/version` is down and that checkout is `~/SHAFT`, it runs
 `shaft deploy --check --local --json`. This skips origin, leaves `latest` and `template_tag` null, and can only offer
 to finish an unfinished deploy. After a deploy fails, "Try again" checks again and deploys the resulting offer.
-If the check fails, it retries the earlier offer. If the check succeeds with no offer, it clears the deploy rows.
+If the check fails, it retries the earlier offer. If the server is up to date by then, the update counts as done.
 
 The app runs `shaft deploy <tag> --json` and shows each step line `{"step", "ok", "detail"[, "error"]}` as it arrives
 (docs/deploy.md has the steps). The services line names what it restarted (`"restarted": [str]`). When the web service
