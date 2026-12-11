@@ -560,7 +560,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   shown, and a name like `q4/plan` makes the subfolder too (four levels at most). Once created it opens.
   Save is refused if it wrote the file meanwhile (you see what changed and keep your text), and it hears of your
   change as a diff; with your next message, or at once if it is replying. If a later write of its drops lines you
-  wrote, the panel says so and offers your version back. The first message of each web chat tells the instance
+  wrote, the panel says so and offers your version back. The instance cannot rewrite a document over an edit it has
+  not read: its `write_file` refuses. Your edits also reach its next cycle, as diffs in its inbox. The first message of each web chat tells the instance
   this, in a line you do not see.
   The trash icon asks before deleting a document and refuses if its sha changed or the file is gone. The instance
   hears a short deletion notice with your next message, or immediately while replying. A pending edit followed by
