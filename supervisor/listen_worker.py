@@ -22,6 +22,9 @@ from .version import record_service
 
 DIARISATION = "pyannote/speaker-diarization-community-1"
 ASR = "mlx-community/whisper-large-v3-turbo"
+# Varying Whisper prompt lengths leave buffers the next chunk rarely reuses. Listen reached 37 GB by 2026-12-10.
+# With this cap, 45 chunks used 2.8 GB total vs. 8.8 GB and took 190 s vs. 182 s.
+CACHE_BYTES = 512 * 1024 ** 2
 POLL_SECONDS = 3
 LANGUAGES, _ = knob(
     "SHAFT_LISTEN_LANGUAGES", "it,en", lambda s: tuple(x.strip().lower() for x in s.split(",") if x.strip()),
@@ -216,6 +219,7 @@ def calendar_event(row: dict) -> tuple[dict | None, str | None]:
 class Engines:
     def __init__(self):
         self.pipeline = None
+        self._mlx_cache_configured = False
 
     @property
     def processed_with(self) -> dict:
@@ -244,8 +248,12 @@ class Engines:
         if not len(samples):
             raise ValueError("Audio decode yielded no samples.")
         options = {"max_speakers": max_speakers} if max_speakers else {}
-        result = self.pipeline({"waveform": torch.from_numpy(samples[None, :]), "sample_rate": rate}, hook=hook,
-                               **options)
+        audio = {"waveform": torch.from_numpy(samples[None, :]), "sample_rate": rate}
+        try:
+            result = self.pipeline(audio, hook=hook, **options)
+        finally:
+            if torch.backends.mps.is_available():
+                torch.mps.empty_cache()
         turns = listen_pipeline.DiarisationTurns(
             [(turn.start, turn.end, label) for turn, label in result.exclusive_speaker_diarization],
             [(turn.start, turn.end, label) for turn, label in result.speaker_diarization],
@@ -290,6 +298,11 @@ class Engines:
             raise ValueError("A speech chunk lies outside the decoded audio.")
         options = {"path_or_hf_repo": ASR, "word_timestamps": True, "verbose": None, "initial_prompt": prompt,
                    "condition_on_previous_text": False}
+        if not self._mlx_cache_configured:
+            import mlx.core as mx
+
+            mx.set_cache_limit(CACHE_BYTES)
+            self._mlx_cache_configured = True
         result = mlx_whisper.transcribe(samples, **options)
         if LANGUAGES and (result["language"] not in LANGUAGES
                           or (len(LANGUAGES) > 1 and _likelihood(result) < UNSURE_LIKELIHOOD)):

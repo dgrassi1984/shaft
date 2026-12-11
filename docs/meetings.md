@@ -152,6 +152,7 @@ when the meeting ends.
 ## Processing and transcripts
 
 Listen runs at background priority and processes the oldest queued meeting first, one at a time.
+It caps the MLX buffer cache at 512 MiB and clears unused MPS allocations after speaker diarisation when MPS is available.
 It marks the meeting `processing` before decoding the audio. After an interruption it queues the meeting
 once on restart. A second interruption marks the meeting `failed`. While processing, the apps show the current
 stage and progress, with an estimate of remaining time when available. Once the transcript is ready,
