@@ -15,7 +15,7 @@ from . import core
 
 def access(name: str) -> dict:
     """{instance, folders: [{label, path}], folder, browser: {installed, run}, web_search, telegram, mail, calendar, drive, chat, meetings, meetings_unfiled,
-    claude_notes, reminders, event_threads, event_threads_quiet, messengers, shortcuts, shortcuts_available,
+    claude_notes, reminders, event_threads, event_threads_quiet, browser_tabs, messengers, shortcuts, shortcuts_available,
     shortcuts_problem, google_accounts}: meetings lists granted filed accounts
     when present; claude_notes is whether its inbox takes notes from the operator's Claude sessions; shortcuts are the
     granted Shortcuts ({id, name, present}), shortcuts_available this Mac's ({id, name}) and shortcuts_problem why
@@ -40,7 +40,7 @@ def access(name: str) -> dict:
             "meetings_unfiled": {"account": None} in a["meetings"],
             "claude_notes": a["claude_notes"], "reminders": a["reminders"], "event_threads": a["event_threads"],
             "event_threads_quiet": a["event_threads_quiet"],
-            "location": a["location"],
+            "location": a["location"], "browser_tabs": a["browser_tabs"],
             "messengers": a["messengers"],   # Signal and WhatsApp on this Mac: what each needs, what is granted
             "shortcuts": a["shortcuts"], "shortcuts_available": a["shortcuts_available"],
             "shortcuts_problem": a["shortcuts_problem"],
@@ -100,6 +100,9 @@ def _granted(a: dict) -> list[str]:
     if a.get("claude_notes"):
         lines.append("notes from their own Claude sessions in your inbox (Kind: claude): what they worked on with Claude, "
                      "written by Claude for you")
+    if a["browser_tabs"]["on"]:
+        lines.append("the tabs open in their own browser, which you may list and read"
+                     + ("" if a["browser_tabs"]["alone"] else " when they write to you"))
     if a["shortcuts"]:
         lines.append("their Shortcuts " + ", ".join(g["name"] for g in a["shortcuts"]) + ", which you may run on their "
                      "Mac with shortcut_run, as them")

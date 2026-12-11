@@ -41,7 +41,7 @@ import time
 import urllib.parse
 from datetime import datetime
 
-from . import apns, meetings, order, speakers, web
+from . import apns, meetings, order, speakers, tabs, web
 from .core import NAME_RE, log
 from .web import Request, Response
 from .watch import CONFIG_KEYS, MODES
@@ -1465,6 +1465,53 @@ def _forget_location(req: Request) -> Response:
     return _json(200, {"forgotten": forgotten, **location.state(web._names())})
 
 
+# -- the operator's open browser tabs (tabs.py) -----------------------------------------------------------------------
+def _browser(req: Request) -> Response:
+    return _json(200, {"browsers": tabs.browsers()})
+
+
+def _browser_link(req: Request) -> Response:
+    data = _body(req)
+    try:
+        tabs.link(_str(data, "host"), _str(data, "browser"), _str(data, "version"), data.get("all_sites"))
+    except tabs.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"ok": True})
+
+
+def _browser_work(req: Request) -> Response:
+    wait = req.query.get("wait", "0")
+    if not re.fullmatch(r"[0-9]{1,2}", wait) or int(wait) > WAIT_MAX:
+        raise Refusal(400, "bad_request", f"wait must be a whole number from 0 to {WAIT_MAX}.")
+    try:
+        request = tabs.work(_str(req.query, "host"), int(wait))
+    except tabs.Conflict as e:
+        raise Refusal(409, "conflict", str(e)) from None
+    except tabs.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"request": request})
+
+
+def _browser_answer(req: Request) -> Response:
+    if len(req.body) > tabs.BODY_LIMIT:
+        raise Refusal(413, "too_large", "Too large: at most 30 MB can be sent at once.")
+    data = _body(req)
+    ok = data.get("ok")
+    if ok is True and isinstance(data.get("result"), dict):
+        payload = {"ok": True, "result": data["result"]}
+    elif ok is False:
+        payload = {"ok": False, "error": _str(data, "error"), "message": _str(data, "message")}
+    else:
+        raise Refusal(400, "bad_request", "An answer needs ok and a result object or error and message strings.")
+    try:
+        tabs.answer(_str(data, "host"), _str(data, "id"), payload)
+    except tabs.Conflict as e:
+        raise Refusal(409, "conflict", str(e)) from None
+    except tabs.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"ok": True})
+
+
 # -- approvals --------------------------------------------------------------------------------------------------------
 
 def _approvals(req: Request) -> Response:
@@ -2321,7 +2368,8 @@ GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", 
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
-                "event_threads_quiet": set(), "location": set(), "tailnet": {"what"}}
+                "event_threads_quiet": set(), "location": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
+                "browser_never": {"what"}, "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -2356,6 +2404,15 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
     if grant in ("event_threads", "event_threads_quiet"):
         return [["event-threads", n, *(["quiet"] if grant == "event_threads_quiet" else []),
                  "on" if action == "grant" else "off"]]
+    if grant in ("browser_tabs", "browser_tabs_alone"):
+        return [["tabs", n, *(["alone"] if grant == "browser_tabs_alone" else []),
+                 "on" if action == "grant" else "off"]]
+    if grant == "browser_never":
+        try:
+            host = tabs.hostname(_text(data, "what", 253))
+        except tabs.Refused as e:
+            raise Refusal(400, "bad_request", str(e)) from None
+        return [["tabs", n, "never" if action == "grant" else "allow", host]]
     if grant == "location":
         return [["location", n, "on" if action == "grant" else "off"]]
     if grant == "shortcut":
@@ -2743,6 +2800,10 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/push/register", {"POST": _register, "DELETE": _unregister}),
     (r"/push/status", {"GET": _push_status}),
     (r"/push/latest", {"GET": _latest}),
+    (r"/browser", {"GET": _browser}),
+    (r"/browser/link", {"POST": _browser_link}),
+    (r"/browser/work", {"GET": _browser_work}),
+    (r"/browser/answer", {"POST": _browser_answer}),
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
     (r"/contacts", {"GET": _contacts}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages", {"GET": _contact_messages}),

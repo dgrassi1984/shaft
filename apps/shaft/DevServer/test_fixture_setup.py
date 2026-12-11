@@ -14,6 +14,43 @@ KEY = "sk-or-v1-fixture-never-written-91c3"
 
 
 class FixtureSetupTest(unittest.TestCase):
+    def test_browser_tabs_access_uses_fixture_grants_and_live_links(self):
+        with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
+            self.addCleanup(mock.patch.stopall)
+            web, *_ = fixture.setup(Path(directory), 8899)
+            device, secret = web.add_device("mac-app", "operator@local", "macos")
+            headers = {"host": "127.0.0.1:8899", "authorization": f"Bearer {device}.{secret}",
+                       "content-type": "application/json"}
+
+            def api(path, method="GET", data=None, expected=200):
+                response = web.respond(web.Request(method, f"/app/v1/{path}", headers,
+                                                   json.dumps(data).encode() if data is not None else b""))
+                self.assertEqual(response.status, expected, response.body)
+                return json.loads(response.body)
+
+            def grant(kind, action="grant", **fields):
+                return api("access/tundra", "POST", {"grant": kind, "action": action, **fields})["browser_tabs"]
+
+            off = {"on": False, "alone": False, "never": [], "linked": []}
+            self.assertEqual(api("access/tundra")["browser_tabs"], off)
+            self.assertEqual(api("browser"), {"browsers": []})
+            self.assertEqual(grant("browser_tabs"), {**off, "on": True})
+            self.assertTrue(grant("browser_tabs_alone")["alone"])
+            self.assertEqual(grant("browser_never", what="BANK.EXAMPLE")["never"], ["bank.example"])
+            self.assertEqual(grant("browser_tabs", "revoke"),
+                             {**off, "alone": True, "never": ["bank.example"]})
+            self.assertFalse(grant("browser_tabs_alone", "revoke")["alone"])
+            self.assertEqual(grant("browser_never", "revoke", what="bank.example"), off)
+
+            hello = {"host": "a" * 32, "browser": "Vivaldi", "version": "0.1.0", "all_sites": False}
+            api("browser/link", "POST", hello)
+            linked = api("browser")["browsers"]
+            self.assertEqual(api("access/tundra")["browser_tabs"], {**off, "linked": linked})
+            self.assertEqual([{k: row[k] for k in ("browser", "version", "all_sites")} for row in linked],
+                             [{"browser": "Vivaldi", "version": "0.1.0", "all_sites": False}])
+            api("browser/link", "POST", {**hello, "all_sites": True})
+            self.assertTrue(api("access/tundra")["browser_tabs"]["linked"][0]["all_sites"])
+
     def test_messenger_access_uses_only_fixture_conversations_and_states(self):
         with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
             self.addCleanup(mock.patch.stopall)

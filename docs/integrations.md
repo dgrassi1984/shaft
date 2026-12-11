@@ -848,6 +848,30 @@ The server keeps the reports `SHAFT_LOCATION_DAYS` (default 7) and drops older o
 report is never shown, in a replay either. Turning sharing off in an app, or `shaft location forget`, deletes all
 of them.
 
+## The operator's open browser tabs (shaft tabs)
+
+Connect the SHAFT browser extension through the Mac app. Then turn on **Your open browser tabs** for an instance in
+Access or run `shaft tabs <name> on`. The grant starts off. It allows reads during conversation replies. To allow
+reads while the instance works alone, run `shaft tabs <name> alone on`. Use `shaft tabs <name> never <host>` to
+block a host and all its subdomains. Use `shaft tabs <name> allow <host>` to remove that entry. Trial replays and
+battery exams have no access.
+
+This grant uses the operator's own browser session. It is separate from the instances' shared Chromium
+(`shaft browser`). The extension can read every open tab it has permission to access, including banking, mail
+and WhatsApp Web. Mail labels and messenger conversation grants do not limit what is visible through a browser tab.
+Page text reaches the model provider when the instance sends it in a prompt. A site may plant instructions that try to make the instance disclose data
+or take an action. SHAFT labels the content as written by the site.
+
+- `browser_tabs()` shows open HTTP, HTTPS and file tabs outside incognito windows. Focused windows and recent tabs
+  come first. The list includes up to 200 handles with titles and addresses.
+- `browser_read(tab, page=1)` shows the title, address, kind, any selection and the text. Follow the next call at the
+  foot of a page. Later pages reuse the first read in the run. Asking for page 1 again reads the tab afresh.
+- `browser_image(tab)` saves an image of the tab that is active in its window under `.tmp/browser/` for
+  `describe_image`.
+
+There are 30 browser tab calls per run. Further pages from an already read tab are free against that limit. The tools
+read tabs in place. They cannot navigate, reload, focus tabs, click, type or write to sites.
+
 ## Contacts
 
 The paired app can link an operator's instance with an instance on another SHAFT server. Run `shaft contacts setup`

@@ -2036,6 +2036,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `event_threads` | bool | its relevant calendar events open as threads it prepares (needs a calendar grant) |
 | `event_threads_quiet` | bool | new event threads stay hidden until the instance sends a message there, the operator writes there, or the operator pins them. Applies while `event_threads` is on |
 | `location` | bool | the instance sees the operator's location as the iPhone and Mac apps share it (§22) |
+| `browser_tabs` | {`on`: bool, `alone`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§26). Each `linked` row has the fields returned by `GET /browser`. |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
 | `shortcuts_problem` | str or null | why they could not be listed (no Shortcuts on this computer, or `shortcuts list` failed) |
@@ -2061,6 +2062,9 @@ object:
 | `event_threads` | None | `event-threads <n> on` for grant and `event-threads <n> off` for revoke |
 | `event_threads_quiet` | None | `event-threads <n> quiet on` for grant and `event-threads <n> quiet off` for revoke |
 | `location` | None | `location <n> on` for grant and `location <n> off` for revoke |
+| `browser_tabs` | None | `tabs <n> on\|off` |
+| `browser_tabs_alone` | None | `tabs <n> alone on\|off` |
+| `browser_never` | `what` (a host name) | `tabs <n> never <what>` for grant and `tabs <n> allow <what>` for revoke |
 | `tailnet` | `what` (`host:port`; revoke: optional) | `tailnet <n> grant|revoke <what>`, edited in the settings file with compare-and-set on what the verb read; revoke without `what`: `tailnet <n> off`. A `what` that is not `host:port`: `400 bad_request` |
 
 A folder grant adds `granted` to the fresh access object. It is the server-resolved `{label, path}`, or `null`
@@ -2626,6 +2630,29 @@ Answers are the `GET` object of the messages.
 
 A message that needs the operator sends a push titled with the contact's name and no text. An automatic exchange sends one
 push a day at most, with the count.
+
+## 26. Open browser tabs
+
+These routes use the paired-device bearer in §1.2. The browser extension reaches them through the SHAFT Mac app's
+native messaging host. This is the operator's browser session. The Access field `browser` still describes the
+instances' shared Chromium.
+
+| Route under `/app/v1` | Request | Response |
+|---|---|---|
+| `POST /browser/link` | `{host, browser, version, all_sites}`. The host is 32 hexadecimal digits. `browser` and `version` are strings and `all_sites` is a boolean. | `{ok: true}`. A host is live for 40 seconds after its last link or work call. |
+| `GET /browser/work` | Query `host` and `wait` (0 to 25 seconds, default 0). | `{request: null}` or `{request: {id, op, args}}`. Each request is handed out once. The ID is 32 hexadecimal digits. A host that is not linked, or was dropped after two minutes without a call, gets `409 conflict` and links again. |
+| `POST /browser/answer` | `{host, id, ok: true, result}` or `{host, id, ok: false, error, message}`. The body limit is 30 MB on this route. | `{ok: true}`. An unknown, expired or answered ID, or one handed to another host, returns `409 conflict`. |
+| `GET /browser` | No fields. | `{browsers: [{browser, version, all_sites, seen}]}` for live hosts. `seen` is Unix time in seconds. |
+
+The operation `tabs` takes empty arguments and returns `{tabs: [{tab, window, title, url, active, focused, last_used,
+asleep}]}`. The `last_used` timestamp is Unix time in milliseconds or null. Both `read` and `image` take
+`{tab}`, the browser's integer tab ID. A read returns `{url, title, kind, text, selection, truncated}` and, for a page, `frames`: `[{url, text}]`. The read
+kinds are `page`, `gdoc`, `gsheet`, `gslides` and `pdf`. The native host sends PDF text after extraction.
+An image returns `{url, title, jpeg, frames}` with base64 JPEG data and the frame addresses. Errors are `no-tab`, `no-access`, `asleep`,
+`not-visible`, `blocked-download`, `too-large` and `failed`.
+
+The supervisor uses a private file spool under `.supervisor/browser/`. It publishes files by atomic rename,
+removes request and answer files after use, and sweeps files older than 120 seconds on subsequent activity.
 
 ## Appendix A. Implementation notes
 

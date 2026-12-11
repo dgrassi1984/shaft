@@ -82,6 +82,7 @@ final class SetupSteps {
     var webKey = ""
     var telegramToken = ""
     private(set) var granting: Work = .idle
+    private(set) var savingBrowserGrant: Work = .idle
     /// The row being applied now, and the row the last failure stopped at.
     private(set) var grantingRow: AccessRow?
     private(set) var failedRow: AccessRow?
@@ -118,7 +119,7 @@ final class SetupSteps {
     /// Something of the step on screen runs: Back and Continue wait.
     var busy: Bool {
         [saving, testing, signingIn, loadingDrives, loadingModels, creating, loadingAccess, granting, loadingSettings,
-         savingAlone, greeting].contains(.running) || google.busy
+         savingBrowserGrant, savingAlone, greeting].contains(.running) || google.busy
     }
 
     // MARK: - Lifecycle
@@ -150,6 +151,7 @@ final class SetupSteps {
         (saving, testing, signingIn, loadingDrives, creating, loadingAccess, granting, loadingSettings, savingAlone,
          greeting) = (.idle, .idle, .idle, .idle, .idle, .idle, .idle, .idle, .idle, .idle)
         (models, loadingModels) = (nil, .idle)
+        savingBrowserGrant = .idle
         (coverage, saved, check, checked, settings, restarting) = (nil, nil, nil, nil, nil, nil)
         clearLoginDetails()
         (signedIn, drives, capText) = (false, [], "")
@@ -507,6 +509,21 @@ final class SetupSteps {
         access = answer
     }
 
+    func setBrowserGrant(_ grant: AccessGrant, name: String, store: InstancesStore, onSuccess: (() -> Void)?) {
+        guard accessPrepared == name, !busy else { return }
+        perform("browser-grant", \.savingBrowserGrant, store: store) { [weak self] client, current in
+            let fresh = try await client.grantAccess(name, grant)
+            guard current(), let self, self.accessPrepared == name else { return }
+            self.access?.browserTabs = fresh.browserTabs
+            onSuccess?()
+        }
+    }
+
+    func updateLinkedBrowsers(_ linked: [AccessResponse.BrowserTabs.LinkedBrowser], name: String) {
+        guard accessPrepared == name else { return }
+        access?.browserTabs?.linked = linked
+    }
+
     /// The Google rows ticked, and those on already (an "On" row has no tick to clear): what the Google setup shows
     /// and changes, and so which APIs and scopes its cards list.
     var googleChosen: Set<AccessRow> {
@@ -523,7 +540,7 @@ final class SetupSteps {
     /// stops there with its real words (Try again sends what is left, never a row already applied); all applied, the
     /// wizard goes on. A key or a token is held only until its route has it.
     func applyAccess(store: InstancesStore?, setup: MacSetup) {
-        guard let name = setup.state.createdInstance, accessPrepared == name else { return }
+        guard !savingBrowserGrant.running, let name = setup.state.createdInstance, accessPrepared == name else { return }
         let rows = AccessRow.applied.filter { accessChecked.contains($0) && !isOn($0) }
         failedRow = nil
         perform("access", \.granting, store: store) { [weak self] client, current in
@@ -677,7 +694,7 @@ final class SetupSteps {
 
     /// "Skip all": on to "How it works alone", granting nothing; a key or a token typed here is dropped.
     func skipAccess(setup: MacSetup) {
-        guard !granting.running else { return }
+        guard !granting.running, !savingBrowserGrant.running else { return }
         (webKey, telegramToken, failedRow) = ("", "", nil)
         if granting.failure != nil { granting = .idle }
         setup.go(to: .alone)

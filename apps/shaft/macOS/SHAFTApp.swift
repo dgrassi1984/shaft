@@ -4,17 +4,21 @@ import SHAFTKit
 import SwiftUI
 import UserNotifications
 
-/// Where the process starts: the server's messages reader (Messages/MessagesReader.swift), which answers and exits before
-/// any window or service of the app exists, or else the app.
+/// The messages reader and browser host exit before the windowed app starts.
 @main
 enum SHAFTMain {
     @MainActor
     static func main() {
         if let status = MessagesReader.run() { exit(status) }
+        if let status = BrowserHost.run() { exit(status) }
         if let message = MacDevSession.refusalMessage(directory: MacDevSession.directory,
                                                       bundleIdentifier: Bundle.main.bundleIdentifier) {
             try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
             exit(64)
+        }
+        let browserLink = BrowserLink()
+        if browserLink.isInstalledApp {
+            for browser in BrowserLink.Browser.allCases { try? browserLink.repair(browser) }
         }
         SHAFTApp.main()
     }

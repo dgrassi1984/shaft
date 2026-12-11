@@ -111,6 +111,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     /// shared; what the composer's Folder… names in the message. Absent from every other answer and older servers.
     public var granted: SharedFolder?
     public var browser: Browser
+    /// Access to the operator's open tabs, nil on older servers.
+    public var browserTabs: BrowserTabs?
     public var webSearch: Bool
     public var telegram: Bool
     public var mail: [MailGrant]
@@ -166,6 +168,20 @@ public struct AccessResponse: Codable, Sendable, Equatable {
         public var installed: String?
         /// Whether the instance's `run` tool is on: it browses from inside it.
         public var run: Bool
+    }
+
+    public struct BrowserTabs: Codable, Sendable, Equatable {
+        public var on: Bool
+        public var alone: Bool
+        public var never: [String]
+        public var linked: [LinkedBrowser]
+
+        public struct LinkedBrowser: Codable, Sendable, Equatable {
+            public var browser: String
+            public var version: String
+            public var allSites: Bool
+            public var seen: Double
+        }
     }
 
     public struct MailGrant: Codable, Sendable, Equatable {
@@ -264,6 +280,18 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     }
     /// `browser install` when none is installed, then `tools <n> on run` when `run` is off.
     public static let browser = AccessGrant(grant: "browser")
+
+    public static func browserTabs(on: Bool) -> AccessGrant {
+        AccessGrant(grant: "browser_tabs", action: on ? "grant" : "revoke")
+    }
+
+    public static func browserTabsAlone(on: Bool) -> AccessGrant {
+        AccessGrant(grant: "browser_tabs_alone", action: on ? "grant" : "revoke")
+    }
+
+    public static func browserNever(_ host: String, action: String = "grant") -> AccessGrant {
+        AccessGrant(grant: "browser_never", action: action, what: host)
+    }
     /// With `writable`, grant drafts or revoke drafts only.
     public static func mail(alias: String, label: String, action: String = "grant", writable: Bool = false) -> AccessGrant {
         AccessGrant(grant: "mail", action: action, alias: alias, what: label, writable: writable ? true : nil)

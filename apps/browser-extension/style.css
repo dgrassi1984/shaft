@@ -1,0 +1,11 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.5 system-ui, sans-serif;
+}
+
+body { margin: 20px; }
+main { max-width: 32rem; margin: 4rem auto; }
+h1 { font-size: 1.15rem; }
+button, input { font: inherit; }
+.popup { min-width: 240px; }
+.popup label { display: flex; align-items: center; gap: 0.4em; margin-top: 1rem; }

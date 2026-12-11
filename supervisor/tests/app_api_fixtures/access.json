@@ -41,6 +41,12 @@
   "event_threads": false,
   "event_threads_quiet": false,
   "location": false,
+  "browser_tabs": {
+    "on": false,
+    "alone": false,
+    "never": [],
+    "linked": []
+  },
   "messengers": [
     {
       "app": "signal",

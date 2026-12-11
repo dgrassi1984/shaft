@@ -1176,6 +1176,43 @@ def set_location_enabled(name: str, on: bool) -> None:
     _update_tool_settings(name, location=True if on else None)
 
 
+def _browser_tabs_settings(raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    never = raw.get("never")
+    return {"on": raw.get("on") is True, "alone": raw.get("alone") is True,
+            "never": [host for host in never if isinstance(host, str)] if isinstance(never, list) else []}
+
+
+def browser_tabs_settings(name: str) -> dict:
+    return _browser_tabs_settings(_tool_settings(name).get("browser_tabs"))
+
+
+def set_browser_tabs(name: str, action: str, value: str = "") -> None:
+    from .tabs import hostname
+
+    if action in ("never", "allow"):
+        value = hostname(value)
+    elif not ((action in ("on", "off") and not value) or (action == "alone" and value in ("on", "off"))):
+        raise ValueError("Use on, off, alone on|off, never <host> or allow <host>.")
+
+    def change(data: dict) -> None:
+        grant = _browser_tabs_settings(data.get("browser_tabs"))
+        if action in ("on", "off"):
+            grant["on"] = action == "on"
+        elif action == "alone":
+            grant["alone"] = value == "on"
+        else:
+            never = set(grant["never"])
+            if action == "never":
+                never.add(value)
+            else:
+                never.discard(value)
+            grant["never"] = sorted(never)
+        data["browser_tabs"] = grant
+
+    _modify_tool_settings(name, change)
+
+
 def remove_gchat_copies(name: str, alias: str = "") -> None:
     _remove_google_copies(name, "gchat", alias)
 

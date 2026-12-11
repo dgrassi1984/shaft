@@ -324,6 +324,12 @@ and applies when Event threads is on. The status shows both switches.
 Without arguments, it shows all instances' switches and the last report kept. `shaft location forget` deletes every
 report kept. See [Location](integrations.md#the-operators-location-shaft-location).
 
+`shaft tabs [<name> [on|off | alone on|off | never <host> | allow <host>]]` controls access to the operator's open
+browser tabs. With no arguments it shows the switches and connected browsers. Access starts off. The `alone`
+switch extends it beyond conversation replies. The `never` command blocks a host and all its subdomains. The
+`allow` command removes that entry. See [open browser tabs](integrations.md#the-operators-open-browser-tabs-shaft-tabs).
+
+
 ### Tailnet hosts
 
 `shaft tailnet [<name> [grant|revoke HOST:PORT | off]]` edits `SHAFT_TAILNET_GRANTS`: the hosts of your tailnet an
