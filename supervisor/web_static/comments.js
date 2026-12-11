@@ -211,7 +211,7 @@
     const md = host.closest(".docmd");
     if (!md || !md.contains(range.endContainer)) return null;
     const view = md.closest(".docview");
-    if (!view || view.dataset.readOnly) return null;
+    if (!view || view.dataset.readOnly || view.classList?.contains("doc-history")) return null;
     return { range, md, view };
   }
 
@@ -253,9 +253,8 @@
   window.addEventListener("resize", () => requestAnimationFrame(place));
 
   let box = null;
-  function close(keep = true) {
+  function close() {
     if (!box) return;
-    if (keep) box._saveDraft();
     const focus = box._returnFocus;
     box.remove();
     box = null;
@@ -301,8 +300,10 @@
     const when = () => (choices.find(c => c.checked) || choices[0]).value;
     const choose = (v) => choices.forEach(c => { c.checked = c.value === v; });
     const save = form.querySelector("button[type=submit]");
+    let keptDraft;
     try {
-      const draft = JSON.parse(localStorage.getItem(draftKey));
+      keptDraft = localStorage.getItem(draftKey);
+      const draft = JSON.parse(keptDraft);
       // `send` (true/false): a draft kept before Next cycle existed
       const kept = ["now", "cycle", "keep"].includes(draft && draft.when) ? draft.when
         : typeof (draft && draft.send) === "boolean" ? (draft.send ? "now" : "keep") : null;
@@ -318,23 +319,34 @@
         : { now: "Send comment", cycle: "Send for its next cycle", keep: "Save without sending" }[when()];
     }
     function draftValue() {
-      return JSON.stringify({ text: textarea.value, when: when(), pid: fields.pid, sha: fields.sha });
+      return JSON.stringify({ text: textarea.value, when: when(), pid: fields.pid, sha: fields.sha, revision: Math.random() });
     }
-    form._saveDraft = () => {
+    function saveDraft(typing) {
       try {
-        if (textarea.value) localStorage.setItem(draftKey, draftValue());
-        else localStorage.removeItem(draftKey);
+        if (!typing && localStorage.getItem(draftKey) !== keptDraft) return;
+        if (textarea.value) {
+          keptDraft = draftValue();
+          localStorage.setItem(draftKey, keptDraft);
+        } else {
+          keptDraft = null;
+          localStorage.removeItem(draftKey);
+        }
       } catch (e) { /* no storage: no draft kept */ }
-    };
-    textarea.addEventListener("input", form._saveDraft);
-    choices.forEach(c => c.addEventListener("change", () => { label(); form._saveDraft(); }));
+    }
+    function clearDraft(draft) {
+      try {
+        if (draft && localStorage.getItem(draftKey) === draft) localStorage.removeItem(draftKey);
+      } catch (e) { /* none */ }
+    }
+    textarea.addEventListener("input", () => saveDraft(true));
+    choices.forEach(c => c.addEventListener("change", () => { label(); saveDraft(); }));
     label();
     send.querySelector("legend").textContent = `Send to ${name}`;
     if (mode === "edit") send.remove();
     form.querySelector("[data-comment-cancel]").addEventListener("click", () => close());
     form.querySelector("[data-comment-discard]").addEventListener("click", () => {
-      try { localStorage.removeItem(draftKey); } catch (e) { /* none */ }
-      close(false);
+      clearDraft(keptDraft);
+      close();
     });
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
@@ -346,8 +358,7 @@
       // beside a thread's own page: sent now, it goes into that thread, not the current one
       const thread = window.shaftWeb && window.shaftWeb.cid && window.shaftWeb.cid();
       if (thread) body.set("cid", thread);
-      form._saveDraft();
-      const submittedDraft = draftValue();
+      const submittedDraft = keptDraft;
       form.dataset.busy = "1";
       save.disabled = true;
       const ctl = new AbortController();
@@ -361,16 +372,13 @@
         if (api.pairAgain(r)) return;
         const message = api.textOf(await r.text()) || (r.ok ? "done" : `HTTP ${r.status}`);
         if (!r.ok) { result.textContent = message; return; }
-        try {
-          if (localStorage.getItem(draftKey) === submittedDraft) localStorage.removeItem(draftKey);
-        } catch (e) { /* none */ }
+        clearDraft(submittedDraft);
         api.toast(message);
         if (box === form) {
           // Only the submitted snapshot was saved; keep any text typed while the request was in flight.
           if (textarea.value !== body.get("text")) {
-            form._saveDraft();
             result.textContent = `The earlier version was ${body.has("send") ? "sent" : "saved"}. Your later text is still here.`;
-          } else close(false);
+          } else close();
         }
         api.refreshDocs();
       } catch (e) {

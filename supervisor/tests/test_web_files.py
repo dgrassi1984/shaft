@@ -1,12 +1,14 @@
 """#57: browse and download current instance files through the paired web routes."""
 import html
+import json
 import os
 import re
-from urllib.parse import quote
+from pathlib import Path
+from urllib.parse import quote, urlencode
 from unittest import mock
 
-from supervisor import core, docs, web, web_views
-from supervisor.tests.test_web import WebTest
+from supervisor import actions, core, doc_comments, docs, web, web_chat, web_views
+from supervisor.tests.test_web import ME, WebTest
 
 
 class FilesTest(WebTest):
@@ -16,7 +18,8 @@ class FilesTest(WebTest):
         self.root.mkdir()
         for patch in (mock.patch.object(web, "_names", return_value=["wisp"]),
                       mock.patch.object(core, "instance_root", return_value=self.root),
-                      mock.patch.object(docs, "instance_root", return_value=self.root)):
+                      mock.patch.object(docs, "instance_root", return_value=self.root),
+                      mock.patch.object(web_chat, "SUP_DIR", self.sup)):
             patch.start()
             self.addCleanup(patch.stop)
         self.cookie = self.paired()
@@ -120,14 +123,14 @@ class FilesTest(WebTest):
             self.assertIn('title="Download" aria-label="Download"><svg', text)
 
     def test_document_drawer_offers_popout_when_text_is_open(self):
-        link = ('<a class="small" href="/i/wisp/doc?path=folder%2Fa%20b.md" target="_blank" rel="noopener" '
-                'data-popout="shaft-doc-wisp/folder/a b.md">Pop out</a>')
         for archived in (False, True):
             for path, text in (("folder/a b.md", ""), ("folder/a b.md", None), ("", None)):
                 with self.subTest(archived=archived, path=path, text=text):
-                    panel = web_views.docs_panel("wisp", [], path, text, "abc", set(), archived=archived)
+                    cid = "web-old" if archived else ""
+                    panel = web_views.docs_panel("wisp", [], path, text, "abc", set(), archived=archived, chat_id=cid)
                     if text is not None:
-                        self.assertIn(link, panel)
+                        self.assertIn(f'href="/i/wisp/doc?path=folder%2Fa%20b.md&amp;cid={cid or "from"}"', panel)
+                        self.assertIn('>Pop out</a>', panel)
                         self.assertIn("data-fullscreen-doc", panel)
                     else:
                         self.assertNotIn("data-popout", panel)
@@ -142,21 +145,21 @@ class FilesTest(WebTest):
         self.assertIn(b'<meta name="csrf"', page.body)
         self.assertNotIn(b"<nav", page.body)
         self.assertIn(b'<b>Current</b>', page.body)
-        self.assertIn(b'Copy Markdown', page.body)
-        self.assertNotIn(b'data-edit-doc', page.body)
-        self.assertNotIn(b'data-comment-doc', page.body)
-        [download] = re.findall(rb'href="([^"]+)" download>Download', page.body)
+        for control in (b'data-copy-doc', b'data-edit-doc', b'data-comment-doc', b'data-doc-history',
+                        b'data-post="/docs/wisp/delete"', b'data-post="/docs/wisp/save"'):
+            self.assertIn(control, page.body)
+        [download] = re.findall(rb'href="([^"]+)" title="Download"', page.body)
         self.assertEqual(download, b"/i/wisp/file?path=notes%2Fdocs%2Ffolder%2Fa%20b.md")
         self.assertEqual(self.req(download.decode(), cookie=self.cookie).body, b"\n**Current**\n")
-        [(url, tag)] = re.findall(rb'data-poll="([^"]+)" data-every="3000" data-etag="([^"]+)"', page.body)
-        self.assertEqual(url, b"/fragment/doc/wisp?path=folder%2Fa%20b.md")
-        url = url.decode()
+        [(url, tag)] = re.findall(rb'data-poll="([^"]+)" data-every="1500" data-etag="([^"]+)"', page.body)
+        url = html.unescape(url.decode())
+        self.assertEqual(url, "/fragment/docs/wisp?doc=folder%2Fa%20b.md&popout=1&cid=from")
         headers = {"if-none-match": html.unescape(tag.decode())}
         self.assertEqual(self.req(url, cookie=self.cookie, headers=headers).status, 304)
         doc.write_text("**Updated**")
         fragment = self.req(url, cookie=self.cookie, headers=headers)
         self.assertEqual(fragment.status, 200, fragment.body)
-        self.assertTrue(fragment.body.startswith(b'<section class="docview docpopout">'), fragment.body)
+        self.assertTrue(fragment.body.startswith(b'<div class="docview" data-doc='), fragment.body)
         self.assertIn(b"<b>Updated</b>", fragment.body)
         self.assertNotIn(b"data-poll", fragment.body)
         doc.unlink()
@@ -184,8 +187,108 @@ class FilesTest(WebTest):
         page = self.get("doc", "large.md")
         self.assertEqual(page.status, 200, page.body)
         self.assertIn(b"too big to show", page.body)
-        self.assertIn(b'/i/wisp/file?path=notes%2Fdocs%2Flarge.md" download>Download', page.body)
-        self.assertNotIn(b"Copy Markdown", page.body)
+        self.assertIn(b'/i/wisp/file?path=notes%2Fdocs%2Flarge.md" download>Download large.md', page.body)
+        self.assertNotIn(b"data-copy-doc", page.body)
+
+    def _post_doc(self, route, **form):
+        return self.req(f"/docs/wisp/{route}", "POST", cookie=self.cookie, body=urlencode(form).encode(),
+                        headers={"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(self.cookie),
+                                 "content-type": "application/x-www-form-urlencoded"})
+
+    @staticmethod
+    def _write_doc(args, *, who):
+        _, name, _, path, _, source, _, sha = args
+        docs.write(name, path, Path(source).read_text(), sha)
+        return True, "saved"
+
+    def test_history_lists_versions_and_restore_checks_the_displayed_sha(self):
+        old = "# First\n"
+        new = "# Second\n"
+        sha_old = docs.write("wisp", "plan.md", old, "none")["sha"]
+        current = docs.write("wisp", "plan.md", new, sha_old)["sha"]
+        cid = web_chat.new_thread("wisp", ME)["id"]
+        url = f"/fragment/docs/wisp?doc=plan.md&id={cid}&history="
+        versions = self.req(url + "list", cookie=self.cookie).body.decode()
+        self.assertLess(versions.index('data-doc-history="2"'), versions.index('data-doc-history="1"'))
+        self.assertIn("Current version", versions)
+        self.assertIn("You · +1 −1 lines", versions)
+        first = self.req(url + "1", cookie=self.cookie).body.decode()
+        self.assertIn("<h2>First</h2>", first)
+        self.assertIn('<summary>Changes</summary>', first)
+        self.assertIn('data-confirm="Restore this version?"', first)
+        self.assertIn(f'name="sha" value="{current}"', first)
+        second = self.req(url + "2", cookie=self.cookie).body.decode()
+        self.assertIn('<pre class="diff">--- before', second)
+        self.assertIn("+# Second", second)
+        self.assertNotIn('data-post="/docs/wisp/restore"', second)
+        latest = docs.write("wisp", "plan.md", "Newer write\n", current)["sha"]
+        with mock.patch.object(actions, "run_now", side_effect=self._write_doc) as write:
+            stale = self._post_doc("restore", path="plan.md", id=1, sha=current, cid=cid)
+            self.assertEqual(stale.status, 409)
+            self.assertIn(b"changed since you looked", stale.body)
+            self.assertNotIn("X-Doc-Sha", stale.headers)
+            self.assertEqual(docs.read("wisp", "plan.md")[1], latest)
+            write.assert_not_called()
+            self.assertEqual(self._post_doc("restore", path="plan.md", id=999, sha=latest, cid=cid).status, 409)
+            restored = self._post_doc("restore", path="plan.md", id=1, sha=latest, cid=cid)
+        self.assertEqual(restored.status, 200, restored.body)
+        self.assertEqual(docs.read("wisp", "plan.md"), (old, sha_old))
+        self.assertEqual(web_chat.load(cid)["saved_docs"]["plan.md"]["sha"], sha_old)
+
+    def test_popout_uses_thread_context_and_keeps_archives_read_only(self):
+        docs.write("wisp", "plan.md", "# Plan", "none")
+        chat = web_chat.new_thread("wisp", ME)
+        cid = chat["id"]
+        suffix = f"&cid={cid}"
+        page = self.get("doc", "plan.md", suffix)
+        self.assertIn(f'data-doc-popout="{cid}" data-chat-url="/i/wisp/chat?id={cid}"'.encode(), page.body)
+        self.assertIn(b'data-comment-doc', page.body)
+        chat["state"] = "ended"
+        web_chat.save(chat)
+        archived = self.get("doc", "plan.md", suffix + "&history=list")
+        self.assertIn(b'data-read-only="1"', archived.body)
+        for control in (b'data-edit-doc', b'data-comment-doc', b'data-doc-history', b'data-post='):
+            self.assertNotIn(control, archived.body)
+        self.assertEqual(self.get("doc", "plan.md", "&cid=web-missing").status, 404)
+
+    def test_suggestion_routes_accept_reject_and_report_conflicts(self):
+        self.enterContext(mock.patch.object(web_chat, "_sync_copies"))
+        docs.write("wisp", "plan.md", "old\n", "none")
+        chat = web_chat.new_thread("wisp", ME)
+        cid = chat["id"]
+        doc_comments.parse_answer("wisp", '### comment on notes/docs/plan.md: "old"\n'
+                                  '```suggestion\n<<<<<<<\nold\n=======\nnew\n>>>>>>>\n```\n'
+                                  '```suggestion\n<<<<<<<\nmissing\n=======\nnew\n>>>>>>>\n```', [])
+        [thread] = doc_comments.threads("wisp", "plan.md")
+        pid = thread["posts"][0]["pid"]
+
+        def post(action, n):
+            return self._post_doc("suggestion", doc="plan.md", action=action, cid=cid,
+                                  items=json.dumps([{"pid": pid, "n": n}]))
+
+        def newer_write(args, *, who):
+            doc = self.root / "notes/docs/plan.md"
+            doc.write_text(doc.read_text() + "unrelated\n")
+            return False, "refused: changed during save"
+
+        for query in (f"id={cid}", f"popout=1&cid={cid}"):
+            body = self.req(f"/fragment/docs/wisp?doc=plan.md&{query}", cookie=self.cookie).body
+            self.assertIn(b"2 suggestions", body)
+            self.assertIn(b"The text has changed: ask for it again", body)
+        self.assertEqual(post("accept", 1).status, 409)
+        with mock.patch.object(actions, "run_now", side_effect=newer_write):
+            stale = post("accept", 0)
+        self.assertEqual(stale.status, 409)
+        self.assertIn(b"changed during save", stale.body)
+        self.assertEqual(doc_comments.get_post("wisp", pid)["suggestions"][0]["state"], "open")
+        with mock.patch.object(actions, "run_now", side_effect=self._write_doc):
+            accepted = post("accept", 0)
+        self.assertEqual(accepted.status, 200, accepted.body)
+        self.assertEqual(post("reject", 1).status, 200)
+        self.assertEqual(post("reject", 0).status, 409)
+        self.assertEqual(web_chat.load(cid)["saved_docs"]["plan.md"]["text"], "new\nunrelated\nunrelated\n")
+        [resolved] = doc_comments.threads("wisp", "plan.md")
+        self.assertEqual(resolved["state"], "resolved")
 
     # -- added after browser verification --
     def test_issue_57_a_file_over_the_cap_is_refused_in_words_not_read(self):

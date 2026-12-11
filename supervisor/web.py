@@ -889,10 +889,13 @@ def _post(req: Request, dev: str) -> Response:
         except web_chat.Refused as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t=said))
-    if m := re.match(r"^/docs/([A-Za-z0-9_-]+)/save$", req.path):
+    if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/(save|restore|suggestion)", req.path):
         if m[1] not in _names():
             return _not_found(req.path)
-        return _save_doc(m[1], (req.headers.get("tailscale-user-login") or "").lower(), req.form())
+        login, form = (req.headers.get("tailscale-user-login") or "").lower(), req.form()
+        if m[2] == "save":
+            return _save_doc(m[1], login, form)
+        return _document_action(m[1], login, m[2], form)
     if m := re.match(r"^/docs/([A-Za-z0-9_-]+)/delete$", req.path):
         if m[1] not in _names():
             return _not_found(req.path)
@@ -1108,10 +1111,12 @@ def _get(req: Request, csrf: str) -> Response | None:
     if m := re.match(r"^/fragment/doc/([A-Za-z0-9_-]+)$", path):
         if m[1] not in names:
             return None
-        return _document(m[1], qs.get("path", ""), fragment=True)
+        return _document(m[1], {**qs, "doc": qs.get("path", ""), "popout": "1"}, fragment=True)
     if m := re.match(r"^/fragment/docs/([A-Za-z0-9_-]+)$", path):
         if m[1] not in names:
             return None
+        if qs.get("popout") == "1":
+            return _document(m[1], qs, fragment=True)
         from . import web_chat
         chat = web_chat.load(qs["id"]) if qs.get("id") else web_chat.shown(m[1])
         if chat and chat.get("instance") != m[1]:
@@ -1344,6 +1349,29 @@ def _save_doc(name: str, login: str, form: dict) -> Response:
     return _html(200, web_pages.h("<p>{t}</p>", t=said), {"X-Doc": rel, "X-Doc-Sha": new_sha})
 
 
+def _document_action(name: str, login: str, action: str, form: dict) -> Response:
+    from . import doc_comments, docs
+    try:
+        if action == "restore":
+            try:
+                vid = int(form.get("id", ""))
+            except ValueError:
+                raise docs.Refused("Invalid version number") from None
+            said, rel, sha = restore_doc(name, login, {**form, "id": vid})
+            return _html(200, web_pages.h("<p>{t}</p>", t=said), {"X-Doc": rel, "X-Doc-Sha": sha})
+        try:
+            items = json.loads(form.get("items", ""))
+        except ValueError:
+            raise doc_comments.Refused("Invalid suggestion list") from None
+        said, _ = suggestion_action(name, login, form.get("action", ""), form.get("doc", ""),
+                                    items, form.get("cid", ""))
+    except DocStale as e:
+        return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
+    except (docs.Refused, doc_comments.Refused) as e:
+        return _html(409, web_pages.h("<p>Refused: {t}</p>", t=str(e)))
+    return _html(200, web_pages.h("<p>{t}</p>", t=said))
+
+
 def delete_doc(name: str, login: str, form: dict) -> str:
     """Delete a document: the CLI owns the deletion and its compare-and-set, just as it owns a save. (what to say);
     docs.Refused when it is not there (any more), DocStale when it changed since the page read it, DocRefused when the
@@ -1436,7 +1464,7 @@ def _comment(name: str, login: str, action: str | None, form: dict) -> Response:
 
 
 def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listing_only: bool = False,
-                archived: bool = False, att: str = "", folder: str = "", sort: str = ""):
+                archived: bool = False, att: str = "", folder: str = "", sort: str = "", history: str = ""):
     """(the open document, the panel): the one asked for, else the last this chat changed (what it is writing shows as it
     writes it), else the list; listing_only (← Documents, ?list=1): the list, whatever this chat changed. With its
     comment threads, which are in the fragment so a comment alone changes its ETag.
@@ -1461,6 +1489,7 @@ def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listin
     text, sha = None, "none"
     if doc:
         try:
+            doc = docs._rel(doc)
             text, sha = docs.read(name, doc)
         except docs.Refused as e:
             problem = str(e)
@@ -1470,10 +1499,28 @@ def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listin
     except (Exception, SystemExit) as e:          # comments never take the documents down with them
         log(f"web: {name}'s comments: {type(e).__name__}: {e}")
         threads, counts = [], {}
+    versions = _document_versions(name, doc, text, sha, history) if not archived else None
     return doc, v.docs_panel(name, listing, doc, text, sha, marked, problem,
                              ((chat or {}).get("saved_docs") or {}).get(doc), threads=threads, counts=counts,
                              thread=thread, archived=archived, folder=folder, sort=sort,
-                             chat_id=(chat or {}).get("id", "") if not web_chat.is_from(chat) else "")
+                             chat_id=(chat or {}).get("id", "") if not web_chat.is_from(chat) else "", history=versions)
+
+
+def _document_versions(name: str, doc: str, text: str | None, sha: str, history: str) -> dict | None:
+    from . import doc_history, docs
+    if text is None:
+        return None
+    if not history:
+        doc_history.observe(name, {doc: sha})
+        return None
+    try:
+        versions = doc_history.versions(name, doc)
+        selected = None if history == "list" else doc_history.version(name, doc, int(history))
+        return {"versions": versions, "version": selected}
+    except ValueError:
+        return {"problem": "Invalid version number"}
+    except (docs.Refused, OSError) as e:
+        return {"problem": f"Could not read the version history. {e}"}
 
 
 LAST_CHAT = "shaft_last"                                     # the instance whose chat / opens
@@ -1540,7 +1587,7 @@ def _drawer_panel(name: str, chat: dict | None, qs: dict, sort: str, archived: b
     if "art" not in qs:
         doc, panel = _docs_panel(name, chat, qs.get("doc", ""), qs.get("thread", ""),
                                  listing_only=qs.get("list") == "1", archived=archived,
-                                 att=qs.get("att", ""), folder=qs.get("dir", ""), sort=sort)
+                                 att=qs.get("att", ""), folder=qs.get("dir", ""), sort=sort, history=qs.get("history", ""))
         return doc, v.join([v.drawer_switch(name, listing, False), panel])
     chosen = (listing[0]["slug"] if listing else "") if qs["art"] == "-" else qs["art"]
     if chosen and not artifacts.SLUG.fullmatch(chosen):
@@ -1555,29 +1602,46 @@ def _drawer_panel(name: str, chat: dict | None, qs: dict, sort: str, archived: b
     return "", v.artifact_drawer(name, listing, chosen, shown, threads, qs.get("thread", ""), archived, problem)
 
 
-def _document(name: str, path: str, csrf: str = "", *, fragment: bool = False) -> Response:
-    """A document popped out of the documents drawer (/i/<n>/doc?path=): read only, with Download and Copy Markdown,
-    its live part polled from /fragment/doc/<n> so it follows the instance's writes. A missing document answers 200, so
-    an open pop out says it is gone and keeps polling; a path outside notes/docs/ is a 400."""
-    from . import docs, web_views as v
+def _document(name: str, qs: dict, csrf: str = "", *, fragment: bool = False) -> Response | None:
+    """A document in its own window, using the drawer's document renderer and polling endpoint."""
+    from . import doc_comments, docs, web_chat, web_views as v
     try:
-        rel = docs._rel(path)
+        rel = docs._rel(qs.get("doc", ""))
     except docs.Refused as e:
         return _html(400, web_pages.message_page("Invalid document path", str(e)))
+    cid = qs.get("cid") or "from"
+    chat = web_chat.from_chat(name) if cid == "from" else web_chat.load(cid)
+    if cid != "from" and (not chat or chat.get("instance") != name):
+        return None
+    archived = cid != "from" and chat.get("state") == "ended"
     problem = ""
     try:
-        text, _ = docs.read(name, path)
+        text, sha = docs.read(name, rel)
     except docs.Refused as e:
-        text, problem = None, str(e)
+        text, sha, problem = None, "none", str(e)
     except OSError as e:
         log(f"web: {name}'s document {rel}: {type(e).__name__}: {e}")
         return _html(500, web_pages.message_page("Could not read the document", str(e)))
-    live = v.document_popout(name, rel, text, problem)
+    history = qs.get("history", "") if not archived else ""
+    threads = []
+    if text is not None and not archived:
+        try:
+            threads = doc_comments.threads(name, rel)
+        except (Exception, SystemExit) as e:
+            log(f"web: {name}'s comments: {type(e).__name__}: {e}")
+    live = v._document_view(name, rel, text, sha, problem, too_big="too big to show" in problem,
+                            saved=((chat or {}).get("saved_docs") or {}).get(rel), threads=threads,
+                            archived=archived, chat_id=cid, popout=True,
+                            history=_document_versions(name, rel, text, sha, history) if not archived else None)
     if fragment:
         return _html(200, live)
-    url = f"/fragment/doc/{v.q(name)}?path={v.q(path)}"
-    body = v.h('<div data-poll="{u}" data-every="3000" data-etag="{tag}" data-etag-url="{u}">{live}</div>',
-               u=url, tag=web_pages.etag(live.encode()), live=live)
+    url = f"/fragment/docs/{v.q(name)}?doc={v.q(rel)}&popout=1&cid={v.q(cid)}"
+    if history:
+        url += f"&history={v.q(history)}"
+    chat_url = f"/i/{v.q(name)}/chat" + (f"?id={v.q(cid)}" if cid != "from" else "")
+    body = v.h('<div id="docs" class="docpopout" data-doc-popout="{cid}" data-chat-url="{chat}" '
+               'data-poll="{u}" data-every="1500" data-etag="{tag}" data-etag-url="{u}">{live}</div>',
+               cid=cid, chat=chat_url, u=url, tag=web_pages.etag(live.encode()), live=live)
     return _html(200, web_pages.page(Path(rel).name, body, csrf=csrf))
 
 
@@ -1632,7 +1696,7 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
     if tab in ("files", "file"):
         return _instance_files(name, tab, qs, names, csrf)
     if tab == "doc":
-        return _document(name, qs.get("path", ""), csrf)
+        return _document(name, {**qs, "doc": qs.get("path", "")}, csrf)
     if tab == "artifacts":
         listing, problem = _artifact_listing(name)
         chosen = qs.get("a") or (listing[0]["slug"] if listing else "")
@@ -1680,7 +1744,7 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
         return _html(200, v.from_page(name, web_chat.from_feed(name, whole=whole), past, dashboard.live_state(name), names, csrf,
                                       later=_next_cycle(name), whole=whole, panel=panel, doc=doc,
                                       att=qs.get("att", ""), folder=qs.get("dir", ""),
-                                      art=qs.get("art"), thread=qs.get("thread", ""),
+                                      art=qs.get("art"), thread=qs.get("thread", ""), history=qs.get("history", ""),
                                       sort=v.doc_sort(qs["sort"]) if qs.get("sort") else "",
                                       listing_only=qs.get("list") == "1" and not qs.get("doc")),
                      {"Set-Cookie": f"{LAST_CHAT}={name}; Path=/; Max-Age={COOKIE_DAYS * 86400}; Secure; SameSite=Strict"})
@@ -1695,7 +1759,7 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
         return _html(200, v.chat_page(name, chat, _sent_during(name, chat, read_only), past, dashboard.live_state(name), names, csrf,
                                       read_only=read_only, selected=bool(qs.get("id")),
                                       panel=panel, doc=doc, att=qs.get("att", ""), folder=qs.get("dir", ""),
-                                      art=qs.get("art"), thread=qs.get("thread", ""),
+                                      art=qs.get("art"), thread=qs.get("thread", ""), history=qs.get("history", ""),
                                       sort=v.doc_sort(qs["sort"]) if qs.get("sort") else "",
                                       listing_only=qs.get("list") == "1" and not qs.get("doc"),
                                       whole=qs.get("all") == "1",
