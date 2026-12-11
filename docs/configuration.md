@@ -199,7 +199,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_MODEL_TEMP` | `0.6` | SHAFT's own model's sampling temperature | [localmodel.py](../supervisor/localmodel.py) |
 | `SHAFT_PROMPT_CACHE_GB` | `8` | gigabytes of prompt cache SHAFT's own model server keeps | [localmodel.py](../supervisor/localmodel.py) |
 | `SHAFT_PROBATION_CYCLES` | `6` | judged cycles a kept self-change stays on probation (reverted on a clear drop) | [metrics.py](../supervisor/metrics.py) |
-| `SHAFT_STATS_EVERY_MIN` | `15` | minutes between post-cycle rebuilds of stats.md and the surprise ledger (0: after every cycle). Sleep refreshes a pending report. New verdicts still refresh calibration. | [metrics.py](../supervisor/metrics.py) |
+| `SHAFT_STATS_EVERY_MIN` | `15` | minutes between post-cycle rebuilds of stats.md and the surprise ledger (0: after every cycle). A sleep always starts with a fresh report. New verdicts still refresh calibration. | [metrics.py](../supervisor/metrics.py) |
 | `SHAFT_CORRECTION_PASSES` | `3` | messages to the operator that must pass the order check against a correction before it stops being checked (0: corrections are not checked) | [orders.py](../supervisor/orders.py) |
 | `SHAFT_CORRECTION_ALERT_CYCLES` | `6` | alert when an operator correction remains open for more than this many live cycles; 0 disables | [panel.py](../supervisor/panel.py) |
 | `SHAFT_JUDGE_ALERT_USD` | `3` | judge spend per day that raises an alert (the judge has no cap) | [panel.py](../supervisor/panel.py) |

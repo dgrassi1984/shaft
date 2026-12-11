@@ -267,9 +267,9 @@ not wait for another, the next measurement judges what it left.
 
 `metrics.after_cycle` normally waits `SHAFT_STATS_EVERY_MIN` minutes between rebuilds of `self/stats.md`
 and the supervisor's surprise ledger. A missing report, an incomplete rebuild, or a clock rollback forces
-another attempt. The supervisor keeps the time and pending status outside the instance's files.
+another attempt. The supervisor keeps the time and the report's digest outside the instance's files.
 New verdicts refresh `self/calibration.json` even when the report is deferred. Before starting sleep,
-`runner._run` refreshes a pending report. Direct report requests always rebuild.
+`runner._run` rebuilds the report. Direct report requests always rebuild.
 
 A run is one sandboxed agent process with its own broker (`supervisor/runner.py`): the run lock, a snapshot of the
 approved code, and after it the checks (append-only journal, core pace, the gate on code) and the commit. A

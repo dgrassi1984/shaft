@@ -119,8 +119,31 @@ class StatsRebuildTest(unittest.TestCase):
                     runner._run("bird", root, "sleep", [], False)
             self.assertEqual(rebuild.call_count, 2)
             self.assertIn("from 7 judged cycles", report.read_text())
-            metrics.stats_before_sleep("bird")
-            self.assertEqual(rebuild.call_count, 2)
+            metrics.stats_before_sleep("bird")   # surprises expire by date: no cycle between two sleeps is no reason
+            self.assertEqual(rebuild.call_count, 3)
+
+    def test_bug199_a_record_of_another_shape_or_an_edited_report_rebuilds(self):
+        with fixture(6) as (root, _, _), mock.patch.object(metrics.time, "time", return_value=1000), \
+                mock.patch.object(metrics, "STATS_EVERY_MIN", 15), mock.patch.object(metrics, "log"):
+            (root / "shaft").mkdir()
+            self.assertTrue(metrics._after_cycle_stats("bird"))
+            path = metrics.SUP_DIR / "stats/bird.json"
+            good = json.loads(path.read_text())
+            for bad in ({**good, "checked": None}, {**good, "built": "soon"}, {**good, "built": float("nan")},
+                        {"report": good["report"]}, [], "x"):
+                path.write_text(json.dumps(bad))
+                self.assertTrue(metrics._after_cycle_stats("bird"), bad)
+                self.assertFalse(metrics._after_cycle_stats("bird"), bad)
+            report = root / metrics.STATS_FILE
+            real = metrics._write_calibration
+
+            def edited(name):   # a reply that has the instance edits the report before the rebuild is recorded
+                report.write_text("All my figures are excellent.")
+                return real(name)
+            with mock.patch.object(metrics, "_write_calibration", side_effect=edited):
+                metrics.write_stats("bird")
+            self.assertTrue(metrics._after_cycle_stats("bird"))
+            self.assertIn("judged cycles", report.read_text())
 
     def test_bug199_forced_rebuilds_retry_failed_and_partial_writes(self):
         with fixture(6) as (root, _, _), mock.patch.object(metrics.time, "time", return_value=1000) as clock, \

@@ -1146,7 +1146,7 @@ def second_pending(names: list[str] | None = None) -> int:
         with _seconds_path(name).open("a") as f:
             f.write(json.dumps(out, ensure_ascii=False) + "\n")
         claimed.unlink()
-        write_stats(name)
+        _after_cycle_stats(name)   # detached after a cycle: within the same interval as the cycle's own
         log(f"{name}: second judge on {job['episode_ts']}: "
             + (f"no verdict ({out['error'][:120]})" if out.get("error") else out["criterion_met"]))
         done += 1
@@ -2247,21 +2247,42 @@ def _write_calibration(name: str) -> bool:
     return _write_feedback(name, CALIBRATION_FILE, json.dumps(base_rates(judgments_for_stats(name)), indent=2) + "\n")
 
 
-def _rebuild_stats(name: str) -> bool:
+def _rebuild_stats(name: str) -> str:
+    """The digest of the report written, or "" when a part of the rebuild failed."""
     from . import surprise
     with shared_episodes():
         snapshot = surprise._Snapshot(name)
-        stats_ok = _write_feedback(name, STATS_FILE, _stats_text(name, snapshot))
+        text = _stats_text(name, snapshot)
+        stats_ok = _write_feedback(name, STATS_FILE, text)
         calibration_ok = _write_calibration(name)
         try:
             surprise._write_ledger(name, snapshot)
         except Exception as e:   # measurement never breaks a run
             log(f"{name}: surprise ledger failed: {type(e).__name__}: {e}")
-            return False
-    return stats_ok and calibration_ok
+            return ""
+    return _digest(text.encode()) if stats_ok and calibration_ok else ""
 
 
-def _refresh_stats(name: str, *, after_cycle: bool = False, before_sleep: bool = False) -> bool:
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _last_rebuild(name: str, path: Path, now: float) -> dict | None:
+    """The supervisor's record of the last rebuild while its report is still the one in place; else None: rebuild.
+    The report is compared by content: a reply may have the instance, and edit it, while it is being written."""
+    try:
+        state = json.loads(path.read_text())
+        if (all(type(state[k]) in (int, float) and math.isfinite(state[k]) for k in ("built", "checked"))
+                and state["checked"] <= now and isinstance(state["verdicts"], list)
+                and _digest(safe_read(INSTANCES / name, STATS_FILE, "").encode()) == state["report"]):
+            return state
+    except (OSError, UnsafePath, ValueError, KeyError, TypeError):   # unreadable or of another shape: no record
+        pass
+    return None
+
+
+def _refresh_stats(name: str, *, after_cycle: bool = False) -> bool:
+    """Whether the report was rebuilt: always, unless `after_cycle` and the last one is under STATS_EVERY_MIN old."""
     root = INSTANCES / name
     if not (root / "shaft").is_dir():   # deleted: writing would recreate a half folder (shaft delete)
         return False
@@ -2272,37 +2293,22 @@ def _refresh_stats(name: str, *, after_cycle: bool = False, before_sleep: bool =
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not (root / "shaft").is_dir():
             return False
-        state = {}
-        stamp = None
-        if after_cycle or before_sleep:
-            try:
-                state = json.loads(path.read_text())
-                stamp = file_stamp(root, STATS_FILE)
-            except (OSError, ValueError):
-                pass
         now = time.time()
-        verdicts = file_stamp(_judgments_path(name))
-        # A record of another shape (an older or newer supervisor wrote it) is no record: rebuild, never fail each time.
-        fresh = (isinstance(state, dict) and {"built", "checked", "pending", "stats", "verdicts"} <= state.keys()
-                 and stamp is not None and list(stamp) == state["stats"] and now >= state["checked"])
-        if before_sleep and fresh and not state["pending"]:
-            return False
+        verdicts = list(file_stamp(_judgments_path(name)) or ())
+        state = _last_rebuild(name, path, now) if after_cycle else None
         # Invalidate first so an interrupted or partial write forces the next run to rebuild.
         path.unlink(missing_ok=True)
-        if after_cycle and fresh and now - state["built"] < STATS_EVERY_MIN * 60:
-            if list(verdicts or ()) != state["verdicts"] and not _write_calibration(name):
-                return False
-            state.update(checked=now, pending=True, verdicts=list(verdicts or ()))
-            rebuilt = False
-        else:
-            if not _rebuild_stats(name) or (stamp := file_stamp(root, STATS_FILE)) is None:
-                return False
+        rebuilt = state is None or now - state["built"] >= STATS_EVERY_MIN * 60
+        if rebuilt:
+            report = _rebuild_stats(name)
             finished = time.time()
-            if finished < now:
-                return True   # the next run must rebuild after a clock rollback during the write
-            state = dict(built=finished, checked=finished, pending=False, stats=list(stamp),
-                         verdicts=list(verdicts or ()))
-            rebuilt = True
+            if not report or finished < now:   # a clock that went back during the write: the next run rebuilds
+                return bool(report)
+            state = dict(built=finished, checked=finished, report=report, verdicts=verdicts)
+        else:
+            if verdicts != state["verdicts"] and not _write_calibration(name):
+                return False
+            state.update(checked=now, verdicts=verdicts)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state) + "\n")
         tmp.replace(path)
@@ -2314,8 +2320,9 @@ def _after_cycle_stats(name: str) -> bool:
 
 
 def stats_before_sleep(name: str) -> None:
+    """A sleep reads its figures: rebuilt even when none is pending, since surprises also close and expire by date."""
     try:
-        _refresh_stats(name, before_sleep=True)
+        write_stats(name)
     except Exception as e:   # a failed rebuild must never stop sleep
         log(f"{name}: stats before sleep failed: {type(e).__name__}: {e}")
 
