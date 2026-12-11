@@ -1,0 +1,218 @@
+import SHAFTKit
+import SwiftUI
+
+struct HeartbeatFooter: View {
+    var sidebarVisible: Bool
+    @Environment(InstancesStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var id = UUID()
+
+    private var polling: Bool { sidebarVisible && scenePhase == .active }
+
+    var body: some View {
+        let samples = Dictionary(store.heartbeats.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let rows = store.instances.compactMap { instance in
+            samples[instance.name].map { (sample: $0, running: instance.state == "in a cycle") }
+        }
+        let maxRows = 5
+        VStack(spacing: 0) {
+            if rows.count > maxRows {
+                ScrollView { rowStack(rows) }
+                    .frame(height: CGFloat(maxRows) * HeartbeatRow.height)
+            } else {
+                rowStack(rows)
+            }
+        }
+        .background(Color.elevated)
+        .onAppear { store.setHeartbeatSidebar(id, visible: polling) }
+        .onChange(of: polling) { _, visible in store.setHeartbeatSidebar(id, visible: visible) }
+        .onDisappear { store.setHeartbeatSidebar(id, visible: false) }
+    }
+
+    private func rowStack(_ rows: [(sample: InstanceHeartbeat, running: Bool)]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(rows, id: \.sample.id) { row in
+                HeartbeatRow(sample: row.sample, running: row.running)
+            }
+        }
+        .padding(.horizontal, Design.Space.s12)
+    }
+}
+
+private struct HeartbeatRow: View {
+    let sample: InstanceHeartbeat
+    let running: Bool
+    @State private var showing = false
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var widthClass
+    #endif
+
+    static let height: CGFloat = {
+        #if os(iOS)
+        44
+        #else
+        30
+        #endif
+    }()
+
+    var body: some View {
+        TimelineView(.everyMinute) { clock in
+            Button { showing.toggle() } label: {
+                ViewThatFits(in: .horizontal) {
+                    line(now: clock.date, showHistogram: true)
+                    line(now: clock.date, showHistogram: false)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 30)
+                .padding(.horizontal, Design.Space.s4)
+                .background(showing ? Color.rowSelected : Color.clear,
+                            in: RoundedRectangle(cornerRadius: Design.Radius.pill))
+                .frame(height: Self.height)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: sample.accessibilityLabel(now: clock.date, running: running)))
+        }
+        .popover(isPresented: $showing, arrowEdge: .top) {
+            #if os(iOS)
+            if widthClass == .compact {
+                ScrollView { HeartbeatDetail(sample: sample) }
+                    .presentationCompactAdaptation(.sheet)
+                    .presentationDetents([.medium])
+            } else {
+                HeartbeatDetail(sample: sample).frame(width: 300)
+            }
+            #else
+            HeartbeatDetail(sample: sample).frame(width: 300)
+            #endif
+        }
+    }
+
+    private func line(now: Date, showHistogram: Bool) -> some View {
+        HStack(spacing: Design.Space.s4) {
+            ring(now: now)
+            Text(verbatim: sample.name)
+                .font(Design.Text.table.weight(.semibold))
+                .fixedSize(horizontal: showHistogram, vertical: false)
+                .foregroundStyle(Color.textPrimary)
+            Text(verbatim: sample.cadenceText)
+                .foregroundStyle(Color.textSecondary)
+                .fixedSize()
+            if showHistogram {
+                HeartbeatHistogram(hourly: sample.hourly)
+                    .frame(minWidth: 34, idealWidth: 34, maxWidth: 64)
+                    .frame(height: 16)
+            }
+            let day = sample.window(24)
+            Text(verbatim: "↓ \(InstanceHeartbeat.tokenText(day?.inputTokens ?? 0))")
+                .foregroundStyle(Color.textPrimary)
+                .fixedSize()
+            Text(verbatim: "↑ \(InstanceHeartbeat.tokenText(day?.outputTokens ?? 0))")
+                .foregroundStyle(Color.textSecondary)
+                .fixedSize()
+        }
+        .font(Design.Text.metadata)
+        .lineLimit(1)
+    }
+
+    private func ring(now: Date) -> some View {
+        ZStack {
+            Circle().strokeBorder(Color.hairline, lineWidth: 2)
+            Circle()
+                .trim(from: 0, to: sample.ringFraction(now: now, running: running))
+                .stroke(Color.brand, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .padding(1)
+            if running { Circle().fill(Color.brand).frame(width: Design.Space.s4, height: Design.Space.s4) }
+        }
+        .frame(width: Design.Space.s16, height: Design.Space.s16)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct HeartbeatHistogram: View {
+    let hourly: [InstanceHeartbeat.Hour]
+
+    var body: some View {
+        let peak = Double(max(hourly.map(\.inputTokens).max() ?? 0, 1))
+        Canvas { context, size in
+            let pitch = size.width / 24
+            let first = 24 - min(24, hourly.count)
+            for index in 0..<24 {
+                let input = index < first ? 0 : hourly[hourly.count - 24 + index].inputTokens
+                let height = max(1.5, size.height * Double(input) / peak)
+                let bar = CGRect(x: pitch * Double(index), y: size.height - height,
+                                 width: pitch * 0.72, height: height)
+                context.fill(Path(bar), with: .color(Color.brand.opacity(index == 23 ? 1 : 0.45)))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct HeartbeatDetail: View {
+    let sample: InstanceHeartbeat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s12) {
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Text(verbatim: sample.name)
+                    .font(Design.Text.table.weight(.semibold))
+                    .foregroundStyle(Color.textPrimary)
+                let line = sample.detailLine(now: .now)
+                if !line.isEmpty { Text(verbatim: line).foregroundStyle(Color.textSecondary) }
+            }
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                HStack {
+                    Text("Tokens read / h")
+                    Spacer()
+                    Text("peak \(UsageWords.tokens(sample.hourly.map(\.inputTokens).max() ?? 0))")
+                }
+                .foregroundStyle(Color.textTertiary)
+                HeartbeatHistogram(hourly: sample.hourly).frame(height: 40)
+                if sample.hourly.count == 24 {
+                    HStack(spacing: 0) {
+                        ForEach([0, 6, 12, 18], id: \.self) { index in
+                            Text(verbatim: String(sample.hourly[index].hour.suffix(2)))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .foregroundStyle(Color.textTertiary)
+                    .accessibilityHidden(true)
+                }
+            }
+            Divider()
+            Grid(horizontalSpacing: Design.Space.s12, verticalSpacing: Design.Space.s8) {
+                GridRow {
+                    Text("Window").gridColumnAlignment(.leading)
+                    Text("Read").gridColumnAlignment(.trailing)
+                    Text("Written").gridColumnAlignment(.trailing)
+                }
+                .foregroundStyle(Color.textTertiary)
+                Divider()
+                windowRow("1 h", hours: 1)
+                windowRow("24 h", hours: 24)
+                windowRow("7 days", hours: 168)
+            }
+            if let share = sample.window(24)?.cachedPercent {
+                Text("Read includes cached tokens (\(share)% in 24 h).").foregroundStyle(Color.textSecondary)
+            }
+        }
+        .font(Design.Text.metadata)
+        .padding(Design.Space.s16)
+    }
+
+    private func windowRow(_ title: LocalizedStringKey, hours: Int) -> some View {
+        let window = sample.window(hours)
+        return GridRow {
+            Text(title).foregroundStyle(Color.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(verbatim: InstanceHeartbeat.tokenText(window?.inputTokens ?? 0))
+                .foregroundStyle(Color.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            Text(verbatim: InstanceHeartbeat.tokenText(window?.outputTokens ?? 0))
+                .foregroundStyle(Color.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+}
