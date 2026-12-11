@@ -121,7 +121,9 @@ public struct NewReminder: Codable, Sendable, Equatable {
 public struct ReminderAction: Codable, Sendable, Equatable {
     public enum Act: String, Sendable { case complete, cancel, reopen, snooze, update }
     /// Snooze presets the server knows.
-    public enum Snooze: String, Sendable, CaseIterable { case fifteen = "15m", hour = "1h", threeHours = "3h", tomorrow }
+    public enum Snooze: String, Sendable, CaseIterable {
+        case fifteen = "15m", hour = "1h", threeHours = "3h", tomorrow, threeDays = "3d", week = "1w"
+    }
 
     public var expectRev: Int?
     public var preset: String?
@@ -260,12 +262,13 @@ public final class RemindersStore {
     }
 }
 
-/// A fallen-due reminder's notification: Done, two snoozes and Tomorrow 9:00, acted on without opening the app.
+/// A due reminder's notification offers Done and snoozes for 15 minutes, 1 hour, tomorrow at 9:00, 3 days, or 1 week.
 public enum ReminderNotification {
     public static let category = "shaft.reminder"
     static let actions: [(id: String, title: String)] = [
         ("reminder.done", "Done"), ("reminder.snooze.15m", "Snooze 15 min"), ("reminder.snooze.1h", "Snooze 1 hour"),
         ("reminder.snooze.tomorrow", "Tomorrow 9:00"),
+        ("reminder.snooze.3d", "Snooze 3 days"), ("reminder.snooze.1w", "Snooze 1 week"),
     ]
 
     static var notificationCategory: UNNotificationCategory {

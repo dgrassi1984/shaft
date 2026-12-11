@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
-from supervisor import artifacts, web
+from supervisor import artifacts, deck_history, doc_comments, order, web
 from supervisor.tests.node_helpers import NODE, requires_node
 from supervisor.web import Request
 
@@ -488,6 +488,95 @@ async function click(href, popout = "", blocked = false) {
         d.mkdir(parents=True, exist_ok=True)
         (d / "index.html").write_text(f"<title>{title}</title>")
         return d
+
+    def test_operator_deletes_a_page_and_closes_its_open_comments(self):
+        self.assertIs(self.get("/app/v1/artifacts/wisp")["can_delete"], True)
+        self.assertEqual(self.comment().status, 200)
+        self.assertIn("notes/artifacts/board/", doc_comments.waiting("wisp"))
+        path = "/app/v1/artifacts/wisp/delete"
+        self.error(self.api(path, "POST", {"slug": "board"}, bearer=False), 401, "unpaired")
+        for invalid in ("../board", "board\n", [], ""):
+            self.error(self.api(path, "POST", {"slug": invalid}), 400, "bad_request")
+        self.assertEqual(self.get(path, method="POST", data={"slug": "board"}),
+                         {"said": "Board deleted.", "pins": []})
+        self.error(self.api(path, "POST", {"slug": "board"}), 404, "not_found")
+        self.assertEqual(self.get("/app/v1/artifacts/wisp")["artifacts"], [])
+        target = "notes/artifacts/board/"
+        self.assertEqual([t["state"] for t in doc_comments.threads("wisp", target)], ["resolved"])
+        self.assertEqual(doc_comments.open_counts("wisp"), {})
+        self.assertEqual(doc_comments.waiting("wisp"), "")
+        self.assertEqual(doc_comments.take_notices("wisp"), [])
+        late = {"pid": "p-" + "9" * 16, "doc": target, "sha": "old", "text": "Too late", "send": ""}
+        self.error(self.api("/app/v1/docs/wisp/comment", "POST", late), 409, "refused")     # still open elsewhere
+        self.assertEqual((self.inst / "wisp/notes/artifact-comments/board.md").read_text(),
+                         "# Comments on notes/artifacts/board/\n")
+        self.assertNotIn(("wisp", "board"), artifacts._cache)
+
+    def test_delete_refuses_links_and_leaves_the_target_untouched(self):
+        board = self.inst / "wisp/notes/artifacts/board"
+        (board.parent / "linked").symlink_to(board, target_is_directory=True)
+        self.error(self.api("/app/v1/artifacts/wisp/delete", "POST", {"slug": "linked"}), 409, "refused")
+        self.assertTrue((board.parent / "linked").is_symlink())
+        self.assertIn("Board", (board / "index.html").read_text())
+
+    def test_delete_still_succeeds_when_a_problem_page_cannot_be_cleaned_up(self):
+        page = self.put("big", "x" * artifacts.MAX_PAGE)
+        self.assertTrue(artifacts.summary("wisp", "big")["problems"])
+        with mock.patch.object(artifacts.shutil, "rmtree", side_effect=OSError("cleanup failed")):
+            self.assertEqual(artifacts.delete("wisp", "big"), {"slug": "big", "title": "big"})
+        self.assertFalse(page.exists())
+        [hidden] = page.parent.glob(".deleted-*")
+        self.assertTrue((hidden / "index.html").is_file())
+        self.assertEqual([a["slug"] for a in artifacts.listing("wisp")], ["board"])
+        self.assertIn("cleanup failed", (self.sup / "supervisor.log").read_text())
+
+    def test_delete_rename_failure_refuses_and_leaves_no_notice(self):
+        with mock.patch.object(artifacts.os, "rename", side_effect=PermissionError("rename denied")):
+            with self.assertRaisesRegex(artifacts.Refused, "rename denied"):
+                artifacts.delete("wisp", "board")
+        self.assertEqual(artifacts.summary("wisp", "board")["title"], "Board")
+        self.assertEqual(deck_history.take_notices("wisp"), ([], {}))
+
+    def test_delete_succeeds_when_its_follow_up_operations_fail(self):
+        with (mock.patch.object(deck_history, "deleted", side_effect=OSError("notice failed")),
+              mock.patch.object(order, "set_pin", side_effect=OSError("unpin failed")),
+              mock.patch.object(doc_comments, "close_threads", side_effect=OSError("comments failed"))):
+            self.assertEqual(artifacts.delete("wisp", "board"), {"slug": "board", "title": "Board"})
+        self.assertEqual(artifacts.listing("wisp"), [])
+        log = (self.sup / "supervisor.log").read_text()
+        for error in ("notice failed", "unpin failed", "comments failed"):
+            self.assertIn(error, log)
+
+    def test_web_delete_is_available_on_the_tab_and_open_chat_but_not_archived(self):
+        archived = self.chat([], state="ended")
+        for url in ("/i/wisp/artifacts?a=board", "/fragment/docs/wisp?art=board"):
+            body = self.req(url, cookie=self.cookie).body
+            self.assertIn(b'data-post="/artifacts/wisp/delete" data-after="artifact-deleted"', body)
+            self.assertIn(b'aria-label="Delete the artifact"', body)
+            self.assertIn(b'Delete Board? It leaves every device and its open comments are closed. '
+                          b'wisp hears of it with your next message or at its next cycle.', body)
+        body = self.req(f"/fragment/docs/wisp?art=board&id={archived['id']}", cookie=self.cookie).body
+        self.assertIn(b"Open in the current chat to comment", body)
+        self.assertNotIn(b'/artifacts/wisp/delete', body)
+        self.assertNotIn(b'/artifacts/wisp/delete', self.req("/i/wisp/artifacts?a=gone", cookie=self.cookie).body)
+
+    def test_web_delete_requires_pairing_and_csrf_and_moves_to_the_remaining_artifact(self):
+        self.put("other", "Other")
+        self.assertEqual(self.pin().status, 200)
+        path, body = "/artifacts/wisp/delete", b"slug=board"
+        headers = {"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(self.cookie),
+                   "content-type": "application/x-www-form-urlencoded"}
+        self.assertEqual(self.req(path, "POST", headers=headers, body=body).status, 403)
+        self.assertEqual(self.req(path, "POST", cookie=self.cookie, body=body).status, 403)
+        result = self.req(path, "POST", cookie=self.cookie, body=body, headers=headers)
+        self.assertEqual(result.status, 200, result.body)
+        self.assertIn(b"Board deleted.", result.body)
+        for url in ("/i/wisp/artifacts", "/fragment/docs/wisp?art=-"):
+            next_artifact = self.req(url, cookie=self.cookie).body
+            self.assertIn(b'selected aria-current="page">Other</option>', next_artifact)
+            self.assertNotIn(b"not there any more", next_artifact)
+        self.assertNotIn(b'class="railpins"', self.req("/fragment/rail", cookie=self.cookie).body)
+        self.assertEqual(self.req(path, "POST", cookie=self.cookie, body=body, headers=headers).status, 404)
 
     def test_an_artifact_pinned_on_one_device_is_in_every_sidebar_the_last_pinned_first(self):
         self.put("costs", "Costs")

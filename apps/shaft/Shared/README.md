@@ -114,6 +114,14 @@ shows the Mac updater if available and reloads the notes after a successful upda
   `sheetFrame()` (a sheet's size on the Mac), `iconMenu()` (a composer menu drawn as its icon on the Mac).
 - **Clipboard**: `Clipboard.copy`.
 
+## Artifacts
+
+`ArtifactsPanel` offers **Delete…** in a row's context menu and an open artifact's **Artifact actions** menu
+when the server advertises deletion and the chat is current. On iPhone and iPad the row also has a trailing
+**Delete** swipe action. After confirmation and a successful deletion, the panel returns to the list if that
+artifact was open, clears the deck context, and forgets the artifact in every saved chat selection for that
+instance. The sidebar takes the pins returned by the server.
+
 ## Cycles
 
 The header opens Documents, Artifacts or Cycles in the same inspector on iPad and Mac, or sheet on iPhone. Tapping the open

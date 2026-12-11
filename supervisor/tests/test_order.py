@@ -203,6 +203,20 @@ class OrderTest(unittest.TestCase):
 
 
 class OrderRoutesTest(app_tests.AppTest):
+    def test_deleting_a_pinned_artifact_forgets_only_its_pin(self):
+        for slug in ("first", "second"):
+            folder = self.inst / "wisp/notes/artifacts" / slug
+            folder.mkdir(parents=True)
+            (folder / "index.html").write_text(f"<title>{slug}</title>")
+            self.get("/app/v1/artifacts/wisp/pin", method="POST", data={"slug": slug})
+        deleted = self.get("/app/v1/artifacts/wisp/delete", method="POST", data={"slug": "second"})
+        self.assertEqual([pin["slug"] for pin in deleted["pins"]], ["first"])
+        folder.mkdir()
+        (folder / "index.html").write_text("<title>Recreated</title>")
+        self.assertEqual([pin["slug"] for pin in self.get("/app/v1/instances")["pins"]], ["first"])
+        listed = self.get("/app/v1/artifacts/wisp")["artifacts"]
+        self.assertEqual({a["slug"]: a["pinned"] for a in listed}, {"first": True, "second": False})
+
     def test_web_pin_and_instance_move_have_auth_and_csrf(self):
         from supervisor import order
         self.chat([], cid="web-a")

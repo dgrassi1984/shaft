@@ -5,6 +5,10 @@ Documents, Artifacts and Cycles in an inspector. The inspector puts the sidebar 
 sheet under 700 pt. A resize or turn preserves what is open). The views themselves are in `../Shared/`. `CarPlay/` is voice mode in
 the car (its README covers the entitlement).
 
+In the Artifacts panel, swipe an artifact row left and tap **Delete**, or open the artifact and choose
+**Delete…** from **Artifact actions**. Both ask for confirmation. The action appears in current chats
+when the server supports deletion.
+
 ## Share from another app
 
 `../ShareExtension/` adds SHAFT to the system Share sheet. The operator picks an instance, adds an optional line, and

@@ -41,6 +41,7 @@ import WebKit
 ///     doc <path>                    open that document in the documents
 ///     panel <kind>                  show the side panel on documents, artifacts or cycles
 ///     artifact <slug>               open that artifact in the side panel, as its card in the feed does
+///     artifactdelete <slug>         delete that artifact from the open Artifacts panel, as after confirmation
 ///     contextpick <text> | <item>   pick an item of the right-click menu on <text>
 ///     retryunsent                   what Retry on the first not-sent message does
 ///     quicklook <path>              open a file as a file chip does (file preview sheet)
@@ -594,6 +595,10 @@ enum MacDevDriver {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { state.screen?.openArtifact(rest) }
+        case "artifactdelete":
+            guard let delete = state.screen?.devDeleteArtifact else { return log("no Artifacts panel") }
+            let deleted = await delete(rest)
+            log("artifactdelete \(rest): \(deleted)")
         case "contextpick":
             // `<text> | <item>`: pick that item of the right-click menu on <text> in a message.
             let parts = rest.components(separatedBy: " | ")

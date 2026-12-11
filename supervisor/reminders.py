@@ -35,7 +35,10 @@ TITLE_CHARS, BODY_CHARS, REASON_CHARS = 140, 2000, 300
 ACTIVE_PER_INSTANCE = 50
 CREATES_PER_RUN = 5
 MAX_AHEAD = timedelta(days=366)
-SNOOZES = {"15m": timedelta(minutes=15), "1h": timedelta(hours=1), "3h": timedelta(hours=3)}
+SNOOZES = {
+    "15m": timedelta(minutes=15), "1h": timedelta(hours=1), "3h": timedelta(hours=3),
+    "tomorrow": timedelta(days=1), "3d": timedelta(days=3), "1w": timedelta(days=7),
+}
 TOMORROW_HOUR = 9
 DONE_KEPT = timedelta(days=30)       # finished reminders older than this leave the store (the audit keeps them)
 
@@ -307,19 +310,27 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
 
 def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str | None = None,
            instance: str | None = None, expect_rev: int | None = None, fired_for: str | None = None) -> dict:
-    """Fire again later: at `until`, or a preset (15m, 1h, 3h, tomorrow = 09:00 the next day). An undated reminder gets
-    that time as its due time."""
+    """Fire again at `until` or use 15m, 1h, 3h, tomorrow (09:00), 3d, or 1w.
+    The 3d and 1w presets keep the current local time. An undated reminder gets the new time as its due time."""
     def apply(row, now):
         _active(row)
         _same_firing(row, fired_for)
         if instance is not None and row["created_by"] == "operator":
             raise Refused("the operator made this reminder: only he changes it")
         if preset == "tomorrow":   # a wall time, localized for that date: a DST change overnight keeps 09:00
-            at = parse_time(f"{(now + timedelta(days=1)).date().isoformat()}T{TOMORROW_HOUR:02d}:00:00", tz, now)
+            at = parse_time(f"{(now + SNOOZES[preset]).date().isoformat()}T{TOMORROW_HOUR:02d}:00:00", tz, now)
         elif preset in SNOOZES:
-            at = now + SNOOZES[preset]
+            delay = SNOOZES[preset]
+            if delay.days:
+                wall = now.replace(tzinfo=None)
+                if tz:
+                    zone = parse_time(wall.isoformat(), tz, now).tzinfo
+                    wall = now.astimezone(zone).replace(tzinfo=None)
+                at = parse_time((wall + delay).isoformat(), tz, now)
+            else:
+                at = now + delay
         elif preset is not None:
-            raise Refused(f"preset must be one of {', '.join([*SNOOZES, 'tomorrow'])}")
+            raise Refused(f"preset must be one of {', '.join(SNOOZES)}")
         else:
             at = parse_time(until, tz, now)
         _check_due(at, now)

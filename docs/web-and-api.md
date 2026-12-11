@@ -629,7 +629,11 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   screen when it is that instance's, else Main); ✕ on the row (or
   its menu, right-click or a long press) unpins it, as does **Pinned** beside the picker. The pins are one list for
   every browser and app (`.supervisor/web/artifact-pins.json`, app-api.md §10.9); a pin whose artifact is gone is
-  left out until the instance writes it again.
+  hidden until the instance writes it again. Deletion by the operator forgets the pin.
+  The trash button beside **Pin** asks before deleting the chosen artifact. It removes the artifact on every device
+  and closes its open comments. The drawer opens the next artifact and the Artifacts tab returns to its default view.
+  The instance hears of the deletion with the next operator message or at its next cycle. If a scheduled plugin
+  still publishes there, the notice asks the instance to remove that target from its `publishes`.
   The page is the instance's code, so it runs with nothing of the operator's: it is served with its own
   Content-Security-Policy, `sandbox allow-scripts` (an opaque origin: no cookie, no storage, no access to the page
   around it) and `default-src 'none'`, so it loads nothing from the network (no fetch, no remote script, image or
@@ -815,6 +819,7 @@ to set a date and time in the server Mac's local zone or leave the time empty fo
 should receive a note when the reminder falls due. When the reminder has an open thread, follow **Open thread**
 to read the instance's report.
 Use **Done**, **Cancel**, or **Snooze** on an active reminder, and **Reopen** on a finished one.
+The snooze choices are 15 minutes, 1 hour, tomorrow at 09:00, 3 days, and 1 week.
 The instance tells the operator in the thread. Its web or app notification opens the thread. If the instance sends
 no message within the grace period (ten minutes by default), SHAFT pushes the active reminder. When SHAFT sends
 an inbox note as a fallback, it pushes the reminder at the same time. A push from SHAFT opens the Reminders page
@@ -1013,6 +1018,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | POST | `/bakeoffs/<n>/<id>/judge` | Save an operator judgment (`x`, `y`, `state`, `choice`, `runs`, optional `note`). |
 | POST | `/chat/<n>/pin`, `/chat/<n>/move`, `/chat/<n>/sort`, `/instances/move` | Pin a thread to the top, move a thread by hand or sort them by last update again, or save the instance order |
 | POST | `/artifacts/<n>/pin` | Pin an artifact to the sidebar (`slug`; `pinned=0` unpins) |
+| POST | `/artifacts/<n>/delete` | Delete an artifact and close its open comment threads (`slug`) |
 | POST | `/action/chat-stop`, `/action/chat-end`, `/feedback/<n>` | Chat controls and feedback |
 | POST | `/docs/<n>/save`, `/docs/<n>/delete`, `/docs/<n>/comment[/edit\|/delete\|/send\|/state]` | Document and comment changes |
 | POST | `/preview/drive/<n>`, `/action/<verb>` | Drive diff preview and management actions through `web_actions.run` |

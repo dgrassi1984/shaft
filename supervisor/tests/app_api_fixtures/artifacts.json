@@ -1,5 +1,6 @@
 {
   "dir": "notes/artifacts",
+  "can_delete": true,
   "artifacts": [
     {
       "slug": "ledger-board",
