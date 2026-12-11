@@ -320,10 +320,12 @@ and chat design. The native chat apps talk to the same service through a JSON AP
 - Failed replies show the reason, a separate recovery instruction, Retry when available and Technical details.
   Failed replies have no rating controls. The composer puts Send at the right edge, with its send menu on the
   left. Its tooltip lists keyboard shortcuts, which continue to work.
-- In browsers with speech recognition, click the composer's microphone to dictate at the cursor. Click it again or
-  press Escape in the text field to stop; typing, pasting or sending stops it too, keeping what was heard. Right-click
-  the microphone to switch between English and Italian. The browser does the recognition: Chrome sends the audio to
-  Google's speech service, Safari to Apple's. The native apps dictate on the device instead (apps/shaft/README.md, "Dictation").
+- In browsers with speech recognition, click the microphone to dictate at the cursor in the composer, a ↩ Reply
+  answer, a document or artifact comment, cycle feedback, a thumbs reason, or a question card's Other answer.
+  Click it again or press Escape in the field to stop. Typing, pasting or submitting stops it too, keeping what was
+  heard. Right-click the microphone to switch between English and Italian. The browser does the recognition:
+  Chrome sends the audio to Google's speech service, Safari to Apple's. The native apps dictate on the device
+  (apps/shaft/README.md, "Dictation").
 - **Experiments** (`/experiments`, next to Trials) shows saved results for each instance: Cards (both controls),
   Attention, Commitments, Forecast, Monitors, Choice blindness, Resource shock, Privileged prediction,
   Recognition, and Battery perturbation. It defaults to the first instance with saved experiment records; the

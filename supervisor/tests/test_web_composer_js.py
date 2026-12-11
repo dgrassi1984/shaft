@@ -16,23 +16,39 @@ class ComposerJsTest(unittest.TestCase):
 const fs=require('node:fs'), vm=require('node:vm'), assert=require('node:assert/strict');
 const storage=new Map(); let serial=0;
 const plain=v=>JSON.parse(JSON.stringify(v));
-function page(mids=[], touch=false, feed=[], bubble=false) {   // feed: the message ids the feed shows (data-mid);
+function page(mids=[], touch=false, feed=[], bubble=false, speech=false) {   // feed: the message ids the feed shows (data-mid);
                                                                  // bubble: a feed the "sending…" copy goes in
-  const handlers={}, win={}, elements={}, viewportHandlers={}, viewport={height:900,addEventListener(k,fn){viewportHandlers[k]=fn;}}; let resolve, reject, payload;
-  const node=()=>({dataset:{},style:{},children:[],setAttribute(){},querySelectorAll(q){return this.children.flatMap(n=>[...(q==='textarea.quoteanswer'&&n.className==='quoteanswer'?[n]:[]),...n.querySelectorAll(q)]);},
-    appendChild(n){this.children.push(n);},append(...ns){this.children.push(...ns);},remove(){},
+  const handlers={}, win={}, elements={}, viewportHandlers={}, viewport={height:900,addEventListener(k,fn){viewportHandlers[k]=fn;}}; let resolve, reject, payload, refresh;
+  const runs=[];
+  class Recognition {
+    start(){runs.push(this);}
+    abort(){this.aborted=true;}
+    result(transcript){this.onresult({results:[[{transcript}]]});}
+  }
+  const node=()=>({dataset:{},style:{},children:[],setAttribute(){},matches:()=>false,get lastElementChild(){return this.children.at(-1);},
+    querySelectorAll(q){return this.children.flatMap(n=>[...(q==='textarea.quoteanswer'&&n.className==='quoteanswer'?[n]:[]),...n.querySelectorAll(q)]);},
+    appendChild(n){this.append(n);},
+    append(...ns){for(const n of ns){n.previousElementSibling=this.children.at(-1);this.children.push(n);}},
+    remove(){},
     replaceChildren(...ns){this.children=ns;},
     addEventListener(k,fn){if(k==='focus')this.onFocus=fn;else this[k]=fn;},classList:{add(){},remove(){},toggle(){},contains(){return false;}}});
   const sendButton={dataset:{queue:''}}, queueButton={dataset:{queue:'1'}};
   const mid={value:''}, queue={value:''}, files={type:'file',files:[],closest:()=>form}, chips=node();
   const box={value:'',placeholder:'Write here',tagName:'TEXTAREA',name:'text',style:{},scrollHeight:120,selectionStart:0,selectionEnd:0,
+    matches:q=>q==='textarea, input[type=text]',
     closest:q=>['form[data-files]','form[data-draft]'].includes(q)?form:null,focused:0,focus(){this.focused++;},
     setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b;},
     dispatchEvent(ev){for(const fn of handlers[ev.type]||[]) fn({target:box});}};
   const form={dataset:{post:'/chat/wisp/send',draft:'wisp',files:'',multipart:'1',reset:'1',sentMids:JSON.stringify(mids)},
-    closest:()=>null,querySelectorAll:q=>q==='textarea.quoteanswer'?(form.chip?.querySelectorAll(q)||[]):[sendButton,queueButton],querySelector:q=>({'textarea':box,'textarea[name=text]':box,'input[name=mid]':mid,'input[name=queue]':queue,
+    isConnected:true,closest:q=>q==='form[data-post]'?form:null,querySelectorAll:q=>q==='textarea.quoteanswer'?(form.chip?.querySelectorAll(q)||[]):[sendButton,queueButton],querySelector:q=>({'textarea':box,'textarea[name=text]':box,'input[name=mid]':mid,'input[name=queue]':queue,
       'input[type=file]':files,'[data-picked]':chips,'button[type=submit]':sendButton,'.quotechips':form.chip})[q]||null,
     insertBefore(n){this.chip=n;n.remove=()=>{this.chip=null;};},reset(){box.value='';mid.value='';files.files=[];}};
+  const mic=main=>Object.assign(node(),{
+    hidden:true,form,matches:q=>q==='button.dictate'||main&&q==='.composer .cbox > button.dictate',
+  });
+  const mainMic=Object.assign(mic(true),{previousElementSibling:box});
+  const answerFields=()=>form.chip?.children.map(chip=>chip.children[2])||[];
+  if(speech) elements['dictate-template']={content:{firstElementChild:{cloneNode:()=>mic(false)}}};
   const feedNode={...node(),closest:()=>null};
   const selection={text:'selected quote',isCollapsed:false,rangeCount:1,toString(){return this.text;},removeAllRanges(){},
     getRangeAt:()=>({commonAncestorContainer:{nodeType:1,closest:q=>selection.host?.(q)|| (q==='.feed, .docview, .pinned-card'?{dataset:{}}:null)},
@@ -42,21 +58,28 @@ function page(mids=[], touch=false, feed=[], bubble=false) {   // feed: the mess
     addEventListener(k,fn){(handlers[k]||=[]).push(fn);},dispatchEvent(){},
     querySelector:q=>q==='form.composer textarea[name=text]'?box:['form[data-files]','form[data-draft]'].includes(q)?form
       :q==='.feed[data-follow]'&&bubble?feedNode:null,
-    querySelectorAll:q=>q==='.feed [data-mid]'?feed.map(m=>({dataset:{mid:m},classList:{contains:()=>false}})):[],
+    querySelectorAll(q){
+      if(q==='.feed [data-mid]')return feed.map(m=>({dataset:{mid:m},classList:{contains:()=>false}}));
+      if(q==='.dictation-field')return answerFields();
+      if(q==='button.dictate')return [mainMic,...answerFields().flatMap(f=>f.children.slice(1))];
+      return [];
+    },
     getElementById:id=>elements[id]||null,
     createElement(tag){const n=node();
       n.tagName=tag.toUpperCase();n.focused=0;n.focus=function(){this.focused++;if(this.onFocus)this.onFocus();};
-      n.scrollIntoView=()=>{n.scrolled=true;};n.scrollHeight=120;
+      n.matches=q=>tag==='textarea'&&q==='textarea, input[type=text]';
+      n.scrollIntoView=()=>{n.scrolled=true;};n.scrollHeight=120;n.selectionStart=n.selectionEnd=0;
       n.closest=q=>['form[data-files]','form[data-draft]','form.composer'].includes(q)?form:null;
       n.setSelectionRange=(a,b)=>{n.selectionStart=a;n.selectionEnd=b;};
-      n.dispatchEvent=ev=>{for(const fn of handlers[ev.type]||[])fn({target:n});};
+      n.dispatchEvent=ev=>{Object.defineProperty(ev,'target',{value:n});for(const fn of handlers[ev.type]||[])fn(ev);};
       n.setAttribute=(k,v)=>{(n.attrs||={})[k]=v;};
       const classes=new Set();n.classList.toggle=k=>{if(classes.has(k)){classes.delete(k);return false;}classes.add(k);return true;};
       Object.defineProperty(n,'id',{set(id){elements[id]=n;}});return n;}};
-  const context={document,URL,URLSearchParams,Event,AbortController,File:require("node:buffer").File,navigator:{},
+  const context={document,URL,URLSearchParams,Event,AbortController,File:require("node:buffer").File,navigator:{language:'en'},
+    MutationObserver:class {constructor(fn){refresh=fn;}observe(){}},
     crypto:{randomUUID:()=>`m-${++serial}`},location:{href:'https://shaft.test/i/wisp/chat'},
     window:{innerHeight:900,visualViewport:viewport,scrollTo(){},addEventListener(k,fn){(win[k]||=[]).push(fn);},getSelection:()=>selection,
-      matchMedia:()=>({matches:touch})},
+      matchMedia:()=>({matches:touch}),SpeechRecognition:speech?Recognition:undefined},
     localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     setTimeout(fn){timers.push(fn);},clearTimeout(){},setInterval(){},
     DataTransfer:class {constructor(){this.files=[];this.items={add:f=>this.files.push(f)};}},
@@ -64,12 +87,16 @@ function page(mids=[], touch=false, feed=[], bubble=false) {   // feed: the mess
     DOMParser:class {parseFromString(t){return {body:{textContent:t}};}},
     fetch(u,o){payload=o.body;return new Promise((a,b)=>{resolve=a;reject=b;});}};
   vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),context);
-  const emit=async(k,target,extra={})=>{for(const fn of handlers[k]||[]) await fn({target,preventDefault(){},...extra});};
-  form.requestSubmit=()=>{form.sending=emit('submit',{closest:()=>form});};
+  const emit=async(k,target,extra={})=>{
+    const ev={target,preventDefault(){},...extra};
+    await Promise.all((handlers[k]||[]).map(fn=>fn(ev)));
+  };
+  form.requestSubmit=()=>{form.sending=emit('submit',form);};
+  const answerBox=i=>answerFields()[i].children[0];
   return {box,mid,queue,files,form, chips, sendButton,queueButton, selection, payload:()=>payload,
     key:(extra,target=box)=>emit('keydown',target,{key:'Enter',...extra}),
-    answerBox:i=>form.chip.children[i].children[2],
-    typeAnswer:async(i,t)=>{const a=form.chip.children[i].children[2];a.value=t;await emit('input',a);},
+    answerBox, mainMic, runs, refresh:()=>refresh(), answerMic:i=>answerFields()[i].children[1],
+    typeAnswer:async(i,t)=>{const a=answerBox(i);a.value=t;await emit('input',a);},
     async lineBreak(inputType='insertLineBreak',target=box){let cancelled=false;await emit('beforeinput',target,{inputType,preventDefault(){cancelled=true;}});return cancelled;},
     resize:height=>{viewport.height=height;viewportHandlers.resize();},
     load:()=>emit('DOMContentLoaded'),type:async t=>{box.value=t;await emit('input',box);},
@@ -85,7 +112,7 @@ function page(mids=[], touch=false, feed=[], bubble=false) {   // feed: the mess
       timers.splice(n).forEach(fn=>fn());   // the button placed once the selection settles
       await emit('scroll',{});elements['quote-reply'].click();},
     quoteButton:()=>elements['quote-reply'],
-    send:(queued=false)=>emit('submit',{closest:()=>form},{submitter:queued?queueButton:sendButton}),
+    send:(queued=false)=>emit('submit',form,{submitter:queued?queueButton:sendButton}),
     answer:()=>resolve({ok:true,status:200,headers:{get:()=>null},text:async()=> 'sent'}),fail:()=>reject(new Error('lost')),
     unload(){const ev={preventDefault(){this.prevented=true;}};for(const fn of win.beforeunload||[])fn(ev);return !!ev.prevented;},
     feed, swapped:()=>emit('shaft:swapped',{dataset:{follow:'1'},querySelectorAll:()=>[],querySelector:()=>null,closest:()=>null}),
@@ -200,6 +227,37 @@ for(const kind of ['reply','quote']) {
  const nl=String.fromCharCode(10),t=q.payload().text;assert.ok(/^> (whole|selected) quote/.test(t)&&t.endsWith('quote'+nl+nl+'my answer'),t);q.answer();await sending;
  assert.equal(storage.get('shaft.quote.wisp'),undefined);
 }
+""")
+
+    def test_dictating_a_reply_answer_updates_only_the_quote_and_sends_its_words(self):
+        self.run_composer(r"""
+const p=page([],false,[],false,true);
+await p.load();
+await p.replyCard({cardId:'plan',cardTitle:'Plan',raw:'What next?'});
+assert.equal(p.answerMic(0),undefined);
+p.refresh();
+const mic=p.answerMic(0);
+assert.equal(mic.hidden,false);
+p.refresh();
+assert.equal(p.answerMic(0),mic);
+mic.contextmenu({preventDefault(){}});
+assert.match(p.mainMic.title,/Italiano/);
+p.mainMic.click();
+p.runs[0].result('Extra context');
+mic.click();
+assert.equal(p.runs[0].aborted,true);
+assert.equal(p.runs[1].lang,'it-IT');
+p.runs[1].result('Keep this');
+assert.equal(p.answerBox(0).value,'Keep this');
+assert.equal(p.form._quotes[0].a,'Keep this');
+assert.equal(p.box.value,'Extra context');
+assert.equal(p.answerBox(0).style.height,'122px');
+const send=p.send();
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(p.runs[1].aborted,true);
+assert.equal(p.payload().text,'Extra context\n\n> (from the card «Plan», plan)\n> What next?\n\nKeep this');
+p.answer();
+await send;
 """)
 
     def test_pinned_card_quote_matches_app_api_text(self):

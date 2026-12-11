@@ -633,7 +633,6 @@
     const form = ev.target.closest("form[data-post]");
     if (!form) return;
     ev.preventDefault();
-    if (dictation?.form === form) stopDictation();
     const applying = ev.submitter && ev.submitter.hasAttribute && ev.submitter.hasAttribute("data-diff-apply");
     if (form.dataset.diff && !applying) {       // the diff first; Apply is what saves. No confirm over it.
       try {
@@ -980,7 +979,6 @@
   document.addEventListener("paste", (ev) => {
     const form = ev.target.closest && ev.target.closest("form[data-files]");
     if (!form) return;
-    if (dictation?.box === ev.target) stopDictation();
     const files = [...(ev.clipboardData && ev.clipboardData.files || [])];
     if (files.length) { ev.preventDefault(); addFiles(form, files); return; }
     const text = ev.clipboardData?.getData("text/plain") || "";
@@ -1039,7 +1037,9 @@
 
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const dictationLangKey = "shaft.dictation-lang";
-  const dictationButtons = "form.composer button.dictate";
+  const dictationButtons = "button.dictate";
+  const dictationFields = "textarea, input[type=text]";
+  const composerMic = ".composer .cbox > button.dictate";
   let dictationLang, dictation, dictationInput;
 
   function showDictation(button, listening = false) {
@@ -1059,7 +1059,8 @@
   }
 
   function dictationAttached({ button, box, form }) {
-    return form.isConnected && form.contains(button) && form.contains(box);
+    // The mic follows its field in the same form.
+    return form.isConnected && button.form === form && button.previousElementSibling === box;
   }
 
   function dictationError(code) {
@@ -1130,10 +1131,16 @@
     const refresh = () => {
       const replaced = dictation && !dictationAttached(dictation) ? dictation : null;
       if (replaced) stopDictation();
+      const mic = document.getElementById("dictate-template")?.content.firstElementChild;
+      if (mic) {
+        document.querySelectorAll(".dictation-field").forEach(field => {
+          if (field.lastElementChild?.matches(dictationFields)) field.append(mic.cloneNode(true));
+        });
+      }
       document.querySelectorAll(dictationButtons).forEach(button => {
-        if (replaced) {
-          const form = button.closest("form.composer");
-          const box = form.querySelector("textarea[name=text]");
+        if (replaced?.main && button.matches(composerMic)) {
+          const form = button.form;
+          const box = button.previousElementSibling;
           if (box && box !== replaced.box && !box.value && form.dataset.draft === replaced.form.dataset.draft) {
             box.value = replaced.box.value;
             box.setSelectionRange(replaced.caret, replaced.caret);
@@ -1147,10 +1154,11 @@
           const wasListening = dictation?.button === button;
           stopDictation();
           if (wasListening) return;
-          const form = button.closest("form.composer");
-          const box = form.querySelector("textarea[name=text]");
-          if (!box) return;
-          dictation = { button, form, box, value: box.value, caret: box.selectionStart, restarts: [] };
+          const form = button.form;
+          const box = button.previousElementSibling;
+          if (!form || !box?.matches(dictationFields) || box.disabled || box.readOnly) return;
+          dictation = { button, form, box, main: button.matches(composerMic),
+            value: box.value, caret: box.selectionStart, restarts: [] };
           showDictation(button, true);
           listen(dictation);
         });
@@ -1171,6 +1179,26 @@
     document.addEventListener("visibilitychange", () => { if (document.hidden) stopDictation(); });
     window.addEventListener("pagehide", stopDictation);
   }
+
+  function stopForEdit(ev) {
+    if (dictation?.box === ev.target && ev !== dictationInput) stopDictation();
+  }
+  document.addEventListener("submit", (ev) => {   // captured: before any form reads its payload
+    if (dictation?.form === ev.target) stopDictation();
+  }, true);
+  document.addEventListener("input", stopForEdit, true);
+  document.addEventListener("paste", stopForEdit, true);
+  document.addEventListener("keydown", (ev) => {   // stop before a dialog can close on Escape
+    if (ev.key !== "Escape" || !dictation) return;
+    const { box, button, form } = dictation;
+    const dialog = form.closest("dialog, [role=dialog]");
+    if (!dialog && ev.target !== box && ev.target !== button) return;
+    stopDictation();
+    if (dialog) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    }
+  }, true);
 
   window.addEventListener("beforeunload", (ev) => {
     const form = composer();
@@ -1230,7 +1258,6 @@
       : "Unsaved edit restored";
   }
   document.addEventListener("input", (ev) => {
-    if (dictation?.box === ev.target && ev !== dictationInput) stopDictation();
     const reviewing = ev.target.closest && ev.target.closest("form[data-diff]");
     if (reviewing && ev.target.name === "text") hideDiff(reviewing);   // the shown diff is no longer this text
     const keeping = ev.target.closest && ev.target.closest("form[data-keep]");
@@ -1461,9 +1488,6 @@
   });
 
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && dictation && (ev.target === dictation.box || ev.target === dictation.button)) {
-      stopDictation();
-    }
     const busySummary = ev.target && ev.target.closest && ev.target.closest('details[data-key="busy-state"] > summary');
     if (busySummary && (ev.key === "Enter" || ev.key === " ")) {
       ev.preventDefault();
@@ -1813,7 +1837,10 @@
       answer.setAttribute("aria-label", quotes.length > 1 ? `Your answer to quote ${i + 1} of ${quotes.length}` : "Your answer to the quote");
       answer.value = quote.a;
       answer.addEventListener("focus", () => answer.scrollIntoView({block: "nearest"}));
-      chip.append(shown, x, answer);
+      const field = document.createElement("div");
+      field.className = "dictation-field";
+      field.append(answer);
+      chip.append(shown, x, field);
       return chip;
     }));
     chips.querySelectorAll("textarea.quoteanswer").forEach(answer => grow(answer));
@@ -1944,7 +1971,7 @@
     const thumb = sending ? group.dataset.feedbackThumb : "down";
     dialog.innerHTML = '<form><label id="feedback-label" for="feedback-reason">What was ' +
       (thumb === "up" ? 'good' : 'wrong') + '? (optional)</label>' +
-      '<textarea id="feedback-reason" name="reason" maxlength="2000" rows="4"></textarea>' +
+      '<div class="dictation-field"><textarea id="feedback-reason" name="reason" maxlength="2000" rows="4"></textarea></div>' +
       '<div class="feedback-actions"><button type="submit" class="primary" value="send">Send to ' +
       group.dataset.feedbackName + '</button>' +
       (sending ? '' : '<button type="submit" value="keep">Just keep it</button>') +

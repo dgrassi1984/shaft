@@ -852,10 +852,12 @@ form.composer .cbox textarea { flex: 1 1 auto; min-width: 0; border: 0; backgrou
     min-height: 40px; padding: .55rem .3rem; line-height: 1.35; resize: none; }
 .composer label.pick.iconbtn { color: var(--dim); border-radius: 50%; }
 .composer label.pick.iconbtn:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
-.composer .dictate { flex: none; color: var(--dim); border-radius: 50%; }
-.composer .dictate.listening { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.dictation-field { display: flex; align-items: flex-end; gap: 2px; min-width: 0; }
+.dictation-field > :is(textarea, input) { flex: 1 1 auto; min-width: 0; }
+.dictate.iconbtn { flex: none; color: var(--dim); border-radius: 50%; }
+.dictate.iconbtn.listening { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
-  .composer .dictate.listening { animation: dictation-pulse 1.6s ease-out infinite; }
+  .dictate.listening { animation: dictation-pulse 1.6s ease-out infinite; }
   @keyframes dictation-pulse {
     from { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
     to { box-shadow: inset 0 0 0 2px transparent; }
@@ -955,7 +957,8 @@ button.closenav:hover, button.closedocs:not(:disabled):hover { background: var(-
                     font: inherit; padding: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2;
                     -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
 .quotechip > .quotetext.expanded { display: block; -webkit-line-clamp: unset; line-clamp: unset; }
-form.composer .quoteanswer { grid-column: 1 / -1; width: 100%; min-width: 0; max-height: 8rem;
+.quotechip > .dictation-field { grid-column: 1 / -1; }
+form.composer .quoteanswer { width: 100%; max-height: 8rem;
     border: 1px solid var(--line); background: var(--panel); color: var(--text); overflow-wrap: anywhere; }
 .quotechip .unquote { flex: none; border: 0; background: none; padding: 0 .3rem; font-size: 1.1rem; line-height: 1;
                       color: var(--dim); min-width: 32px; min-height: 32px; }
@@ -1049,8 +1052,9 @@ main { container: page / inline-size; }
 }
 .turn:has(.feedback button[aria-pressed="true"]) .msgactions { opacity: 1; }
 .cycle-feedback { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin: .75rem 0; }
-.cycle-feedback textarea { flex: 1 1 14rem; min-width: 0; max-width: 100%; resize: vertical; }
-.cycle-feedback button { min-height: 44px; }
+.cycle-feedback .dictation-field { flex: 1 1 14rem; max-width: 100%; }
+.cycle-feedback textarea { max-width: 100%; resize: vertical; }
+.cycle-feedback > button { min-height: 44px; }
 .feedback-sheet { width: calc(100% - 2rem); max-width: 28rem; max-height: 85dvh; overflow-y: auto;
   border: 1px solid var(--line); border-radius: 10px; padding: 1rem; background: var(--panel); color: var(--text); }
 .feedback-sheet::backdrop { background: #0008; }
