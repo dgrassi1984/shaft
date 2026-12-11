@@ -5,6 +5,7 @@ Every tool takes JSON arguments and returns text. A failing tool returns
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -53,6 +54,7 @@ PROTECTED_DIRS = {"notes/drive-proposals": "use propose_drive_amendment during s
                   "logs": "logs are written by my runtime", "inbox": "the supervisor delivers messages here"}
 # My records (the mind, beside self/'s own tools): write_file may not drop their lines unless I say replace.
 RECORD_DIRS = ("notes", "memory", "self")
+DOCS_DIR = ("notes", "docs")           # the documents the operator edits too
 # The operator's folders I may read (shaft share <name> <folder>): each seen as shared/<label>/, never written.
 SHARED = "shared"
 SHARED_READ_ONLY = "read-only: shared/ holds the operator's folders — write what you make from them to notes/"
@@ -221,6 +223,7 @@ class Toolbox:
         self.plugins = self._discover_plugins()
         self.remote = self._discover_broker()
         self.log: list[dict] = []
+        self.docs_seen: dict[str, str] = {}   # notes/docs/ file -> its digest when I last read or wrote it in this run
         self.shown: list[Path] = []       # images view_image showed, for the agent loop to send after the results
         self.commit_source = ""           # "cycle" or "talk" where commit_to is offered (COMMITMENTS on), else ""
         self.commit_talk_id = ""   # the conversation open now: what makes a promise there one to the operator
@@ -383,13 +386,27 @@ class Toolbox:
     def _t_read_file(self, path: str, offset: int = 0) -> str:
         """A cut read says how much is left and the call that reads on: a plain cut at 6,000 characters read as
         the whole file (2026-10-31). The marker fits within MAX_RESULT_CHARS, so run() never cuts it off."""
-        text = self._path(path).read_text(errors="replace")
+        target = self._path(path)
+        seen = self._doc_digest(target)            # before the text: an edit landing between the two reads as unseen
+        text = target.read_text(errors="replace")
+        if seen:
+            self.docs_seen[str(target)] = seen
         offset = int(offset)
         offset = max(0, len(text) + offset if offset < 0 else offset)   # a negative offset reads the tail
         if len(text) - offset <= MAX_RESULT_CHARS:
             return text[offset:] or "(empty)"
         end = offset + MAX_RESULT_CHARS - READ_MARKER_ROOM
         return (text[offset:end] + f"\n[… {len(text) - end} more characters; read_file({path!r}, offset={end})]")
+
+    def _doc_digest(self, target: Path) -> str | None:
+        """The digest of a document the operator may edit too (notes/docs/); None for any other file."""
+        if not target.is_relative_to(self.root) or target.relative_to(self.root).parts[:2] != DOCS_DIR:
+            return None                                # a shared folder's file is outside my own
+        return hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else None
+
+    def _doc_seen(self, target: Path) -> None:
+        if digest := self._doc_digest(target):
+            self.docs_seen[str(target)] = digest
 
     def _t_write_file(self, path: str, content: str, replace: bool = False) -> str:
         target = self._path(path, for_write=True)
@@ -403,8 +420,15 @@ class Toolbox:
             return (f"ERROR: not written. {path} has {len(old)} lines and this write would drop {len(gone)} of "
                     f"them, e.g. {gone[0][:120]!r}. To add an entry, use append_file. To replace this record on "
                     f"purpose, call write_file again with replace=true.")
+        if gone and (now := self._doc_digest(target)) and (seen := self.docs_seen.get(str(target))) != now:
+            # I write a document whole: from a copy older than the operator's last edit, that edit was lost (2026-12-11).
+            why = "changed since you last read it (the operator edits it too)" if seen else (
+                "may hold the operator's edits, and you have not read it in this run")
+            return (f"ERROR: not written. {path} {why}. Read it with read_file, put your change into the text as it is "
+                    "now, and write it again.")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
+        self._doc_seen(target)
         if not gone:
             return f"wrote {len(content)} chars to {path}"
         # I once rewrote a running record and silently dropped its earlier entries: say what went — and say
@@ -419,9 +443,12 @@ class Toolbox:
         target = self._path(path, for_write=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         before = target.read_text(errors="replace") if target.is_file() else ""
+        known = self.docs_seen.get(str(target)) == self._doc_digest(target)
         sep = "" if not before or before.endswith("\n") else "\n"
         with target.open("a") as f:
             f.write(sep + content + ("" if content.endswith("\n") else "\n"))
+        if known:
+            self._doc_seen(target)
         return f"appended {len(content)} chars to {path}"
 
     def _shared_list(self) -> str:
