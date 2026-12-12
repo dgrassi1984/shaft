@@ -37,8 +37,24 @@ struct CarVoiceStateTests {
         #expect(CarVoiceState.muted.canMute)
         // Send only while it listens: it hears nothing while muted, and talking over it is the barge-in.
         #expect(CarVoiceState.allCases.filter(\.canSend) == [.listening])
-        // Add in the other two: a state has room for one of them beside Mute and End.
+        // Add while thinking or speaking. Send and Add share an action slot.
         #expect(CarVoiceState.allCases.filter(\.canAdd) == [.thinking, .speaking])
+    }
+
+    @Test func muteStaysBesideAddAndSendWithTwoButtons() {
+        for room in [2, 3] {
+            #expect(CarVoiceState.thinking.actions(room: room) == [.mute, .add])
+            #expect(CarVoiceState.speaking.actions(room: room) == [.mute, .add])
+            #expect(CarVoiceState.listening.actions(room: room) == [.mute, .send])
+            #expect(CarVoiceState.muted.actions(room: room) == [.mute])
+            #expect(CarVoiceState.starting.actions(room: room).isEmpty)
+        }
+        #expect(CarVoiceState.thinking.actions(room: 1) == [.add])
+        #expect(CarVoiceState.listening.actions(room: 1) == [.send])
+        #expect(CarVoiceState.thinking.actions(room: 0).isEmpty)
+        #expect(CarVoiceState.thinking.actions(room: -1).isEmpty)
+        #expect(CarVoiceState.muteInBar(room: 1))
+        #expect(!CarVoiceState.muteInBar(room: 2))
     }
 
     @Test func onlyVoiceInstancesInServerOrder() throws {
