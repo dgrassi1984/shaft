@@ -3,8 +3,9 @@ import SHAFTKit
 import UIKit
 
 /// One voice conversation on the car's screen: a voice control template over the list, driven by a
-/// `VoiceScreenModel` (the one the iPhone's voice screen uses), with Mute, Send or Add, and End as its buttons, and EN/IT and
-/// Auto/Manual (whether a pause sends your turn, or only Send) in the bar.
+/// `VoiceScreenModel` (the one the iPhone's voice screen uses). Mute shares the action row with Send or Add when
+/// both fit. The bar holds End, a Mute control on cars with fewer than two action slots, EN/IT, and Auto/Manual
+/// (whether a pause sends your turn).
 ///
 /// The screen says only the state, in a few words: nothing to read while driving. A start that fails becomes an alert
 /// with what is missing; Download fetches a missing speech model, OK ends.
@@ -27,6 +28,17 @@ final class CarVoiceController {
     private lazy var template: CPVoiceControlTemplate = {
         let made = CPVoiceControlTemplate(voiceControlStates: CarVoiceState.allCases.map { state($0) })
         if #available(iOS 26.4, *) {
+            let end = CPBarButton(title: "End") { @Sendable [weak self] _ in CarMain.run { self?.end() } }
+            var leading = [end]
+            if CarVoiceState.muteInBar(room: CPVoiceControlState.maximumActionButtonCount) {
+                leading.append(CPBarButton(title: "Mute") { @Sendable [weak self] _ in
+                    CarMain.run {
+                        guard let self, let muted = self.model.session?.muted else { return }
+                        Task { await self.model.setMuted(!muted) }
+                    }
+                })
+            }
+            made.leadingNavigationBarButtons = leading
             made.trailingNavigationBarButtons = [languageButton(), sendModeButton()]
         }
         return made
@@ -93,6 +105,11 @@ final class CarVoiceController {
         }
         let state = CarVoiceState(phase: phase, session: model.session?.state, muted: model.session?.muted)
         if #available(iOS 26.4, *) {
+            let leading = template.leadingNavigationBarButtons
+            if leading.count > 1 {
+                leading[1].title = state == .muted ? "Unmute" : "Mute"
+                leading[1].isEnabled = state.canMute
+            }
             let bar = template.trailingNavigationBarButtons
             if let language = bar.first {
                 language.title = model.language == .en ? "EN" : "IT"
@@ -219,45 +236,36 @@ final class CarVoiceController {
         return made
     }
 
-    /// Mute, Send (while listening) or Add (while it thinks or speaks), and End, in that order. When the car takes
-    /// fewer, End stays first, then Send or Add.
+    /// Mute or Unmute first, then Send while listening or Add while thinking or speaking.
+    /// Send or Add takes priority when the car has one action slot.
     @available(iOS 26.4, *)
     private func buttons(_ state: CarVoiceState) -> [CPButton] {
-        var buttons: [CPButton] = []
-        var send: CPButton?
-        if state.canSend {
-            let button = CPButton(image: CarVoiceImages.button("arrow.up.circle.fill")) { @Sendable [weak self] _ in
-                CarMain.run { self?.model.submit() }
-            }
-            button.title = "Send"
-            send = button
-        } else if state.canAdd {
-            let button = CPButton(image: CarVoiceImages.button("plus.bubble.fill")) { @Sendable [weak self] _ in
-                CarMain.run { self?.model.add() }
-            }
-            button.title = "Add"
-            send = button
-        }
-        if state.canMute {
-            let muted = state == .muted
-            let mute = CPButton(image: CarVoiceImages.button(muted ? "mic.fill" : "mic.slash.fill")) { @Sendable [weak self] _ in
-                CarMain.run {
-                    guard let self else { return }
-                    Task { await self.model.setMuted(!muted) }
+        state.actions(room: CPVoiceControlState.maximumActionButtonCount).map { action in
+            switch action {
+            case .mute:
+                let muted = state == .muted
+                let mute = CPButton(image: CarVoiceImages.button(muted ? "mic.fill" : "mic.slash.fill")) { @Sendable [weak self] _ in
+                    CarMain.run {
+                        guard let self else { return }
+                        Task { await self.model.setMuted(!muted) }
+                    }
                 }
+                mute.title = muted ? "Unmute" : "Mute"
+                return mute
+            case .send:
+                let send = CPButton(image: CarVoiceImages.button("arrow.up.circle.fill")) { @Sendable [weak self] _ in
+                    CarMain.run { self?.model.submit() }
+                }
+                send.title = "Send"
+                return send
+            case .add:
+                let add = CPButton(image: CarVoiceImages.button("plus.bubble.fill")) { @Sendable [weak self] _ in
+                    CarMain.run { self?.model.add() }
+                }
+                add.title = "Add"
+                return add
             }
-            mute.title = muted ? "Unmute" : "Mute"
-            buttons.append(mute)
         }
-        let end = CPButton(image: CarVoiceImages.button("xmark")) { @Sendable [weak self] _ in CarMain.run { self?.end() } }
-        end.title = "End"
-        let room = CPVoiceControlState.maximumActionButtonCount
-        if let send {
-            if buttons.count + 2 > room { buttons.removeAll() }          // Mute goes first
-            if room >= 2 { buttons.append(send) }
-        }
-        buttons.append(end)
-        return Array(buttons.suffix(max(1, room)))
     }
 
     /// Auto: a pause sends your turn. Manual: only Send does. Tapping switches, and the iPhone keeps the choice.

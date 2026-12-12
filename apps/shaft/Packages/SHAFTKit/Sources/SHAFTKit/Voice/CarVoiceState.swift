@@ -1,7 +1,12 @@
 import Foundation
 
+/// A button in the action row of CarPlay's voice screen (End sits in the navigation bar).
+public enum CarVoiceAction: String, Sendable {
+    case mute, send, add
+}
+
 /// What CarPlay's voice screen shows of a voice session: five states, the most a voice control template takes.
-/// Muted wins over the rest, so the state's own button is always Unmute while the microphone is off.
+/// Muted wins over the rest so the mute control offers Unmute while the microphone is off.
 public enum CarVoiceState: String, CaseIterable, Sendable {
     case starting, listening, thinking, speaking, muted
 
@@ -34,7 +39,7 @@ public enum CarVoiceState: String, CaseIterable, Sendable {
         }
     }
 
-    /// Mute (or Unmute) once the session runs; End always.
+    /// Mute (or Unmute) once the session runs. End is in the navigation bar.
     public var canMute: Bool { self != .starting }
 
     /// Send while it listens (or hears you): what you said goes now, and with sending on a pause off, only then.
@@ -42,6 +47,22 @@ public enum CarVoiceState: String, CaseIterable, Sendable {
 
     /// Add while it thinks or speaks: what you say next goes to the reply, which carries on.
     public var canAdd: Bool { self == .thinking || self == .speaking }
+
+    /// The action row, in order: Mute (or Unmute), then Send or Add. With fewer slots than that, Send or Add stays and
+    /// Mute moves to the bar (`muteInBar`). Two slots (the car's usual count) keep both: Add once pushed Mute out.
+    public func actions(room: Int) -> [CarVoiceAction] {
+        var actions: [CarVoiceAction] = []
+        if canMute { actions.append(.mute) }
+        if canSend {
+            actions.append(.send)
+        } else if canAdd {
+            actions.append(.add)
+        }
+        return Array(actions.suffix(max(room, 0)))
+    }
+
+    /// Whether Mute needs the navigation bar because the action row cannot hold it beside Send or Add.
+    public static func muteInBar(room: Int) -> Bool { room < 2 }
 
     /// The instances the car offers: those whose voice mode is on, in the server's order.
     public static func voiceInstances(_ rows: [InstanceRow]) -> [String] {
