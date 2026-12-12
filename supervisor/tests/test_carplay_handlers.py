@@ -34,7 +34,8 @@ class CarPlayHandlersTest(unittest.TestCase):
     def test_handlers_reach_the_main_actor(self):
         controller = (CARPLAY / "CarVoiceController.swift").read_text()
         self.assertTrue("enum CarMain" in controller, "CarMain, the hop to the main actor, is missing")
-        end = re.search(r'CPButton\(image: CarVoiceImages\.button\("xmark"\)\) \{ @Sendable \[weak self\] _ in CarMain\.run', controller)
+        # End is a bar button since Mute came back beside Add and Send (the car takes two action buttons).
+        end = re.search(r'CPBarButton\(title: "End"\) \{ @Sendable \[weak self\] _ in CarMain\.run', controller)
         self.assertTrue(end, "End must hop to the main actor through CarMain.run")
 
 
