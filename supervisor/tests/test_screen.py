@@ -102,6 +102,9 @@ class ScreenTest(WebTest):
         self.assertEqual((request["op"], request["args"]), ("look", {"scope": "window", "never": ["com.example.vault"]}))
         self.assertEqual((got["jpeg"], got["app"], got["title"], got["device"]), (JPEG, "Numbers", TITLE, "Studio"))
         self.assertIsNone(self.work(OTHER, wait=0))
+        pending = self.mac_answers(shot(app="\u200eWhatsApp", title="a\nb\u202e"))   # seen live: a mark in the name
+        self.assertEqual((screen.look("window", [], timeout=5)["app"], ), ("WhatsApp", ))
+        pending.result()
         pending = self.mac_answers(shot(jpeg=base64.b64encode(b"not a jpeg").decode()))
         with self.assertRaisesRegex(screen.Refused, "invalid JPEG"):
             screen.look("screen", [], timeout=5)
@@ -235,3 +238,31 @@ class ScreenTest(WebTest):
         self.assertEqual(said(False, False), [])
         self.assertTrue(said(True, False)[0].endswith("when they ask"))
         self.assertTrue(said(True, True)[0].endswith("while you work alone"))
+
+
+class ScreenInAnswerTest(WebTest):
+    """The answer shows what it looked at: the captures a reply took become its attachments."""
+
+    def test_captures_taken_during_a_reply_are_the_answers_attachments(self):
+        from supervisor import web as web_module, web_chat
+        inst = self.sup / "test-instances"
+        folder = inst / "example" / ".tmp" / "screen"
+        folder.mkdir(parents=True)
+        (folder / ("a" * 32 + ".jpg")).write_bytes(JPEG)
+        with mock.patch.object(core, "INSTANCES", inst):
+            before = web_chat._screens_now("example")
+            (folder / ("b" * 32 + ".jpg")).write_bytes(JPEG)
+            (folder / "notes.txt").write_text("not a capture")
+            made = web_chat._screens_made("example", before)
+            self.assertEqual([a["path"] for a in made], ["instances/example/.tmp/screen/" + "b" * 32 + ".jpg"])
+            self.assertTrue(made[0]["name"].startswith("screen-") and made[0]["bytes"] == len(JPEG))
+            self.assertEqual(web_chat._screens_made("example", None), [])   # a reply begun before this: nothing claimed
+            self.assertEqual(web_module.attachment_path(made[0]), (folder / ("b" * 32 + ".jpg")).resolve())
+            chat = {"id": "web-" + "c" * 8, "instance": "example", "turns": [
+                {"role": "user", "content": "anything wrong here?", "ts": "2026-12-14T13:00:00"},
+                {"role": "assistant", "content": "C12 is off.", "ts": "2026-12-14T13:00:09", "attachments": made},
+                {"role": "assistant", "content": "plain", "ts": "2026-12-14T13:01:00"}]}
+            items = web_chat._turn_items("example", chat, False, {}, set())
+        self.assertEqual(items[1]["attachments"][0]["path"], f"chat/{chat['id']}/1/0")
+        self.assertTrue(items[1]["attachments"][0]["image"])
+        self.assertNotIn("attachments", items[2])

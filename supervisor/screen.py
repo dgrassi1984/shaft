@@ -105,5 +105,12 @@ def look(scope: str, never: list[str], timeout: float = 20) -> dict:
     if not image.startswith(b"\xff\xd8\xff") or len(image) > JPEG_MAX:
         raise Refused("The Mac returned an invalid JPEG.")
     return {"jpeg": image, "scope": result.get("scope") if result.get("scope") in SCOPES else scope,
-            "app": str(result.get("app", ""))[:200], "bundle": str(result.get("bundle", ""))[:255],
-            "title": str(result.get("title", ""))[:300], "device": hosts[host].get("device", "")}
+            "app": _plain(result.get("app"), 200), "bundle": _plain(result.get("bundle"), 255),
+            "title": _plain(result.get("title"), 300), "device": hosts[host].get("device", "")}
+
+
+def _plain(value, limit: int) -> str:
+    """A name as one plain line: apps put direction marks in their names (WhatsApp's starts with U+200E)."""
+    import unicodedata
+    text = "".join(ch for ch in str(value or "") if unicodedata.category(ch) not in ("Cf", "Cc"))
+    return " ".join(text.split())[:limit]

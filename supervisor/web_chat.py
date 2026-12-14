@@ -91,9 +91,37 @@ def _artifacts_now(name: str) -> dict[str, str] | None:
         return None
 
 
+def _screens_now(name: str) -> list[str]:
+    """The screen captures (broker screen_look) in the instance's .tmp/screen/: a reply shows the ones it took."""
+    from .core import INSTANCES
+    folder = INSTANCES / name / ".tmp" / "screen"
+    try:
+        return sorted(p.name for p in folder.iterdir() if p.suffix == ".jpg" and not p.is_symlink() and p.is_file())
+    except OSError:
+        return []
+
+
+def _screens_made(name: str, before: list[str] | None) -> list[dict]:
+    """The screen captures a reply took, as its answer's attachments: the operator sees what it looked at. None when
+    the reply recorded no `before` (begun before this was deployed)."""
+    if before is None:
+        return []
+    from .core import INSTANCES
+    out = []
+    for n in sorted(set(_screens_now(name)) - set(before)):
+        path = INSTANCES / name / ".tmp" / "screen" / n
+        try:
+            size, at = path.stat().st_size, datetime.fromtimestamp(path.stat().st_mtime)
+        except OSError:
+            continue
+        out.append({"name": f"screen-{at:%H%M%S}.jpg", "path": f"instances/{name}/.tmp/screen/{n}", "bytes": size})
+    return out
+
+
 def _before(name: str) -> dict:
-    """What a reply compares with when it ends: the documents and artifacts as they were when it began."""
-    return {"docs_before": _docs_now(name), "artifacts_before": _artifacts_now(name)}
+    """What a reply compares with when it ends: the documents, artifacts and screen captures as they were when it
+    began."""
+    return {"docs_before": _docs_now(name), "artifacts_before": _artifacts_now(name), "screens_before": _screens_now(name)}
 
 
 def _artifacts_made(name: str, before: dict | None) -> list[dict]:
@@ -705,6 +733,9 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                       "docs": [{"path": d["path"], "created": bool(d.get("created"))} for d in t.get("docs") or []],
                       "artifacts": [{"slug": a["slug"], "title": a.get("title") or a["slug"], "created": bool(a.get("created"))}
                                     for a in t.get("artifacts") or []],
+                      # what it looked at on the operator's screen (screen_look), shown under the answer
+                      **({"attachments": _attachments(t["attachments"], f"chat/{chat['id']}/{k}")}
+                         if t.get("attachments") else {}),
                       "answered": [{"id": c["id"], "doc": c["doc"]} for c in t.get("answered") or []],
                       "opened": [{"id": c["id"], "doc": c["doc"]} for c in t.get("opened") or []],
                       "rating": _rating(ratings.get(feedback.key({"kind": "chat", "chat": chat["id"], "k": k})), pending),
@@ -1603,6 +1634,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         from . import docs
         made = [] if reply.get("waiting") else docs.changed(reply.get("docs_before") or {}, _docs_now(chat["instance"]))
         built = [] if reply.get("waiting") else _artifacts_made(chat["instance"], reply.get("artifacts_before"))
+        seen = [] if reply.get("waiting") else _screens_made(chat["instance"], reply.get("screens_before"))
         # What this reply answered: the user turns since the previous answer. Only one the operator wrote counts as
         # their reply to the welcome (_first_reply) — never the opening alone.
         previous = max((i for i, t in enumerate(chat["turns"]) if t["role"] == "assistant"), default=-1)
@@ -1610,7 +1642,8 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                                    for t in chat["turns"][previous + 1:])
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(),
                               "activity": activity[-200:], "note": note, **cause,
-                              **({"docs": made} if made else {}), **({"artifacts": built} if built else {})})
+                              **({"docs": made} if made else {}), **({"artifacts": built} if built else {}),
+                              **({"attachments": seen} if seen else {})})
         chat["state"], chat["reply"] = "idle", None
         # An API older than the web UI does not say what it heard: then no second reply, rather than one per message.
         # A refused one is unheard even then: the API never passed it on.
