@@ -52,9 +52,13 @@ def install(refreshes: bool = False) -> None:
 
 @contextmanager
 def interruptible():
-    """Around a model call: a pause cuts it off (only if this run installed pausing)."""
+    """Around a model call: a pause cuts it off (only if this run installed pausing). One requested before the call
+    is armed cuts it before it is sent: the signal came after my step checked for a pause (#200: a cycle still
+    preparing must not ask its model while a reply has the instance)."""
     _state["in_call"] = _state["installed"]
     try:
+        if requested():
+            raise Paused()
         yield
     finally:
         _state["in_call"] = False

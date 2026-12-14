@@ -91,8 +91,15 @@ def resolves(value) -> list[dict]:
 
 
 def read_inbox(state: State) -> list[tuple[str, str]]:
-    inbox = state.root / "inbox"
-    return [(p.name, p.read_text()) for p in sorted(inbox.glob("*.md"))] if inbox.is_dir() else []
+    """My inbox's messages. One a reply archives while I list them is left out: a cycle still preparing goes on
+    reading while a reply has the instance (#200), and the reply has handled it."""
+    inbox, out = state.root / "inbox", []
+    for p in sorted(inbox.glob("*.md")) if inbox.is_dir() else []:
+        try:
+            out.append((p.name, p.read_text()))
+        except FileNotFoundError:
+            continue
+    return out
 
 
 def archive_inbox(state: State, names: list[str]) -> None:
