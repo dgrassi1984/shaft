@@ -211,6 +211,39 @@ public final class ServerUpdater {
         start(tag, servicesOnly: true)
     }
 
+    /// Restart Now, for an update whose services step waited for a conversation: `shaft restart --json --force` from
+    /// the updated checkout (the web service still running may predate `--force`), which cuts what is open, then the
+    /// services step again, which finds every service current and verifies the release.
+    public func restartNow() {
+        guard !isBusy, case .waiting = phase, let tag else { return }
+        generation &+= 1
+        let run = generation
+        phase = .running
+        updateProgress = "Restarting every service now…"
+        reconnecting = false
+        task = Task { [weak self] in
+            guard let self else { return }
+            let failure: String?
+            do {
+                let result = try await self.run(["restart", "--json", "--force"], nil)
+                let said = String(decoding: result.stdout, as: UTF8.self)
+                let answer = (try? JSONSerialization.jsonObject(with: Data(said.utf8))) as? [String: Any]
+                failure = result.status == 0 ? nil : (answer?["error"] as? String)
+                    ?? String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            } catch {
+                failure = Self.isCancellation(error) ? nil : Self.message(error)
+                if Self.isCancellation(error), self.generation == run { self.phase = .idle; return }
+            }
+            guard self.generation == run else { return }
+            self.updateProgress = nil
+            if let failure {
+                self.phase = .failed(failure.isEmpty ? "The restart failed." : failure)
+                return
+            }
+            self.start(tag, servicesOnly: true)
+        }
+    }
+
     // MARK: -
 
     private func lookForUpdate(run: Int) async -> Check? {

@@ -233,8 +233,10 @@ public struct ServerRestart: Codable, Sendable, Equatable {
     public let at: Date?
     public let error: String?
     public let stale: [String]
+    /// What Restart Now would interrupt; nil from a server that cannot restart now (it predates `force`).
+    public let open: OpenWork?
 
-    private enum CodingKeys: String, CodingKey { case pid, state, at, error, stale }
+    private enum CodingKeys: String, CodingKey { case pid, state, at, error, stale, open }
 
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -243,6 +245,40 @@ public struct ServerRestart: Codable, Sendable, Equatable {
         at = try? fields.decode(Date.self, forKey: .at)
         error = try fields.decodeIfPresent(String.self, forKey: .error)
         stale = try fields.decodeIfPresent([String].self, forKey: .stale) ?? []
+        open = try? fields.decodeIfPresent(OpenWork.self, forKey: .open)
+    }
+}
+
+/// `open` of GET /server/restart (docs/app-api.md §15.2): the instances' open conversations, the instances replying
+/// now, and the scheduler's runs. A forced restart cuts them all.
+public struct OpenWork: Codable, Sendable, Equatable {
+    public var conversations: Int
+    public var replying: [String]
+    public var cycles: [String]
+
+    public init(conversations: Int, replying: [String], cycles: [String]) {
+        self.conversations = conversations
+        self.replying = replying
+        self.cycles = cycles
+    }
+
+    public var isEmpty: Bool { conversations == 0 && replying.isEmpty && cycles.isEmpty }
+
+    /// One sentence for the Restart Now confirmation: what it interrupts, counted.
+    public var summary: String {
+        if isEmpty { return "No conversation or reply is open now. Every service restarts at once." }
+        var parts: [String] = []
+        if conversations > 0 {
+            parts.append("\(conversations) open conversation\(conversations == 1 ? "" : "s")")
+        }
+        if !replying.isEmpty {
+            parts.append(replying.count == 1 ? "\(replying[0])'s reply" : "the replies of \(replying.joined(separator: ", "))")
+        }
+        if !cycles.isEmpty {
+            parts.append("\(cycles.count) scheduler run\(cycles.count == 1 ? "" : "s") (\(cycles.joined(separator: ", ")))")
+        }
+        let list = parts.count > 1 ? parts.dropLast().joined(separator: ", ") + " and " + parts.last! : parts[0]
+        return "This interrupts \(list). They end unfinished."
     }
 }
 

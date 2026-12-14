@@ -2159,12 +2159,18 @@ def _server_restart(req: Request) -> Response:
     pid = os.getpid()
     if req.method == "GET":
         rec = server_restart.status()
-        return _json(200, {"pid": pid, **rec, "at": stamp(rec["at"]), "stale": server_restart.stale_services()})
+        answer = {"pid": pid, **rec, "at": stamp(rec["at"]), "stale": server_restart.stale_services()}
+        if req.query.get("open") == "1":   # only when asked (Restart Now's confirmation), never on the 1 s poll
+            answer["open"] = server_restart.open_work()
+        return _json(200, answer)
+    force = _body(req).get("force", False)
+    if not isinstance(force, bool):
+        raise Refusal(400, "bad_request", "force must be true or false.")
     who = _who(req)
-    log(f"{who}: operator requested a server restart")
+    log(f"{who}: operator requested a {'forced ' if force else ''}server restart")
     try:
         stale = server_restart.stale_services()
-        at, release = server_restart.start()
+        at, release = server_restart.start(force)
     except server_restart.Refused as e:
         raise Refusal(409, e.code, str(e)) from None
     except Exception as e:

@@ -743,19 +743,25 @@ public final class APIClient: Sendable {
         try await serverRestart(timeout: 15)
     }
 
-    func serverRestart(timeout: TimeInterval) async throws -> ServerRestart {
+    /// `open`: also what Restart Now would interrupt (`?open=1`, counted by the server: never on the restart's poll).
+    func serverRestart(timeout: TimeInterval, open: Bool = false) async throws -> ServerRestart {
         let path = "/app/v1/server/restart"
-        var request = makeRequest("GET", path)
+        var request = makeRequest("GET", path, query: open ? [URLQueryItem(name: "open", value: "1")] : [])
         request.timeoutInterval = timeout
         let (data, _) = try await send(request, path: path)
         return try Self.decode(data, path: path)
     }
 
-    public func restartServer() async throws -> ServerRestart {
+    /// `force`: Restart Now, cutting the open conversations, a reply and the scheduler's runs instead of refusing or
+    /// waiting for them (§15.2).
+    public func restartServer(force: Bool = false) async throws -> ServerRestart {
         // The server answers within 60 s (server_restart.START_TIMEOUT_S): giving up earlier would call a restart that
         // goes on a failure.
-        try await post("/app/v1/server/restart", json: EmptyBody(), timeout: 75)
+        if force { return try await post("/app/v1/server/restart", json: ForceBody(), timeout: 75) }
+        return try await post("/app/v1/server/restart", json: EmptyBody(), timeout: 75)
     }
+
+    private struct ForceBody: Encodable { let force = true }
 
     public func supervisorSettings() async throws -> SupervisorSettingsResponse {
         try await get("/app/v1/supervisor/settings")

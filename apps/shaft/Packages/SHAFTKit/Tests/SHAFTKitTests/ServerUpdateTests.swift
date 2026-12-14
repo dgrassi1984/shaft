@@ -374,6 +374,47 @@ struct ServerUpdaterTests {
         #expect(updater.phase == .done)
     }
 
+    @Test func restartNowForcesTheRestartLocallyThenFinishesTheServicesStep() async {
+        let first = allSteps.map { row($0) } + [row("services", detail: "waiting: alpha (1 open conversation)",
+                                                    extra: #","waiting":true"#)]
+        let shaft = ScriptedShaft([
+            ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.60.0","latest":"v0.61.0","template_tag":true}"#),
+            { _ in ProcessResult(status: 0, stdout: Data(first.joined(separator: "\n").utf8), stderr: Data()) },
+            ScriptedShaft.lines(0, #"{"ok": true}"#),
+            ScriptedShaft.lines(0, row("services", detail: "already current: api v0.61.0"), row("verify")),
+        ])
+        let updater = updater(shaft)
+        updater.checkForUpdate()
+        await updater.finished()
+        updater.update()
+        await updater.finished()
+        updater.restartNow()
+        await updater.finished()
+        await updater.finished()
+        #expect(Array(shaft.calls.suffix(2)) == [["restart", "--json", "--force"],
+                                                 ["deploy", "v0.61.0", "--json", "--services-only"]])
+        #expect(updater.phase == .done)
+    }
+
+    @Test func aFailedRestartNowSaysWhyAndDeploysNothingMore() async {
+        let first = allSteps.map { row($0) } + [row("services", detail: "waiting: alpha (1 open conversation)",
+                                                    extra: #","waiting":true"#)]
+        let shaft = ScriptedShaft([
+            ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.60.0","latest":"v0.61.0","template_tag":true}"#),
+            { _ in ProcessResult(status: 0, stdout: Data(first.joined(separator: "\n").utf8), stderr: Data()) },
+            ScriptedShaft.lines(1, #"{"ok": false, "error": "api: no new process"}"#),
+        ])
+        let updater = updater(shaft)
+        updater.checkForUpdate()
+        await updater.finished()
+        updater.update()
+        await updater.finished()
+        updater.restartNow()
+        await updater.finished()
+        #expect(updater.phase == .failed("api: no new process"))
+        #expect(shaft.calls.last == ["restart", "--json", "--force"])
+    }
+
     @Test func aRefusedStepFailsWithItsOwnError() async {
         let shaft = ScriptedShaft([
             ScriptedShaft.lines(0, #"{"ok":true,"current":"v0.60.0","latest":"v0.61.0","template_tag":true}"#),
