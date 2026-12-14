@@ -560,6 +560,10 @@ def setup(base: Path, port: int):
             return True, f"{name}: {tool} {args[2]}"
         if verb == "messenger" and len(args) == 5:
             return messenger_grant(*args[1:])
+        if verb == "mail" and args[2:] == ["off"] and args[1] in names():   # every grant and the watch's choice
+            core.set_mail_grants(args[1], [])
+            core.set_mail_watch(args[1], [])
+            return True, f"{args[1]} may read: no mail"
         if verb == "mail" and len(args) >= 4 and args[2] in ("watch", "unwatch"):
             return mail_watch_choice(args)
         if verb in ("mail", "calendar", "gdrive", "gchat") and len(args) >= 4 and args[2].startswith(("grant", "revoke")):

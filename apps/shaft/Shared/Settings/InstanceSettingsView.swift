@@ -1132,6 +1132,10 @@ private struct GoogleAccountAccess: View {
                         }
                     ))
                 }
+                if held.isEmpty {
+                    Text("Until you pick one, it is told about every label it reads.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if mailMode == .all { labelsStatus }
             }
             footer("Which new mail it is told about, when its mail watch is on (Watches). It still reads all the mail allowed above.")

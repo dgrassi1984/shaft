@@ -223,7 +223,8 @@ shaft google login <alias> <address> [--client <name>] [--json]
 shaft google [migrate]
 shaft mail <name> grant|revoke <alias> <label>
 shaft mail <name> grant-draft|revoke-draft <alias> <label>
-shaft mail <name> watch|unwatch <alias> [<label>]
+shaft mail <name> watch <alias> <label>
+shaft mail <name> unwatch <alias> [<label>]
 shaft mail [name]
 shaft mail <name> off
 shaft calendar <name> grant|revoke <alias> primary|<title>|<id>

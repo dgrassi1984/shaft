@@ -1006,7 +1006,7 @@ def cmd_mail(target: str | None, action: str | None, alias: str | None, label: s
     accounts are `shaft google`'s. The grant is read on every mail call, so a revoke takes effect on the instance's
     next call."""
     from . import google, mail
-    from .core import mail_grants, mail_watch, secrets_env, set_mail_grants, set_mail_watch
+    from .core import change_mail_watch, mail_grants, mail_watch, secrets_env, set_mail_grants, set_mail_watch
 
     def show(name: str) -> None:
         grants = mail_grants(name)
@@ -1028,6 +1028,10 @@ def cmd_mail(target: str | None, action: str | None, alias: str | None, label: s
     if not action:
         show(target)
         return 0
+    if action not in ("grant", "revoke", "grant-draft", "revoke-draft", "watch", "unwatch", "off"):
+        print(f"unknown mail action {action!r}: grant, revoke, grant-draft, revoke-draft, watch, unwatch or off",
+              file=sys.stderr)
+        return 2
     grants = mail_grants(target)
     if action == "off":
         set_mail_grants(target, [])
@@ -1035,7 +1039,7 @@ def cmd_mail(target: str | None, action: str | None, alias: str | None, label: s
         log(f"{target}: all mail grants removed by the operator (were: "
             f"{', '.join(g['account'] + '/' + g['label'] for g in grants) or 'none'})")
     elif action == "unwatch" and alias and not label:   # the account's chosen labels, all: its grants are watched again
-        set_mail_watch(target, [w for w in mail_watch(target) if w["account"] != alias])
+        change_mail_watch(target, lambda rows: [w for w in rows if w["account"] != alias])
         log(f"{target}: mail watch on {alias} back to every label it may read, by the operator")
     elif not (alias and label):
         print(f"usage: shaft mail {target} {action} <alias> <label>", file=sys.stderr)
@@ -1055,16 +1059,17 @@ def cmd_mail(target: str | None, action: str | None, alias: str | None, label: s
         except (google.AccountError, google.ApiError) as e:
             print(f"not watched: {e}", file=sys.stderr)
             return 2
-        set_mail_watch(target, mail_watch(target) + [{"account": alias, "label": label}])
+        change_mail_watch(target, lambda rows: rows + [{"account": alias, "label": label}])
         log(f"{target}: mail watch {alias}/{label} chosen by the operator")
     elif action == "unwatch":
-        watched = mail_watch(target)
-        if {"account": alias, "label": label} not in watched:
+        row = {"account": alias, "label": label}
+        if row not in mail_watch(target):
             print(f"{target} does not watch {alias}/{label} by choice", file=sys.stderr)
             show(target)
             return 1
-        set_mail_watch(target, [w for w in watched if w != {"account": alias, "label": label}])
-        log(f"{target}: mail watch {alias}/{label} dropped by the operator")
+        rest = change_mail_watch(target, lambda rows: [w for w in rows if w != row])
+        log(f"{target}: mail watch {alias}/{label} dropped by the operator"
+            + ("" if any(w["account"] == alias for w in rest) else f" (none left: every label on {alias} is watched)"))
     elif action in ("grant", "grant-draft"):
         saved = google.account(alias)
         if not saved:
@@ -1085,10 +1090,6 @@ def cmd_mail(target: str | None, action: str | None, alias: str | None, label: s
             grant["draft"] = True
         set_mail_grants(target, grants + [grant])
         log(f"{target}: mail {action} {alias}/{label} added by the operator")
-    elif action not in ("revoke", "revoke-draft"):
-        print(f"unknown mail action {action!r}: grant, revoke, grant-draft, revoke-draft, watch, unwatch or off",
-              file=sys.stderr)
-        return 2
     else:   # revoke-draft leaves the read grant; neither revoke contacts Google.
         hits = [g for g in grants if (g["account"], g["label"]) == (alias, label)]
         if not hits or (action == "revoke-draft" and not any(g.get("draft") for g in hits)):
@@ -2849,9 +2850,6 @@ def _dispatch(args, parser) -> int:
     if args.cmd == "mail":
         if args.target == "login":   # one login for every Google service
             print("shaft mail login is gone: shaft google login <alias> <address> [--client <name>]", file=sys.stderr)
-            return 2
-        if args.target and args.action not in (None, "grant", "revoke", "grant-draft", "revoke-draft", "off"):
-            print(f"unknown mail action {args.action!r}: grant, revoke, grant-draft, revoke-draft or off", file=sys.stderr)
             return 2
         return cmd_mail(args.target, args.action, args.alias, args.label)
     if args.cmd == "gchat":

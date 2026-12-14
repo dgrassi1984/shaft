@@ -94,6 +94,28 @@ class WatchVerbTest(WatchCase):
         self.assertEqual(self.cli("off", None, None)[0], 0)
         self.assertEqual((core.mail_grants("wisp"), core.mail_watch("wisp")), ([], []))
 
+    def test_the_shaft_mail_command_line_reaches_watch_and_unwatch(self):
+        """Guards the bug where `shaft mail <n> watch|unwatch` exited 2 at the dispatch's action list before reaching
+        cmd_mail, so the app API and web (which run the CLI) answered 409 for every watch change."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+                mock.patch.object(core, "secrets_env", return_value={"GMAIL_WORK_CLIENT_ID": "cid",
+                                                                     "GMAIL_WORK_CLIENT_SECRET": "csecret"}):
+            self.assertEqual(cli.main(["mail", "wisp", "watch", "work", "AssistantAccess"]), 0, out.getvalue())
+            self.assertEqual(core.mail_watch("wisp"), [{"account": "work", "label": "AssistantAccess"}])
+            self.assertEqual(cli.main(["mail", "wisp", "unwatch", "work"]), 0, out.getvalue())
+        self.assertEqual(core.mail_watch("wisp"), [])
+
+    def test_a_watch_added_from_a_stale_read_keeps_the_other_devices_label(self):
+        """Guards the lost update: the new row is added to the list read under the tools file's lock, not to the one
+        read before it."""
+        core.set_mail_grants("wisp", [{"account": "work", "label": "*"}])
+        core.set_mail_watch("wisp", [{"account": "work", "label": "Other"}])   # another device, meanwhile
+        with mock.patch.object(core, "mail_watch", return_value=[]):
+            self.assertEqual(self.cli("watch", "work", "AssistantAccess")[0], 0)
+        self.assertEqual(core.mail_watch("wisp"), [{"account": "work", "label": "Other"},
+                                                   {"account": "work", "label": "AssistantAccess"}])
+
     def test_an_unknown_action_is_refused_not_read_as_a_revoke(self):
         code, said = self.cli("revok", "work", "AssistantAccess")
         self.assertEqual(code, 2)
@@ -135,6 +157,7 @@ class WebWatchTest(unittest.TestCase):
         self.assertIn('name="op" value="unwatch"', block)
         self.assertIn('name="op" value="watch"', block)
         self.assertIn("Watch every label", block)
+        self.assertIn("It is the last one chosen", block)
         a = dict(ACCESS, mail=[{"account": "work", "label": "*"}], mail_watch=[])
         block = str(web_config.access_page("wisp", a)).split('id="access-mail-work"')[1].split('id="access-calendar')[0]
         self.assertIn("new mail under every label it reads", block)

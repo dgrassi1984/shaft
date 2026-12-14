@@ -761,7 +761,9 @@ def _mail_watch_access(n: str, alias: str, a: dict, account_field: Html) -> Html
     """The labels the mail watch tells it about on this account: every label it reads, or those chosen here."""
     chosen = [w["label"] for w in a.get("mail_watch", []) if w["account"] == alias]
     rows = [h('<li>{label} {b}</li>', label=label,
-              b=button("mail", "Stop watching", f"Stop telling {n} about new mail under {alias}/{label}?",
+              b=button("mail", "Stop watching", f"Stop telling {n} about new mail under {alias}/{label}?" + (
+                  f" It is the last one chosen: {n} will be told about every label it reads on {alias} again."
+                  if len(chosen) == 1 else ""),
                        {"name": n, "op": "unwatch", "alias": alias, "what": label}, cls="small")) for label in chosen]
     every = button("mail", "Watch every label", f"Tell {n} about new mail under every label it reads on {alias}?",
                    {"name": n, "op": "unwatch", "alias": alias}, cls="small") if chosen else Html("")

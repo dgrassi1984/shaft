@@ -1010,11 +1010,24 @@ def mail_watch(name: str) -> list[dict]:
 
 def set_mail_watch(name: str, rows: list[dict]) -> list[dict]:
     """One row per account/label, in the order given."""
-    keep: dict[tuple[str, str], dict] = {}
-    for g in rows:
-        keep.setdefault((g["account"], g["label"]), {"account": g["account"], "label": g["label"]})
-    result = list(keep.values())
-    _update_tool_settings(name, mail_watch=result or None)
+    return change_mail_watch(name, lambda _: rows)
+
+
+def change_mail_watch(name: str, change) -> list[dict]:
+    """`change(current rows) -> new rows`, read and written under the tools file's lock: two devices adding a label each
+    at once keep both."""
+    result: list[dict] = []
+
+    def edit(data: dict) -> None:
+        nonlocal result
+        current = [{"account": g["account"], "label": g["label"]} for g in data.get("mail_watch") or []
+                   if isinstance(g, dict) and isinstance(g.get("account"), str) and isinstance(g.get("label"), str)]
+        keep: dict[tuple[str, str], dict] = {}
+        for g in change(current):
+            keep.setdefault((g["account"], g["label"]), {"account": g["account"], "label": g["label"]})
+        result = list(keep.values())
+        data["mail_watch"] = result or None
+    _modify_tool_settings(name, edit)
     return result
 
 
