@@ -392,7 +392,9 @@ def overview() -> dict:
 
 def _static(name: str, versioned: bool = False) -> Response:
     path = (STATIC / name).resolve()
-    if not name or path.parent != STATIC or not path.is_file():
+    editor_asset = (name in {"editor/doc-editor.js", "editor/doc-editor.css", "editor/editor.html"}
+                    and path.parent == STATIC / "editor")
+    if not name or (path.parent != STATIC and not editor_asset) or not path.is_file():
         return _html(404, web_pages.message_page("Not found", "No such file."))
     ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     # ?v= is the files' own hash (web_pages.STATIC_VERSION): that URL never changes content, so it is kept for good

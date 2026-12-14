@@ -3,51 +3,138 @@ from __future__ import annotations
 
 import io
 import json
-import subprocess
+import re
 import unittest
+import urllib.parse
 import zipfile
-from pathlib import Path
 from unittest import mock
+from xml.etree import ElementTree as ET
 
 from supervisor import core, docexport, docs, gdocs, google
 from supervisor.tests import test_app_api
 
 MARKDOWN = """# Export heading
 
-**Bold text**
+## Details
+
+**Bold text**, *italic*, ~~strike~~, `inline code`, [link](https://example.test/?a=1&b=2),
+[local](relative.md), [email](mailto:hello@example.test), città 🙌.\x20\x20
+Next line.
 
 - List item
+  - Nested
 
-| Column |
-| ------ |
-| Table cell |
+    3. Nested number
+6. First number
+7. Second number
+
+- [ ] To do
+- [x] Done
+
+> Quoted text
+
+| Column | Amount | Rating |
+| ------ | -----: | :----: |
+| Table cell | 42 | Great |
+
+---
 
 ```python
-print("code")
+    print("code")
+    return
 ```
+
+![Remote *alt*](https://example.test/image.png) and ![Local **alt**](image.png).
+
+##### Fifth level
+###### Sixth level
 """
 DOCX_BYTES = b"PK\x03\x04test"
 GOOGLE_URL = "https://docs.google.com/document/d/test-file/edit"
+NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+      "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "dc": "http://purl.org/dc/elements/1.1/",
+      "xml": "http://www.w3.org/XML/1998/namespace"}
+W = "{" + NS["w"] + "}"
 
 
 class DocxTest(unittest.TestCase):
-    @unittest.skipUnless(Path("/usr/bin/textutil").is_file(), "/usr/bin/textutil is absent")
     def test_markdown_to_word(self):
-        data = docexport.docx(MARKDOWN, "Export sample")
-        self.assertTrue(data.startswith(b"PK\x03\x04"))
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            xml = archive.read("word/document.xml")
-        self.assertIn(b"Export heading", xml)
-        self.assertIn(b"Table cell", xml)
+        title = 'Città & "idee" 🙌'
+        with zipfile.ZipFile(io.BytesIO(docexport.docx(MARKDOWN, title))) as archive:
+            parts = {name: ET.fromstring(archive.read(name)) for name in archive.namelist()}
+        self.assertEqual(set(parts), {
+            "[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/styles.xml", "word/numbering.xml",
+            "word/_rels/document.xml.rels", "docProps/core.xml", "docProps/app.xml",
+        })
+        self.assertEqual(parts["docProps/core.xml"].findtext("dc:title", namespaces=NS), title)
+        self.assertEqual(parts["docProps/app.xml"].tag,
+                         "{http://schemas.openxmlformats.org/officeDocument/2006/extended-properties}Properties")
+        document = parts["word/document.xml"]
+        styles = parts["word/styles.xml"]
+        for level in range(1, 7):
+            style = styles.find(f"w:style[@w:styleId='Heading{level}']", NS)
+            self.assertEqual(style.find("w:pPr/w:outlineLvl", NS).get(W + "val"), str(level - 1))
 
-    def test_textutil_failure_includes_exit_code_and_stderr(self):
-        for code in (0, 7):
-            with self.subTest(code=code), mock.patch.object(
-                    docexport.subprocess, "run",
-                    return_value=subprocess.CompletedProcess([], code, b"", b"conversion failed")) as run:
-                with self.assertRaisesRegex(docexport.ConversionError, f"exit code {code}.*conversion failed"):
-                    docexport.docx(MARKDOWN, "Export sample")
-                self.assertEqual(run.call_args.kwargs["timeout"], 60)
+        def shown(node):
+            return "".join(node.itertext())
+
+        paragraphs = {shown(p): p for p in document.findall("w:body/w:p", NS)}
+        for label, style in (("Export heading", "Heading1"), ("Details", "Heading2"), ("Fifth level", "Heading5"),
+                             ("Sixth level", "Heading6"), ("Quoted text", "Quote"),
+                             ('    print("code")    return', "CodeBlock")):
+            self.assertEqual(paragraphs[label].find("w:pPr/w:pStyle", NS).get(W + "val"), style)
+        self.assertIn("☐ To do", paragraphs)
+        self.assertIn("☑ Done", paragraphs)
+        self.assertIn("[Remote alt] and [Local alt].", paragraphs)
+
+        numbering = parts["word/numbering.xml"]
+        lists = {}
+        for label, level, abstract in (("List item", 0, "0"), ("Nested", 1, "0"), ("Nested number", 2, "1"),
+                                       ("First number", 0, "1"), ("Second number", 0, "1")):
+            num = paragraphs[label].find("w:pPr/w:numPr", NS)
+            self.assertEqual(num.find("w:ilvl", NS).get(W + "val"), str(level))
+            num_id = num.find("w:numId", NS).get(W + "val")
+            lists[label] = numbering.find(f"w:num[@w:numId='{num_id}']", NS)
+            self.assertEqual(lists[label].find("w:abstractNumId", NS).get(W + "val"), abstract)
+        self.assertIs(lists["First number"], lists["Second number"])
+        self.assertEqual(lists["First number"].find("w:lvlOverride/w:startOverride", NS).get(W + "val"), "6")
+        self.assertEqual(lists["Nested number"].find("w:lvlOverride/w:startOverride", NS).get(W + "val"), "3")
+        self.assertEqual({fmt.get(W + "val") for fmt in numbering.findall(".//w:numFmt", NS)}, {"bullet", "decimal"})
+
+        rels = {rel.get("Id"): rel for rel in parts["word/_rels/document.xml.rels"] if rel.get("TargetMode") == "External"}
+        hyperlinks = document.findall(".//w:hyperlink", NS)
+        self.assertEqual({shown(link): rels[link.get("{" + NS["r"] + "}id")].get("Target") for link in hyperlinks},
+                         {"link": "https://example.test/?a=1&b=2", "email": "mailto:hello@example.test"})
+        self.assertEqual(len(rels), 2)
+        for label, property_name in (("Bold text", "b"), ("italic", "i"), ("strike", "strike"), ("inline code", "rStyle")):
+            run = next(run for run in document.findall(".//w:r", NS) if shown(run) == label)
+            prop = run.find(f"w:rPr/w:{property_name}", NS)
+            self.assertIsNotNone(prop)
+            if property_name == "rStyle":
+                self.assertEqual(prop.get(W + "val"), "Code")
+        self.assertIn("città 🙌", shown(document))
+        code = paragraphs['    print("code")    return']
+        self.assertEqual(code.find("w:r/w:t", NS).get("{" + NS["xml"] + "}space"), "preserve")
+        self.assertIsNotNone(code.find(".//w:br", NS))
+        for path in (".//w:br", ".//w:pPr/w:pBdr/w:bottom"):
+            self.assertIsNotNone(document.find(path, NS))
+        header, row = document.findall(".//w:tbl/w:tr", NS)
+        self.assertIsNotNone(header.find("w:trPr/w:tblHeader", NS))
+        self.assertEqual([shown(cell) for cell in row.findall("w:tc", NS)], ["Table cell", "42", "Great"])
+        self.assertEqual(len(header.findall(".//w:rPr/w:b", NS)), 3)
+        self.assertEqual([jc.get(W + "val") for jc in row.findall(".//w:jc", NS)], ["right", "center"])
+        self.assertIsNotNone(document.find(".//w:tblPr/w:tblBorders", NS))
+
+    def test_other_html_keeps_its_text(self):
+        rendered = '<p><unknown><u>underlined</u></unknown> <img alt="picture &amp; text"> <a href="file:///foo">file</a></p>'
+        with mock.patch.object(docexport, "markdown", return_value=rendered):
+            data = docexport.docx("", "")
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            document = ET.fromstring(archive.read("word/document.xml"))
+        self.assertEqual("".join(document.itertext()), "underlined [picture & text] file")
+        self.assertIsNotNone(document.find(".//w:rPr/w:u", NS))
+        self.assertIsNone(document.find(".//w:hyperlink", NS))
 
 
 class DocExportRouteTest(test_app_api.AppTest):
@@ -67,13 +154,28 @@ class DocExportRouteTest(test_app_api.AppTest):
         self.assertEqual((r.status, r.body), (200, DOCX_BYTES))
         self.assertEqual(r.headers["Content-Type"],
                          "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-        self.assertEqual(r.headers["Content-Disposition"], 'attachment; filename="Export sample.docx"')
+        self.assertEqual(r.headers["Content-Disposition"],
+                         'attachment; filename="Export sample.docx"; filename*=UTF-8\'\'Export%20sample.docx')
         self.error(self.api(url + "?path=gone.md"), 404, "not_found")
         self.error(self.api(url), 400, "bad_request")
         self.error(self.api(url + "?path=../outside.md"), 409, "refused")
         with mock.patch.object(docs, "MAX_BYTES", 1):
             self.error(self.api(url + "?path=reports/Export%20sample.md"), 409, "too_big")
         self.convert.assert_called_once_with(MARKDOWN, "Export sample")
+
+    def test_word_filename_escaping(self):
+        cookie = self.paired()
+        # Exercise the header with names outside the current document-name allowlist.
+        for title, fallback, encoded in (('A "quote" \\ slash', "A _quote_ _ slash", "A%20%22quote%22%20%5C%20slash"),
+                                         ("Città 🙌", "Citt_ _", "Citt%C3%A0%20%F0%9F%99%8C")):
+            with self.subTest(title=title), mock.patch.object(docs, "NAME", re.compile(r".+")):
+                filename = title + ".md"
+                (self.inst / "wisp" / "notes" / "docs" / filename).write_text(MARKDOWN, encoding="utf-8")
+                path = "/docs/wisp/word?path=" + urllib.parse.quote(filename, safe="")
+                expected = f'attachment; filename="{fallback}.docx"; ' + "filename*=UTF-8''" + encoded + ".docx"
+                for response in (self.api("/app/v1" + path), self.req(path, cookie=cookie)):
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.headers["Content-Disposition"], expected)
 
     def test_google_accounts_and_export(self):
         url = "/app/v1/docs/wisp/google"

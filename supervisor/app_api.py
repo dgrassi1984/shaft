@@ -1281,8 +1281,8 @@ def doc_export_route(req: Request, n: str, action: str) -> Response:
         if action == "google":
             return _json(200, {"url": gdocs.export(account, title, document)["url"]})
         filename = title + ".docx"
-        disposition = (f'filename="{filename}"' if filename.isascii() else
-                       "filename*=UTF-8''" + urllib.parse.quote(filename, safe=""))
+        fallback = re.sub(r'[^A-Za-z0-9 ._-]', "_", filename)
+        disposition = f'filename="{fallback}"; ' + "filename*=UTF-8''" + urllib.parse.quote(filename, safe="")
         return Response(200, document, {"Content-Type": docexport.DOCX,
                                         "Content-Disposition": "attachment; " + disposition})
     except Refusal as e:
