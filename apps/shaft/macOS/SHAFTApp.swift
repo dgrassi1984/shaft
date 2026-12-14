@@ -69,6 +69,7 @@ struct SHAFTApp: App {
         WindowGroup("Artifact", id: ArtifactWindowRef.windowID, for: ArtifactWindowRef.self) { $ref in
             if let ref, let client = delegate.model.session?.store?.client {
                 ArtifactWindow(client: client, ref: ref)
+                    .environment(\.googleRelogin, delegate.model.session.flatMap { delegate.setup.googleRelogin(for: $0) })
                     .id(ObjectIdentifier(client))
                     .modifier(MacAppearance())
             } else {
@@ -83,6 +84,7 @@ struct SHAFTApp: App {
         WindowGroup("Document", id: DocumentWindowRef.windowID, for: DocumentWindowRef.self) { $ref in
             if let ref, let store = delegate.model.session?.store {
                 DocumentWindow(store: store, ref: ref, main: delegate.state)
+                    .environment(\.googleRelogin, delegate.model.session.flatMap { delegate.setup.googleRelogin(for: $0) })
                     .id(ObjectIdentifier(store.client))
                     .modifier(MacAppearance())
             } else {
@@ -330,6 +332,7 @@ struct MacSettings: View {
                     .environment(\.serverRestartFallback, setup.restartFallback(for: session))
                     .environment(\.phoneAccess, setup.phoneAccess(for: session))
                     .environment(\.serverKeys, setup.serverKeys(for: session))
+                    .environment(\.googleRelogin, setup.googleRelogin(for: session))
                     .environment(\.addInstance, {
                         setup.addInstance(session)
                         state.bringForward()

@@ -1004,8 +1004,15 @@ private struct GoogleAccountAccess: View {
     @State private var showsCalendars = false
     @State private var calendars: [GoogleCalendars.Calendar]?
     @State private var calendarsError: String?
+    /// A refusal's steps from the labels or calendars lookup (a login Google no longer takes): shown as buttons.
+    @State private var lookupFix: GoogleFix?
     @State private var confirmingMailbox = false
     @State private var confirmingDrive = false
+
+    private static func fix(of error: any Error) -> GoogleFix? {
+        if case .server(_, let refusal)? = error as? APIError { return refusal.fix }
+        return nil
+    }
 
     private var alias: String { account.alias }
     private var heldMailMode: AccessChanges.MailMode { AccessChanges.mailMode(alias: alias, current: access) }
@@ -1018,6 +1025,7 @@ private struct GoogleAccountAccess: View {
     private var driveReach: AccessChanges.DriveReach { AccessChanges.driveReach(alias: alias, current: access) }
 
     var body: some View {
+        if let fix = account.fix ?? lookupFix { GoogleFixRow(fix: fix) }
         mailRows
         DisclosureGroup(isExpanded: $showsCalendars) {
             calendarRows
@@ -1182,7 +1190,10 @@ private struct GoogleAccountAccess: View {
             let answer = try await client.googleLabels(alias)
             if !Task.isCancelled { labels = answer.labels }
         } catch {
-            if !Task.isCancelled { labelsError = APIError.from(error)?.message }
+            if !Task.isCancelled {
+                labelsError = APIError.from(error)?.message
+                lookupFix = Self.fix(of: error) ?? lookupFix
+            }
         }
     }
 
@@ -1192,7 +1203,10 @@ private struct GoogleAccountAccess: View {
             let answer = try await client.googleCalendars(alias)
             if !Task.isCancelled { calendars = answer.calendars }
         } catch {
-            if !Task.isCancelled { calendarsError = APIError.from(error)?.message }
+            if !Task.isCancelled {
+                calendarsError = APIError.from(error)?.message
+                lookupFix = Self.fix(of: error) ?? lookupFix
+            }
         }
     }
 }

@@ -47,10 +47,19 @@ def access(name: str) -> dict:
             "shortcuts_problem": a["shortcuts_problem"],
             # tailnet host:port it may call with one of its keys (tailnet.py): key names only, never a value
             "tailnet": tailnet.access(name),
-            "google_accounts": [{"alias": alias, "address": data.get("address") or "",
-                                 "scopes": [google.SCOPE_NAMES[s] for s in google.SCOPES
-                                            if s in google.scopes({"scope": data.get("scope")})]}
-                                for alias, data in sorted(a["google_accounts"].items())]}
+            "google_accounts": [_google_account(alias, data) for alias, data in sorted(a["google_accounts"].items())]}
+
+
+def _google_account(alias: str, data: dict) -> dict:
+    """An operator Google account on Access: who, the scopes its login granted, and (`fix`, google.fix) the way to the
+    ones it lacks: every scope SHAFT asks for, in one Data Access visit and one login."""
+    from . import google
+    granted = google.scopes({"scope": data.get("scope")})
+    row = {"alias": alias, "address": data.get("address") or "",
+           "scopes": [google.SCOPE_NAMES[s] for s in google.SCOPES if s in granted]}
+    if missing := [s for s in google.SCOPES if s not in granted]:
+        row["fix"] = google.fix(alias, data, missing[0]) | {"scope": ", ".join(google.SCOPE_NAMES[s] for s in missing)}
+    return row
 
 
 def telegram_status(name: str) -> dict:

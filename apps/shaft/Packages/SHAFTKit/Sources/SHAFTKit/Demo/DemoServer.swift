@@ -196,7 +196,12 @@ private final class DemoState: @unchecked Sendable {
     /// Comments on the demo artifact, kept on this device only (nothing is sent anywhere in the demo).
     private var artifactThreads: [[String: Any]] = []
     /// The demo artifact pinned to the sidebar (§10.9): only on this device, gone with the demo.
-    private var artifactPinned = false
+    private var artifactPinned: Bool {
+        get { pinned.contains(Self.artifactPinID) }
+        set { setPinned(Self.artifactPinID, newValue) }
+    }
+    /// What is pinned to the sidebar, the last pinned first: the artifact's id and documents' ("<name>/doc:<path>").
+    private var pinned: [String] = []
     private var artifactDeleted = false
     /// There is one sample document per demo instance that has documents. Its star lasts for this demo session.
     private var starredDocuments: Set<String> = []
@@ -403,7 +408,8 @@ private final class DemoState: @unchecked Sendable {
                      "unread": unread.contains(name), "unread_main": name == "wisp" && unread.contains(name),
                      "unread_threads": unread.contains(name) ? 1 : 0, "threads": order[name]!.count,
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
-                }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON()])
+                }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON(),
+                   "sidebar_pins": sidebarPinsJSON()])
             }
             if parts.first == "contacts" {
                 let mailbox = "https://mailbox.example"
@@ -674,7 +680,8 @@ private final class DemoState: @unchecked Sendable {
                 return .json(["dir": "notes/docs", "max_bytes": 262144, "docs": [
                     ["path": DemoData.businessPlanPath, "bytes": DemoData.businessPlanCurrent.utf8.count,
                      "mtime": DemoData.stamp(now), "sha": DemoData.businessPlanSHA, "too_big": false,
-                     "open_comments": 0, "in_chat": false, "favorite": starredDocuments.contains(name)]
+                     "open_comments": 0, "in_chat": false, "favorite": starredDocuments.contains(name),
+                     "pinned": pinned.contains("\(name)/doc:\(DemoData.businessPlanPath)")]
                 ]])
             case ("GET", "docs") where parts.count == 3 && name == "tundra" && value("path") == DemoData.businessPlanPath:
                 if action == "raw" {
@@ -687,7 +694,8 @@ private final class DemoState: @unchecked Sendable {
                 return .json(["dir": "notes/docs", "max_bytes": 262144, "docs": name == "ada" ?
                     [["path": "field-notes.md", "bytes": DemoData.document.utf8.count, "mtime": DemoData.stamp(now),
                       "sha": DemoData.documentSHA, "too_big": false, "open_comments": 0, "in_chat": true,
-                      "favorite": starredDocuments.contains(name)]] : []])
+                      "favorite": starredDocuments.contains(name),
+                      "pinned": pinned.contains("ada/doc:field-notes.md")]] : []])
             case ("GET", "docs") where parts.count == 3 && name == "ada" && value("path") == "field-notes.md":
                 if action == "raw" {
                     return DemoResponse(type: "text/markdown; charset=utf-8", body: Data(DemoData.document.utf8))
@@ -706,6 +714,15 @@ private final class DemoState: @unchecked Sendable {
                 }
                 if favorite { starredDocuments.insert(name) } else { starredDocuments.remove(name) }
                 return .json(["path": path, "favorite": favorite])
+            case ("POST", "docs") where parts.count == 3 && action == "pin":
+                guard let path = json["path"] as? String, Self.documentTitle(name, path) != nil else {
+                    return .error(404, code: "not_found", message: "Document not found.")
+                }
+                guard let on = (json["pinned"] ?? true) as? Bool else {
+                    return .error(400, code: "bad_request", message: "pinned is true or false.")
+                }
+                setPinned("\(name)/doc:\(path)", on)
+                return .json(["pins": pinsJSON(), "sidebar_pins": sidebarPinsJSON()])
             case ("GET", "artifacts") where parts.count == 2:
                 var entry = Self.artifact
                 entry["html"] = nil
@@ -723,14 +740,15 @@ private final class DemoState: @unchecked Sendable {
                 artifactDeleted = true
                 artifactPinned = false
                 artifactThreads.removeAll()
-                return .json(["said": "kept on this device: the demo sends nothing", "pins": pinsJSON()])
+                return .json(["said": "kept on this device: the demo sends nothing", "pins": pinsJSON(),
+                              "sidebar_pins": sidebarPinsJSON()])
             case ("POST", "artifacts") where parts.count == 3 && action == "pin":
                 guard name == "tundra", !artifactDeleted,
                       json["slug"] as? String == Self.artifact["slug"] as? String else {
                     return .error(404, code: "not_found", message: "Artifact not found.")
                 }
                 artifactPinned = json["pinned"] as? Bool ?? true
-                return .json(["pins": pinsJSON()])
+                return .json(["pins": pinsJSON(), "sidebar_pins": sidebarPinsJSON()])
             case ("GET", "artifacts") where parts.count == 3 && action == "page":
                 guard name == "tundra", !artifactDeleted, value("slug") == Self.artifact["slug"] as? String else {
                     return .error(404, code: "not_found", message: "Artifact not found.")
@@ -788,9 +806,36 @@ private final class DemoState: @unchecked Sendable {
 
     private static let artifactTarget = "notes/artifacts/build-times/"
 
+    private static var artifactPinID: String { "tundra/\(artifact["slug"] as? String ?? "")" }
+
+    /// The demo's documents: their file name, nil for one it does not have.
+    private static func documentTitle(_ name: String, _ path: String) -> String? {
+        (name == "ada" && path == "field-notes.md") || (name == "tundra" && path == DemoData.businessPlanPath)
+            ? (path as NSString).lastPathComponent : nil
+    }
+
+    private func setPinned(_ id: String, _ on: Bool) {
+        if on, !pinned.contains(id) { pinned.insert(id, at: 0) }
+        if !on { pinned.removeAll { $0 == id } }
+    }
+
+    /// The artifacts alone, as `pins` lists them for apps before document pins.
     private func pinsJSON() -> [[String: Any]] {
         artifactPinned ? [["instance": "tundra", "slug": Self.artifact["slug"] ?? "", "title": Self.artifact["title"] ?? "",
                            "version": Self.artifact["version"] ?? ""]] : []
+    }
+
+    private func sidebarPinsJSON() -> [[String: Any]] {
+        pinned.compactMap { id in
+            if id == Self.artifactPinID {
+                return ["kind": "artifact", "instance": "tundra", "slug": Self.artifact["slug"] ?? "",
+                        "title": Self.artifact["title"] ?? "", "version": Self.artifact["version"] ?? ""]
+            }
+            let (name, rest) = (String(id.prefix { $0 != "/" }), id.drop { $0 != "/" }.dropFirst())
+            let path = String(rest.dropFirst("doc:".count))
+            guard let title = Self.documentTitle(name, path) else { return nil }
+            return ["kind": "document", "instance": name, "path": path, "title": title]
+        }
     }
 
     private static var artifact: [String: Any] {

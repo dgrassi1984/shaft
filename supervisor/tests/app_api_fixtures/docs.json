@@ -10,7 +10,8 @@
       "too_big": false,
       "open_comments": 1,
       "in_chat": true,
-      "favorite": true
+      "favorite": true,
+      "pinned": false
     },
     {
       "path": "reports/october.md",
@@ -20,7 +21,8 @@
       "too_big": false,
       "open_comments": 1,
       "in_chat": false,
-      "favorite": false
+      "favorite": false,
+      "pinned": true
     }
   ]
 }

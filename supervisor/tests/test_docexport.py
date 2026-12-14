@@ -305,6 +305,27 @@ class DocExportRouteTest(test_app_api.AppTest):
             with self.subTest(code=code), mock.patch.object(gdocs, "export", side_effect=failure):
                 self.error(self.api(url, "POST", {"path": self.path, "account": "work"}), status, code)
 
+    def test_missing_drive_file_answers_with_its_fix_steps(self):
+        """The reported refusal ("Google account 'axyon' lacks drive.file …") came as text only; the account list and
+        the refused export now carry the steps as data (fix) the apps and web UI turn into buttons."""
+        url = "/app/v1/docs/wisp/google"
+        account = {"scope": google.GMAIL, "address": "op@example.test", "client": "work"}
+        env = {"GMAIL_WORK_CLIENT_ID": "123456789012-abc.apps.googleusercontent.com", "GMAIL_WORK_CLIENT_SECRET": "SECRETVALUE"}
+        want = {"kind": "google_scope", "alias": "work", "address": "op@example.test", "client": "work",
+                "command": "shaft google login work op@example.test", "web": False, "scope": "drive.file",
+                "console": "https://console.cloud.google.com/auth/scopes?project=123456789012"}
+        with mock.patch.object(google, "accounts", return_value={"work": account}), \
+                mock.patch.object(google, "account", return_value=account), \
+                mock.patch.object(core, "secrets_env", return_value=env):
+            row, = self.get(url)["accounts"]
+            self.assertFalse(row["ready"])
+            self.assertIn("lacks drive.file", row["why"])
+            self.assertEqual(row["fix"], want)
+            r = self.api(url, "POST", {"path": self.path, "account": "work"})
+            self.error(r, 409, "refused")
+            self.assertEqual(json.loads(r.body)["error"]["fix"], want)
+            self.assertNotIn("SECRETVALUE", r.body.decode())     # a project number at most, never a credential
+
     def test_web_exports_use_pairing_and_google_post_checks_csrf(self):
         cookie = self.paired()
         word = self.req("/docs/wisp/word?path=reports/Export%20sample.md", cookie=cookie)

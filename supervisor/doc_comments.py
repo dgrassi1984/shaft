@@ -412,6 +412,15 @@ def add_thread(name: str, pid: str, doc: str, anchor: dict | None, sha: str, tex
             if any(p["pid"] == pid for p in thread["posts"]):
                 return tid
         doc = _rel(doc)
+        if (not is_artifact(doc) and isinstance(anchor, dict) and "start" not in anchor
+                and isinstance(anchor.get("exact"), str)):
+            try:
+                document, _ = docs.read(name, doc)
+            except (docs.Refused, OSError) as e:
+                raise Refused(str(e)) from None
+            prefix = anchor.get("prefix")
+            anchor = {**anchor, "start": _start_in(document or "", anchor["exact"],
+                                                   prefix if isinstance(prefix, str) else "")}
         anchor = _anchor(anchor, doc)
         _text(text)
         if is_artifact(doc):

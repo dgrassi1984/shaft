@@ -401,7 +401,7 @@ def listing(name: str) -> list[dict]:
     finally:
         os.close(fd)
     slugs = [x for _, x in sorted(dirs, reverse=True)[:MAX_ARTIFACTS]]
-    # a pinned artifact is listed even past the cap: its sidebar row opens it (order.pins), never "not there any more"
+    # a pinned artifact is listed even past the cap: its sidebar row opens it (order.sidebar), never "not there any more"
     from . import order
     present = {x for _, x in dirs}
     slugs += sorted(x for x in order.pinned(name) if x in present and x not in slugs)

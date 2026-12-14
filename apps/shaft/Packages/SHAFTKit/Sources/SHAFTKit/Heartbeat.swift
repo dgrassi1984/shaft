@@ -53,16 +53,48 @@ public struct InstanceHeartbeat: Decodable, Equatable, Sendable, Identifiable {
         }
     }
 
+    public struct Plan: Decodable, Equatable, Sendable {
+        public let provider: String
+        public let windows: [PlanWindow]
+    }
+
+    public struct PlanWindow: Decodable, Equatable, Sendable {
+        public let name: String
+        public let windowMins: Int?
+        public let usedPercent: Double
+        public let resetsAt: Double?
+
+        public var leftPercent: Int { Int(max(0, (100 - usedPercent).rounded())) }
+
+        public func expired(now: Date) -> Bool {
+            resetsAt.map { $0 <= now.timeIntervalSince1970 } ?? false
+        }
+
+        public func resetText(now: Date, calendar: Calendar = .current) -> String? {
+            guard let resetsAt else { return nil }
+            let reset = Date(timeIntervalSince1970: resetsAt)
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = calendar
+            formatter.timeZone = calendar.timeZone
+            formatter.dateFormat = "EEE HH:mm"
+            let time = formatter.string(from: reset)
+            if expired(now: now) { return "Reset \(time), no report since" }
+            return "Resets in \(UsageDashboard.remaining(reset.timeIntervalSince(now))) · \(time)"
+        }
+    }
+
     public let name: String
     public let lastCycle: Date?
     public let cycles24h: Int
     public let intervalS: Double?
     public let windows: [Window]
     public let hourly: [Hour]
+    public let plan: Plan?
     public var id: String { name }
 
     private enum CodingKeys: String, CodingKey {
-        case name, lastCycle, intervalS, windows, hourly
+        case name, lastCycle, intervalS, windows, hourly, plan
         case cycles24h = "cycles24H"
     }
 
@@ -74,6 +106,7 @@ public struct InstanceHeartbeat: Decodable, Equatable, Sendable, Identifiable {
         intervalS = try c.decodeIfPresent(Double.self, forKey: .intervalS)
         windows = try c.decodeIfPresent([Window].self, forKey: .windows) ?? []
         hourly = try c.decodeIfPresent([Hour].self, forKey: .hourly) ?? []
+        plan = try c.decodeIfPresent(Plan.self, forKey: .plan)
     }
 
     public func window(_ hours: Int) -> Window? { windows.first { $0.hours == hours } }
@@ -118,6 +151,15 @@ public struct InstanceHeartbeat: Decodable, Equatable, Sendable, Identifiable {
         }
         if let day = window(24) {
             parts.append("\(Self.tokenText(day.inputTokens)) tokens read and \(Self.tokenText(day.outputTokens)) written in 24 hours")
+        }
+        if let plan, !plan.windows.isEmpty {
+            let windows = plan.windows.map { window in
+                if window.expired(now: now) {
+                    return "\(window.name): \(UsageDashboard.percent(window.usedPercent)) used at last report"
+                }
+                return "\(window.leftPercent)% left of \(window.name)"
+            }
+            parts.append("\(plan.provider) plan: \(windows.joined(separator: ", "))")
         }
         return parts.joined(separator: ", ")
     }

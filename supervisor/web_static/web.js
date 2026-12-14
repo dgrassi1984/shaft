@@ -1388,7 +1388,12 @@
     const keeping = ev.target.closest && ev.target.closest("form[data-keep]");
     if (keeping && ev.target.tagName === "TEXTAREA") keepText(keeping);
     const docform = ev.target.closest && ev.target.closest("form.docedit");
-    if (docform) { grow(ev.target, 0.7); keepDocDraft(docform); return; }
+    if (docform) {
+      // The visual editor's text is not a box to size: capped, the document ran under its Save bar.
+      if (!ev.target.isContentEditable) grow(ev.target, 0.7);
+      keepDocDraft(docform);
+      return;
+    }
     const midf = ev.target.closest && ev.target.closest("form[data-files]");
     if (midf) composerChanged(midf);
     const form = ev.target.closest && ev.target.closest("form[data-draft]");
@@ -1720,6 +1725,14 @@
     button.innerHTML = icons.check;
     button._copied = setTimeout(() => { button.innerHTML = icons.copy; }, 1200);
   }
+  // A button that copies the text it carries (a command in a fix's steps).
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest?.("[data-copy-text]");
+    if (!b) return;
+    const byHand = () => { if (copyByHand(b.dataset.copyText)) toast("Copied"); else toast("Not copied", true); };
+    try { navigator.clipboard.writeText(b.dataset.copyText).then(() => toast("Copied"), byHand); }
+    catch { byHand(); }        // no Clipboard API (an http page): the selection copy
+  });
   document.addEventListener("click", (ev) => {
     const b = ev.target.closest && ev.target.closest("[data-copy]");
     if (!b) return;
@@ -3356,6 +3369,7 @@
       const result = await r.json().catch(() => null);
       if (!r.ok) {
         const error = new Error(result?.error?.message || `Deck request failed (HTTP ${r.status}).`);
+        error.fix = result?.error?.fix;
         if (r.status === 409 && result?.error?.code === "changed") error.state = result.error.state;
         throw error;
       }
@@ -3475,6 +3489,42 @@
       host.refused = error.message;
       postDeck(frame, "refused", { id, reason: error.message, ...(deckStateFor(frame, state) ? { state } : {}) });
     }
+  }
+
+  // A refusal's way out (the error's or an account's `fix`, docs/app-api.md §1.5) as steps the operator does right
+  // here: Google Cloud's Data Access page for the account's project, the browser login (only with the server's Web
+  // application client, and only for a known address), the login command to copy.
+  // The fix's short words: what is wrong and what the steps below do (the server's message says it at length).
+  function fixSummary(fix) {
+    if (!fix || typeof fix !== "object" || typeof fix.alias !== "string") return "";
+    return fix.kind === "google_scope"
+      ? `Google account “${fix.alias}” lacks ${fix.scope}. Add it in Google Cloud (Data Access), then log in again.`
+      : `Google account “${fix.alias}” needs to log in again.`;
+  }
+
+  function fixSteps(fix, instance) {
+    const box = deckNode("p");
+    box.className = "fixsteps";
+    if (!fix || typeof fix !== "object") return box;
+    if (typeof fix.console === "string" && fix.console.startsWith("https://console.cloud.google.com/")) {
+      const link = deckNode("a", "Open Google Cloud (Data Access)");
+      link.href = fix.console;
+      link.target = "_blank";
+      link.rel = "noopener";
+      box.append(link, " ");
+    }
+    if (fix.web === true && fix.address && instance) {
+      const link = deckNode("a", "Log in again");
+      link.href = "/google/login?" + new URLSearchParams({ alias: fix.alias, name: instance });
+      box.append(link, " ");
+    }
+    if (typeof fix.command === "string" && fix.command) {
+      const copy = deckButton("Copy command", () => {});
+      copy.dataset.copyText = fix.command;
+      copy.title = fix.command;
+      box.append(copy);
+    }
+    return box;
   }
 
   function deckNode(tag, text = "") {
@@ -3653,8 +3703,10 @@
           }
         }
       } catch (error) {
-        if (dialog.open) status.textContent = error.message;
-        else toast(error.message, true);
+        if (dialog.open) {
+          status.textContent = fixSummary(error.fix) || error.message;
+          if (error.fix) content.append(fixSteps(error.fix, frame.dataset.artInstance));
+        } else toast(error.message, true);
       } finally { host.uploading = false; }
     };
     try {
@@ -4800,6 +4852,7 @@
     if (!sheet) return;
     const { dialog, status, content } = sheet;
     const url = button.dataset.docGoogle;
+    const instance = decodeURIComponent(url.match(/\/docs\/([^/]+)\/google$/)?.[1] || "");
     const request = async body => {
       const response = await fetch(url, {
         credentials: "same-origin", cache: "no-store",
@@ -4809,7 +4862,8 @@
       if (pairAgain(response)) throw new Error("Pair this browser again to export.");
       const result = await response.json().catch(() => null);
       if (!response.ok || !result) {
-        throw new Error(result?.error?.message || `Google Docs export failed (HTTP ${response.status}).`);
+        throw Object.assign(new Error(result?.error?.message || `Google Docs export failed (HTTP ${response.status}).`),
+                            { fix: result?.error?.fix });
       }
       return result;
     };
@@ -4838,8 +4892,9 @@
         }
       } catch (error) {
         tab?.close();
-        status.textContent = error.message;
-        toast(error.message, true);
+        status.textContent = fixSummary(error.fix) || error.message;
+        if (error.fix) content.append(fixSteps(error.fix, instance));
+        else toast(error.message, true);
       }
     };
     status.textContent = "Loading Google accounts…";
@@ -4847,9 +4902,14 @@
       const { accounts } = await request();
       if (!dialog.open) return;
       const ready = accounts.filter(account => account.ready);
-      status.textContent = ready.length ? "Choose an account for this document." : "No Google accounts are ready. Log in on Access.";
+      status.textContent = ready.length ? "Choose an account for this document."
+        : accounts.length ? "No Google account can export yet:" : "No Google accounts. Log in on Access.";
       for (const { alias, email } of ready) {
         content.append(deckButton(email && email !== alias ? alias + " · " + email : alias, () => upload(alias)));
+      }
+      // An account that cannot export yet says why, with its steps right there.
+      for (const { alias, why, fix } of accounts.filter(account => !account.ready)) {
+        content.append(deckNode("p", fixSummary(fix) || why || alias + " cannot export yet."), fixSteps(fix, instance));
       }
     } catch (error) {
       status.textContent = error.message;

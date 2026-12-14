@@ -416,6 +416,11 @@ public final class APIClient: Sendable {
         try await post("/app/v1/artifacts/\(instance)/pin", json: PinRequest(slug: slug, pinned: pinned))
     }
 
+    /// Pin a document to the sidebar, or unpin it (§10.5.2): the same list as the artifacts'.
+    public func setDocPin(_ instance: String, path: String, pinned: Bool) async throws -> PinsResponse {
+        try await post("/app/v1/docs/\(instance)/pin", json: DocPinRequest(path: path, pinned: pinned))
+    }
+
     public func artifactPage(_ instance: String, slug: String) async throws -> ArtifactPage {
         try await get("/app/v1/artifacts/\(instance)/page", query: [URLQueryItem(name: "slug", value: slug)])
     }
@@ -905,6 +910,18 @@ public final class APIClient: Sendable {
         try await get("/app/v1/google/\(alias)/calendars")
     }
 
+    /// Log the operator's Google account `alias` in again on the server (§1.5 `fix`): Google's consent page for the
+    /// browser on the server's Mac (loopback only). Then `googleLogin` says how it went.
+    public func startGoogleLogin(_ alias: String) async throws -> URL {
+        struct Response: Decodable { let url: URL }
+        let response: Response = try await post("/app/v1/google/\(alias)/login", json: [String: String](), timeout: 40)
+        return response.url
+    }
+
+    public func googleLogin(_ alias: String) async throws -> GoogleLoginState {
+        try await get("/app/v1/google/\(alias)/login")
+    }
+
     public func messengerChats(_ app: String) async throws -> MessengerChats {
         try await get("/app/v1/messengers/\(app)/chats")
     }
@@ -1114,5 +1131,10 @@ private struct InstanceMove: Encodable {
 
 private struct PinRequest: Encodable {
     var slug: String
+    var pinned: Bool
+}
+
+private struct DocPinRequest: Encodable {
+    var path: String
     var pinned: Bool
 }

@@ -11,6 +11,8 @@ struct DocumentsPanel: View {
     }
 
     @Environment(ChatScreenModel.self) private var screen
+    /// The sidebar's pins (Pin to Sidebar on a document), handed on to the pushed pages as the others are.
+    @Environment(InstancesStore.self) private var instances
     /// The panel's own file preview: as a sheet over the chat, the chat's could not present over it.
     @State private var preview = FilePreview()
     /// Download on a row or a document's page: the bytes saved where the operator picks.
@@ -48,6 +50,7 @@ struct DocumentsPanel: View {
                     .environment(screen)
                     .environment(preview)
                     .environment(saver)
+                    .environment(instances)
                 }
         }
         .environment(docs)
@@ -121,6 +124,7 @@ struct DocsListView: View {
     @Environment(DocumentsStore.self) private var docs
     @Environment(ChatScreenModel.self) private var screen
     @Environment(DocumentSaver.self) private var saver
+    @Environment(InstancesStore.self) private var instances
     @Environment(\.dismiss) private var dismiss
     @AppStorage("docs.sort") private var sort = DocsTree.Sort.modified.rawValue
     @AppStorage("docs.ascending") private var ascending = false
@@ -227,12 +231,14 @@ struct DocsListView: View {
         }
         ForEach(level.docs) { entry in
             let canFavorite = !screen.archived && entry.favoriteSupported
+            let canPin = !screen.archived && instances.docPinsSupported
             NavigationLink(value: DocumentsPanel.Route.doc(entry.path)) {
                 DocRow(name: showingFavorites ? entry.path : (entry.path as NSString).lastPathComponent,
                        folder: false, bytes: entry.bytes,
                        date: entry.mtime, inChat: entry.inChat, comments: entry.openComments, count: nil,
                        tooBig: entry.tooBig, favorite: entry.favorite,
-                       toggleFavorite: canFavorite ? { toggleFavorite(entry) } : nil)
+                       toggleFavorite: canFavorite ? { toggleFavorite(entry) } : nil,
+                       pinned: instances.isPinned(docs.instance, document: entry.path))
             }
             .docRow()
             // Download without opening it: right-click (or long-press) the row, or swipe it on a phone.
@@ -241,6 +247,7 @@ struct DocsListView: View {
                     Label("Download…", systemImage: "arrow.down.doc")
                 }
                 if canFavorite { favoriteAction(entry) }
+                if canPin { DocPinButton(instance: docs.instance, path: entry.path) }
             }
             #if os(iOS)
             .swipeActions(edge: .leading) {
@@ -249,6 +256,7 @@ struct DocsListView: View {
                 }
                 .tint(Color.brand)
                 if canFavorite { favoriteAction(entry).tint(Color.brand) }
+                if canPin { DocPinButton(instance: docs.instance, path: entry.path).tint(Color.brand) }
             }
             #endif
         }
@@ -335,6 +343,8 @@ struct DocRow: View {
     let tooBig: Bool
     var favorite = false
     var toggleFavorite: (() -> Void)? = nil
+    /// Pinned to the sidebar (§10.5.2).
+    var pinned = false
     @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -363,6 +373,10 @@ struct DocRow: View {
                     if inChat {
                         Circle().fill(Color.brand).frame(width: 7, height: 7)
                             .accessibilityLabel("changed in this chat")
+                    }
+                    if pinned {
+                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Color.textSecondary)
+                            .accessibilityLabel("pinned to the sidebar")
                     }
                 }
                 Text(details)
@@ -475,6 +489,23 @@ struct NewDocumentSheet: View {
                 break
             }
             busy = false
+        }
+    }
+}
+
+/// Pin to Sidebar / Unpin from Sidebar for one document (§10.5.2), as an artifact's PinButton: the sidebars of every
+/// device list it under Pinned. Not its favorite star (§10.5.1), which marks it in this instance's Documents only.
+struct DocPinButton: View {
+    let instance: String
+    let path: String
+    @Environment(InstancesStore.self) private var store
+
+    var body: some View {
+        let pinned = store.isPinned(instance, document: path)
+        Button {
+            Task { await store.setDocPin(instance, path: path, pinned: !pinned) }
+        } label: {
+            Label(pinned ? "Unpin from Sidebar" : "Pin to Sidebar", systemImage: pinned ? "pin.slash" : "pin")
         }
     }
 }

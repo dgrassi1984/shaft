@@ -24,6 +24,7 @@ struct DocumentDetailView: View {
     var onDelete: (() -> Void)?
     @Environment(DocumentsStore.self) private var docs
     @Environment(DocumentSaver.self) private var saver
+    @Environment(InstancesStore.self) private var instances
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editing = false
@@ -385,6 +386,9 @@ struct DocumentDetailView: View {
                         Label("Comment on the whole document", systemImage: "text.bubble")
                     }
                 }
+            }
+            if !actions.archived && doc != nil && instances.docPinsSupported {
+                DocPinButton(instance: docs.instance, path: path)
             }
             Button { saver.download(path, from: docs) } label: { Label("Download…", systemImage: "arrow.down.doc") }
             if doc != nil {

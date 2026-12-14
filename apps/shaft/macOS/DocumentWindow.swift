@@ -66,6 +66,7 @@ struct DocumentWindow: View {
             })
             .environment(docs)
             .environment(saver)
+            .environment(store)
             .documentSaver(saver)
             .popoutFullScreen()
             .onChange(of: origin.cid, initial: true) { _, cid in docs.cid = cid }

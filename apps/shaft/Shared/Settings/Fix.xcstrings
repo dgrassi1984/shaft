@@ -1,0 +1,166 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Add %@ in Google Cloud → Data Access (client %@’s project).": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiungi %1$@ in Google Cloud → Accesso ai dati (progetto del client %2$@)."
+          }
+        }
+      }
+    },
+    "Choose Log in again and tick every box.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scegli Accedi di nuovo e spunta tutte le caselle."
+          }
+        }
+      }
+    },
+    "Copy command": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copia comando"
+          }
+        }
+      }
+    },
+    "Google account “%@” lacks the %@ permission.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All’account Google «%1$@» manca il permesso %2$@."
+          }
+        }
+      }
+    },
+    "Google account “%@” needs to log in again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’account Google «%@» va ricollegato."
+          }
+        }
+      }
+    },
+    "Log in again": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accedi di nuovo"
+          }
+        }
+      }
+    },
+    "Log in again failed: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accesso non riuscito: %@"
+          }
+        }
+      }
+    },
+    "Log in again failed: no answer from the browser.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accesso non riuscito: nessuna risposta dal browser."
+          }
+        }
+      }
+    },
+    "Log in again failed: the server did not give Google's page.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accesso non riuscito: il server non ha dato la pagina di Google."
+          }
+        }
+      }
+    },
+    "Log in again failed: the server lost the login.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accesso non riuscito: il server ha perso l’accesso in corso."
+          }
+        }
+      }
+    },
+    "Log in again works in the SHAFT app on the Mac that runs SHAFT. Copy the command and run it there.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accedi di nuovo funziona nell’app SHAFT sul Mac che fa girare SHAFT. Copia il comando ed eseguilo lì."
+          }
+        }
+      }
+    },
+    "Logged in again, but Google still did not grant %@: add it in Google Cloud → Data Access first, then log in again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accesso fatto, ma Google non ha ancora concesso %@: aggiungilo prima in Google Cloud → Accesso ai dati, poi accedi di nuovo."
+          }
+        }
+      }
+    },
+    "Logged in again. Try again now.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accesso fatto. Ora riprova."
+          }
+        }
+      }
+    },
+    "Open Google Cloud": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri Google Cloud"
+          }
+        }
+      }
+    },
+    "Then choose Log in again and tick every box.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poi scegli Accedi di nuovo e spunta tutte le caselle."
+          }
+        }
+      }
+    },
+    "Then log in again from the SHAFT app on the Mac that runs SHAFT, or run the copied command there.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poi accedi di nuovo dall’app SHAFT sul Mac che fa girare SHAFT, oppure esegui lì il comando copiato."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

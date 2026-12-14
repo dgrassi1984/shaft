@@ -30,7 +30,7 @@ fakes is what lies outside the web service, as supervisor/tests/test_app_api.py 
   service record (never launchd); `telegram pair --json` issues a real code on this folder, and the fixture "sends" it
   to the bot PAIR_AFTER_S (3 s) later, so the wizard sees the pairing land.
 - Google (§18.6–18.7): never Google. The app runs `shaft google client|login` itself, against the installed server, which
-  a fixture run has not: `act google [address [alias]]` stands in for that login, writing an account `google` (or that alias; a fake token) on
+  a fixture run has not: `act -- google [address [alias [-scope …]]]` stands in for that login, writing an account `google` (or that alias; a fake token) on
   this folder. Its labels and calendars are GOOGLE_LABELS and GOOGLE_CALENDARS; `mail|calendar|gdrive|gchat <n> grant`
   and their revokes run the real grant setters here, refusing a label or calendar the account does not have, and a
   label whose name contains "Refused" (to drive the wizard's first-failure stop).
@@ -305,6 +305,13 @@ def setup(base: Path, port: int):
 
     started = datetime.now().astimezone()
     heartbeat_bars = [5, 1, 0, 0, 1, 5, 7, 0, 1, 3, 3, 3, 3, 7, 5, 10, 6, 4, 1, 0, 2, 2, 2, 3]
+    heartbeat_plan = {
+        "provider": "Codex",
+        "windows": [
+            {"name": "5 hours", "window_mins": 300, "used_percent": 38.0, "resets_at": started.timestamp() + 2 * 3600},
+            {"name": "week", "window_mins": 10080, "used_percent": 61.0, "resets_at": started.timestamp() + 3 * 86400},
+        ],
+    }
 
     def heartbeat(req):
         hour = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
@@ -325,6 +332,7 @@ def setup(base: Path, port: int):
                                              .strftime("%Y-%m-%dT%H"),
                             "input_tokens": count, "output_tokens": count // 330}
                            for offset, count in enumerate(inputs)],
+                "plan": heartbeat_plan if name == "tundra" else None,
             })
         return app_api._etagged(req, {"instances": rows})
 
@@ -1543,9 +1551,13 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         from supervisor import google
         address = args[0] if args else ME
         alias = args[1] if len(args) > 1 else "google"     # a second alias: the Access pane's cards for two accounts
+        # `-drive.file` and the like after the alias: a login that lacks that scope (a refusal with its fix steps)
+        lacks = {a[1:] for a in args[2:] if a.startswith("-")}
+        granted = [s for s in google.SCOPES if google.SCOPE_NAMES[s] not in lacks]
         google._save_account(alias, {"address": address, "client": "google", "refresh_token": "fixture",
-                                     "scope": " ".join(google.SCOPES), "created": now})
-        print(f"Google account {alias} is {address} (fixture: every scope, a fake token)")
+                                     "scope": " ".join(granted), "created": now})
+        print(f"Google account {alias} is {address} (fixture: "
+              + (f"every scope but {', '.join(sorted(lacks))}" if lacks else "every scope") + ", a fake token)")
     elif what == "contact":
         _act_contact(base, " ".join(args) or "Morgan")
     elif what == "meeting":                            # Listen finishing a meeting (or failing it), or a speaker proposal

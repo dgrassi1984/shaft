@@ -211,7 +211,7 @@ def shared_edits(name: str) -> list[Edit]:
         gone = {k: data.pop(k) for k in [k for k in data if k.split(":")[0] == name]}
         return [gone] if gone else None
 
-    def pins(data):                  # its artifacts pinned to the sidebar (order.pins): a new instance of that name starts with none
+    def pins(data):                  # its artifacts and documents pinned to the sidebar (order.sidebar): a new instance of that name starts with none
         if not isinstance(data, dict) or not isinstance(data.get("ids"), list):
             return None
         gone = [i for i in data["ids"] if isinstance(i, str) and i.partition("/")[0] == name]

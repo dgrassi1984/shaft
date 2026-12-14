@@ -105,6 +105,26 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 {"error": {"code": "refused", "message": "it is still replying: stop the reply first"}}
 ```
 
+A refusal that only the operator's Google login can lift (a scope the login lacks, a login Google no longer takes)
+adds `fix`, the steps as data; an export account that is not `ready` carries the same `fix`, and so does a Google
+account on Access (§18.6) whose login lacks any scope SHAFT asks for. The apps and the web UI show it as buttons:
+Google Cloud's Data Access page, Log in again (the Mac app on the server's Mac: `POST /google/<alias>/login` on
+loopback only, answering `{"url"}`, Google's consent page for this Mac's browser, the server's own login waiting for
+it; then `GET /google/<alias>/login` answers `{"state": "none"|"waiting"|"done"|"failed", "granted", "missing",
+"error"}`; a tailnet device gets `403 local_only`; the web UI follows `/google/login` when `web` is true), and the
+command to copy.
+
+```json
+{"error": {"code": "refused", "message": "Exporting to Google Docs needs Log in again. Google account 'work' lacks drive.file. …",
+  "fix": {"kind": "google_scope", "alias": "work", "address": "op@example.com", "client": "work",
+          "command": "shaft google login work op@example.com", "web": false, "scope": "drive.file",
+          "console": "https://console.cloud.google.com/auth/scopes?project=123456789012"}}}
+```
+
+`kind` is `google_scope` (add `scope` in Data Access, then log in again; `console` is the page, `project` the client
+ID's project number) or `google_login` (log in again). `address` is empty when the account is not logged in at all.
+No credential is ever in it.
+
 ### 1.6 Timestamps
 
 - The supervisor stores local times without an offset (`2026-11-03T14:02:11`). The API sends each with the server's
@@ -195,7 +215,8 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `instances_rev` | int | saved instance order revision |
   | `badge` | int | listed instances with something the operator has not seen (`web_seen.badge`, §12) |
   | `paused` | list | instances paused on their own, in the saved order: `{"name": str, "since": str \| null}` (§1.6 stamp of the pause flag; absent from an older server) |
-  | `pins` | list | artifacts pinned to the sidebar (§10.9), the last pinned first: `{"instance", "slug", "title", "version"}`; only those of listed instances whose artifact exists now (absent from a server before pins) |
+  | `sidebar_pins` | list | artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first: `{"kind": "artifact", "instance", "slug", "title", "version"}` or `{"kind": "document", "instance", "path", "title"}` (`title`: the file name); only those of listed instances that exist now (absent from a server before document pins: read `pins` then) |
+  | `pins` | list | the artifacts of `sidebar_pins` alone, `{"instance", "slug", "title", "version"}`, for apps before document pins (absent from a server before pins) |
   | `approvals` | object | `{pending, by_instance}`. Counts proposals awaiting a decision before expiry. `by_instance` maps instance names to nonzero pending counts. Reading the counts does not lock or change the approval journal. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
@@ -254,9 +275,16 @@ Each row contains these fields:
 | `interval_s` | Median gap in seconds between consecutive starts of those cycles, rounded to the nearest second. Uses the end timestamp when the start is unavailable. Null with fewer than two cycles. |
 | `windows` | Three rows with `hours` of 1, 24 and 168 and integer `input_tokens`, `cached_tokens` and `output_tokens`. The windows roll at local minute precision. Input counts the whole prompt, including cached tokens. |
 | `hourly` | 24 rows with `hour` (`YYYY-MM-DDTHH`, local time), `input_tokens` and `output_tokens`. Oldest first, ending at the current local hour. |
+| `plan` | The latest allowance for the instance's Codex or Claude Code model plan, or null. |
 
 Empty token windows and hours have zero totals. If an episode log cannot be read, the server logs the error and returns
 null, zero and null for that instance's cycle fields.
+
+`plan` has a `provider` label (for example, `"Codex"`) and a `windows` array, shortest first. Each window contains
+`name` (for example, `"5 hours"`), `window_mins` (integer or null), `used_percent` (number), and `resets_at`
+(Unix seconds or null). `plan` is null for other model providers or when the allowance is unavailable, has an error
+or note, or has no windows. The payload omits `elapsed_percent`, `expired`, and `as_of` to keep the ETag stable
+between polls with the same data. Clients treat a window with a reset time at or before the current time as expired.
 
 ### 3.1 `GET /app/v1/threads/<n>`
 
@@ -1123,6 +1151,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 | `open_comments` | int | open comment threads on it ("💬 2") |
 | `in_chat` | bool | a reply of the chat (`cid`, else the current one) created or changed it (the ● mark) |
 | `favorite` | bool | starred by the operator (§10.5.1), on every device; absent from a server before favorites, which offers no star |
+| `pinned` | bool | pinned to the sidebar (§10.5.2); absent from a server before document pins, which offers no Pin |
 
 `500 internal` "documents not readable: …" when the folder cannot be read.
 
@@ -1222,8 +1251,9 @@ Google export also returns `409 refused` for an account error and `502 google` f
 Edit a document, or create one (`web._save_doc`: `shaft docs set` with its compare-and-set). The instance hears of it
 at once while it replies, else with the operator's next message.
 
-- **Request:** `{"path": str, "text": str, "sha": str, "dir": str}`. `sha`: the one the app read; `"none"` to create.
-  `dir` (optional): a folder the new document goes in. `.md` is added when missing.
+- **Request:** `{"path": str, "text": str, "sha": str, "dir": str, "cid": str}`. `sha`: the one the app read; `"none"`
+  to create. `dir` (optional): a folder the new document goes in. `.md` is added when missing. `cid` (optional): the
+  conversation the document is open in; the save is recorded there (its overwritten-lines notice, §10.2), else in Main.
 - **Response 200:** `{"said": str, "path": str, "sha": str}`: the path as stored and the new sha ("saved · example gets
   the change with your next message").
 - **`409 stale`**: the document changed since the app read it (or, creating, it exists). `error.sha` is what it has now
@@ -1234,7 +1264,7 @@ at once while it replies, else with the operator's next message.
 ### 10.5 `POST /app/v1/docs/<n>/delete`
 
 `{"path": str, "sha": str}` → `{"said": str}` ("deleted · …"). `409 stale` when the sha is not current; `409 refused`
-when it is not there any more. Deleting a document takes its star (§10.5.1) off.
+when it is not there any more. Deleting a document takes its star (§10.5.1) off and unpins it (§10.5.2).
 
 ### 10.5.1 `POST /app/v1/docs/<n>/favorite`
 
@@ -1243,6 +1273,19 @@ default) or take its star off; either is idempotent, and every device sees it at
 web show a ☆/★ on each document and a Favorites filter: every starred document, whatever its folder. `404 not_found`
 when starring a document that is not there (any more); `409 refused` for a bad path; `400 bad_request` when `favorite`
 is not a bool. A star whose document is gone is not listed.
+
+### 10.5.2 `POST /app/v1/docs/<n>/pin`
+
+Pin one document to the sidebar, or unpin it: body `{"path": str, "pinned": bool}` (`pinned` defaults to true). It
+joins the artifacts' pins (§10.9) in one list for every device, the last pinned first: `GET /app/v1/instances` lists
+both in `sidebar_pins` (§3), and the answer is `{"pins": [...], "sidebar_pins": [...]}` as there. Every client shows a
+pinned document under **Pinned** and opens it in its instance's chat (the chat already open when it is that
+instance's), in the Documents panel. A pin is not a favorite (§10.5.1): the star marks a document in its instance's
+Documents, the pin puts it in the sidebar.
+
+A pin is hidden while its document is missing and comes back with it; deletion by the operator (§10.5) forgets it.
+`404 not_found` when pinning a document that is not there, `409 refused` for a bad path, `400 bad_request` for a
+`pinned` that is not a boolean.
 
 ### 10.6 Comments
 
@@ -1361,8 +1404,9 @@ object's words in `exact`. The [deck contract](decks.md) defines the runtime mes
 
 Pin one artifact to the sidebar, or unpin it: body `{"slug": str, "pinned": bool}` (`pinned` defaults to true). One
 list for every device, kept in `.supervisor/web/artifact-pins.json` (`supervisor.order`), as the thread pins are; the
-web rail shows the same pins. A new pin goes to the top. Both are idempotent. The answer is `{"pins": [...]}`, as
-`GET /app/v1/instances` lists them (§3). Every client shows a pinned artifact under **Pinned**, above the chats, and
+web rail shows the same pins. A new pin goes to the top. Both are idempotent. The answer is `{"pins": [...],
+"sidebar_pins": [...]}`, as `GET /app/v1/instances` lists them (§3), documents pinned (§10.5.2) included in
+`sidebar_pins`. Every client shows a pinned artifact under **Pinned**, above the chats, and
 opens it in its instance's chat (the chat already open when it is that instance's), in the Artifacts panel.
 
 A pin is hidden while its artifact is missing. If the instance writes that artifact again, the pin reappears.
@@ -1372,7 +1416,8 @@ pinning an artifact that does not exist. `400 bad_request` for a bad slug or a `
 ### 10.9.1 `POST /app/v1/artifacts/<n>/delete`
 
 Body `{"slug": str}`. Delete the artifact's folder, forget its pin and close its open comment threads.
-Returns `200 {"said": "<title> deleted.", "pins": [...]}` with the same pins as `GET /app/v1/instances` (§3).
+Returns `200 {"said": "<title> deleted.", "pins": [...], "sidebar_pins": [...]}` with the same pins as
+`GET /app/v1/instances` (§3).
 An artifact listed with problems can still be deleted. The instance receives a notice with the next operator
 message or at its next cycle. `400 bad_request` for an invalid slug, `404 not_found` for a missing artifact and
 `409 refused` if deletion is refused.

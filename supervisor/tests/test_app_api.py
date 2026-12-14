@@ -1498,6 +1498,20 @@ class DocsTest(AppTest):
         notice = self.get(url + "/doc?path=plan.md")["overwritten"]
         self.assertEqual((notice["lines"], notice["text"]), (1, "second edit\n"))
 
+    def test_save_from_a_thread_is_kept_in_that_thread(self):
+        """Bug: /app/v1/docs/<n>/save dropped the app's cid, so a save from a named conversation was recorded under
+        Main: the overwritten-lines notice showed in Main and never in the conversation that saved."""
+        url, other = "/app/v1/docs/wisp", "web-0a1b2c3d4e5f6071"
+        self.chat([])
+        self.chat([], cid=other, created="2026-11-03T14:10:00")
+        self.get(url + "/save", method="POST", data={"path": "plan.md", "text": "thread edit\n", "sha": "none",
+                                                     "cid": other})
+        self.doc("plan.md", "instance edit\n")
+        notice = self.get(f"{url}/doc?path=plan.md&cid={other}")["overwritten"]
+        self.assertIsNotNone(notice)
+        self.assertEqual(notice["text"], "thread edit\n")
+        self.assertIsNone(self.get(f"{url}/doc?path=plan.md&cid={CID}")["overwritten"])
+
     def test_save_create_and_a_stale_save(self):
         got = self.get("/app/v1/docs/wisp/save", method="POST", data={"path": "plan", "text": "one\n", "sha": "none"})
         self.assertEqual((got["path"], got["sha"]), ("plan.md", docs.sha(b"one\n")))
@@ -2115,6 +2129,7 @@ class FixturesTest(AppTest):
         (self.sup / "web" / "comments").mkdir(parents=True, exist_ok=True)
         (self.sup / "web" / "comments" / "wisp.json").write_text(json.dumps(store))
         self.get("/app/v1/docs/wisp/favorite", method="POST", data={"path": "ledger.md", "favorite": True})  # §10.5.1
+        self.get("/app/v1/docs/wisp/pin", method="POST", data={"path": "reports/october.md", "pinned": True})  # §10.5.2
         self.keep("docs", self.get(f"/app/v1/docs/wisp?cid={CID}"))
         self.keep("doc-comments", self.get(f"/app/v1/docs/wisp/doc?path=ledger.md&cid={CID}"))
         shutil.rmtree(self.sup / "web" / "doc-history")      # what reading it just kept: these two versions instead

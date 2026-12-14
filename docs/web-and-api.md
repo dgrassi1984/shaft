@@ -677,7 +677,10 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   screen when it is that instance's, else Main); ✕ on the row (or
   its menu, right-click or a long press) unpins it, as does **Pinned** beside the picker. The pins are one list for
   every browser and app (`.supervisor/web/artifact-pins.json`, app-api.md §10.9); a pin whose artifact is gone is
-  hidden until the instance writes it again. Deletion by the operator forgets the pin.
+  hidden until the instance writes it again. Deletion by the operator forgets the pin. A document pins the same way:
+  the pin button in its title bar (beside copy) puts it under **Pinned** with the artifacts, its row opening the
+  document in the drawer, in one list for every device (app-api.md §10.5.2). That is not its ★, which marks it among
+  the instance's Documents only.
   The trash button beside **Pin** asks before deleting the chosen artifact. It removes the artifact on every device
   and closes its open comments. The drawer opens the next artifact and the Artifacts tab returns to its default view.
   The instance hears of the deletion with the next operator message or at its next cycle. If a scheduled plugin
@@ -1073,6 +1076,7 @@ families from `supervisor/web.py`; `/app/v1` is specified separately.
 | POST | `/bakeoffs/<n>/<id>/judge` | Save an operator judgment (`x`, `y`, `state`, `choice`, `runs`, optional `note`). |
 | POST | `/chat/<n>/pin`, `/chat/<n>/move`, `/chat/<n>/sort`, `/instances/move` | Pin a thread to the top, move a thread by hand or sort them by last update again, or save the instance order |
 | POST | `/artifacts/<n>/pin` | Pin an artifact to the sidebar (`slug`; `pinned=0` unpins) |
+| POST | `/docs/<n>/pin` | Pin a document to the sidebar (`path`; `pinned=0` unpins) |
 | POST | `/artifacts/<n>/delete` | Delete an artifact and close its open comment threads (`slug`) |
 | POST | `/action/chat-stop`, `/action/chat-end`, `/feedback/<n>` | Chat controls and feedback |
 | POST | `/docs/<n>/save`, `/docs/<n>/delete`, `/docs/<n>/comment[/edit\|/delete\|/send\|/state]` | Document and comment changes |

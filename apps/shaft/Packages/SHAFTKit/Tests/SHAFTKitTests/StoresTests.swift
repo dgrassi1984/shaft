@@ -44,6 +44,47 @@ struct StoresTests {
         #expect(reported == [0, 0, 0, 0])
     }
 
+    /// Document pins (§10.5.2): Pin is offered once the server lists `sidebar_pins`, a document joins the artifacts in
+    /// that one list, and unpinning one leaves the artifact of the same instance pinned.
+    @Test func aDocumentPinJoinsTheArtifactsInTheSidebar() async throws {
+        let folder = try temporaryFolder("doc-pins")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let board = #"{"kind": "artifact", "instance": "wisp", "slug": "board", "title": "Board", "version": "v2"}"#
+        let plan = #"{"kind": "document", "instance": "wisp", "path": "q4/plan.md", "title": "plan.md"}"#
+        let legacy = #"{"instance": "wisp", "slug": "board", "title": "Board", "version": "v2"}"#
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/instances":
+                return .json(200, "{\"instances\": [], \"badge\": 0, \"pins\": [\(legacy)], \"sidebar_pins\": [\(board)]}")
+            default:
+                return .json(200, "{\"pins\": [\(legacy)], \"sidebar_pins\": [\(plan), \(board)]}")
+            }
+        }
+        let store = try makeStore(server, folder: folder)
+        await store.refresh()
+        #expect(store.docPinsSupported && store.pinsSupported)
+        #expect(!store.isPinned("wisp", document: "q4/plan.md"))
+        #expect(await store.setDocPin("wisp", path: "q4/plan.md", pinned: true))
+        #expect(store.pins.map(\.id) == ["wisp/doc:q4/plan.md", "wisp/board"])
+        #expect(store.isPinned("wisp", document: "q4/plan.md"))
+        #expect(!store.isPinned("wisp", slug: "q4/plan.md"))           // a document is never taken for an artifact
+        let sent = try #require(server.requests.last)
+        #expect(sent.path == "/app/v1/docs/wisp/pin")
+        #expect(sent.json?["path"] as? String == "q4/plan.md")
+        #expect(sent.json?["pinned"] as? Bool == true)
+
+        server.setAnswer { request in
+            request.path == "/app/v1/instances"
+                ? .json(200, "{\"instances\": [], \"badge\": 0, \"pins\": [\(legacy)]}")
+                : .json(200, "{\"pins\": [\(legacy)], \"sidebar_pins\": [\(board)]}")
+        }
+        #expect(await store.setPin(SidebarPin(instance: "wisp", document: "q4/plan.md"), pinned: false))
+        #expect(store.pins.map(\.id) == ["wisp/board"])
+        await store.refresh()                                           // a server before document pins: no Pin on them
+        #expect(!store.docPinsSupported && store.pinsSupported)
+        #expect(store.pins.map(\.kind) == [.artifact])
+    }
+
     /// Pins (§10.9): the sidebar shows a pin at once, then the server's list; a refused pin puts the list back and says
     /// why; a server without pins offers none.
     @Test func aPinShowsAtOnceTakesTheServersListAndARefusalPutsItBack() async throws {
@@ -62,7 +103,7 @@ struct StoresTests {
         #expect(store.pins.isEmpty)
 
         #expect(await store.setPin("wisp", slug: "board", title: "Board", version: "v1", pinned: true))
-        #expect(store.pins == [PinnedArtifact(instance: "wisp", slug: "board", title: "Board", version: "v2")])
+        #expect(store.pins == [SidebarPin(instance: "wisp", slug: "board", title: "Board", version: "v2")])
         #expect(store.isPinned("wisp", slug: "board"))
         let sent = try #require(server.requests.last)
         #expect(sent.path == "/app/v1/artifacts/wisp/pin")

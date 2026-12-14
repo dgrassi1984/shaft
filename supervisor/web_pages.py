@@ -100,6 +100,7 @@ ICON_PATHS = {
     "waiting": '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 21l1.9-5.4A8 8 0 1 1 21 12Z"/>',
     "select": '<path d="M5 4h4M7 4v16M5 20h4M13 8h7M13 12h7M13 16h5"/>',
     "pin": '<path d="M9 3h6M10 3v6l-3 4h10l-3-4V3M12 13v8"/>',
+    "doc": '<path d="M6 3h8l4 4v14H6Z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
     "calendar": '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
 }
 _FILLED = {"more", "stop"}                     # drawn as solid shapes, not outlines
@@ -229,25 +230,36 @@ def _event_when(start: str) -> str:
 
 
 def pinned_rows(names: list[str], current: str = "", thread: str = "") -> Html:
-    """Artifacts pinned to the sidebar (order.pins: one list for every browser and app), above the chats: each opens
-    its instance's chat with the artifact in the drawer; Unpin beside it."""
+    """Artifacts and documents pinned to the sidebar (order.sidebar: one list for every browser and app), above the
+    chats: each opens its instance's chat with the artifact or the document in the drawer; Unpin beside it."""
     from . import order
     from .web_actions import post_attrs
-    pins = order.pins(names)
+    pins = order.sidebar(names)
     if not pins:
         return Html("")
     # the thread on screen stays when the pin is its instance's (the apps do the same)
     here = current[2:] if current.startswith("i:") and thread not in ("", "from", "current") else ""
     keep = lambda n: f"id={quote(thread, safe='')}&" if n == here else ""
-    rows = [h('<div class="railrow pinrow" data-title="{t}"><a href="/i/{n}/chat?{keep}art={s}" class="pin" data-pin="{n}/{slug}" '
-              'title="{t} ({n})">{i}<span class="ttl">{t}</span><span class="pinof">{n}</span></a>'
-              '<form class="act railunpin" data-post="/artifacts/{n}/pin"{a}><input type="hidden" name="slug" '
-              'value="{slug}"><input type="hidden" name="pinned" value="0"><button type="submit" class="iconbtn" '
-              'data-focus="unpin-{n}-{slug}" aria-label="Unpin {t}" title="Unpin">{x}</button></form></div>',
-              n=p["instance"], keep=keep(p["instance"]), s=quote(p["slug"], safe=""), slug=p["slug"], t=p["title"], i=icon("pin", 13),
-              x=icon("close", 12), a=post_attrs("the sidebar")) for p in pins]
+
+    def row(p: dict) -> Html:
+        n, doc = p["instance"], p["kind"] == "document"
+        key = f"doc:{p['path']}" if doc else p["slug"]
+        if doc:
+            target = h('doc={u}', u=quote(p["path"], safe="/"))
+            unpin = h('<form class="act railunpin" data-post="/docs/{n}/pin"{a}><input type="hidden" name="path" '
+                      'value="{v}">', n=n, v=p["path"], a=post_attrs("the sidebar"))
+        else:
+            target = h('art={u}', u=quote(p["slug"], safe=""))
+            unpin = h('<form class="act railunpin" data-post="/artifacts/{n}/pin"{a}><input type="hidden" name="slug" '
+                      'value="{v}">', n=n, v=p["slug"], a=post_attrs("the sidebar"))
+        return h('<div class="railrow pinrow" data-title="{t}"><a href="/i/{n}/chat?{keep}{target}" class="pin" '
+                 'data-pin="{n}/{key}" title="{t} ({n})">{i}<span class="ttl">{t}</span><span class="pinof">{n}</span></a>'
+                 '{unpin}<input type="hidden" name="pinned" value="0"><button type="submit" class="iconbtn" '
+                 'data-focus="unpin-{n}-{key}" aria-label="Unpin {t}" title="Unpin">{x}</button></form></div>',
+                 n=n, keep=keep(n), target=target, key=key, t=p["title"], unpin=unpin,
+                 i=icon("doc" if doc else "pin", 13), x=icon("close", 12))
     return h('<div class="railpins" role="group" aria-labelledby="rail-pinned"><div class="railheading">'
-             '<span class="group" id="rail-pinned">Pinned</span></div>{rows}</div>', rows=join(rows))
+             '<span class="group" id="rail-pinned">Pinned</span></div>{rows}</div>', rows=join(row(p) for p in pins))
 
 
 def rail(names: list[str], current: str = "", snap: dict | None = None, chats: dict | None = None,
@@ -357,9 +369,38 @@ def _heartbeat_chart(hourly: list[dict], peak: int, height: int) -> Html:
              '{bars}</svg>', height=height, bars=join(bars))
 
 
+def _heartbeat_plan(plan: dict, now: float) -> tuple[Html, str]:
+    from .usage import window_text
+
+    windows, spoken = [], []
+    for window in plan["windows"]:
+        name, used, reset = window["name"], window["used_percent"], window["resets_at"]
+        caption = ""
+        if reset is not None and reset <= now:
+            report = f"{used:g}% used at last report"
+            spoken.append(f"{report} for {name}")
+            caption = f"reset {datetime.fromtimestamp(reset):%a %H:%M}, no report since"
+        else:
+            report = f"{max(0, round(100 - used))}% left"
+            spoken.append(f"{report} of {name}")
+            if reset is not None:
+                caption = window_text({**window, "expired": False}, now).replace("Resets in", "resets in", 1)
+        windows.append(h('<div class="heartbeat-plan-window"><div><span>{name}</span><span>{report}</span></div>'
+                         '<svg class="heartbeat-plan-bar" height="4" aria-hidden="true">'
+                         '<rect class="usage-track" width="100%" height="4" rx="2"/>'
+                         '<rect class="{fill}" width="{used}%" height="4" rx="2"/></svg>{caption}</div>',
+                         name=name[:1].upper() + name[1:], report=report,
+                         fill="usage-danger" if used >= 90 else "usage-accent", used=min(100, max(0, used)),
+                         caption=h('<p class="dim">{caption}</p>', caption=caption) if caption else ""))
+    provider = plan["provider"]
+    return (h('<section><h3 class="heartbeat-legend dim">Plan · {provider}</h3>{windows}</section>',
+              provider=provider, windows=join(windows)), f"{provider} plan: {', '.join(spoken)}")
+
+
 def heartbeat_rows(rows: list[dict]) -> Html:
     from .heartbeat import tokens
     today = datetime.now().date()
+    now = time.time()
     ring = Html('<svg class="heartbeat-ring" viewBox="0 0 16 16" aria-hidden="true">'
                 '<circle cx="8" cy="8" r="6.5"/><circle class="heartbeat-arc" cx="8" cy="8" r="6.5" '
                 'pathLength="1" stroke-dasharray="0 1" transform="rotate(-90 8 8)"/>'
@@ -392,6 +433,10 @@ def heartbeat_rows(rows: list[dict]) -> Html:
         cached = (h('<p class="dim">Read includes cached tokens ({percent}% in 24 h).</p>',
                     percent=round(100 * daily["cached_tokens"] / daily["input_tokens"]))
                   if daily["input_tokens"] else "")
+        plan = ""
+        if row.get("plan"):
+            plan, plan_label = _heartbeat_plan(row["plan"], now)
+            label += f", {plan_label}"
         result.append(h('<div class="heartbeat-entry"><button type="button" class="heartbeat-row" '
                         'data-heartbeat-name="{n}" data-focus="heartbeat-{n}" data-last-cycle="{ts}" data-interval="{interval}" '
                         'aria-label="{label}" aria-haspopup="dialog" aria-controls="heartbeat-detail" '
@@ -401,13 +446,13 @@ def heartbeat_rows(rows: list[dict]) -> Html:
                         '<template><h2>{n}</h2>{detail}<div class="heartbeat-legend"><span>Tokens read / h</span>'
                         '<span class="dim">peak {peak}</span></div>{chart}<div class="heartbeat-ticks dim">{ticks}</div>'
                         '<table class="md"><thead><tr><td></td><th scope="col">Read</th><th scope="col">Written</th></tr></thead>'
-                        '<tbody>{windows}</tbody></table>{cached}</template></div>',
+                        '<tbody>{windows}</tbody></table>{cached}{plan}</template></div>',
                         n=name, ts=row["last_cycle"] or "", interval=interval if interval is not None else "",
                         label=label, ring=ring, cadence=cadence, mini=_heartbeat_chart(hourly, peak, 16),
                         read=read, written=written, detail=h('<p class="dim">{detail}</p>', detail=detail) if detail else "",
                         peak=tokens(peak, decimal_below=1000), chart=_heartbeat_chart(hourly, peak, 52),
                         ticks=ticks, windows=windows,
-                        cached=cached))
+                        cached=cached, plan=plan))
     return join(result)
 
 

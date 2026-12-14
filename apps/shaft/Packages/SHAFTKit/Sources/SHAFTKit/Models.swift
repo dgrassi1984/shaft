@@ -32,8 +32,12 @@ public struct InstancesResponse: Codable, Sendable, Equatable {
     public var badge: Int
     public var instancesRev: OrderRevision? = nil
     public var paused: [PausedInstance]? = nil
-    /// Artifacts pinned to the sidebar (§10.9), the last pinned first; nil from a server before pins.
-    public var pins: [PinnedArtifact]? = nil
+    /// Artifacts pinned to the sidebar (§10.9), the last pinned first; nil from a server before pins. The artifacts
+    /// alone: read `sidebarPins` when the server sends it.
+    public var pins: [SidebarPin]? = nil
+    /// Artifacts and documents pinned to the sidebar (§10.9, §10.5.2), the last pinned first; nil from a server
+    /// before document pins.
+    public var sidebarPins: [SidebarPin]? = nil
     /// The reminder counts for the sidebar; nil from a server before reminders.
     public var reminders: ReminderCounts? = nil
     public var approvals: ApprovalCounts? = nil
@@ -41,26 +45,70 @@ public struct InstancesResponse: Codable, Sendable, Equatable {
     public var meetings: MeetingCounts? = nil
 }
 
-/// An artifact pinned to the sidebar (§10.9): one list for every device, as the server keeps it.
-public struct PinnedArtifact: Codable, Sendable, Equatable, Hashable, Identifiable {
+/// An artifact (§10.9) or a document (§10.5.2) pinned to the sidebar: one list for every device, as the server keeps
+/// it. A document's pin is not its favorite star (§10.5.1).
+public struct SidebarPin: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public enum Kind: String, Codable, Sendable {
+        case artifact, document
+    }
+
+    public var kind: Kind
     public var instance: String
+    /// The artifact's folder in notes/artifacts/; "" for a document.
     public var slug: String
+    /// The document's path inside notes/docs/; nil for an artifact.
+    public var path: String?
     public var title: String
+    /// The artifact's version (a changed one is marked); "" for a document.
     public var version: String
 
-    public var id: String { "\(instance)/\(slug)" }
+    /// As the server's list names it: `instance/slug`, `instance/doc:path`.
+    public var id: String { path.map { "\(instance)/doc:\($0)" } ?? "\(instance)/\(slug)" }
 
     public init(instance: String, slug: String, title: String, version: String) {
+        self.kind = .artifact
         self.instance = instance
         self.slug = slug
+        self.path = nil
         self.title = title
         self.version = version
     }
+
+    public init(instance: String, document path: String) {
+        self.kind = .document
+        self.instance = instance
+        self.slug = ""
+        self.path = path
+        self.title = (path as NSString).lastPathComponent
+        self.version = ""
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .artifact     // `pins` of a server before documents
+        instance = try c.decode(String.self, forKey: .instance)
+        title = try c.decode(String.self, forKey: .title)
+        switch kind {
+        case .artifact:
+            slug = try c.decode(String.self, forKey: .slug)
+            path = nil
+            version = try c.decode(String.self, forKey: .version)
+        case .document:
+            slug = ""
+            path = try c.decode(String.self, forKey: .path)
+            version = ""
+        }
+    }
 }
 
-/// `POST /app/v1/artifacts/<n>/pin`'s answer: the sidebar's pins now.
+/// `POST /app/v1/artifacts/<n>/pin`'s and `POST /app/v1/docs/<n>/pin`'s answer: the sidebar's pins now.
 public struct PinsResponse: Codable, Sendable, Equatable {
-    public var pins: [PinnedArtifact]
+    public var pins: [SidebarPin]
+    /// Every pin, documents too; nil from a server before document pins.
+    public var sidebarPins: [SidebarPin]? = nil
+
+    /// What the sidebar lists.
+    public var shown: [SidebarPin] { sidebarPins ?? pins }
 }
 
 public struct PausedInstance: Codable, Sendable, Equatable {
@@ -956,7 +1004,9 @@ extension ArtifactsList {
 
 public struct ArtifactDeletion: Codable, Sendable, Equatable {
     public var said: String
-    public var pins: [PinnedArtifact]
+    public var pins: [SidebarPin]
+    /// Every pin, documents too; nil from a server before document pins.
+    public var sidebarPins: [SidebarPin]? = nil
 }
 
 public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
@@ -1127,7 +1177,57 @@ public struct DeckGoogleAccount: Codable, Sendable, Equatable, Identifiable {
     public var email: String
     public var ready: Bool
     public var why: String
+    /// The steps that make it ready, when it is not (a missing scope).
+    public var fix: GoogleFix? = nil
     public var id: String { alias }
+}
+
+/// How the last login started from the app went (`GET /google/<alias>/login`): none, waiting, done or failed.
+public struct GoogleLoginState: Codable, Sendable, Equatable {
+    public var state: String
+    public var granted: [String]?
+    public var missing: [String]?
+    public var error: String?
+}
+
+/// The way out of an operator Google account's refusal (§1.5 `fix`, supervisor/google.py `fix`): a scope its login lacks
+/// (`google_scope`: add it on Google Cloud's Data Access page, then log in again) or a login Google no longer takes
+/// (`google_login`: log in again). The apps offer each step as a button where the refusal is shown.
+public struct GoogleFix: Codable, Sendable, Equatable {
+    public var kind: String
+    public var alias: String
+    /// Empty when the account is not logged in at all: then only the command (with `<address>`) is offered.
+    public var address: String
+    public var client: String
+    /// `shaft google login …`, to run in a terminal on the Mac that runs SHAFT.
+    public var command: String
+    /// Whether the server has the Web application client a browser's login needs (the web UI's Log in again).
+    public var web: Bool?
+    /// The scope (or scopes, comma-separated) the login lacks, by its short name (drive.file).
+    public var scope: String?
+    /// Google Cloud's Data Access page for the account's client's project.
+    public var console: String?
+
+    public init(kind: String, alias: String, address: String, client: String, command: String, web: Bool? = nil,
+                scope: String? = nil, console: String? = nil) {
+        (self.kind, self.alias, self.address, self.client, self.command) = (kind, alias, address, client, command)
+        (self.web, self.scope, self.console) = (web, scope, console)
+    }
+
+    public var missingScope: Bool { kind == "google_scope" }
+
+    /// The Data Access page, only on Google Cloud's own console.
+    public var consoleURL: URL? {
+        guard let console, let url = URL(string: console), url.scheme == "https",
+              url.host() == "console.cloud.google.com" else { return nil }
+        return url
+    }
+
+    /// `shaft google login` arguments that log this account in again (nil without its address).
+    public var loginArguments: [String]? {
+        guard !address.isEmpty else { return nil }
+        return ["google", "login", alias, address] + (client.isEmpty || client == alias ? [] : ["--client", client])
+    }
 }
 
 public struct DeckImage: Codable, Sendable, Equatable {
@@ -1152,11 +1252,14 @@ public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
         get { favoriteValue ?? false }
         set { favoriteValue = newValue }
     }
+    /// Pinned to the sidebar (§10.5.2), as listed; nil from a server before document pins. The sidebar's own list
+    /// (InstancesStore.pins) is what the apps show, as it changes at once on a pin.
+    public var pinned: Bool?
 
     public var id: String { path }
 
     private enum CodingKeys: String, CodingKey {
-        case path, bytes, mtime, sha, tooBig, openComments, inChat
+        case path, bytes, mtime, sha, tooBig, openComments, inChat, pinned
         case favoriteValue = "favorite"
     }
 
@@ -1468,6 +1571,8 @@ public struct ServerError: Codable, Sendable, Equatable {
     public var answer: ChoiceAnswer? = nil
     public var cleaned: String? = nil
     public var state: DeckState? = nil
+    /// An operator Google account's way out of this refusal, when it has one.
+    public var fix: GoogleFix? = nil
 
     public init(code: String, message: String, sha: String? = nil, diff: String? = nil, version: String? = nil) {
         self.code = code

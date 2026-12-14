@@ -48,6 +48,12 @@ class CommentsTest(unittest.TestCase):
     def doc(self, text):
         (self.root / "notes/docs/plan.md").write_text(text)
 
+    def test_web_selection_comment_without_start_uses_rendered_prefix_to_find_its_offset(self):
+        self.doc("First **target**.\n\nSecond **target**.")
+        anchor = {"exact": "target", "prefix": "Second ", "suffix": "."}
+        tid, _ = self.add(anchor=anchor, sent=False)
+        self.assertEqual(self.thread(tid)["anchor"], {**anchor, "start": len("First target.\n\nSecond ")})
+
     def test_operator_suggestions_validate_the_entire_batch(self):
         self.doc("Alpha beta beta")
         _, sha = docs.read("wisp", "plan.md")

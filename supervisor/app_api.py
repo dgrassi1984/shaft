@@ -77,6 +77,12 @@ def error(status: int, code: str, message: str, **extra) -> Response:
     return _json(status, {"error": {"code": code, "message": message or code, **extra}})
 
 
+def fix_of(e: BaseException) -> dict:
+    """An operator-account refusal's way out (google.AccountError.fix) as the error's `fix` field (§1.5), or nothing."""
+    fix = getattr(e, "fix", None)
+    return {"fix": fix} if isinstance(fix, dict) else {}
+
+
 def stamp(ts: str | float | None) -> str | None:
     """A stored time with the server's UTC offset in effect at that moment, at second precision (§1.6): the supervisor
     stores local times without one (2026-11-03T14:02:11 → 2026-11-03T14:02:11+01:00), a document its mtime as epoch
@@ -337,8 +343,9 @@ def _instances(req: Request) -> Response:
                      "next_cycle": web._next_cycle(n),
                      "voice_mode": opconfig.voice_mode(core.instance_config(n))})
     from . import calendar_proposals, reminders
+    side = order.sidebar(names)
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
-                          "badge": sum(unread.values()), "pins": order.pins(names),
+                          "badge": sum(unread.values()), "pins": order.artifact_pins(side), "sidebar_pins": side,
                           "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)},
                           "meetings": meetings.counts(), "approvals": calendar_proposals.counts()})
 
@@ -1032,11 +1039,11 @@ def _docs(req: Request, n: str) -> Response:
     except (Exception, SystemExit) as e:          # comments never take the documents down with them
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
         counts = {}
-    starred = set(doc_favorites.favorites(n))
+    starred, pinned = set(doc_favorites.favorites(n)), order.pinned_docs(n)
     return _json(200, {"dir": docs.DIR, "max_bytes": docs.MAX_BYTES, "docs": [
         {"path": d["path"], "bytes": d["bytes"], "mtime": stamp(d["mtime"]), "sha": d["sha"],
          "too_big": d["sha"] == "too-big", "open_comments": counts.get(d["path"], 0), "in_chat": d["path"] in marked,
-         "favorite": d["path"] in starred}
+         "favorite": d["path"] in starred, "pinned": d["path"] in pinned}
         for d in listing]})
 
 
@@ -1173,7 +1180,32 @@ def _pin(req: Request, n: str) -> Response:
         raise Refusal(404, "not_found", str(e)) from None
     except order.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
-    return _json(200, {"pins": order.pins(_visible_names())})
+    return _pins_now()
+
+
+def _pins_now() -> Response:
+    """The sidebar's pins as `GET /app/v1/instances` lists them: every pin (`sidebar_pins`), and the artifacts alone
+    for apps before document pins (`pins`)."""
+    side = order.sidebar(_visible_names())
+    return _json(200, {"pins": order.artifact_pins(side), "sidebar_pins": side})
+
+
+def _doc_pin(req: Request, n: str) -> Response:
+    """§10.5.2: pin one document to the sidebar (`pinned` true) or unpin it; the answer is the sidebar's pins."""
+    data = _body(req)
+    on = data.get("pinned", True)
+    if type(on) is not bool:
+        raise Refusal(400, "bad_request", "pinned is true or false.")
+    try:
+        path = _str(data, "path", "")
+        if not path:
+            raise Refusal(400, "bad_request", "Name the document: path, inside notes/docs/.")
+        order.set_doc_pin(n, path, on)                  # as listed (§10.1): inside notes/docs/ already
+    except order.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except order.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return _pins_now()
 
 
 def _delete_artifact(req: Request, n: str) -> Response:
@@ -1190,7 +1222,8 @@ def _delete_artifact(req: Request, n: str) -> Response:
     except artifacts.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
     log(f"{who}: operator deleted {n}'s artifact {slug}")
-    return _json(200, {"said": f"{deleted['title']} deleted.", "pins": order.pins(_visible_names())})
+    side = order.sidebar(_visible_names())
+    return _json(200, {"said": f"{deleted['title']} deleted.", "pins": order.artifact_pins(side), "sidebar_pins": side})
 
 
 def _artifact_page(req: Request, n: str) -> Response:
@@ -1275,7 +1308,7 @@ def deck_route(req: Request, n: str, action: str = "") -> Response:
     except deck.Missing as e:
         return error(404, "not_found", str(e))
     except (deck.Refused, OSError, google.AccountError) as e:
-        return error(409, "refused", str(e))
+        return error(409, "refused", str(e), **fix_of(e))
     except (ValueError, RecursionError) as e:
         return error(400, "bad_request", str(e))
     except google.ApiError as e:
@@ -1320,7 +1353,7 @@ def doc_export_route(req: Request, n: str, action: str) -> Response:
     except docexport.ConversionError as e:
         return error(500, "internal", str(e))
     except google.AccountError as e:
-        return error(409, "refused", str(e))
+        return error(409, "refused", str(e), **fix_of(e))
     except google.ApiError as e:
         return error(502, "google", str(e))
     except (ValueError, RecursionError) as e:
@@ -1329,7 +1362,7 @@ def doc_export_route(req: Request, n: str, action: str) -> Response:
 
 def _save(req: Request, n: str) -> Response:
     data = _body(req)
-    form = {k: _str(data, k, "") for k in ("path", "text", "sha", "dir")}
+    form = {k: _str(data, k, "") for k in ("path", "text", "sha", "dir", "cid")}
     return _write_doc(form, lambda: web.save_doc(n, _login(req), form))
 
 
@@ -2686,7 +2719,7 @@ def _set_access(req: Request, n: str) -> Response:
         try:
             cid = calendar.grant_id(data["alias"], data["what"])
         except (google.AccountError, google.ApiError) as e:
-            raise Refusal(409, "refused", f"not granted: {e}") from None
+            raise Refusal(409, "refused", f"not granted: {e}", **fix_of(e)) from None
         runs = [["calendar", n, "grant", data["alias"], cid], ["calendar", n, "grant-write", data["alias"], cid]]
     if data["grant"] == "browser":
         if data["action"] == "revoke":
@@ -2751,7 +2784,68 @@ def _google_account(alias: str, scope: str):
     try:
         return google.Account(alias, core.secrets_env()).require(scope)
     except google.AccountError as e:
-        raise Refusal(409, "refused", str(e)) from None
+        raise Refusal(409, "refused", str(e), **fix_of(e)) from None
+
+
+# Log in again from the Mac app on the Mac that runs SHAFT (a refusal's `fix`, §1.5): the consent's loopback listener lives
+# in this process, so the browser that answers it must be on this Mac — loopback requests only (_local_only). One login
+# per alias at a time; its outcome is kept until the next one starts. Nothing here outlives a restart of the service.
+_logins: dict[str, dict] = {}
+_logins_lock = threading.Lock()
+LOGIN_URL_WAIT_S = 20
+
+
+def _google_login(req: Request, alias: str) -> Response:
+    """POST: start `google.login` for a logged-in account (its saved address and client) and answer Google's consent
+    page, {"url"}, once the listener waits; a login already waiting answers its page again. GET: how the last one
+    went, {"state": none|waiting|done|failed, "granted", "missing", "error"}."""
+    from . import core, google
+    _local_only(req)
+    if req.method == "GET":
+        with _logins_lock:
+            row = dict(_logins.get(alias) or {"state": "none"})
+        row.pop("ready", None)
+        return _json(200, row)
+    saved = google.account(alias)
+    if not saved or not saved.get("address"):
+        raise Refusal(404, "not_found", f"No Google account {alias!r} is logged in: set it up in Access first.")
+    with _logins_lock:
+        row = _logins.get(alias)
+        if row and row["state"] == "waiting":
+            started = False
+        else:
+            row = _logins[alias] = {"state": "waiting", "url": None, "ready": threading.Event()}
+            started = True
+    if started:
+        who = _who(req)
+        client = (saved.get("client") or alias).removesuffix(":web")
+
+        def opened(url: str) -> None:
+            row["url"] = url
+            row["ready"].set()
+
+        def run() -> None:
+            try:
+                data = google.login(alias, saved["address"], core.secrets_env(), client=client, open_url=opened,
+                                    announce=False)
+            except Exception as e:     # an AccountError says what; anything else (the token exchange) by its type
+                why = str(e) if isinstance(e, (google.AccountError, OSError, ValueError)) else type(e).__name__
+                log(f"{who}: Google login for {alias} from the app failed: {why}; nothing saved")
+                row.update(state="failed", error=why)
+            else:
+                got = google.scopes(data)
+                log(f"{who}: Google account {alias} logged in again as {data['address']} from the app (granted "
+                    f"{google.scope_text(data)})")
+                row.update(state="done", granted=[google.SCOPE_NAMES[s] for s in google.SCOPES if s in got],
+                           missing=[google.SCOPE_NAMES[s] for s in google.SCOPES if s not in got])
+            row["ready"].set()
+        threading.Thread(target=run, name=f"google-login-{alias}", daemon=True).start()
+    row["ready"].wait(LOGIN_URL_WAIT_S)
+    if row.get("url"):
+        return _json(200, {"url": row["url"]})
+    if row["state"] == "failed":
+        raise Refusal(409, "refused", row.get("error") or "the Google login failed")
+    raise Refusal(409, "refused", "Google's sign-in page did not come up: try again.")
 
 
 def _google_labels(req: Request, alias: str) -> Response:
@@ -2761,7 +2855,7 @@ def _google_labels(req: Request, alias: str) -> Response:
     try:
         names = sorted(mail.labels(acct), key=str.casefold)
     except (google.AccountError, google.ApiError) as e:
-        raise Refusal(409, "refused", str(e)) from None
+        raise Refusal(409, "refused", str(e), **fix_of(e)) from None
     return _json(200, {"alias": alias, "labels": names})
 
 
@@ -2772,7 +2866,7 @@ def _google_calendars(req: Request, alias: str) -> Response:
     try:
         cals = calendar.calendars(acct)
     except (google.AccountError, google.ApiError) as e:
-        raise Refusal(409, "refused", str(e)) from None
+        raise Refusal(409, "refused", str(e), **fix_of(e)) from None
     return _json(200, {"alias": alias, "calendars": [{k: c[k] for k in ("id", "title", "primary", "access")}
                                                      for c in cals]})
 
@@ -3002,6 +3096,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/save", {"POST": _save}),
     (rf"/docs/{N}/delete", {"POST": _delete}),
     (rf"/docs/{N}/favorite", {"POST": _favorite}),
+    (rf"/docs/{N}/pin", {"POST": _doc_pin}),
     (rf"/docs/{N}/versions", {"GET": _doc_versions}),
     (rf"/docs/{N}/version", {"GET": _doc_version}),
     (rf"/docs/{N}/restore", {"POST": _doc_restore}),
@@ -3062,5 +3157,6 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/messengers/(?P<app>signal|whatsapp)/chats", {"GET": _messenger_chats}),
     (r"/messengers/signal/allow", {"POST": _allow_signal}),
     (rf"/google/{ALIAS}/labels", {"GET": _google_labels}),
+    (rf"/google/{ALIAS}/login", {"GET": _google_login, "POST": _google_login}),
     (rf"/google/{ALIAS}/calendars", {"GET": _google_calendars}),
 ]

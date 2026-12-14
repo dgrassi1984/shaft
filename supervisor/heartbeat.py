@@ -1,10 +1,10 @@
-"""Finished cycles and token use for the app and web sidebars."""
+"""Finished cycles, token use and plan allowance for the app and web sidebars."""
 from __future__ import annotations
 
 from datetime import datetime
 from statistics import median
 
-from . import core, metrics, panel, usage
+from . import core, metrics, panel, planchannel, usage
 
 
 def _time(ts) -> datetime | None:
@@ -54,10 +54,30 @@ def recent_cycles(name: str, now: datetime) -> dict:
             "cycles_24h": len(starts), "interval_s": interval}
 
 
+def _plan(name: str, plans: dict) -> dict | None:
+    try:
+        prefix = planchannel.prefix(core.instance_config(name).get("LLM_MODEL", ""))
+        if prefix not in usage.REPORTING_PLANS:
+            return None
+        if prefix not in plans:
+            plans[prefix] = None  # Cache missing and failed reports for this poll too.
+            allowance = usage.plan_allowance(prefix)
+            if not (allowance.get("error") or allowance.get("note")) and allowance["windows"]:
+                # Exclude clock-dependent fields so they do not churn the heartbeat ETag.
+                keys = ("name", "window_mins", "used_percent", "resets_at")
+                plans[prefix] = {"provider": allowance["provider"],
+                                 "windows": [{key: w[key] for key in keys} for w in allowance["windows"]]}
+        return plans[prefix]
+    except (Exception, SystemExit) as e:
+        core.log(f"heartbeat {name}: {type(e).__name__}: {e}")
+        return None
+
+
 def summary(names: list[str], now: datetime | None = None) -> dict:
     now = (now or datetime.now()).astimezone()
     totals = usage.rolling(names, now.replace(tzinfo=None)) if names else {}
-    return {"instances": [{"name": n, **recent_cycles(n, now), **totals[n]} for n in names]}
+    plans = {}
+    return {"instances": [{"name": n, **recent_cycles(n, now), **totals[n], "plan": _plan(n, plans)} for n in names]}
 
 
 def tokens(n: int, *, decimal_below: int = 10) -> str:

@@ -865,7 +865,7 @@ struct ArtifactPageView: View {
 
     private func upload(_ file: DeckExport, account: DeckGoogleAccount) async throws {
         if !account.ready, !account.why.isEmpty {
-            deckSaver.problem = account.why
+            deckSaver.show(account.why, fix: account.fix)
             return
         }
         let title = artifacts.deckState?.title ?? (file.name as NSString).deletingPathExtension
@@ -878,7 +878,7 @@ struct ArtifactPageView: View {
     }
 
     private func reportGoogle(_ error: any Error) {
-        if case .server(_, let refusal)? = error as? APIError { deckSaver.problem = refusal.message }
+        if case .server(_, let refusal)? = error as? APIError { deckSaver.show(refusal.message, fix: refusal.fix) }
         else { deckSaver.problem = APIError.from(error)?.message }
     }
 

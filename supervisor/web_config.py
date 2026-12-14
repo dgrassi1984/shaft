@@ -372,11 +372,14 @@ def google_accounts(name: str, accounts: dict) -> Html:
                    '<input type="hidden" name="name" value="{n}"><button type="submit" class="small">Log in again</button>'
                    '</form>', alias=alias, n=name, a=post_attrs("Access", actions.RUN_NOW_S))
                  if all(env.get(k) for k in keys) else h('<p>{s}</p>', s=web_google.setup(client, web.url() + "/google/callback")))
+        # The steps as buttons (google.fix): this client's project's Data Access page, the login command to copy.
+        steps = (h('<p class="fixsteps"><a href="{u}" target="_blank" rel="noopener">Open Google Cloud (Data Access)</a> '
+                   '<button type="button" class="small" data-copy-text="{c}">Copy command</button></p>',
+                   u=google.console_url(client, env), c=google.login_command(alias, data)) if missing else "")
         rows.append(h('<li>{alias} · {address} · client {client} · granted {scopes} · since {since}'
-                      '{missing}{login}</li>', alias=alias, address=data.get("address", "?"), client=data.get("client", "?"),
+                      '{missing}{steps}{login}</li>', alias=alias, address=data.get("address", "?"), client=data.get("client", "?"),
                       scopes=", ".join(sorted(google.scopes(data))) or "none", since=data.get("created", "?"),
-                      missing=join(h('<p>{m} <a href="https://console.cloud.google.com/auth/scopes">Google Cloud Data Access</a></p>',
-                                     m=m) for m in missing), login=login))
+                      missing=join(h('<p>{m}</p>', m=m) for m in missing), steps=steps, login=login))
     return h('<ul class="lines">{r}</ul>', r=join(rows))
 
 
