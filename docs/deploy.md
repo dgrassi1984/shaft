@@ -50,6 +50,10 @@ order. It skips services that are stopped or uninstalled. Each restart uses the 
 leaves saved keys and settings in place.
 One restart barrier covers the whole operation. A reply in progress causes a refusal before any service is touched.
 An open conversation between replies can stay open. A deploy and a server restart share the same lock.
+`shaft restart --force` waits for nothing: it withdraws a pending drain, restarts the scheduler at once (its runs end
+unfinished), then the API even during a reply, then Telegram and web, and logs what it cut. The apps offer it as
+*Restart Now* beside *Restart Server* and beside an update's services step that waits for conversations, after a
+confirmation that counts the open conversations, replies and scheduler runs it interrupts.
 
 The app's [server restart route](app-api.md#152-services) runs the command in its own session so it can finish after
 the old web process exits. The command records its outcome in `.supervisor/server-restart.json`. A failure stops the

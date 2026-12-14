@@ -26,12 +26,18 @@ struct ServerSection: View {
                 }
             }
             VStack(alignment: .leading, spacing: Design.Space.s8) {
-                ServerRestartButton(restarter: restarter).foregroundStyle(Color.brand)
+                HStack(spacing: Design.Space.s16) {
+                    ServerRestartButton(restarter: restarter).foregroundStyle(Color.brand)
+                    ServerRestartNowButton(restarter: restarter)
+                }
+                .buttonStyle(.borderless)            // two buttons in one row: each takes its own taps
                 ServerRestartFeedback(restarter: restarter, showSuccess: true)
             }
             .onChange(of: restarter.completions) { _, _ in Task { await store.load() } }
             #if os(macOS)
-            if let updater { UpdateServerRows(updater: updater).disabled(restarter.phase == .running) }
+            if let updater {
+                UpdateServerRows(updater: updater, restarter: restarter).disabled(restarter.phase == .running)
+            }
             if let phoneAccess { PhoneAccessRows(access: phoneAccess) }
             if let macMailbox, macMailbox.available { WatchMailboxRow(mailbox: macMailbox) }
             #endif
@@ -97,8 +103,36 @@ struct ServerRestartButton: View {
             .confirmationDialog("Restart all SHAFT services?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Restart Server") { restarter.start(localFallback: localFallback) }
             } message: {
-                Text("The server refuses while an instance is replying. The scheduler restarts once its runs end.")
+                Text("The server refuses while an instance is replying. The scheduler restarts once its runs end. "
+                     + "Restart Now does not wait.")
             }
+    }
+}
+
+/// Restart Now (docs/app-api.md §15.2): the server restart without waiting. It reads what is open first and asks,
+/// counting the conversations, replies and scheduler runs it interrupts; then every service restarts at once.
+struct ServerRestartNowButton: View {
+    let restarter: ServerRestarter
+    @State private var open: OpenWork?
+    @State private var reading = false
+
+    var body: some View {
+        Button(reading ? "Checking…" : "Restart Now", role: .destructive) {
+            reading = true
+            Task {
+                open = await restarter.openWork()
+                reading = false
+            }
+        }
+        .foregroundStyle(Color.warning)
+        .disabled(restarter.phase == .running || reading)
+        .confirmationDialog("Restart all SHAFT services now?", isPresented: Binding(
+            get: { open != nil }, set: { if !$0 { open = nil } }
+        ), titleVisibility: .visible, presenting: open) { _ in
+            Button("Restart Now", role: .destructive) { restarter.start(force: true) }
+        } message: { open in
+            Text(open.summary)
+        }
     }
 }
 

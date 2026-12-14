@@ -2405,6 +2405,8 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("restart", help="drain the scheduler and restart the running server services, web last")
     p.add_argument("--json", action="store_true", help="one JSON object on stdout")
     p.add_argument("--from-web", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--force", action="store_true",
+                   help="now: interrupt the open conversations and a reply, and kill the scheduler's runs")
     p = sub.add_parser("update", help="merge the template into instances (only when idle; gate-tested)")
     p.add_argument("names", nargs="*")
     p.add_argument("--all", action="store_true")
@@ -3115,7 +3117,7 @@ def _dispatch(args, parser) -> int:
         return deploy.check(args.local) if args.check else deploy.run(args.tag, args.services_only)
     if args.cmd == "restart":
         from . import server_restart
-        return server_restart.command(args.json, args.from_web)
+        return server_restart.command(args.json, args.from_web, args.force)
     if args.cmd == "update":
         return cmd_update(instance_names() if args.all else (args.names or [DEFAULT_INSTANCE]))
     if args.cmd == "new":

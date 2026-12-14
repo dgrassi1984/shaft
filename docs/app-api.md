@@ -1722,20 +1722,30 @@ the app confirms an actual restart by polling for a changed PID. A tracked `drai
 Only `api` and `scheduler` have individual restart routes. Other service names, including `web`, `telegram`, `model` and
 `embed`, give `404 not_found`. Only the scheduler has a cancel route. Restart and cancel bodies may be empty.
 
-`GET /server/restart` returns `{"pid": int, "state": str, "at": str or null, "error": str or null, "stale": [str]}`.
+`GET /server/restart` returns `{"pid": int, "state": str, "at": str or null, "error": str or null, "stale": [str],
+"open": {"conversations": int, "replying": [str], "cycles": [str]}}`.
 `pid` is the web process answering the request. `state` is `idle` before the first restart, `running`, `done`, or
 `failed`. `at` is the accepted restart's start time (§1.6), or null when idle. `error` gives the reason when the
 restart failed and is null otherwise. `stale` lists the running services among `api`, `telegram`, `scheduler`, and
-`web` whose code changed on disk since they started (`version.service`).
+`web` whose code changed on disk since they started (`version.service`). `open` is what a forced restart would
+interrupt now (`server_restart.open_work`): the instances' open conversations counted (`runner.open_conversations`),
+the instances replying, and the scheduler's runs (`panel.scheduled_runs`). A server without `open` has no force.
 
-`POST /server/restart` accepts an empty body and starts `shaft restart --json` in its own session. The response has
-the same fields as GET, with state `running`. The command requests a scheduler drain and restarts the running API,
-Telegram, and web services in that order. The app polls GET until the state is `done` and the PID differs from the
-POST's PID, or until it reads `failed`. A restart process that died before recording an outcome reads as `failed`.
+`POST /server/restart` accepts an empty body, or `{"force": bool}`, and starts `shaft restart --json` (`--force` when
+forced) in its own session. The response has the same fields as GET but `open`, with state `running`. The command
+requests a scheduler drain and restarts the running API, Telegram, and web services in that order. The app polls GET
+until the state is `done` and the PID differs from the POST's PID, or until it reads `failed`. A restart process that
+died before recording an outcome reads as `failed`.
 
 The POST returns `409 busy` while an instance is replying and names the instance in the message. An open conversation
 between replies can stay open. It returns `409 restarting` while a server restart or deploy holds the shared lock,
-and `409 refused` for other refusals. There is no force option.
+and `409 refused` for other refusals.
+
+Forced (the apps' Restart Now, asked first with `open` counted), nothing is waited for: a pending scheduler drain is
+withdrawn and the scheduler restarted at once with `launchctl kickstart -k` (its runs end unfinished, as a forced
+scheduler restart does), then the API even while an instance is replying, then Telegram and web. The restart barrier
+still holds new conversations until the services are replaced, `409 restarting` still applies, and the log names what
+was cut (`actions.log_forced`). A non-boolean `force` is `400 bad_request`.
 
 ### 15.3 Usage
 

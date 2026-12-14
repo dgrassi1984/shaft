@@ -345,7 +345,7 @@ private final class DemoState: @unchecked Sendable {
         }
     }
 
-    private func restartStatus(_ method: String) -> DemoResponse {
+    private func restartStatus(_ method: String, force: Bool = false) -> DemoResponse {
         let now = Date()
         if let finish = restartFinishesAt, now >= finish {
             webPID += 1
@@ -355,17 +355,23 @@ private final class DemoState: @unchecked Sendable {
             if restartFinishesAt != nil {
                 return .error(409, code: "restarting", message: "The server is already restarting.")
             }
-            if let replying = names.first(where: { name in
-                order[name, default: []].contains { pending[$0] != nil } || pending["\(name)-from"] != nil
-            }) {
+            if !force, let replying = demoReplying.first {
                 return .error(409, code: "busy", message: "\(replying) is replying. Try again when it finishes.")
             }
             restartAt = now
             restartFinishesAt = now.addingTimeInterval(0.75)
         }
         let state = restartFinishesAt != nil ? "running" : restartAt == nil ? "idle" : "done"
+        let replying = demoReplying
         return .json(["pid": webPID, "state": state, "at": restartAt.map(DemoData.stamp) as Any? ?? NSNull(),
-                      "error": NSNull(), "stale": [String]()])
+                      "error": NSNull(), "stale": [String](),
+                      "open": ["conversations": replying.count, "replying": replying, "cycles": [String]()]])
+    }
+
+    private var demoReplying: [String] {
+        names.filter { name in
+            order[name, default: []].contains { pending[$0] != nil } || pending["\(name)-from"] != nil
+        }
     }
 
     func handle(_ request: URLRequest, body: Data) -> DemoResponse {
@@ -382,7 +388,7 @@ private final class DemoState: @unchecked Sendable {
                 return .json(["server": "demo", "api": max(1, ServerCompatibility.minimumServerAPI)])
             }
             if parts == ["server", "restart"], ["GET", "POST"].contains(method) {
-                return restartStatus(method)
+                return restartStatus(method, force: json["force"] as? Bool ?? false)
             }
             if parts == ["changelog"], method == "GET" {
                 return .json(["releases": [["tag": "demo", "date": DemoData.day(now), "running": true, "title": "a sample server",

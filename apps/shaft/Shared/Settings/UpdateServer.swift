@@ -20,12 +20,19 @@ extension EnvironmentValues {
 /// step that waited for a conversation.
 struct UpdateServerRows: View {
     let updater: ServerUpdater
+    /// Restart Now for an update whose services wait for the open conversations; nil where none is offered.
+    var restarter: ServerRestarter? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             offer
             ForEach(updater.rows) { row in rowView(row) }
             outcome
+        }
+        .onChange(of: restarter?.completions) { _, _ in
+            // Restarted now: the services run the new release, so the deploy's services step finds them current and
+            // its verify step ends the update.
+            if case .waiting = updater.phase { updater.retryServices() }
         }
     }
 
@@ -105,7 +112,11 @@ struct UpdateServerRows: View {
                 Text("The server is on \(updater.tag ?? "the new release"), but its API and web services restart only "
                      + "once no conversation is open (\(why.replacingOccurrences(of: "waiting: ", with: ""))).")
                     .foregroundStyle(Color.textSecondary)
-                Button("Retry") { updater.retryServices() }.foregroundStyle(Color.brand)
+                HStack(spacing: Design.Space.s16) {
+                    Button("Retry") { updater.retryServices() }.foregroundStyle(Color.brand)
+                    if let restarter { ServerRestartNowButton(restarter: restarter) }
+                }
+                .buttonStyle(.borderless)
             case .done:
                 Text("Updated to \(updater.tag ?? "the new release").").foregroundStyle(Color.textSecondary)
             case .failed(let message):

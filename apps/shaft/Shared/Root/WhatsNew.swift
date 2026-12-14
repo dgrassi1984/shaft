@@ -156,9 +156,14 @@ struct WhatsNewSheet: View {
             VStack(alignment: .leading, spacing: Design.Space.s8) {
                 if status.stale == ["scheduler"], restarted || status.state == "done" {
                     Text("The scheduler restarts when its runs end.")
+                    ServerRestartNowButton(restarter: restarter)
                 } else {
                     Text("The server was updated but still runs the old code.")
-                    ServerRestartButton(restarter: restarter).foregroundStyle(Color.brand)
+                    HStack(spacing: Design.Space.s16) {
+                        ServerRestartButton(restarter: restarter).foregroundStyle(Color.brand)
+                        ServerRestartNowButton(restarter: restarter)
+                    }
+                    .buttonStyle(.borderless)
                 }
                 ServerRestartFeedback(restarter: restarter)
             }

@@ -751,11 +751,16 @@ public final class APIClient: Sendable {
         return try Self.decode(data, path: path)
     }
 
-    public func restartServer() async throws -> ServerRestart {
+    /// `force`: Restart Now, cutting the open conversations, a reply and the scheduler's runs instead of refusing or
+    /// waiting for them (§15.2).
+    public func restartServer(force: Bool = false) async throws -> ServerRestart {
         // The server answers within 60 s (server_restart.START_TIMEOUT_S): giving up earlier would call a restart that
         // goes on a failure.
-        try await post("/app/v1/server/restart", json: EmptyBody(), timeout: 75)
+        if force { return try await post("/app/v1/server/restart", json: ForceBody(), timeout: 75) }
+        return try await post("/app/v1/server/restart", json: EmptyBody(), timeout: 75)
     }
+
+    private struct ForceBody: Encodable { let force = true }
 
     public func supervisorSettings() async throws -> SupervisorSettingsResponse {
         try await get("/app/v1/supervisor/settings")

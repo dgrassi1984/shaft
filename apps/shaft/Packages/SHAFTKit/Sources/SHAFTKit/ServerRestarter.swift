@@ -34,10 +34,11 @@ public final class ServerRestarter {
 
     func attach(to owner: InstancesStore) { self.owner = owner }
 
-    public func start(localFallback: LocalFallback? = nil) {
+    /// `force`: Restart Now (§15.2). A server too old for it is not restarted locally instead: that would wait again.
+    public func start(localFallback: LocalFallback? = nil, force: Bool = false) {
         guard phase != .running else { return }
         phase = .running
-        task = Task { [weak self] in await self?.restart(localFallback: localFallback) }
+        task = Task { [weak self] in await self?.restart(localFallback: force ? nil : localFallback, force: force) }
     }
 
     public func finished() async { await task?.value }
@@ -52,11 +53,26 @@ public final class ServerRestarter {
         }
     }
 
-    private func restart(localFallback: LocalFallback?) async {
+    /// Restart Now's confirmation: what a forced restart would interrupt, read fresh from the server. nil, with the
+    /// phase saying why, when the server did not answer or predates Restart Now.
+    public func openWork() async -> OpenWork? {
+        guard phase != .running else { return nil }
+        guard let status = await status() else {
+            phase = .failed("The server did not say what is open: try again.")
+            return nil
+        }
+        guard let open = status.open else {
+            phase = .failed("This server cannot restart now: update it first, then Restart Now.")
+            return nil
+        }
+        return open
+    }
+
+    private func restart(localFallback: LocalFallback?, force: Bool) async {
         do {
             let initial: ServerRestart
             do {
-                initial = try await client.restartServer()
+                initial = try await client.restartServer(force: force)
             } catch let error as APIError where error.status == 404 && error.code == "not_found" {
                 if try await localFallback?() == true {
                     complete()

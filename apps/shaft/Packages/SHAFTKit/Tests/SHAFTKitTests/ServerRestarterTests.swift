@@ -136,4 +136,69 @@ struct ServerRestarterTests {
         #expect(pending.state == "queued")
         #expect(pending.at == nil && pending.error == nil && pending.stale.isEmpty)
     }
+
+    // MARK: Restart Now (force)
+
+    @Test func restartNowSendsForceAndNeverFallsBackToALocalQueuedRestart() async {
+        let server = StubServer { request in
+            request.method == "POST" ? .json(200, Self.running) : .json(200, #"{"pid":102,"state":"done"}"#)
+        }
+        let restarter = ServerRestarter(client: server.client, sleep: { _ in })
+        var fallbackCalls = 0
+        restarter.start(localFallback: {
+            fallbackCalls += 1
+            return true
+        }, force: true)
+        await restarter.finished()
+        #expect(restarter.phase == .done)
+        #expect(server.requests.first?.json?["force"] as? Bool == true)
+        #expect(fallbackCalls == 0)
+    }
+
+    @Test func theQueuedRestartSendsNoForce() async {
+        let server = StubServer { request in
+            request.method == "POST" ? .json(200, Self.running) : .json(200, #"{"pid":102,"state":"done"}"#)
+        }
+        let restarter = ServerRestarter(client: server.client, sleep: { _ in })
+        restarter.start()
+        await restarter.finished()
+        #expect(server.requests.first?.json?["force"] == nil)
+    }
+
+    @Test func restartNowOnAnOldServerFailsInsteadOfWaiting() async {
+        let server = StubServer { _ in .json(404, Self.notFound) }
+        let restarter = ServerRestarter(client: server.client)
+        restarter.start(localFallback: { true }, force: true)
+        await restarter.finished()
+        #expect(restarter.phase == .failed("This server is too old to restart from here. On its Mac, run shaft web restart, "
+                                           + "or update it in Settings → Services."))
+    }
+
+    @Test func openWorkReadsTheCountsOrSaysWhyNot() async {
+        let current = StubServer { _ in
+            .json(200, #"{"pid":101,"state":"idle","open":{"conversations":2,"replying":["wisp"],"cycles":["kite (live since 13:50)"]}}"#)
+        }
+        let restarter = ServerRestarter(client: current.client)
+        let open = await restarter.openWork()
+        #expect(open == OpenWork(conversations: 2, replying: ["wisp"], cycles: ["kite (live since 13:50)"]))
+        #expect(restarter.phase == .idle)
+
+        let old = StubServer { _ in .json(200, #"{"pid":101,"state":"idle","stale":[]}"#) }
+        let oldRestarter = ServerRestarter(client: old.client)
+        #expect(await oldRestarter.openWork() == nil)
+        #expect(oldRestarter.phase == .failed("This server cannot restart now: update it first, then Restart Now."))
+        #expect(old.requests.map(\.method) == ["GET"])
+    }
+
+    @Test func openWorkSummaryCountsWhatItInterrupts() {
+        #expect(OpenWork(conversations: 0, replying: [], cycles: []).summary
+                == "Nothing is open now: every service restarts at once.")
+        #expect(OpenWork(conversations: 1, replying: [], cycles: []).summary
+                == "This interrupts 1 open conversation. They end unfinished.")
+        #expect(OpenWork(conversations: 3, replying: ["wisp"], cycles: ["kite (live since 13:50)"]).summary
+                == "This interrupts 3 open conversations, wisp's reply and 1 scheduler run (kite (live since 13:50)). "
+                + "They end unfinished.")
+        #expect(OpenWork(conversations: 2, replying: ["wisp", "ada"], cycles: []).summary
+                == "This interrupts 2 open conversations and the replies of wisp, ada. They end unfinished.")
+    }
 }
