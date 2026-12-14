@@ -686,6 +686,11 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
 
 
 def _post(req: Request, dev: str) -> Response:
+    if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/google", req.path):
+        from . import app_api
+        if m[1] not in _names():
+            return app_api.error(404, "not_found", f"No instance named {m[1]}.")
+        return app_api.doc_export_route(req, m[1], "google")
     if m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/deck(?:/(restore|google))?", req.path):
         from . import app_api
         if m[1] not in _names():
@@ -1049,6 +1054,11 @@ def _get(req: Request, csrf: str) -> Response | None:
         if m[1] not in names:
             return app_api.error(404, "not_found", f"No instance named {m[1]}.")
         return app_api.deck_route(req, m[1], m[2] or "")
+    if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/(word|google)", path):
+        from . import app_api
+        if m[1] not in names:
+            return app_api.error(404, "not_found", f"No instance named {m[1]}.")
+        return app_api.doc_export_route(req, m[1], m[2])
     if m := INSTANCE_PAGE.match(path):
         name, tab = m["name"], m["tab"] or ""
         if name not in names:

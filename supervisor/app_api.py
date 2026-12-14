@@ -1038,9 +1038,8 @@ def _docs(req: Request, n: str) -> Response:
         for d in listing]})
 
 
-def _doc_path(req: Request) -> str:
+def _doc_path(path: str) -> str:
     from . import docs
-    path = req.query.get("path", "")
     if not path:
         raise Refusal(400, "bad_request", "Name the document: ?path=<path in notes/docs/>.")
     try:
@@ -1049,9 +1048,8 @@ def _doc_path(req: Request) -> str:
         raise Refusal(409, "refused", str(e)) from None
 
 
-def _doc(req: Request, n: str) -> Response:
-    from . import doc_comments, doc_history, docs, web_views
-    chat, rel = _doc_chat(req, n), _doc_path(req)
+def _read_doc(n: str, rel: str) -> tuple[str, str]:
+    from . import docs
     try:
         text, sha = docs.read(n, rel)
     except docs.Refused as e:
@@ -1060,6 +1058,13 @@ def _doc(req: Request, n: str) -> Response:
         raise Refusal(409, "refused", str(e)) from None
     if text is None:
         raise Refusal(404, "not_found", f"notes/docs/{rel} is not there (any more).")
+    return text, sha
+
+
+def _doc(req: Request, n: str) -> Response:
+    from . import doc_comments, doc_history, web_views
+    chat, rel = _doc_chat(req, n), _doc_path(req.query.get("path", ""))
+    text, sha = _read_doc(n, rel)
     doc_history.observe(n, {rel: sha})                # a version they saw is one they can go back to
     over = web_views.overwritten(((chat or {}).get("saved_docs") or {}).get(rel), sha, text)
     return _json(200, {"path": rel, "text": text, "sha": sha, "in_chat": rel in web_views.in_chat(chat),
@@ -1070,7 +1075,7 @@ def _doc(req: Request, n: str) -> Response:
 def _doc_versions(req: Request, n: str) -> Response:
     from . import doc_history, docs
     try:
-        return _json(200, {"versions": doc_history.versions(n, _doc_path(req))})
+        return _json(200, {"versions": doc_history.versions(n, _doc_path(req.query.get("path", "")))})
     except (docs.Refused, OSError, ValueError) as e:
         raise Refusal(409, "refused", str(e)) from None
 
@@ -1081,7 +1086,7 @@ def _doc_version(req: Request, n: str) -> Response:
     if not re.fullmatch(r"[0-9]{1,9}", vid):
         raise Refusal(400, "bad_request", "Name the version: &id=<id>.")
     try:
-        return _json(200, doc_history.version(n, _doc_path(req), int(vid)))
+        return _json(200, doc_history.version(n, _doc_path(req.query.get("path", "")), int(vid)))
     except (docs.Refused, OSError, ValueError) as e:
         raise Refusal(409, "refused", str(e)) from None
 
@@ -1249,12 +1254,47 @@ def deck_route(req: Request, n: str, action: str = "") -> Response:
 
 def _raw(req: Request, n: str) -> Response:
     from . import docs
-    rel = _doc_path(req)
+    rel = _doc_path(req.query.get("path", ""))
     data = docs.raw(n, rel)
     if data is None:
         raise Refusal(404, "not_found", f"notes/docs/{rel} is not there (any more).")
     return Response(200, data, {"Content-Type": "text/markdown; charset=utf-8", "Content-Disposition":
                                 "attachment; filename*=UTF-8''" + urllib.parse.quote(rel.rpartition("/")[2], safe="")})
+
+
+def doc_export_route(req: Request, n: str, action: str) -> Response:
+    """Document exports for the paired app and web UI."""
+    from . import docexport, gdocs, google
+
+    if action == "google" and req.method == "GET":
+        return _json(200, {"accounts": gdocs.accounts()})
+    try:
+        data = _body(req) if req.method == "POST" else req.query
+        if action == "google":
+            if data.keys() != {"path", "account"}:
+                return error(400, "bad_request", "Export needs path and account.")
+            account = _str(data, "account")
+        rel = _doc_path(_str(data, "path", ""))
+        title = rel.rpartition("/")[2].removesuffix(".md")
+        text, _ = _read_doc(n, rel)
+        document = docexport.docx(text, title)
+        if action == "google":
+            return _json(200, {"url": gdocs.export(account, title, document)["url"]})
+        filename = title + ".docx"
+        disposition = (f'filename="{filename}"' if filename.isascii() else
+                       "filename*=UTF-8''" + urllib.parse.quote(filename, safe=""))
+        return Response(200, document, {"Content-Type": docexport.DOCX,
+                                        "Content-Disposition": "attachment; " + disposition})
+    except Refusal as e:
+        return e.response
+    except docexport.ConversionError as e:
+        return error(500, "internal", str(e))
+    except google.AccountError as e:
+        return error(409, "refused", str(e))
+    except google.ApiError as e:
+        return error(502, "google", str(e))
+    except (ValueError, RecursionError) as e:
+        return error(400, "bad_request", str(e))
 
 
 def _save(req: Request, n: str) -> Response:
@@ -2844,6 +2884,8 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}", {"GET": _docs}),
     (rf"/docs/{N}/doc", {"GET": _doc}),
     (rf"/docs/{N}/raw", {"GET": _raw}),
+    (rf"/docs/{N}/(?P<action>word)", {"GET": doc_export_route}),
+    (rf"/docs/{N}/(?P<action>google)", {"GET": doc_export_route, "POST": doc_export_route}),
     (rf"/docs/{N}/save", {"POST": _save}),
     (rf"/docs/{N}/delete", {"POST": _delete}),
     (rf"/docs/{N}/versions", {"GET": _doc_versions}),

@@ -1194,6 +1194,24 @@ up to `SHAFT_FILE_READ_MAX_MB`. This can download a document too large for the t
 view. Exceeding the raw-read limit currently returns `500 internal`, not `409 too_big`.
 `404 not_found` when it is not there.
 
+#### `GET /app/v1/docs/<n>/word?path=<p>`
+
+Convert the document to Word on the server. Returns `200` with DOCX bytes
+(`application/vnd.openxmlformats-officedocument.wordprocessingml.document`) and an attachment
+filename formed from the file stem and `.docx`.
+
+#### `GET /app/v1/docs/<n>/google` and `POST /app/v1/docs/<n>/google`
+
+GET returns `200` with `{"accounts": [{alias, email, ready, why}]}`. An account is ready when its login
+grants `drive.file`. POST takes `{"path": str, "account": str}`, where `account` is the alias. The
+server converts the Markdown to Word and imports it as a new Google Doc with the file stem as its title.
+POST returns `200` with `{"url": str}`.
+
+Both exports use the document text limit from §10.2. They return `400 bad_request` for missing or
+invalid request fields, `404 not_found` for a missing document, `409 too_big` for a document over
+that limit, and `409 refused` for a refused path. A Word conversion failure returns `500 internal`.
+Google export also returns `409 refused` for an account error and `502 google` for a Google API error.
+
 ### 10.4 `POST /app/v1/docs/<n>/save`
 
 Edit a document, or create one (`web._save_doc`: `shaft docs set` with its compare-and-set). The instance hears of it
