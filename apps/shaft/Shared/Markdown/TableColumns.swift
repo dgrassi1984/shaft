@@ -2,7 +2,8 @@ import Foundation
 
 /// Numeric columns read right-aligned (spec §2.2). Agents rarely write `---:`, so a table's delimiter row is rewritten
 /// for a column that states no alignment and holds only numbers; a column that says what it wants keeps it, and text
-/// inside a code fence is left alone. Only what is drawn changes, never the source Copy and Reply use.
+/// inside a code fence is left alone. Empty cells are drawn as a no-break space because Foundation's Markdown parser
+/// drops empty cells, which shifted the Mac's columns. Only what is drawn changes, never the source Copy and Reply use.
 enum TableColumns {
     static func aligned(_ source: String) -> String {
         guard source.contains("|") else { return source }
@@ -17,7 +18,13 @@ enum TableColumns {
                       cells(line).count == widths.count {
                 var end = index + 2
                 while end < lines.count, lines[end].contains("|") { end += 1 }
-                lines[index + 1] = rewritten(widths, rows: lines[(index + 2)..<end].map(cells))
+                let body = (index + 2)..<end
+                let rows = lines[body].map(cells)
+                lines[index + 1] = rewritten(widths, rows: rows)
+                if let header = fillingEmptyCells(cells(line)) { lines[index] = header }
+                for (rowIndex, row) in zip(body, rows) {
+                    if let filled = fillingEmptyCells(row) { lines[rowIndex] = filled }
+                }
                 index = end
                 continue
             }
@@ -44,6 +51,11 @@ enum TableColumns {
             return !values.isEmpty && values.allSatisfy(isNumber) ? part + ":" : part
         }
         return "| " + parts.joined(separator: " | ") + " |"
+    }
+
+    private static func fillingEmptyCells(_ row: [String]) -> String? {
+        guard row.contains("") else { return nil }
+        return "| " + row.map { $0.isEmpty ? "\u{00A0}" : $0 }.joined(separator: " | ") + " |"
     }
 
     /// A row's cells, trimmed: `|` splits unless it is escaped, and the outer pipes are optional.

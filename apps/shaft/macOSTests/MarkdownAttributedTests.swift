@@ -172,6 +172,32 @@ struct MarkdownAttributedTests {
         #expect(header?.fontDescriptor.symbolicTraits.contains(.bold) == true)
     }
 
+    /// Regression: an empty header cell shifted the Mac's table headers one column left.
+    @Test func anEmptyHeaderCellKeepsTheMacTableHeadersInTheirColumns() throws {
+        let text = render("| | A | B |\n|---|---|---|\n| x | 1 | 2 |").text
+        let headers = text.string.components(separatedBy: "\n").prefix(3)
+        #expect(Array(headers) == ["\u{00A0}", "A", "B"])
+        var index = 0
+        for (column, header) in headers.enumerated() {
+            let block = try #require(paragraphStyle(text, at: index)?.textBlocks.last as? NSTextTableBlock)
+            #expect(block.startingRow == 0)
+            #expect(block.startingColumn == column)
+            index += (header as NSString).length + 1
+        }
+    }
+
+    @Test func anEmptyBodyCellKeepsTheNextCellInItsColumn() throws {
+        let text = render("| Name | A | B |\n|---|---|---|\n| x | | 2 |").text
+        let string = text.string as NSString
+        for (column, value) in [(1, "\u{00A0}"), (2, "2")] {
+            let index = string.range(of: value).location
+            try #require(index != NSNotFound)
+            let block = try #require(paragraphStyle(text, at: index)?.textBlocks.last as? NSTextTableBlock)
+            #expect(block.startingRow == 1)
+            #expect(block.startingColumn == column)
+        }
+    }
+
     @Test func aCodeBlockIsOneMonospacedSegmentWithItsCodeForCopy() throws {
         let rendered = render("Before.\n\n```swift\nlet x = 1\nlet y = 2\n```\n\nAfter.")
         #expect(rendered.text.string == "Before.\nlet x = 1\nlet y = 2\nAfter.")
