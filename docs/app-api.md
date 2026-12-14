@@ -105,6 +105,26 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 {"error": {"code": "refused", "message": "it is still replying: stop the reply first"}}
 ```
 
+A refusal that only the operator's Google login can lift (a scope the login lacks, a login Google no longer takes)
+adds `fix`, the steps as data; an export account that is not `ready` carries the same `fix`, and so does a Google
+account on Access (§18.6) whose login lacks any scope SHAFT asks for. The apps and the web UI show it as buttons:
+Google Cloud's Data Access page, Log in again (the Mac app on the server's Mac: `POST /google/<alias>/login` on
+loopback only, answering `{"url"}`, Google's consent page for this Mac's browser, the server's own login waiting for
+it; then `GET /google/<alias>/login` answers `{"state": "none"|"waiting"|"done"|"failed", "granted", "missing",
+"error"}`; a tailnet device gets `403 local_only`; the web UI follows `/google/login` when `web` is true), and the
+command to copy.
+
+```json
+{"error": {"code": "refused", "message": "Exporting to Google Docs needs Log in again. Google account 'work' lacks drive.file. …",
+  "fix": {"kind": "google_scope", "alias": "work", "address": "op@example.com", "client": "work",
+          "command": "shaft google login work op@example.com", "web": false, "scope": "drive.file",
+          "console": "https://console.cloud.google.com/auth/scopes?project=123456789012"}}}
+```
+
+`kind` is `google_scope` (add `scope` in Data Access, then log in again; `console` is the page, `project` the client
+ID's project number) or `google_login` (log in again). `address` is empty when the account is not logged in at all.
+No credential is ever in it.
+
 ### 1.6 Timestamps
 
 - The supervisor stores local times without an offset (`2026-11-03T14:02:11`). The API sends each with the server's

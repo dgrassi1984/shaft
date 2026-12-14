@@ -1123,7 +1123,57 @@ public struct DeckGoogleAccount: Codable, Sendable, Equatable, Identifiable {
     public var email: String
     public var ready: Bool
     public var why: String
+    /// The steps that make it ready, when it is not (a missing scope).
+    public var fix: GoogleFix? = nil
     public var id: String { alias }
+}
+
+/// How the last login started from the app went (`GET /google/<alias>/login`): none, waiting, done or failed.
+public struct GoogleLoginState: Codable, Sendable, Equatable {
+    public var state: String
+    public var granted: [String]?
+    public var missing: [String]?
+    public var error: String?
+}
+
+/// The way out of an operator Google account's refusal (§1.5 `fix`, supervisor/google.py `fix`): a scope its login lacks
+/// (`google_scope`: add it on Google Cloud's Data Access page, then log in again) or a login Google no longer takes
+/// (`google_login`: log in again). The apps offer each step as a button where the refusal is shown.
+public struct GoogleFix: Codable, Sendable, Equatable {
+    public var kind: String
+    public var alias: String
+    /// Empty when the account is not logged in at all: then only the command (with `<address>`) is offered.
+    public var address: String
+    public var client: String
+    /// `shaft google login …`, to run in a terminal on the Mac that runs SHAFT.
+    public var command: String
+    /// Whether the server has the Web application client a browser's login needs (the web UI's Log in again).
+    public var web: Bool?
+    /// The scope (or scopes, comma-separated) the login lacks, by its short name (drive.file).
+    public var scope: String?
+    /// Google Cloud's Data Access page for the account's client's project.
+    public var console: String?
+
+    public init(kind: String, alias: String, address: String, client: String, command: String, web: Bool? = nil,
+                scope: String? = nil, console: String? = nil) {
+        (self.kind, self.alias, self.address, self.client, self.command) = (kind, alias, address, client, command)
+        (self.web, self.scope, self.console) = (web, scope, console)
+    }
+
+    public var missingScope: Bool { kind == "google_scope" }
+
+    /// The Data Access page, only on Google Cloud's own console.
+    public var consoleURL: URL? {
+        guard let console, let url = URL(string: console), url.scheme == "https",
+              url.host() == "console.cloud.google.com" else { return nil }
+        return url
+    }
+
+    /// `shaft google login` arguments that log this account in again (nil without its address).
+    public var loginArguments: [String]? {
+        guard !address.isEmpty else { return nil }
+        return ["google", "login", alias, address] + (client.isEmpty || client == alias ? [] : ["--client", client])
+    }
 }
 
 public struct DeckImage: Codable, Sendable, Equatable {
@@ -1464,6 +1514,8 @@ public struct ServerError: Codable, Sendable, Equatable {
     public var answer: ChoiceAnswer? = nil
     public var cleaned: String? = nil
     public var state: DeckState? = nil
+    /// An operator Google account's way out of this refusal, when it has one.
+    public var fix: GoogleFix? = nil
 
     public init(code: String, message: String, sha: String? = nil, diff: String? = nil, version: String? = nil) {
         self.code = code

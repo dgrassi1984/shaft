@@ -77,6 +77,12 @@ def error(status: int, code: str, message: str, **extra) -> Response:
     return _json(status, {"error": {"code": code, "message": message or code, **extra}})
 
 
+def fix_of(e: BaseException) -> dict:
+    """An operator-account refusal's way out (google.AccountError.fix) as the error's `fix` field (§1.5), or nothing."""
+    fix = getattr(e, "fix", None)
+    return {"fix": fix} if isinstance(fix, dict) else {}
+
+
 def stamp(ts: str | float | None) -> str | None:
     """A stored time with the server's UTC offset in effect at that moment, at second precision (§1.6): the supervisor
     stores local times without one (2026-11-03T14:02:11 → 2026-11-03T14:02:11+01:00), a document its mtime as epoch
@@ -1275,7 +1281,7 @@ def deck_route(req: Request, n: str, action: str = "") -> Response:
     except deck.Missing as e:
         return error(404, "not_found", str(e))
     except (deck.Refused, OSError, google.AccountError) as e:
-        return error(409, "refused", str(e))
+        return error(409, "refused", str(e), **fix_of(e))
     except (ValueError, RecursionError) as e:
         return error(400, "bad_request", str(e))
     except google.ApiError as e:
@@ -1320,7 +1326,7 @@ def doc_export_route(req: Request, n: str, action: str) -> Response:
     except docexport.ConversionError as e:
         return error(500, "internal", str(e))
     except google.AccountError as e:
-        return error(409, "refused", str(e))
+        return error(409, "refused", str(e), **fix_of(e))
     except google.ApiError as e:
         return error(502, "google", str(e))
     except (ValueError, RecursionError) as e:
@@ -2628,7 +2634,7 @@ def _set_access(req: Request, n: str) -> Response:
         try:
             cid = calendar.grant_id(data["alias"], data["what"])
         except (google.AccountError, google.ApiError) as e:
-            raise Refusal(409, "refused", f"not granted: {e}") from None
+            raise Refusal(409, "refused", f"not granted: {e}", **fix_of(e)) from None
         runs = [["calendar", n, "grant", data["alias"], cid], ["calendar", n, "grant-write", data["alias"], cid]]
     if data["grant"] == "browser":
         if data["action"] == "revoke":
@@ -2693,7 +2699,68 @@ def _google_account(alias: str, scope: str):
     try:
         return google.Account(alias, core.secrets_env()).require(scope)
     except google.AccountError as e:
-        raise Refusal(409, "refused", str(e)) from None
+        raise Refusal(409, "refused", str(e), **fix_of(e)) from None
+
+
+# Log in again from the Mac app on the Mac that runs SHAFT (a refusal's `fix`, §1.5): the consent's loopback listener lives
+# in this process, so the browser that answers it must be on this Mac — loopback requests only (_local_only). One login
+# per alias at a time; its outcome is kept until the next one starts. Nothing here outlives a restart of the service.
+_logins: dict[str, dict] = {}
+_logins_lock = threading.Lock()
+LOGIN_URL_WAIT_S = 20
+
+
+def _google_login(req: Request, alias: str) -> Response:
+    """POST: start `google.login` for a logged-in account (its saved address and client) and answer Google's consent
+    page, {"url"}, once the listener waits; a login already waiting answers its page again. GET: how the last one
+    went, {"state": none|waiting|done|failed, "granted", "missing", "error"}."""
+    from . import core, google
+    _local_only(req)
+    if req.method == "GET":
+        with _logins_lock:
+            row = dict(_logins.get(alias) or {"state": "none"})
+        row.pop("ready", None)
+        return _json(200, row)
+    saved = google.account(alias)
+    if not saved or not saved.get("address"):
+        raise Refusal(404, "not_found", f"No Google account {alias!r} is logged in: set it up in Access first.")
+    with _logins_lock:
+        row = _logins.get(alias)
+        if row and row["state"] == "waiting":
+            started = False
+        else:
+            row = _logins[alias] = {"state": "waiting", "url": None, "ready": threading.Event()}
+            started = True
+    if started:
+        who = _who(req)
+        client = (saved.get("client") or alias).removesuffix(":web")
+
+        def opened(url: str) -> None:
+            row["url"] = url
+            row["ready"].set()
+
+        def run() -> None:
+            try:
+                data = google.login(alias, saved["address"], core.secrets_env(), client=client, open_url=opened,
+                                    announce=False)
+            except Exception as e:     # an AccountError says what; anything else (the token exchange) by its type
+                why = str(e) if isinstance(e, (google.AccountError, OSError, ValueError)) else type(e).__name__
+                log(f"{who}: Google login for {alias} from the app failed: {why}; nothing saved")
+                row.update(state="failed", error=why)
+            else:
+                got = google.scopes(data)
+                log(f"{who}: Google account {alias} logged in again as {data['address']} from the app (granted "
+                    f"{google.scope_text(data)})")
+                row.update(state="done", granted=[google.SCOPE_NAMES[s] for s in google.SCOPES if s in got],
+                           missing=[google.SCOPE_NAMES[s] for s in google.SCOPES if s not in got])
+            row["ready"].set()
+        threading.Thread(target=run, name=f"google-login-{alias}", daemon=True).start()
+    row["ready"].wait(LOGIN_URL_WAIT_S)
+    if row.get("url"):
+        return _json(200, {"url": row["url"]})
+    if row["state"] == "failed":
+        raise Refusal(409, "refused", row.get("error") or "the Google login failed")
+    raise Refusal(409, "refused", "Google's sign-in page did not come up: try again.")
 
 
 def _google_labels(req: Request, alias: str) -> Response:
@@ -2703,7 +2770,7 @@ def _google_labels(req: Request, alias: str) -> Response:
     try:
         names = sorted(mail.labels(acct), key=str.casefold)
     except (google.AccountError, google.ApiError) as e:
-        raise Refusal(409, "refused", str(e)) from None
+        raise Refusal(409, "refused", str(e), **fix_of(e)) from None
     return _json(200, {"alias": alias, "labels": names})
 
 
@@ -2714,7 +2781,7 @@ def _google_calendars(req: Request, alias: str) -> Response:
     try:
         cals = calendar.calendars(acct)
     except (google.AccountError, google.ApiError) as e:
-        raise Refusal(409, "refused", str(e)) from None
+        raise Refusal(409, "refused", str(e), **fix_of(e)) from None
     return _json(200, {"alias": alias, "calendars": [{k: c[k] for k in ("id", "title", "primary", "access")}
                                                      for c in cals]})
 
@@ -3000,5 +3067,6 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/messengers/(?P<app>signal|whatsapp)/chats", {"GET": _messenger_chats}),
     (r"/messengers/signal/allow", {"POST": _allow_signal}),
     (rf"/google/{ALIAS}/labels", {"GET": _google_labels}),
+    (rf"/google/{ALIAS}/login", {"GET": _google_login, "POST": _google_login}),
     (rf"/google/{ALIAS}/calendars", {"GET": _google_calendars}),
 ]

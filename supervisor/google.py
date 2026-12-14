@@ -126,7 +126,12 @@ sleep = time.sleep
 
 
 class AccountError(RuntimeError):
-    """Something only the operator can fix (the OAuth client, a login, a scope, a grant); the message names it."""
+    """Something only the operator can fix (the OAuth client, a login, a scope, a grant); the message names it, and
+    `fix` (when it is a login or a scope) carries the steps as data, for the apps and the web UI to offer as buttons."""
+
+    def __init__(self, message: str, fix: dict | None = None):
+        super().__init__(message)
+        self.fix = fix
 
 
 class ApiError(RuntimeError):
@@ -181,6 +186,42 @@ def login_command(alias: str, data: dict | None = None) -> str:
     client = (data.get("client") or "").removesuffix(":web")
     return (f"shaft google login {alias} {data.get('address') or '<address>'}"
             + (f" --client {client}" if client and client != alias else ""))
+
+
+CONSOLE_SCOPES = "https://console.cloud.google.com/auth/scopes"
+
+
+def console_url(client: str, secrets_env: dict[str, str] | None = None) -> str:
+    """Google Cloud's Data Access page for the project of `client`'s OAuth client: a client ID starts with its project's
+    number, which the console takes as `project`. Without the ID (not in .env), the page for whichever project the
+    console last showed."""
+    env = core.secrets_env() if secrets_env is None else secrets_env
+    name = client.removesuffix(":web")
+    for key in (client_keys(name)[0], client_keys(name + ":web")[0]):     # the Desktop client, else the Web one
+        if m := _CLIENT_ID.fullmatch(env.get(key) or ""):
+            return f"{CONSOLE_SCOPES}?project={m[1]}"
+    return CONSOLE_SCOPES
+
+
+_CLIENT_ID = re.compile(r"([0-9]+)-[A-Za-z0-9_]+\.apps\.googleusercontent\.com")
+
+
+def fix(alias: str, data: dict | None, scope: str | None = None, *,
+        secrets_env: dict[str, str] | None = None) -> dict:
+    """The operator's way out of a missing scope (`scope` given: add it in Google Cloud, then log in again) or a lost
+    login (log in again), as data: `kind` google_scope | google_login, the account (`alias`, `address`, `client`), the
+    scope's short name, the Data Access page and the CLI command. No credential: a client ID's project number at most.
+    `web` says whether this server has the Web application client a browser's "Log in again" (/google/login) needs."""
+    data = data or {}
+    client = (data.get("client") or alias).removesuffix(":web")
+    env = core.secrets_env() if secrets_env is None else secrets_env
+    out = {"kind": "google_scope" if scope else "google_login", "alias": alias, "address": data.get("address") or "",
+           "client": client, "command": login_command(alias, data),
+           "web": all(env.get(k) for k in client_keys(client + ":web"))}
+    if scope:
+        out["scope"] = SCOPE_NAMES.get(scope, scope)
+        out["console"] = console_url(client, env)
+    return out
 
 
 def missing_scope_message(alias: str, data: dict, scope: str) -> str:
@@ -385,7 +426,8 @@ class Account:
                                "(the old mail folder); the operator runs `shaft google migrate`")
         if not saved:
             raise AccountError(f"Google account {self.alias!r} is not logged in: the operator runs "
-                               f"`shaft google login {self.alias} <address>`")
+                               f"`shaft google login {self.alias} <address>`",
+                               fix(self.alias, None, secrets_env=self.secrets))
         return saved
 
     @property
@@ -399,7 +441,8 @@ class Account:
         if scope not in scopes(saved):
             raise AccountError(f"Google account {self.alias!r} ({saved.get('address', '?')}) was not granted "
                                f"{SCOPE_NAMES.get(scope, scope)} (its login granted: {scope_text(saved)}); the operator "
-                               f"runs `{login_command(self.alias, saved)}` again and ticks it")
+                               f"runs `{login_command(self.alias, saved)}` again and ticks it",
+                               fix(self.alias, saved, scope, secrets_env=self.secrets))
         return self
 
     def token(self) -> str:
@@ -411,10 +454,13 @@ class Account:
                 raise AccountError(f"Google account {self.alias!r} ({saved.get('address', '?')}) names no OAuth client; "
                                    f"the operator runs `shaft google login {self.alias} "
                                    f"{saved.get('address', '<address>')} --client <name>` again")
-            self._token, self._expires = refresh(
-                saved["client"], saved["refresh_token"], self.secrets,
-                f"Google account {self.alias!r} ({saved.get('address', '?')})",
-                login_command(self.alias, saved))
+            try:
+                self._token, self._expires = refresh(
+                    saved["client"], saved["refresh_token"], self.secrets,
+                    f"Google account {self.alias!r} ({saved.get('address', '?')})",
+                    login_command(self.alias, saved))
+            except AccountError as e:      # Google refused the login (revoked, expired): log in again
+                raise AccountError(str(e), e.fix or fix(self.alias, saved, secrets_env=self.secrets)) from None
             return self._token
 
     def get(self, url: str, **params) -> dict:
@@ -488,7 +534,8 @@ class Account:
                                            f"after waiting {waited:.0f} s; try again in a minute") from None
                 if e.code == 403 and "insufficient authentication scopes" in detail.lower():
                     raise AccountError(f"Google account {self.alias!r}: its token lacks the scope this needs "
-                                       f"({detail}); the operator runs `{login_command(self.alias)}` again") from None
+                                       f"({detail}); the operator runs `{login_command(self.alias)}` again",
+                                       fix(self.alias, account(self.alias), secrets_env=self.secrets)) from None
                 raise ApiError(e.code, detail) from None
 
 

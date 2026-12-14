@@ -563,13 +563,18 @@ const document = { body, createElement:element, readyState:'loading',
 const tab = {location:{}, opener:{}, close(){this.closed=true;}};
 const window = {addEventListener(){}, open(...args){opens.push(args);return tab;}};
 const fail = {value:false};
-vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'), {document,window,navigator:{},URL,
+// Interactive refusals (fix steps): an account that cannot export, and a refused export, show their steps.
+const STALE = {kind:'google_scope', alias:'stale', address:'s@example.com', client:'stale', scope:'drive.file',
+  command:'shaft google login stale s@example.com', web:true,
+  console:'https://console.cloud.google.com/auth/scopes?project=123'};
+vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'), {document,window,navigator:{},URL,URLSearchParams,
   setTimeout(){}, clearTimeout(){}, setInterval(){},
   async fetch(url, opts) {
     requests.push({url, opts});
     const json = opts.method === 'POST'
-      ? fail.value ? {error:{message:'Export refused.'}} : {url:'https://docs.google.com/document/d/abc/edit'}
-      : {accounts:[{alias:'stale',ready:false},{alias:'work',email:'work@example.com',ready:true}]};
+      ? fail.value ? {error:{message:'Export refused.', fix: fail.fix}} : {url:'https://docs.google.com/document/d/abc/edit'}
+      : {accounts:[{alias:'stale',ready:false,why:'Exporting needs Log in again.',fix:STALE},
+                   {alias:'work',email:'work@example.com',ready:true}]};
     return {ok:!fail.value,status:fail.value?409:200,async json(){return json;}};
   },
 });
@@ -578,8 +583,20 @@ async function pick() {
   for (const fn of handlers.click)
     await fn({target:{closest:q=>q==='[data-doc-google]'?source:null},preventDefault(){}});
   const dialog = body.children.at(-1), picker = dialog.children[2];
-  assert.deepEqual(picker.children.map(button=>button.textContent), ['work · work@example.com']);
-  return {dialog, upload:()=>picker.children[0].events.click()};
+  assert.deepEqual(picker.children.map(button=>button.textContent),
+                   ['work · work@example.com',
+                    'Google account “stale” lacks drive.file. Add it in Google Cloud (Data Access), then log in again.', '']);
+  steps(picker.children[2]);
+  return {dialog, picker, upload:()=>picker.children[0].events.click()};
+}
+function steps(box) {
+  const [cloud, , login, , copy] = box.children;
+  assert.equal(cloud.textContent, 'Open Google Cloud (Data Access)');
+  assert.equal(cloud.href, STALE.console);
+  assert.equal(login.textContent, 'Log in again');
+  assert.equal(login.href, '/google/login?alias=stale&name=wisp');
+  assert.equal(copy.textContent, 'Copy command');
+  assert.equal(copy.dataset.copyText, STALE.command);
 }
 (async()=>{
   const {dialog, upload} = await pick();
@@ -600,6 +617,14 @@ async function pick() {
   await retry.upload();
   assert.equal(tab.closed, true);
   assert.equal(toast.textContent, 'Export refused.');
+  fail.value = false;
+  const third = await pick();
+  fail.value = true;
+  fail.fix = STALE;
+  toast.textContent = '';
+  await third.upload();
+  steps(third.picker.children.at(-1));
+  assert.equal(toast.textContent, '');      // the steps are shown in the dialog, not a toast
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
         result = subprocess.run([NODE, "-e", script, str(JS)], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
