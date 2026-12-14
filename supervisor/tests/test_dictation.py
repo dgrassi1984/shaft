@@ -66,3 +66,9 @@ class DictationTest(AppTest):
         self.assertEqual((first["id"], second["id"]), ("a", "b"))
         self.assertIn("error", first)
         self.assertIs(refiner.proc, proc)
+
+    def test_warm_route_starts_the_load_in_the_background(self):
+        with mock.patch.object(dictation, "warm") as warm:
+            r = self.api("/app/v1/transcribe/warm", "POST", body=b"")
+        self.assertEqual(r.status, 202, r.body)
+        warm.assert_called_once()

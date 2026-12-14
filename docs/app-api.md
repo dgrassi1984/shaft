@@ -2932,7 +2932,8 @@ into English) and optional `instance` (the instance dictated to; the instances' 
 people Listen knows by voice are given to the model as hints). Response 200 `{text, engine}`. The clip is transcribed by
 Listen's Whisper (`whisper-large-v3-turbo`, MLX) in a process kept loaded while clips come and ended after ten quiet
 minutes; nothing is kept or logged. `422 refused` for a clip it cannot take, `503 refused` when Listen is not set up
-(`shaft listen on`). Body limit 5 MB. The apps show the on-device text while the operator speaks and put this one in its
+(`shaft listen on`). Body limit 5 MB. `POST /app/v1/transcribe/warm` (no body, 202) loads the model in the background: the apps call it when
+dictation begins, so the first clip does not wait the ~4 s a cold load takes. The apps show the on-device text while the operator speaks and put this one in its
 place when it comes back, unless he has edited it meanwhile.
 
 ## Appendix A. Implementation notes

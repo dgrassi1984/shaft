@@ -1789,6 +1789,13 @@ def _transcribe(req: Request) -> Response:
     return _json(200, {"text": text, "engine": "whisper-large-v3-turbo"})
 
 
+def _transcribe_warm(req: Request) -> Response:
+    """Dictation began: load the speech model now, in the background (202)."""
+    from . import dictation
+    dictation.warm()
+    return _json(202, {"warming": True})
+
+
 # -- approvals --------------------------------------------------------------------------------------------------------
 
 def _approvals(req: Request) -> Response:
@@ -3233,6 +3240,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/screen/work", {"GET": _screen_work}),
     (r"/screen/answer", {"POST": _screen_answer}),
     (r"/transcribe", {"POST": _transcribe}),
+    (r"/transcribe/warm", {"POST": _transcribe_warm}),
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
     (r"/contacts", {"GET": _contacts}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages", {"GET": _contact_messages}),

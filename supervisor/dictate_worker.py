@@ -34,11 +34,18 @@ def main() -> int:
         try:
             request = json.loads(line)
             import mlx_whisper
-            import soundfile
             if not loaded:
                 import mlx.core as mx
                 mx.set_cache_limit(CACHE_BYTES)
                 loaded = True
+            if request.get("warm"):              # dictation began: load the model now, while the operator speaks
+                import numpy
+                mlx_whisper.transcribe(numpy.zeros(16000, dtype="float32"), path_or_hf_repo=ASR, language="en",
+                                       verbose=None)
+                sys.stdout.write(json.dumps({"id": request.get("id"), "warm": True}) + "\n")
+                sys.stdout.flush()
+                continue
+            import soundfile
             samples, _ = soundfile.read(request["wav"], dtype="float32")
             result = mlx_whisper.transcribe(samples, path_or_hf_repo=ASR, language=request["language"],
                                             initial_prompt=request.get("prompt") or None, verbose=None,

@@ -105,6 +105,17 @@ def check_clip(data: bytes) -> None:
         raise Refused(f"The clip must last between 0.2 and {MAX_SECONDS} seconds.")
 
 
+def warm() -> None:
+    """Load the model now (a dictation just began), so its clip is answered in a fraction of a second, not after the
+    four seconds a cold load takes. Runs in the background; a failure only means the clip waits for the load."""
+    def run():
+        try:
+            _refiner.ask({"id": secrets.token_hex(8), "warm": True})
+        except (Refused, OSError, ValueError) as e:
+            log(f"dictation: warm-up did not run ({e})")
+    threading.Thread(target=run, daemon=True).start()
+
+
 def transcribe(data: bytes, language: str, instance: str = "") -> str:
     """The clip's text as Whisper hears it here, in `language` (it or en). Raises Refused."""
     if language not in LANGUAGES:
