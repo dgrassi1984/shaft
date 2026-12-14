@@ -4073,13 +4073,19 @@
     job.shell.contentWindow.postMessage({ shaft: "print", html: job.html, title: job.title }, "*");
     delete job.html;
   }
-  function printArtifact(stage) {
+  function printArtifact(stage, { pdf = false } = {}) {
     const frame = stage?.querySelector("iframe.artifact:not([hidden])");
     if (!frame) return false;
     if (artifactPrint && !artifactPrint.sent) return true;
     if (artifactPrint) endArtifactPrint();
     const status = stage.querySelector("[data-print-status]");
+    const pdfStatus = stage.querySelector("[data-pdf-status]");
     status.hidden = true;
+    pdfStatus.hidden = true;
+    if (pdf) {
+      pdfStatus.textContent = "In the print window, choose Save as PDF.";
+      pdfStatus.hidden = false;
+    }
     if (frame.dataset.artKind === "deck") {
       postDeck(frame, "export", { kind: "pdf", to: "save" });
       return true;
@@ -4101,6 +4107,7 @@
     document.body.append(shell);
     job.timer = setTimeout(() => {
       endArtifactPrint();
+      pdfStatus.hidden = true;
       status.textContent = "Could not print this artifact. Reload the page and try again.";
       status.hidden = false;
     }, 5000);
@@ -4130,6 +4137,8 @@
   document.addEventListener("click", ev => {
     const button = ev.target.closest?.("[data-print-artifact]");
     if (button) printArtifact(button.closest(".artstage"));
+    const pdfButton = ev.target.closest?.("[data-pdf-artifact]");
+    if (pdfButton) printArtifact(pdfButton.closest(".artstage"), { pdf: true });
   });
   document.addEventListener("keydown", ev => {
     if (ev.key?.toLowerCase() !== "p" || ev.metaKey === ev.ctrlKey || ev.altKey || ev.shiftKey ||

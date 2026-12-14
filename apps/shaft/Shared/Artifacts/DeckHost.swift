@@ -249,6 +249,24 @@ final class DeckHost {
         }
     }
 
+    /// Download PDF: what Print… would print, as a PDF file `saver` saves where the operator picks.
+    private(set) var makingPDF = false
+
+    func downloadPDF(_ saver: DocumentSaver) {
+        guard canPrint, !makingPDF else { return }
+        makingPDF = true
+        Task {
+            defer { makingPDF = false }
+            do {
+                guard let printer else { throw ArtifactPrintError.unavailable }
+                let file = try await printer.artifactPDF()
+                saver.save(file.data, name: file.name)
+            } catch {
+                saver.problem = String(localized: "Could not make the PDF: \(error.localizedDescription)", table: "Deck")
+            }
+        }
+    }
+
     func leave(_ action: @escaping () -> Void) {
         guard !leaving, pendingExit == nil else { return }
         guard let bridge else { action(); return }
@@ -337,6 +355,19 @@ struct ArtifactPrintButton: View {
             Label { Text("Print…", tableName: "Deck") } icon: { Image(systemName: "printer") }
         }
         .disabled(!loaded || !deck.canPrint)
+    }
+}
+
+struct ArtifactPDFButton: View {
+    let deck: DeckHost
+    let loaded: Bool
+    let saver: DocumentSaver
+
+    var body: some View {
+        Button { deck.downloadPDF(saver) } label: {
+            Label { Text("Download PDF…", tableName: "Deck") } icon: { Image(systemName: "arrow.down.doc") }
+        }
+        .disabled(!loaded || !deck.canPrint || deck.makingPDF)
     }
 }
 

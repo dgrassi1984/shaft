@@ -143,6 +143,7 @@ Drive by the supervisor with Google's conversion. The web host asks the operator
 the upload, even when only one is available. PDF prints one slide per page. PowerPoint, Google Slides, PDF and HTML
 leave skipped slides out. PNG exports the slide shown, including a skipped slide when it is open in the editor.
 **Print** in the web artifact bar uses the same PDF export.
+On the web, choose **Save as PDF** in the print window opened by **Download PDF**, while the native apps write the PDF directly.
 
 ## Naming an object
 

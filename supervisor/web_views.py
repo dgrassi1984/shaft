@@ -224,8 +224,10 @@ def _artifact_stage(name: str, frame: Html, chosen: str, drawer: bool = False) -
         button = h('{full}<a class="button" data-html-download href="/i/{n}/artifact?a={s}&amp;download=1" '
                    'download="{s}.html">Download</a>', n=q(name), s=q(chosen), full=fullscreen)
     return h('<div class="artstage" id="artstage"{attrs}><div class="artbar">{button}'
-             '<button type="button" data-print-artifact>Print</button></div>'
+             '<button type="button" data-print-artifact>Print</button>'
+             '<button type="button" data-pdf-artifact>Download PDF</button></div>'
              '<p class="bad" role="status" data-print-status hidden></p>'
+             '<p role="status" data-pdf-status hidden></p>'
              '<p class="bad" role="status" data-deck-status hidden></p>'
              '<p class="bad" role="status" data-deck-notes-status hidden></p>'
              '<p role="status" data-deck-export-status hidden></p>{frame}</div>',

@@ -89,7 +89,9 @@ class DrawerChromeTest(PagesTest):
             with mock.patch("supervisor.artifacts.listing", return_value=[shown]):
                 for path in ("/i/wisp/artifacts?a=board", "/fragment/docs/wisp?art=board"):
                     self.has(path, '<button type="button" data-print-artifact>Print</button>',
-                             'role="status" data-print-status hidden')
+                             '<button type="button" data-pdf-artifact>Download PDF</button>',
+                             'role="status" data-print-status hidden',
+                             '<p role="status" data-pdf-status hidden></p>')
 
     def test_drawer_read_errors_are_plain_and_logged_with_details(self):
         with mock.patch("supervisor.docs.listing", side_effect=OSError("document detail")), \

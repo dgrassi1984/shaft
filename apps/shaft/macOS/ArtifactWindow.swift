@@ -61,7 +61,8 @@ struct ArtifactWindow: View {
             }
         }
         .navigationTitle(title)
-        .menuArtifact(deck, printable: artifacts.open?.slug == ref.slug && !presenting, zoom: artifacts.zoomPage(ref.slug))
+        .menuArtifact(deck, printable: artifacts.open?.slug == ref.slug && !presenting, saver: saver,
+                      zoom: artifacts.zoomPage(ref.slug))
         .background(WindowReader { found in
             guard let found, window !== found else { return }
             window = found
@@ -79,6 +80,10 @@ struct ArtifactWindow: View {
                 ToolbarItem(placement: .primaryAction) {
                     ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == ref.slug)
                         .help(Text("Print…", tableName: "Deck"))
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == ref.slug, saver: saver)
+                        .help(Text("Download PDF…", tableName: "Deck"))
                 }
                 if let page = artifacts.zoomPage(ref.slug) {
                     ToolbarItem(placement: .primaryAction) {

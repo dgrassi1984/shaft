@@ -30,7 +30,7 @@ class Channel {
 function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], archived = false, overrides = {}) {
   const receive = {}, events = {}, posted = [], requests = [], opens = [], comments = [], revealed = [];
   const status = { hidden: true }, notesStatus = { hidden: true }, storage = new Map(), confirmations = [];
-  const printStatus = { hidden: true }, printPosted = [];
+  const printStatus = { hidden: true }, pdfStatus = { hidden: true }, printPosted = [];
   const dialogs = [], downloads = [], previews = [], blobs = [], regions = new Map(), timers = new Map();
   const replaced = [], navigated = [];
   function node(tag) {
@@ -66,7 +66,8 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
     querySelectorAll: q => q === selector ? [frame] : [] };
   const stage = { ...node("div"), classList: classList(),
     querySelector: q => ({ [selector]: frame, "iframe.artifact:not([hidden])": frame,
-      "[data-deck-status]": status, "[data-deck-notes-status]": notesStatus, "[data-print-status]": printStatus })[q] || null };
+      "[data-deck-status]": status, "[data-deck-notes-status]": notesStatus,
+      "[data-print-status]": printStatus, "[data-pdf-status]": pdfStatus })[q] || null };
   const src = "/i/example/artifact?a=board" + (overrides.plain ? "&v=v1" : "&kind=deck");
   const frame = {
     ...node("iframe"), title: "Quarterly review", _artifactLoaded: true,
@@ -150,8 +151,9 @@ function page(path = "/i/example/chat?art=board", drawer = true, accounts = [], 
   return {
     frame, view, status, notesStatus, posted, requests, opens, comments, revealed, confirmations, storage, window,
     dialogs, previews, downloads, blobs, toast, chip, chipLabel, stage, replaced, navigated,
-    document, printStatus, printPosted,
+    document, printStatus, pdfStatus, printPosted,
     printClick() { this.drawerClick("[data-print-artifact]", { closest: () => stage }); },
+    pdfClick() { this.drawerClick("[data-pdf-artifact]", { closest: () => stage }); },
     printKey(fields = {metaKey: true}) {
       const ev = {key: "p", metaKey: false, ctrlKey: false, target: {closest: () => null},
         preventDefault() { this.defaultPrevented = true; }, ...fields};
@@ -269,12 +271,33 @@ assert.equal(shell.isConnected, true);
 p.printMessage({shaft: "printed"}, shell.contentWindow);
 assert.equal(shell.isConnected, false);
 assert.equal(p.document.title, "Artifacts");
-p.printClick();
+p.pdfClick();
 p.printTimeout();
 assert.equal(p.document.body.children.at(-1).isConnected, false);
+assert.equal(p.pdfStatus.hidden, true);
 assert.equal(p.printStatus.hidden, false);
 assert.equal(p.printStatus.textContent, "Could not print this artifact. Reload the page and try again.");
 assert.equal(p.printKey(), undefined);
+""")
+
+    def test_page_download_pdf_uses_print_shell_with_hint_and_artifact_title(self):
+        self.run_host(r"""
+const p = page(undefined, true, [], false, {plain: true});
+p.pdfClick();
+assert.deepEqual(p.posted, [{shaft: "print"}]);
+assert.equal(p.pdfStatus.hidden, false);
+assert.equal(p.pdfStatus.textContent, "In the print window, choose Save as PDF.");
+const [shell] = p.document.body.children;
+assert.equal(shell.src, "https://shaft.test/i/example/artifact?print=1");
+const snapshot = {shaft: "print", html: "<html><body>Board</body></html>"};
+shell.fire("load");
+p.printMessage(snapshot);
+assert.deepEqual(p.printPosted, [{...snapshot, title: "Quarterly review"}]);
+assert.equal(p.document.title, "Quarterly review");
+p.printMessage({shaft: "printed"}, shell.contentWindow);
+assert.equal(p.document.title, "Artifacts");
+p.printClick();
+assert.equal(p.pdfStatus.hidden, true);
 """)
 
     def test_print_key_message_requires_a_shown_page_frame_and_user_activation(self):
@@ -319,6 +342,20 @@ assert.equal(tab.printKey(), true);
 assert.equal(tab.printKey({ctrlKey: true}), true);
 assert.deepEqual(tab.posted, [pdf, pdf]);
 assert.equal(tab.document.body.children.length, 0);
+""")
+
+    def test_deck_download_pdf_uses_deck_export_with_hint(self):
+        self.run_host(r"""
+const drawer = page();
+drawer.pdfClick();
+const pdf = {shaft: "deck", type: "export", kind: "pdf", to: "save"};
+assert.deepEqual(drawer.posted, [pdf]);
+assert.equal(drawer.document.body.children.length, 0);
+assert.equal(drawer.pdfStatus.hidden, false);
+assert.equal(drawer.pdfStatus.textContent, "In the print window, choose Save as PDF.");
+drawer.printClick();
+assert.deepEqual(drawer.posted, [pdf, pdf]);
+assert.equal(drawer.pdfStatus.hidden, true);
 """)
 
     def test_morph_does_not_move_a_kept_stage_after_replacing_its_predecessor(self):
