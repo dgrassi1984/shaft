@@ -2924,6 +2924,17 @@ granted is described in the note itself, since the instance cannot read it. `mut
 series only (a single event is `400 bad_request`); the threads already open stay. An event or calendar no longer
 there is `404 not_found`; an account that cannot be read is `409 refused` with its `fix`.
 
+## 28. Dictation refined on the server Mac
+
+`POST /app/v1/transcribe`, paired-device bearer: multipart with one WAV file part (16 kHz, mono, 16-bit, 0.2 to 120
+seconds), `language` (`it` or `en`, always given: Whisper left to detect it turns an Italian sentence with English words
+into English) and optional `instance` (the instance dictated to; the instances' names, Listen's vocabulary and the
+people Listen knows by voice are given to the model as hints). Response 200 `{text, engine}`. The clip is transcribed by
+Listen's Whisper (`whisper-large-v3-turbo`, MLX) in a process kept loaded while clips come and ended after ten quiet
+minutes; nothing is kept or logged. `422 refused` for a clip it cannot take, `503 refused` when Listen is not set up
+(`shaft listen on`). Body limit 5 MB. The apps show the on-device text while the operator speaks and put this one in its
+place when it comes back, unless he has edited it meanwhile.
+
 ## Appendix A. Implementation notes
 
 These Python server refactor notes describe internal implementation, not additional wire fields.

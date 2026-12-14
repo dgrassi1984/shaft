@@ -1,0 +1,121 @@
+"""Better dictation: a clip the apps dictated is transcribed again here, by Listen's Whisper on this Mac, with the
+operator's own words as hints (POST /app/v1/transcribe). The apps show Apple's on-device text while he speaks and put
+this one in its place when it comes back; nothing leaves this Mac, and neither the audio nor the text is kept or logged.
+
+One refiner process (dictate_worker.py, `.venv-listen`'s Python) is started on the first clip and kept while clips
+come; it ends by itself after a quiet while. Clips take turns: a dictation is a few seconds of audio.
+"""
+from __future__ import annotations
+
+import json
+import secrets
+import subprocess
+import tempfile
+import threading
+import wave
+from pathlib import Path
+
+from .core import PROJECT, knob, log
+
+MAX_SECONDS = 120
+TIMEOUT_S, _ = knob(
+    "SHAFT_DICTATION_TIMEOUT_S", "60", lambda v: max(5, int(v)), "seconds a dictated clip may take to be transcribed "
+    "again on this Mac (the first one loads the model) before the app keeps its own text",
+    group="Meetings", services=("web",))
+LANGUAGES = {"it": "it", "en": "en"}
+
+NOT_SET_UP = "Dictation is refined by Listen's speech model, and Listen is not set up on this Mac (shaft listen on)."
+
+
+class Refused(ValueError):
+    """A clip that cannot be transcribed here: the app keeps its own text."""
+
+
+class _Refiner:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.proc: subprocess.Popen | None = None
+
+    def python(self) -> Path:
+        path = PROJECT / ".venv-listen" / "bin" / "python"
+        if not path.is_file():
+            raise Refused(NOT_SET_UP)
+        return path
+
+    def ask(self, request: dict) -> dict:
+        with self.lock:                          # clips take turns: one model, one process
+            for attempt in (1, 2):               # a process that ended while idle is started again once
+                if self.proc is None or self.proc.poll() is not None:
+                    self.proc = subprocess.Popen(
+                        [str(self.python()), "-E", "-s", "-m", "supervisor.dictate_worker"], cwd=PROJECT,
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                try:
+                    self.proc.stdin.write(json.dumps(request) + "\n")
+                    self.proc.stdin.flush()
+                    line = _readline(self.proc, TIMEOUT_S)
+                except (BrokenPipeError, OSError):
+                    line = ""
+                if line:
+                    return json.loads(line)
+                self.stop()
+                if attempt == 2:
+                    raise Refused("The speech model did not answer in time.")
+        raise AssertionError("unreachable")
+
+    def stop(self) -> None:
+        if self.proc is not None:
+            self.proc.kill()
+            self.proc.wait()
+            self.proc = None
+
+
+def _readline(proc: subprocess.Popen, timeout: float) -> str:
+    """One line from the process, or "" when it ended or took longer than `timeout`."""
+    out: list[str] = []
+    reader = threading.Thread(target=lambda: out.append(proc.stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(timeout)
+    return out[0] if out else ""
+
+
+_refiner = _Refiner()
+
+
+def hints(instance: str = "") -> str:
+    """The words Whisper is prompted with: Listen's vocabulary, the people it knows by voice and the instances' names
+    (the one dictated to last, so it is kept when the hints are cut)."""
+    from . import listen_worker
+    from .core import instance_names
+    names = [n for n in instance_names() if n != instance] + ([instance] if instance else [])
+    return listen_worker.hints(people=[n.capitalize() for n in names])
+
+
+def check_clip(data: bytes) -> None:
+    """A clip is 16 kHz mono 16-bit WAV, at most MAX_SECONDS: what the apps record. Anything else is refused."""
+    import io
+    try:
+        with wave.open(io.BytesIO(data)) as clip:
+            ok = (clip.getnchannels(), clip.getsampwidth(), clip.getframerate()) == (1, 2, 16000)
+            seconds = clip.getnframes() / 16000
+    except (wave.Error, EOFError):
+        raise Refused("The clip is not a WAV file.") from None
+    if not ok:
+        raise Refused("The clip must be 16 kHz mono 16-bit WAV.")
+    if not 0.2 <= seconds <= MAX_SECONDS:
+        raise Refused(f"The clip must last between 0.2 and {MAX_SECONDS} seconds.")
+
+
+def transcribe(data: bytes, language: str, instance: str = "") -> str:
+    """The clip's text as Whisper hears it here, in `language` (it or en). Raises Refused."""
+    if language not in LANGUAGES:
+        raise Refused("language is it or en.")
+    check_clip(data)
+    with tempfile.TemporaryDirectory(prefix="shaft-dictation-") as folder:
+        wav = Path(folder) / "clip.wav"
+        wav.write_bytes(data)
+        answer = _refiner.ask({"id": secrets.token_hex(8), "wav": str(wav), "language": LANGUAGES[language],
+                               "prompt": hints(instance)})
+    if "error" in answer:
+        log(f"dictation: the speech model failed on a clip ({answer['error']})")
+        raise Refused("The speech model could not transcribe the clip.")
+    return answer.get("text", "")
