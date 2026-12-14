@@ -47,6 +47,7 @@ def _ratings(name: str) -> list[dict]:
 
 
 def records(name: str, now: datetime | None = None, since: datetime | None = None) -> list[dict]:
+    """Return each delivery with its first link and whether any in-window link is a quote."""
     now = now or datetime.now()
     window = timedelta(hours=OUTCOME_WINDOW_H)
     rows = [r for r in pushes.records(core.SUP_DIR) if isinstance(r.get("file"), str) and r["file"]
@@ -152,6 +153,7 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
             at = end if now >= end else now
         out.append({"file": row["file"], "ts": row["ts"], "outcome": outcome,
                     "evidence": evidence, "at": at.isoformat(timespec="seconds"), "via": via,
+                    "quoted": any(link_evidence.startswith("quote:") for _, _, link_evidence, _ in links),
                     "delivery": "document" if isinstance(row.get("attachments"), list) and row["attachments"] else "message",
                     "channel": "telegram" if row.get("alert") == "telegram" else "app/web",
                     "text": bodies[row["file"]]})
@@ -247,7 +249,7 @@ def lines(name: str, now: datetime | None = None) -> list[str]:
 
 
 def offer_lines(name: str, now: datetime | None = None, weeks: int = 3) -> list[str]:
-    """Weekly reply counts for messages delivered during judged self-origin cycles."""
+    """Weekly reply counts for judged self-origin offers, counting any in-window quote."""
     now = now or datetime.now()
     self_judged = {j["episode_ts"] for j in metrics.judgments(name, core.SUP_DIR) if j.get("origin") == "self"}
     if not self_judged:
@@ -267,14 +269,14 @@ def offer_lines(name: str, now: datetime | None = None, weeks: int = 3) -> list[
     for row in records(name, now, since=now - weeks * week):
         sent = pushes._time(row["ts"])
         if any(start <= sent <= end for start, end in cycles):
-            offers.append((sent, row["outcome"], row["evidence"]))
+            kind = ("quote" if row["quoted"] else "otherwise") if row["evidence"] else row["outcome"]
+            offers.append((sent, kind))
     lines = []
     for i in range(weeks):
         end = now - i * week
         counts = dict.fromkeys(("quote", "otherwise", "no_link", "open"), 0)
-        for sent, outcome, evidence in offers:
+        for sent, kind in offers:
             if end - week < sent <= end:
-                kind = ("quote" if evidence.startswith("quote:") else "otherwise") if evidence else outcome
                 counts[kind] += 1
         lines.append(f"unprompted offers, week to {end:%m-%d} (self-origin cycles): {sum(counts.values())} — "
                      f"replied by quote {counts['quote']}, other link (reply, thumb or comment) {counts['otherwise']}, "
