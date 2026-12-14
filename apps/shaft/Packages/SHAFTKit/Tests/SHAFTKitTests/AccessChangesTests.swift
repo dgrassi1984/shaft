@@ -186,4 +186,31 @@ struct AccessChangesTests {
             "grant": "mail", "action": "revoke", "alias": alias, "all": true, "writable": true
         ]))
     }
+
+    @Test func mailWatchDecodesSelectionsAndDefaultsToEveryReadableLabel() throws {
+        let data = try DecodingTests.fixture("access")
+        let decoder = SHAFTJSON.decoder()
+        #expect(try decoder.decode(AccessResponse.self, from: data).mailWatch == [])
+        #expect(try (access().mailWatch ?? []).isEmpty)
+
+        var body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        body["mail_watch"] = [["account": alias, "label": "Receipts"]]
+        let selected = try decoder.decode(AccessResponse.self, from: JSONSerialization.data(withJSONObject: body))
+        #expect(selected.mailWatch?.map(\.account) == [alias])
+        #expect(selected.mailWatch?.map(\.label) == ["Receipts"])
+    }
+
+    @Test func mailWatchEncodesLabelChangesAndAccountReset() throws {
+        let encoder = SHAFTJSON.encoder()
+        for action in ["grant", "revoke"] {
+            let data = try encoder.encode(AccessGrant.mailWatch(alias: alias, label: "Receipts", action: action))
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+            #expect(body == NSDictionary(dictionary: [
+                "grant": "mail_watch", "action": action, "alias": alias, "what": "Receipts"
+            ]))
+        }
+        let data = try encoder.encode(AccessGrant.mailWatch(alias: alias, action: "revoke"))
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        #expect(body == NSDictionary(dictionary: ["grant": "mail_watch", "action": "revoke", "alias": alias]))
+    }
 }

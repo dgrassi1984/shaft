@@ -118,6 +118,9 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var webSearch: Bool
     public var telegram: Bool
     public var mail: [MailGrant]
+    /// Labels chosen for the mail watch: an account listed is watched under these alone, one not listed under every
+    /// label it reads. Absent before the server knew it.
+    public var mailWatch: [MailWatch]?
     public var calendar: [CalendarGrant]
     public var drive: [DriveGrant]
     public var chat: [ChatGrant]
@@ -207,6 +210,11 @@ public struct AccessResponse: Codable, Sendable, Equatable {
         public var all: Bool?
 
         public var isWholeMailbox: Bool { all == true || label == "*" }
+    }
+
+    public struct MailWatch: Codable, Sendable, Equatable {
+        public var account: String
+        public var label: String
     }
 
     public struct CalendarGrant: Codable, Sendable, Equatable {
@@ -330,6 +338,12 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     public static func mailAll(alias: String, action: String = "grant", writable: Bool = false) -> AccessGrant {
         AccessGrant(grant: "mail", action: action, alias: alias, all: true, writable: writable ? true : nil)
     }
+
+    /// Revoking without a label restores the watch to every readable label on the account.
+    public static func mailWatch(alias: String, label: String? = nil, action: String = "grant") -> AccessGrant {
+        AccessGrant(grant: "mail_watch", action: action, alias: alias, what: label)
+    }
+
     /// `calendar <n> grant <alias> <id>`, and with `writable` `grant-write` on the same calendar; with `action`
     /// `revoke`, `calendar <n> revoke` (read and write both).
     public static func calendar(alias: String, id: String, writable: Bool, action: String = "grant") -> AccessGrant {
