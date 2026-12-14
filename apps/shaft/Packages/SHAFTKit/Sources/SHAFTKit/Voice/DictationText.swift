@@ -158,3 +158,74 @@ public struct DictationSpan: Sendable, Equatable {
         return updated
     }
 }
+
+/// The dictation phase relevant to deciding whether Composer Send should wait for Whisper refinement.
+public enum DictationSendPhase: Sendable, Equatable {
+    case idle
+    case listening
+    case refining
+}
+
+/// Pure state machine for triggering Composer Send while dictation is listening or refining.
+///
+/// - When refinement is off or dictation is idle, Send runs immediately (today's behaviour).
+/// - When dictation is listening and refinement is enabled, Send stops dictation with refinement and waits.
+/// - When dictation is already refining and refinement is enabled, Send waits for the in-flight refinement.
+/// - Duplicate Send triggers while waiting are ignored.
+/// - When refinement finishes or times out, Send fires once with the requested mode.
+public struct PendingDictationSend: Sendable, Equatable {
+    public enum State: Sendable, Equatable {
+        case idle
+        case waiting(SendMode)
+    }
+
+    public enum Action: Sendable, Equatable {
+        case ignore
+        case sendImmediately(SendMode)
+        case stopWithRefinementAndWait(SendMode)
+        case waitForRefinement(SendMode)
+        case sendNow(SendMode)
+    }
+
+    public private(set) var state: State = .idle
+
+    public init() {}
+
+    public var isWaiting: Bool {
+        if case .waiting = state { return true }
+        return false
+    }
+
+    public mutating func requestSend(_ mode: SendMode,
+                                     dictationPhase: DictationSendPhase,
+                                     refinementEnabled: Bool) -> Action {
+        guard case .idle = state else { return .ignore }
+        guard refinementEnabled else { return .sendImmediately(mode) }
+        switch dictationPhase {
+        case .idle:
+            return .sendImmediately(mode)
+        case .listening:
+            state = .waiting(mode)
+            return .stopWithRefinementAndWait(mode)
+        case .refining:
+            state = .waiting(mode)
+            return .waitForRefinement(mode)
+        }
+    }
+
+    public mutating func refinementFinished() -> Action {
+        guard case .waiting(let mode) = state else { return .ignore }
+        state = .idle
+        return .sendNow(mode)
+    }
+
+    public mutating func timedOut() -> Action {
+        guard case .waiting(let mode) = state else { return .ignore }
+        state = .idle
+        return .sendNow(mode)
+    }
+
+    public mutating func cancel() {
+        state = .idle
+    }
+}

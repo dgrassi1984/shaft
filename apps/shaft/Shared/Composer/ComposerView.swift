@@ -36,7 +36,11 @@ struct ComposerView: View {
     @State private var probingFolder = false
     @State private var sending = false
     @State private var stopping = false
+    @State private var pendingSend = PendingDictationSend()
     @FocusState private var focusedAnswer: Int?
+
+    /// Cap on waiting for server dictation refinement when the operator presses Send (includes the 300 ms audio tail).
+    private static let sendRefinementTimeout: Duration = .seconds(4)
 
     /// The button's disc grows with the text, up to what the capsule can hold beside the field at the largest sizes.
     private var disc: CGFloat { min(scaledDisc, 48) }
@@ -55,6 +59,18 @@ struct ComposerView: View {
     private var chat: ChatStore { screen.chat }
     /// The chat's, not this view's: on the Mac it goes on while another chat is on show.
     private var dictation: FieldDictation { .of(chat) }
+    private var chatDictationPhase: DictationSendPhase {
+        switch FieldDictation.active(in: chat)?.phase {
+        case .listening: .listening
+        case .refining: .refining
+        case .idle, .starting, .downloading, nil: .idle
+        }
+    }
+    private var refiningInChat: Bool { chatDictationPhase == .refining }
+    private var refiningToSend: Bool { pendingSend.isWaiting || (sending && refiningInChat) }
+    private var canSendPendingDictation: Bool {
+        VoicePreferences.refineDictation() && (chatDictationPhase == .listening || chatDictationPhase == .refining)
+    }
     private var replying: Bool { chat.feed?.reply != nil }
     private var nextCycle: String { store.row(screen.instance)?.nextCycle ?? "" }
     private var draftText: Binding<String> {
@@ -64,7 +80,8 @@ struct ComposerView: View {
 
     /// A reply the server will not stop leaves the button as an idle Send.
     private var action: ComposerAction {
-        ComposerAction.primary(hasContent: !chat.draft.isEmpty, replying: replying && chat.content?.canStop == true)
+        ComposerAction.primary(hasContent: !chat.draft.isEmpty || canSendPendingDictation,
+                               replying: replying && chat.content?.canStop == true)
     }
 
     var body: some View {
@@ -85,7 +102,7 @@ struct ComposerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding([.horizontal, .top], Design.Space.s8)
                 }
-                if dictation.phase == .refining {
+                if refiningInChat {
                     HStack(spacing: Design.Space.s8) {
                         ProgressView().controlSize(.mini)
                         Text("Refining…")
@@ -326,23 +343,32 @@ struct ComposerView: View {
             Button {
                 send(.now)
             } label: {
-                buttonFace("arrow.up", on: !chat.draft.isEmpty)
+                if refiningToSend {
+                    refiningButtonFace
+                } else {
+                    buttonFace("arrow.up", on: !chat.draft.isEmpty)
+                }
             }
             .buttonStyle(.plain)
             #else
             Menu {
                 sendModes
             } label: {
-                buttonFace("arrow.up", on: !chat.draft.isEmpty)
+                if refiningToSend {
+                    refiningButtonFace
+                } else {
+                    buttonFace("arrow.up", on: !chat.draft.isEmpty)
+                }
             } primaryAction: {
                 send(.now)
             }
             .iconMenu()
             #endif
         }
-        .disabled(chat.draft.isEmpty || sending)
+        .disabled((chat.draft.isEmpty && !canSendPendingDictation) || sending)
         .help("Return sends · Shift-Return new line · ⌘-Return queues after the reply")
-        .accessibilityLabel(replying ? "Send now, during its reply" : "Send")
+        .accessibilityLabel(refiningToSend ? "Refining…"
+                            : replying ? "Send now, during its reply" : "Send")
         #if os(macOS)
         .accessibilityHint("Use More ways to send for Queue after reply and Next cycle")
         #else
@@ -377,6 +403,16 @@ struct ComposerView: View {
             .contentShape(Rectangle())
     }
 
+    private var refiningButtonFace: some View {
+        ProgressView()
+            .controlSize(.small)
+            .tint(Color.onAccent)
+            .frame(width: disc, height: disc)
+            .background(Color.brand, in: Circle())
+            .frame(width: control, height: control)
+            .contentShape(Rectangle())
+    }
+
     @ViewBuilder
     private var sendModes: some View {
         if replying {
@@ -400,7 +436,13 @@ struct ComposerView: View {
 
     private func send(_ mode: SendMode) {
         // A folder from Folder… still on its way into the draft goes with this message, never with the next.
-        guard !chat.draft.isEmpty, !sending, !chat.sharingFolders else { return }
+        guard !sending, !chat.sharingFolders else { return }
+        let refineEnabled = VoicePreferences.refineDictation()
+        let phase = chatDictationPhase
+        let hasPendingAudio = refineEnabled && (phase == .listening || phase == .refining)
+        guard !chat.draft.isEmpty || hasPendingAudio else { return }
+        let action = pendingSend.requestSend(mode, dictationPhase: phase, refinementEnabled: refineEnabled)
+        guard action != .ignore else { return }
         sending = true
         let looking = screen.deckLooking
         #if os(macOS)
@@ -408,11 +450,29 @@ struct ComposerView: View {
         if focusedAnswer != nil { screen.focusComposerRequest += 1 }
         #endif
         Task {
-            // What is sent is what the fields show: dictation, into the main one or a card's, stops first, its last
-            // words kept.
-            await FieldDictation.stop(in: chat)
-            await chat.send(mode: mode, looking: looking)
-            sending = false
+            defer {
+                pendingSend.cancel()
+                sending = false
+            }
+            switch action {
+            case .ignore:
+                return
+            case .sendImmediately:
+                // What is sent is what the fields show: dictation, into the main one or a card's, stops first, its last
+                // words kept.
+                await FieldDictation.stop(in: chat)
+                await chat.send(mode: mode, looking: looking)
+            case .stopWithRefinementAndWait, .waitForRefinement:
+                let completed = await FieldDictation.finishForSend(in: chat, timeout: Self.sendRefinementTimeout)
+                let next = completed ? pendingSend.refinementFinished() : pendingSend.timedOut()
+                if case .sendNow(let sendMode) = next, !chat.draft.isEmpty {
+                    await chat.send(mode: sendMode, looking: looking)
+                }
+            case .sendNow(let sendMode):
+                if !chat.draft.isEmpty {
+                    await chat.send(mode: sendMode, looking: looking)
+                }
+            }
         }
     }
 }

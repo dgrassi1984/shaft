@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CoreGraphics
 import Observation
 import SHAFTKit
@@ -27,12 +28,16 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     }
 
     var screenLocked: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["SHAFT_DEV_VOICE_FILES"]?.isEmpty == false { return false }   // as above
+        #endif
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         return session?["CGSSessionScreenIsLocked"] as? Bool == true
     }
 
-    func makeDictation(language: VoiceLanguage) async throws -> (any TranscriptSource, VoiceAudioGraph) {
-        try await VoiceSetup.makeDictation(language: language)
+    func makeDictation(language: VoiceLanguage,
+                       onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?) async throws -> (any TranscriptSource, VoiceAudioGraph) {
+        try await VoiceSetup.makeDictation(language: language, onAudio: onAudio)
     }
 
     private lazy var hud = CoworkHUD()
@@ -46,6 +51,11 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
         }
         cues.append(cue)
         if !silent { hud.show(cue, instance: instance, text: text) }   // a silent dev run shows nothing on screen
+    }
+
+    func endListening() {
+        cues.append(.ended)
+        hud.hideNow()
     }
 
     /// The confirmations given so far (a dev run's driver reads them: `cowork state`).

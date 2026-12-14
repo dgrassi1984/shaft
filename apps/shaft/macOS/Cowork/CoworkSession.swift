@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Observation
 import SHAFTKit
@@ -7,10 +8,14 @@ protocol CoworkSystem: AnyObject {
     var microphoneUser: String? { get }
     var screenLocked: Bool { get }
     var recordingMeeting: Bool { get }
-    func makeDictation(language: VoiceLanguage) async throws -> (any TranscriptSource, VoiceAudioGraph)
+    func makeDictation(language: VoiceLanguage,
+                       onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?) async throws -> (any TranscriptSource, VoiceAudioGraph)
     func playDone(onFinish: @escaping @MainActor () -> Void)
     /// A short confirmation the operator hears and sees at once: his name was heard, or his request was taken.
     func acknowledge(_ cue: CoworkCue, instance: String, text: String)
+    /// Listening for this request is over without a send (it was dropped, let go empty, or paused): the
+    /// "listening" confirmation goes at once (Daniele, 2026-12-14: "it must disappear as soon as it stops listening").
+    func endListening()
     func speak(id: String, body: String, voice: String?, language: VoiceLanguage, client: APIClient,
                waitToPlay: @escaping @MainActor () async -> Bool, onFinish: @escaping @MainActor (Bool) -> Void)
     func stopOutput()
@@ -21,6 +26,7 @@ protocol CoworkSystem: AnyObject {
 enum CoworkCue: Equatable {
     case heard   // the instance's name (or the hold key) began a request
     case sent    // the request was taken and is on its way
+    case ended   // listening stopped without a send (only the dev log records it)
 }
 
 @MainActor @Observable
@@ -119,6 +125,7 @@ final class CoworkSession {
             if !voiceReplies, playing { interruptDelivery() }
         }
     }
+    let shortcuts: CoworkShortcuts
 
     private(set) var queue = CoworkQueue()
     private(set) var answers: [Answer] = []
@@ -142,7 +149,7 @@ final class CoworkSession {
         if !draft.isEmpty {
             return .hearing(draft.split(whereSeparator: \.isWhitespace).suffix(6).joined(separator: " "))
         }
-        if sending != nil { return .sending }
+        if sending != nil || submitting != nil { return .sending }
         return .listening
     }
 
@@ -151,7 +158,7 @@ final class CoworkSession {
         case .off: "Off"
         case .listening:
             mode == .hold && !holding ? (holdPending ? "Starting microphone…"
-                                         : "Hold \(CoworkHotKeys.holdShortcut) to talk to \(spokenName)")
+                                         : "Hold \(shortcuts.holdDisplay) to talk to \(spokenName)")
             : ready ? "Listening for \(spokenName)" : "Starting microphone…"
         case .hearing(let words): "Hearing: \(words)"
         case .sending: "Sending…"
@@ -201,7 +208,24 @@ final class CoworkSession {
     private var retryAt: TimeInterval = 0
     private var retryDelay: TimeInterval = 1
 
+    private struct PendingSubmission {
+        let prefix: String?
+        let fallback: String?
+        let kind: CoworkRefinement.Kind
+        let instance: String
+        let spokenName: String
+        let language: VoiceLanguage
+        let client: APIClient
+        let transcription: Task<String?, Never>
+    }
+
+    /// Cap on waiting for server Whisper refinement of a Co-work request before falling back to Apple's text.
+    private static let refinementTimeout: Duration = .milliseconds(2500)
+    /// Small lead-in before `capture.startedAt` so the leading consonant of the instance name is not clipped.
+    private static let preRollLeadSeconds: TimeInterval = 0.3
+
     private var capture = CoworkCapture()
+    private let segmentAudio = CoworkSegmentAudio()
     private var segmentChangedAt: TimeInterval?
     private var manualDraft = CoworkManualDraft()
     private var lastHeard: TimeInterval = 0
@@ -221,6 +245,8 @@ final class CoworkSession {
     private var endTurn: Task<Void, Never>?
 
     private var threads: DailyThreads?
+    private var pendingSubmissions: [PendingSubmission] = []
+    private var submitting: Task<Void, Never>?
     private var outgoing: [Outgoing] = []
     private var sending: Task<Void, Never>?
     private var following: [String: Task<Void, Never>] = [:]
@@ -241,6 +267,7 @@ final class CoworkSession {
         language = defaults.string(forKey: "cowork.language").flatMap(VoiceLanguage.init(rawValue:)) ?? .en
         mode = defaults.string(forKey: "cowork.mode").flatMap(Mode.init(rawValue:)) ?? .auto
         voiceReplies = defaults.object(forKey: "cowork.voiceReplies") == nil || defaults.bool(forKey: "cowork.voiceReplies")
+        shortcuts = CoworkShortcuts(defaults: defaults)
         pauseUntil = defaults.object(forKey: "cowork.pauseUntil") as? Date
     }
 
@@ -293,7 +320,11 @@ final class CoworkSession {
     func sendNow() {
         guard canCapture, mode == .manual, !holding, speechInterruption == nil else { return }
         expireManualDraft(at: VoiceClock.now())
-        finishRequest(visibleDraft)
+        let prefix = manualDraft.text.isEmpty ? nil : manualDraft.text
+        let segment = addressedSegment
+        let began = capture.startedAt ?? VoiceClock.now()
+        let delivered = spokenDelivery.flatMap { $0.instance == instance ? $0.at : nil }
+        finishRequest(segment, kind: .addressed(at: began, deliveredAt: delivered), prefix: prefix)
     }
 
     func hold(_ down: Bool) {
@@ -304,15 +335,18 @@ final class CoworkSession {
         if down {
             guard canCapture, !holding else { return }
             if speechInterruption != nil { interruptDelivery() }
+            let now = VoiceClock.now()
             clear()
-            capture.discard(before: VoiceClock.now())
+            capture.discard(before: now)
+            segmentAudio.setEnabled(VoicePreferences.refineDictation(defaults: defaults))
+            segmentAudio.beginImmediate(at: now)
             holding = true
             heardCued = true
             cue(.heard, text: "")
         } else if holding {
             if mode == .manual { expireManualDraft(at: VoiceClock.now()) }
             holding = false
-            finishRequest(capture.text)
+            finishRequest(capture.text, kind: .direct)
         }
     }
 
@@ -333,7 +367,7 @@ final class CoworkSession {
                 try? await Task.sleep(for: .milliseconds(700))   // the transcriber's last words
                 guard let self else { return }
                 self.releasing = nil
-                self.finishRequest(self.capture.text)
+                self.finishRequest(self.capture.text, kind: .direct)
                 self.tick()
             }
         }
@@ -342,8 +376,11 @@ final class CoworkSession {
     private func beginHoldIfReady() {
         guard mode == .hold, holdPending, canCapture else { return }
         holdPending = false
+        let now = VoiceClock.now()
         clear()
-        capture.discard(before: VoiceClock.now())
+        capture.discard(before: now)
+        segmentAudio.setEnabled(VoicePreferences.refineDictation(defaults: defaults))
+        segmentAudio.beginImmediate(at: now)
         holding = true
         heardCued = true
         cue(.heard, text: "")
@@ -352,11 +389,15 @@ final class CoworkSession {
     func clear() {
         clearSegment()
         manualDraft = CoworkManualDraft()
+        endListeningCue()
     }
 
     private func clearSegment() {
+        // Manual keeps listening for the rest of the request: its draft goes on until it is sent or cleared.
+        if heardCued, mode != .manual || manualDraft.text.isEmpty { endListeningCue() }
         heardCued = false
         _ = capture.take()
+        segmentAudio.cancelSegment(at: VoiceClock.now())
         segmentChangedAt = nil
         endTurn?.cancel()
         endTurn = nil
@@ -395,6 +436,7 @@ final class CoworkSession {
             }
         }
         let now = VoiceClock.now()
+        segmentAudio.setEnabled(VoicePreferences.refineDictation(defaults: defaults))
         if mode == .manual { expireManualDraft(at: now) }
         if let store, enabled || devStartPending {
             if let first = store.instances.first, devStartPending || instance.isEmpty {
@@ -481,10 +523,13 @@ final class CoworkSession {
         }) else { return }
         let id = captureID
         let language = language
+        segmentAudio.reset()
+        segmentAudio.setEnabled(VoicePreferences.refineDictation(defaults: defaults))
+        let audioTap = segmentAudio.audioTap
         starting = Task { [self] in
             defer { if id == captureID { starting = nil } }
             do {
-                let (transcriber, graph) = try await system.makeDictation(language: language)
+                let (transcriber, graph) = try await system.makeDictation(language: language, onAudio: audioTap)
                 guard id == captureID, !Task.isCancelled else { graph.retireMicrophone(); return }
                 // A permission or model check may have taken longer than the poll interval.
                 updateBlockage(at: VoiceClock.now())
@@ -533,6 +578,7 @@ final class CoworkSession {
         releasing = nil
         clear()
         capture = CoworkCapture()
+        segmentAudio.reset()
         let start = starting
         starting = nil
         start?.cancel()
@@ -569,6 +615,9 @@ final class CoworkSession {
             segmentChangedAt = now
             if mode == .manual, !holding, addressedSegment != nil { manualDraft.noteAddressedWords(at: now) }
         }
+        if !holding, let began = capture.startedAt, VoicePreferences.refineDictation(defaults: defaults) {
+            segmentAudio.beginSegment(from: began - Self.preRollLeadSeconds)
+        }
         if !heardCued, holding || addressedSegment != nil {   // heard the name: say so now, not after the pause
             heardCued = true
             cue(.heard, text: holding ? "" : (addressedSegment ?? ""))
@@ -587,9 +636,23 @@ final class CoworkSession {
         }
     }
 
+    private func endListeningCue() {
+        guard flash == .heard else { return }   // a "sent" confirmation stays its moment
+        flash = nil
+        flashEnd?.cancel()
+        system.endListening()
+    }
+
     private func cue(_ kind: CoworkCue, text: String) {
         flash = kind
         flashEnd?.cancel()
+        if kind == .heard {
+            if let client, VoicePreferences.refineDictation(defaults: defaults) {
+                Task { await client.warmTranscription() }
+            }
+            system.acknowledge(kind, instance: spokenName, text: text)
+            return
+        }   // shown while heard
         flashEnd = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(kind == .sent ? 2 : 4)) } catch { return }
             self?.flash = nil
@@ -599,15 +662,17 @@ final class CoworkSession {
 
     private func finishSegment() {
         if mode == .auto {
-            finishRequest(addressedSegment)
+            let began = capture.startedAt ?? VoiceClock.now()
+            let delivered = spokenDelivery.flatMap { $0.instance == instance ? $0.at : nil }
+            finishRequest(addressedSegment, kind: .addressed(at: began, deliveredAt: delivered))
             return
         }
         if let (command, remaining) = CoworkCapture.command(in: capture.text, addressedTo: instance) {
             if command == .clear {
                 clear()
             } else {
-                manualDraft.append(remaining, at: segmentChangedAt ?? VoiceClock.now())
-                finishRequest(manualDraft.text)
+                let prefix = manualDraft.text.isEmpty ? nil : manualDraft.text
+                finishRequest(remaining, kind: .manualCommand(instance: instance), prefix: prefix)
             }
         } else {
             manualDraft.append(addressedSegment, at: segmentChangedAt ?? VoiceClock.now())
@@ -615,13 +680,84 @@ final class CoworkSession {
         }
     }
 
-    private func finishRequest(_ resolved: String?) {
+    private func finishRequest(_ resolved: String?, kind: CoworkRefinement.Kind, prefix: String? = nil) {
+        let now = VoiceClock.now()
+        let refineEnabled = VoicePreferences.refineDictation(defaults: defaults)
+        let audioCapture: DictationAudioCapture? = refineEnabled ? segmentAudio.takeCapture(at: now) : nil
+        let targetInstance = instance
+        let targetSpokenName = spokenName
+        let targetLanguage = language
         clear()
-        updateBlockage(at: VoiceClock.now())
-        guard canCapture else { return }
-        guard let request = resolved?.trimmingCharacters(in: .whitespacesAndNewlines),
-              request.contains(where: { $0.isLetter || $0.isNumber }),
-              let client else { return }
+        updateBlockage(at: now)
+        guard canCapture, let client else { return }
+
+        let trimmedFallback = resolved?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasFallback = trimmedFallback?.contains(where: { $0.isLetter || $0.isNumber }) == true
+        let hasPrefix = prefix?.contains(where: { $0.isLetter || $0.isNumber }) == true
+        let shouldTranscribe: Bool
+        switch kind {
+        case .direct:
+            shouldTranscribe = audioCapture != nil
+        case .addressed, .manualCommand:
+            shouldTranscribe = audioCapture != nil && hasFallback
+        }
+        guard shouldTranscribe || hasFallback || hasPrefix else { return }
+
+        if shouldTranscribe, let audioCapture {
+            let task = Task<String?, Never> {
+                await Self.transcribeWithTimeout(
+                    client: client, capture: audioCapture, language: targetLanguage,
+                    instance: targetInstance, timeout: Self.refinementTimeout
+                )
+            }
+            pendingSubmissions.append(PendingSubmission(
+                prefix: prefix, fallback: resolved, kind: kind,
+                instance: targetInstance, spokenName: targetSpokenName,
+                language: targetLanguage, client: client, transcription: task
+            ))
+            drainSubmissions()
+            return
+        }
+
+        if pendingSubmissions.isEmpty {
+            let addressing = CoworkAddressing(names: [targetInstance, targetSpokenName])
+            let segment = CoworkRefinement.resolve(whisper: nil, fallback: resolved, kind: kind, addressing: addressing)
+            guard let request = CoworkRefinement.combine(prefix: prefix, segment: segment) else { return }
+            enqueueRequest(request, instance: targetInstance, language: targetLanguage, client: client)
+        } else {
+            let task = Task<String?, Never> { nil }
+            pendingSubmissions.append(PendingSubmission(
+                prefix: prefix, fallback: resolved, kind: kind,
+                instance: targetInstance, spokenName: targetSpokenName,
+                language: targetLanguage, client: client, transcription: task
+            ))
+            drainSubmissions()
+        }
+    }
+
+    private func drainSubmissions() {
+        guard submitting == nil else { return }
+        submitting = Task { [weak self] in
+            while !Task.isCancelled, let self, !self.pendingSubmissions.isEmpty {
+                let item = self.pendingSubmissions.removeFirst()
+                let transcription = item.transcription
+                let whisper = await withTaskCancellationHandler {
+                    await transcription.value
+                } onCancel: {
+                    transcription.cancel()
+                }
+                guard !Task.isCancelled, self.client === item.client else { continue }
+                let addressing = CoworkAddressing(names: [item.instance, item.spokenName])
+                let segment = CoworkRefinement.resolve(whisper: whisper, fallback: item.fallback,
+                                                       kind: item.kind, addressing: addressing)
+                guard let request = CoworkRefinement.combine(prefix: item.prefix, segment: segment) else { continue }
+                self.enqueueRequest(request, instance: item.instance, language: item.language, client: item.client)
+            }
+            if !Task.isCancelled, let self { self.submitting = nil }
+        }
+    }
+
+    private func enqueueRequest(_ request: String, instance: String, language: VoiceLanguage, client: APIClient) {
         let message = OutgoingMessage(text: request, mode: .queue, voice: true)
         cue(.sent, text: request)
         queue.enqueue(message, created: VoiceClock.now())
@@ -633,6 +769,26 @@ final class CoworkSession {
                 }
                 if !Task.isCancelled { sending = nil }
             }
+        }
+    }
+
+    private nonisolated static func transcribeWithTimeout(
+        client: APIClient, capture: DictationAudioCapture, language: VoiceLanguage,
+        instance: String, timeout: Duration
+    ) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                guard let wav = capture.finish() else { return nil }
+                guard !Task.isCancelled else { return nil }
+                return try? await client.transcribe(clip: wav, language: language, instance: instance)
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            let result = await group.next() ?? nil
+            group.cancelAll()
+            return result
         }
     }
 
@@ -799,7 +955,11 @@ final class CoworkSession {
         preparingVoice = nil
         voicePreparedFor = nil
         if playing || playingCue {
-            if speechInterruption != nil { capture.discard(before: VoiceClock.now()) }
+            if speechInterruption != nil {
+                let now = VoiceClock.now()
+                capture.discard(before: now)
+                segmentAudio.discard(before: now)
+            }
             speechInterruption = nil
             playing = false
             playingCue = false
@@ -819,6 +979,7 @@ final class CoworkSession {
         if CoworkDeliveryRoute.opensFollowUp(delivery.kind, spoken: spoken) {
             let now = VoiceClock.now()
             capture.discard(before: now)
+            segmentAudio.discard(before: now)
             spokenDelivery = (delivery.target.instance, now)
         }
         let line = Self.line(delivery.body)
@@ -830,6 +991,10 @@ final class CoworkSession {
     private func resetConnection() {
         restartCapture()
         interruptDelivery()
+        submitting?.cancel()
+        submitting = nil
+        for item in pendingSubmissions { item.transcription.cancel() }
+        pendingSubmissions.removeAll()
         sending?.cancel()
         sending = nil
         for job in following.values { job.cancel() }

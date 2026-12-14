@@ -1,3 +1,5 @@
+import AppKit
+import Observation
 import SHAFTKit
 import SwiftUI
 
@@ -14,8 +16,8 @@ struct CoworkMenuItems: View {
 
     var body: some View {
         Section("Co-work") {
-            Button(session.enabled ? "Turn Off Co-work   \(CoworkHotKeys.toggleShortcut)"
-                                   : "Turn On Co-work   \(CoworkHotKeys.toggleShortcut)") { session.toggle() }
+            Button(session.enabled ? "Turn Off Co-work   \(session.shortcuts.toggleDisplay)"
+                                   : "Turn On Co-work   \(session.shortcuts.toggleDisplay)") { session.toggle() }
             Text(session.status)
             if !queue.isEmpty {
                 Menu("Queue") {
@@ -68,6 +70,7 @@ struct CoworkSettingsPane: View {
     @Bindable var session: CoworkSession
     let store: InstancesStore
     @Environment(AppModel.self) private var model
+    @State private var recorder = CoworkShortcutRecorder()
 
     private var name: String { VoiceSetup.spokenName(session.instance.isEmpty ? "your instance" : session.instance) }
 
@@ -93,8 +96,8 @@ struct CoworkSettingsPane: View {
                 Text(session.mode == .auto
                      ? "Say \(name) and speak: the request is sent when you pause."
                      : session.mode == .manual
-                     ? "Say \(name) and speak as long as you like, pauses included: the request is sent when you press \(CoworkHotKeys.sendShortcut) or say \"\(name), go\" (\"\(name), vai\")."
-                     : "The microphone stays off. Hold \(CoworkHotKeys.holdShortcut), wait for the sound, speak, and let go: what you said is sent, no name needed.")
+                     ? "Say \(name) and speak as long as you like, pauses included: the request is sent when you press \(session.shortcuts.sendDisplay) or say \"\(name), go\" (\"\(name), vai\")."
+                     : "The microphone stays off. Hold \(session.shortcuts.holdDisplay), wait for the sound, speak, and let go: what you said is sent, no name needed.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
                 Toggle("Voice Replies", isOn: $session.voiceReplies)
                 NotificationPermissionRow(model: model)
@@ -105,19 +108,146 @@ struct CoworkSettingsPane: View {
                     .font(.footnote).foregroundStyle(Color.textSecondary)
             }
             Section {
-                LabeledContent("Toggle Co-work", value: CoworkHotKeys.toggleShortcut)
-                LabeledContent("Hold to Talk", value: CoworkHotKeys.holdShortcut)
-                LabeledContent("Send Now in Manual Mode", value: CoworkHotKeys.sendShortcut)
-                LabeledContent("Clear Manual Request in SHAFT", value: "Esc")
+                ForEach(CoworkShortcutAction.allCases) { action in
+                    VStack(alignment: .leading, spacing: Design.Space.s4) {
+                        LabeledContent(action.title) {
+                            CoworkShortcutRecorderButton(
+                                label: session.shortcuts.displayString(for: action),
+                                isRecording: session.shortcuts.recordingAction == action
+                            ) {
+                                recorder.toggle(action, shortcuts: session.shortcuts)
+                            }
+                        }
+                        if let message = recorder.validationErrors[action] ?? session.shortcuts.registrationErrors[action] {
+                            Text(message)
+                                .font(.footnote)
+                                .foregroundStyle(Color.danger)
+                        }
+                    }
+                }
+                LabeledContent("Clear Manual Request in SHAFT") {
+                    HStack(spacing: Design.Space.s8) {
+                        Text("Fixed")
+                            .font(.footnote)
+                            .foregroundStyle(Color.textSecondary)
+                        Text("Esc")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                }
+                Button("Restore Defaults") {
+                    recorder.stop(shortcuts: session.shortcuts)
+                    recorder.validationErrors.removeAll()
+                    session.shortcuts.restoreDefaults()
+                }
+                .disabled(session.shortcuts.isDefault)
             } header: {
                 Text("Shortcuts")
             } footer: {
-                Text("Hold to Talk works in both modes and never needs the name: what you say while you hold it is sent when you let go. A short sound and a note at the top of the screen confirm when \(name) hears its name and when your request is sent.")
+                Text("Click a shortcut to change it; press Esc to cancel. Hold to Talk works in every mode and never needs the name: what you say while you hold it is sent when you let go. A short sound and a note at the top of the screen confirm when \(name) hears its name and when your request is sent.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
             }
         }
         .settingsForm()
         .task { if store.instances.isEmpty { await store.refresh() } }
+        .onDisappear { recorder.stop(shortcuts: session.shortcuts) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            recorder.stop(shortcuts: session.shortcuts)
+        }
+    }
+}
+
+private struct CoworkShortcutRecorderButton: View {
+    let label: String
+    let isRecording: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(isRecording ? "Type shortcut…" : label)
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(isRecording ? Color.brand : Color.textPrimary)
+                .padding(.horizontal, Design.Space.s12)
+                .padding(.vertical, Design.Space.s4)
+                .background(Color.elevated, in: RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Design.Radius.pill, style: .continuous)
+                        .strokeBorder(isRecording ? Color.brand : Color.hairline)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isRecording ? "Type shortcut" : label)
+        .accessibilityHint(isRecording ? "Press the new shortcut, or Escape to cancel." : "Click to change shortcut.")
+    }
+}
+
+@MainActor @Observable
+private final class CoworkShortcutRecorder {
+    var validationErrors: [CoworkShortcutAction: String] = [:]
+    @ObservationIgnored nonisolated(unsafe) private var monitor: Any?
+
+    deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    func toggle(_ action: CoworkShortcutAction, shortcuts: CoworkShortcuts) {
+        if shortcuts.recordingAction == action {
+            stop(shortcuts: shortcuts)
+            return
+        }
+        if let previous = shortcuts.recordingAction {
+            validationErrors.removeValue(forKey: previous)
+        }
+        validationErrors.removeValue(forKey: action)
+        shortcuts.recordingAction = action
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak shortcuts] event in
+            nonisolated(unsafe) let keyEvent = event
+            let taken = MainActor.assumeIsolated { () -> Bool in
+                guard let self, let shortcuts else { return false }
+                return self.handle(keyEvent, shortcuts: shortcuts)
+            }
+            return taken ? nil : event
+        }
+    }
+
+    func stop(shortcuts: CoworkShortcuts) {
+        if let action = shortcuts.recordingAction {
+            validationErrors.removeValue(forKey: action)
+        }
+        shortcuts.recordingAction = nil
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    private func handle(_ event: NSEvent, shortcuts: CoworkShortcuts) -> Bool {
+        guard let action = shortcuts.recordingAction else { return false }
+        if event.isARepeat { return true }
+        let keyCode = UInt32(event.keyCode)
+        let modifiers = Self.carbonModifiers(from: event.modifierFlags)
+        if keyCode == CoworkShortcut.escapeKeyCode && modifiers == 0 {
+            stop(shortcuts: shortcuts)
+            return true
+        }
+        let candidate = CoworkShortcut(keyCode: keyCode, modifiers: modifiers)
+        if let error = shortcuts.update(candidate, for: action) {
+            validationErrors[action] = error.message
+            return true
+        }
+        validationErrors.removeValue(forKey: action)
+        stop(shortcuts: shortcuts)
+        return true
+    }
+
+    private static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
+        var mask: UInt32 = 0
+        if flags.contains(.control) { mask |= CoworkShortcut.control }
+        if flags.contains(.option) { mask |= CoworkShortcut.option }
+        if flags.contains(.shift) { mask |= CoworkShortcut.shift }
+        if flags.contains(.command) { mask |= CoworkShortcut.command }
+        return mask
     }
 }
 

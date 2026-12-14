@@ -328,4 +328,67 @@ struct DictationRefinementTests {
         await server.client.warmTranscription()
         #expect(server.requests.count == 3)
     }
+
+    // MARK: - PendingDictationSend (Composer Send while dictating or refining)
+
+    @Test func pendingSendWaitsWhileListeningAppliesRefinedTextThenSendsOnce() throws {
+        var span = makeSpan(base: "", heard: "ricordami domani")
+        var pending = PendingDictationSend()
+
+        #expect(!pending.isWaiting)
+        #expect(pending.requestSend(.now, dictationPhase: .listening, refinementEnabled: true)
+                == .stopWithRefinementAndWait(.now))
+        #expect(pending.isWaiting)
+
+        // Duplicate send presses while waiting are ignored.
+        #expect(pending.requestSend(.now, dictationPhase: .refining, refinementEnabled: true) == .ignore)
+        #expect(pending.requestSend(.queue, dictationPhase: .refining, refinementEnabled: true) == .ignore)
+
+        // Server returns the full phrase including the trailing words Apple missed.
+        let applied = span.span.apply(refined: "Ricordami domani alle nove.", to: span.text)
+        let refined = try #require(applied)
+        #expect(refined == "Ricordami domani alle nove.")
+
+        #expect(pending.refinementFinished() == .sendNow(.now))
+        #expect(!pending.isWaiting)
+        // Late completions or timeouts never trigger a second send.
+        #expect(pending.refinementFinished() == .ignore)
+        #expect(pending.timedOut() == .ignore)
+    }
+
+    @Test func pendingSendWaitsWhileAlreadyRefiningAndPreservesSendMode() {
+        var pending = PendingDictationSend()
+        #expect(pending.requestSend(.queue, dictationPhase: .refining, refinementEnabled: true)
+                == .waitForRefinement(.queue))
+        #expect(pending.isWaiting)
+        #expect(pending.refinementFinished() == .sendNow(.queue))
+        #expect(!pending.isWaiting)
+    }
+
+    @Test func pendingSendTimesOutAndSendsCurrentTextWithoutDoubleSending() {
+        var pending = PendingDictationSend()
+        #expect(pending.requestSend(.background, dictationPhase: .listening, refinementEnabled: true)
+                == .stopWithRefinementAndWait(.background))
+        #expect(pending.isWaiting)
+
+        // Server is slow or offline: timeout sends whatever text is currently in the draft.
+        #expect(pending.timedOut() == .sendNow(.background))
+        #expect(!pending.isWaiting)
+        #expect(pending.refinementFinished() == .ignore)
+    }
+
+    @Test func pendingSendIsImmediateWhenRefinementIsOffOrDictationIsIdle() {
+        var pending = PendingDictationSend()
+        #expect(pending.requestSend(.now, dictationPhase: .listening, refinementEnabled: false)
+                == .sendImmediately(.now))
+        #expect(!pending.isWaiting)
+
+        #expect(pending.requestSend(.queue, dictationPhase: .refining, refinementEnabled: false)
+                == .sendImmediately(.queue))
+        #expect(!pending.isWaiting)
+
+        #expect(pending.requestSend(.now, dictationPhase: .idle, refinementEnabled: true)
+                == .sendImmediately(.now))
+        #expect(!pending.isWaiting)
+    }
 }

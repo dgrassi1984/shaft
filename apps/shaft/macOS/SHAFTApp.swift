@@ -276,6 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func handlesLocalShortcut(_ event: NSEvent) -> Bool {
+        if cowork.shortcuts.isRecording { return false }
         if event.charactersIgnoringModifiers == "\u{1b}", cowork.canClearManually {
             cowork.clear()
             return true
