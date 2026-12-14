@@ -1551,7 +1551,10 @@ def _overwritten(saved: dict | None, sha: str, text: str | None) -> Html:
              'current one: its changes since are lost (they are in the diff)." data-after="doc-saved"{a}>'
              '<input type="hidden" name="path" value="{p}"><input type="hidden" name="sha" value="{sha}">'
              '<textarea name="text" hidden>{yours}</textarea><button type="submit" class="small">Restore yours'
-             '</button></form></div>', n=lost["lines"], ts=lost["ts"][11:16], d=lost["diff"], i=q(saved.get("name", "")),
+             '</button></form>'
+             '<form class="act" data-post="/docs/{i}/overwritten" data-after="comment-saved"{a}>'
+             '<input type="hidden" name="path" value="{p}"><button type="submit" class="small">Ignore</button>'
+             '</form></div>', n=lost["lines"], ts=lost["ts"][11:16], d=lost["diff"], i=q(saved.get("name", "")),
              p=saved.get("path", ""), sha=sha, yours=lost["text"],
              a=post_attrs("Documents", actions.RUN_NOW_S))
 

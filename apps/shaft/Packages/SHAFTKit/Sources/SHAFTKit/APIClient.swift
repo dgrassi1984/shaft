@@ -580,6 +580,12 @@ public final class APIClient: Sendable {
                               json: Body(doc: doc, items: items, action: action, cid: cid))
     }
 
+    /// Ignore the "lines you saved were dropped" notice on a document: the chat forgets the save it compared against.
+    public func ignoreOverwritten(_ instance: String, path: String, cid: String? = nil) async throws -> SaidResponse {
+        struct Body: Encodable { let path: String; let cid: String? }
+        return try await post("/app/v1/docs/\(instance)/overwritten", json: Body(path: path, cid: cid))
+    }
+
     /// Edits the operator suggests on a document (its Suggest mode): one thread each, decided by the instance.
     public func suggestDoc(_ instance: String, path: String, sha: String, edits: [DocumentsStore.SuggestedEdit],
                            cid: String? = nil) async throws -> SuggestResponse {

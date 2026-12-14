@@ -1140,6 +1140,10 @@ One document, with its comment threads.
 | `overwritten` | object or null | lines the operator wrote that a later write of the instance dropped (the web's warning), null when none: `{lines, ts, diff, text}` — how many lines, when they saved, the unified diff of their version against now, and their whole version (Restore yours = save `text` with the current `sha`) |
 | `history` | bool | true: the server keeps versions (§10.7). Absent on an older server: show no History |
 
+`POST /app/v1/docs/{n}/overwritten` takes `{"path": "plan.md", "cid": "<conversation id>"}`.
+Omit `cid` to use Main. It returns `{"said": "ignored"}`, even if there is no saved version to dismiss.
+The next document response for that conversation has `overwritten: null`. A later operator save can trigger a new warning.
+
 A thread:
 
 | Field | Type | |

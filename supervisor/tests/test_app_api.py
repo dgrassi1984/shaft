@@ -1476,6 +1476,28 @@ class DocsTest(AppTest):
                                                                              "text/markdown; charset=utf-8"))
         self.assertIn("attachment; filename*=UTF-8''big.md", r.headers["Content-Disposition"])
 
+    def test_ignore_overwritten_until_a_later_save(self):
+        url = "/app/v1/docs/wisp"
+        path = {"path": "plan.md"}
+        self.get(url + "/save", method="POST", data={**path, "text": "first edit\n", "sha": "none"})
+        original = self.get(url + "/doc?path=plan.md")
+        self.assertIsNone(original["overwritten"])
+        sha = self.doc("plan.md", "instance edit\n")
+        notice = self.get(url + "/doc?path=plan.md")["overwritten"]
+        self.assertEqual((notice["lines"], notice["text"]), (1, "first edit\n"))
+
+        self.error(self.api(url + "/overwritten", "POST", {"path": "../x.md"}), 409, "refused")
+        self.error(self.api(url + "/overwritten", "POST", {}), 400, "bad_request")
+        for _ in range(2):
+            self.assertEqual(self.get(url + "/overwritten", method="POST", data=path), {"said": "ignored"})
+            current = self.get(url + "/doc?path=plan.md")
+            self.assertEqual((current["text"], current["sha"], current["overwritten"]), ("instance edit\n", sha, None))
+
+        self.get(url + "/save", method="POST", data={**path, "text": "second edit\n", "sha": sha})
+        self.doc("plan.md", "later instance edit\n")
+        notice = self.get(url + "/doc?path=plan.md")["overwritten"]
+        self.assertEqual((notice["lines"], notice["text"]), (1, "second edit\n"))
+
     def test_save_create_and_a_stale_save(self):
         got = self.get("/app/v1/docs/wisp/save", method="POST", data={"path": "plan", "text": "one\n", "sha": "none"})
         self.assertEqual((got["path"], got["sha"]), ("plan.md", docs.sha(b"one\n")))

@@ -906,7 +906,7 @@ def _post(req: Request, dev: str) -> Response:
         except web_chat.Refused as e:
             return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t=said))
-    if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/(save|restore|suggestion)", req.path):
+    if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/(save|restore|suggestion|overwritten)", req.path):
         if m[1] not in _names():
             return _not_found(req.path)
         login, form = (req.headers.get("tailscale-user-login") or "").lower(), req.form()
@@ -1389,8 +1389,11 @@ def _save_doc(name: str, login: str, form: dict) -> Response:
 
 
 def _document_action(name: str, login: str, action: str, form: dict) -> Response:
-    from . import doc_comments, docs
+    from . import doc_comments, docs, web_chat
     try:
+        if action == "overwritten":
+            web_chat.forget_saved_doc(name, login, docs._rel(form.get("path", "")), form.get("cid", ""))
+            return _html(200, web_pages.h("<p>ignored</p>"))
         if action == "restore":
             try:
                 vid = int(form.get("id", ""))
@@ -1408,7 +1411,7 @@ def _document_action(name: str, login: str, action: str, form: dict) -> Response
         again = action == "restore" and e.changed and e.sha != "none"
         return _html(409, web_pages.h("<p>{t}{more}</p>", t=str(e), more=": restore again to replace it, or go back to "
                                       "read it" if again else ""), {"X-Doc-Sha": e.sha} if again else {})
-    except (docs.Refused, doc_comments.Refused) as e:
+    except (docs.Refused, doc_comments.Refused, web_chat.Refused) as e:
         return _html(409, web_pages.h("<p>Refused: {t}</p>", t=str(e)))
     return _html(200, web_pages.h("<p>{t}</p>", t=said))
 
