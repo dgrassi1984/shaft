@@ -68,6 +68,8 @@ extension EnvironmentValues {
     /// one is due.
     @Entry var openReminders: (() -> Void)? = nil
     @Entry var openApprovals: (() -> Void)? = nil
+    /// Open Waiting for you: the state under an instance's name leads there while it waits on something.
+    @Entry var openWaiting: (() -> Void)? = nil
 }
 
 extension View {

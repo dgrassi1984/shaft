@@ -398,6 +398,8 @@ struct InstancesList: View {
     var settings: () -> Void
     var meetings: (() -> Void)? = nil
     var approvals: (() -> Void)? = nil
+    /// Open Waiting for you; the row shows when the server lists what the instances wait on the operator for.
+    var waiting: (() -> Void)? = nil
     var contacts: (() -> Void)? = nil
     /// Open Reminders; the row shows only when an instance may set reminders or one is active.
     var reminders: (() -> Void)? = nil
@@ -429,6 +431,13 @@ struct InstancesList: View {
 
     var body: some View {
         List(selection: $selection) {
+            if let waiting, store.waiting != nil {
+                WaitingRow(counts: store.waiting, open: waiting)
+                    .listRowInsets(SidebarMetrics.rowInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowFill(selected: place == .waiting))
+                    .accessibilityAddTraits(place == .waiting ? .isSelected : [])
+            }
             if let approvals, place == .approvals || (store.approvals?.pending ?? 0) > 0 {
                 ApprovalsRow(pending: store.approvals?.pending ?? 0, open: approvals)
                     .listRowInsets(SidebarMetrics.rowInsets)

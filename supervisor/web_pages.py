@@ -283,7 +283,7 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
         instance_state = live.get(n, {}).get("state", "idle")
         cls = state_class(instance_state)
         mark = icon("sleep", 13) if cls == "sleep" else icon("pause", 13) if cls == "paused" else Html("")
-        if instance_state == "in a conversation (waiting for you)":
+        if instance_state == "in conversation":
             cls, mark = "waiting", icon("clock", 12)
         dot = (reply_dot if state else
                h('<span class="dot st-{cls}" title="{state}" aria-hidden="true">{mark}</span>',

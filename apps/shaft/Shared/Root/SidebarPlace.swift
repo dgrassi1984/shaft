@@ -9,6 +9,7 @@ enum SidebarPlace: Hashable {
     case reminders
     case approvals
     case contacts
+    case waiting
 }
 
 /// The sidebar's Meetings row: while this device records, a red mark and the time since the recording started, so the

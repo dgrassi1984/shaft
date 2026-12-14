@@ -25,6 +25,8 @@ public final class AppModel {
     public var openReminder: String?
     /// The approval a notification tap asked for. The screen consumes it after saving the card to highlight.
     public var openApproval: String?
+    /// A question the Waiting for you list opened: its chat scrolls to it once its feed has it, then sets this to nil.
+    public var openQuestion: QuestionFocus?
     /// A Contacts notification or link asks the shell to show the contact list.
     public var openContacts = false
     /// The chat on screen while the app is in front (its thread's `cid`, `"from"`, or nil for the current chat), nil

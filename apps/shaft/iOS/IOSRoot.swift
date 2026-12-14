@@ -87,6 +87,7 @@ struct ChatsLayout: View {
         .environment(shell)
         .environment(\.chatCovered, switching || settings || place != .chat)
         .environment(\.openApprovals, { show(.approvals) })
+        .environment(\.openWaiting, { show(.waiting) })
         .onChange(of: model.openApproval) { _, approval in
             guard approval != nil else { return }
             placeAfterSwitcher = nil
@@ -143,6 +144,7 @@ struct ChatsLayout: View {
                 // a phone, not presented over it).
                 .navigationDestination(isPresented: shows(.meetings)) { meetingsScreen(.stack) }
                 .navigationDestination(isPresented: shows(.approvals)) { approvalsScreen }
+                .navigationDestination(isPresented: shows(.waiting)) { waitingScreen }
                 .navigationDestination(isPresented: shows(.contacts)) { contactsScreen }
                 .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
         }
@@ -169,6 +171,9 @@ struct ChatsLayout: View {
                     switching = false
                 }, approvals: {
                     placeAfterSwitcher = .approvals
+                    switching = false
+                }, waiting: {
+                    placeAfterSwitcher = .waiting
                     switching = false
                 }, contacts: {
                     placeAfterSwitcher = .contacts
@@ -202,6 +207,7 @@ struct ChatsLayout: View {
                           settings: { settings = true },
                           meetings: session.isDemo ? nil : { show(.meetings) },
                           approvals: { show(.approvals) },
+                          waiting: { show(.waiting) },
                           contacts: { show(.contacts) },
                           reminders: { show(.reminders) },
                           place: place,
@@ -308,6 +314,7 @@ struct ChatsLayout: View {
         case .reminders: remindersScreen
         case .approvals: approvalsScreen
         case .contacts: contactsScreen
+        case .waiting: waitingScreen
         }
     }
 
@@ -325,6 +332,12 @@ struct ChatsLayout: View {
 
     private var approvalsScreen: some View {
         ApprovalsScreen(client: store.client)
+            .environment(store)
+            .modifier(RecordingInset(recorder: recorder, place: $place))
+    }
+
+    private var waitingScreen: some View {
+        WaitingScreen(client: store.client)
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }

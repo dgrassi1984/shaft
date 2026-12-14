@@ -27,8 +27,7 @@ class BusyStateHeaderTest(unittest.TestCase):
             ("working", "busy", None),
             ("sleeping", "sleep", "If you write now, example wakes up to answer you, then goes back to sleep."),
             ("paused by you", "pause", "No cycles run until you resume example. It still answers your messages."),
-            ("in a conversation (waiting for you)", "clock", "example is waiting for your next message and "
-                                                             "answers it right away."),
+            ("in conversation", "clock", "If you write now, example continues the open conversation."),
             ("reflecting", "busy", None),
             ("talking", "busy", None),
             ("answering (API)", "busy", None),

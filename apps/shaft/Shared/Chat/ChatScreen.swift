@@ -248,6 +248,17 @@ struct ChatScreen: View {
             screen.justClosedCard = nil
             screen.updatePinnedCards(autoOpen: autoOpensPinnedCards)
         }
+        // A question opened from Waiting for you: once this chat's feed has loaded, it scrolls to it.
+        .task(id: model.openQuestion) {
+            guard let focus = model.openQuestion, focus.chat.instance == chat.instance,
+                  (focus.chat.ref ?? .from) == chat.ref else { return }
+            for _ in 0..<50 where chat.feed == nil {
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            }
+            guard model.openQuestion == focus else { return }
+            model.openQuestion = nil
+            screen.jumpToQuestion = focus.key
+        }
         .task(id: screen.justClosedCard) {
             guard let id = screen.justClosedCard else { return }
             do { try await Task.sleep(for: .seconds(6)) } catch { return }
@@ -668,6 +679,7 @@ struct ChatTitle: View {
     @State private var showNote = false
     @State private var showPendingNotes = false
     @Environment(\.openConversationSwitcher) private var switchConversations
+    @Environment(\.openWaiting) private var openWaiting
 
     var body: some View {
         let row = store.row(instance)
@@ -707,8 +719,18 @@ struct ChatTitle: View {
     private func status(_ row: InstanceRow) -> some View {
         let label = ConversationLabels.header(instance: instance, state: row.state, replying: row.replying,
                                               inThread: openMain != nil, working: row.brief?.now)
+        let waiting = store.waiting?.byInstance[instance] ?? 0
         HStack(spacing: Design.Space.s4) {
-            if let openMain {
+            if waiting > 0, let openWaiting {
+                // It waits on the operator for something: the state leads to the list of what (Waiting for you).
+                let text = "\(label) · \(ConversationLabels.waiting(waiting))"
+                Button(action: openWaiting) {
+                    Text(text).lineLimit(1).truncationMode(.middle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(text). Open Waiting for You")
+                .help("Show what \(instance) is waiting on you for")
+            } else if let openMain {
                 Button(action: openMain) {
                     // A goal is cut at its end; without one the state stays in view.
                     Text(label).lineLimit(1).truncationMode(row.brief?.now == nil ? .middle : .tail)
@@ -744,15 +766,14 @@ struct ChatTitle: View {
     }
 }
 
-/// The state's icon: working, asleep, paused by you, waiting for you, replying.
+/// The state's icon: working, asleep, paused by you, in conversation, replying.
 enum StateIcon {
     static func symbol(_ state: String, replying: Bool) -> String {
         if replying { return "ellipsis.bubble" }
         if state.hasPrefix("in a cycle") || state.contains("running") { return "gearshape.2" }
         if state.hasPrefix("sleeping") { return "moon.zzz" }
         if state.contains("paused") { return "pause.circle" }
-        if state.contains("waiting for you") { return "person.wave.2" }
-        if state.hasPrefix("in a conversation") { return "bubble.left.and.bubble.right" }
+        if state.hasPrefix("in conversation") || state.hasPrefix("in a conversation") { return "bubble.left.and.bubble.right" }
         return "circle"
     }
 

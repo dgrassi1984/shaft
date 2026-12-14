@@ -1,0 +1,55 @@
+import Foundation
+import Testing
+@testable import SHAFTKit
+
+struct WaitingTests {
+    private static let list = #"""
+    {"items":[
+     {"kind":"approval","id":"0123456789abcdef","instance":"my_agent","title":"Move event: Planning call",
+      "detail":"2026-12-12 16:00–17:00","at":"2026-12-10T16:00:00+01:00","until":"2026-12-11T16:00:00+01:00",
+      "cid":null,"key":null},
+     {"kind":"question","id":"s2026-12-10T16%3A00.json","instance":"my_agent","title":"Which plan?","detail":null,
+      "at":"2026-12-10T16:05:00+01:00","until":null,"cid":"web-abc123","key":"s2026-12-10T16%3A00.json"},
+     {"kind":"question","id":"s2","instance":"my_agent","title":"Main one?","detail":null,"at":null,"until":null,
+      "cid":"from","key":"s2"},
+     {"kind":"reminder","id":"r-20261210-0123abcd","instance":null,"title":"Call back","detail":null,
+      "at":"2026-12-10T09:00:00+01:00","until":null,"cid":null,"key":null},
+     {"kind":"something_new","id":"x","instance":"my_agent","title":"Later kind","detail":null,"at":null,"until":null,
+      "cid":null,"key":null}
+    ],"count":5,"by_instance":{"my_agent":4}}
+    """#
+
+    @Test func theListDecodesEveryKindAndKeepsAnUnknownOne() throws {
+        let answer = try SHAFTJSON.decoder().decode(WaitingResponse.self, from: Data(Self.list.utf8))
+        #expect(answer.count == 5)
+        #expect(answer.byInstance == ["my_agent": 4])
+        #expect(answer.items.map(\.knownKind) == [.approval, .question, .question, .reminder, nil])
+        let approval = answer.items[0]
+        #expect(approval.itemID == "0123456789abcdef")
+        #expect(approval.until == SHAFTJSON.parseStamp("2026-12-11T16:00:00+01:00"))
+        #expect(approval.chat == nil)
+        // ids are unique across kinds even when two kinds share an item id
+        #expect(Set(answer.items.map(\.id)).count == answer.items.count)
+    }
+
+    @Test func aQuestionOpensItsThreadOrMainAndNothingElseOpensAChat() throws {
+        let answer = try SHAFTJSON.decoder().decode(WaitingResponse.self, from: Data(Self.list.utf8))
+        #expect(answer.items[1].chat == ChatTarget(instance: "my_agent", cid: "web-abc123"))
+        #expect(answer.items[1].chat?.ref == .thread("web-abc123"))
+        #expect(answer.items[2].chat?.ref == .from)
+        #expect(answer.items[3].chat == nil)   // a reminder opens Reminders, not a chat
+    }
+
+    @Test func instanceCountsAreOptional() throws {
+        let response = #"{"instances":[],"badge":0,"waiting":{"count":2,"by_instance":{"my_agent":2}}}"#
+        let counts = try #require(SHAFTJSON.decoder().decode(InstancesResponse.self, from: Data(response.utf8)).waiting)
+        #expect(counts == WaitingCounts(count: 2, byInstance: ["my_agent": 2]))
+        let old = try SHAFTJSON.decoder().decode(InstancesResponse.self, from: Data(#"{"instances":[],"badge":0}"#.utf8))
+        #expect(old.waiting == nil)
+    }
+
+    @Test func theTitleSaysHowManyThingsWait() {
+        #expect(ConversationLabels.waiting(1) == "1 waiting for you")
+        #expect(ConversationLabels.waiting(3) == "3 waiting for you")
+    }
+}
