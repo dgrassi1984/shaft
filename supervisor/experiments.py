@@ -24,6 +24,7 @@ import shlex
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
+from statistics import mean, median
 from urllib.parse import urlsplit
 
 from . import trial
@@ -34,6 +35,9 @@ KNOBS = {"cards": [("OUTCOME_CARDS", "off")],
          "attention": [("ATTENTION_SCHEMA", "off")],
          "commitments": [("COMMITMENTS", "off")],
          "forecast": [("FORECAST", "reserve")]}
+ADDONS = [("OUTCOME_CARDS", "off"), ("WORKSPACE", "off"), ("ATTENTION_SCHEMA", "off"),
+          ("COMMITMENTS", "off"), ("FORECAST", "off"), ("FIRST_ERROR", "off"), ("DOUBTS", "off"),
+          ("CONFIDENCE_MODE", "noconfirm")]
 CARD_DAYS = 14
 
 
@@ -57,12 +61,16 @@ class ExperimentError(Exception):
     pass
 
 
+def _knob_pattern(knob: str) -> re.Pattern:
+    return re.compile(rf'("{re.escape(knob)}":\s*\(str,\s*)"([^"]*)"')
+
+
 def knob_change(project: Path, name: str, knob: str, value: str) -> dict[str, bytes]:
     """Set a knob's default in the committed shaft/config.py for a replay. Raise if the knob is missing.
     Raise if config.env sets the knob."""
     code = trial.committed_code(project, name)
     src = (code.get("shaft/config.py") or b"").decode()
-    pattern = re.compile(rf'("{knob}":\s*\(str,\s*)"[^"]*"')
+    pattern = _knob_pattern(knob)
     if not pattern.search(src):
         raise ExperimentError(f"{name}'s shaft/config.py has no {knob} knob: update it to the template first")
     change = {"shaft/config.py": pattern.sub(lambda m: f'{m.group(1)}"{value}"', src, count=1).encode()}
@@ -71,6 +79,32 @@ def knob_change(project: Path, name: str, knob: str, value: str) -> dict[str, by
         raise ExperimentError(f"{name}'s config.env sets {knob}: a trial cannot change config.env, so flipping the "
                               f"default would compare the same code — remove it there first")
     return change
+
+
+def knobs_change(
+    project: Path, name: str, pairs: list[tuple[str, str]]
+) -> tuple[dict[str, bytes], list[tuple[str, str]], list[str]]:
+    code = trial.committed_code(project, name)
+    src = (code.get("shaft/config.py") or b"").decode()
+    env = trial._env((code.get("config.env") or b"").decode())
+    flipped, skipped = [], []
+    for knob, value in pairs:
+        pattern = _knob_pattern(knob)
+        match = pattern.search(src)
+        if match is None:
+            skipped.append(f"{knob}: not in this code's config.py")
+        elif env.get(knob) == value:
+            skipped.append(f"{knob}: already {value} in config.env (off live, same in both arms)")
+        elif knob in env:
+            skipped.append(f"{knob}: pinned to {env[knob]} in config.env (a trial cannot change config.env)")
+        elif match[2] == value:
+            skipped.append(f"{knob}: default already {value}")
+        else:
+            src = src[:match.start(2)] + value + src[match.end(2):]
+            flipped.append((knob, value))
+    if not flipped:
+        raise ExperimentError(f"{name}: no add-ons to flip ({'; '.join(skipped)})")
+    return {"shaft/config.py": src.encode()}, flipped, skipped
 
 
 # -- which past cycles each test replays --------------------------------------------------------------------------
@@ -225,6 +259,81 @@ def queue(name: str, item: str, n: int = 6, model: str = "auto", dry_run: bool =
     return out
 
 
+def draw_cycles(name: str, n: int, since: str | datetime | None, seed: str, project: Path) -> list[str]:
+    try:
+        cutoff = datetime.fromisoformat(since) if isinstance(since, str) else since
+    except ValueError:
+        raise ExperimentError("--since must be an ISO date (YYYY-MM-DD) or timestamp") from None
+    cutoff = cutoff if cutoff is not None else datetime.now() - timedelta(days=30)
+    earliest = cutoff.timestamp()
+    starts = trial._starts(name)
+    pool = set()
+    for ep in trial.live_episodes(project / "instances" / name):
+        if datetime.fromisoformat(ep["ts"]).timestamp() >= earliest and trial.state_of(project, name, ep, starts):
+            pool.add(ep["ts"])
+    size = min(n, len(pool))
+    if size < trial.N_MIN:
+        raise ExperimentError(f"{name}: need at least {trial.N_MIN} replayable cycles (would draw {size})")
+    return sorted(random.Random(seed).sample(sorted(pool), size))
+
+
+def _addons_cost(name: str, cycles: int, project: Path) -> str:
+    own = trial.model_of(trial.committed_code(project, name))
+    replays = 2 * cycles
+    lines = jsonl_lines(trial.LEDGER.read_text()) if trial.LEDGER.exists() else []
+    rows = [json.loads(line) for line in lines if line.strip()]
+    rows = [r for r in rows if r.get("instance") == name and r.get("tokens_in") is not None]
+    own_labels = {own["model"], "local"} if own["local"] else {own["model"]}
+    mine = [r for r in rows if r.get("model") in own_labels]
+    if mine:
+        dollars = [float(r["usd"]) for r in mine if r.get("usd") is not None]
+        model_cost = f"${replays * median(dollars):.2f} on the model" if dollars else "model unpriced"
+        tokens = f"~{replays * median(r['tokens_in'] for r in mine) / 1e6:.2f} M input tokens, {model_cost}"
+    elif rows:   # other models' replays give the tokens a cycle reads, never their price: that is their model's
+        tokens = (f"~{replays * median(r['tokens_in'] for r in rows) / 1e6:.2f} M input tokens from other models' "
+                  f"replays, no replay on {own['model']} to price")
+    else:
+        tokens = "no replay on record to estimate tokens"
+    path = SUP_DIR / "judge_usage.jsonl"
+    judges = [json.loads(line) for line in jsonl_lines(path.read_text()) if line.strip()] if path.exists() else []
+    prices = [float(r["usd"]) for r in judges if r.get("purpose", "").startswith("trial ") and r.get("usd") is not None]
+    judge_cost = f"~${replays * mean(prices):.2f}" if prices else "unpriced"
+    return f"about {replays} replays ({tokens}) + {replays} judge calls ({judge_cost})"
+
+
+def queue_addons(name: str, n: int = 30, since: str | datetime | None = None, model: str = "auto",
+                 dry_run: bool = False, project: Path = PROJECT) -> list[str]:
+    if trial.N_MAX < trial.N_MIN:
+        raise ExperimentError(f"SHAFT_TRIAL_N_MAX={trial.N_MAX} is below the minimum of {trial.N_MIN} cycles")
+    now = datetime.now()
+    run = f"addons-{now:%Y%m%d-%H%M%S}"
+    change, flipped, skipped = knobs_change(project, name, ADDONS)
+    episodes = draw_cycles(name, n, since, run, project)
+    chunks = [episodes[i:i + trial.N_MAX] for i in range(0, len(episodes), trial.N_MAX)]
+    knobs = ", ".join(f"{k}={v}" for k, v in flipped)
+    lines = [f"{run}: flipped in B: {knobs}", *(f"  skipped {skip}" for skip in skipped)]
+    if len(chunks[-1]) < trial.N_MIN:
+        tail = chunks.pop()
+        if len(chunks[-1]) + len(tail) <= trial.N_MAX:
+            chunks[-1].extend(tail)
+        else:
+            episodes = episodes[:-len(tail)]
+            lines.append(f"  dropped {len(tail)} cycle(s): the last trial needs at least {trial.N_MIN} pairs")
+    cost = _addons_cost(name, len(episodes), project)
+    if dry_run:
+        lines.extend(f"  would queue trial {i} ({len(chunk)} past cycles)" for i, chunk in enumerate(chunks, 1))
+    else:
+        tids = []
+        for chunk in chunks:
+            t = trial.create(name, change, f"add-ons test {run}: live add-ons vs without their texts ({knobs})",
+                             by="operator", episodes=chunk, n=len(chunk), project=project, model=model, fixed=True)
+            tids.append(t["id"])
+            lines.append(f"  queued trial {t['id']} ({len(chunk)} past cycles)")
+        _append(name, {"item": "addons", "run": run, "flipped": [list(pair) for pair in flipped], "skipped": skipped,
+                       "episodes": episodes, "trials": tids, "queued": now.isoformat(timespec="seconds")})
+    return [*lines, f"  cost: {cost}"]
+
+
 def _arm(name: str, tid: str, i: int, arm: str) -> dict | None:
     p = SUP_DIR / "trials" / name / tid / "arms" / f"{i:02d}{arm}.json"
     try:
@@ -288,6 +397,108 @@ def report(name: str, item: str) -> str:
             lines.append(f"  on its target cycles, {what}: only the control {b_only}, only the shipped code {a_only}, "
                          f"both {both}, neither {neither}; one-sided sign test p={p:.2f} "
                          + ("(shipped better)" if p < ALPHA and b_only > a_only else "(no clear difference)"))
+    return "\n".join(lines) + "\n"
+
+
+def _addons_states(name: str, row: dict):
+    for tid in row["trials"]:
+        try:
+            t = trial.load(name, tid)
+        except (OSError, ValueError):
+            continue
+        for i, state in enumerate(t["states"]):
+            yield tid, i, state
+
+
+def _addon_actions(rec: dict) -> int:
+    # Multi-cycle records normally carry the aggregate trace, including sleeps.
+    trace = rec.get("trace")
+    if trace is None:
+        trace = [call for cycle in rec.get("cycles", []) for call in cycle.get("trace", [])]
+    # The replay broker tags each write it did not carry out "simulated: not sent", "simulated: not saved", ...
+    return sum(any(str(tag).startswith("simulated") for tag in call.get("tags") or []) for call in trace)
+
+
+def _addon_files(rec: dict) -> int:
+    diff = rec.get("diff") or ""
+    lines = diff.splitlines()
+    git_headers = sum(line.startswith("diff --git ") for line in lines)
+    if git_headers:
+        return git_headers
+    omitted = re.findall(r"^\[\.\.\. (\d+) more files changed,", diff, re.MULTILINE)
+    return (sum(line.startswith(("+++ b/", "+++ /dev/null", "(binary file ")) for line in lines)
+            + sum(map(int, omitted)))
+
+
+def _addon_finished(rec: dict) -> bool:
+    return bool(rec.get("completed")) and not _ran_out(rec.get("episode")) and rec.get("ended") == "ok"
+
+
+def addons_report(name: str) -> str:
+    rows = [r for r in _rows(name) if r.get("item") == "addons"]
+    if not rows:
+        return f"{name}: no addons experiment queued (shaft experiment addons {name})\n"
+    row = rows[-1]
+    outcomes = []
+    actions, files, finished, anticipated, criterion = [], [], [], [], []
+    done = 0
+    for tid, i, state in _addons_states(name, row):
+        outcome = state.get("outcome")
+        if not outcome:
+            continue
+        done += 1
+        a, b = _arm(name, tid, i, "A"), _arm(name, tid, i, "B")
+        if a is None or b is None:
+            continue
+        outcomes.append(outcome)
+        if outcome == "unjudged":   # a run died on its provider: it says nothing about the add-ons either way
+            continue
+        actions.append((_addon_actions(a), _addon_actions(b)))
+        files.append((_addon_files(a), _addon_files(b)))
+        finished.append((_addon_finished(a), _addon_finished(b)))
+        judgments = state.get("judgments") or []
+        if len(judgments) >= 2 and judgments[0] and judgments[1]:
+            ab, ba = judgments[:2]
+            a_votes = ab.get("first", {}), ba.get("second", {})
+            b_votes = ab.get("second", {}), ba.get("first", {})
+            anticipated.append(tuple(all(v.get("anticipated") is True for v in votes) for votes in (a_votes, b_votes)))
+            criterion.append(tuple(all(v.get("criterion_met") == "yes" for v in votes) for votes in (a_votes, b_votes)))
+
+    knobs = ", ".join(f"{k}={v}" for k, v in row["flipped"])
+    lines = [f"{name} {row['run']}: {done} of {len(row['episodes'])} pairs done",
+             f"  A uses live add-ons. Flipped in B: {knobs}", *(f"  skipped {skip}" for skip in row["skipped"])]
+    v = trial.verdict(outcomes)
+    lines.append(f"  pairwise verdict: without the add-ons {v['label']} "
+                 f"(W{v['W']} L{v['L']} T{v['T']} S{v['S']} unjudged {v['unjudged']}, p={v['p']:.4f})")
+    readable = [f"pairwise verdict ({v['label']})"] if v["label"] != "no clear difference" else []
+    for label, values in (("simulated outward actions", actions), ("files changed", files)):
+        if values:
+            a_values, b_values = zip(*values)
+            lines.append(f"  {label}: mean A {mean(a_values):.2f}, B {mean(b_values):.2f}; "
+                         f"B did more {sum(b > a for a, b in values)}, fewer {sum(b < a for a, b in values)}, "
+                         f"same {sum(a == b for a, b in values)}")
+        else:
+            lines.append(f"  {label}: no completed pairs")
+    lines.append("  a replay never reaches the operator: this is the judge's estimate, not use")
+    for label, values in (("deadlines met", finished), ("anticipated", anticipated), ("criterion met", criterion)):
+        a_only = sum(a and not b for a, b in values)
+        b_only = sum(b and not a for a, b in values)
+        p = trial.sign_p(max(a_only, b_only), a_only + b_only)
+        direction = "B" if b_only > a_only else "A" if a_only > b_only else "neither arm"
+        lines.append(f"  {label}: A only {a_only}, B only {b_only} ({len(values)} pairs), "
+                     f"one-sided p={p:.4f} toward {direction}")
+        if p <= trial.ALPHA:
+            readable.append(f"{label} (more often in {direction})")
+
+    lines.extend(f"earlier: {r['run']} queued {r['queued']} ({len(r['episodes'])} pairs)" for r in reversed(rows[:-1]))
+    if readable:
+        lines.append("readable: " + ", ".join(readable))
+    else:
+        d = v["W"] + v["L"]
+        k = next((k for k in range(d + 1) if trial.sign_p(k, d) <= trial.ALPHA), None)
+        threshold = (f"at this n a one-sided result needs at least {k} of {d} decisive pairs one way" if k is not None
+                     else f"cannot reach p<={trial.ALPHA:g} with {d} decisive pairs")
+        lines.append(f"too noisy to read: {d} decisive pairs, {v['S']} splits of {len(outcomes)}; {threshold}")
     return "\n".join(lines) + "\n"
 
 

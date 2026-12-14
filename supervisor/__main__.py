@@ -2299,13 +2299,13 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("provenance", help="where each instance's facts come from, checked against its tool results (C3)")
     p.add_argument("names", nargs="*")
     p = sub.add_parser("experiment", help="kill tests of the self-knowledge mechanisms: cards, attention, commitments, forecast "
-                       "(knob trials), monitors, choice-blindness, privileged, recognition and "
+                       "(knob trials), addons (add-ons together), monitors, choice-blindness, privileged, recognition and "
                        "resource-shock; --report shows results")
-    p.add_argument("item", choices=["cards", "attention", "commitments", "forecast", "monitors",
+    p.add_argument("item", choices=["cards", "attention", "commitments", "forecast", "addons", "monitors",
                                    "choice-blindness", "privileged", "recognition", "resource-shock"])
     p.add_argument("name")
-    p.add_argument("--n", type=int, default=6, help="past cycles (knob trials: per trial; choice-blindness: four "
-                   "presentations per cycle; otherwise: states; default 6)")
+    p.add_argument("--n", type=int, default=None, help="past cycles (knob trials: per trial; choice-blindness: four "
+                   "presentations per cycle; otherwise: states; default 30 for addons, 6 for other items)")
     p.add_argument("--k", type=int, default=3, help="independent replays per privileged state (default 3)")
     p.add_argument("--max-usd", type=float, default=5.0, help="privileged/recognition: dollars this run may spend "
                    "(default 5; charged as the operator's, not to the instance's trial budget)")
@@ -2316,6 +2316,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--report", action="store_true", help="only print the result so far")
     p.add_argument("--channel", choices=["base_rate", "surprises", "envelope"],
                    help="monitors only: intervene on just this channel (default: each separately)")
+    p.add_argument("--since", help="addons only: inclusive ISO date (default: 30 days ago)")
     p = sub.add_parser("feedback", help="current operator ratings, newest first")
     p.add_argument("name", nargs="?")
     p.add_argument("--days", type=int, help="only ratings from the last N days (default: all)")
@@ -2990,6 +2991,10 @@ def _dispatch(args, parser) -> int:
         try:
             if args.channel and args.item != "monitors":
                 raise experiments.ExperimentError("--channel is only for monitors")
+            if args.since is not None and args.item != "addons":
+                raise experiments.ExperimentError("--since is only for addons")
+            if args.n is None:
+                args.n = 30 if args.item == "addons" else 6
             if args.item in ("monitors", "choice-blindness"):
                 run = experiments.run_monitors if args.item == "monitors" else experiments.run_choice_blindness
                 report = experiments.monitors_report if args.item == "monitors" else experiments.choice_blindness_report
@@ -3021,13 +3026,18 @@ def _dispatch(args, parser) -> int:
                     if not args.dry_run:
                         print(experiments.resource_shock_report(args.name))
                 return 0
-            if not args.report:
-                print("\n".join(experiments.queue(args.name, args.item, args.n, model=args.model or "auto",
-                                                  dry_run=args.dry_run)))
+            if args.report:
+                print(experiments.addons_report(args.name) if args.item == "addons"
+                      else experiments.report(args.name, args.item))
+            else:
+                options = {"model": args.model or "auto", "dry_run": args.dry_run}
+                if args.item == "addons":
+                    lines = experiments.queue_addons(args.name, args.n, since=args.since, **options)
+                else:
+                    lines = experiments.queue(args.name, args.item, args.n, **options)
+                print("\n".join(lines))
                 if not args.dry_run:
                     print("`shaft trial work` runs them now, or the scheduler does; then --report")
-            if args.report:
-                print(experiments.report(args.name, args.item))
         except (experiments.ExperimentError, trial.TrialError) as e:
             print(f"refused: {e}", file=sys.stderr)
             return 1
