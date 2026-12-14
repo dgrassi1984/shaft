@@ -311,10 +311,17 @@ private struct WeekTimedBlock: View {
             HStack(alignment: .top, spacing: 0) {
                 AccentBar(color: tint)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(event.title)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(ended ? Color.textSecondary : Color.textPrimary)
-                        .lineLimit(height >= 44 ? 2 : 1)
+                    HStack(alignment: .top, spacing: 2) {
+                        if event.recurring && event.muted {
+                            Image(systemName: "bell.slash")
+                                .font(.caption)
+                                .foregroundStyle(Color.textSecondary)
+                        }
+                        Text(event.title)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(ended ? Color.textSecondary : Color.textPrimary)
+                            .lineLimit(height >= 44 ? 2 : 1)
+                    }
                     if height >= 30 {
                         Text(AgendaItem.event(event).timeLabel)
                             .font(.caption2.monospacedDigit())
@@ -364,7 +371,8 @@ private struct WeekTimedBlock: View {
         case .event(let event):
             let time = AgendaItem.event(event).timeLabel
             let status = event.response == "declined" ? ", declined" : ""
-            return "\(event.title), \(time)\(status)"
+            let muted = event.recurring && event.muted ? ", series muted" : ""
+            return "\(event.title), \(time)\(status)\(muted)"
         case .proposal(let proposal):
             return "\(proposal.headline), \(proposal.title), \(AgendaItem.proposal(proposal).timeLabel)"
         }
@@ -407,6 +415,12 @@ private struct WeekAllDayBlock: View {
                 if !placed.startsBeforeWeek {
                     AccentBar(color: tint)
                 }
+                if event.recurring && event.muted {
+                    Image(systemName: "bell.slash")
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
+                        .padding(.leading, Design.Space.s4)
+                }
                 Text(event.title)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Color.textPrimary)
@@ -444,7 +458,8 @@ private struct WeekAllDayBlock: View {
         switch placed.item {
         case .event(let event):
             let status = event.response == "declined" ? ", declined" : ""
-            return "\(event.title), All day\(status)"
+            let muted = event.recurring && event.muted ? ", series muted" : ""
+            return "\(event.title), All day\(status)\(muted)"
         case .proposal(let proposal):
             return "\(proposal.headline), \(proposal.title), All day"
         }

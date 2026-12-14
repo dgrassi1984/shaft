@@ -53,12 +53,20 @@ final class CalendarStore {
         return answer
     }
 
-    func mute(_ event: CalendarEvent) async throws {
+    @discardableResult
+    func mute(_ event: CalendarEvent) async throws -> Bool {
         let answer = try await client.calendarMute(instance: instance, account: event.account,
                                                    calendarID: event.calendarId, eventID: event.eventId, muted: !event.muted)
-        if let index = listing?.events.firstIndex(where: { $0.id == event.id }) {
-            listing?.events[index].muted = answer.muted
+        if let listing {
+            for index in listing.events.indices {
+                let candidate = listing.events[index]
+                if candidate.recurring && candidate.account == event.account
+                    && candidate.calendarId == event.calendarId && candidate.title == event.title {
+                    self.listing?.events[index].muted = answer.muted
+                }
+            }
         }
+        return answer.muted
     }
 
     func decide(_ proposal: CalendarProposal, _ decision: Approval.Decision) async throws -> Approval {

@@ -398,7 +398,10 @@ struct CalendarActions {
             Button(event.muted ? "Unmute Series" : "Mute Series", systemImage: event.muted ? "bell" : "bell.slash") {
                 onTrigger?()
                 run {
-                    try await store.mute(event)
+                    let muted = try await store.mute(event)
+                    store.notice = muted
+                        ? "Series muted: no new threads will open for «\(event.title)»."
+                        : "Series unmuted: threads will open again for «\(event.title)»."
                     await store.refreshCurrent()
                 }
             }
