@@ -81,7 +81,7 @@ struct WaitingScreen: View {
                     if item.id != rows.last?.id { Divider() }
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.elevated))
+            .background(RoundedRectangle(cornerRadius: Design.Radius.card).fill(Color.elevated))
         }
     }
 
