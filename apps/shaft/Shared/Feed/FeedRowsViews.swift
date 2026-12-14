@@ -62,6 +62,7 @@ struct LiveReplyView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.inTurn) {
+            if let said = reply.said, !said.isEmpty { SaidLines(lines: said) }
             if let now = reply.activity.last {
                 Button { steps.toggle() } label: { status(now: now) }
                     .buttonStyle(.plain)
@@ -119,6 +120,31 @@ struct LiveReplyView: View {
 
     private var stepCount: String {
         reply.activity.count == 1 ? "1 step" : "\(reply.activity.count) steps"
+    }
+}
+
+/// What the instance said it is about to check or do while its tools run (the server's working lines, §4.6), in its own
+/// words above the status line: the newest ones, quieter than an answer. They go when the answer comes; its steps keep
+/// them.
+struct SaidLines: View {
+    let lines: [String]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    static let shown = 3
+
+    var body: some View {
+        let recent = Array(Array(lines.enumerated()).suffix(Self.shown))     // keyed by place in the whole list
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            ForEach(recent, id: \.offset) { index, line in
+                Text(line)
+                    .font(.callout.italic())
+                    .foregroundStyle(index == lines.count - 1 ? Color.textSecondary : Color.textTertiary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.opacity)
+            }
+        }
+        .motion(Design.Motion.spring, value: lines.count, reduce: reduceMotion)
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -177,6 +177,10 @@ private final class DemoState: @unchecked Sendable {
     private let now = Date()
     private let names = ["tundra", "wisp", "ada"]
     private let eventID = "ada-quarterly-review"
+    private let calendarProposalID = "ca1e0da0000000000000000000000001"
+    private var calendarProposalPending = true
+    private var calendarThreads: [String: String] = [:]
+    private var calendarMuted: Set<String> = []
     private var eventStart: Date { now.addingTimeInterval(2 * 3600) }
     private var eventEnd: Date { eventStart.addingTimeInterval(3600) }
     private var eventThreadsEnabled: Set<String> = ["ada"]
@@ -235,6 +239,103 @@ private final class DemoState: @unchecked Sendable {
         }
         order["ada"]?.append(eventID)
         feeds[eventID] = DemoData.feed("ada", cid: eventID, title: "Quarterly review with Ann", at: now)
+    }
+
+    private func calendarAgenda(_ name: String, from: String?, to: String?) -> DemoResponse {
+        let calendar = Calendar(identifier: .gregorian)
+        let dayFormat = Date.ISO8601FormatStyle(timeZone: calendar.timeZone).year().month().day().dateSeparator(.dash)
+        let today = calendar.startOfDay(for: now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today
+        let afterTomorrow = calendar.date(byAdding: .day, value: 1, to: tomorrow) ?? tomorrow
+        let first = from ?? dayFormat.format(today)
+        let last = to ?? dayFormat.format(calendar.date(byAdding: .day, value: 13, to: today) ?? today)
+        guard let start = try? dayFormat.parse(first), let end = try? dayFormat.parse(last),
+              let days = calendar.dateComponents([.day], from: start, to: end).day, (0..<62).contains(days) else {
+            return .error(400, code: "bad_request", message: "Choose an inclusive date range of up to 62 days.")
+        }
+
+        func event(_ id: String, title: String, start: String, end: String, allDay: Bool) -> [String: Any] {
+            let association = "\(name)/\(id)"
+            let recurring = id == eventID
+            let thread = calendarThreads[association] ?? (name == "ada" && recurring && order[name]?.contains(id) == true ? id : nil)
+            return ["key": "\(id)|", "title": title, "start": start, "end": end, "all_day": allDay, "account": "demo",
+                    "calendar_id": "primary", "calendar": "Work", "color": allDay ? "#34a853" : "#4285f4",
+                    "event_id": id, "location": allDay ? NSNull() as Any : "Room 2", "people": allDay ? [] : ["Ann"],
+                    "response": allDay ? NSNull() as Any : "accepted", "join_url": NSNull(), "recurring": recurring,
+                    "muted": calendarMuted.contains(association), "thread_id": thread as Any? ?? NSNull(),
+                    "meeting_id": NSNull()]
+        }
+
+        var events: [[String: Any]] = []
+        if first < dayFormat.format(afterTomorrow), last >= dayFormat.format(today) {
+            events.append(event("retreat", title: "Team retreat", start: dayFormat.format(today),
+                                end: dayFormat.format(afterTomorrow), allDay: true))
+        }
+        let reviewDay = dayFormat.format(eventStart)
+        if first <= reviewDay, reviewDay <= last {
+            events.append(event(eventID, title: "Quarterly review with Ann", start: DemoData.stamp(eventStart),
+                                end: DemoData.stamp(eventEnd), allDay: false))
+        }
+        let proposalTime = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: tomorrow) ?? tomorrow
+        let proposals = calendarProposalPending && first <= dayFormat.format(tomorrow) && dayFormat.format(tomorrow) <= last
+            ? [["id": calendarProposalID, "instance": "wisp", "headline": "Create event", "title": "Team lunch",
+                "start": DemoData.stamp(proposalTime), "end": DemoData.stamp(proposalTime.addingTimeInterval(3600)),
+                "all_day": false, "calendar": "demo/Work"]] as [[String: Any]] : []
+        return .json(["from": first, "to": last, "accounts": 1, "events": events, "proposals": proposals, "problems": []])
+    }
+
+    private func calendarAction(_ name: String, action: String, json: [String: Any]) -> DemoResponse {
+        guard json["account"] as? String == "demo", json["calendar_id"] as? String == "primary",
+              let id = json["event_id"] as? String, [eventID, "retreat"].contains(id) else {
+            return .error(404, code: "not_found", message: "Calendar event not found.")
+        }
+        let association = "\(name)/\(id)"
+        if action == "mute" {
+            guard id == eventID else { return .error(409, code: "refused", message: "Only recurring events can be muted.") }
+            guard let muted = json["muted"] as? Bool else {
+                return .error(400, code: "bad_request", message: "muted must be a boolean.")
+            }
+            if muted { calendarMuted.insert(association) } else { calendarMuted.remove(association) }
+            return .json(["muted": muted])
+        }
+        guard let prepare = json["prepare"] as? Bool else {
+            return .error(400, code: "bad_request", message: "prepare must be a boolean.")
+        }
+        let title = id == eventID ? "Quarterly review with Ann" : "Team retreat"
+        let existing = calendarThreads[association] ?? (name == "ada" && id == eventID ? id : nil)
+        let opened = existing.map { order[name]?.contains($0) != true } ?? true
+        let thread = opened ? "demo-\(UUID().uuidString.lowercased())" : existing ?? id
+        if opened {
+            var feed = DemoData.feed(name, cid: thread, title: title, at: Date())
+            feed["items"] = []
+            feed["mids"] = []
+            feed["can_clear"] = false
+            feeds[thread] = feed
+            order[name]?.insert(thread, at: 0)
+            calendarThreads[association] = thread
+            revision += 1
+        }
+        if prepare, var items = feeds[thread]?["items"] as? [[String: Any]] {
+            let brief = "For \(title), review the agenda and bring any open questions."
+            items.append(DemoData.assistant(brief, k: items.count, at: Date()))
+            feeds[thread]?["items"] = items
+            touch(thread)
+        }
+        return .json(["thread_id": thread, "title": title, "opened": opened, "prepared": prepare])
+    }
+
+    private func calendarDecision(_ decision: String) -> DemoResponse {
+        guard calendarProposalPending else {
+            return .error(409, code: "refused", message: "This proposal was already decided.")
+        }
+        calendarProposalPending = false
+        let approved = decision == "approve"
+        let stamp = DemoData.stamp(now)
+        return .json(["approval": ["id": calendarProposalID, "instance": "wisp", "state": approved ? "approved" : "declined",
+                                   "action": "create", "headline": "Create event", "title": "Team lunch", "when": "Tomorrow",
+                                   "changes": [], "calendar": "demo/Work", "notified": [], "warnings": [], "can_overreach": false,
+                                   "created_at": stamp, "expires_at": DemoData.stamp(now.addingTimeInterval(86_400)),
+                                   "decided_at": DemoData.stamp(Date()), "result": approved ? "Approved." : "Declined."]])
     }
 
     private func key(_ name: String, _ cid: String?) -> String {
@@ -416,6 +517,18 @@ private final class DemoState: @unchecked Sendable {
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON(),
                    "sidebar_pins": sidebarPinsJSON()])
+            }
+            if parts.first == "calendar", parts.count >= 2, names.contains(parts[1]) {
+                if parts.count == 2, method == "GET" {
+                    return calendarAgenda(parts[1], from: value("from"), to: value("to"))
+                }
+                if parts.count == 3, method == "POST", ["thread", "mute"].contains(parts[2]) {
+                    return calendarAction(parts[1], action: parts[2], json: json)
+                }
+            }
+            if parts.count == 3, parts[0] == "approvals", parts[1] == calendarProposalID,
+               method == "POST", ["approve", "decline"].contains(parts[2]) {
+                return calendarDecision(parts[2])
             }
             if parts.first == "contacts" {
                 let mailbox = "https://mailbox.example"

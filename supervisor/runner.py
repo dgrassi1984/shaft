@@ -2469,6 +2469,7 @@ class Warm:
         self.last = time.monotonic()          # when its last reply ended (or it was made)
         self.closed = False
         self.started = 0                      # processes started so far
+        self.idle_s: int | None = None        # its own idle limit (a Co-work conversation's), else the voice one
 
     # -- what the API asks ----------------------------------------------------------------------------------------
     def busy(self) -> bool:

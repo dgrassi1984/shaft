@@ -65,7 +65,11 @@ def _read(path: Path) -> dict:
     except (OSError, ValueError):
         return {"events": {}}
     events = data.get("events") if isinstance(data, dict) else None
-    return {"events": {k: v for k, v in events.items() if isinstance(v, dict)} if isinstance(events, dict) else {}}
+    out = {"events": {k: v for k, v in events.items() if isinstance(v, dict)} if isinstance(events, dict) else {}}
+    muted = data.get("muted") if isinstance(data, dict) else None
+    if isinstance(muted, list) and (muted := sorted({m for m in muted if isinstance(m, str)})):
+        out["muted"] = muted
+    return out
 
 
 @contextlib.contextmanager
@@ -125,12 +129,40 @@ def relevant(ev: dict, address: str) -> bool:
     return bool(others(ev, address))
 
 
+def _alive(ev: dict, address: str) -> bool:
+    """Still on for the operator: not cancelled, not declined. What keeps a thread they opened themselves from the
+    Calendar in step (`manual`), whatever `relevant` says of the event."""
+    from . import calendar as gcal
+    return ev.get("status") != "cancelled" and gcal.own_response(ev) != "declined"
+
+
+def _series(ev: dict) -> str | None:
+    """The recurring series an occurrence belongs to (calendar_view.series_key), None for a single event."""
+    from . import calendar_view
+    return calendar_view.series_key(ev)
+
+
 def _times(ev: dict) -> tuple[str, str]:
     from . import calendar as gcal
     start = gcal.start_key(ev)
     end_raw = (ev.get("end") or {}).get("dateTime")
-    end = datetime.fromisoformat(end_raw).astimezone() if end_raw else start + timedelta(hours=1)
+    if end_raw:
+        end = datetime.fromisoformat(end_raw).astimezone()
+    elif (day := (ev.get("end") or {}).get("date")) and gcal.all_day(ev):
+        # An all-day event (only ever opened by hand): it ends at the start of Google's end date, which is excluded.
+        end = datetime.fromisoformat(day).astimezone()
+    else:
+        end = start + timedelta(hours=1)
     return start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds")
+
+
+def _over(entry: dict) -> datetime:
+    """When the event's thread counts as over: its end, or for a thread the operator opened by hand after the event
+    (from the Calendar, to talk about it), when they opened it."""
+    end = datetime.fromisoformat(entry["end"])
+    if entry.get("manual") and entry.get("opened"):
+        end = max(end, datetime.fromisoformat(entry["opened"]))
+    return end
 
 
 def _title(ev: dict) -> str:
@@ -148,6 +180,14 @@ def _link(ev: dict) -> str:
                  if p.get("entryPointType") == "video" and p.get("uri")), "")
 
 
+def _ref(entry: dict) -> str:
+    """How the instance names the event: its handle when the calendar is granted to it (calendar_event reads it),
+    else the event as the operator's Calendar showed it, its calendar not granted."""
+    if entry.get("handle"):
+        return f"event {entry['handle']}"
+    return f"calendar {entry['where']}, not granted to you"
+
+
 def _when(entry: dict) -> str:
     start, end = (datetime.fromisoformat(entry[k]) for k in ("start", "end"))
     tail = f"{end:%H:%M}" if end.date() == start.date() else f"{end:%Y-%m-%d %H:%M}"
@@ -162,9 +202,17 @@ def _prepare_text(entry: dict) -> str:
                if not entry.get("hidden") else "The operator sees this thread only if you write in it.")
     fallback = ("If you find nothing worth the operator's time, send nothing and end your work."
                 if entry.get("hidden") else "If it needs no preparation, say so in one line.")
-    return (f"Event thread. The operator has «{entry['title']}» on {_when(entry)} with {who} (event {entry['handle']}, "
-            f"calendar {entry['where']}). {visible}\n\n"
-            "Prepare it now. Read the event (calendar_event), then look, with the tools you have, for what they need "
+    if entry.get("handle"):
+        where, read = f"event {entry['handle']}, calendar {entry['where']}", "Read the event (calendar_event), then look"
+    else:
+        where = f"calendar {entry['where']}, which is not granted to you: what this note says is all you have of it"
+        read = "Look"
+        if entry.get("location"):
+            who += f"; where: {entry['location']}"
+        if entry.get("link"):
+            who += f"; link: {entry['link']}"
+    return (f"Event thread. The operator has «{entry['title']}» on {_when(entry)} with {who} ({where}). {visible}\n\n"
+            f"Prepare it now. {read}, with the tools you have, for what they need "
             "to walk in ready: the people and the last exchanges with them (mail, chat), the documents it is about "
             "(Drive, shared folders), earlier meetings with them (meeting_search), your own notes and commitments. "
             f"Then read_thread(id='{cid}') and send_message(to='operator', conversation='{cid}') with a short brief: "
@@ -174,17 +222,17 @@ def _prepare_text(entry: dict) -> str:
 
 
 def _moved_text(entry: dict) -> str:
-    return (f"Event moved: «{entry['title']}» is now on {_when(entry)} (event {entry['handle']}). Update this thread "
+    return (f"Event moved: «{entry['title']}» is now on {_when(entry)} ({_ref(entry)}). Update this thread "
             f"(conversation='{entry['cid']}') only if the move changes something.")
 
 
 def _cancelled_text(entry: dict, why: str) -> str:
-    return (f"Event {why}: «{entry['title']}» ({_when(entry)}, event {entry['handle']}). No preparation is needed "
+    return (f"Event {why}: «{entry['title']}» ({_when(entry)}, {_ref(entry)}). No preparation is needed "
             "unless the operator asks for it here.")
 
 
 def _restored_text(entry: dict) -> str:
-    return (f"Event back on: «{entry['title']}» on {_when(entry)} (event {entry['handle']}). If this thread has no "
+    return (f"Event back on: «{entry['title']}» on {_when(entry)} ({_ref(entry)}). If this thread has no "
             f"brief yet, prepare it as asked above (conversation='{entry['cid']}').")
 
 
@@ -302,7 +350,7 @@ def _gone(name: str, entry: dict, now: datetime) -> None:
         return
     fresh = _entry(name, {"account": entry["account"], "calendar": entry["calendar"],
                           "name": entry["where"].split("/", 1)[-1]}, acct.address, ev)
-    _follow(name, entry, fresh, relevant(ev, acct.address))
+    _follow(name, entry, fresh, _alive(ev, acct.address) if entry.get("manual") else relevant(ev, acct.address))
 
 
 def _tidy(name: str, entry: dict, now: datetime) -> None:
@@ -315,7 +363,7 @@ def _tidy(name: str, entry: dict, now: datetime) -> None:
     if not chat or chat.get("state") == "ended":
         entry["closed"] = True
         return
-    if datetime.fromisoformat(entry["end"]) + timedelta(hours=KEEP_H) > now:
+    if _over(entry) + timedelta(hours=KEEP_H) > now:
         return
     if (chat.get("turns") or chat.get("queued") or chat.get("state") != "idle" or _noted_in(name, entry["cid"])
             or entry["cid"] in order.pinned_threads(name)):
@@ -357,11 +405,11 @@ def sync(name: str, now: datetime | None = None) -> None:
                     # The process can stop after registering a quiet thread but before saving its chat.
                     del events[k]
         for k, (g, address, ev) in found.items():
-            rel = relevant(ev, address)
-            fresh = _entry(name, g, address, ev)
             entry = events.get(k)
+            rel = _alive(ev, address) if entry and entry.get("manual") else relevant(ev, address)
+            fresh = _entry(name, g, address, ev)
             if entry is None:
-                if rel and datetime.fromisoformat(fresh["end"]) > now:
+                if rel and datetime.fromisoformat(fresh["end"]) > now and _series(ev) not in st.get("muted", ()):
                     def register() -> None:
                         # Publish the hidden id before the chat file exists, even for lock-free list readers.
                         before = json.dumps(st, sort_keys=True)
@@ -389,7 +437,7 @@ def sync(name: str, now: datetime | None = None) -> None:
                 _prepare(name, entry)
             _tidy(name, entry, now)
             # A hidden archive still needs its id suppressed in Earlier chats.
-            if not entry.get("hidden") and datetime.fromisoformat(entry["end"]) < now - timedelta(days=FORGET_DAYS):
+            if not entry.get("hidden") and _over(entry) < now - timedelta(days=FORGET_DAYS):
                 del events[k]
 
 
@@ -413,6 +461,94 @@ def start() -> threading.Event:
             stop.wait(EVERY_S)
     threading.Thread(target=loop, daemon=True, name="event-threads").start()
     return stop
+
+
+# -- the apps' Calendar section (calendar_view) ---------------------------------------------------------------------
+def muted_series(name: str) -> set[str]:
+    return set(_read(_path(name)).get("muted") or ())
+
+
+def set_muted(name: str, series: str, on: bool) -> None:
+    """Mute (or unmute) a recurring series: the pass opens no thread for its occurrences; the threads already open
+    stay."""
+    with _locked(name) as st:
+        muted = set(st.get("muted") or ()) | {series} if on else set(st.get("muted") or ()) - {series}
+        if muted:
+            st["muted"] = sorted(muted)
+        else:
+            st.pop("muted", None)
+    log(f"event threads: {name}: series {series} {'muted' if on else 'unmuted'}")
+
+
+def threads_by_key(name: str) -> dict[str, str]:
+    """{event key: thread id} of the instance's event threads the operator can open: not closed, not hidden (a quiet
+    thread nobody wrote in), its chat still there and not ended."""
+    from . import web_chat
+    out = {}
+    for k, e in _entries(name).items():
+        if e.get("cid") and not e.get("closed"):
+            chat = web_chat.load(e["cid"])
+            if not chat or chat.get("state") == "ended":
+                continue
+            # A quiet thread is listed once a message, a turn or a pin revealed it, as the sidebar shows it, even
+            # before the next pass clears its mark.
+            if e.get("hidden") and _without_writers(name, {e["cid"]}, [chat]):
+                continue
+            out[k] = e["cid"]
+    return out
+
+
+def open_for(name: str, acct, cal: dict, ev: dict, *, prepare: bool) -> dict:
+    """The operator opens (or goes to) the thread of event `ev` of calendar `cal` ({id, title, primary}) of the
+    account `acct`, for instance `name`, from the apps' Calendar: the event's open thread when it has one (a quiet
+    one is revealed), else a new one recorded as the pass records its own (`manual`: kept in step while the event is
+    on for the operator, whoever else is invited), so the same event never gets two threads. A new thread gets a
+    note with the event, nothing asked; `prepare` asks the instance to prepare it now.
+    {thread_id, title, opened, prepared}."""
+    from . import calendar as gcal, web_chat
+    now = datetime.now().astimezone()
+    k = key(ev)
+    grant = next((g for g in core.calendar_grants(name) if g["account"] == acct.alias
+                  and (g["calendar"] == cal["id"] or (g["calendar"] == "primary" and cal.get("primary")))), None)
+    calendar_id = grant["calendar"] if grant else cal["id"]
+    fresh = _entry(name, {"account": acct.alias, "calendar": calendar_id, "name": cal["title"]}, acct.address, ev)
+    if not grant:
+        fresh["handle"] = None
+    if location := " ".join((ev.get("location") or "").split())[:300]:
+        fresh["location"] = location
+    opened = False
+    with _locked(name) as st:
+        entry = st["events"].get(k)
+        chat = web_chat.load(entry["cid"]) if entry and entry.get("cid") else None
+        if entry is None or entry.get("closed") or not chat or chat.get("state") == "ended":
+            entry = {**fresh, "manual": True}
+            entry["cid"] = web_chat.new_thread(name, "", entry["title"])["id"]
+            entry["opened"] = now.isoformat(timespec="seconds")
+            st["events"][k] = entry
+            opened = True
+            log(f"event threads: {name}: the operator opened {entry['cid']} for «{entry['title']}» ({entry['start']})")
+        else:
+            entry.pop("hidden", None)
+            # As the calendar and the instance's grants are now: a calendar granted since can be read by its handle.
+            entry.update({f: fresh[f] for f in ("title", "start", "end", "people", "link", "account", "calendar",
+                                                "where", "handle")})
+            if fresh.get("location"):
+                entry["location"] = fresh["location"]
+        if prepare:
+            _prepare(name, entry)
+        elif opened:
+            _tell(name, entry, _opened_text(entry), f"📅 {entry['title']} · {_when(entry)} — opened from Calendar")
+        title = web_chat.title(web_chat.load(entry["cid"]) or {"id": entry["cid"], "title": entry["title"]})
+        return {"thread_id": entry["cid"], "title": title, "opened": opened,
+                "prepared": bool(prepare and not entry.get("unprepared"))}
+
+
+def _opened_text(entry: dict) -> str:
+    who = ", ".join(entry.get("people") or []) or "nobody else"
+    extra = "".join(f"; {label}: {entry[f]}" for f, label in (("location", "where"), ("link", "link")) if entry.get(f))
+    return (f"The operator opened this thread from their Calendar for «{entry['title']}» on {_when(entry)} with {who}"
+            f"{extra} ({_ref(entry)}). It is about that event: read it in that light when they write here. Nothing "
+            "is asked now: send nothing and end your work.")
 
 
 # -- what the sidebar shows ----------------------------------------------------------------------------------------

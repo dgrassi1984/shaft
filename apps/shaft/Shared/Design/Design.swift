@@ -116,6 +116,8 @@ enum Design {
         static let chip: CGFloat = 18
         static let composer: CGFloat = 24
         static let card: CGFloat = 10
+        /// A message bubble in a contact conversation.
+        static let bubble: CGFloat = 14
         static let pill: CGFloat = 6
         /// A legend or row swatch, and the chart callout's colour chips.
         static let swatch: CGFloat = 2
@@ -378,5 +380,13 @@ struct SidebarMoveAvailability {
         let index = ids.firstIndex(of: id)
         up = index.map { $0 > 0 } ?? false
         down = index.map { $0 + 1 < ids.count } ?? false
+    }
+}
+
+extension Color {
+    /// A colour the data names as "#RRGGBB" (a calendar's own colour), or nil when it is not one.
+    init?(hexRGB hex: String) {
+        guard hex.count == 7, hex.first == "#", let rgb = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+        self.init(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
     }
 }

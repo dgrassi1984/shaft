@@ -422,6 +422,9 @@ IDLE_MINUTES, IDLE_SRC = knob(
     "SHAFT_IDLE_MINUTES", "30", positive_int, "minutes a conversation (terminal, web, Telegram, API) may stay quiet "
     "before it is closed and written up into the journal", group="Runs and conversations",
     services=("runs", "api", "telegram"))
+WAITING_QUESTION_DAYS, WAITING_QUESTION_SRC = knob(
+    "SHAFT_WAITING_QUESTION_DAYS", "7", positive_int, "days an unanswered question stays in Waiting for you before "
+    "leaving the list on its own", group="Runs and conversations", services=("web",))
 API_TALKS = SUP_DIR / "api_talks.json"
 RESTARTING_SAID = "the server is restarting, try again in a moment"
 

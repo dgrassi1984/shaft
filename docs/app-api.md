@@ -487,9 +487,9 @@ app shows "Chat with <n>".
 ### 4.3 Revisions
 
 - `version` hashes (SHA-256, first 16 hex) the canonical JSON (sorted keys) of the whole feed model without
-  `reply.activity` and `reply.answer`, over every turn whatever the window. It moves with anything the feed shows: a
+  `reply.activity`, `reply.answer` and `reply.said`, over every turn whatever the window. It moves with anything the feed shows: a
   turn, a sent or Next-cycle message (and its `read`), a rating, a queued message, the reply starting or ending.
-- `live` hashes `reply.activity` and `reply.answer`; `""` when no reply runs.
+- `live` hashes `reply.activity`, `reply.answer` and `reply.said`; `""` when no reply runs.
 - The HTML's ETags cannot stand in for either: they hash rendered bytes and leave the activity to
   `/fragment/chat/<n>/live`.
 
@@ -637,6 +637,7 @@ the last one (what came before is `earlier`).
 | `started` | timestamp | version | "replying since 14:05", and the clock |
 | `activity` | list of str | live | what it has done so far, oldest first; the last line is what it is doing now |
 | `answer` | str | live | the answer so far, Markdown, as it streams; `""` before the first word (show the typing dots) |
+| `said` | list of str | live | its working lines, oldest first, at most 20: what it said it is about to check or do before its tools ran, in its own words. Shown above the status line while it runs; the finished reply keeps them among its `activity` |
 
 The reply's Stop is `POST /app/v1/chat/<n>/stop` (§7.2), offered when `can_stop`. When the reply ends, the answer
 becomes an `assistant` item and `version` moves. For Watch turns, the running reply can include
@@ -1062,6 +1063,17 @@ and limited to 80 characters. An omitted or blank title uses the first message o
 
 Response 200: `{"chat": {"id": str, "title": str}, "said": "thread created"}`.
 An unknown instance answers `404 not_found`.
+
+### 7.7a `POST /app/v1/chat/<n>/cowork`
+
+No fields. Today's Co-work thread (the Mac's always-listening mode): one open thread a day, titled "Co-work 14 Dec",
+made by the day's first call and returned again for the rest of the day. Response 200: `{"chat": {"id", "title"},
+"said": "today's Co-work thread"}`. A spoken (`voice=1`) message in it tells the instance it is in Co-work: its answer
+begins with a delivery tag, `[done]` (it did it; one line to show), `[voice]` (one or two sentences to speak) or
+`[note]` (to read later). The tag is stripped from the recorded answer and from the reply shown while it streams, and
+kept as the assistant item's `delivery`; the stream's own text keeps it, for the Mac app to read. An answer with no
+tag is a `note`, a bare tag a `done`. Only spoken messages get the tag: a typed message in the thread is answered as anywhere else. Messages queued while a reply runs become one user turn whose item lists each message's id in `mids`. The warm conversation of a Co-work thread stays up `SHAFT_COWORK_SESSION_IDLE_S` (1800) between
+requests.
 
 ### 7.8 `POST /app/v1/chat/<n>/rename`
 
@@ -2659,6 +2671,12 @@ instances, plus due reminders that have no instance. Items appear in this order.
 3. Active reminders at or past their fire time.
 4. Contacts with messages waiting, using the same waiting count as §25.
 
+Open questions leave this list on their own without being archived or modified in two cases:
+
+- They are older than `SHAFT_WAITING_QUESTION_DAYS` days (default `7`).
+- The operator sent a turn in the question's chat (`cid`, either its thread or `from` for Main) whose timestamp is
+  later than the question's timestamp.
+
 Within each kind, items appear oldest first, with unknown times last. `count` is the number of items.
 `by_instance` maps instance names to their nonzero counts. A reminder without an instance contributes only
 to `count`.
@@ -2676,6 +2694,23 @@ to `count`.
 | `key` | str or null | The feed item key for a question. |
 
 Timestamps use §1.6.
+
+#### `POST /app/v1/waiting/ignore`
+
+Archives open operator-inbox questions from listed and individually paused instances by moving each file to
+`operator-inbox/read` and recording a dismissal with action `"archive"` (`messages._archive`).
+
+Send a JSON object with one of two fields:
+
+- `{"questions": ["<key>", ...]}`: feed keys as returned by `GET /app/v1/waiting` (`"s"` plus the URL-encoded plain
+  filename). Keys that are malformed, path-like, already archived, not questions, unknown, or from an unlisted
+  instance are skipped and returned in `skipped`.
+- `{"older_than_days": N}`: a non-negative integer `N`. Archives every open question to the operator from listed and
+  individually paused instances sent more than `N` days ago. `0` archives all open questions, including those hidden
+  from `GET /app/v1/waiting` by `SHAFT_WAITING_QUESTION_DAYS` or a later operator turn.
+
+Returns `200 {"ignored": int, "skipped": [str]}`. Returns `400 bad_request` when the body is not a JSON object,
+supplies neither or both fields, includes unknown fields, or has an invalid type or negative `older_than_days`.
 
 ## 25. Contacts
 
@@ -2879,6 +2914,39 @@ of that window, SHAFT and the never apps left out). `never` lists bundle ids the
 the answer's `bundle` against it again. Errors are `no-permission`, `locked`, `never`, `no-window` and `failed`. The
 request goes to the Mac the operator used last, as each Mac said on its latest work call (`now − idle` when the call
 arrived; a call waits up to 25 seconds, so after a switch between two Macs the first look can still go to the other).
+
+## 28. Calendar
+
+The apps' Calendar section: the operator's own Google calendars as one agenda, each event tied to a thread of the
+instance selected in the sidebar (`supervisor/calendar_view.py`). Every calendar of every signed-in account that
+Google Calendar shows the operator (selected in its list) is read, the primary one always; no calendar grant is needed,
+since the operator is reading their own calendar. An instance learns of an event only when the operator opens or
+prepares its thread here.
+
+| Route under `/app/v1` | Request | Response |
+|---|---|---|
+| `GET /calendar/<n>` | Query `from`, `to` (dates, `to` included; default today and the 13 days after; at most 62 days) and `fresh=1` to skip the one-minute cache. | `{from, to, accounts, events, proposals, problems}` |
+| `POST /calendar/<n>/thread` | `{account, calendar_id, event_id, prepare}` | `{thread_id, title, opened, prepared}` |
+| `POST /calendar/<n>/mute` | `{account, calendar_id, event_id, muted}` | `{muted}` |
+
+`events` are by start, one per event `key` (the event threads' key, §20.7: one invitation on two calendars or two
+accounts is listed once). Each has `key`, `title`, `start` and `end` (an ISO date-time in the server's zone, or for an
+all-day event (`all_day: true`) a date, the end excluded as Google gives it), `account`, `calendar_id`, `calendar` (its
+title), `color` (the calendar's, or null), `event_id`, `location` (or null), `people` (the others invited, at most 20),
+`response` (`accepted`, `declined`, `maybe`, `not answered`, or null when the operator is not invited), `join_url`
+(as in §20.7), `recurring`, `muted` (its series opens no event thread for this instance), `thread_id` (this
+instance's open thread for the event, or null: a quiet thread nobody wrote in counts as none) and `meeting_id` (the
+latest recording Listen tied to the event, or null). `proposals` are the instances' pending calendar changes whose new
+start falls in the window (`id`, `instance`, `headline`, `title`, `start`, `end`, `all_day`, `calendar`), decided with
+§24. `problems` lists `{account, message, fix?}` for each account or calendar that could not be read; the rest is still
+listed. `accounts` is the number of signed-in Google accounts (0: nothing to show until one signs in).
+
+`thread` returns the event's open thread of instance `n`, or opens one and records it in the instance's event-thread
+state as the pass does (so the pass never opens a second one), with a note giving the instance the event and asking
+nothing. `prepare: true` asks the instance to prepare a brief in that thread now. A calendar the instance is not
+granted is described in the note itself, since the instance cannot read it. `mute` applies to a recurring event's
+series only (a single event is `400 bad_request`); the threads already open stay. An event or calendar no longer
+there is `404 not_found`; an account that cannot be read is `409 refused` with its `fix`.
 
 ## Appendix A. Implementation notes
 

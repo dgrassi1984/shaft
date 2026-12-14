@@ -696,6 +696,11 @@ public final class APIClient: Sendable {
         try await conditionalGet("/app/v1/waiting", etag: etag)
     }
 
+    /// Archive questions as the operator's dismissal (docs/app-api.md, "Waiting for you").
+    public func ignoreWaiting(_ request: WaitingIgnoreRequest) async throws -> WaitingIgnoreResponse {
+        try await post("/app/v1/waiting/ignore", json: request)
+    }
+
     public func approval(_ id: String, _ decision: Approval.Decision) async throws -> Approval {
         let answer: ApprovalResponse = try await post("/app/v1/approvals/\(id)/\(decision.rawValue)", json: EmptyBody())
         return answer.approval

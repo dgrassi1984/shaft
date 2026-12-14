@@ -369,6 +369,30 @@ def _waiting(req: Request) -> Response:
     return _etagged(req, {"items": items, **waiting.count_items(items)})
 
 
+def _waiting_ignore(req: Request) -> Response:
+    from . import waiting
+
+    data = _body(req)
+    if set(data) == {"questions"}:
+        keys = data["questions"]
+        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            raise Refusal(400, "bad_request", "questions must be a list of question keys.")
+        days = None
+    elif set(data) == {"older_than_days"}:
+        days = data["older_than_days"]
+        if type(days) is not int or days < 0:
+            raise Refusal(400, "bad_request", "older_than_days must be a whole number, 0 or more.")
+        keys = None
+    else:
+        raise Refusal(400, "bad_request", "Send either questions or older_than_days.")
+    who = _who(req)
+    names, paused_names = web._instance_lists(web._names())
+    ignored, skipped = waiting.ignore(names + paused_names, keys=keys, older_than_days=days)
+    target = f"{len(keys)} question(s)" if keys is not None else f"questions older than {days}d"
+    log(f"{who}: operator ignored {ignored} waiting question(s) ({target}, skipped {len(skipped)})")
+    return _json(200, {"ignored": ignored, "skipped": skipped})
+
+
 def _heartbeat(req: Request) -> Response:
     from . import heartbeat
     names, _ = web._instance_lists(web._names())
@@ -845,6 +869,9 @@ def _action(req: Request, n: str, act: str) -> Response:
         if act == "new":
             chat = web_chat.new_thread(n, _login(req), title=_str(data, "title", ""))
             return _said("thread created", chat={"id": chat["id"], "title": web_chat.title(chat)})
+        if act == "cowork":   # the Mac's Co-work mode: today's thread, made on the day's first request
+            chat = web_chat.cowork_thread(n, _login(req))
+            return _said("today's Co-work thread", chat={"id": chat["id"], "title": web_chat.title(chat)})
         if act == "uncycle":
             return _said(web_chat.uncycle(n, _login(req), mid=_str(data, "mid", ""), file=_str(data, "file", "")))
         if act == "unqueue":
@@ -1784,6 +1811,54 @@ def _approval_action(req: Request, pid: str, act: str) -> Response:
         raise Refusal(409, "refused", row["outcome"])
     log(f"{_who(req)}: operator {act} approval {pid}: {row['state']}")
     return _json(200, {"approval": calendar_proposals.view(row)})
+
+
+# -- calendar (§28) ---------------------------------------------------------------------------------------------------
+
+def _calendar_call(fn, *args, **kw):
+    from . import calendar_view, google
+    try:
+        return fn(*args, **kw)
+    except calendar_view.Invalid as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    except calendar_view.Gone as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except (google.AccountError, google.ApiError) as e:
+        raise Refusal(409, "refused", str(e), **fix_of(e)) from None
+    except OSError as e:                          # Google not reached (no network, a timeout): say so, not a 500
+        raise Refusal(409, "refused", f"Google Calendar could not be reached: {e}") from None
+
+
+def _calendar(req: Request, n: str) -> Response:
+    from . import calendar_view
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query)
+    start, end = query.get("from", [None])[0], query.get("to", [None])[0]
+    fresh = query.get("fresh", ["0"])[0] == "1"
+    return _json(200, _calendar_call(calendar_view.listing, n, start, end, fresh=fresh))
+
+
+def _calendar_event_args(data: dict) -> tuple[str, str, str]:
+    return tuple(data.get(k) if isinstance(data.get(k), str) else "" for k in ("account", "calendar_id", "event_id"))
+
+
+def _calendar_thread(req: Request, n: str) -> Response:
+    from . import calendar_view
+    data = _body(req)
+    prepare = data.get("prepare", False)
+    if not isinstance(prepare, bool):
+        raise Refusal(400, "bad_request", "prepare must be true or false.")
+    out = _calendar_call(calendar_view.open_thread, n, *_calendar_event_args(data), prepare)
+    log(f"{_who(req)}: calendar thread for {n}: {out['thread_id']} (opened {out['opened']}, prepare {prepare})")
+    return _json(200, out)
+
+
+def _calendar_mute(req: Request, n: str) -> Response:
+    from . import calendar_view
+    data = _body(req)
+    muted = data.get("muted")
+    if not isinstance(muted, bool):
+        raise Refusal(400, "bad_request", "muted must be true or false.")
+    return _json(200, _calendar_call(calendar_view.mute, n, *_calendar_event_args(data), muted))
 
 
 # -- reminders --------------------------------------------------------------------------------------------------------
@@ -3061,6 +3136,9 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/meetings", {"GET": _list_meetings, "POST": _create_meeting}),
     (r"/meetings/proposals", {"GET": _meeting_proposals, "POST": _decide_meeting_proposal}),
     (r"/meetings/upcoming", {"GET": _upcoming_meetings}),
+    (rf"/calendar/{N}", {"GET": _calendar}),
+    (rf"/calendar/{N}/thread", {"POST": _calendar_thread}),
+    (rf"/calendar/{N}/mute", {"POST": _calendar_mute}),
     (rf"/meetings/{MEETING_ID}", {"GET": _show_meeting, "POST": _update_meeting, "DELETE": _delete_meeting}),
     (rf"/meetings/{MEETING_ID}/audio", {"DELETE": _delete_meeting_audio}),
     (meetings.CHUNK_ROUTE, {"PUT": _meeting_chunk}),
@@ -3103,7 +3181,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/stream", {"GET": _stream}),
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),
     (r"/speech", {"POST": _speech}),
-    (rf"/chat/{N}/(?P<act>new|rename|unqueue|uncycle|stop|end|clear|seen|away)", {"POST": _action}),
+    (rf"/chat/{N}/(?P<act>new|cowork|rename|unqueue|uncycle|stop|end|clear|seen|away)", {"POST": _action}),
     (rf"/chat/{N}/{CID}", {"GET": _feed}),
     (rf"/chats/{N}", {"GET": _chats}),
     (rf"/threads/{N}", {"GET": _threads}),
@@ -3166,6 +3244,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<op>try)", {"POST": _contact_topic}),
     (r"/approvals", {"GET": _approvals}),
     (r"/waiting", {"GET": _waiting}),
+    (r"/waiting/ignore", {"POST": _waiting_ignore}),
     (r"/approvals/(?P<pid>[0-9a-f]{32})/(?P<act>approve|decline|overreach)", {"POST": _approval_action}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),

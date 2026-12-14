@@ -47,6 +47,7 @@ class FakeApi:
         self.requests, self.script, self.hold, self.gone = [], None, threading.Event(), threading.Event()
         self.heard, self.interject_status, self.end_status, self.end_type = 0, 202, 202, "not_found"
         self.pause = time.sleep                      # between a held reply's keep-alives
+        self.said = None                             # a working line (api INTERIM_NOTE) sent before the reasoning
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -69,6 +70,8 @@ class FakeApi:
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 try:
+                    if fake.said:
+                        self.wfile.write(chunk({}, shaft_event={"type": "said", "text": fake.said}))
                     self.wfile.write(chunk({"reasoning_content": "🔧 read_file notes.md\n"}))
                     self.wfile.flush()
                     # A long reply: until the test releases it (hold.clear()) or the client leaves. Never a count of
@@ -165,6 +168,30 @@ class RelayTest(ChatTest):
         self.assertEqual(body, {"model": "wisp", "messages": [
             {"role": "user", "content": "hello <b>\n\n" + web_chat.DOCS_NOTE}], "stream": True})
         self.assertNotIn(KEY, (self.dir / "sup" / "web" / "chats" / f"{chat['id']}.json").read_text())
+
+    def test_a_working_line_shows_while_the_reply_runs_and_goes_with_it(self):
+        """Chat working lines: what the instance says it is about to do before its tools run (a `said` event) is kept
+        on the running reply for the apps and the web chat, moves `live` so a poll fetches it, and leaves with the
+        reply. Bug guarded: the line dropped by the relay (only status events were read), or left showing after the
+        answer came."""
+        from supervisor import web_views
+        self.api.said = "Controllo  il meteo\na Roma."
+        self.api.hold.set()
+        chat, _ = say("che tempo fa?", [])
+        end = time.monotonic() + 10
+        while not (web_chat.reply_of(web_chat.load(chat["id"])) or {}).get("said") and time.monotonic() < end:
+            time.sleep(0.05)
+        c = web_chat.load(chat["id"])
+        self.assertEqual(web_chat.reply_of(c)["said"], ["Controllo il meteo a Roma."])
+        built = web_chat.build("wisp", c, [])
+        self.assertEqual(built["reply"]["said"], ["Controllo il meteo a Roma."])
+        self.assertNotEqual(built["live"], web_chat.build("wisp", {**c, "reply": {**c["reply"], "said": []}}, [])["live"])
+        self.assertIn('class="said"', str(web_views.live_activity(c)))
+        self.assertIn("Controllo il meteo a Roma.", str(web_views.live_activity(c)))
+        self.api.hold.clear()
+        c = self.wait_idle(chat["id"], 15)
+        self.assertIsNone(web_chat.reply_of(c))
+        self.assertNotIn("said", c["turns"][-1])
 
     def test_the_next_message_carries_the_conversation_so_far(self):
         chat, _ = say("one", [])

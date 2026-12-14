@@ -154,7 +154,7 @@ struct ContactConversation: View {
         let draft = message.isDraft
         // The operator's own, and the reader's replies once they left as the operator's (approved or automatic).
         let mine = message.from == .operator || (message.from == .reader && !draft)
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Design.Radius.bubble, style: .continuous)
         return HStack(spacing: 0) {
             if mine { Spacer(minLength: Design.Space.s24 * 2) }
             VStack(alignment: .leading, spacing: Design.Space.s8) {
@@ -311,9 +311,9 @@ struct ContactConversation: View {
                             .focused($composing)
                             .padding(.horizontal, Design.Space.s12)
                             .padding(.vertical, Design.Space.s8)
-                            .background(Color.canvas, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.chip, style: .continuous))
                             .overlay {
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                RoundedRectangle(cornerRadius: Design.Radius.chip, style: .continuous)
                                     .strokeBorder(Color.hairline, lineWidth: 1)
                             }
                         DictateButton(dictation, text: $text, instance: current.instance)

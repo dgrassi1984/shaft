@@ -96,6 +96,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_INBOX_PER_HOUR` | `30` | messages per hour the API's inbox (doorbell) accepts for one instance | [api.py](../supervisor/api.py) |
 | `SHAFT_INBOX_WAKES_PER_HOUR` | `4` | wakes per hour inbox messages may start for one instance | [api.py](../supervisor/api.py) |
 | `SHAFT_VOICE_SESSION_IDLE_S` | `300` | seconds a voice conversation keeps its instance's process up between spoken turns (its model session and memory stay warm); 0: none, every spoken turn starts its own process | [api.py](../supervisor/api.py) |
+| `SHAFT_COWORK_SESSION_IDLE_S` | `1800` | seconds a Co-work conversation (the Mac's always-listening mode) keeps its instance's process up between requests, which come minutes apart; capped by SHAFT_IDLE_MINUTES | [api.py](../supervisor/api.py) |
 | `SHAFT_PARALLEL_REPLIES` | `2` | replies one instance writes at once, each in its own thread (a conversation or a chat thread); replies in the same thread always wait for each other. 1: one reply at a time, as before | [api.py](../supervisor/api.py) |
 | `SHAFT_API_HTTPS_PORT` | `8443` | the API's https port on the tailnet (tailscale serve) | [api.py](../supervisor/api.py) |
 | `SHAFT_PAUSE_ALERT_HOURS` | `3` | hours an operator pause may last before an alert; 0 = off. Read by CLI runs and web. | [core.py](../supervisor/core.py) |

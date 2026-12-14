@@ -80,7 +80,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -380,6 +380,114 @@ def setup(base: Path, port: int):
             })
         return app_api._etagged(req, {"instances": rows})
 
+    calendar_lock = threading.Lock()
+    calendar_threads = {}
+    muted_series = set()
+
+    def calendar_events():
+        now = datetime.now().astimezone().replace(second=0, microsecond=0)
+        today = now.date()
+        rows = []
+
+        def event(event_id, title, start, end, **fields):
+            row = dict(key=f"{event_id}|", title=title, start=start.isoformat(), end=end.isoformat(),
+                       all_day=not isinstance(start, datetime), account="example", calendar_id=ME,
+                       calendar="Primary", color="#4285f4", event_id=event_id, location=None, people=[],
+                       response=None, join_url=None, recurring=False, muted=False, thread_id=None, meeting_id=None)
+            return {**row, **fields}
+
+        rows.append(event("retreat", "Team retreat", today, today + timedelta(days=2),
+                          calendar="Team", calendar_id=GOOGLE_CALENDARS[1]["id"], color="#34a853"))
+        rows.append(event("weekly", "Weekly sync", now + timedelta(hours=1), now + timedelta(hours=2),
+                          recurring=True, location="Room 2", people=["Ann", "Bob", "Casey", "Drew"],
+                          response="accepted"))
+        rows.append(event("join", "Planning call", now + timedelta(hours=3), now + timedelta(hours=4),
+                          join_url="https://example.com/meeting", response="maybe"))
+        rows.append(event("transcript", "Quarterly planning", now - timedelta(hours=1), now - timedelta(minutes=30)))
+        return sorted(rows, key=lambda row: row["start"])
+
+    def event_thread(req, n, event):
+        key = (n, event["event_id"])
+        cid = calendar_threads.get(key)
+        if cid and (chat := web_chat.load(cid)) and chat["state"] != "ended":
+            return cid, False
+        chat = web_chat.new_thread(n, app_api._login(req), title=event["title"])
+        calendar_threads[key] = chat["id"]
+        return chat["id"], True
+
+    def calendar_listing(req, n):
+        today = date.today()
+        try:
+            start = req.query.get("from", today.isoformat())
+            finish = req.query.get("to", (today + timedelta(days=13)).isoformat())
+            if not all(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day) for day in (start, finish)):
+                raise ValueError
+            first, last = date.fromisoformat(start), date.fromisoformat(finish)
+            if not 0 <= (last - first).days < 62:
+                raise ValueError
+        except ValueError:
+            raise app_api.Refusal(400, "bad_request", "Choose an inclusive date range of up to 62 days.") from None
+        from supervisor import meetings
+        with calendar_lock:
+            events = []
+            for event in calendar_events():
+                start_day = date.fromisoformat(event["start"][:10])
+                end_day = date.fromisoformat(event["end"][:10])
+                if start_day > last or (end_day <= first if event["all_day"] else end_day < first):
+                    continue
+                key = (n, event["event_id"])
+                event["muted"] = key in muted_series
+                if event["recurring"] and not event["muted"]:
+                    event["thread_id"], _ = event_thread(req, n, event)
+                elif cid := calendar_threads.get(key):
+                    chat = web_chat.load(cid)
+                    if chat and chat["state"] != "ended":
+                        event["thread_id"] = cid
+                if event["event_id"] == "transcript":
+                    ready = [row for row in meetings.list_meetings() if row["state"] == "ready"]
+                    if not ready:
+                        _act_meeting(base, ["ready", event["title"]])
+                        ready = [row for row in meetings.list_meetings() if row["state"] == "ready"]
+                    event["meeting_id"] = ready[0]["id"]
+                events.append(event)
+
+        proposals = []
+        pending, _ = calendar_proposals.review_rows(calendar_proposals.listing())
+        for row in pending:
+            after = {**row["before"], **row["request"]["body"]}
+            start, end = after.get("start", {}), after.get("end", {})
+            starts = start.get("dateTime") or start.get("date")
+            ends = end.get("dateTime") or end.get("date")
+            if starts and ends and first <= date.fromisoformat(starts[:10]) <= last:
+                approval = calendar_proposals.view(row)
+                proposals.append({**{key: approval[key] for key in ("id", "instance", "headline", "title", "calendar")},
+                                  "start": starts, "end": ends, "all_day": "date" in start})
+        return app_api._json(200, {"from": first.isoformat(), "to": last.isoformat(), "accounts": 1,
+                                   "events": events, "proposals": proposals, "problems": []})
+
+    def calendar_action(req, n, action):
+        body = app_api._body(req)
+        event = next((row for row in calendar_events()
+                      if all(row[field] == body.get(field) for field in ("account", "calendar_id", "event_id"))), None)
+        if event is None:
+            raise app_api.Refusal(404, "not_found", "Calendar event not found.")
+        flag = "prepare" if action == "thread" else "muted"
+        if not isinstance(body.get(flag), bool):
+            raise app_api.Refusal(400, "bad_request", f"{flag} must be a boolean.")
+        with calendar_lock:
+            if action == "thread":
+                cid, opened = event_thread(req, n, event)
+                return app_api._json(200, {"thread_id": cid, "title": event["title"], "opened": opened,
+                                           "prepared": body["prepare"]})
+            if not event["recurring"]:
+                raise app_api.Refusal(409, "refused", "Only recurring events can be muted.")
+            key = (n, event["event_id"])
+            if body["muted"]:
+                muted_series.add(key)
+            else:
+                muted_series.discard(key)
+            return app_api._json(200, {"muted": body["muted"]})
+
     # Keep the real dispatcher's device and verb checks for the faked actions.
     fixture_routes = {
         r"/messengers/(?P<app>signal|whatsapp)/chats": {"GET": messenger_chats},
@@ -388,7 +496,12 @@ def setup(base: Path, port: int):
     }
     routes = [(pattern, fixture_routes.get(pattern, methods))
               for pattern, methods in app_api.ROUTES if pattern != r"/heartbeat"]
-    routes.append((r"/heartbeat", {"GET": heartbeat}))
+    routes = [
+        (rf"/calendar/{app_api.N}", {"GET": calendar_listing}),
+        (rf"/calendar/{app_api.N}/(?P<action>thread|mute)", {"POST": calendar_action}),
+        (r"/heartbeat", {"GET": heartbeat}),
+        *routes,
+    ]
 
     def run_json(args, timeout=60, who="top", input=None):
         # The setup verbs (docs/app-api.md §18), faked over this folder: never the real subprocess runner, which would
@@ -1139,6 +1252,7 @@ class _VoiceAPI:
             yield event("draft", text=narration)
             yield event("step_end", answer=False)
             yield chunk({"reasoning_content": narration + "\n"})
+            yield event("said", text=narration)                 # as the API: the working line, whole
             for i, name in enumerate(("read_file", "web_search")):
                 if i and self.closed.wait(0.3):
                     return
@@ -1189,17 +1303,22 @@ def _run(web_chat, relay) -> None:
     slow = "slow" in ask.lower()
     steps = ["read_file notes/docs/ledger.md", "run tests: 412 passed", "write notes/docs/ledger.md",
              "check the October totals"]
+    # Its working lines (api.INTERIM_NOTE), by the step they come before: what it says it is about to do
+    lines = {0: "I'll read the ledger first, then run the tests.", 2: "Tests pass; now I'm updating the ledger."}
     answer = WIDE if "wide" in ask.lower() else ANSWER.format(ask=(ask.splitlines() or ["your message"])[-1][:60])
     for c in chat["reply"].get("comment_ids", []):      # it answers the comments it was sent, as an instance does
         answer += f"\n\n### {c}\nDone: I reworded that passage."
     words = answer.split(" ")
-    activity, said = [], ""
+    activity, said, working = [], "", []
     heard = chat["reply"].get("interjections", 0)
     ticks = 60 if slow else 10
     for i in range(ticks):
         time.sleep(1.0)
         if relay.stopped:
             break
+        if i in lines:
+            working.append(lines[i])
+            activity.append(lines[i])
         if i < len(steps):
             activity.append(steps[i])
         if i >= 3:
@@ -1208,7 +1327,7 @@ def _run(web_chat, relay) -> None:
             chat = web_chat.load(cid)
             if not chat or chat.get("state") != "replying":   # gone (deleted, or its test's folder removed) or done
                 return
-            chat["reply"].update(activity=activity, answer=said)
+            chat["reply"].update(activity=activity, answer=said, said=working)
             heard = chat["reply"].get("interjections", 0)
             web_chat.save(chat)
     error = None if relay.stopped or "fail" not in ask.lower() else "CloudError: OpenRouter HTTP 502 (tools_ran=false)"

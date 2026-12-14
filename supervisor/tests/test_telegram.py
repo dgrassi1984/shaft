@@ -105,6 +105,110 @@ class PlannedStatusTest(unittest.TestCase):
             log.assert_called_once()
 
 
+class InterimTest(unittest.TestCase):
+    """Chat working lines on Telegram: one quiet message in italics, edited as lines come, deleted when the reply ends."""
+
+    def run_interim(self, lines, owner=42, token="T"):
+        calls, done = [], threading.Event()
+
+        def call(tok, method, **params):
+            calls.append((tok, method, params))
+            if method == "deleteMessage":
+                done.set()
+            return {"message_id": 7} if method == "sendMessage" else True
+        with mock.patch.object(telegram, "call", call), mock.patch.object(telegram, "paired_id", return_value=owner), \
+                mock.patch.object(telegram, "tokens", return_value={"wisp": token} if token else {}), \
+                mock.patch.object(telegram.Interim, "CLOSE_AFTER_S", 0), mock.patch.object(telegram, "log"):
+            interim = telegram.Interim("wisp")
+            for line in lines:
+                interim.add(line)
+            time.sleep(0.2)                      # sent while the reply runs; lines still queued at close are dropped
+            interim.close()
+            done.wait(5 if owner and token else 0.3)
+            time.sleep(0.05)
+        return calls
+
+    def test_lines_are_one_quiet_message_edited_then_deleted(self):
+        """Bug guarded: a working line sent as a loud message of its own each time, left beside the answer, or its
+        text taken as HTML."""
+        calls = self.run_interim(["Controllo il  meteo.", "Ora <scrivo> la nota."])
+        self.assertEqual([m for _, m, _ in calls], ["sendMessage", "editMessageText", "deleteMessage"])
+        sent, edited, deleted = (c[2] for c in calls)
+        self.assertEqual((sent["chat_id"], sent["text"], sent["disable_notification"]), (42, "<i>Controllo il meteo.</i>", True))
+        self.assertEqual((edited["message_id"], edited["text"]),
+                         (7, "<i>Controllo il meteo.</i>\n<i>Ora &lt;scrivo&gt; la nota.</i>"))
+        self.assertEqual((deleted["chat_id"], deleted["message_id"]), (42, 7))
+
+    def test_closed_it_sends_nothing_more_and_still_deletes(self):
+        """Codex review: a line queued behind a slow send reached the chat after the answer. Closed, queued lines are
+        dropped; the message already sent is still deleted."""
+        calls, gate, done = [], threading.Event(), threading.Event()
+
+        def call(tok, method, **params):
+            calls.append(method)
+            if method == "sendMessage":
+                gate.wait(5)                     # Telegram slow on the first line
+                return {"message_id": 7}
+            if method == "deleteMessage":
+                done.set()
+            return True
+        with mock.patch.object(telegram, "call", call), mock.patch.object(telegram, "paired_id", return_value=42), \
+                mock.patch.object(telegram, "tokens", return_value={"wisp": "T"}), \
+                mock.patch.object(telegram.Interim, "CLOSE_AFTER_S", 0), mock.patch.object(telegram, "log"):
+            interim = telegram.Interim("wisp")
+            interim.add("one")
+            time.sleep(0.1)
+            interim.add("two")
+            interim.close()
+            interim.add("three")
+            gate.set()
+            done.wait(5)
+        self.assertEqual(calls, ["sendMessage", "deleteMessage"])
+
+    def test_a_new_pairing_gets_none_of_the_lines(self):
+        """Codex review: lines of a reply begun for one account must never reach an account paired meanwhile."""
+        calls, paired = [], [42]
+
+        def call(tok, method, **params):
+            calls.append(method)
+            return {"message_id": 7}
+        with mock.patch.object(telegram, "call", call), mock.patch.object(telegram, "paired_id", lambda: paired[0]), \
+                mock.patch.object(telegram, "tokens", return_value={"wisp": "T"}), mock.patch.object(telegram, "log"):
+            interim = telegram.Interim("wisp")
+            paired[0] = 99
+            interim.add("one")
+            interim.close()
+            time.sleep(0.3)
+        self.assertEqual(calls, [])
+
+    def test_a_failed_delete_is_tried_again(self):
+        """Codex review: one 503 on delete left the working lines beside the answer for good."""
+        calls, done = [], threading.Event()
+
+        def call(tok, method, **params):
+            calls.append(method)
+            if method == "deleteMessage" and calls.count("deleteMessage") == 1:
+                err = telegram.TelegramError("deleteMessage: HTTP 503")
+                err.code = 503
+                raise err
+            if method == "deleteMessage":
+                done.set()
+            return {"message_id": 7}
+        with mock.patch.object(telegram, "call", call), mock.patch.object(telegram, "paired_id", return_value=42), \
+                mock.patch.object(telegram, "tokens", return_value={"wisp": "T"}), mock.patch.object(telegram, "log"), \
+                mock.patch.object(telegram.Interim, "CLOSE_AFTER_S", 0), mock.patch.object(telegram.Interim, "RETRY_S", 0):
+            interim = telegram.Interim("wisp")
+            interim.add("one")
+            time.sleep(0.2)
+            interim.close()
+            done.wait(5)
+        self.assertEqual(calls, ["sendMessage", "deleteMessage", "deleteMessage"])
+
+    def test_nothing_is_sent_without_a_paired_account_or_bot(self):
+        self.assertEqual(self.run_interim(["Controllo."], owner=None), [])
+        self.assertEqual(self.run_interim(["Controllo."], token=None), [])
+
+
 class TelegramTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.object(pushes, "QUIET_HOURS", None))

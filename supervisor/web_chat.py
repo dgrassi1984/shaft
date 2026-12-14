@@ -31,13 +31,14 @@ import secrets
 import socket
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import quote
 
 from .core import SUP_DIR, UnsafePath, log
 from .web_md import first_line
 
+SAID_KEEP = 20                     # a running reply's working lines kept for the apps (reply_of `said`), newest
 SAVE_EVERY_S = 1.0                 # how often a streaming reply's activity is written for the page to read
 STREAM_KEEP_S = 30.0               # a reply's stream events are kept this long after it ends: a reconnect gets its end
 MAX_TEXT = 20000                   # a message, at most
@@ -719,6 +720,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                           **({"looking": t["looking"]} if t.get("looking") else {}),
                           **({"after": t["after"]} if "after" in t and _watch_mids([t]) else {}),
                           **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
+                          **({"mids": t["mids"]} if t.get("mids") else {}),
                           "interjected": bool(t.get("interjected")),
                           "via": "voice" if t.get("via") == "voice" else None,
                           "attachments": _attachments(t.get("attachments"), f"chat/{chat['id']}/{k}"),
@@ -730,6 +732,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                       "activity": list(t.get("activity") or []), "incomplete": bool(t.get("content") and t.get("note")),
                       **({"timing": _timing_item(t["timing"])} if isinstance(t.get("timing"), dict) else {}),
+                      **({"delivery": t["delivery"]} if t.get("delivery") else {}),   # Co-work: done, voice or note
                       "failure": failure(name, t, archived or _turn_cleared(chat, k), k, turns[k - 1] if k else None),
                       "docs": [{"path": d["path"], "created": bool(d.get("created"))} for d in t.get("docs") or []],
                       "artifacts": [{"slug": a["slug"], "title": a.get("title") or a["slug"], "created": bool(a.get("created"))}
@@ -753,8 +756,11 @@ def reply_of(chat: dict | None) -> dict | None:
     relay = _relays.get(chat.get("id", ""))
     watch = ({"stream_id": relay.id, "watch_mids": relay.watch_mids}
              if relay and relay.watch_mids and relay.ended is None else {})
-    return {"started": r.get("started") or "", "activity": list(r.get("activity") or []),
-            "answer": r.get("answer") or "", **watch}
+    answer = r.get("answer") or ""
+    if chat.get("cowork") and spoken(chat):        # its delivery tag is for the Mac app, not to be read
+        answer = delivery(answer)[1] if COWORK_TAG.match(answer) else answer
+    return {"started": r.get("started") or "", "activity": list(r.get("activity") or []), "answer": answer,
+            "said": list(r.get("said") or []), **watch}
 
 
 def sent_mids(chat: dict | None, sent: list[dict]) -> list[str]:
@@ -820,8 +826,9 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
              "can_clear": bool(chat and not archived and chat["state"] not in ("replying", "ended")
                                and (_clearable(items, chat) or any(c["state"] == "active" for c in pinned)))}
     model["version"] = _rev({**model, "reply": reply and {k: v for k, v in reply.items()
-                                                         if k not in ("activity", "answer")}})
-    model["live"] = _rev({"activity": reply["activity"], "answer": reply["answer"]}) if reply else ""
+                                                         if k not in ("activity", "answer", "said")}})
+    model["live"] = _rev({"activity": reply["activity"], "answer": reply["answer"], "said": reply["said"]}) \
+        if reply else ""
     # Internal seen tie-breaker, over the whole feed; keep it out of the public JSON and its revisions.
     model["last_count"] = last_count(chat, sent)
     if chat and chat.get("clears"):
@@ -906,9 +913,37 @@ def new_thread(name: str, login: str, title: str = "") -> dict:
     return _new_thread(name, login, title)
 
 
-def _new_thread(name: str, login: str, title: str, before_save=None) -> dict:
+# Co-work (the Mac's always-listening mode): what the operator says to the instance by name lands in one thread a day.
+# Its answers begin with a delivery tag (template prompts.COWORK_NOTE), stripped here and kept as the turn's `delivery`.
+_cowork_lock = threading.Lock()
+COWORK_TAG = re.compile(r"\A\s*\[(done|voice|note)\]\s*", re.IGNORECASE)
+
+
+def cowork_thread(name: str, login: str, today: date | None = None) -> dict:
+    """Today's Co-work thread of the instance, made on the first request of the day (open and flagged `cowork` with
+    the day); the same thread for the rest of the day, also after the app restarts."""
+    day = (today or date.today()).isoformat()
+    with _cowork_lock:                             # two first requests of the day make one thread, not two
+        found = next((c for c in _all_chats(name) if c.get("cowork") == day and c.get("state") != "ended"), None)
+        if found:
+            return found
+        title = f"Co-work {date.fromisoformat(day).day} {date.fromisoformat(day):%b}"
+        return _new_thread(name, login, title, extra={"cowork": day})
+
+
+def delivery(answer: str) -> tuple[str, str]:
+    """(how the answer is delivered, the answer without its tag) for a Co-work reply: done, voice or note. No tag:
+    note, so nothing is ever spoken by mistake."""
+    m = COWORK_TAG.match(answer or "")
+    if not m:
+        return "note", answer or ""
+    body = answer[m.end():]
+    return (m[1].lower() if body.strip() else "done"), body   # a bare tag has nothing to say or show
+
+
+def _new_thread(name: str, login: str, title: str, before_save=None, extra: dict | None = None) -> dict:
     chat = {"id": f"web-{secrets.token_hex(8)}", "instance": name, "login": login, "created": _now(), "state": "idle",
-            "turns": [], "reply": None}
+            "turns": [], "reply": None, **(extra or {})}
     if value := _title(title):
         chat["title"] = value
     with _inst_lock(name):
@@ -1067,6 +1102,8 @@ def _flush_queue(chat: dict) -> bool:
         turn["looking"] = looking[0] if len(looking) == 1 else looking
     if mids := _watch_mids(queued):
         turn["watch_mids"] = mids
+    if len(queued) > 1 and (sent := [t["mid"] for t in queued if t.get("mid")]):
+        turn["mids"] = sent                        # each message it combines: a client finds its own (Co-work's queue)
     if queued[-1].get("via") == "voice":           # the reply is heard as the latest message was said
         turn["via"] = "voice"
     _take_feedback(chat, turn)
@@ -1243,7 +1280,8 @@ def warm_voice(chat: dict) -> None:
     name = chat["instance"]
     try:
         messages = [m for m in _api_messages(chat) if m["role"] == "system"]
-        status, body = _post(chat, "warm", {"model": name, "messages": messages}, timeout=120)   # it answers once ready
+        status, body = _post(chat, "warm", {"model": name, "messages": messages,   # it answers once ready
+                                            **({"cowork": True} if chat.get("cowork") else {})}, timeout=120)
         if status != 200:
             log(f"{name}: voice session not warmed (API {status}: {body.get('error', {}).get('message', '')})")
     except (Refused, OSError, http.client.HTTPException) as e:
@@ -1474,6 +1512,7 @@ def _start(cid: str) -> None:
 def _run(relay: Relay) -> None:
     cid = relay.cid
     answer, activity, error, heard, last_save = "", [], None, None, 0.0   # heard: None until the API says
+    said: list[str] = []                         # its working lines (api.INTERIM_NOTE), shown while it runs
     status, posted, exc, tools = None, False, None, None
     timing = None                                   # where the reply's time went, as the API measured it (Timing)
     complete = False
@@ -1487,6 +1526,8 @@ def _run(relay: Relay) -> None:
         body = {"model": chat["instance"], "messages": _api_messages(chat), "stream": True}
         if spoken(chat):                            # the API tells the instance it is heard aloud
             body["voice"] = True
+            if chat.get("cowork"):                  # ... in Co-work: it answers with a delivery tag
+                body["cowork"] = True
         conn.request("POST", "/v1/chat/completions", json.dumps(body), _headers(chat))
         posted = True
         relay.sock = conn.sock
@@ -1534,6 +1575,9 @@ def _run(relay: Relay) -> None:
                             if phase == "started":
                                 chat["reply"].update(_before(chat["instance"]))
                             save(chat)
+                if isinstance(se, dict) and se.get("type") == "said" and str(se.get("text") or "").strip():
+                    said.append(" ".join(str(se["text"]).split()))
+                    last_save = 0.0                      # shown at once, not up to SAVE_EVERY_S later
                 # `started` only tells this relay the reply holds the instance now: not a line for the apps to show
                 if isinstance(se, dict) and se.get("type") in STREAM_EVENTS and se.get("phase") != "started":
                     relay.emit(se["type"], **{k: se.get(k) for k in STREAM_EVENTS[se["type"]]})
@@ -1546,7 +1590,7 @@ def _run(relay: Relay) -> None:
                     last_save = time.monotonic()
                     with _lock(cid):
                         chat = load(cid)
-                        chat["reply"].update(activity=activity[-200:], answer=answer)
+                        chat["reply"].update(activity=activity[-200:], answer=answer, said=said[-SAID_KEEP:])
                         sent = chat["reply"].get("interjections", 0)
                         save(chat)
             if not complete and not error and not relay.stopped:
@@ -1689,7 +1733,10 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         relay.answered_operator = not note and any(t["role"] == "user" and not t.get("hidden") and not t.get("retried")
                                                    for t in chat["turns"][previous + 1:])
         spent = _spent(timing, reply.get("started"))
-        chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(),
+        how = None
+        if chat.get("cowork") and spoken(chat) and not note:   # a typed message there gets an ordinary answer
+            how, answer = delivery(answer)
+        chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), **({"delivery": how} if how else {}),
                               "activity": activity[-200:], "note": note, **cause,
                               **({"timing": spent} if spent else {}),
                               **({"docs": made} if made else {}), **({"artifacts": built} if built else {}),

@@ -46,13 +46,14 @@ def event(**e):
 
 
 STARTED = event(type="status", phase="started", detail="")
+SAID = event(type="said", text="Let me check the weather.")      # the working line, whole, after its activity lines
 TYPED_STATUS = [TYPED[0], STARTED, TYPED[1], event(type="status", phase="waiting for the model", detail=""),
-                *TYPED[2:6], event(type="status", phase="waiting for the model", detail=""), *TYPED[6:]]
+                TYPED[2], TYPED[3], SAID, *TYPED[4:6], event(type="status", phase="waiting for the model", detail=""), *TYPED[6:]]
 
 VOICE = [TYPED[0], STARTED, TYPED[1], event(type="status", phase="waiting for the model", detail=""),
          event(type="draft", text="Let me check "), event(type="draft", text="the weather."),
          event(type="step_end", answer=False),
-         TYPED[2], TYPED[3], event(type="tool_start", name="get_weather"),
+         TYPED[2], TYPED[3], SAID, event(type="tool_start", name="get_weather"),
          TYPED[4], event(type="tool_end", name="get_weather", ok=True),
          TYPED[5], event(type="status", phase="waiting for the model", detail=""),
          event(type="draft", text="It is "), event(type="draft", text="sunny."),
@@ -111,6 +112,49 @@ class VoiceApiTest(unittest.TestCase):
         self.assertEqual(timing["model_calls"], 0)       # WEATHER reports no usage; the breakdown is there all the same
         self.assertEqual([t["name"] for t in timing["tools"]], ["get_weather"])
         self.assertEqual(web, TYPED_STATUS)
+
+    def test_a_typed_turn_where_working_lines_show_is_told_to_say_what_it_will_do(self):
+        """Chat working lines: a typed turn from the apps or Telegram is told its narration shows while it works (so
+        it says what it is about to check, as in voice); any other client, and a spoken turn, keep the rule that only
+        the last message reaches the operator. Bug guarded: the instance never told it narrates, so the app showed
+        minutes of "replying" with nothing in its own words; or an OpenAI client told lines show that it never shows."""
+        def note():
+            return [m["content"] for m in base.fake_run_agent.request["messages"] if m["role"] == "system"][-1]
+        for channel in ("web", "telegram"):
+            with self.subTest(channel=channel):
+                self.chat(channel=channel)
+                self.assertEqual(note(), api.INTERIM_NOTE)
+                self.chat(channel=channel, voice=True)
+                self.assertEqual(note(), api.LAST_STEP_NOTE)
+        self.chat()
+        self.assertEqual(note(), api.LAST_STEP_NOTE)
+        self.assertIn("first write one short, natural sentence", api.INTERIM_NOTE)
+        self.assertIn("Only your last message", api.INTERIM_NOTE)
+
+    def test_telegram_shows_working_lines_as_one_quiet_message_and_removes_it(self):
+        """Telegram working lines: each narration line goes to telegram.Interim, which is closed when the reply ends
+        (its answer follows as a message of its own). Bug guarded: lines never reaching Telegram, or the message left
+        behind beside the answer."""
+        made = []
+
+        class Fake:
+            def __init__(self, name):
+                self.name, self.lines, self.closed = name, [], False
+                made.append(self)
+
+            def add(self, line):
+                self.lines.append(line)
+
+            def close(self):
+                self.closed = True
+        from supervisor import telegram
+        with mock.patch.object(telegram, "Interim", Fake):
+            self.chat(channel="telegram")
+            self.assertEqual([(f.name, f.lines, f.closed) for f in made], [("wisp", ["Let me check the weather."], True)])
+            made.clear()
+            self.chat(channel="web")
+            self.chat(channel="telegram", events=[e for e in WEATHER if e["type"] != "content" or "sunny" in e["text"]])
+        self.assertEqual(made, [])         # not on the web, nor a reply that said nothing before its tools
         self.assertEqual(self.chat(channel="telegram"), TYPED)
 
     def test_a_voice_request_streams_drafts_and_step_ends_around_the_typed_stream(self):
@@ -193,3 +237,20 @@ class SpokenTurnJudgeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CoworkIdleTest(unittest.TestCase):
+    def test_a_cowork_session_stays_up_longer_than_a_voice_one(self):
+        """Co-work requests come minutes apart: with the voice limit (300 s) almost every one started cold (~6 s)."""
+        import time
+        from supervisor import api
+        from supervisor.runner import Warm
+        sessions = api.VoiceSessions()
+        s = Warm.__new__(Warm)
+        s.name, s.talk_id, s.closed, s.started, s.idle_s = "wisp", "t", False, 0, None
+        s.last = time.monotonic() - api.VOICE_SESSION_IDLE_S - 10
+        with mock.patch.object(api, "paused", return_value=False):
+            self.assertIn("no turn for", sessions.why_end(s, {"wisp"}))
+            s.idle_s = api.COWORK_SESSION_IDLE_S
+            self.assertIsNone(sessions.why_end(s, {"wisp"}))
+        self.assertGreater(api.COWORK_SESSION_IDLE_S, api.VOICE_SESSION_IDLE_S)
