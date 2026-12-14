@@ -1929,8 +1929,14 @@ def _value_section(js: list[dict]) -> list[str]:
 
 
 def _battery_section(name: str) -> list[str]:
-    from . import battery   # the capability battery's results, if it has run
-    return battery.stats_lines(name)
+    from . import battery, learning_progress
+    lines = battery.stats_lines(name)
+    if lines:
+        try:
+            lines += learning_progress.stats_lines(name)
+        except Exception as e:   # measurement never breaks a run
+            log(f"{name}: learning progress section failed: {type(e).__name__}: {e}")
+    return lines
 
 
 def _surprise_section(name: str, snapshot=None) -> list[str]:
@@ -2232,7 +2238,7 @@ def review_text(names: list[str], hours: float = 24, now: datetime | None = None
 
 
 def write_stats(name: str) -> None:
-    """Rebuild both feedback files and the supervisor's surprise ledger on request."""
+    """Rebuild the feedback files and the supervisor's surprise ledger on request."""
     _refresh_stats(name)
 
 
@@ -2251,18 +2257,23 @@ def _write_calibration(name: str) -> bool:
 
 def _rebuild_stats(name: str) -> str:
     """The digest of the report written, or "" when a part of the rebuild failed."""
-    from . import surprise
+    from . import learning_progress, surprise
     with shared_episodes():
         snapshot = surprise._Snapshot(name)
         text = _stats_text(name, snapshot)
         stats_ok = _write_feedback(name, STATS_FILE, text)
         calibration_ok = _write_calibration(name)
         try:
+            progress_ok = learning_progress.write_file(name)
+        except Exception as e:   # measurement never breaks a run
+            log(f"{name}: learning progress file failed: {type(e).__name__}: {e}")
+            progress_ok = False
+        try:
             surprise._write_ledger(name, snapshot)
         except Exception as e:   # measurement never breaks a run
             log(f"{name}: surprise ledger failed: {type(e).__name__}: {e}")
             return ""
-    return _digest(text.encode()) if stats_ok and calibration_ok else ""
+    return _digest(text.encode()) if stats_ok and calibration_ok and progress_ok else ""
 
 
 def _digest(data: bytes) -> str:

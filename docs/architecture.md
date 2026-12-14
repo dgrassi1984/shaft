@@ -838,7 +838,7 @@ each item), so the real folder is never written, a message delivered meanwhile s
 killed mid-item leaves at most a stale copy, which the next run removes. Items live in
 `.supervisor/battery/items/v1/` (never in git: an instance could read the repo with its GitHub key), backed up to
 `~/Library/Application Support/SHAFT/battery-backup/`; every result carries the item set's sha256, model
-and judge, and results from different eras are never compared. Results: `.supervisor/battery/results/`,
+and judge. The battery score summary compares scores within the current era. Results: `.supervisor/battery/results/`,
 `.supervisor/evals/battery-*.json`, and a section of `self/stats.md`.
 When grading fails, the result retains the full grading case and the chosen grader. The next attempt in the
 same era retries grading that case without rerunning the exam, up to three gradings of one case; then the exam runs
@@ -846,6 +846,13 @@ afresh. A preempted trial pair reuses a completed arm only when its code, histor
 token/tool time budgets match its saved fingerprint, and only with the pair's read cache saved beside it, loaded
 before the other arm runs so both runs get the same answers from the world; reused arms are not charged again.
 Arms and cache are written whole (temp file, then rename); an unreadable one is not reused, and both arms run again.
+
+`learning_progress` pairs instance and control scores for each coding or research item on the same date and
+within the current item version. It averages the score differences for each night. After 20 paired nights in a
+region, the stats and battery reports show the trend over the last 20 and its permutation p-value. The
+supervisor writes only region summaries to `self/learning_progress.json`. An improvement item can name a coding
+or research region. During idle time, the slate puts items from regions with a learning or forgetting signal
+first, ordered by the size of the weekly change. The instance still chooses its goal.
 
 `battery.recall_by_age` separates recall scores by entry age at the exam, using `RECALL_OLD_DAYS=14` days.
 Each row keeps its entry's date, and the line states both counts, saying when one side has no scored question.
