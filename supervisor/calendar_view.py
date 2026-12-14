@@ -45,12 +45,14 @@ def window(start: str | None, end: str | None, today: date | None = None) -> tup
     try:
         first = date.fromisoformat(start) if start else today
         last = date.fromisoformat(end) if end else first + timedelta(days=DEFAULT_DAYS - 1)
-    except ValueError:
+    except (ValueError, OverflowError):
         raise Invalid("from and to must be dates (YYYY-MM-DD).") from None
     if last < first:
         raise Invalid("to must not be before from.")
     if (last - first).days + 1 > MAX_DAYS:
         raise Invalid(f"A listing covers at most {MAX_DAYS} days.")
+    if last >= date.max - timedelta(days=1):
+        raise Invalid("to is out of range.")
     return first, last
 
 
@@ -145,10 +147,25 @@ def _read(first: date, last: date) -> dict:
                 problems.append({"account": alias, "message": f"{cal['title']}: more events than one page; the "
                                                               "first ones are shown. Choose a shorter window."})
             for ev in items:
-                if ev.get("id") and gcal.EVENT_RE.match(ev["id"]):
+                if ev.get("id") and gcal.EVENT_RE.match(ev["id"]) and _in_window(ev, first, last):
                     found.setdefault(event_threads.key(ev), (gcal.start_key(ev), _row(alias, acct.address, cal, ev)))
     events = [row for _, row in sorted(found.values(), key=lambda pair: (pair[0], pair[1]["title"]))]
     return {"accounts": len(aliases), "events": events, "problems": problems}
+
+
+def _in_window(ev: dict, first: date, last: date) -> bool:
+    """Google tests an all-day event against the window in its calendar's time zone, which may differ from the
+    server's: one whose days (the end date excluded) fall outside the asked days is left out. Timed events overlap
+    the window as Google read it."""
+    start, end = (ev.get("start") or {}).get("date"), (ev.get("end") or {}).get("date")
+    if not start:
+        return True
+    try:
+        a = date.fromisoformat(start)
+        b = date.fromisoformat(end) if end else a + timedelta(days=1)
+    except ValueError:
+        return True
+    return a <= last and b > first
 
 
 def _fix(e: BaseException) -> dict:

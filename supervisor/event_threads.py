@@ -146,8 +146,23 @@ def _times(ev: dict) -> tuple[str, str]:
     from . import calendar as gcal
     start = gcal.start_key(ev)
     end_raw = (ev.get("end") or {}).get("dateTime")
-    end = datetime.fromisoformat(end_raw).astimezone() if end_raw else start + timedelta(hours=1)
+    if end_raw:
+        end = datetime.fromisoformat(end_raw).astimezone()
+    elif (day := (ev.get("end") or {}).get("date")) and gcal.all_day(ev):
+        # An all-day event (only ever opened by hand): it ends at the start of Google's end date, which is excluded.
+        end = datetime.fromisoformat(day).astimezone()
+    else:
+        end = start + timedelta(hours=1)
     return start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds")
+
+
+def _over(entry: dict) -> datetime:
+    """When the event's thread counts as over: its end, or for a thread the operator opened by hand after the event
+    (from the Calendar, to talk about it), when they opened it."""
+    end = datetime.fromisoformat(entry["end"])
+    if entry.get("manual") and entry.get("opened"):
+        end = max(end, datetime.fromisoformat(entry["opened"]))
+    return end
 
 
 def _title(ev: dict) -> str:
@@ -348,7 +363,7 @@ def _tidy(name: str, entry: dict, now: datetime) -> None:
     if not chat or chat.get("state") == "ended":
         entry["closed"] = True
         return
-    if datetime.fromisoformat(entry["end"]) + timedelta(hours=KEEP_H) > now:
+    if _over(entry) + timedelta(hours=KEEP_H) > now:
         return
     if (chat.get("turns") or chat.get("queued") or chat.get("state") != "idle" or _noted_in(name, entry["cid"])
             or entry["cid"] in order.pinned_threads(name)):
@@ -422,7 +437,7 @@ def sync(name: str, now: datetime | None = None) -> None:
                 _prepare(name, entry)
             _tidy(name, entry, now)
             # A hidden archive still needs its id suppressed in Earlier chats.
-            if not entry.get("hidden") and datetime.fromisoformat(entry["end"]) < now - timedelta(days=FORGET_DAYS):
+            if not entry.get("hidden") and _over(entry) < now - timedelta(days=FORGET_DAYS):
                 del events[k]
 
 
@@ -471,10 +486,15 @@ def threads_by_key(name: str) -> dict[str, str]:
     from . import web_chat
     out = {}
     for k, e in _entries(name).items():
-        if e.get("cid") and not e.get("closed") and not e.get("hidden"):
+        if e.get("cid") and not e.get("closed"):
             chat = web_chat.load(e["cid"])
-            if chat and chat.get("state") != "ended":
-                out[k] = e["cid"]
+            if not chat or chat.get("state") == "ended":
+                continue
+            # A quiet thread is listed once a message, a turn or a pin revealed it, as the sidebar shows it, even
+            # before the next pass clears its mark.
+            if e.get("hidden") and _without_writers(name, {e["cid"]}, [chat]):
+                continue
+            out[k] = e["cid"]
     return out
 
 
@@ -509,7 +529,9 @@ def open_for(name: str, acct, cal: dict, ev: dict, *, prepare: bool) -> dict:
             log(f"event threads: {name}: the operator opened {entry['cid']} for «{entry['title']}» ({entry['start']})")
         else:
             entry.pop("hidden", None)
-            entry.update({f: fresh[f] for f in ("title", "start", "end", "people", "link")})
+            # As the calendar and the instance's grants are now: a calendar granted since can be read by its handle.
+            entry.update({f: fresh[f] for f in ("title", "start", "end", "people", "link", "account", "calendar",
+                                                "where", "handle")})
             if fresh.get("location"):
                 entry["location"] = fresh["location"]
         if prepare:

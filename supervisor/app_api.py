@@ -1798,6 +1798,8 @@ def _calendar_call(fn, *args, **kw):
         raise Refusal(404, "not_found", str(e)) from None
     except (google.AccountError, google.ApiError) as e:
         raise Refusal(409, "refused", str(e), **fix_of(e)) from None
+    except OSError as e:                          # Google not reached (no network, a timeout): say so, not a 500
+        raise Refusal(409, "refused", f"Google Calendar could not be reached: {e}") from None
 
 
 def _calendar(req: Request, n: str) -> Response:

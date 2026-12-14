@@ -239,5 +239,61 @@ class ApiTest(CalendarBase):
         self.assertEqual(nobody.status, 404)
 
 
+class ReviewFixesTest(CalendarBase):
+    """Review 2026-12-14 of the Calendar section's server side."""
+
+    def test_an_all_day_event_opened_by_hand_spans_its_days_not_one_hour(self):
+        out = cv.open_thread("wisp", "work", "me@example.com", "allday", False)
+        entry = et._read(et._path("wisp"))["events"][et.key(event("allday"))]
+        self.assertEqual((entry["start"], entry["end"]),
+                         (datetime(2026, 12, 5).astimezone().isoformat(timespec="seconds"),
+                          datetime(2026, 12, 6).astimezone().isoformat(timespec="seconds")))
+        self.assertEqual(web_chat.load(out["thread_id"])["state"], "idle")
+
+    def test_a_past_event_opened_by_hand_is_not_closed_at_the_next_pass(self):
+        past = event("past", start=NOW - timedelta(days=3))
+        self.events[("work", "me@example.com")].append(past)
+        with mock.patch.object(et, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = NOW
+            out = cv.open_thread("wisp", "work", "me@example.com", "past", False)
+        self.sync(NOW + timedelta(hours=1))
+        self.assertEqual(web_chat.load(out["thread_id"])["state"], "idle")
+        self.sync(NOW + timedelta(hours=et.KEEP_H, minutes=1))   # untouched: closes KEEP_H after it was opened
+        self.assertEqual(web_chat.load(out["thread_id"])["state"], "ended")
+
+    def test_reusing_a_thread_takes_the_grant_as_it_is_now(self):
+        cv.open_thread("wisp", "home", "me@home.com", "h1", False)
+        home = {"account": "home", "calendar": "primary", "name": "Home"}
+        with mock.patch.object(et.core, "calendar_grants", return_value=[GRANT, home]):
+            cv.open_thread("wisp", "home", "me@home.com", "h1", True)
+        entry = et._read(et._path("wisp"))["events"][et.key(event("h1"))]
+        self.assertEqual(entry["handle"], gcal.handle("home", "primary", "h1"))
+        self.assertIn(gcal.handle("home", "primary", "h1"), self.told[-1][1])
+        self.assertNotIn("not granted to you", self.told[-1][1])
+
+    def test_a_quiet_thread_the_instance_wrote_in_is_listed_before_the_pass_clears_it(self):
+        out = cv.open_thread("wisp", "work", "me@example.com", "e1", False)
+        with et._locked("wisp") as st:
+            st["events"][et.key(event("e1"))]["hidden"] = True
+        self.assertIsNone(self.row(self.listing(), "e1")["thread_id"])
+        cv._cache.clear()
+        chat = web_chat.load(out["thread_id"])
+        chat["turns"] = [{"role": "user", "content": "notes", "ts": "2026-12-04T10:00:00"}]
+        web_chat.save(chat)
+        self.assertEqual(self.row(self.listing(), "e1")["thread_id"], out["thread_id"])
+
+    def test_an_all_day_event_outside_the_asked_days_is_left_out(self):
+        self.events[("home", "me@home.com")].append(
+            {**event("before"), "start": {"date": "2026-12-03"}, "end": {"date": "2026-12-04"}})
+        ids = [e["event_id"] for e in self.listing()["events"]]
+        self.assertNotIn("before", ids)
+        self.assertIn("allday", ids)
+
+    def test_dates_at_the_edge_of_the_calendar_are_refused_not_a_500(self):
+        for start, end in [("9999-12-31", None), ("9999-12-31", "9999-12-31")]:
+            with self.subTest(start=start, end=end), self.assertRaises(cv.Invalid):
+                cv.window(start, end)
+
+
 if __name__ == "__main__":
     unittest.main()
