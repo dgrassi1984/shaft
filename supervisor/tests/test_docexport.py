@@ -143,8 +143,8 @@ class DocxTest(unittest.TestCase):
         self.assertEqual(defaults.find("w:rPrDefault/w:rPr/w:rFonts", NS).get(W + "ascii"), "Arial")
         self.assertEqual(defaults.find("w:rPrDefault/w:rPr/w:sz", NS).get(W + "val"), "22")
         spacing = defaults.find("w:pPrDefault/w:pPr/w:spacing", NS)
-        self.assertGreater(int(spacing.get(W + "after")), 0)
-        self.assertGreater(int(spacing.get(W + "line")), 240)
+        self.assertEqual((spacing.get(W + "after"), spacing.get(W + "line"), spacing.get(W + "lineRule")),
+                         ("160", "276", "auto"))
 
     def test_table_columns_follow_their_content_and_fill_the_page(self):
         # Regression: every column had the same width, so a short label column took as much room as a long one.
@@ -178,17 +178,43 @@ class DocxTest(unittest.TestCase):
 
     def test_wide_number_table_steps_its_font_down_to_fit(self):
         # Regression: the 8-column money table of a real export wrapped every amount across two lines.
-        header = "| Investitore | " + " | ".join(f"Colonna {n}" for n in range(7)) + " |\n|" + "---|" * 8 + "\n"
-        rows = "".join(f"| Investitore numero {n} con nome lungo | " + " | ".join(["3.750.000,00"] * 7) + " |\n"
-                       for n in range(3))
-        widths, table = self._tables(header + rows)[0]
-        self.assertEqual(sum(widths), docexport._TEXT_WIDTH)
-        sizes = {int(sz.get(W + "val")) for sz in table.findall(".//w:r/w:rPr/w:sz", NS)}
-        self.assertEqual(len(sizes), 1)
-        size = sizes.pop()
+        def table(amounts):
+            header = "| Investitore | " + " | ".join(f"Colonna {n}" for n in range(amounts)) + " |\n|"
+            rows = "".join(f"| Investitore numero {n} con nome lungo | " + " | ".join(["3.750.000,00"] * amounts)
+                           + " |\n" for n in range(3))
+            return self._tables(header + "---|" * (amounts + 1) + "\n" + rows)[0]
+
+        # Each table takes the largest size at which every amount stays on one line.
+        for amounts, size in ((5, None), (6, 20), (7, 16)):
+            widths, element = table(amounts)
+            self.assertEqual(sum(widths), docexport._TEXT_WIDTH)
+            sizes = {int(sz.get(W + "val")) for sz in element.findall(".//w:r/w:rPr/w:sz", NS)}
+            self.assertEqual(sizes, {size} if size else set(), amounts)
+            amount = docexport._text_width("3.750.000,00", size or docexport._BODY_SIZE, False)
+            self.assertTrue(all(width > amount for width in widths[1:]), amounts)
+
+    def test_long_link_does_not_squeeze_the_other_columns(self):
+        # Review finding: one unbreakable 300-character link left the ID column narrower than its own padding.
+        for length in (300, 40000):
+            widths, _ = self._tables(f"| ID | Link |\n|---|---|\n| 7 | https://example.test/{'a' * length} |\n")[0]
+            self.assertEqual(sum(widths), docexport._TEXT_WIDTH)
+            self.assertGreater(widths[0], 2 * 100 + docexport._text_width("ID", docexport._BODY_SIZE, True))
+
+    def test_no_break_spaces_inside_amounts_count_as_one_word(self):
+        # Review finding: amounts grouped with U+00A0 were measured as separate words, so the table kept 11 pt.
+        amount = "3\u00a0750\u00a0000,00"
+        text = "| Key | " + " | ".join(["X"] * 7) + " |\n|" + "---|" * 8 + "\n| A | " + " | ".join([amount] * 7) + " |\n"
+        widths, table = self._tables(text)[0]
+        size = int(table.find(".//w:r/w:rPr/w:sz", NS).get(W + "val"))
         self.assertLess(size, docexport._BODY_SIZE)
-        amount = docexport._text_width("3.750.000,00", size, False)
-        self.assertTrue(all(width > amount for width in widths[1:]))
+        self.assertTrue(all(w > docexport._text_width(amount, size, False) for w in widths[1:]))
+
+    def test_number_detection(self):
+        for text in ("2027", "€2,5 mln", "1.000.000,00", "2,5 M€", "EUR 2,5 mln", "1\u202f000\u202f000,00 €",
+                     "(2.500)", "36,5%", "-12", "3x"):
+            self.assertTrue(docexport._NUMBER.fullmatch(text) and not docexport._DATE.fullmatch(text), text)
+        for text in ("07.12.2026", "07/12/2026", "Q1 2026", "12 soci", "v2"):
+            self.assertFalse(docexport._NUMBER.fullmatch(text) and not docexport._DATE.fullmatch(text), text)
 
     def test_narrow_table_keeps_body_size(self):
         _, table = self._tables("| A | B |\n|---|---|\n| 1 | 2 |\n")[0]
@@ -198,7 +224,8 @@ class DocxTest(unittest.TestCase):
         document, _ = self._document("| A |\n|---|\n| 1 |\n\n| B |\n|---|\n| 2 |\n")
         body = list(document.find("w:body", NS))
         first = next(i for i, el in enumerate(body) if el.tag == W + "tbl")
-        self.assertEqual(body[first + 1].tag, W + "p")
+        self.assertEqual(body[first + 1].find("w:pPr/w:pStyle", NS).get(W + "val"), "TableGap")
+        self.assertEqual(body[first + 2].tag, W + "tbl")
 
     def test_list_items_sit_closer_than_paragraphs(self):
         document, _ = self._document("- one\n- two\n\nAfter.")

@@ -38,9 +38,13 @@ _TABLE_SIZES = (_BODY_SIZE, 20, 18, 16)  # a table too wide at body size steps d
 _TABLE_BORDER = 'w:val="single" w:sz="4" w:space="0" w:color="BFC5CC"'
 _HEADER_FILL = "EEF1F4"
 _NO_VALUE = {"-", "–", "—", "n/a", "n.a.", "n.d.", "nd"}
-_NUMBER = re.compile(r"[-+−–(]?\s*[€$£%]?\s*[-+−]?\d[\d.,'’ \u00a0]*(?:\s*(?:%|€|\$|£|[kKmM]|mln|mld|bn|x|×|pp|bp|pt))?\)?")
+_UNIT = r"(?:%|€|\$|£|[kKmM]|[kKmM]€|mln|mld|mrd|bn|x|×|pp|bp|pt|EUR|USD|GBP)"
+_NUMBER = re.compile(r"[-+−–(]?\s*(?:[€$£]|EUR|USD|GBP)?\s*[-+−]?\d[\d.,'’ \u00a0\u202f\u2009]*"
+                     r"(?:\s*" + _UNIT + r"(?:\s*[€$£])?)?\)?")
+_DATE = re.compile(r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}")
+_BREAK = re.compile(r"[ \t\n]+")  # where a line may wrap: not at the no-break spaces inside an amount
 # Arial advance widths in em, by character class: what a table column needs before its words wrap.
-_NARROW = set(" .,:;'’!|iIjlft()[]-/·")
+_NARROW = set(" \u00a0\u202f\u2009.,:;'’!|iIjlft()[]-/·")
 _WIDE = set("mwMW@%")
 
 
@@ -56,22 +60,26 @@ def _layout(texts, headers, columns):
     Each column needs at least its longest word and would like its longest cell on one line. The table takes the
     largest font that fits every column's longest word; the room left goes to the columns in proportion to how
     much more they would like, as a browser's automatic table layout does."""
+    smallest, tight = _TABLE_SIZES[-1], _TEXT_WIDTH / columns
     for size in _TABLE_SIZES:
         for pad in _CELL_PADS:
+            fair = max(0.0, _TEXT_WIDTH / columns - 2 * pad - 30)
             least, most = [0.0] * columns, [0.0] * columns
             for cells, header in zip(texts, headers):
                 for column, text in enumerate(cells[:columns]):
-                    words = text.split() or [""]
-                    least[column] = max(least[column], max(_text_width(w, size, header) for w in words))
+                    words = [w for w in _BREAK.split(text) if w] or [""]
+                    # A word wider than an even share even at the smallest size (a long link) wraps inside itself,
+                    # rather than shrink the table or squeeze the other columns.
+                    longest = max(_text_width(w, size, header) if _text_width(w, smallest, header) <= tight
+                                  else min(_text_width(w, size, header), fair) for w in words)
+                    least[column] = max(least[column], longest)
                     most[column] = max(most[column], _text_width(text, size, header))
             least = [w + 2 * pad + 30 for w in least]
             most = [max(w + 2 * pad + 30, lo) for w, lo in zip(most, least)]
             if sum(least) <= _TEXT_WIDTH:
                 return size, pad, _share(least, most)
-    # Not even 8 pt fits every longest word: shrink them all alike and let Google wrap inside words.
-    widths = [int(w * _TEXT_WIDTH / sum(least)) for w in least]
-    widths[-1] += _TEXT_WIDTH - sum(widths)
-    return size, pad, widths
+    # Not even 8 pt fits every longest word: an even split, words wrapping inside themselves.
+    return size, pad, _share([_TEXT_WIDTH / columns] * columns, [_TEXT_WIDTH / columns] * columns)
 
 
 def _share(least, most):
@@ -317,7 +325,8 @@ class _Word:
         # A column of amounts (blanks and dash placeholders allowed) reads right-aligned, as in a spreadsheet.
         values = [[text for cells, header in zip(texts, headers) if not header
                    for text in cells[c:c + 1] if text and text.lower() not in _NO_VALUE] for c in range(columns)]
-        numeric = [bool(column) and all(_NUMBER.fullmatch(text) for text in column) for column in values]
+        numeric = [bool(column) and all(_NUMBER.fullmatch(text) and not _DATE.fullmatch(text) for text in column)
+                   for column in values]
         size, margin, widths = _layout(texts, headers, columns)
         borders = "".join(f"<w:{side} {_TABLE_BORDER}/>" for side in
                           ("top", "left", "bottom", "right", "insideH", "insideV"))
