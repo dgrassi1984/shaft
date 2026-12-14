@@ -202,7 +202,8 @@
   }
   function editDirty(view) {
     const box = view.querySelector("form.docedit textarea"), raw = view.querySelector("textarea.raw");
-    return !!box && !!raw && docDirty(view);
+    // The WYSIWYG editor holds its text until a save asks: its own dirty flag counts too.
+    return !!box && !!raw && (box.value !== raw.value || !!view.querySelector("form.docedit")?._docEditor?.isDirty?.());
   }
 
   // The network. A refresh sends the version it has (If-None-Match) and an unchanged one costs a 304;
@@ -4337,7 +4338,7 @@
       form._draftSha = sha;
       view.querySelector("textarea.raw").value = typed;
       const mount = form.querySelector("[data-doc-editor]");
-      if (mount) mount.dataset.docEditor = JSON.stringify(typed);
+      if (mount?.dataset) mount.dataset.docEditor = JSON.stringify(typed);
       form.querySelector("[data-doc-draft]").textContent = "";
       if ((form._docEditor && !syncDocEditor(form).ok) || docMarkdown(form) !== typed) {
         keepDocDraft(form, true);
@@ -4504,7 +4505,7 @@
   const docZoomKey = "shaft.docZoom", actualDocZoom = docZoomSteps.indexOf(100);
   let docZoom = actualDocZoom;
   function applyDocZoom(panel) {
-    if (!panel?.dataset.docPopout) return;
+    if (!panel?.dataset?.docPopout) return;
     const buttons = panel.querySelectorAll("[data-doc-zoom]");
     if (!buttons.length) return;
     panel.style.setProperty("--doc-zoom", docZoomSteps[docZoom] / 100);
@@ -4527,7 +4528,7 @@
   document.addEventListener("keydown", (ev) => {
     if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
     const panel = document.getElementById("docs");
-    if (!panel?.dataset.docPopout) return;
+    if (!panel?.dataset?.docPopout) return;
     const step = {"+": 1, "=": 1, "-": -1, "0": 0}[ev.key];
     if (typeof step !== "number") return;
     ev.preventDefault();                         // the focused editor and dialogs share the pop-out's text zoom
@@ -4745,7 +4746,7 @@
     const docsPanel = document.getElementById("docs");
     if (docsPanel) {
       docsPanel.dataset.shown = docsPanel.dataset.poll;
-      if (docsPanel.dataset.docPopout) {
+      if (docsPanel.dataset?.docPopout) {
         const savedZoom = docZoomSteps.indexOf(Number(stored(docZoomKey)));
         if (savedZoom >= 0) docZoom = savedZoom;
         applyDocZoom(docsPanel);
