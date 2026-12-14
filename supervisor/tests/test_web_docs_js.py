@@ -252,18 +252,19 @@ const click = async (selector, el, extra = {}) => {
         script = r"""
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
 const handlers = {}, unloadHandlers = [], storageHandlers = [], storage = new Map();
-let view, form, box, raw, sha, note, choice, resolve, submitted, submittedUrl, pending;
+let view, form, box, raw, sha, note, choice, resolve, submitted, submittedUrl, pending, toast;
 let url = 'https://shaft.test/i/wisp/chat?doc=p.md', ticks = 0;
 const classes = () => { const s = new Set(); return {contains: k => s.has(k),
   toggle(k, on) { on ? s.add(k) : s.delete(k); }, add:k=>s.add(k), remove:k=>s.delete(k)}; };
 const element = () => ({dataset:{}, children:[], setAttribute(){}, focus(){},
   addEventListener(k, fn){this[k]=fn;}, appendChild(n){this.children.push(n);this.lastElementChild=n;},
+  replaceChildren(...n){this.children=n;},
   remove(){choice=null;}});
 const panel = {id:'docs',dataset:{poll:'/fragment/docs/wisp?doc=p.md'},
   querySelector:()=>view, querySelectorAll:q=>q==='.docview'?[view]:[], _tick(){ticks++;}};
 const document = {readyState:'loading', addEventListener(k, fn){(handlers[k] ||= []).push(fn);},
   querySelector(q){if(q === '#docs .docview.editing') return view.classList.contains('editing') ? view : null;return null;},
-  querySelectorAll:()=>[], getElementById:id=>id==='docs'?panel:element(),
+  querySelectorAll:()=>[], getElementById:id=>id==='docs'?panel:id==='toast'?toast:element(),
   createElement:element, dispatchEvent(){}};
 const context = {document, URL, URLSearchParams, AbortController, Event, navigator:{},
   location:{href:url}, history:{replaceState(a,b,u){url=String(u);}},
@@ -275,7 +276,7 @@ const context = {document, URL, URLSearchParams, AbortController, Event, navigat
   fetch(u, opts){submittedUrl=u;submitted=String(opts.body);return new Promise(r=>resolve=r);}};
 vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),context);
 function mount(revision='s1', text='saved', instance='wisp', doc='p.md') {
-  choice=null; raw={value:text}; sha={value:revision}; note={textContent:''};
+  choice=null; raw={value:text}; sha={value:revision}; note={textContent:''}; toast=element();
   box={value:text,style:{},scrollHeight:20,focus(){},closest:()=>form};
   const path={value:doc}, button={};
   form={dataset:{post:`/docs/${instance}/save`,after:'doc-saved'},hidden:true,
@@ -301,11 +302,186 @@ function unload(){
   for(const fn of unloadHandlers) fn(event);
   return prevented;
 }
+function popout() {
+  const mount = {...element(), dataset:{docEditor:JSON.stringify(raw.value)}, hidden:true};
+  const label = {hidden:false}, status = {hidden:true}, toggle = {closest:()=>form};
+  const selectors = {'[data-doc-editor]':mount, '[data-doc-markdown]':label,
+    '[data-doc-editor-status]':status, '[data-doc-editor-toggle]':toggle};
+  const find = form.querySelector;
+  form.querySelector = q => selectors[q] || find(q);
+  panel.dataset.docPopout = 'web-a';
+  const created = [];
+  const bundle = {lossless:true, async create(root, {markdown, onChange}) {
+    const ed = {lossless:bundle.lossless, markdown,
+      getMarkdown() {return this.error ? {ok:false,error:this.error} : {ok:true,markdown:this.markdown};},
+      focus(){this.focused=true;}, destroy(){this.destroyed=true;},
+      change(text){this.markdown=text;onChange(true);}};
+    created.push(ed);
+    return ed;
+  }};
+  context.window.ShaftDocEditor = bundle;
+  return {mount, label, status, toggle, created, bundle};
+}
 (async()=>{mount();
 """ + scenario + r"""
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
         result = subprocess.run([NODE, '-e', script, str(JS)], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_popout_visual_editor_toggle_draft_and_save(self):
+        self.run_editor(r"""
+const {mount: editorMount, label, toggle, created, bundle} = popout();
+delete context.window.ShaftDocEditor;
+const assets = [];
+document.querySelector = q => q === 'meta[name="static-version"]' ? {content:'v1'} : null;
+document.head = {appendChild(asset) {
+  assets.push(asset.src || asset.href);
+  if (asset.src) context.window.ShaftDocEditor = bundle;
+  asset.onload();
+}};
+await click('[data-edit-doc]');
+assert.deepEqual(assets, ['/static/editor/doc-editor.css?v=v1', '/static/editor/doc-editor.js?v=v1']);
+assert.equal(view.classList.contains('editing'), true);
+assert.equal(label.hidden, true);
+assert.equal(editorMount.hidden, false);
+assert.equal(editorMount.children.length, 1);
+assert.equal(created[0].markdown, 'saved');
+assert.equal(created[0].focused, true);
+created[0].change('visual edit');
+assert.equal(JSON.parse([...storage.values()][0]).text, 'visual edit');
+await click('[data-doc-editor-toggle]', toggle);
+assert.equal(created[0].destroyed, true);
+assert.equal(label.hidden, false);
+assert.equal(box.value, 'visual edit');
+await type('raw edit');
+await click('[data-doc-editor-toggle]', toggle);
+assert.equal(created[1].markdown, 'raw edit');
+assert.equal(assets.length, 2);
+created[1].markdown = 'ready to save'; // no change callback: submit itself must copy the Markdown
+pending = submit();
+assert.equal(box.value, 'ready to save');
+assert.equal(new URLSearchParams(submitted).get('text'), 'ready to save');
+await answer();
+assert.equal(view.classList.contains('editing'), false);
+assert.equal(created[1].destroyed, true);
+assert.equal(storage.size, 0);
+""")
+
+    def test_popout_guard_blocks_submit_and_unmapped_document_opens_markdown(self):
+        self.run_editor(r"""
+const {mount: editorMount, label, status, toggle, created, bundle} = popout();
+await click('[data-edit-doc]');
+created[0].error = 'Saving here would rewrite parts of the document.';
+await submit();
+assert.equal(submitted, undefined);
+assert.equal(toast.textContent, created[0].error);
+assert.equal(unload(), true);
+await click('[data-doc-editor-toggle]', toggle);
+assert.equal(editorMount.hidden, false);
+await click('[data-cancel-edit]');
+bundle.lossless = false;
+await click('[data-edit-doc]');
+assert.equal(label.hidden, false);
+assert.equal(editorMount.hidden, true);
+assert.equal(box.value, 'saved');
+assert.match(status.textContent, /Markdown editor/);
+assert.equal(created[1].destroyed, true);
+""")
+
+    def test_popout_exact_markdown_survives_textarea_line_ending_normalization(self):
+        self.run_editor(r"""
+mount('s1', 'Keep\r\n\r\nBefore\n\nAfter\r\n');
+const {toggle, created} = popout();
+let value = raw.value.replace(/\r\n/g, '\n');
+Object.defineProperty(box, 'value', {
+  get: () => value,
+  set: text => {value = text.replace(/\r\n/g, '\n');},
+});
+await click('[data-edit-doc]');
+assert.equal(created[0].markdown, raw.value);
+const exact = raw.value.replace('Before', 'Edited');
+created[0].change(exact);
+await click('[data-doc-editor-toggle]', toggle);
+assert.equal(box.value, exact.replace(/\r\n/g, '\n'));
+await type(box.value.replace('Edited', 'Raw edit'));
+const rawEdit = exact.replace('Edited', 'Raw edit');
+await click('[data-doc-editor-toggle]', toggle);
+assert.equal(created[1].markdown, rawEdit);
+pending = submit();
+assert.equal(new URLSearchParams(submitted).get('text'), rawEdit);
+await answer();
+assert.equal(form.hidden, true);
+""")
+
+    def test_popout_only_exports_and_editor_assets_are_served(self):
+        from supervisor import web, web_views
+
+        for popout in (False, True):
+            with self.subTest(popout=popout):
+                view = web_views._document_view("wisp", "folder/a b.md", "# Markdown", "sha", popout=popout)
+                self.assertEqual('href="/docs/wisp/word?path=folder%2Fa%20b.md" download' in view, popout)
+                self.assertEqual('data-doc-google="/docs/wisp/google" data-path="folder/a b.md"' in view, popout)
+        for asset in ("doc-editor.js", "doc-editor.css", "editor.html"):
+            self.assertEqual(web._static(f"editor/{asset}").status, 200)
+        self.assertEqual(web._static("editor/unlisted.js").status, 404)
+
+    def test_popout_google_export_picks_ready_account_and_posts_path(self):
+        script = r"""
+const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
+const handlers = {}, requests = [], opens = [];
+const element = () => ({children:[], dataset:{}, events:{}, isConnected:true, focus(){}, setAttribute(){},
+  addEventListener(k, fn){this.events[k]=fn;}, append(...n){this.children.push(...n);},
+  replaceChildren(...n){this.children=n;}, querySelector(){return null;},
+  showModal(){this.open=true;}, close(){this.open=false; this.events.close();}, remove(){}});
+const body = element(), toast = element();
+const document = { body, createElement:element, readyState:'loading',
+  addEventListener(k, fn){(handlers[k] ||= []).push(fn);}, getElementById:()=>toast,
+  querySelectorAll:()=>[],
+  querySelector:q=>q==='meta[name="csrf"]'?{content:'csrf123'}:null };
+const tab = {location:{}, opener:{}, close(){this.closed=true;}};
+const window = {addEventListener(){}, open(...args){opens.push(args);return tab;}};
+const fail = {value:false};
+vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'), {document,window,navigator:{},URL,
+  setTimeout(){}, clearTimeout(){}, setInterval(){},
+  async fetch(url, opts) {
+    requests.push({url, opts});
+    const json = opts.method === 'POST'
+      ? fail.value ? {error:{message:'Export refused.'}} : {url:'https://docs.google.com/document/d/abc/edit'}
+      : {accounts:[{alias:'stale',ready:false},{alias:'work',email:'work@example.com',ready:true}]};
+    return {ok:!fail.value,status:fail.value?409:200,async json(){return json;}};
+  },
+});
+const source = {...element(),dataset:{docGoogle:'/docs/wisp/google',path:'sub/f ü.md'}};
+async function pick() {
+  for (const fn of handlers.click)
+    await fn({target:{closest:q=>q==='[data-doc-google]'?source:null},preventDefault(){}});
+  const dialog = body.children.at(-1), picker = dialog.children[2];
+  assert.deepEqual(picker.children.map(button=>button.textContent), ['work · work@example.com']);
+  return {dialog, upload:()=>picker.children[0].events.click()};
+}
+(async()=>{
+  const {dialog, upload} = await pick();
+  await upload();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url, '/docs/wisp/google');
+  assert.equal(requests[0].opts.method, undefined);
+  assert.equal(requests[1].url, '/docs/wisp/google');
+  assert.equal(requests[1].opts.method, 'POST');
+  assert.equal(requests[1].opts.headers['X-CSRF-Token'], 'csrf123');
+  assert.deepEqual(JSON.parse(requests[1].opts.body), {path:'sub/f ü.md',account:'work'});
+  assert.deepEqual(opens, [['about:blank','_blank']]);
+  assert.equal(tab.location.href, 'https://docs.google.com/document/d/abc/edit');
+  assert.equal(tab.opener, null);
+  assert.equal(dialog.open, false);
+  const retry = await pick();
+  fail.value = true;
+  await retry.upload();
+  assert.equal(tab.closed, true);
+  assert.equal(toast.textContent, 'Export refused.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+        result = subprocess.run([NODE, "-e", script, str(JS)], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_new_document_opens_once_created(self):

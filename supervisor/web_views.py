@@ -1869,10 +1869,13 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
     copy = h('<button type="button" class="copy small icon" data-copy-doc title="Copy the document’s Markdown" '
              'aria-label="Copy the document">{icon}</button>', icon=ICONS["copy"])
     zoom = _DOC_ZOOM if popout else Html("")
+    exports = h('<a class="small" href="/docs/{n}/word?path={path}" download>Word</a>'
+                '<button type="button" class="small" data-doc-google="/docs/{n}/google" '
+                'data-path="{p}">Google Docs</button>', n=q(name), path=q(open_path), p=open_path) if popout else Html("")
     if archived:
-        return join([notice, h('<div class="docview" data-read-only="1"><div class="doctitle"><b>{p}</b>{zoom}{copy}{d}</div>'
+        return join([notice, h('<div class="docview" data-read-only="1"><div class="doctitle"><b>{p}</b>{zoom}{copy}{d}{exports}</div>'
                                '<div class="docmd">{md}</div><textarea class="raw" hidden readonly>\n{raw}</textarea></div>',
-                               p=open_path, zoom=zoom, copy=copy, d=download, md=markdown(text), raw=text)])
+                               p=open_path, zoom=zoom, copy=copy, d=download, exports=exports, md=markdown(text), raw=text)])
     if history is not None:
         return _document_history(name, open_path, _doc_url(name, open_path, chat_id, popout), history, zoom)
     if saved:
@@ -1886,12 +1889,15 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
         cbtn = Html('<button type="button" class="small" data-comment-doc '
                     'aria-label="Comment on the whole document">💬</button>')
         tlist = threads_list(name, open_path, sha, threads or [], thread, text=text)
+    rich = h('<div data-doc-editor="{source}" hidden></div>'
+             '<p class="dim" data-doc-editor-status role="status" hidden></p>', source=json.dumps(text)) if popout else Html("")
+    toggle = Html('<button type="button" data-doc-editor-toggle>Markdown</button>') if popout else Html("")
     return h('<div class="docview" data-doc="{p}" data-sha="{s}"{tattr}><div class="doctitle"><b>{p}</b>'
              '<button type="button" class="small icon" data-edit-doc data-focus="doc-edit" title="Edit the document" '
              'aria-label="Edit the document">{edit}</button>{cbtn}'
              '<a class="small icon" href="{history_url}" data-doc-history="list" title="History" aria-label="History">{hist}</a>'
              '{zoom}{copy}'
-             '{download}<form class="docdelete" data-post="/docs/{n}/delete" data-after="doc-deleted" '
+             '{download}{exports}<form class="docdelete" data-post="/docs/{n}/delete" data-after="doc-deleted" '
              'data-confirm="Delete {p}?"{a}><input type="hidden" name="path" value="{p}">'
              '<input type="hidden" name="sha" value="{s}"><button type="submit" class="small icon" '
              'title="Delete the document" aria-label="Delete the document">{delete}</button></form>'
@@ -1899,16 +1905,17 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
              '<textarea class="raw" hidden readonly>\n{raw}</textarea>'
              '<form class="docedit" data-post="/docs/{n}/save" data-after="doc-saved"{a} hidden>'
              '<input type="hidden" name="path" value="{p}"><input type="hidden" name="sha" value="{s}">'
-             '<p class="dim" data-doc-draft role="status"></p>'
-             '<label>Markdown of {p}<textarea name="text" spellcheck="true" aria-label="Markdown of {p}">'
+             '<p class="dim" data-doc-draft role="status"></p>{rich}'
+             '<label data-doc-markdown>Markdown of {p}<textarea name="text" spellcheck="true" aria-label="Markdown of {p}">'
              '\n{raw}</textarea></label><div class="actions">'
-             '<button type="submit">Save</button><button type="button" data-cancel-edit>Cancel</button>'
+             '<button type="submit">Save</button><button type="button" data-cancel-edit>Cancel</button>{toggle}'
              '<span class="dim">{n} hears of your change: with your next message, or now if it is replying</span>'
              '</div><div class="bad wrap" data-refusal></div></form></div>',
              p=open_path, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=ICONS["edit"], zoom=zoom, copy=copy,
              hist=icon("history", 16),
              delete=ICONS["delete"], history_url=_doc_url(name, open_path, chat_id, popout) + "&history=list",
              over=_overwritten(saved, sha, text), a=post_attrs("Documents", actions.RUN_NOW_S), download=download,
+             rich=rich, toggle=toggle, exports=exports,
              md=markdown(text) if text.strip() else Html('<p class="dim">(empty)</p>'), raw=text)
 
 

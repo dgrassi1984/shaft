@@ -46,6 +46,9 @@ struct DocumentDetailView: View {
     @State private var focusedThread: String?
     @State private var revealing: DocumentReveal?
     @State private var exporter = DocumentExporter()
+    /// The pop out edited in place, WYSIWYG (`DocumentRichEditing`); the Markdown it hands to Edit Markdown.
+    @State private var richEditing = false
+    @State private var markdownDraft: String?
     #if os(macOS)
     @State private var pageWidth: CGFloat = 0
     @Environment(\.openWindow) private var openWindow
@@ -69,7 +72,7 @@ struct DocumentDetailView: View {
     private var canEdit: Bool { !actions.archived && doc != nil }
 
     private var polling: Bool {
-        active && !editing && !selecting && composing == nil && tapped == nil && !history
+        active && !editing && !richEditing && !selecting && composing == nil && tapped == nil && !history
             && !poppedOutOnPhone && !docs.loading
     }
 
@@ -95,6 +98,13 @@ struct DocumentDetailView: View {
 
     var body: some View {
         HStack(spacing: 0) {
+        if richEditing, let doc {
+            DocumentRichEditing(path: path, doc: doc, done: { richEditing = false }, editMarkdown: { text in
+                markdownDraft = text
+                richEditing = false
+                editing = true
+            })
+        } else {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Design.Space.turn) {
@@ -172,6 +182,7 @@ struct DocumentDetailView: View {
                     .transition(.move(edge: .trailing))
             }
         }
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { outerWidth = $0 }
         .navigationTitle(title)
         #if os(iOS)
@@ -182,7 +193,13 @@ struct DocumentDetailView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .inspectorPage()
         #endif
-        .task(id: path) { if doc == nil { await docs.load(path) } }
+        .task(id: path) {
+            if doc == nil { await docs.load(path) }
+            #if DEBUG
+            // A dev run opens a pop out straight into editing in place: a script cannot press the pencil.
+            if popout, ProcessInfo.processInfo.environment["SHAFT_DEV_DOC_EDIT"] == "1", canEdit { richEditing = true }
+            #endif
+        }
         .task(id: polling) {
             guard polling else { return }
             while !Task.isCancelled {
@@ -217,7 +234,10 @@ struct DocumentDetailView: View {
         }
         #endif
         .sheet(isPresented: $editing) {
-            if let doc { DocumentEditor(path: path, text: doc.text, sha: doc.sha).environment(docs) }
+            if let doc {
+                DocumentEditor(path: path, text: markdownDraft ?? doc.text, sha: doc.sha, original: doc.text)
+                    .environment(docs)
+            }
         }
         .sheet(isPresented: $selecting) {
             if doc != nil {
@@ -277,15 +297,15 @@ struct DocumentDetailView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         #if os(macOS)
-        if popout {
+        if !richEditing, popout {            // editing in place, the editor's own (Edit Markdown, Cancel, Save) show
             ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
-        } else {
+        } else if !richEditing {
             InspectorHeader(title: (path as NSString).lastPathComponent, width: pageWidth,
                             buttons: 1 + (canEdit ? 1 : 0) + (showsHistory ? 1 : 0),
                             menus: 1, symbol: "chevron.left", label: "Back", action: { dismiss() }) { toolbarActions }
         }
         #else
-        ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
+        if !richEditing { ToolbarItemGroup(placement: .primaryAction) { toolbarActions } }
         #endif
     }
 
@@ -303,8 +323,13 @@ struct DocumentDetailView: View {
             }
         }
         if canEdit {
-            Button { editing = true } label: { Image(systemName: "pencil") }
+            Button {
+                markdownDraft = nil
+                if popout { richEditing = true } else { editing = true }
+            } label: { Image(systemName: "pencil") }
+                .keyboardShortcut("e", modifiers: .command)
                 .accessibilityLabel("Edit")
+                .help("Edit (⌘E)")
         }
         if showsHistory {
             Button { history = true } label: { Label("History", systemImage: "clock.arrow.circlepath") }
@@ -505,9 +530,10 @@ struct DocumentEditor: View {
     @State private var saving = false
     @State private var leaving = false
 
-    init(path: String, text: String, sha: String) {
+    /// `original` is what the server holds, when `text` comes from elsewhere (the WYSIWYG editor's Edit Markdown).
+    init(path: String, text: String, sha: String, original: String? = nil) {
         self.path = path
-        original = text
+        self.original = original ?? text
         _text = State(initialValue: text)
         _sha = State(initialValue: sha)
     }

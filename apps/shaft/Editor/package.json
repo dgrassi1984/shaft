@@ -1,0 +1,17 @@
+{
+  "name": "shaft-doc-editor",
+  "private": true,
+  "description": "The documents' WYSIWYG editor (Milkdown), bundled to supervisor/web_static/editor/ for the web and the apps",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@milkdown/kit": "7.25.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "jsdom": "^26.0.0"
+  }
+}
