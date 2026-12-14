@@ -230,7 +230,12 @@ git), and downloads stay in `mail/`, after a revoke.
 
 **Watch for new mail.** An instance may ask the supervisor to tell it when new mail arrives under its
 granted labels, instead of polling with a scheduled plugin: `WATCH_MAIL` in its own `config.env` — `off` (default),
-`inbox` or `wake` — which it can set with `set_config`. The scheduler's watch ([watch.py](../supervisor/watch.py))
+`inbox` or `wake` — which it can set with `set_config`. The operator may narrow it per account to chosen labels among
+those the instance reads (`shaft mail <name> watch <alias> <label>`, or the Watch list under Mail on Access in the apps
+and on the web), say the whole mailbox read and two labels watched; `unwatch <alias>` watches every label it reads
+again. The choice is the operator's, kept in `.supervisor/tools/<name>.json` beside the grants: it narrows the watch,
+never the reads, and a chosen label the grants no longer cover is not watched (nor is the account watched under its
+grants instead). The scheduler's watch ([watch.py](../supervisor/watch.py))
 reads Gmail's history from a stored history ID, filtered by the granted label's ID, every `SHAFT_WATCH_EVERY_S`
 seconds (default 60). The supervisor polls incrementally; a granted label may need several
 history pages per pass, plus label lookups and thread visibility checks. Every thread the

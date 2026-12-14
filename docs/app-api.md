@@ -2171,6 +2171,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `web_search` | bool | `SCRAPEBADGER_API_KEY` is set |
 | `telegram` | bool | it has a Telegram bot |
 | `mail` | [{`account`, `label`, `all`: bool, `draft`: bool}] | Gmail labels; `all`: the whole mailbox (its `label` is `*`); `draft`: it may leave drafts there |
+| `mail_watch` | [{`account`, `label`}] | labels chosen for the mail watch (`WATCH_MAIL`): an account listed is watched under these alone, one not listed under every label it reads |
 | `calendar` | [{`account`, `calendar`, `name`, `write`: bool}] | calendars by id, with their title when granted |
 | `drive` | [{`account`, `reach`}] | `reach` `own` or `all` |
 | `chat` | [{`account`}] | Google Chat accounts |
@@ -2198,6 +2199,7 @@ object:
 | `folder` | `what` (grant: a path; revoke: a path or a label, optional) | `share <n> <what>` adds one; revoke: `share <n> off <what>` removes that one, without `what` every one |
 | `browser` | | `browser install` (only when none is installed, held up to 15 minutes), then `tools <n> on run` when `run` is off. Revoke is `409 refused`: the browser is shared, and switching `run` off would also stop the instance running its own code |
 | `mail` | `alias`, `what` (label) or `all` (`true`: the whole mailbox), `writable` | `mail <n> grant|revoke <alias> <what>` (`all`: the label `*`); `writable`: `grant-draft`/`revoke-draft` (revoking the draft keeps the read) |
+| `mail_watch` | `alias`, `what` (a label it reads; revoke: optional) | `mail <n> watch <alias> <what>` for grant, `mail <n> unwatch <alias> [<what>]` for revoke (without `what`: every label it reads is watched again); `what: "*"` or a grant without `what`: `400 bad_request`; a label it cannot read: `409 refused` |
 | `calendar` | `alias`, `what` (`primary`, a title or an id), `writable` | `calendar <n> grant|revoke <alias> <what>`; a writable grant first resolves `what` to the calendar's id once (`calendar.grant_id`; unresolvable: `409 refused`, nothing granted), then runs `grant` and `grant-write` with that id, so a concurrent grant on the same account never receives this request's write; `writable` revoke: `revoke-write` |
 | `drive` | `alias`, `all` | `gdrive <n> grant <alias> [--all]` / `revoke <alias>` |
 | `chat` | `alias` | `gchat <n> grant|revoke <alias>` |
@@ -2219,6 +2221,8 @@ if the path is no longer in the grants. Use the label as `shared/<label>/`.
 
 For mail, send `what` for one label or `all: true` for the whole mailbox. The whole-mailbox row returns
 `label: "*"` and `all: true`. Sending `what: "*"` or combining `what` with `all: true` returns `400 bad_request`.
+`mail_watch` lists `{account, label}` the operator chose for the mail watch: an account with rows there is watched under
+those labels alone (each while the instance can read it), one without under every label it reads.
 
 `alias` is a Google account alias (`[a-z][a-z0-9-]{0,30}`); `all` and `writable` are booleans. A field another grant
 takes, or a missing one: `400 bad_request`. Web search and Telegram have no grant here: their key and token go

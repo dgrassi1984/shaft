@@ -648,7 +648,7 @@ class AccessTest(SetupTest):
     def test_get_shape(self):
         got = self.get("/app/v1/access/wisp")
         self.assertEqual(got, {"instance": "wisp", "folders": [], "folder": None, "browser": {"installed": "1.64.0", "run": True},
-                               "web_search": False, "telegram": False, "mail": [], "calendar": [], "drive": [],
+                               "web_search": False, "telegram": False, "mail": [], "mail_watch": [], "calendar": [], "drive": [],
                                "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
                                "event_threads": False, "event_threads_quiet": False, "location": False,
                                "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},

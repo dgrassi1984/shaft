@@ -997,6 +997,27 @@ def set_mail_grants(name: str, grants: list[dict]) -> list[dict]:
     return result
 
 
+def mail_watch(name: str) -> list[dict]:
+    """The labels the mail watch (supervisor/watch.py) tells this instance about (`shaft mail <name> watch <alias>
+    <label>`): [{account, label}]. An account with none here is watched under every label it may read, as before; one
+    with some is watched under those alone, and only where its grants let it read them (a label granted, or the whole
+    mailbox): the list narrows the watch, never the reads, and never widens either."""
+    raw = _tool_settings(name).get("mail_watch")
+    return [{"account": g["account"], "label": g["label"]} for g in raw if isinstance(g, dict)
+            and isinstance(g.get("account"), str) and isinstance(g.get("label"), str)
+            and g["label"] and g["label"] != "*"] if isinstance(raw, list) else []
+
+
+def set_mail_watch(name: str, rows: list[dict]) -> list[dict]:
+    """One row per account/label, in the order given."""
+    keep: dict[tuple[str, str], dict] = {}
+    for g in rows:
+        keep.setdefault((g["account"], g["label"]), {"account": g["account"], "label": g["label"]})
+    result = list(keep.values())
+    _update_tool_settings(name, mail_watch=result or None)
+    return result
+
+
 # -- the operator's read-only Drive grants -----------------------------------------------------------------------
 def gdrive_grants(name: str) -> list[dict]:
     from . import google
