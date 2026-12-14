@@ -11,8 +11,14 @@ struct TableColumnsTests {
         #expect(TableColumns.aligned(source) == source)
     }
 
+    @Test func emptyHeaderAndBodyCellsGetNoBreakSpaces() {
+        let source = "| | A | B |\n|---|---|---|\n| x\\|y | | 2 |\n|z  |1|  3|"
+        let expected = "| \u{00A0} | A | B |\n| --- | ---: | ---: |\n| x\\|y | \u{00A0} | 2 |\n|z  |1|  3|"
+        #expect(TableColumns.aligned(source) == expected)
+    }
+
     @Test func aTableInsideACodeFenceIsUnchanged() {
-        let source = "```markdown\n| Total |\n| --- |\n| 12 |\n```"
+        let source = "```markdown\n| | Total |\n| --- | --- |\n| x | 12 |\n| y | |\n```"
         #expect(TableColumns.aligned(source) == source)
     }
 }
