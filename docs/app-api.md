@@ -1063,6 +1063,17 @@ and limited to 80 characters. An omitted or blank title uses the first message o
 Response 200: `{"chat": {"id": str, "title": str}, "said": "thread created"}`.
 An unknown instance answers `404 not_found`.
 
+### 7.7a `POST /app/v1/chat/<n>/cowork`
+
+No fields. Today's Co-work thread (the Mac's always-listening mode): one open thread a day, titled "Co-work 14 Dec",
+made by the day's first call and returned again for the rest of the day. Response 200: `{"chat": {"id", "title"},
+"said": "today's Co-work thread"}`. A spoken (`voice=1`) message in it tells the instance it is in Co-work: its answer
+begins with a delivery tag, `[done]` (it did it; one line to show), `[voice]` (one or two sentences to speak) or
+`[note]` (to read later). The tag is stripped from the recorded answer and from the reply shown while it streams, and
+kept as the assistant item's `delivery`; the stream's own text keeps it, for the Mac app to read. An answer with no
+tag is a `note`, a bare tag a `done`. Only spoken messages get the tag: a typed message in the thread is answered as anywhere else. Messages queued while a reply runs become one user turn whose item lists each message's id in `mids`. The warm conversation of a Co-work thread stays up `SHAFT_COWORK_SESSION_IDLE_S` (1800) between
+requests.
+
 ### 7.8 `POST /app/v1/chat/<n>/rename`
 
 `{"cid": str, "title": str}`: rename an open thread. Titles use the same normalization as `/new`.

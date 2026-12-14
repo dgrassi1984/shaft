@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 import SHAFTKit
@@ -17,6 +18,19 @@ enum MeetingCallDetector {
                   seen.insert(app.name).inserted else { return nil }
             return app
         }
+    }
+
+    /// Includes background helpers and processes without a bundle identifier.
+    @MainActor
+    static func otherMicrophoneUser() -> String? {
+        let own = ProcessInfo.processInfo.processIdentifier
+        for process in processObjects() where uint32(process, kAudioProcessPropertyIsRunningInput) == 1 {
+            let processID = pid(process)
+            guard processID != own else { continue }
+            let app = processID.flatMap { NSRunningApplication(processIdentifier: $0) }
+            return app?.localizedName ?? bundleID(process) ?? processID.map { "Process \($0)" } ?? "Another process"
+        }
+        return nil
     }
 
     #if DEBUG

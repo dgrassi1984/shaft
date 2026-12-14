@@ -645,6 +645,8 @@ public struct UserItem: Codable, Sendable, Equatable {
     public var interjected: Bool
     var after: Int? = nil
     var watchMids: [String]? = nil
+    /// Message IDs combined into this queued turn.
+    var mids: [String]? = nil
     public var via: String?
     public var looking: TurnLooking? = nil
     public var attachments: [Attachment]
@@ -660,6 +662,8 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     public var k: Int
     public var ts: Date
     public var content: String
+    /// How Co-work delivered the reply: "done", "voice" or "note".
+    public var delivery: String?
     public var activity: [String]
     public var incomplete: Bool
     var watchMids: [String]?
@@ -676,7 +680,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case key, k, ts, content, activity, incomplete, failure, docs, artifacts, attachments, answered, opened, rating,
-             last, watchMids
+             last, watchMids, delivery
     }
 
     public init(from decoder: any Decoder) throws {
@@ -685,6 +689,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
         k = try c.decode(Int.self, forKey: .k)
         ts = try c.decode(Date.self, forKey: .ts)
         content = try c.decode(String.self, forKey: .content)
+        delivery = try c.decodeIfPresent(String.self, forKey: .delivery)
         activity = try c.decode([String].self, forKey: .activity)
         incomplete = try c.decode(Bool.self, forKey: .incomplete)
         watchMids = try c.decodeIfPresent([String].self, forKey: .watchMids)

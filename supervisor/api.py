@@ -81,6 +81,10 @@ VOICE_SESSION_IDLE_S, _ = knob(
     "SHAFT_VOICE_SESSION_IDLE_S", "300", whole, "seconds a voice conversation keeps its instance's process up between "
     "spoken turns (its model session and memory stay warm); 0: none, every spoken turn starts its own process",
     group="Runs and conversations", services=("api",))
+COWORK_SESSION_IDLE_S, _ = knob(
+    "SHAFT_COWORK_SESSION_IDLE_S", "1800", whole, "seconds a Co-work conversation (the Mac's always-listening mode) "
+    "keeps its instance's process up between requests, which come minutes apart; capped by SHAFT_IDLE_MINUTES",
+    group="Runs and conversations", services=("api",))
 DOORBELL_LOG = "doorbell.jsonl"
 CONVERSATION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")   # X-Shaft-Conversation: a client's own name for a conversation
 CLIENT_CHANNELS = ("web", "telegram")    # X-Shaft-Channel: where the operator is talking (channel.py routes alerts there)
@@ -448,12 +452,15 @@ class VoiceSessions:
         self.is_open = is_open
         self.sweeper: threading.Thread | None = None
 
-    def get(self, model: str, talk_id: str) -> Warm:
-        """The conversation's session, made (with no process yet: its first turn starts one) if it has none."""
+    def get(self, model: str, talk_id: str, idle_s: int | None = None) -> Warm:
+        """The conversation's session, made (with no process yet: its first turn starts one) if it has none. `idle_s`:
+        how long it stays up between turns when not the voice default (a Co-work conversation's)."""
         with self.lock:
             s = self.sessions.get(talk_id)
             if s is None or s.closed or s.name != model:
                 s = self.sessions[talk_id] = Warm(model, "api", ["answer", "--loop"], talk_id)
+            if idle_s:
+                s.idle_s = idle_s
             if self.sweeper is None:
                 self.sweeper = threading.Thread(target=self._sweep_forever, daemon=True)
                 self.sweeper.start()
@@ -481,8 +488,9 @@ class VoiceSessions:
             return "its conversation ended"
         if s.started and not s.alive():         # killed, crashed or stopped: the next turn makes a new session
             return "its process ended"
-        if time.monotonic() - s.last > VOICE_SESSION_IDLE_S:
-            return f"no turn for {VOICE_SESSION_IDLE_S}s"
+        idle = s.idle_s or VOICE_SESSION_IDLE_S
+        if time.monotonic() - s.last > idle:
+            return f"no turn for {idle}s"
         return None
 
     def sweep(self) -> None:
@@ -672,7 +680,7 @@ class Handler(BaseHTTPRequestHandler):
             if not cid or not isinstance(messages, list) or any(
                     not isinstance(m, dict) or m.get("role") != "system" for m in messages):
                 return self._error(400, "warm needs X-Shaft-Conversation and a list of system messages")
-            return self._warm(model, messages, app, cid, channel)
+            return self._warm(model, messages, app, cid, channel, body.get("cowork") is True)
         messages = body.get("messages") or []
         if route == "/v1/chat/end":
             return self._end(model, messages, cid)
@@ -684,18 +692,21 @@ class Handler(BaseHTTPRequestHandler):
         rid = self.headers.get("X-Shaft-Request-Id") or None
         if rid is not None and not CONVERSATION_ID.match(rid):
             return self._error(400, "X-Shaft-Request-Id is 1-64 letters, digits, - or _")
-        self._chat(model, messages, bool(body.get("stream")), app, cid, channel, rid, voice)
+        self._chat(model, messages, bool(body.get("stream")), app, cid, channel, rid, voice, body.get("cowork") is True)
 
     @staticmethod
-    def _request(messages: list[dict], talk_id: str, app: str, voice: bool, channel: str = "api") -> dict:
-        """`channel`: a typed turn where the operator sees the working lines (INTERIM_CHANNELS) is told so."""
+    def _request(messages: list[dict], talk_id: str, app: str, voice: bool, channel: str = "api",
+                 cowork: bool = False) -> dict:
+        """`channel`: a typed turn where the operator sees the working lines (INTERIM_CHANNELS) is told so. `cowork`:
+        spoken in the Mac's Co-work mode (web_chat.cowork_thread): the agent answers with a delivery tag."""
         note = INTERIM_NOTE if channel in INTERIM_CHANNELS and not voice else LAST_STEP_NOTE
         return {"messages": [*(m for m in messages if m.get("role") == "system"),
                              {"role": "system", "content": note},
                              *(m for m in messages if m.get("role") != "system")],
-                "talk_id": talk_id, "client": app.split()[0][:40], **({"voice": True} if voice else {})}
+                "talk_id": talk_id, "client": app.split()[0][:40], **({"voice": True} if voice else {}),
+                **({"cowork": True} if voice and cowork else {})}
 
-    def _warm(self, model: str, messages: list[dict], app: str, cid: str, channel: str) -> None:
+    def _warm(self, model: str, messages: list[dict], app: str, cid: str, channel: str, cowork: bool = False) -> None:
         start = time.monotonic()
         why = None
         if Handler.voice is None or VOICE_SESSION_IDLE_S <= 0:
@@ -708,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
                 # the API): preparing takes seconds, and the barrier gives up after ten.
                 with core.admitting():
                     talk_id = self.conversations.talk_id(model, messages, cid, channel)
-                request = {**self._request(messages, talk_id, app, voice=True), "type": "warm"}
+                request = {**self._request(messages, talk_id, app, voice=True, cowork=cowork), "type": "warm"}
 
                 def skip() -> bool:
                     nonlocal why
@@ -724,7 +735,7 @@ class Handler(BaseHTTPRequestHandler):
                         why = "the agent rejected the warm-up"
 
                 if not skip():
-                    session = Handler.voice.get(model, talk_id)
+                    session = Handler.voice.get(model, talk_id, COWORK_SESSION_IDLE_S if cowork else None)
                     code = session.reply(request, on_event, cancelled=skip)
                     if code is not None:
                         why = {Warm.BUSY: "the instance or voice session is busy",
@@ -807,7 +818,7 @@ class Handler(BaseHTTPRequestHandler):
             events.put(ev)
 
         for _ in range(3):                        # a session the sweep ended just now: the next one takes the turn
-            session = Handler.voice.get(model, talk_id)
+            session = Handler.voice.get(model, talk_id, COWORK_SESSION_IDLE_S if request.get("cowork") else None)
             code = session.reply(request, on_event, on_start, cancelled=cancelled.is_set)
             if code != Warm.CLOSED:
                 break
@@ -817,7 +828,7 @@ class Handler(BaseHTTPRequestHandler):
         return code, (session.stderr_tail() if code is not None else None)
 
     def _chat(self, model: str, messages: list[dict], stream: bool, app: str, cid: str | None = None,
-              channel: str = "api", rid: str | None = None, voice: bool = False) -> None:
+              channel: str = "api", rid: str | None = None, voice: bool = False, cowork: bool = False) -> None:
         events: queue.Queue = queue.Queue()
         procs: list = []
         if rid and not stream:
@@ -841,7 +852,7 @@ class Handler(BaseHTTPRequestHandler):
         # while the instance is paused or warm sessions are off, runs in a process of its own, as before.
         warm = (voice and stream and Handler.voice is not None and VOICE_SESSION_IDLE_S > 0 and not paused(model))
         stops: list = []                         # a warm turn's own stop (Warm.reply on_start)
-        request = self._request(messages, talk_id, app, voice, channel)
+        request = self._request(messages, talk_id, app, voice, channel, cowork)
 
         waits = Waits()
         logged_wait = []

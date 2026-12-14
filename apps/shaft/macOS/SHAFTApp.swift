@@ -99,8 +99,10 @@ struct SHAFTApp: App {
         // Meeting recording from the menu bar, also with the window closed (docs/meetings.md).
         MenuBarExtra {
             meetingItems
+            Divider()
+            CoworkMenuItems(session: delegate.cowork, open: delegate.openCoworkThread)
         } label: {
-            MeetingMenuLabel(recorder: delegate.meetings)
+            MeetingMenuLabel(recorder: delegate.meetings, coworkListening: delegate.cowork.showsBadge)
         }
 
         Settings {
@@ -108,6 +110,7 @@ struct SHAFTApp: App {
                 .environment(delegate.locationSharing)
                 .environment(\.macMailbox, delegate.mailbox)
                 .environment(delegate.screenHost)
+                .environment(\.coworkSession, delegate.cowork)
                 .modifier(MacAppearance())
         }
         .defaultSize(width: 760, height: 560)
@@ -145,6 +148,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard let session = self?.model.session, session.isPaired, !session.isDemo else { return nil }
         return session.store?.client
     }
+    lazy var cowork: CoworkSession = {
+        let system = CoworkMacSystem { [weak self] in self?.meetings.isRecording == true }
+        return CoworkSession(system: system) { [weak self] in
+            guard let session = self?.model.session, !session.isDemo else { return nil }
+            return session.store
+        }
+    }()
+    private lazy var coworkHotKeys = CoworkHotKeys(session: cowork)
     private var keyMonitor: Any?
     @AppStorage(AppTheme.storageKey) private var rawTheme = AppTheme.system.rawValue
 
@@ -199,14 +210,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         FrameMeter.startIfAsked()
         #endif
         UNUserNotificationCenter.current().delegate = self
+        cowork.startMonitoring()
+        coworkHotKeys.start()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.slashFocusesComposer(event) else { return event }
+            guard let self, self.handlesLocalShortcut(event) else { return event }
             return nil
         }
         #if DEBUG
         MacDevDriver.delegateMonitor = { [weak self] event in
             guard let self else { return .some(event) }
-            return self.slashFocusesComposer(event) ? .some(nil) : .some(event)
+            return self.handlesLocalShortcut(event) ? .some(nil) : .some(event)
         }
         #endif
         model.registerForRemoteNotifications = { NSApplication.shared.registerForRemoteNotifications() }
@@ -227,7 +240,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
     /// running; a Sparkle update relaunch also comes here.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated { meetings.finishForQuit() }
+        MainActor.assumeIsolated {
+            coworkHotKeys.stop()
+            cowork.shutdown()
+            meetings.finishForQuit()
+        }
         return .terminateNow
     }
 
@@ -248,6 +265,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         model.didFailToRegister(error)
     }
 
+    func openCoworkThread(_ target: ChatTarget) {
+        model.notificationTapped(instance: target.instance, cid: target.cid)
+        state.bringForward()
+    }
+
+    private func handlesLocalShortcut(_ event: NSEvent) -> Bool {
+        if event.charactersIgnoringModifiers == "\u{1b}", cowork.canClearManually {
+            cowork.clear()
+            return true
+        }
+        return slashFocusesComposer(event)
+    }
+
     /// "/" writes, as on the web: it focuses the composer unless the keyboard is already in a text field.
     private func slashFocusesComposer(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .control, .option])
@@ -264,6 +294,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     // window in front shows its reply itself: no banner for it.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
+        let identifier = notification.request.identifier
+        let coworkPrefix = CoworkMacSystem.notificationPrefix
+        if identifier.hasPrefix(coworkPrefix) {
+            let id = String(identifier.dropFirst(coworkPrefix.count))
+            return await cowork.canPresentNotification(id: id) ? [.banner, .list] : []
+        }
         let userInfo = notification.request.content.userInfo
         let instance = NotificationContent.approval(from: userInfo) == nil && !NotificationContent.contacts(from: userInfo)
             ? NotificationContent.instance(from: userInfo) : nil

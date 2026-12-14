@@ -671,3 +671,67 @@ class InstanceRowTest(AppTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# -- Co-work: the Mac's always-listening mode (PLAN-cowork M2) ------------------------------------------------------
+class CoworkTest(VoiceTest):
+    def test_one_thread_a_day_and_the_same_one_after_a_restart(self):
+        """The bug guarded: a new Co-work thread for every request (the app asks on every start), or yesterday's
+        thread still taking today's requests."""
+        from datetime import date
+        first = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]
+        again = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]
+        self.assertEqual(first, again)
+        self.assertTrue(first["title"].startswith("Co-work "))
+        self.assertEqual(web_chat.load(first["id"])["cowork"], date.today().isoformat())
+        tomorrow = web_chat.cowork_thread("wisp", ME, date.fromordinal(date.today().toordinal() + 1))
+        self.assertNotEqual(tomorrow["id"], first["id"])
+
+    def test_a_spoken_cowork_request_tells_the_api_and_the_tag_becomes_the_delivery(self):
+        """The bug guarded: the instance not told it is in Co-work (it would answer every request aloud), or its tag
+        read aloud / shown in the thread."""
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        self.fake.script = [chunk({"content": "[voice] You have a call at three."}), chunk({}, "stop"), DONE]
+        self.sent(self.send(text="Wisp, what's next today?", mid="c-1", voice="1", cid=cid))
+        c = self.wait_idle(cid)
+        body = self.fake.bodies()[0]
+        self.assertIs(body["voice"], True)
+        self.assertIs(body["cowork"], True)
+        self.assertEqual((c["turns"][1]["content"], c["turns"][1]["delivery"]), ("You have a call at three.", "voice"))
+        item = [i for i in self.get(f"/app/v1/chat/wisp/{cid}")["items"] if i["type"] == "assistant"][0]
+        self.assertEqual((item["content"], item["delivery"]), ("You have a call at three.", "voice"))
+
+    def test_typed_in_cowork_or_spoken_elsewhere_carries_no_cowork(self):
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        self.sent(self.send(text="typed", mid="c-2", cid=cid))
+        self.wait_idle(cid)
+        self.assertNotIn("cowork", self.fake.bodies()[0])
+        other = web_chat.new_thread("wisp", ME, "Other")["id"]
+        self.sent(self.send(text="spoken", mid="c-3", voice="1", cid=other))
+        self.wait_idle(other)
+        self.assertNotIn("cowork", self.fake.bodies()[1])
+        self.assertNotIn("delivery", web_chat.load(other)["turns"][1])
+
+    def test_delivery_tags(self):
+        self.assertEqual(web_chat.delivery("[done] Saved the reminder."), ("done", "Saved the reminder."))
+        self.assertEqual(web_chat.delivery("  [NOTE]\nLong answer"), ("note", "Long answer"))
+        self.assertEqual(web_chat.delivery("No tag at all."), ("note", "No tag at all."))   # never spoken by mistake
+        self.assertEqual(web_chat.delivery("Text [voice] later"), ("note", "Text [voice] later"))
+        self.assertEqual(web_chat.delivery("[voice]  "), ("done", ""))   # a bare tag: nothing to speak
+
+    def test_queued_requests_keep_their_ids_when_combined(self):
+        """Review 2026-12-14: a Co-work request queued behind a reply lost its id when the queue became one turn, so
+        the Mac never learned it was answered and kept it queued for ever."""
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        hold = threading.Event()
+        self.fake.script = [hold, chunk({"content": "[done] One."}), chunk({}, "stop"), DONE]
+        self.sent(self.send(text="first", mid="q-1", voice="1", cid=cid))
+        self.wait_for(lambda: web_chat.load(cid)["state"] == "replying", what="the first reply")
+        for mid in ("q-2", "q-3"):
+            r = self.send(text=mid, mid=mid, voice="1", cid=cid, mode="queue")
+            self.assertEqual(r.status, 200, r.body)
+        self.fake.script = [chunk({"content": "[note] Both."}), chunk({}, "stop"), DONE]
+        hold.set()
+        self.wait_for(lambda: len(web_chat.load(cid)["turns"]) >= 4 and not web_chat.replying(cid), 10, "both replies")
+        users = [i for i in self.get(f"/app/v1/chat/wisp/{cid}")["items"] if i["type"] == "user"]
+        self.assertEqual(users[-1].get("mids"), ["q-2", "q-3"])

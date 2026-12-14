@@ -28,7 +28,7 @@ final class TranscriberPipeline: @unchecked Sendable {
 
     /// Start hearing in `language`. Throws, naming the language, when its model is not installed: the model is a
     /// system download the operator starts, never this code.
-    static func start(language: VoiceLanguage,
+    static func start(language: VoiceLanguage, onFailure: @escaping @Sendable (String) -> Void,
                       onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws -> TranscriberPipeline {
         guard SpeechTranscriber.isAvailable else { throw VoiceAudioError.transcriberUnavailable }
         guard await isInstalled(language) else { throw VoiceAudioError.transcriberModelMissing(language) }
@@ -58,7 +58,8 @@ final class TranscriberPipeline: @unchecked Sendable {
                                              words: result.isFinal ? pipeline.words(of: result.text) : []))
                 }
             } catch {
-                // The analyzer was cancelled (stop) or failed; either way hearing has ended.
+                guard !Task.isCancelled, let pipeline, !pipeline.isStopped else { return }
+                onFailure(error.localizedDescription)
             }
         }
         return pipeline
@@ -123,7 +124,7 @@ final class TranscriberPipeline: @unchecked Sendable {
 
 /// The microphone, through the graph's voice-processing input (echo cancellation), into the on-device transcriber.
 /// Needs the microphone permission (VoicePermissions); a silent graph refuses it.
-public final class MicTranscriber: TranscriptSource, @unchecked Sendable {
+public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Sendable {
     private let graph: VoiceAudioGraph
     private let lock = NSLock()
     private var pipeline: TranscriberPipeline?
@@ -136,13 +137,18 @@ public final class MicTranscriber: TranscriptSource, @unchecked Sendable {
     }
 
     public func start(language: VoiceLanguage, onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
+        try await start(language: language, onFailure: { _ in }, onResult: onResult)
+    }
+
+    public func start(language: VoiceLanguage, onFailure: @escaping @Sendable (String) -> Void,
+                      onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
         await stop()
         let mine: Int = lock.withLock {
             turn += 1
             return turn
         }
         if graph.silent { throw VoiceAudioError.silentGraphHasNoMicrophone }
-        let pipeline = try await TranscriberPipeline.start(language: language, onResult: onResult)
+        let pipeline = try await TranscriberPipeline.start(language: language, onFailure: onFailure, onResult: onResult)
         let opened: Bool
         do {
             // Under the lock, so a stop either comes first (and the microphone is never opened) or finds the
@@ -179,7 +185,7 @@ public final class MicTranscriber: TranscriptSource, @unchecked Sendable {
 /// The Debug test hook (plan §6): recorded audio files played into the same transcriber pipeline at real time from
 /// `start`, each at its own offset, with silence between and after them until `stop` — as a microphone would hear
 /// them. A whole voice turn, and a barge-in at a chosen moment, runs with no microphone and nothing played aloud.
-public final class FileTranscriber: TranscriptSource, @unchecked Sendable {
+public final class FileTranscriber: RecoverableTranscriptSource, @unchecked Sendable {
     /// Audio is fed in pieces this long, each when its time has come.
     public static let chunkSeconds: TimeInterval = 0.1
 
@@ -198,8 +204,13 @@ public final class FileTranscriber: TranscriptSource, @unchecked Sendable {
     public var timelineStart: TimeInterval? { lock.withLock { zero } }
 
     public func start(language: VoiceLanguage, onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
+        try await start(language: language, onFailure: { _ in }, onResult: onResult)
+    }
+
+    public func start(language: VoiceLanguage, onFailure: @escaping @Sendable (String) -> Void,
+                      onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
         await stop()
-        let pipeline = try await TranscriberPipeline.start(language: language, onResult: onResult)
+        let pipeline = try await TranscriberPipeline.start(language: language, onFailure: onFailure, onResult: onResult)
         let rate = pipeline.analyzerFormat.sampleRate
         let placed: [(start: Int, samples: [Float])]
         do {

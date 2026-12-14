@@ -45,6 +45,16 @@ class VoiceTurnTest(InstanceFixture, unittest.TestCase):
                 self.assertEqual([e.get("voice") for e in turn], [True, True] if spoken else [None, None])
                 self.assertTrue(all("voice" in e for e in turn) if spoken else not any("voice" in e for e in turn))
 
+    def test_cowork_turns_get_the_cowork_note_instead_of_the_voice_note(self):
+        """Co-work (the Mac's always-listening mode): the answer must begin with a delivery tag, so the instance is told
+        how; a typed turn or a cowork flag without voice never gets it."""
+        for request, note in (({"voice": True, "cowork": True}, "cowork"), ({"voice": True}, "voice"),
+                              ({"cowork": True}, None)):
+            with self.subTest(request=request):
+                system = self.system(self.answer(request, [{"content": "[done] Saved."}])[0])
+                self.assertEqual(prompts.COWORK_NOTE in system, note == "cowork")
+                self.assertEqual(prompts.VOICE_NOTE in system, note == "voice")
+
     def test_voice_effort_reaches_every_model_call_of_a_voice_turn_and_never_a_typed_one(self):
         """Bug guarded: VOICE_REASONING_EFFORT ignored on a spoken reply (M0: low cut the first word from 3.3 s to
         2.0 s), applied to only its first model call, or leaking into typed replies."""
@@ -114,6 +124,13 @@ class VoiceConfigTest(unittest.TestCase):
             self.assertNotIn(banned, note)
         self.assertIn("use your tools as you normally would", note)
         self.assertIn("document", note)
+        cowork = prompts.COWORK_NOTE.lower()
+        for banned in ("no tool", "without tool", "read-only", "read only", "don't write", "do not write",
+                       "don't use", "do not use", "avoid"):
+            self.assertNotIn(banned, cowork)
+        self.assertIn("use your tools as you normally would", cowork)
+        for tag in ("[done]", "[voice]", "[note]"):
+            self.assertIn(tag, cowork)
 
 
 if __name__ == "__main__":

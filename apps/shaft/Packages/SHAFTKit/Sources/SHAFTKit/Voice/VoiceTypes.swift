@@ -209,6 +209,12 @@ public protocol TranscriptSource: AnyObject, Sendable {
     func stop() async
 }
 
+/// A long-lived source can report an analyzer failure that happens after start returns.
+public protocol RecoverableTranscriptSource: TranscriptSource {
+    func start(language: VoiceLanguage, onFailure: @escaping @Sendable (String) -> Void,
+               onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws
+}
+
 /// Speech out in the instance's voice. Utterances play in the order queued.
 public protocol SpeechOutput: AnyObject, Sendable {
     /// Select an installed voice or the language default. Return a screen message when the chosen voice is missing.
