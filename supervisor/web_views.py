@@ -2217,6 +2217,11 @@ def live_activity(chat: dict | None) -> Html:
                           now=True)
         if waiting:
             steps = join([h('<p class="waitline" data-k="waiting" role="status">{w}</p>', w=waiting), steps])
+        # Its working lines (api.INTERIM_NOTE: what it is about to check or do), in its own words above the steps;
+        # gone with the reply, whose steps keep them
+        if reply.get("said"):
+            steps = join([join(h('<p class="said" data-k="said{i}">{x}</p>', i=i, x=x)
+                               for i, x in enumerate(reply["said"])), steps])
         if not reply["answer"].strip():
             return join([steps, Html('<p class="typing" data-k="wait" aria-label="working"><span></span><span></span>'
                                      '<span></span></p>')])

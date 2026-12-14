@@ -487,9 +487,9 @@ app shows "Chat with <n>".
 ### 4.3 Revisions
 
 - `version` hashes (SHA-256, first 16 hex) the canonical JSON (sorted keys) of the whole feed model without
-  `reply.activity` and `reply.answer`, over every turn whatever the window. It moves with anything the feed shows: a
+  `reply.activity`, `reply.answer` and `reply.said`, over every turn whatever the window. It moves with anything the feed shows: a
   turn, a sent or Next-cycle message (and its `read`), a rating, a queued message, the reply starting or ending.
-- `live` hashes `reply.activity` and `reply.answer`; `""` when no reply runs.
+- `live` hashes `reply.activity`, `reply.answer` and `reply.said`; `""` when no reply runs.
 - The HTML's ETags cannot stand in for either: they hash rendered bytes and leave the activity to
   `/fragment/chat/<n>/live`.
 
@@ -636,6 +636,7 @@ the last one (what came before is `earlier`).
 | `started` | timestamp | version | "replying since 14:05", and the clock |
 | `activity` | list of str | live | what it has done so far, oldest first; the last line is what it is doing now |
 | `answer` | str | live | the answer so far, Markdown, as it streams; `""` before the first word (show the typing dots) |
+| `said` | list of str | live | its working lines, oldest first, at most 20: what it said it is about to check or do before its tools ran, in its own words. Shown above the status line while it runs; the finished reply keeps them among its `activity` |
 
 The reply's Stop is `POST /app/v1/chat/<n>/stop` (§7.2), offered when `can_stop`. When the reply ends, the answer
 becomes an `assistant` item and `version` moves. For Watch turns, the running reply can include
