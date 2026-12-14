@@ -632,6 +632,12 @@ enum MacDevDriver {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { state.screen?.showDocuments.toggle() }
+        case "docwindow":
+            // A document in a window of its own (the inspector's Open in New Window), from the open chat.
+            guard let screen = state.screen else { return log("no chat") }
+            let ref = DocumentWindowRef(instance: screen.instance, path: rest, cid: nil, archived: false)
+            DocumentWindowOrigins.shared.note(ref)
+            state.openWindow?(id: DocumentWindowRef.windowID, value: ref)
         case "doc":
             // A document opened in the documents, as a chip or a document card in the feed opens it.
             state.screen?.openDocument(rest)

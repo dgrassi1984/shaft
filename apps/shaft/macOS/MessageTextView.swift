@@ -32,6 +32,9 @@ struct MessageDocument {
     /// A comment on the selection: the text view's whole text and the selected range in it. Nil in an earlier chat.
     var comment: ((_ text: String, _ range: NSRange) -> Void)?
     var opens: ([String]) -> Void
+    /// A thread whose passage to scroll into view (the pop out's comments sidebar asks), with a count so the same one
+    /// can be asked again.
+    var reveal: DocumentReveal?
 }
 
 struct MessageTextView: NSViewRepresentable {
@@ -58,6 +61,11 @@ struct MessageTextView: NSViewRepresentable {
         context.coordinator.document = document
         context.coordinator.show(source, markdown: markdown, scale: style.size.scale * zoom,
                                  design: style.font.design.systemDesign)
+        if let reveal = document?.reveal, reveal != context.coordinator.revealed {
+            context.coordinator.revealed = reveal
+            // After this update's layout: the text may have just been drawn at a new zoom.
+            DispatchQueue.main.async { [weak view] in view?.reveal(thread: reveal.thread) }
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageNSView, context: Context) -> CGSize? {
@@ -74,6 +82,7 @@ struct MessageTextView: NSViewRepresentable {
         var quoteSource = ""
         var document: MessageDocument?
         weak var view: MessageNSView?
+        var revealed: DocumentReveal?
         private var shown: (source: String, markdown: Bool, scale: CGFloat, design: NSFontDescriptor.SystemDesign)?
 
         init(screen: ChatScreenModel?) { self.screen = screen }
@@ -340,6 +349,40 @@ final class MessageNSView: NSView {
             }
         }
         updateReplyButton()
+    }
+
+    /// Scrolls the enclosing scroll view to a commented passage (its `shaft-comment` link) and bounces it as Find
+    /// does, so the eye finds it.
+    func reveal(thread: String) {
+        layoutSubtreeIfNeeded()
+        var found: NSRange?
+        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+            let url = (value as? URL) ?? (value as? String).flatMap { URL(string: $0) }
+            if CommentHighlight.threads(in: url)?.contains(thread) == true {
+                found = found.map { NSUnionRange($0, range) } ?? range
+            } else if found != nil {
+                stop.pointee = true
+            }
+        }
+        guard let found else { return }
+        let glyphs = manager.glyphRange(forCharacterRange: found, actualCharacterRange: nil)
+        var rect = NSRect.null
+        var first: (text: MessageNSTextView, range: NSRange)?
+        for part in parts {
+            let inPart = manager.glyphRange(for: part.container)
+            let shared = NSIntersectionRange(glyphs, inPart)
+            guard shared.length > 0 else { continue }
+            let box = manager.boundingRect(forGlyphRange: shared, in: part.container)
+            rect = rect.union(convert(box, from: part.text))
+            if first == nil { first = (part.text, manager.characterRange(forGlyphRange: shared, actualGlyphRange: nil)) }
+        }
+        guard !rect.isNull else { return }
+        // Leave a few lines above it, as a scroll to a heading does.
+        scrollToVisible(rect.insetBy(dx: 0, dy: -80))
+        // After the scroll has settled, or the indicator is drawn where the text was.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            if let first { first.text.showFindIndicator(for: first.range) }
+        }
     }
 
     // MARK: Selection

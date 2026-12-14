@@ -11,6 +11,8 @@ struct DocumentMarkdown: View {
     let actions: DocumentActions
     var comment: ((CommentAnchor) -> Void)?
     var opens: ([String]) -> Void
+    /// A passage to scroll to (the Mac's; on iOS the sidebar's cards open their threads instead).
+    var reveal: DocumentReveal?
     @State private var marked: (sha: String, source: String)?
     #if os(macOS)
     @State private var problem: String?
@@ -54,7 +56,7 @@ struct DocumentMarkdown: View {
                         }
                     }
                 },
-                opens: opens))
+                opens: opens, reveal: reveal))
             if let problem {
                 Text(problem).font(.footnote).foregroundStyle(Color.warning)
             }

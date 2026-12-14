@@ -40,6 +40,11 @@ struct DocumentDetailView: View {
     /// The answer of a write made on this page, while it shows.
     @State private var said: String?
     @State private var rendered = ""
+    /// The pop out's comments beside the page (`CommentsSidebar`), when its window is wide enough for both.
+    @AppStorage("documents.commentsSidebar") private var sidebarChosen = true
+    @State private var outerWidth: CGFloat = 0
+    @State private var focusedThread: String?
+    @State private var revealing: DocumentReveal?
     #if os(macOS)
     @State private var pageWidth: CGFloat = 0
     @Environment(\.openWindow) private var openWindow
@@ -67,6 +72,18 @@ struct DocumentDetailView: View {
             && !poppedOutOnPhone && !docs.loading
     }
 
+    private var showsSidebar: Bool { popout && sidebarChosen && outerWidth >= 700 && doc != nil }
+
+    /// A passage clicked in the page: its card in the sidebar when it shows, else its threads in a sheet.
+    private func opened(_ ids: [String]) {
+        if showsSidebar, let first = ids.first { focusedThread = first } else { tapped = TappedThreads(ids: ids) }
+    }
+
+    private func reveal(_ thread: String) {
+        focusedThread = thread
+        revealing = DocumentReveal(thread: thread, count: (revealing?.count ?? 0) + 1)
+    }
+
     private var poppedOutOnPhone: Bool {
         #if os(iOS)
         poppedOut
@@ -76,6 +93,7 @@ struct DocumentDetailView: View {
     }
 
     var body: some View {
+        HStack(spacing: 0) {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Design.Space.turn) {
@@ -85,11 +103,10 @@ struct DocumentDetailView: View {
                         }
                         suggestionSummary(doc, proxy: proxy)
                         DocumentMarkdown(doc: doc, actions: actions,
-                                         comment: actions.archived ? nil : { composing = CommentDraft(anchor: $0) }) {
-                            tapped = TappedThreads(ids: $0)
-                        }
+                                         comment: actions.archived ? nil : { composing = CommentDraft(anchor: $0) },
+                                         opens: opened, reveal: revealing)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        threads(doc)
+                        if !showsSidebar { threads(doc) }
                     } else if let error = docs.error {
                         ContentUnavailableView {
                             Label(error.code == "too_big" ? "Too big to show" : "Could not open it",
@@ -119,13 +136,23 @@ struct DocumentDetailView: View {
             #endif
             .onChange(of: actions.openThread.wrappedValue) { _, thread in
                 guard let thread, doc != nil else { return }
-                reveal(thread)
+                if showsSidebar {
+                    reveal(thread)
+                    actions.openThread.wrappedValue = nil
+                    return
+                }
+                revealResolved(thread)
                 withAnimation(reduceMotion ? nil : Design.Motion.spring) { proxy.scrollTo(thread, anchor: .top) }
                 actions.openThread.wrappedValue = nil
             }
             .task(id: doc?.sha) {
                 if let thread = actions.openThread.wrappedValue, doc != nil {
-                    reveal(thread)
+                    if showsSidebar {
+                        reveal(thread)
+                        actions.openThread.wrappedValue = nil
+                        return
+                    }
+                    revealResolved(thread)
                     try? await Task.sleep(for: .milliseconds(200))
                     guard !Task.isCancelled, actions.openThread.wrappedValue == thread else { return }
                     proxy.scrollTo(thread, anchor: .top)
@@ -133,6 +160,18 @@ struct DocumentDetailView: View {
                 }
             }
         }
+            if showsSidebar, let doc {
+                Rectangle().fill(Color.hairline).frame(width: 1).ignoresSafeArea()
+                CommentsSidebar(doc: doc, rendered: rendered, archived: actions.archived, focused: $focusedThread,
+                                reveal: reveal,
+                                reply: { composing = CommentDraft(thread: $0) },
+                                edit: { composing = CommentDraft(editing: $0) },
+                                commentWhole: { composing = CommentDraft(anchor: nil) })
+                    .frame(width: min(340, outerWidth * 0.36))
+                    .transition(.move(edge: .trailing))
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { outerWidth = $0 }
         .navigationTitle(title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -229,7 +268,7 @@ struct DocumentDetailView: View {
     }
 
     /// A resolved thread sits in its fold: opening it from the chat opens the fold too.
-    private func reveal(_ thread: String) {
+    private func revealResolved(_ thread: String) {
         if doc?.threads.contains(where: { $0.id == thread && $0.state != "open" }) == true { showResolved = true }
     }
 
@@ -250,7 +289,17 @@ struct DocumentDetailView: View {
 
     @ViewBuilder
     private var toolbarActions: some View {
-        if popout && doc != nil { DocumentZoomControls() }
+        if popout && doc != nil {
+            DocumentZoomControls()
+            if outerWidth >= 700 {
+                Toggle(isOn: $sidebarChosen) {
+                    Label(sidebarChosen ? "Hide Comments" : "Show Comments", systemImage: "sidebar.right")
+                }
+                .toggleStyle(.button)
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .help(sidebarChosen ? "Hide Comments (⌥⌘C)" : "Show Comments (⌥⌘C)")
+            }
+        }
         if canEdit {
             Button { editing = true } label: { Image(systemName: "pencil") }
                 .accessibilityLabel("Edit")

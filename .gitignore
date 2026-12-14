@@ -92,3 +92,4 @@ __pycache__/
 
 # Local Apple signing settings
 /apps/shaft/Signing.local.yml
+apps/shaft/Editor/node_modules/

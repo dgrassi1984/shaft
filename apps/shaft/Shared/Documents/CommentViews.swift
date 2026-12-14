@@ -62,7 +62,10 @@ struct CommentThreadView: View {
                             QuotedPassage(text: anchor.exact, heading: quoteHeading)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityHint(Text(String(localized: "Shows this slide", table: "Deck")))
+                        .accessibilityHint(ArtifactTarget.slug(of: thread.doc) != nil
+                                           ? Text(String(localized: "Shows this slide", table: "Deck"))
+                                           : Text("Shows the passage in the document"))
+                        .help(ArtifactTarget.slug(of: thread.doc) != nil ? "" : String(localized: "Show in Document"))
                     } else {
                         QuotedPassage(text: anchor.exact, heading: quoteHeading)
                     }
@@ -112,6 +115,20 @@ struct CommentThreadView: View {
                 Button("Reply", action: reply).compactPrimary()
             }
             Spacer(minLength: 0)
+            // Resolve one click away, as a word processor's ✓ on a comment (Reopen the same way once resolved).
+            Button {
+                Task { await docs.setState(thread: thread.id, resolved: thread.state == "open") }
+            } label: {
+                Image(systemName: thread.state == "open" ? "checkmark.circle" : "arrow.uturn.backward.circle")
+                    .foregroundStyle(thread.state == "open" ? Color.brand : Color.textSecondary)
+                    .frame(width: 32, height: 28)
+                    .contentShape(Rectangle().inset(by: -6))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(thread.state == "open" ? "Resolve" : "Reopen")
+            .help(thread.state == "open" ? "Resolve" : "Reopen")
+            // What is left in the menu is about posts not sent yet: with none, there is no menu.
+            if !unsent.isEmpty {
             Menu {
                 ForEach(unsent) { post in
                     if unsent.count > 1 {
@@ -124,15 +141,6 @@ struct CommentThreadView: View {
                     Divider()
                     Button(action: reply) { Label("Reply", systemImage: "arrowshape.turn.up.left") }
                 }
-                Button {
-                    Task { await docs.setState(thread: thread.id, resolved: thread.state == "open") }
-                } label: {
-                    if thread.state == "open" {
-                        Label("Resolve", systemImage: "checkmark.circle")
-                    } else {
-                        Label("Reopen", systemImage: "arrow.uturn.backward")
-                    }
-                }
             } label: {
                 // Drawn at the row's height, as the footers are; the shape keeps the 44 pt target.
                 Image(systemName: "ellipsis")
@@ -142,6 +150,7 @@ struct CommentThreadView: View {
             }
             .iconMenu()
             .accessibilityLabel("Comment actions")
+            }
         }
         .confirmationDialog("Delete this comment?",
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
