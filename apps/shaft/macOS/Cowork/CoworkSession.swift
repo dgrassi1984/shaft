@@ -9,17 +9,31 @@ protocol CoworkSystem: AnyObject {
     var recordingMeeting: Bool { get }
     func makeDictation(language: VoiceLanguage) async throws -> (any TranscriptSource, VoiceAudioGraph)
     func playDone(onFinish: @escaping @MainActor () -> Void)
+    /// A short confirmation the operator hears and sees at once: his name was heard, or his request was taken.
+    func acknowledge(_ cue: CoworkCue, instance: String, text: String)
     func speak(id: String, body: String, voice: String?, language: VoiceLanguage, client: APIClient,
                waitToPlay: @escaping @MainActor () async -> Bool, onFinish: @escaping @MainActor (Bool) -> Void)
     func stopOutput()
     func notify(id: String, target: ChatTarget, line: String)
 }
 
+/// What Co-work confirms right away (Daniele, 2026-12-14: "otherwise I stay there not knowing whether it heard me").
+enum CoworkCue: Equatable {
+    case heard   // the instance's name (or the hold key) began a request
+    case sent    // the request was taken and is on its way
+}
+
 @MainActor @Observable
 final class CoworkSession {
     enum Mode: String, CaseIterable {
-        case auto, manual
-        var title: String { self == .auto ? "Auto" : "Manual" }
+        case auto, manual, hold
+        var title: String {
+            switch self {
+            case .auto: "Auto"
+            case .manual: "Manual"
+            case .hold: "Only while I hold the key"
+            }
+        }
     }
 
     enum Pause: Equatable {
@@ -96,6 +110,7 @@ final class CoworkSession {
             guard oldValue != mode else { return }
             defaults.set(mode.rawValue, forKey: "cowork.mode")
             clear()
+            tick()   // into hold mode the microphone closes; out of it, it opens
         }
     }
     var voiceReplies: Bool {
@@ -107,6 +122,11 @@ final class CoworkSession {
 
     private(set) var queue = CoworkQueue()
     private(set) var answers: [Answer] = []
+    /// The confirmation the menu bar shows for a moment (then nil again): no timer view in the label.
+    private(set) var flash: CoworkCue?
+    private var flashEnd: Task<Void, Never>?
+    /// The request being spoken has been acknowledged as heard: one cue per request, not one per word.
+    private var heardCued = false
     private(set) var pauseUntil: Date? {
         didSet {
             if oldValue != pauseUntil, !devOverride { defaults.set(pauseUntil, forKey: "cowork.pauseUntil") }
@@ -129,7 +149,10 @@ final class CoworkSession {
     var status: String {
         switch state {
         case .off: "Off"
-        case .listening: ready ? "Listening for \(spokenName)" : "Starting microphone…"
+        case .listening:
+            mode == .hold && !holding ? (holdPending ? "Starting microphone…"
+                                         : "Hold \(CoworkHotKeys.holdShortcut) to talk to \(spokenName)")
+            : ready ? "Listening for \(spokenName)" : "Starting microphone…"
         case .hearing(let words): "Hearing: \(words)"
         case .sending: "Sending…"
         case .paused(let reason): "Paused: \(reason.message)"
@@ -144,7 +167,7 @@ final class CoworkSession {
         case .listening: "Listening"
         case .hearing: "Hearing"
         case .sending: "Sending"
-        case .paused: "Paused"
+        case .paused(let reason): "Paused: \(reason.message)"   // reasons name apps and settings, never speech
         case .speaking: "Speaking"
         }
     }
@@ -184,6 +207,11 @@ final class CoworkSession {
     private var lastHeard: TimeInterval = 0
     private var spokenDelivery: (instance: String, at: TimeInterval)?
     private var holding = false
+    /// Hold mode: the key is down but the microphone is still starting; listening begins (and is confirmed) when it
+    /// is ready. The microphone is off the rest of the time.
+    private var holdPending = false
+    /// Hold mode: the key was let go; the last words are still coming before the request is taken.
+    private var releasing: Task<Void, Never>?
     private var readySince: TimeInterval?
     private var ready: Bool { readySince != nil }
     private var captureID = 0
@@ -269,17 +297,56 @@ final class CoworkSession {
     }
 
     func hold(_ down: Bool) {
+        if mode == .hold {
+            holdKey(down)
+            return
+        }
         if down {
             guard canCapture, !holding else { return }
             if speechInterruption != nil { interruptDelivery() }
             clear()
             capture.discard(before: VoiceClock.now())
             holding = true
+            heardCued = true
+            cue(.heard, text: "")
         } else if holding {
             if mode == .manual { expireManualDraft(at: VoiceClock.now()) }
             holding = false
             finishRequest(capture.text)
         }
+    }
+
+    /// Hold mode: the microphone opens when the key goes down and closes after it is let go.
+    private func holdKey(_ down: Bool) {
+        if down {
+            guard enabled, !holding, !holdPending, releasing == nil else { return }
+            if speechInterruption != nil { interruptDelivery() }
+            holdPending = true
+            tick()
+            beginHoldIfReady()
+        } else if holdPending {
+            holdPending = false              // let go before the microphone was ready: nothing was heard
+            tick()
+        } else if holding {
+            holding = false
+            releasing = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(700))   // the transcriber's last words
+                guard let self else { return }
+                self.releasing = nil
+                self.finishRequest(self.capture.text)
+                self.tick()
+            }
+        }
+    }
+
+    private func beginHoldIfReady() {
+        guard mode == .hold, holdPending, canCapture else { return }
+        holdPending = false
+        clear()
+        capture.discard(before: VoiceClock.now())
+        holding = true
+        heardCued = true
+        cue(.heard, text: "")
     }
 
     func clear() {
@@ -288,6 +355,7 @@ final class CoworkSession {
     }
 
     private func clearSegment() {
+        heardCued = false
         _ = capture.take()
         segmentChangedAt = nil
         endTurn?.cancel()
@@ -348,7 +416,9 @@ final class CoworkSession {
         }
         if let pauseUntil, pauseUntil <= Date() { self.pauseUntil = nil }
         updateBlockage(at: now)
-        if blockage == nil, now >= retryAt { startCapture() }
+        let wanted = mode != .hold || holdPending || holding || releasing != nil
+        if blockage == nil, now >= retryAt, wanted { startCapture() }
+        if !wanted, ready || starting != nil { stopCapture() }   // hold mode: the microphone is off between holds
         routeDelivery(at: now)
     }
 
@@ -436,6 +506,7 @@ final class CoworkSession {
                 lastHeard = now
                 startError = nil
                 retryAt = 0
+                beginHoldIfReady()
             } catch {
                 captureFailed(error.localizedDescription, id: id)
             }
@@ -457,6 +528,9 @@ final class CoworkSession {
         spokenDelivery = nil
         readySince = nil
         holding = false
+        holdPending = false
+        releasing?.cancel()
+        releasing = nil
         clear()
         capture = CoworkCapture()
         let start = starting
@@ -478,6 +552,7 @@ final class CoworkSession {
 
     private func heard(_ event: TranscriptEvent, captureID id: Int) {
         guard id == captureID, canCapture else { return }
+        if mode == .hold, !holding, releasing == nil { return }   // between holds nothing is heard
         let now = VoiceClock.now()
         if event.text.contains(where: { $0.isLetter || $0.isNumber }) {
             lastHeard = now
@@ -494,6 +569,10 @@ final class CoworkSession {
             segmentChangedAt = now
             if mode == .manual, !holding, addressedSegment != nil { manualDraft.noteAddressedWords(at: now) }
         }
+        if !heardCued, holding || addressedSegment != nil {   // heard the name: say so now, not after the pause
+            heardCued = true
+            cue(.heard, text: holding ? "" : (addressedSegment ?? ""))
+        }
         guard !capture.text.isEmpty else { clearSegment(); return }
         guard !holding else { return }
         if mode == .manual, event.isFinal {
@@ -506,6 +585,16 @@ final class CoworkSession {
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             self?.finishSegment()
         }
+    }
+
+    private func cue(_ kind: CoworkCue, text: String) {
+        flash = kind
+        flashEnd?.cancel()
+        flashEnd = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(kind == .sent ? 2 : 4)) } catch { return }
+            self?.flash = nil
+        }
+        system.acknowledge(kind, instance: spokenName, text: text)
     }
 
     private func finishSegment() {
@@ -534,6 +623,7 @@ final class CoworkSession {
               request.contains(where: { $0.isLetter || $0.isNumber }),
               let client else { return }
         let message = OutgoingMessage(text: request, mode: .queue, voice: true)
+        cue(.sent, text: request)
         queue.enqueue(message, created: VoiceClock.now())
         outgoing.append(Outgoing(message: message, instance: instance, language: language))
         if sending == nil {

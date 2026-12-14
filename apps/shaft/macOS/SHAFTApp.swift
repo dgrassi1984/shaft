@@ -103,7 +103,8 @@ struct SHAFTApp: App {
             Divider()
             CoworkMenuItems(session: delegate.cowork, open: delegate.openCoworkThread)
         } label: {
-            MeetingMenuLabel(recorder: delegate.meetings, coworkListening: delegate.cowork.showsBadge)
+            MeetingMenuLabel(recorder: delegate.meetings, coworkListening: delegate.cowork.showsBadge,
+                             coworkFlash: delegate.cowork.flash)
         }
 
         Settings {
@@ -149,8 +150,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard let session = self?.model.session, session.isPaired, !session.isDemo else { return nil }
         return session.store?.client
     }
+    /// Co-work's audio, notifications and confirmations (a dev run's driver reads its cues).
+    private(set) var coworkSystem: CoworkMacSystem?
     lazy var cowork: CoworkSession = {
         let system = CoworkMacSystem { [weak self] in self?.meetings.isRecording == true }
+        coworkSystem = system
         return CoworkSession(system: system) { [weak self] in
             guard let session = self?.model.session, !session.isDemo else { return nil }
             return session.store

@@ -916,7 +916,9 @@ def new_thread(name: str, login: str, title: str = "") -> dict:
 # Co-work (the Mac's always-listening mode): what the operator says to the instance by name lands in one thread a day.
 # Its answers begin with a delivery tag (template prompts.COWORK_NOTE), stripped here and kept as the turn's `delivery`.
 _cowork_lock = threading.Lock()
-COWORK_TAG = re.compile(r"\A\s*\[(done|voice|note)\]\s*", re.IGNORECASE)
+COWORK_TAG = re.compile(r"\A\s*\*{0,2}\[(done|voice|note|fatto|voce|nota)\]\*{0,2}\s*", re.IGNORECASE)
+_TAGS = {"fatto": "done", "voce": "voice", "nota": "note"}   # the instance answering in Italian translates its tag
+SPOKEN_MAX = 320   # an untagged answer this short, in plain sentences, is said aloud
 
 
 def cowork_thread(name: str, login: str, today: date | None = None) -> dict:
@@ -932,13 +934,23 @@ def cowork_thread(name: str, login: str, today: date | None = None) -> dict:
 
 
 def delivery(answer: str) -> tuple[str, str]:
-    """(how the answer is delivered, the answer without its tag) for a Co-work reply: done, voice or note. No tag:
-    note, so nothing is ever spoken by mistake."""
+    """(how the answer is delivered, the answer without its tag) for a Co-work reply: done, voice or note. An answer
+    without a tag (Daniele, 2026-12-14: "it never answers aloud" — the model left the tag out) is said aloud when it is
+    short plain speech, a note otherwise."""
     m = COWORK_TAG.match(answer or "")
     if not m:
-        return "note", answer or ""
+        return ("voice" if _speakable(answer or "") else "note"), answer or ""
     body = answer[m.end():]
-    return (m[1].lower() if body.strip() else "done"), body   # a bare tag has nothing to say or show
+    tag = m[1].lower()
+    return (_TAGS.get(tag, tag) if body.strip() else "done"), body   # a bare tag has nothing to say or show
+
+
+def _speakable(text: str) -> bool:
+    """Short plain sentences: no table, list, code, link or heading, at most three sentences."""
+    text = text.strip()
+    if not text or len(text) > SPOKEN_MAX or re.search(r"^\s*([|#>*-]|\d+\.)\s|```|\]\(|https?://", text, re.M):
+        return False
+    return len(re.findall(r"[.!?…](\s|$)", text)) <= 3
 
 
 def _new_thread(name: str, login: str, title: str, before_save=None, extra: dict | None = None) -> dict:
