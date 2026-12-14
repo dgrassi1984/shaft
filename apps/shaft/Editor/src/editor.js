@@ -3,7 +3,8 @@ import {
   preserveSourceCtx, rootCtx, sourceParserCtx,
 } from '@milkdown/kit/core';
 import {
-  commonmark, createCodeBlockCommand, insertHrCommand, remarkPreserveEmptyLinePlugin, setLinkCommand,
+  commonmark, createCodeBlockCommand, insertHrCommand, linkSchema, remarkInlineLinkPlugin,
+  remarkPreserveEmptyLinePlugin, setLinkCommand,
   toggleBlockquoteCommand, toggleBulletListCommand, toggleEmphasisCommand,
   toggleInlineCodeCommand, toggleOrderedListCommand, toggleStrongCommand, wrapInHeadingCommand,
 } from '@milkdown/kit/preset/commonmark';
@@ -11,12 +12,69 @@ import {
   gfm, insertTableCommand, taskCheckboxPlugin, toggleStrikethroughCommand, toggleTaskListCommand,
 } from '@milkdown/kit/preset/gfm';
 import { history, redoCommand, undoCommand } from '@milkdown/kit/plugin/history';
-import { callCommand, $prose } from '@milkdown/kit/utils';
+import { callCommand, $prose, $remark } from '@milkdown/kit/utils';
 import { Fragment } from '@milkdown/kit/prose/model';
 import { Plugin } from '@milkdown/kit/prose/state';
 import { decorations, selectionAnchor, trackedSuggestions } from './annotations.js';
 
-const documentCommonmark = commonmark.filter(plugin => !remarkPreserveEmptyLinePlugin.includes(plugin));
+// A reference link ([text][ref], [text][], [ref]) becomes an ordinary link when parsed (remark-inline-links), and an
+// edited paragraph saved it back inline: its definition then lost its only use and the save was refused. The reference
+// is remembered on the link (by its first child: the new link keeps the reference's children, though later transforms
+// rebuild their arrays) and written back as a reference
+// while the link still points where its definition does.
+const references = new WeakMap();
+const rememberReferences = $remark('shaftReferenceLinks', () => () => tree => {
+  const defined = new Map();
+  (function find(node) {
+    if (node.type === 'definition') defined.set(node.identifier, node);
+    node.children?.forEach(find);
+  })(tree);
+  (function mark(node) {
+    if (node.type === 'linkReference' && node.children?.length && defined.has(node.identifier)) {
+      const { url, title = null } = defined.get(node.identifier);
+      references.set(node.children[0], {
+        identifier: node.identifier, label: node.label ?? node.identifier,
+        referenceType: node.referenceType, url, title,
+      });
+    }
+    node.children?.forEach(mark);
+  })(tree);
+});
+const referenceLink = linkSchema.extendSchema(previous => ctx => {
+  const spec = previous(ctx);
+  return {
+    ...spec,
+    attrs: { ...spec.attrs, reference: { default: null } },
+    toDOM: mark => {
+      const { reference, ...attrs } = mark.attrs;
+      return spec.toDOM({ ...mark, attrs });
+    },
+    parseMarkdown: {
+      match: node => node.type === 'link',
+      runner: (state, node, markType) => {
+        state.openMark(markType, { href: node.url, title: node.title, reference: (node.children?.[0] && references.get(node.children[0])) ?? null });
+        state.next(node.children);
+        state.closeMark(markType);
+      },
+    },
+    toMarkdown: {
+      match: mark => mark.type.name === 'link',
+      runner: (state, mark) => {
+        const { href, title, reference } = mark.attrs;
+        if (reference && reference.url === href && (reference.title ?? null) === (title ?? null)) {
+          const { identifier, label, referenceType } = reference;
+          state.withMark(mark, 'linkReference', undefined, { identifier, label, referenceType });
+        } else {
+          state.withMark(mark, 'link', undefined, { title, url: href });
+        }
+      },
+    },
+  };
+});
+const replaced = new Set([...remarkPreserveEmptyLinePlugin, ...linkSchema]);
+const documentCommonmark = commonmark.flatMap(plugin =>
+  replaced.has(plugin) ? (plugin === linkSchema[1] ? [referenceLink].flat() : [])
+    : plugin === remarkInlineLinkPlugin[0] ? [rememberReferences, plugin].flat() : [plugin]);
 
 // What a button shows: a glyph, its name in the tooltip and to VoiceOver.
 const glyphs = {
@@ -65,6 +123,25 @@ function withoutEmptyParagraphs(doc) {
   // Remark adds separators around empty paragraphs. Keep one only for an empty document.
   return blocks.length === doc.childCount || doc.childCount === 1
     ? doc : doc.copy(Fragment.fromArray(blocks.length ? blocks : [doc.firstChild]));
+}
+
+// The serializer keeps a reference definition only while an untouched block uses it; a reference written back in an
+// edited block (referenceLink) still needs it. Put each such definition back where it stood, before the text that
+// followed it; when that text is not where it was, nothing is put back and the save stays refused.
+function keepDefinitions(output, doc, original) {
+  const used = new Set();
+  doc.descendants(node => {
+    for (const mark of node.marks) if (mark.attrs.reference) used.add(mark.attrs.reference.identifier);
+  });
+  for (const piece of [...original.detached].reverse()) {
+    const definition = original.source.slice(piece.from, piece.to);
+    if (!used.has(piece.id) || output.includes(definition)) continue;
+    const rest = original.source.slice(piece.to);
+    if (!output.endsWith(rest)) continue;
+    const gap = original.source.slice(0, piece.from).match(/\s*$/)[0];
+    output = output.slice(0, output.length - rest.length).replace(/\s*$/, '') + gap + definition + rest;
+  }
+  return output;
 }
 
 function touchedSpan(loaded, current, source) {
@@ -233,7 +310,7 @@ export async function create(container, {
     try {
       const doc = withoutEmptyParagraphs(current);
       const span = touchedSpan(loaded, doc, original);
-      const output = editor.action(ctx => ctx.get(documentSerializerCtx)(doc, sources));
+      const output = keepDefinitions(editor.action(ctx => ctx.get(documentSerializerCtx)(doc, sources)), doc, original);
       const prefix = body.slice(0, span.from), suffix = body.slice(span.to);
       if (span.from <= span.to && output.length >= prefix.length + suffix.length &&
           output.startsWith(prefix) && output.endsWith(suffix) &&

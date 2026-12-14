@@ -255,6 +255,29 @@ test('a thematic break at the top is not front matter (bug: the text up to the n
   });
 });
 
+test('editing a paragraph keeps its reference links as references (bug: saved inline, then refused)', async () => {
+  for (const markdown of [
+    'Reference [ref link][r] and more.\n\n[r]: https://example.org\n',
+    'Collapsed [r][] and shortcut [r].\n\n[r]: https://example.org "T"\n\nAfter.\n',
+    'A [ref link][r] here.\n\nOther [use][r].\n\n[r]: https://example.org\n',
+  ]) {
+    await edit(markdown, (editor, view) => {
+      view.dispatch(view.state.tr.insertText('New ', 1));
+      assert.equal(output(editor), 'New ' + markdown);
+    });
+  }
+});
+
+test('a reference link pointed elsewhere is written inline', () => {
+  const markdown = 'Keep [ref link][r].\n\nOther [use][r].\n\n[r]: https://example.org\n';
+  return edit(markdown, (editor, view) => {
+    const at = position(view, 'ref link');
+    const link = view.state.schema.marks.link;
+    view.dispatch(view.state.tr.addMark(at, at + 'ref link'.length, link.create({ href: 'https://new.example' })));
+    assert.equal(output(editor), 'Keep [ref link](https://new.example).\n\nOther [use][r].\n\n[r]: https://example.org\n');
+  });
+});
+
 test('refuses to drop a reference definition when changing its only reference', () => {
   const markdown = before + '[Target][ref]\n\n[ref]: /keep-me\n';
   return edit(markdown, (editor, view) => {
