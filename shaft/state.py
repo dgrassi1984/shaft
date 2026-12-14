@@ -100,17 +100,29 @@ class State:
         _atomic_write(self.self_md, text.strip() + "\n")
 
 
+_MIND_HELD = __import__("threading").local()
+
+
 @contextlib.contextmanager
 def mind_lock(root: Path):
     """My mind files are written one writer at a time, across my processes: two of my replies run at once (2026-12-14),
     and two rewrites of one file at once kept only the later one. Held only for the write itself."""
+    if getattr(_MIND_HELD, "depth", 0):    # held already by this process: a second flock here would wait on itself
+        _MIND_HELD.depth += 1
+        try:
+            yield
+        finally:
+            _MIND_HELD.depth -= 1
+        return
     folder = Path(root) / ".tmp"
     folder.mkdir(parents=True, exist_ok=True)
     fd = os.open(folder / "mind-writes.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        _MIND_HELD.depth = 1
         yield
     finally:
+        _MIND_HELD.depth = 0
         os.close(fd)
 
 
