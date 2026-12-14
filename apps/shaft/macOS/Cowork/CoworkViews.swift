@@ -92,7 +92,7 @@ struct CoworkSettingsPane: View {
             } header: {
                 Text("Co-work")
             } footer: {
-                Text("While it is on, SHAFT listens on this Mac and sends only what you say to \(VoiceSetup.spokenName(session.instance.isEmpty ? "your instance" : session.instance)) by name, or right after it answered, or while you hold the shortcut. Everything else stays on this Mac and is never saved. It pauses whenever another app uses the microphone, a meeting is recorded or the screen is locked.")
+                Text("While it is on, SHAFT listens on this Mac and sends only what you say to \(VoiceSetup.spokenName(session.instance.isEmpty ? "your instance" : session.instance)) by name, right after a spoken reply, or while you hold the shortcut. Everything else stays on this Mac and is never saved. It pauses whenever another app uses the microphone, a meeting is recorded or the screen is locked.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
             }
             Section("Shortcuts") {

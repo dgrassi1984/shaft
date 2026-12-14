@@ -9,6 +9,7 @@ public struct CoworkCapture {
     private var discardedThrough: TimeInterval?
     private var discardedWordCount = 0
     private var strictBoundary = false
+    public private(set) var startedAt: TimeInterval?
 
     public init() {}
 
@@ -32,6 +33,7 @@ public struct CoworkCapture {
         }
         let before = text
         draft.apply(event)
+        if startedAt == nil, !text.isEmpty { startedAt = event.audio?.lowerBound ?? event.at }
         volatileAudio = event.isFinal ? nil : event.audio
         volatileWordCount = event.isFinal ? 0 : draft.volatile.split(whereSeparator: \.isWhitespace).count
         return VoiceTurn.normalized(before) != VoiceTurn.normalized(text)
@@ -50,6 +52,7 @@ public struct CoworkCapture {
             strictBoundary = false
         }
         draft = DictationText(base: "")
+        startedAt = nil
         volatileAudio = nil
         volatileWordCount = 0
         return result
@@ -92,6 +95,53 @@ public struct CoworkCapture {
     }
 }
 
+public struct CoworkManualDraft {
+    public private(set) var text = ""
+    private var lastWordsAt: TimeInterval?
+
+    public init() {}
+
+    public mutating func expire(at now: TimeInterval) {
+        if let lastWordsAt, now - lastWordsAt >= 60 { self = Self() }
+    }
+
+    public mutating func append(_ addressed: String?, at now: TimeInterval) {
+        expire(at: now)
+        guard let addressed, !addressed.isEmpty else { return }
+        text = text.isEmpty ? addressed : text + " " + addressed
+        lastWordsAt = now
+    }
+
+    public mutating func noteAddressedWords(at now: TimeInterval) {
+        if !text.isEmpty { lastWordsAt = now }
+    }
+}
+
+public struct CoworkSpeechInterruption {
+    private let playbackStartedAt: TimeInterval
+    private var speech: ClosedRange<TimeInterval>?
+
+    public init(playbackStartedAt: TimeInterval) {
+        self.playbackStartedAt = playbackStartedAt
+    }
+
+    public mutating func shouldStop(for event: TranscriptEvent, name: String) -> Bool {
+        let audio = event.audio ?? event.at...event.at
+        guard audio.upperBound >= playbackStartedAt,
+              event.text.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
+        let command = audio.lowerBound >= playbackStartedAt ? event.text
+            : event.words.filter { $0.said.lowerBound >= playbackStartedAt }.map(\.text).joined()
+        if CoworkCapture.stopsSpeech(command, name: name) { return true }
+        let start = max(audio.lowerBound, playbackStartedAt)
+        if let previous = speech, start <= previous.upperBound + 0.5 {
+            speech = min(previous.lowerBound, start)...max(previous.upperBound, audio.upperBound)
+        } else {
+            speech = start...audio.upperBound
+        }
+        return (speech.map { $0.upperBound - $0.lowerBound } ?? 0) >= 1
+    }
+}
+
 /// Keep waiting after the last poll that saw another process using input.
 public struct CoworkInputPause {
     private var otherApp: String?
@@ -113,6 +163,10 @@ public struct CoworkInputPause {
 
 public enum CoworkDeliveryRoute: Equatable {
     case wait, sound, speak, note
+
+    public static func opensFollowUp(_ delivery: CoworkDelivery.Delivery, spoken: Bool) -> Bool {
+        delivery == .voice && spoken
+    }
 
     public static func deferAsNote(_ delivery: CoworkDelivery.Delivery, microphoneBusy: Bool)
         -> CoworkDelivery.Delivery {

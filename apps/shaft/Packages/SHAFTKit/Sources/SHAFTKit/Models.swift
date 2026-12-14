@@ -640,6 +640,8 @@ public struct UserItem: Codable, Sendable, Equatable {
     public var interjected: Bool
     var after: Int? = nil
     var watchMids: [String]? = nil
+    /// Message IDs combined into this queued turn.
+    var mids: [String]? = nil
     public var via: String?
     public var looking: TurnLooking? = nil
     public var attachments: [Attachment]

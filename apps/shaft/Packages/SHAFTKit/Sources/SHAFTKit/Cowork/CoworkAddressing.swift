@@ -3,10 +3,13 @@ import Foundation
 /// Finds a spoken name near either end of a transcript. Times are seconds on the voice clock.
 public struct CoworkAddressing: Sendable {
     private let spellings: Set<String>
+    private let fuzzySpellings: Set<String>
     private let followUpS: TimeInterval
 
     public init(names: [String], acceptedSpellings: [String] = [], followUpS: TimeInterval = 8) {
-        spellings = Set(names.flatMap { Self.variants(of: Self.fold($0)) } + acceptedSpellings.map(Self.fold))
+        let foldedNames = names.map(Self.fold)
+        spellings = Set(foldedNames + acceptedSpellings.map(Self.fold))
+        fuzzySpellings = Set(foldedNames.filter { $0.filter(\.isLetter).count >= 6 }.flatMap(Self.variants))
         self.followUpS = followUpS
     }
 
@@ -16,10 +19,10 @@ public struct CoworkAddressing: Sendable {
         guard !words.isEmpty else { return nil }
 
         let edgeWords = words.indices.filter { $0 < 2 || $0 >= words.count - 2 }.map { words[$0] }
-        let candidates = edgeWords.map { (word: $0, folded: Self.fold(String($0))) }.filter { $0.folded.count >= 4 }
+        let candidates = edgeWords.map { (word: $0, folded: Self.fold(String($0))) }
         if let match = candidates.first(where: { spellings.contains($0.folded) })
             ?? candidates.first(where: { candidate in
-                spellings.contains { Self.isWithinOneEdit(candidate.folded, $0) }
+                candidate.folded.count >= 4 && fuzzySpellings.contains { Self.isWithinOneEdit(candidate.folded, $0) }
             }) {
             let body = Self.removing(match.word, from: text)
             return body.contains(where: { $0.isLetter || $0.isNumber }) ? body : nil

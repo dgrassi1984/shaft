@@ -845,11 +845,15 @@ enum MacDevDriver {
             }
             log("cowork: \(cowork.debugStatus)")
             for request in cowork.queue.active + cowork.queue.finished {
-                let words = request.text.split(whereSeparator: \.isWhitespace).prefix(7).joined(separator: " ")
-                log("cowork queue \(request.id): \(request.state) \(words)")
-            }
-            for answer in cowork.answers {
-                log("cowork delivery \(answer.route.rawValue): \(answer.line)")
+                let state = switch request.state {
+                case .sending: "sending"
+                case .queued: "queued"
+                case .working: "working"
+                case .done(let route, _): "done(\(route.rawValue))"
+                case .failed: "failed"
+                }
+                let count = request.text.split(whereSeparator: \.isWhitespace).count
+                log("cowork queue \(request.id): \(state) \(count) words")
             }
         case "appearance":
             NSApp.appearance = NSAppearance(named: rest == "dark" ? .darkAqua : .aqua)

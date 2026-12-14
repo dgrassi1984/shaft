@@ -6,7 +6,8 @@ import UserNotifications
 
 @MainActor
 final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
-    private lazy var player = ReadAloudPlayer(synth: SystemReadAloudSynth(coworkPlayback: true))
+    private lazy var synth = SystemReadAloudSynth(coworkPlayback: true)
+    private lazy var player = ReadAloudPlayer(synth: synth, stallTimeout: 30)
     nonisolated static let notificationPrefix = "cowork-"
     private let requests = UNUserNotificationCenter.current()
     private let isRecording: () -> Bool
@@ -50,14 +51,15 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     }
 
     func speak(id: String, body: String, voice: String?, language: VoiceLanguage, client: APIClient,
-               onFinish: @escaping @MainActor () -> Void) {
-        guard !silent else { onFinish(); return }
+               waitToPlay: @escaping @MainActor () async -> Bool, onFinish: @escaping @MainActor (Bool) -> Void) {
+        guard !silent else { onFinish(false); return }
+        synth.coworkPlaybackGate = waitToPlay
         player.toggle(id: id, markdown: body, voiceIdentifier: voice, language: language, client: client)
-        if player.playing == nil { onFinish(); return }
+        if player.playing == nil { onFinish(false); return }
         withObservationTracking {
             _ = player.playing
-        } onChange: {
-            Task { @MainActor in onFinish() }
+        } onChange: { [weak self] in
+            Task { @MainActor in onFinish(self?.synth.coworkSpoke == true) }
         }
     }
 

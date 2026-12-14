@@ -35,6 +35,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private var voice: AVSpeechSynthesisVoice?
     private var generation = 0
     private var held = false
+    private var playedBuffer = false
     /// What generates the speech when the voice is one of the server's; this device's `voice` stands in.
     private let client: APIClient?
     private var server: ServerSpeech?
@@ -57,6 +58,9 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     static let ahead = 4
     /// Runs after each piece of speech played.
     var onPlayed: (@Sendable () -> Void)?
+    /// Runs once when the first buffer is queued, including while speech is held.
+    var onFirstBuffer: (@Sendable () -> Void)?
+    var hasPlayedBuffer: Bool { queue.sync { playedBuffer } }
 
     public init(graph: VoiceAudioGraph, client: APIClient? = nil, serverPatience: TimeInterval = 2.5) {
         self.graph = graph
@@ -210,7 +214,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private func watch(_ item: Item, waited: TimeInterval, task: Task<Void, Never>, generation: Int) {
         queue.asyncAfter(deadline: .now() + Self.watchEvery) { [weak self] in
             guard let self, generation == self.generation, self.rendersOnServer(item.id) else { return }
-            let silent = self.onPlayer.isEmpty && !self.held && !self.graph.isInterrupted
+            let silent = self.onPlayer.isEmpty && (!self.held || self.onFirstBuffer != nil) && !self.graph.isInterrupted
             let waited = silent ? waited + Self.watchEvery : 0
             guard waited >= (self.serverAnswered ? Self.serverStall : self.serverPatience) else {
                 return self.watch(item, waited: waited, task: task, generation: generation)
@@ -288,6 +292,10 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             guard let self else { return }
             self.queue.async { self.played(generation: generation) }
         }
+        if let onFirstBuffer {
+            self.onFirstBuffer = nil
+            callbacks.async { onFirstBuffer() }
+        }
         if !running {
             graph.resumeSpeechLater()                 // a call: the sentence goes on after it
         } else if !held && !player.isPlaying {
@@ -311,6 +319,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
 
     private func played(generation: Int) {
         guard generation == self.generation, !onPlayer.isEmpty else { return }
+        playedBuffer = true
         let id = onPlayer.removeFirst()
         if let index = items.firstIndex(where: { $0.id == id }) { items[index].played += 1 }
         if let onPlayed { callbacks.async { onPlayed() } }

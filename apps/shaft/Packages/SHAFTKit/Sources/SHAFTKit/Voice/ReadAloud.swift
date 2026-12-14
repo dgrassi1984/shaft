@@ -70,6 +70,9 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     #if os(macOS)
     private var coworkPlayback = false
     private var readingAloud = false
+    private var coworkAdmission: Task<Void, Never>?
+    public var coworkPlaybackGate: (@MainActor () async -> Bool)?
+    public private(set) var coworkSpoke = false
 
     public convenience init(coworkPlayback: Bool) {
         self.init()
@@ -124,6 +127,9 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
                       onProgress: @escaping @MainActor () -> Void,
                       onFinish: @escaping @MainActor () -> Void) {
         stop()
+        #if os(macOS)
+        coworkSpoke = false
+        #endif
         self.onProgress = onProgress
         self.onFinish = onFinish
         guard !utterances.isEmpty else { finish(); return }
@@ -160,6 +166,9 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
                       onProgress: @escaping @MainActor () -> Void,
                       onFinish: @escaping @MainActor () -> Void) {
         stop()
+        #if os(macOS)
+        coworkSpoke = false
+        #endif
         self.onProgress = onProgress
         self.onFinish = onFinish
         guard !utterances.isEmpty else { finish(); return }
@@ -177,6 +186,18 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         output.onPlayed = { [weak self, weak output] in
             Task { @MainActor in if let self, self.output === output { self.onProgress?() } }
         }
+        #if os(macOS)
+        if coworkPlayback, coworkPlaybackGate != nil {
+            do { try graph.start() } catch { finish(); return }
+            output.hold(true)
+            output.onFirstBuffer = { [weak self, weak output] in
+                Task { @MainActor in
+                    guard let self, let output, self.output === output else { return }
+                    self.admitCoworkPlayback { output.hold(false) }
+                }
+            }
+        }
+        #endif
         start()
     }
 
@@ -189,8 +210,16 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             onProgress?()
             return
         }
-        for utterance in pending { synthesizer.speak(utterance) }
-        guard let output else { return }
+        guard let output else {
+            #if os(macOS)
+            if coworkPlayback, coworkPlaybackGate != nil {
+                admitCoworkPlayback { [weak self] in self?.speakPending() }
+                return
+            }
+            #endif
+            speakPending()
+            return
+        }
         for (id, text) in texts.enumerated() {
             output.speak(id: id, text: text, onStart: { _ in }, onFinish: { [weak self, weak output] _ in
                 Task { @MainActor in
@@ -201,6 +230,22 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             })
         }
     }
+
+    private func speakPending() {
+        for utterance in pending { synthesizer.speak(utterance) }
+    }
+
+    #if os(macOS)
+    private func admitCoworkPlayback(_ play: @escaping @MainActor () -> Void) {
+        guard let gate = coworkPlaybackGate else { return }
+        coworkAdmission = Task { [weak self] in
+            let allowed = await gate()
+            guard !Task.isCancelled, let self else { return }
+            self.coworkAdmission = nil
+            if allowed { play() } else { self.finish() }
+        }
+    }
+    #endif
 
     private func start() {
         #if os(iOS)
@@ -280,23 +325,29 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
 
     private func progressed(_ id: ObjectIdentifier) {
         guard pending.contains(where: { ObjectIdentifier($0) == id }) else { return }
+        #if os(macOS)
+        if coworkPlayback { coworkSpoke = true }
+        #endif
         onProgress?()
     }
 
     public nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
                                              didFinish utterance: AVSpeechUtterance) {
         let id = ObjectIdentifier(utterance)
-        Task { @MainActor [weak self] in self?.completed(id) }
+        Task { @MainActor [weak self] in self?.completed(id, spoken: true) }
     }
 
     public nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
                                              didCancel utterance: AVSpeechUtterance) {
         let id = ObjectIdentifier(utterance)
-        Task { @MainActor [weak self] in self?.completed(id) }
+        Task { @MainActor [weak self] in self?.completed(id, spoken: false) }
     }
 
-    private func completed(_ id: ObjectIdentifier) {
+    private func completed(_ id: ObjectIdentifier, spoken: Bool) {
         guard let index = pending.firstIndex(where: { ObjectIdentifier($0) == id }) else { return }
+        #if os(macOS)
+        if coworkPlayback, spoken { coworkSpoke = true }
+        #endif
         pending.remove(at: index)
         guard pending.isEmpty else { return }
         finish()
@@ -309,6 +360,9 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         clip?.stop()
         clip = nil
         clipDelegate = nil
+        #if os(macOS)
+        if coworkPlayback, output?.hasPlayedBuffer == true { coworkSpoke = true }
+        #endif
         output?.stopAll()
         output = nil
         if let graph {           // stopping an engine can block
@@ -321,6 +375,8 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         }
         onProgress = nil
         #if os(macOS)
+        coworkAdmission?.cancel()
+        coworkAdmission = nil
         if readingAloud {
             readingAloud = false
             IOSAudioUse.shared.endReadingAloud()

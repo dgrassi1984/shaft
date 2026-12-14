@@ -14,6 +14,15 @@ struct CoworkTests {
         #expect(addressing.request(in: "Thelos!", at: 1) == nil)
     }
 
+    @Test func shortNamesRequireAnExactOrConfiguredSpelling() {
+        let wisp = CoworkAddressing(names: ["wisp"])
+        #expect(wisp.request(in: "I wish we could call.", at: 1) == nil)
+        #expect(wisp.request(in: "Wisp, could we call?", at: 1) == "could we call?")
+        #expect(wisp.request(in: "Wissp, could we call?", at: 1) == nil)
+        let configured = CoworkAddressing(names: ["wisp"], acceptedSpellings: ["Whisp"])
+        #expect(configured.request(in: "Whisp, could we call?", at: 1) == "could we call?")
+    }
+
     @Test func addressingAcceptsConfiguredSpellingsAndPreservesTheRequest() {
         let addressing = CoworkAddressing(names: ["thelos"], acceptedSpellings: ["Tèius"])
         #expect(addressing.request(in: "TÈIUS,  Ricòrdami  domani, alle 9!  ", at: 1) == "Ricòrdami  domani, alle 9!  ")
@@ -151,6 +160,61 @@ struct CoworkTests {
 
 #if os(macOS)
 extension CoworkTests {
+    @Test func onlySpokenVoiceRepliesOpenFollowUp() {
+        #expect(CoworkDeliveryRoute.opensFollowUp(.voice, spoken: true))
+        #expect(!CoworkDeliveryRoute.opensFollowUp(.voice, spoken: false))
+        #expect(!CoworkDeliveryRoute.opensFollowUp(.done, spoken: true))
+        #expect(!CoworkDeliveryRoute.opensFollowUp(.note, spoken: true))
+    }
+
+    @Test func manualDraftOnlyKeepsAddressedSegmentsAndExpiresAfterSixtySeconds() {
+        var draft = CoworkManualDraft()
+        let addressing = CoworkAddressing(names: ["wisp"])
+        draft.append(addressing.request(in: "I wish we could call.", at: 0), at: 0)
+        #expect(draft.text.isEmpty)
+        draft.append(addressing.request(in: "Wisp, call tomorrow.", at: 1), at: 1)
+        draft.append(addressing.request(in: "ambient words", at: 55), at: 55)
+        #expect(draft.text == "call tomorrow.")
+        draft.expire(at: 60.99)
+        #expect(draft.text == "call tomorrow.")
+        draft.expire(at: 61)
+        #expect(draft.text.isEmpty)
+        draft.append(addressing.request(in: "also next week", at: 63, deliveredAt: 62), at: 63)
+        #expect(draft.text == "also next week")
+        draft.noteAddressedWords(at: 100)
+        draft.expire(at: 123)
+        #expect(draft.text == "also next week")
+        draft.expire(at: 160)
+        #expect(draft.text.isEmpty)
+    }
+
+    @Test func playbackStopsForACommandOrSustainedSpeech() {
+        var speech = CoworkSpeechInterruption(playbackStartedAt: 10)
+        do { let stops = speech.shouldStop(for: .init(text: "stop", isFinal: true, at: 10, audio: 8...9), name: "wisp"); #expect(!stops) }
+        do { let stops = speech.shouldStop(for: .init(text: "let", isFinal: false, at: 10.3, audio: 10...10.3), name: "wisp"); #expect(!stops) }
+        do { let stops = speech.shouldStop(for: .init(text: "let me", isFinal: true, at: 10.7, audio: 10...10.7), name: "wisp"); #expect(!stops) }
+        do { let stops = speech.shouldStop(for: .init(text: "say this", isFinal: false, at: 11.1, audio: 10.8...11.1),
+                                  name: "wisp"); #expect(stops) }
+
+        speech = CoworkSpeechInterruption(playbackStartedAt: 10)
+        do { let stops = speech.shouldStop(for: .init(text: "hi", isFinal: true, at: 10.3, audio: 10...10.3), name: "wisp"); #expect(!stops) }
+        do { let stops = speech.shouldStop(for: .init(text: "hello", isFinal: false, at: 11.2, audio: 11...11.2), name: "wisp"); #expect(!stops) }
+        do { let stops = speech.shouldStop(for: .init(text: "Wisp!", isFinal: false, at: 11.3), name: "wisp"); #expect(stops) }
+    }
+
+    @Test func onlyThreadFailuresQualifyForAThreadRefresh() {
+        #expect(APIError.http(status: 404, body: "").coworkThreadUnavailable)
+        #expect(APIError.http(status: 409, body: "").coworkThreadUnavailable)
+        #expect(APIError.server(status: 400, error: .init(code: "refused",
+                                                         message: "that thread has ended: start a new one"))
+            .coworkThreadUnavailable)
+        #expect(APIError.server(status: 400, error: .init(code: "refused", message: "not a chat of example"))
+            .coworkThreadUnavailable)
+        #expect(!APIError.server(status: 400, error: .init(code: "refused", message: "nothing to send"))
+            .coworkThreadUnavailable)
+        #expect(!APIError.transport(code: -1, message: "Offline").coworkThreadUnavailable)
+    }
+
     @Test func manualCaptureAccumulatesAndClearsVolatileWords() {
         var capture = CoworkCapture()
         capture.apply(TranscriptEvent(text: "Example, call", isFinal: true, at: 2, audio: 1...2))
@@ -188,6 +252,7 @@ extension CoworkTests {
             .init(text: "ambient ", said: 1...2),
             .init(text: "call", said: 3...4),
         ]))
+        #expect(capture.startedAt == 3)
         #expect(capture.take() == "call")
     }
 
@@ -246,6 +311,40 @@ extension CoworkTests {
         #expect(feed.coworkReply(to: "third") == nil)
         #expect(feed.coworkIsWorking(on: "third"))
         #expect(!feed.coworkIsWorking(on: "second"))
+    }
+
+    @Test func feedAssociatesBothCombinedMessagesWithOneTurn() throws {
+        let wire = #"""
+        {
+          "instance": "example", "partial": false, "version": "2", "live": "3",
+          "chat": null, "last": null, "archived": false, "earlier": 0, "queued": [],
+          "pendingFeedback": [], "pendingEdits": [], "mids": ["first", "second"],
+          "canStop": true, "canEnd": false, "canClear": false,
+          "reply": {"started":"2026-12-14T09:02:00Z","activity":[],"answer":"","watchMids":["watch-third"]},
+          "items": [
+            {"type":"user","key":"u1","k":1,"ts":"2026-12-14T09:00:00Z","text":"Earlier",
+             "mid":"earlier","interjected":false,"attachments":[],"edits":[],"deleted":[],"comments":[],"feedback":[]},
+            {"type":"user","key":"u2","k":2,"ts":"2026-12-14T09:01:00Z","text":"First\n\nSecond",
+             "mids":["first","second"],"interjected":false,"attachments":[],"edits":[],"deleted":[],"comments":[],
+             "feedback":[]}ANSWER_ITEM
+          ]
+        }
+        """#
+        let answer = #"""
+        ,{"type":"assistant","key":"a3","k":3,"ts":"2026-12-14T09:03:00Z","content":"Both",
+          "activity":[],"incomplete":false,"docs":[],"answered":[],"opened":[],"last":true,
+          "watchMids":["watch-third"],"delivery":"voice"}
+        """#
+        let decoder = SHAFTJSON.decoder()
+        let working = try decoder.decode(Feed.self, from: Data(wire.replacingOccurrences(of: "ANSWER_ITEM", with: "").utf8))
+        #expect(working.coworkIsWorking(on: "first"))
+        #expect(working.coworkIsWorking(on: "second"))
+        #expect(!working.coworkIsWorking(on: "earlier"))
+        let complete = try decoder.decode(Feed.self, from: Data(wire.replacingOccurrences(of: "ANSWER_ITEM", with: answer).utf8))
+        #expect(complete.coworkReply(to: "first")?.content == "Both")
+        #expect(complete.coworkReply(to: "second")?.content == "Both")
+        #expect(complete.coworkReply(to: "earlier") == nil)
+        #expect(!complete.coworkIsWorking(on: "second"))
     }
 
     @Test @MainActor func coworkYieldsSynchronouslyToOtherSHAFTAudio() {
