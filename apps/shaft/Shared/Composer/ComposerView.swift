@@ -10,10 +10,11 @@ import UIKit
 #endif
 
 /// The composer (web-and-api.md, "The web UI"): one glass surface holding the ↩ Reply cards, each with its own answer,
-/// the files attached as chips, and the capsule of + (photos, files, a folder to share, paste, and the ways to send), the main field ("Anything else…"
-/// once a card waits) and Send, or Stop while a reply runs and nothing waits to be sent (`ComposerAction`). With
-/// something to send, a chevron beside Send opens "More ways to send", as on the web: Queue after reply (only while
-/// replying) and Next cycle with when that is. On iOS, a long press on Send also opens these choices.
+/// the files attached as chips, and the capsule of + (photos, the camera on iPhone and iPad, files, a folder to share,
+/// paste, and the ways to send), the main field ("Anything else…" once a card waits) and Send, or Stop while a reply
+/// runs and nothing waits to be sent (`ComposerAction`). With something to send, a chevron beside Send opens "More
+/// ways to send", as on the web: Queue after reply (only while replying) and Next cycle with when that is. On iOS, a
+/// long press on Send also opens these choices.
 /// 🎙 (`DictateButton`) beside Send dictates into the field, and each card's own into its answer.
 /// The draft (text, cards, files) is the instance's and survives a quit.
 struct ComposerView: View {
@@ -29,6 +30,10 @@ struct ComposerView: View {
     @State private var textHeight: CGFloat = 40
     @State private var picking = false
     @State private var photos: [PhotosPickerItem] = []
+    #if os(iOS)
+    @State private var shooting = false
+    @State private var cameraDenied = false
+    #endif
     @State private var importing = false
     /// Folder… where the server Mac's folders cannot be browsed from here (ShareFolderSheet).
     @State private var choosingFolder = false
@@ -56,6 +61,13 @@ struct ComposerView: View {
     #else
     private let controlLift: CGFloat = 0
     #endif
+    private var cameraCovering: Bool {
+        #if os(iOS)
+        shooting
+        #else
+        false
+        #endif
+    }
     private var chat: ChatStore { screen.chat }
     /// The chat's, not this view's: on the Mac it goes on while another chat is on show.
     private var dictation: FieldDictation { .of(chat) }
@@ -177,18 +189,26 @@ struct ComposerView: View {
                 photos = []
             }
         }
+        #if os(iOS)
+        .composerCamera(shooting: $shooting, denied: $cameraDenied, chat: chat)
+        #endif
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
                 for url in urls { chat.attach(fileAt: url) }
             }
         }
         .sheet(isPresented: $choosingFolder) { ShareFolderSheet(chat: chat, instance: screen.instance) }
-        .onChange(of: picking || importing || choosingFolder) { _, covered in screen.composerCovered = covered }
+        .onChange(of: picking || importing || choosingFolder || cameraCovering) { _, covered in
+            screen.composerCovered = covered
+        }
         .onDisappear { screen.composerCovered = false }
         .onChange(of: screen.dismissRequest) {
             picking = false
             importing = false
             choosingFolder = false
+            #if os(iOS)
+            shooting = false
+            #endif
         }
         .onChange(of: screen.sendRequest) { _, mode in
             guard let mode else { return }
@@ -247,6 +267,11 @@ struct ComposerView: View {
     private var attachMenu: some View {
         Menu {
             Button { picking = true } label: { Label("Photos", systemImage: "photo.on.rectangle") }
+            #if os(iOS)
+            if CameraAccess.isAvailable {
+                Button(action: takePhoto) { Label("Take Photo", systemImage: "camera") }
+            }
+            #endif
             Button { importing = true } label: { Label("Files", systemImage: "doc") }
             Button(action: addFolder) { Label("Folder…", systemImage: "folder.badge.plus") }
             PasteButton(supportedContentTypes: [.image, .data]) { providers in
@@ -266,6 +291,19 @@ struct ComposerView: View {
         .accessibilityLabel("Attach files")
         .accessibilityHint("Also Queue after reply and Next cycle")
     }
+
+    #if os(iOS)
+    /// Ask for camera access before presenting the camera; offer Settings when access is off.
+    private func takePhoto() {
+        Task {
+            if await CameraAccess.request() {
+                shooting = true
+            } else {
+                cameraDenied = true
+            }
+        }
+    }
+    #endif
 
     /// Folder… (+ menu): share a folder with the instance, read-only, and name it in the message as shared/<label>/.
     /// The server's own Mac (whatever address it is paired at: LocalServer) picks it in the open panel; anywhere else the
@@ -479,6 +517,28 @@ struct ComposerView: View {
 
 #if os(iOS)
 private extension View {
+    /// The camera cover and permission-denied alert for Take Photo in the + menu.
+    func composerCamera(shooting: Binding<Bool>, denied: Binding<Bool>, chat: ChatStore) -> some View {
+        fullScreenCover(isPresented: shooting) {
+            CameraPicker(
+                onCapture: { image in
+                    _ = ItemImport.attach(photo: image, to: chat)
+                    shooting.wrappedValue = false
+                },
+                onCancel: { shooting.wrappedValue = false }
+            )
+            .ignoresSafeArea()
+        }
+        .alert("Camera access is off", isPresented: denied) {
+            Button("Open Settings") {
+                if let url = CameraAccess.settingsURL { UIApplication.shared.open(url) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("To take a photo here, allow SHAFT to use the camera in Settings.")
+        }
+    }
+
     /// A field scrolled past its height: the line at its edge dissolves in `textInset`, which is empty at rest, and
     /// stops short of the capsule.
     func composerFieldEdges() -> some View {

@@ -1055,6 +1055,8 @@ set by `SHAFT_APP_API_FIXTURES`.
   files pasted or dropped are attached. Use **+** → **Folder…** to share a folder read-only or insert its existing `shared/<label>/` reference.
   On the server Mac, this opens the folder picker. On iPhone, iPad and remote Mac pairings, choose a shared folder
   or enter a new path on the server Mac. SHAFT uses the grant's returned label and holds Send while sharing.
+  On iPhone and iPad, **+** → **Take Photo** opens the camera and attaches the photo to the draft as a JPEG. The
+  first time, iOS asks for camera access; if it is off, SHAFT offers to open Settings.
   The menu bar has New Message (⌘N), New Chat (⇧⌘N), Stop (⌘.), End (⇧⌘E),
   Queue after reply (⌘↩), Next cycle, Documents (⌥⌘D), Earlier chats (⇧⌘Y), Next/Previous chat (⌥↓/⌥↑) and Reload
   (⌘R). In Settings (⌘,), **Server** has the service controls and **This device** has Unpair. **Appearance**

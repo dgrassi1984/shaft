@@ -3,6 +3,9 @@ import PhotosUI
 import SHAFTKit
 import SwiftUI
 import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Files coming into the composer: from Photos, a paste or a drop. Each is copied into the draft (`ChatStore.attach`),
 /// so nothing depends on a loan from the system once it is attached. A HEIC photo goes as JPEG: the server shows
@@ -54,6 +57,15 @@ enum ItemImport {
         }
         return count
     }
+
+    #if os(iOS)
+    /// Attach a photo shot with the camera, encoded as JPEG so the server shows it as a picture (§4.4).
+    @MainActor
+    static func attach(photo image: UIImage, to chat: ChatStore) -> Bool {
+        guard let data = image.jpegData(compressionQuality: 0.85) else { return false }
+        return chat.attach(data: data, name: "photo-\(stamp()).jpg")
+    }
+    #endif
 
     @MainActor
     static func load(_ provider: NSItemProvider, index: Int) async -> (Data, String)? {
