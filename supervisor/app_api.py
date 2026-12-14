@@ -1786,6 +1786,52 @@ def _approval_action(req: Request, pid: str, act: str) -> Response:
     return _json(200, {"approval": calendar_proposals.view(row)})
 
 
+# -- calendar (§28) ---------------------------------------------------------------------------------------------------
+
+def _calendar_call(fn, *args, **kw):
+    from . import calendar_view, google
+    try:
+        return fn(*args, **kw)
+    except calendar_view.Invalid as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    except calendar_view.Gone as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except (google.AccountError, google.ApiError) as e:
+        raise Refusal(409, "refused", str(e), **fix_of(e)) from None
+
+
+def _calendar(req: Request, n: str) -> Response:
+    from . import calendar_view
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query)
+    start, end = query.get("from", [None])[0], query.get("to", [None])[0]
+    fresh = query.get("fresh", ["0"])[0] == "1"
+    return _json(200, _calendar_call(calendar_view.listing, n, start, end, fresh=fresh))
+
+
+def _calendar_event_args(data: dict) -> tuple[str, str, str]:
+    return tuple(data.get(k) if isinstance(data.get(k), str) else "" for k in ("account", "calendar_id", "event_id"))
+
+
+def _calendar_thread(req: Request, n: str) -> Response:
+    from . import calendar_view
+    data = _body(req)
+    prepare = data.get("prepare", False)
+    if not isinstance(prepare, bool):
+        raise Refusal(400, "bad_request", "prepare must be true or false.")
+    out = _calendar_call(calendar_view.open_thread, n, *_calendar_event_args(data), prepare)
+    log(f"{_who(req)}: calendar thread for {n}: {out['thread_id']} (opened {out['opened']}, prepare {prepare})")
+    return _json(200, out)
+
+
+def _calendar_mute(req: Request, n: str) -> Response:
+    from . import calendar_view
+    data = _body(req)
+    muted = data.get("muted")
+    if not isinstance(muted, bool):
+        raise Refusal(400, "bad_request", "muted must be true or false.")
+    return _json(200, _calendar_call(calendar_view.mute, n, *_calendar_event_args(data), muted))
+
+
 # -- reminders --------------------------------------------------------------------------------------------------------
 RID = r"(?P<rid>r-[0-9]{8}-[0-9a-f]{8})"
 
@@ -3061,6 +3107,9 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/meetings", {"GET": _list_meetings, "POST": _create_meeting}),
     (r"/meetings/proposals", {"GET": _meeting_proposals, "POST": _decide_meeting_proposal}),
     (r"/meetings/upcoming", {"GET": _upcoming_meetings}),
+    (rf"/calendar/{N}", {"GET": _calendar}),
+    (rf"/calendar/{N}/thread", {"POST": _calendar_thread}),
+    (rf"/calendar/{N}/mute", {"POST": _calendar_mute}),
     (rf"/meetings/{MEETING_ID}", {"GET": _show_meeting, "POST": _update_meeting, "DELETE": _delete_meeting}),
     (rf"/meetings/{MEETING_ID}/audio", {"DELETE": _delete_meeting_audio}),
     (meetings.CHUNK_ROUTE, {"PUT": _meeting_chunk}),

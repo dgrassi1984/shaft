@@ -2873,6 +2873,39 @@ the answer's `bundle` against it again. Errors are `no-permission`, `locked`, `n
 request goes to the Mac the operator used last, as each Mac said on its latest work call (`now − idle` when the call
 arrived; a call waits up to 25 seconds, so after a switch between two Macs the first look can still go to the other).
 
+## 28. Calendar
+
+The apps' Calendar section: the operator's own Google calendars as one agenda, each event tied to a thread of the
+instance selected in the sidebar (`supervisor/calendar_view.py`). Every calendar of every signed-in account that
+Google Calendar shows the operator (selected in its list) is read, the primary one always; no calendar grant is needed,
+since the operator is reading their own calendar. An instance learns of an event only when the operator opens or
+prepares its thread here.
+
+| Route under `/app/v1` | Request | Response |
+|---|---|---|
+| `GET /calendar/<n>` | Query `from`, `to` (dates, `to` included; default today and the 13 days after; at most 62 days) and `fresh=1` to skip the one-minute cache. | `{from, to, accounts, events, proposals, problems}` |
+| `POST /calendar/<n>/thread` | `{account, calendar_id, event_id, prepare}` | `{thread_id, title, opened, prepared}` |
+| `POST /calendar/<n>/mute` | `{account, calendar_id, event_id, muted}` | `{muted}` |
+
+`events` are by start, one per event `key` (the event threads' key, §20.7: one invitation on two calendars or two
+accounts is listed once). Each has `key`, `title`, `start` and `end` (an ISO date-time in the server's zone, or for an
+all-day event (`all_day: true`) a date, the end excluded as Google gives it), `account`, `calendar_id`, `calendar` (its
+title), `color` (the calendar's, or null), `event_id`, `location` (or null), `people` (the others invited, at most 20),
+`response` (`accepted`, `declined`, `maybe`, `not answered`, or null when the operator is not invited), `join_url`
+(as in §20.7), `recurring`, `muted` (its series opens no event thread for this instance), `thread_id` (this
+instance's open thread for the event, or null: a quiet thread nobody wrote in counts as none) and `meeting_id` (the
+latest recording Listen tied to the event, or null). `proposals` are the instances' pending calendar changes whose new
+start falls in the window (`id`, `instance`, `headline`, `title`, `start`, `end`, `all_day`, `calendar`), decided with
+§24. `problems` lists `{account, message, fix?}` for each account or calendar that could not be read; the rest is still
+listed. `accounts` is the number of signed-in Google accounts (0: nothing to show until one signs in).
+
+`thread` returns the event's open thread of instance `n`, or opens one and records it in the instance's event-thread
+state as the pass does (so the pass never opens a second one), with a note giving the instance the event and asking
+nothing. `prepare: true` asks the instance to prepare a brief in that thread now. A calendar the instance is not
+granted is described in the note itself, since the instance cannot read it. `mute` applies to a recurring event's
+series only (a single event is `400 bad_request`); the threads already open stay. An event or calendar no longer
+there is `404 not_found`; an account that cannot be read is `409 refused` with its `fix`.
+
 ## Appendix A. Implementation notes
 
 These Python server refactor notes describe internal implementation, not additional wire fields.

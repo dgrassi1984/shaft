@@ -391,6 +391,14 @@ closed is not opened again for that event. When Listen names a meeting recording
 [meetings](meetings.md)) and the instance may read that meeting, the instance is asked in the same thread, once the
 transcript is ready, for what was decided and who owes what.
 
+The apps' **Calendar** section shows every calendar your signed-in Google accounts show you, as one agenda, and ties
+each event to the selected instance: **Go to thread** opens its event thread; **Open thread** opens one (recorded like
+the pass's, so the event never gets two, kept in step while the event is on for you even with nobody else invited);
+**Prepare now** asks the instance for the brief at once; **Mute series** stops new threads for a recurring series. An
+event on a calendar not granted to the instance reaches it only through the note in that thread (title, time, people,
+place, link). The section also links an event's recording and shows the instances' pending calendar changes to
+approve ([app API §28](app-api.md#28-calendar)).
+
 The instance reads nothing more than its calendar grant already shows it, and its other tools as granted. State:
 `.supervisor/event-threads/<name>.json`. Source: [event threads](../supervisor/event_threads.py).
 
