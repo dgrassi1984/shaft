@@ -196,7 +196,9 @@
     if (el.querySelectorAll(".conversation-switcher:not([hidden])").length) return true;
     if (el.classList.contains("rail") && (railInteraction || railMoving || railMenu)) return true;
     if (selectingIn(el) && !el.dataset.keyed) return true;
-    if ([...el.querySelectorAll(".editing")].some(v => v.getClientRects().length || editDirty(v))) return true;
+    if ([...el.querySelectorAll(".editing")].some(v => v._docMode
+      ? docDirty(v) || !!v.querySelector("form.docedit")?.dataset?.busy
+      : v.getClientRects().length || editDirty(v))) return true;
     const typing = document.activeElement;
     return !!(typing && el.contains(typing) && typing.matches("input, textarea"));
   }
@@ -459,7 +461,9 @@
           el.dataset.etagUrl = url;
           if (body !== el.dataset.last) {               // unchanged: nothing replaced, nothing collapsed
             const focused = document.activeElement;
-            const controls = 'button, a[href], summary' + (el.dataset.follow ? ', [data-card-scroll]' : '');
+            const controls = 'button, a[href], summary'
+              + (el.dataset.docPopout ? ', select[data-doc-mode-picker]' : '')
+              + (el.dataset.follow ? ', [data-card-scroll]' : '');
             const focusKey = n => n.dataset.focus || n.getAttribute("href")
               || (n.closest("form[data-post]") || { dataset: {} }).dataset.post;
             const focusScope = (el.dataset.follow && el.closest?.(".chat")) || el;
@@ -479,6 +483,9 @@
             // a reader who scrolled up a little is reading, and was pulled back down.
             const following = follower && box && typeof follower._atBottom === "boolean" ? follower._atBottom : atBottom;
             if (follower) follower._atBottom = following;
+            if (el.dataset.docPopout) {
+              el.querySelectorAll(".docview form.docedit").forEach(closeDocEditor);
+            }
             // The drawer on an artifact is morphed by key, so its stage (and the frame in it) stays; an artifact's own
             // polled frame part keeps the live iframe when its address stays the same (swapArtifactFrame).
             const whole = el.dataset.keyed ? morph(el, body) !== false
@@ -734,6 +741,8 @@
     const form = ev.target.closest("form[data-post]");
     if (!form) return;
     ev.preventDefault();
+    const mode = form._docMode;
+    if (mode && mode !== "edit") return;
     const applying = ev.submitter && ev.submitter.hasAttribute && ev.submitter.hasAttribute("data-diff-apply");
     if (form.dataset.diff && !applying) {       // the diff first; Apply is what saves. No confirm over it.
       try {
@@ -2935,6 +2944,7 @@
   });
   function docDirty(view) {
     const form = view.querySelector("form.docedit");
+    if (form._docMode === "suggest") return !!form._docEditor?.isDirty?.();
     if (form._docEditor && !form._docEditor.getMarkdown().ok) return true;
     const mount = form.querySelector?.("[data-doc-editor]");
     if (mount) return docMarkdown(form) !== JSON.parse(mount.dataset.docEditor);
@@ -3010,8 +3020,9 @@
     prompt.dataset.docChoice = "";
     prompt.setAttribute("role", "group");
     prompt.setAttribute("aria-label", "Unsaved changes");
-    prompt.textContent = "Save your changes? ";
-    for (const label of ["Save", "Discard", "Stay"]) {
+    const suggesting = form._docMode === "suggest";
+    prompt.textContent = suggesting ? "Send your suggestions? " : "Save your changes? ";
+    for (const label of [suggesting ? "Send suggestions" : "Save", "Discard", "Stay"]) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = label;
@@ -3019,6 +3030,7 @@
         if (form.dataset.busy) return;
         prompt.remove();
         if (label === "Save") { form._afterDocSave = next; form.requestSubmit(); }
+        if (label === "Send suggestions") sendDocSuggestions(view, next);
         if (label === "Discard") { clearDocDraft(form); editing(view, false); next(); }
       });
       prompt.appendChild(button);
@@ -4245,39 +4257,72 @@
     delete form._docEditor;
     mount.replaceChildren();
     mount.hidden = true;
-    form.querySelector("[data-doc-markdown]").hidden = false;
-    form.querySelector("[data-doc-editor-toggle]").textContent = "Visual editor";
+    const label = form.querySelector("[data-doc-markdown]");
+    const toggle = form.querySelector("[data-doc-editor-toggle]");
+    if (label) label.hidden = false;
+    if (toggle) toggle.textContent = "Visual editor";
   }
   function docEditorStatus(form, message) {
     const status = form.querySelector("[data-doc-editor-status]");
+    if (!status) return;
     status.textContent = message;
     status.hidden = !message;
   }
   async function openDocEditor(form) {
     const mount = form.querySelector("[data-doc-editor]");
+    const mode = form._docMode || "edit";
+    const view = form.closest(".docview");
     const root = document.createElement("div");
     form._docEditorLoading = root;
     docEditorStatus(form, "Loading visual editor…");
     form.querySelector("[data-doc-markdown]").hidden = true;
-    form.querySelector("[data-doc-editor-toggle]").textContent = "Markdown";
+    const toggle = form.querySelector("[data-doc-editor-toggle]");
+    if (toggle) toggle.textContent = "Markdown";
     let message;
     try {
       const bundle = await loadDocEditor();
       if (form._docEditorLoading !== root) return;
       const editor = await bundle.create(root, {
-        markdown: docMarkdown(form),
+        markdown: docMarkdown(form), mode, modePicker: !!form._docMode,
+        ...JSON.parse(mount.dataset?.docAnnotations || "{}"),
+        onThreads(ids) {
+          window.shaftComments?.revealDeck(view, ids[0]);
+        },
+        onDecide(id, action) {
+          const decision = [...(view.querySelectorAll?.("[data-doc-decision]") || [])].find(candidate =>
+            candidate.dataset?.docDecision === id && candidate.dataset?.action === action);
+          decision?.requestSubmit();
+        },
+        onSelection(anchor) {
+          const button = view.querySelector?.("[data-comment-editor-selection]");
+          if (!button) return;
+          button.hidden = !anchor?.exact.trim();
+          button._anchor = anchor && { ...anchor, exact: Array.from(anchor.exact).slice(0, 2000).join("") };
+        },
         onChange() {
-          if (form._docEditor && syncDocEditor(form).ok) keepDocDraft(form);
+          if (mode === "edit" && form._docEditor && syncDocEditor(form).ok) keepDocDraft(form);
         },
       });
-      if (form._docEditorLoading !== root) { editor.destroy(); return; }
-      if (editor.lossless) {
+      if (form._docEditorLoading !== root || form.isConnected === false) { editor.destroy(); return; }
+      if (editor.lossless || mode !== "edit") {
         delete form._docEditorLoading;
         form._docEditor = editor;
+        const picker = view.querySelector("[data-doc-mode-picker]");
+        const visualPicker = root.querySelector?.(".shaft-editor-mode");
+        if (picker && visualPicker) {
+          const focused = document.activeElement === picker;
+          visualPicker.className = picker.className;
+          Object.assign(visualPicker.dataset, picker.dataset);
+          picker.replaceWith(visualPicker);
+          if (focused && mode === "view") visualPicker.focus({ preventScroll: true });
+        }
         mount.replaceChildren(root);
         mount.hidden = false;
         docEditorStatus(form, "");
-        editor.focus();
+        view.querySelector(".docmd").hidden = true;
+        if (mode !== "view") editor.focus();
+        const activeThread = view.querySelector("article[data-thread].active")?.dataset?.thread;
+        if (activeThread) editor.reveal?.(activeThread);
         return;
       }
       editor.destroy();
@@ -4286,7 +4331,12 @@
       if (form._docEditorLoading !== root) return;
       message = "The visual editor could not open. You can edit Markdown here.";
     }
-    showDocMarkdown(form, message);
+    if (mode === "edit") showDocMarkdown(form, message);
+    else {
+      delete form._docEditorLoading;
+      view.querySelector(".docmd").hidden = false;
+      docEditorStatus(form, "The visual editor could not open.");
+    }
   }
   function showDocMarkdown(form, message = "") {
     closeDocEditor(form);
@@ -4298,6 +4348,9 @@
   // Keep the panel stable from Edit through Save or Cancel; the original draft SHA
   // still decides whether Save can replace the version on disk.
   function editing(view, on) {
+    if (view.querySelector("[data-doc-mode-picker]")?.dataset?.suggestUrl) {
+      return setPopoutMode(view, on ? "edit" : "view", { restore: on, remember: !on });
+    }
     view.classList.toggle("editing", on);
     view.querySelector(".docmd").hidden = on;
     const form = view.querySelector("form.docedit");
@@ -4314,6 +4367,127 @@
       grow(box, 0.7);
     } else closeDocEditor(form);
   }
+  const docModeKey = "shaft.docMode";
+  function initDocView(view) {
+    const restoring = restoreDocDraft(view);
+    if (view.classList?.contains("editing")) return restoring;
+    if (view.querySelector?.("[data-doc-mode-picker]")?.dataset?.suggestUrl) {
+      const mode = stored(docModeKey);
+      return setPopoutMode(view, mode === "edit" || mode === "suggest" ? mode : "view");
+    }
+  }
+  function setPopoutMode(view, mode, { restore = false, remember = false } = {}) {
+    const picker = view.querySelector("[data-doc-mode-picker]");
+    const form = view.querySelector("form.docedit");
+    const mount = form.querySelector("[data-doc-editor]");
+    closeDocEditor(form);
+    const selection = view.querySelector("[data-comment-editor-selection]");
+    if (selection) { selection.hidden = true; selection._anchor = null; }
+    if (!restore || !form._docMarkdown) setDocMarkdown(form, JSON.parse(mount.dataset.docEditor));
+    if (mode !== "edit") form.querySelector("[data-doc-markdown]").hidden = true;
+    const edit = form.querySelector("[data-doc-edit-actions]");
+    const suggest = form.querySelector("[data-doc-suggest-actions]");
+    if (edit) edit.hidden = mode !== "edit";
+    if (suggest) suggest.hidden = mode !== "suggest";
+    if (!restore) {
+      form.querySelector("input[name=sha]").value = view.dataset.sha;
+      delete form._draftSha;
+    }
+    if (mode === "edit") form._draftSha ||= form.querySelector("input[name=sha]").value;
+    picker.value = view._docMode = form._docMode = mode;
+    if (remember) store(docModeKey, mode);
+    view.classList.toggle("editing", mode !== "view");
+    view.querySelector(".docmd").hidden = mode === "edit";
+    form.hidden = false;
+    return openDocEditor(form);
+  }
+  async function sendDocSuggestions(view, next) {
+    const form = view.querySelector("form.docedit");
+    const picker = view.querySelector("[data-doc-mode-picker]");
+    if (form.dataset.busy || form._docMode !== "suggest" || !form._docEditor) return;
+    const editor = form._docEditor;
+    const result = editor.getSuggestions();
+    if (!result.ok) { toast(result.error, true); return; }
+    if (!result.suggestions.length) { toast("No suggestions to send"); return; }
+    const button = form.querySelector("[data-send-suggestions]");
+    form.dataset.busy = "1";
+    if (button) button.disabled = true;
+    picker.disabled = true;
+    editor.setMode("view");
+    picker.value = "suggest";
+    const ctl = new AbortController();
+    const limit = setTimeout(() => ctl.abort(), POLL_LIMIT_MS);
+    try {
+      const r = await fetch(picker.dataset.suggestUrl, {
+        method: "POST", credentials: "same-origin", signal: ctl.signal,
+        headers: { "X-CSRF-Token": csrf(), "Content-Type": "application/json" },
+        body: JSON.stringify({
+          path: form.querySelector("input[name=path]").value,
+          sha: form.querySelector("input[name=sha]").value,
+          suggestions: result.suggestions,
+        }),
+      });
+      if (pairAgain(r)) return;
+      if (!r.ok) {
+        const response = await r.json().catch(() => null);
+        throw new Error(response?.error?.message || response?.message || `HTTP ${r.status}`);
+      }
+      // Sent: the typed changes are suggestions now, not a draft to restore into Edit after the refresh.
+      clearDocDraft(form);
+      setPopoutMode(view, "view", { remember: true });
+      if (next) next();
+      else refreshDocs();
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      clearTimeout(limit);
+      if (form._docEditor === editor) editor.setMode("suggest");
+      if (button) button.disabled = false;
+      picker.disabled = false;
+      delete form.dataset.busy;
+    }
+  }
+  document.addEventListener("change", ev => {
+    const picker = ev.target.closest?.("[data-doc-mode-picker]");
+    if (!picker?.dataset?.suggestUrl) return;
+    const view = picker.closest?.(".docview");
+    if (!view) return;
+    // Confirm and preserve the host's draft before the editor switches its mode.
+    ev.stopPropagation?.();
+    const form = view.querySelector("form.docedit");
+    const current = form._docMode || "view";
+    if (picker.value === current) return;
+    if (form.dataset.busy || (current !== "view" && docDirty(view) && !window.confirm("Drop your changes?"))) {
+      picker.value = current;
+      return;
+    }
+    if (current === "edit") clearDocDraft(form);
+    form.querySelector("[data-doc-choice]")?.remove();
+    const note = form.querySelector("[data-doc-draft]");
+    if (note) note.textContent = "";
+    return setPopoutMode(view, picker.value, { remember: true });
+  }, true);
+  document.addEventListener("mousedown", ev => {
+    if (ev.target.closest?.("[data-comment-editor-selection]")?._anchor) ev.preventDefault();
+  });
+  document.addEventListener("click", ev => {
+    const send = ev.target.closest?.("[data-send-suggestions]");
+    if (send) return sendDocSuggestions(send.closest(".docview"));
+    const discard = ev.target.closest?.("[data-discard-suggestions]");
+    if (discard) {
+      const view = discard.closest(".docview");
+      const form = view.querySelector("form.docedit");
+      if (!form.dataset.busy) {
+        clearDocDraft(form);
+        return setPopoutMode(view, "view", { remember: true });
+      }
+    }
+    const comment = ev.target.closest?.("[data-comment-editor-selection]");
+    if (comment?._anchor) window.shaftComments?.openDeck(comment.closest(".docview"), comment._anchor);
+    const quote = ev.target.closest?.("article[data-thread] q");
+    if (quote) quote.closest(".docview")?.querySelector("form.docedit")?._docEditor?.reveal?.(
+      quote.closest("article").dataset.thread);
+  });
   // Another document asked for: the panel says it is loading until it arrives — on a phone's network the old one stayed
   // up, looking current and usable, with nothing to say the tap was taken (review C12).
   function refreshDocs() {
@@ -4347,7 +4521,7 @@
       clearDocDraft(form);
       editing(view, false);
       if (form._afterDocSave) { form._afterDocSave(); return; }
-      const edit = view.querySelector("[data-edit-doc]");
+      const edit = view._docMode ? view.querySelector("[data-doc-mode-picker]") : view.querySelector("[data-edit-doc]");
       if (edit) edit.focus();                       // focus where the editor was, not lost on the page
     }
     if (panel && doc && !panel.dataset.docPopout) {
@@ -4539,7 +4713,7 @@
     if (ev.target.id === "docs") {
       syncSheets();
       applyDocZoom(ev.target);                    // polling replaces the toolbar, so sync its new buttons before restoring drafts
-      ev.target.querySelectorAll(".docview").forEach(restoreDocDraft);
+      ev.target.querySelectorAll(".docview").forEach(initDocView);
       if (ev.target._docHistoryFocus) {
         ev.target.querySelector(ev.target._docHistoryFocus)?.focus();
         delete ev.target._docHistoryFocus;
@@ -4787,7 +4961,7 @@
     document.querySelectorAll("[data-follow]").forEach(el => { decorate(el); openFeed(el); syncQueue(el); });
     unreadState();                                  // after openFeed: what it scrolled past is now seen
     document.querySelectorAll(".docview").forEach(decorate);
-    document.querySelectorAll(".docview").forEach(restoreDocDraft);
+    document.querySelectorAll(".docview").forEach(initDocView);
     restoreDraft();
     loadDocQuote();
     setupDictation();

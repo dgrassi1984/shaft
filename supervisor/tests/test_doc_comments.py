@@ -69,6 +69,18 @@ class CommentsTest(unittest.TestCase):
                     comments.add_suggestions("wisp", "plan.md", expected_sha, items)
                 self.assertEqual(comments.threads("wisp"), [])
 
+    def test_suggestion_anchor_without_start_is_placed_by_the_server(self):
+        """The web editor sends an anchor's words, not its start: the batch was refused ("anchor start must be a
+        non-negative integer") and Send suggestions did nothing in the browser."""
+        self.doc("Alpha one\nBeta two\nAlpha one")
+        _, sha = docs.read("wisp", "plan.md")
+        [tid] = comments.add_suggestions("wisp", "plan.md", sha, [
+            {"old": "Beta two", "new": "Beta 2", "anchor": {"exact": "Beta two", "prefix": "one\n", "suffix": ""}}])
+        [thread] = comments.threads("wisp", "plan.md")
+        self.assertEqual(thread["id"], tid)
+        self.assertGreater(thread["anchor"]["start"], 0)
+        self.assertEqual(thread["anchor"]["exact"], "Beta two")
+
     def test_operator_suggestions_are_unsent_threads_and_appear_as_fences(self):
         self.doc("Alpha\nBeta")
         _, sha = docs.read("wisp", "plan.md")

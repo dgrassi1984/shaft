@@ -580,6 +580,19 @@ public final class APIClient: Sendable {
                               json: Body(doc: doc, items: items, action: action, cid: cid))
     }
 
+    /// Edits the operator suggests on a document (its Suggest mode): one thread each, decided by the instance.
+    public func suggestDoc(_ instance: String, path: String, sha: String, edits: [DocumentsStore.SuggestedEdit],
+                           cid: String? = nil) async throws -> SuggestResponse {
+        struct Body: Encodable {
+            let path: String
+            let sha: String
+            let suggestions: [DocumentsStore.SuggestedEdit]
+            let cid: String?
+        }
+        return try await post("/app/v1/docs/\(instance)/suggest",
+                              json: Body(path: path, sha: sha, suggestions: edits, cid: cid))
+    }
+
     public func deleteDoc(_ instance: String, path: String, sha: String) async throws -> SaidResponse {
         try await post("/app/v1/docs/\(instance)/delete", json: ["path": path, "sha": sha])
     }

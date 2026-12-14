@@ -1324,6 +1324,11 @@ public enum SuggestionAction: String, Codable, Sendable {
     case accept, reject
 }
 
+public struct SuggestResponse: Codable, Sendable, Equatable {
+    public var said: String
+    public var threads: [String]
+}
+
 public struct SuggestionResponse: Codable, Sendable, Equatable {
     public var said: String
     public var threads: [String]

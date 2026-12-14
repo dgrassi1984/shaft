@@ -252,7 +252,7 @@ const click = async (selector, el, extra = {}) => {
         script = r"""
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
 const handlers = {}, unloadHandlers = [], storageHandlers = [], storage = new Map();
-let view, form, box, raw, sha, note, choice, resolve, submitted, submittedUrl, pending, toast;
+let view, form, box, raw, sha, note, choice, resolve, submitted, submittedUrl, submittedHeaders, pending, toast;
 let url = 'https://shaft.test/i/wisp/chat?doc=p.md', ticks = 0;
 const classes = () => { const s = new Set(); return {contains: k => s.has(k),
   toggle(k, on) { on ? s.add(k) : s.delete(k); }, add:k=>s.add(k), remove:k=>s.delete(k)}; };
@@ -273,7 +273,7 @@ const context = {document, URL, URLSearchParams, AbortController, Event, navigat
   setTimeout(){}, clearTimeout(){}, setInterval(){},
   FormData:class {constructor(f){return new URLSearchParams(f._fields || {text:box.value,sha:sha.value,path:'p.md'});}},
   DOMParser:class {parseFromString(t){return {body:{textContent:t,childNodes:[t]}};}},
-  fetch(u, opts){submittedUrl=u;submitted=String(opts.body);return new Promise(r=>resolve=r);}};
+  fetch(u, opts){submittedUrl=u;submitted=String(opts.body);submittedHeaders=opts.headers;return new Promise(r=>resolve=r);}};
 vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),context);
 function mount(revision='s1', text='saved', instance='wisp', doc='p.md') {
   choice=null; raw={value:text}; sha={value:revision}; note={textContent:''}; toast=element();
@@ -286,7 +286,7 @@ function mount(revision='s1', text='saved', instance='wisp', doc='p.md') {
       'input[name=path]':path,'button[type=submit]':button,'[data-doc-draft]':note,
       '[data-doc-choice]':choice,'[data-refusal]':{replaceChildren(...n){form.refusal=n;}}})[q]||null,
     appendChild(n){choice=n;},requestSubmit(){pending=submit();}};
-  view={dataset:{doc:'p.md'},classList:classes(),querySelector:q=>({'form.docedit':form,
+  view={dataset:{doc, sha:revision},classList:classes(),querySelector:q=>({'form.docedit':form,
     'form.docedit textarea':box,'textarea.raw':raw,'.docmd':{},'[data-edit-doc]':{focus(){}}})[q]||null};
 }
 async function click(selector, target={closest:()=>view}) {
@@ -311,8 +311,12 @@ function popout() {
   form.querySelector = q => selectors[q] || find(q);
   panel.dataset.docPopout = 'web-a';
   const created = [];
-  const bundle = {lossless:true, async create(root, {markdown, onChange}) {
-    const ed = {lossless:bundle.lossless, markdown,
+  const bundle = {lossless:true, async create(root, {markdown, mode, onChange, onDecide, ...annotations}) {
+    const ed = {lossless:bundle.lossless, markdown, mode, onDecide, annotations,
+      isDirty(){return this.markdown !== markdown;},
+      setMode(mode){this.mode=mode;},
+      getSuggestions(){return {ok:true,suggestions:[{old:markdown,new:this.markdown,
+        anchor:{exact:markdown,prefix:'',suffix:''}}]};},
       getMarkdown() {return this.error ? {ok:false,error:this.error} : {ok:true,markdown:this.markdown};},
       focus(){this.focused=true;}, destroy(){this.destroyed=true;},
       change(text){this.markdown=text;onChange(true);}};
@@ -414,6 +418,65 @@ await answer();
 assert.equal(form.hidden, true);
 """)
 
+    def test_popout_sends_tracked_suggestions_and_returns_to_view(self):
+        self.run_editor(r"""
+const {created} = popout();
+document.querySelector = q => q === 'meta[name="csrf"]' ? {content:'csrf123'} : null;
+const picker = {value:'view', dataset:{suggestUrl:'/docs/wisp/suggest'},
+  closest:q=>q==='.docview'?view:q==='[data-doc-mode-picker]'?picker:null};
+const find = view.querySelector;
+view.querySelector = q => q === '[data-doc-mode-picker]' ? picker : find(q);
+const editActions = {}, suggestActions = {};
+const field = form.querySelector;
+form.querySelector = q => ({'[data-doc-edit-actions]':editActions,
+  '[data-doc-suggest-actions]':suggestActions})[q] || field(q);
+for (const fn of handlers['shaft:swapped']) await fn({target:panel});
+await new Promise(setImmediate);
+assert.equal(created[0].mode, 'view');
+picker.value = 'suggest';
+for (const fn of handlers.change) await fn({target:picker});
+assert.equal(created[1].mode, 'suggest');
+assert.equal(editActions.hidden, true);
+assert.equal(suggestActions.hidden, false);
+assert.equal(storage.get('shaft.docMode'), 'suggest');
+created[1].change('proposed');
+await submit();
+assert.equal(submitted, undefined);
+const sent = click('[data-send-suggestions]');
+await new Promise(setImmediate);
+assert.equal(submittedUrl, '/docs/wisp/suggest');
+assert.equal(submittedHeaders['X-CSRF-Token'], 'csrf123');
+assert.equal(submittedHeaders['Content-Type'], 'application/json');
+assert.deepEqual(JSON.parse(submitted), {path:'p.md',sha:'s1',suggestions:[
+  {old:'saved',new:'proposed',anchor:{exact:'saved',prefix:'',suffix:''}}]});
+resolve({ok:true});
+await sent;
+assert.equal(picker.value, 'view');
+assert.equal(storage.get('shaft.docMode'), 'view');
+assert.equal(view.classList.contains('editing'), false);
+assert.equal(ticks, 1);
+""")
+
+    def test_popout_widget_submits_existing_accept_form(self):
+        self.run_editor(r"""
+const {mount: editorMount, created} = popout();
+const item = {id:'p-one:0', old:'saved', new:'proposed', applies:true, by:'wisp'};
+editorMount.dataset.docAnnotations = JSON.stringify({threads:[],suggestions:[item]});
+const post = {dataset:{post:'/docs/wisp/suggestion',after:'comment-saved',docDecision:item.id,action:'accept'},
+  _fields:{doc:'p.md',items:JSON.stringify([{pid:'p-one',n:0}]),action:'accept'},
+  closest:()=>null, querySelector:()=>null,querySelectorAll:()=>[],
+  requestSubmit(){pending=handlers.submit[0]({target:{closest:()=>post},preventDefault(){}});}};
+view.querySelectorAll = () => [post];
+await click('[data-edit-doc]');
+assert.equal(created[0].annotations.suggestions[0].id, item.id);
+created[0].onDecide(item.id, 'accept');
+assert.equal(submittedUrl, '/docs/wisp/suggestion');
+assert.deepEqual(Object.fromEntries(new URLSearchParams(submitted)), {...post._fields,cid:'web-a'});
+resolve({ok:true,text:async()=>'<p>accepted</p>',headers:{get:()=>null}});
+await pending;
+assert.equal(ticks, 1);
+""")
+
     def test_popout_only_exports_and_editor_assets_are_served(self):
         from supervisor import web, web_views
 
@@ -422,9 +485,34 @@ assert.equal(form.hidden, true);
                 view = web_views._document_view("wisp", "folder/a b.md", "# Markdown", "sha", popout=popout)
                 self.assertEqual('href="/docs/wisp/word?path=folder%2Fa%20b.md" download' in view, popout)
                 self.assertEqual('data-doc-google="/docs/wisp/google" data-path="folder/a b.md"' in view, popout)
+                self.assertEqual('data-doc-mode-picker' in view, popout)
+                self.assertEqual('data-edit-doc' in view, not popout)
         for asset in ("doc-editor.js", "doc-editor.css", "editor.html"):
             self.assertEqual(web._static(f"editor/{asset}").status, 200)
         self.assertEqual(web._static("editor/unlisted.js").status, 404)
+
+    def test_popout_annotations_match_the_rendered_decision_forms(self):
+        from html import unescape
+        import re
+
+        from supervisor import web_views
+
+        anchor = {"exact": "current", "prefix": "", "suffix": ""}
+        threads = [{"id": "c1", "by": "wisp", "anchor": anchor, "state": "open", "sha": "sha",
+                    "posts": [{"pid": "p-one", "by": "wisp", "text": "Suggested change",
+                               "turn": "example", "ts": "2026-12-14T10:00",
+                               "suggestions": [
+                                   {"state": "open", "old": "current", "new": "next"},
+                                   {"state": "open", "old": "missing", "new": "stale"},
+                               ]}]}]
+        view = web_views._document_view("wisp", "note.md", "current", "sha", threads=threads, popout=True)
+        [encoded] = re.findall(r'data-doc-annotations="([^"]*)"', view)
+        self.assertEqual(json.loads(unescape(encoded)), {
+            "threads": [{"id": "c1", **anchor}],
+            "suggestions": [{"id": "p-one:0", "by": "wisp", "applies": True, "old": "current", "new": "next"}],
+        })
+        self.assertEqual(re.findall(r'data-post="/docs/wisp/suggestion"[^>]+data-doc-decision="p-one:0" '
+                                    r'data-action="(accept|reject)"', view), ["accept", "reject"])
 
     def test_popout_google_export_picks_ready_account_and_posts_path(self):
         script = r"""

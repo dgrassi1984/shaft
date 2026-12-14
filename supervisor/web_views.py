@@ -1554,20 +1554,26 @@ def _overwritten(saved: dict | None, sha: str, text: str | None) -> Html:
              a=post_attrs("Documents", actions.RUN_NOW_S))
 
 
-def _suggestion_form(name: str, doc: str, items: list[dict], action: str, label: str, *, bulk: bool = False) -> Html:
+def _suggestion_form(name: str, doc: str, items: list[dict], action: str, label: str, *, bulk: bool = False, inline_id: str = "") -> Html:
     from . import actions
     from .web_actions import post_attrs
-    return h('<form class="act" data-post="/docs/{n}/suggestion" data-after="comment-saved"{confirm}{a}>'
+    return h('<form class="act" data-post="/docs/{n}/suggestion" data-after="comment-saved"{confirm}{inline}{a}>'
              '<input type="hidden" name="doc" value="{doc}"><input type="hidden" name="items" value="{items}">'
              '<input type="hidden" name="action" value="{action}"><button type="submit" class="small">{label}</button>'
              '</form>', n=q(name), doc=doc, items=json.dumps(items), action=action, label=label,
              confirm=Html(' data-confirm="Accept all applicable suggestions?"') if bulk else "",
+             inline=h(' data-doc-decision="{id}" data-action="{action}"', id=inline_id, action=action) if inline_id else "",
              a=post_attrs("Documents", actions.RUN_NOW_S))
 
 
 def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str = "", *,
                  text: str | None = None) -> Html:
-    """Open threads on one document, resolved ones folded under them. Nothing when there are no threads."""
+    """Open threads on one document, resolved ones folded under them."""
+    return _threads_list(name, doc, sha, threads, active, text=text)
+
+
+def _threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str = "", *,
+                  text: str | None = None, annotations: list[dict] | None = None) -> Html:
     from . import doc_comments
     from .web_actions import post_attrs
     if not threads:
@@ -1579,14 +1585,19 @@ def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str
                     for t in threads for p in t["posts"] if p.get("suggestions")} if not artifact else {})
     pending = [(pid, one) for pid, cards in suggestions.items() for one in cards if one["state"] == "open"]
 
-    def card(pid: str, one: dict) -> Html:
+    def card(pid: str, one: dict, by: str) -> Html:
         diff = join(h('<del>{t}</del>', t=t) if op == "-" else h('<ins>{t}</ins>', t=t) if op == "+" else h('{t}', t=t)
                     for op, t in one["diff"])
         if one["state"] == "open":
             items = [{"pid": pid, "n": one["n"]}]
-            accept = (_suggestion_form(name, doc, items, "accept", "Accept") if one["applies"] else
+            inline_id = ""
+            if annotations is not None and one["applies"]:
+                inline_id = f"{pid}:{one['n']}"
+                annotations.append({"id": inline_id, "old": one["old"], "new": one["new"],
+                                    "applies": one["applies"], "by": by})
+            accept = (_suggestion_form(name, doc, items, "accept", "Accept", inline_id=inline_id) if one["applies"] else
                       Html('<p class="dim">The text has changed: ask for it again</p>'))
-            controls = join([accept, _suggestion_form(name, doc, items, "reject", "Reject")])
+            controls = join([accept, _suggestion_form(name, doc, items, "reject", "Reject", inline_id=inline_id)])
         else:
             controls = h('<p class="dim">{state}</p>', state=one["state"].capitalize())
         return h('<div class="suggestion"><div class="worddiff">{diff}</div>{controls}</div>',
@@ -1625,7 +1636,7 @@ def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str
                  u=Html(" unsent") if unsent else "", pid=p["pid"], who=who, ts=p["ts"][11:16],
                  warn=Html(' <span class="warn">not sent</span>') if unsent else "", how=how,
                  text=markdown(p["text"]) if artifact or p["text"] else "",
-                 cards=join(card(p["pid"], one) for one in suggestions.get(p["pid"], [])),
+                 cards=join(card(p["pid"], one, p["by"]) for one in suggestions.get(p["pid"], [])),
                  btns=buttons, raw=p["text"])
 
     def one(t: dict) -> Html:
@@ -1882,19 +1893,34 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
         saved = {**saved, "name": name, "path": open_path}
     commenting = threads is not None or counts is not None
     tattr, cbtn, tlist = Html(""), Html(""), Html("")
+    annotations = [] if popout else None
     if commenting:
         payload = json.dumps([{"id": t["id"], "state": t["state"], "anchor": t["anchor"]}
                               for t in (threads or [])], separators=(",", ":"))
         tattr = h(' data-threads="{j}"', j=payload)
         cbtn = Html('<button type="button" class="small" data-comment-doc '
                     'aria-label="Comment on the whole document">💬</button>')
-        tlist = threads_list(name, open_path, sha, threads or [], thread, text=text)
-    rich = h('<div data-doc-editor="{source}" hidden></div>'
-             '<p class="dim" data-doc-editor-status role="status" hidden></p>', source=json.dumps(text)) if popout else Html("")
+        if popout:
+            cbtn = join([cbtn, Html('<button type="button" class="small" data-comment-editor-selection hidden>'
+                                    'Comment on selection</button>')])
+        tlist = _threads_list(name, open_path, sha, threads or [], thread, text=text, annotations=annotations)
+    rich = h('<div data-doc-editor="{source}" data-doc-annotations="{annotations}" hidden></div>'
+             '<p class="dim" data-doc-editor-status role="status" hidden></p>', source=json.dumps(text), annotations=json.dumps({
+                 "threads": [{"id": t["id"], **t["anchor"]} for t in (threads or [])
+                             if t["state"] == "open" and t["anchor"]],
+                 "suggestions": annotations,
+             })) if popout else Html("")
     toggle = Html('<button type="button" data-doc-editor-toggle>Markdown</button>') if popout else Html("")
+    edit = (h('<select class="small" data-doc-mode-picker data-focus="doc-edit" data-suggest-url="/docs/{n}/suggest" '
+              'aria-label="Mode"><option value="view">View</option><option value="edit">Edit</option>'
+              '<option value="suggest">Suggest</option></select>', n=q(name)) if popout else
+            h('<button type="button" class="small icon" data-edit-doc data-focus="doc-edit" title="Edit the document" '
+              'aria-label="Edit the document">{edit}</button>', edit=ICONS["edit"]))
+    suggest_actions = Html('<div class="actions" data-doc-suggest-actions hidden>'
+                           '<button type="button" data-send-suggestions>Send suggestions</button>'
+                           '<button type="button" data-discard-suggestions>Discard</button></div>') if popout else Html("")
     return h('<div class="docview" data-doc="{p}" data-sha="{s}"{tattr}><div class="doctitle"><b>{p}</b>'
-             '<button type="button" class="small icon" data-edit-doc data-focus="doc-edit" title="Edit the document" '
-             'aria-label="Edit the document">{edit}</button>{cbtn}'
+             '{edit}{cbtn}'
              '<a class="small icon" href="{history_url}" data-doc-history="list" title="History" aria-label="History">{hist}</a>'
              '{zoom}{copy}'
              '{download}{exports}<form class="docdelete" data-post="/docs/{n}/delete" data-after="doc-deleted" '
@@ -1907,11 +1933,12 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
              '<input type="hidden" name="path" value="{p}"><input type="hidden" name="sha" value="{s}">'
              '<p class="dim" data-doc-draft role="status"></p>{rich}'
              '<label data-doc-markdown>Markdown of {p}<textarea name="text" spellcheck="true" aria-label="Markdown of {p}">'
-             '\n{raw}</textarea></label><div class="actions">'
+             '\n{raw}</textarea></label><div class="actions"{edit_actions}>'
              '<button type="submit">Save</button><button type="button" data-cancel-edit>Cancel</button>{toggle}'
              '<span class="dim">{n} hears of your change: with your next message, or now if it is replying</span>'
-             '</div><div class="bad wrap" data-refusal></div></form></div>',
-             p=open_path, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=ICONS["edit"], zoom=zoom, copy=copy,
+             '</div>{suggest_actions}<div class="bad wrap" data-refusal></div></form></div>',
+             edit_actions=Html(" data-doc-edit-actions") if popout else "", suggest_actions=suggest_actions,
+             p=open_path, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=edit, zoom=zoom, copy=copy,
              hist=icon("history", 16),
              delete=ICONS["delete"], history_url=_doc_url(name, open_path, chat_id, popout) + "&history=list",
              over=_overwritten(saved, sha, text), a=post_attrs("Documents", actions.RUN_NOW_S), download=download,

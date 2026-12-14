@@ -1507,3 +1507,6 @@ html.artfull { overflow: hidden; }
 .docpopout details.threads > summary { font-size: calc(.85rem * var(--doc-zoom, 1)); }
 .docpopout .post .who { font-size: calc(.78rem * var(--doc-zoom, 1)); }
 .docpopout .md pre.code[data-lang]::before { font-size: calc(.7rem * var(--doc-zoom, 1)); }
+
+.docpopout [data-doc-mode-picker] { width: auto; }
+.docpopout article[data-thread] q { cursor: pointer; }

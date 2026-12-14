@@ -177,6 +177,26 @@ public final class DocumentsStore: CommentWriting {
         }
     }
 
+    /// An edit the operator suggests: the file's exact text, what to put in its place, and the passage it reads as.
+    public struct SuggestedEdit: Codable, Sendable, Equatable {
+        public var old: String
+        public var new: String
+        public var anchor: CommentAnchor?
+
+        public init(old: String, new: String, anchor: CommentAnchor?) {
+            self.old = old
+            self.new = new
+            self.anchor = anchor
+        }
+    }
+
+    /// Send the edits made in Suggest mode as suggestions on the version read (`sha`).
+    public func suggest(path: String, sha: String, edits: [SuggestedEdit]) async -> Bool {
+        await revise(path) { [self] in
+            try await client.suggestDoc(instance, path: path, sha: sha, edits: edits, cid: cid).said
+        }
+    }
+
     // MARK: Comments (§10.6)
 
     /// How a post goes (CommentDelivery).

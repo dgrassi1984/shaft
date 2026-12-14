@@ -81,6 +81,17 @@ def _text(text: str) -> None:
         raise Refused(f"a comment needs text, at most {MAX_TEXT} characters")
 
 
+def _start_in(text: str, exact: str, prefix: str) -> int:
+    """Where `exact` starts in the document's rendered text: after `prefix` when that reads there, else its first
+    occurrence, else 0 (the start only orders equal matches)."""
+    from . import web_md
+    rendered = "\n".join(web_md.plain(line, page=True) for line in text.split("\n"))   # near enough: it orders
+    at = rendered.find(prefix + exact) if prefix else -1
+    if at >= 0:
+        return at + len(prefix)
+    return max(rendered.find(exact), 0)
+
+
 def _anchor(anchor: dict | None, doc: str = "") -> dict | None:
     if anchor is None:
         return
@@ -436,7 +447,11 @@ def add_suggestions(name: str, doc: str, sha: str, items: list, by: str = "opera
                 if _place(text, one) is None:
                     raise Refused("the old text must occur exactly once in the document")
                 new.encode("utf-8")
-                anchor = _anchor(item.get("anchor"), doc)
+                raw = item.get("anchor")
+                if isinstance(raw, dict) and "start" not in raw and isinstance(raw.get("exact"), str):
+                    # An editor knows the passage's words, not where they start in the rendered text: found here.
+                    raw = {**raw, "start": _start_in(text, raw["exact"], raw.get("prefix") or "")}
+                anchor = _anchor(raw, doc)
                 tid = _new(store, "p-" + secrets.token_hex(8), doc, anchor, sha, "Suggested edit", by)
                 store["threads"][tid]["posts"][0]["suggestions"] = [one]
                 tids.append(tid)

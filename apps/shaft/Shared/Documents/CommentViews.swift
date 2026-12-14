@@ -86,7 +86,8 @@ struct CommentThreadView: View {
             }
             ForEach(thread.posts) { post in
                 PostView(post: post)
-                if post.by != "operator", let store = docs as? DocumentsStore {
+                // The operator's own suggestions too: the instance decides them, and so may he.
+                if let store = docs as? DocumentsStore {
                     ForEach(post.suggestions) { suggestion in
                         let item = SuggestionItem(pid: post.pid, n: suggestion.n)
                         SuggestionCard(suggestion: suggestion, item: item, path: thread.doc, docs: store,
