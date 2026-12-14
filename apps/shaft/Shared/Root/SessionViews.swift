@@ -401,6 +401,7 @@ struct InstancesList: View {
     /// Open Waiting for you; the row shows when the server lists what the instances wait on the operator for.
     var waiting: (() -> Void)? = nil
     var contacts: (() -> Void)? = nil
+    var calendar: (() -> Void)? = nil
     /// Open Reminders; the row shows only when an instance may set reminders or one is active.
     var reminders: (() -> Void)? = nil
     /// What the detail pane shows: a chat, Meetings or Reminders. Meetings and Reminders are destinations as a chat
@@ -451,6 +452,13 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .contacts))
                     .accessibilityAddTraits(place == .contacts ? .isSelected : [])
+            }
+            if let calendar {
+                CalendarRow(open: calendar)
+                    .listRowInsets(SidebarMetrics.rowInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowFill(selected: place == .calendar))
+                    .accessibilityAddTraits(place == .calendar ? .isSelected : [])
             }
             if let reminders, let counts = store.reminders, counts.shown {
                 RemindersRow(counts: counts, open: reminders)

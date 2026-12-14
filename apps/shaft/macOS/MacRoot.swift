@@ -263,6 +263,7 @@ struct MacChats: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
     @Environment(ContactsStore.self) private var contactsStore
+    @Environment(MeetingPrompter.self) private var meetingPrompts
     @State private var contactsVisit = 0
     @State private var presence = MacPresence()
     @State private var columns = NavigationSplitViewVisibility.automatic
@@ -281,6 +282,7 @@ struct MacChats: View {
                           approvals: { state.show(.approvals) },
                           waiting: { state.show(.waiting) },
                           contacts: { state.show(.contacts) },
+                          calendar: { state.show(.calendar) },
                           reminders: { state.show(.reminders) }, place: state.place,
                           recordingSince: recorder.recordingStarted,
                           meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { pin in
@@ -396,6 +398,15 @@ struct MacChats: View {
             ContactsScreen(instances: store, isDemo: session.isDemo)
                 .environment(contactsStore)
                 .id(contactsVisit)
+        case .calendar:
+            CalendarScreen(client: store.client, instance: state.selection?.instance,
+                           openThread: { state.open($0) }, openMeeting: { id in
+                               model.openMeeting = id
+                               state.show(.meetings)
+                           }, joinAndRecord: { url in
+                               try await meetingPrompts.joinAndRecord(url)
+                           }, recording: recorder.starting || recorder.isRecording)
+                .environment(store)
         case .approvals:
             ApprovalsScreen(client: store.client).environment(store)
         case .waiting:

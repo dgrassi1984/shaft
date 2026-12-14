@@ -1,0 +1,299 @@
+"""The apps' Calendar section (calendar_view, docs/app-api.md §28): every shown calendar of every signed-in account as
+one agenda, each event tied to the selected instance's thread; opening, preparing and muting from it."""
+import unittest
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+from unittest import mock
+
+from supervisor import app_api, calendar as gcal, calendar_view as cv, event_threads as et, google, meetings, web_chat
+from supervisor import calendar_proposals
+from supervisor.tests.test_event_threads import GRANT, ME, NOW, Base, event
+
+WORK_CALS = [{"id": "me@example.com", "title": "Work", "color": "#4285f4", "primary": True},
+             {"id": "team@group.calendar.google.com", "title": "Team", "color": "#0b8043", "primary": False}]
+HOME_CALS = [{"id": "me@home.com", "title": "Home", "color": None, "primary": True}]
+
+
+class CalendarBase(Base):
+    def setUp(self):
+        super().setUp()
+        cv._cache.clear()
+        self.events = {
+            ("work", "me@example.com"): [event("e1"), event("solo", attendees=[]),
+                                          {**event("allday"), "start": {"date": "2026-12-05"},
+                                           "end": {"date": "2026-12-06"}},
+                                          event("s_1", start=NOW + timedelta(hours=5), recurringEventId="s",
+                                                iCalUID="s@google.com",
+                                                originalStartTime={"dateTime": (NOW + timedelta(hours=5)).isoformat()})],
+            ("work", "team@group.calendar.google.com"): [event("e1")],     # the same invitation again
+            ("home", "me@home.com"): [event("h1", start=NOW + timedelta(hours=1),
+                                            hangoutLink="https://meet.google.com/abc-defg-hij")],
+        }
+        self.reads = []
+        cals = {"work": WORK_CALS, "home": HOME_CALS, "broken": google.AccountError("sign-in expired")}
+
+        def account(alias, secrets):
+            def require(scope):
+                return SimpleNamespace(alias=alias, address=ME if alias == "work" else f"me@{alias}.com")
+            return SimpleNamespace(require=require)
+
+        def calendars(acct):
+            found = cals[acct.alias]
+            if isinstance(found, Exception):
+                raise found
+            return found
+
+        def events(acct, cal_id, t0, t1):
+            self.reads.append((acct.alias, cal_id, t0, t1))
+            return self.events[(acct.alias, cal_id)], False
+
+        def one(acct, cal_id, event_id):
+            for ev in self.events.get((acct.alias, cal_id), []):
+                if ev["id"] == event_id:
+                    return ev
+            raise gcal.NotVisible("gone")
+
+        for target, name, value in [(google, "accounts", lambda: {a: {} for a in cals}), (google, "Account", account),
+                                    (cv, "calendars", calendars), (gcal, "events", events), (gcal, "event", one),
+                                    (cv, "log", lambda msg: None), (meetings, "list_meetings", lambda: []),
+                                    (calendar_proposals, "listing", lambda: [])]:
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def listing(self, **kw):
+        with mock.patch.object(cv, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = NOW
+            return cv.listing("wisp", NOW.date().isoformat(), (NOW.date() + timedelta(days=1)).isoformat(), **kw)
+
+    def row(self, listing, eid):
+        return next(e for e in listing["events"] if e["event_id"] == eid)
+
+
+class ListingTest(CalendarBase):
+    def test_every_shown_calendar_of_every_account_once_per_event_by_start_and_a_broken_account_named(self):
+        out = self.listing()
+        self.assertEqual(out["accounts"], 3)
+        self.assertEqual([e["event_id"] for e in out["events"]], ["h1", "e1", "solo", "s_1", "allday"])
+        self.assertEqual({(a, c) for a, c, _, _ in self.reads}, set(self.events))
+        _, _, t0, t1 = self.reads[0]
+        self.assertEqual((t0, t1), (datetime(2026, 12, 4).astimezone(), datetime(2026, 12, 6).astimezone()))
+        self.assertEqual(out["problems"], [{"account": "broken", "message": "sign-in expired"}])
+        e1 = self.row(out, "e1")
+        self.assertEqual({k: e1[k] for k in ("account", "calendar_id", "calendar", "color", "people", "response",
+                                             "all_day", "recurring", "muted", "thread_id", "meeting_id")},
+                         {"account": "work", "calendar_id": "me@example.com", "calendar": "Work", "color": "#4285f4",
+                          "people": ["Ann"], "response": "accepted", "all_day": False, "recurring": False,
+                          "muted": False, "thread_id": None, "meeting_id": None})
+        self.assertNotIn("series", e1)
+        allday = self.row(out, "allday")
+        self.assertEqual((allday["start"], allday["end"], allday["all_day"]), ("2026-12-05", "2026-12-06", True))
+        self.assertEqual(self.row(out, "h1")["join_url"], "https://meet.google.com/abc-defg-hij")
+        self.assertTrue(self.row(out, "s_1")["recurring"])
+
+    def test_the_window_is_read_once_a_minute_unless_fresh(self):
+        self.listing()
+        n = len(self.reads)
+        self.listing()
+        self.assertEqual(len(self.reads), n)
+        self.listing(fresh=True)
+        self.assertEqual(len(self.reads), 2 * n)
+
+    def test_a_recording_tied_to_the_event_is_linked_the_latest_one(self):
+        key = et.key(event("e1"))
+        with mock.patch.object(meetings, "list_meetings", return_value=[{"id": "m-new", "event_key": key},
+                                                                       {"id": "m-old", "event_key": key},
+                                                                       {"id": "m-none"}]):
+            self.assertEqual(self.row(self.listing(), "e1")["meeting_id"], "m-new")
+
+    def test_pending_proposals_in_the_window_only(self):
+        def proposal(pid, start, state="pending"):
+            return {"id": pid, "instance": "wisp", "tool": "calendar_create", "state": state, "account": "work",
+                    "calendar": "primary", "calendar_name": "Work", "attendees": [], "before": {}, "summary": "",
+                    "created_at": NOW.isoformat(), "expires_at": (NOW + timedelta(hours=24)).isoformat(),
+                    "request": {"body": {"summary": "Lunch", "start": {"dateTime": start.isoformat()},
+                                         "end": {"dateTime": (start + timedelta(hours=1)).isoformat()}}}}
+        rows = [proposal("a" * 32, NOW + timedelta(hours=3)), proposal("b" * 32, NOW + timedelta(days=5)),
+                proposal("c" * 32, NOW + timedelta(hours=3), state="approved")]
+        with mock.patch.object(calendar_proposals, "listing", return_value=rows):
+            (p,) = self.listing()["proposals"]
+        self.assertEqual((p["id"], p["headline"], p["title"], p["calendar"], p["all_day"]),
+                         ("a" * 32, "Create event", "Lunch", "work/Work", False))
+
+    def test_bad_windows_are_refused(self):
+        for start, end in [("2026-12-10", "2026-12-01"), ("x", None), ("2026-01-01", "2026-12-31")]:
+            with self.subTest(start=start, end=end), self.assertRaises(cv.Invalid):
+                cv.window(start, end)
+        self.assertEqual(cv.window(None, None, date(2026, 12, 4)), (date(2026, 12, 4), date(2026, 12, 17)))
+
+
+class ThreadTest(CalendarBase):
+    def test_opening_an_event_records_it_like_the_pass_and_the_pass_never_opens_a_second(self):
+        out = cv.open_thread("wisp", "work", "me@example.com", "e1", False)
+        self.assertTrue(out["opened"])
+        self.assertFalse(out["prepared"])
+        chat = web_chat.load(out["thread_id"])
+        self.assertEqual((chat["title"], out["title"]), ("Review e1", "Review e1"))
+        (name, text, kw) = self.told[-1]
+        self.assertIn("opened this thread from their Calendar", text)
+        self.assertIn(gcal.handle("work", "primary", "e1"), text)   # granted: the instance can read it
+        self.assertIn("Nothing is asked now", text)
+        self.assertEqual(self.row(self.listing(), "e1")["thread_id"], out["thread_id"])
+        again = cv.open_thread("wisp", "work", "team@group.calendar.google.com", "e1", False)
+        self.assertEqual((again["thread_id"], again["opened"]), (out["thread_id"], False))
+        self.listed = [event("e1")]
+        self.sync()
+        self.assertEqual(len(web_chat.chats("wisp")), 1)
+        self.assertEqual(len(self.told), 1)
+
+    def test_prepare_asks_the_instance_in_the_existing_thread(self):
+        self.listed = [event("e1")]
+        (entry,) = self.sync().values()
+        out = cv.open_thread("wisp", "work", "me@example.com", "e1", True)
+        self.assertEqual((out["thread_id"], out["opened"], out["prepared"]), (entry["cid"], False, True))
+        self.assertIn("Prepare it now", self.told[-1][1])
+        self.assertEqual(len(self.told), 2)
+
+    def test_an_event_of_a_calendar_not_granted_carries_its_details_and_no_handle(self):
+        out = cv.open_thread("wisp", "home", "me@home.com", "h1", True)
+        self.assertTrue(out["opened"] and out["prepared"])
+        text = self.told[-1][1]
+        self.assertIn("not granted to you", text)
+        self.assertIn("https://meet.google.com/abc-defg-hij", text)
+        self.assertNotIn("calendar_event", text)
+        entry = et._read(et._path("wisp"))["events"][et.key(event("h1"))]
+        self.assertIsNone(entry["handle"])
+        self.assertTrue(entry["manual"])
+
+    def test_a_solo_event_opened_by_hand_is_not_called_cancelled_by_the_pass(self):
+        out = cv.open_thread("wisp", "work", "me@example.com", "solo", False)
+        self.listed = [event("solo", attendees=[])]
+        (entry,) = self.sync().values()
+        self.assertFalse(entry["cancelled"])
+        self.assertEqual(entry["cid"], out["thread_id"])
+        self.assertEqual(len(self.told), 1)
+
+    def test_a_thread_the_operator_ended_is_replaced_by_a_new_one(self):
+        first = cv.open_thread("wisp", "work", "me@example.com", "e1", False)
+        web_chat.end(first["thread_id"])
+        self.assertIsNone(self.row(self.listing(), "e1")["thread_id"])
+        second = cv.open_thread("wisp", "work", "me@example.com", "e1", False)
+        self.assertTrue(second["opened"])
+        self.assertNotEqual(second["thread_id"], first["thread_id"])
+
+    def test_an_event_no_longer_there_or_a_calendar_not_shown_is_gone(self):
+        with self.assertRaises(cv.Gone):
+            cv.open_thread("wisp", "work", "me@example.com", "nope", False)
+        with self.assertRaises(cv.Gone):
+            cv.open_thread("wisp", "work", "other@example.com", "e1", False)
+        with self.assertRaises(cv.Invalid):
+            cv.open_thread("wisp", "nobody", "me@example.com", "e1", False)
+        with self.assertRaises(cv.Invalid):
+            cv.open_thread("wisp", "work", "", "e1", False)
+
+
+class MuteTest(CalendarBase):
+    def test_a_muted_series_opens_no_thread_and_shows_muted_until_unmuted(self):
+        occ = self.events[("work", "me@example.com")][3]
+        self.assertEqual(cv.mute("wisp", "work", "me@example.com", "s_1", True), {"muted": True})
+        self.assertTrue(self.row(self.listing(), "s_1")["muted"])
+        self.listed = [occ]
+        self.assertEqual(self.sync(), {})
+        cv.mute("wisp", "work", "me@example.com", "s_1", False)
+        self.assertFalse(self.row(self.listing(), "s_1")["muted"])
+        self.assertEqual(len(self.sync()), 1)
+
+    def test_a_single_event_cannot_be_muted(self):
+        with self.assertRaises(cv.Invalid):
+            cv.mute("wisp", "work", "me@example.com", "e1", True)
+
+
+class ApiTest(CalendarBase):
+    def call(self, method, path, body=b""):
+        req = SimpleNamespace(method=method, target=path, path=path.partition("?")[0], body=body, headers={}, device="d", local=False)
+        with mock.patch.object(app_api, "device", return_value="d"), \
+                mock.patch.object(app_api.web, "_names", return_value=["wisp"]), \
+                mock.patch.object(app_api, "_who", return_value="op"):
+            return app_api.route(req)
+
+    def test_routes_answer_and_refuse_with_the_api_envelope(self):
+        import json
+        ok = self.call("GET", "/app/v1/calendar/wisp?from=2026-12-04&to=2026-12-05")
+        self.assertEqual(ok.status, 200, ok.body)
+        self.assertEqual(json.loads(ok.body)["from"], "2026-12-04")
+        bad = self.call("GET", "/app/v1/calendar/wisp?from=2026-12-05&to=2026-12-01")
+        self.assertEqual(bad.status, 400)
+        opened = self.call("POST", "/app/v1/calendar/wisp/thread",
+                           json.dumps({"account": "work", "calendar_id": "me@example.com", "event_id": "e1",
+                                       "prepare": False}).encode())
+        self.assertEqual(opened.status, 200, opened.body)
+        self.assertTrue(json.loads(opened.body)["thread_id"].startswith("web-"))
+        gone = self.call("POST", "/app/v1/calendar/wisp/thread",
+                         json.dumps({"account": "work", "calendar_id": "me@example.com", "event_id": "x"}).encode())
+        self.assertEqual(gone.status, 404)
+        muted = self.call("POST", "/app/v1/calendar/wisp/mute",
+                          json.dumps({"account": "work", "calendar_id": "me@example.com", "event_id": "s_1",
+                                      "muted": True}).encode())
+        self.assertEqual((muted.status, json.loads(muted.body)), (200, {"muted": True}))
+        nobody = self.call("GET", "/app/v1/calendar/ghost")
+        self.assertEqual(nobody.status, 404)
+
+
+class ReviewFixesTest(CalendarBase):
+    """Review 2026-12-14 of the Calendar section's server side."""
+
+    def test_an_all_day_event_opened_by_hand_spans_its_days_not_one_hour(self):
+        out = cv.open_thread("wisp", "work", "me@example.com", "allday", False)
+        entry = et._read(et._path("wisp"))["events"][et.key(event("allday"))]
+        self.assertEqual((entry["start"], entry["end"]),
+                         (datetime(2026, 12, 5).astimezone().isoformat(timespec="seconds"),
+                          datetime(2026, 12, 6).astimezone().isoformat(timespec="seconds")))
+        self.assertEqual(web_chat.load(out["thread_id"])["state"], "idle")
+
+    def test_a_past_event_opened_by_hand_is_not_closed_at_the_next_pass(self):
+        past = event("past", start=NOW - timedelta(days=3))
+        self.events[("work", "me@example.com")].append(past)
+        with mock.patch.object(et, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = NOW
+            out = cv.open_thread("wisp", "work", "me@example.com", "past", False)
+        self.sync(NOW + timedelta(hours=1))
+        self.assertEqual(web_chat.load(out["thread_id"])["state"], "idle")
+        self.sync(NOW + timedelta(hours=et.KEEP_H, minutes=1))   # untouched: closes KEEP_H after it was opened
+        self.assertEqual(web_chat.load(out["thread_id"])["state"], "ended")
+
+    def test_reusing_a_thread_takes_the_grant_as_it_is_now(self):
+        cv.open_thread("wisp", "home", "me@home.com", "h1", False)
+        home = {"account": "home", "calendar": "primary", "name": "Home"}
+        with mock.patch.object(et.core, "calendar_grants", return_value=[GRANT, home]):
+            cv.open_thread("wisp", "home", "me@home.com", "h1", True)
+        entry = et._read(et._path("wisp"))["events"][et.key(event("h1"))]
+        self.assertEqual(entry["handle"], gcal.handle("home", "primary", "h1"))
+        self.assertIn(gcal.handle("home", "primary", "h1"), self.told[-1][1])
+        self.assertNotIn("not granted to you", self.told[-1][1])
+
+    def test_a_quiet_thread_the_instance_wrote_in_is_listed_before_the_pass_clears_it(self):
+        out = cv.open_thread("wisp", "work", "me@example.com", "e1", False)
+        with et._locked("wisp") as st:
+            st["events"][et.key(event("e1"))]["hidden"] = True
+        self.assertIsNone(self.row(self.listing(), "e1")["thread_id"])
+        cv._cache.clear()
+        chat = web_chat.load(out["thread_id"])
+        chat["turns"] = [{"role": "user", "content": "notes", "ts": "2026-12-04T10:00:00"}]
+        web_chat.save(chat)
+        self.assertEqual(self.row(self.listing(), "e1")["thread_id"], out["thread_id"])
+
+    def test_an_all_day_event_outside_the_asked_days_is_left_out(self):
+        self.events[("home", "me@home.com")].append(
+            {**event("before"), "start": {"date": "2026-12-03"}, "end": {"date": "2026-12-04"}})
+        ids = [e["event_id"] for e in self.listing()["events"]]
+        self.assertNotIn("before", ids)
+        self.assertIn("allday", ids)
+
+    def test_dates_at_the_edge_of_the_calendar_are_refused_not_a_500(self):
+        for start, end in [("9999-12-31", None), ("9999-12-31", "9999-12-31")]:
+            with self.subTest(start=start, end=end), self.assertRaises(cv.Invalid):
+                cv.window(start, end)
+
+
+if __name__ == "__main__":
+    unittest.main()

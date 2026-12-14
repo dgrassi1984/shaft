@@ -63,11 +63,16 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var instanceAccessOnly = false
+}
+
 struct InstanceSettingsView: View {
     let store: InstanceSettingsStore
     let services: ServicesStore
     @Environment(InstancesStore.self) private var instances
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.instanceAccessOnly) private var accessOnly
     @State private var confirmingPause = false
     @State private var pausing = false
     @State private var access: AccessResponse?
@@ -101,7 +106,11 @@ struct InstanceSettingsView: View {
                     }
                 }
             } else if let settings = store.settings {
-                panes(settings)
+                if accessOnly {
+                    stack { detail(.access, settings) }
+                } else {
+                    panes(settings)
+                }
             } else {
                 stack { ProgressView("Loading settings…") }
             }
@@ -137,7 +146,7 @@ struct InstanceSettingsView: View {
         NavigationStack {
             content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .navigationTitle(store.instance)
+                .navigationTitle(accessOnly ? "\(store.instance) · Access" : store.instance)
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
