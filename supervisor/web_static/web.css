@@ -522,6 +522,12 @@ aside.docs { min-height: 0; overflow-y: auto; background: var(--panel); border: 
 .docview { border-top: 1px solid var(--line); padding-top: .4rem; }
 .docpopout { max-width: 75ch; margin-inline: auto; }
 .docpopout .docview { border-top: 0; }
+.doczoom { display: inline-flex; gap: .25rem; }
+.doczoom [data-doc-zoom="0"] { min-width: 3.75rem; font-variant-numeric: tabular-nums; }
+/* rem sizes need the same multiplier as the body text to keep their proportions. */
+.docpopout :is(.docmd, .threads, .suggestion-count) { font-size: calc(1rem * var(--doc-zoom, 1)); }
+.docpopout :is(.threads, .suggestion-count) :is(button.small, .laterchip) {
+  font-size: .78rem; }
 .docversions { list-style: none; padding: 0; }
 .docversions li a { display: block; padding: .5rem 0; border-top: 1px solid var(--line); }
 .doc-history summary { cursor: pointer; margin-block: .4rem; }
@@ -539,8 +545,18 @@ aside.docs { min-height: 0; overflow-y: auto; background: var(--panel); border: 
 .doccards { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .4rem; }
 .doccard { font-size: .85rem; border: 1px solid var(--line); border-radius: 6px; padding: .2rem .5rem; background: var(--bg); }
 form.docedit { display: grid; gap: .4rem; }
-form.docedit textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem; min-height: 14rem;
+.docpopout [data-doc-editor] {
+  min-width: 0;
+  --editor-text: var(--text);
+  --editor-bg: var(--bg);
+  --editor-dim: var(--dim);
+  --editor-accent: var(--accent);
+  --editor-line: var(--line);
+}
+form.docedit textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                        font-size: .82rem; min-height: 14rem;
                         width: 100%; resize: vertical; }
+.docpopout form.docedit textarea { font-size: calc(.82rem * var(--doc-zoom, 1)); }
 .docview.editing .doctitle [data-edit-doc] { display: none; }
 .newdoc { margin-left: auto; font-size: .82rem; }
 .newdoc > summary { cursor: pointer; color: var(--accent); }
@@ -718,6 +734,7 @@ textarea, input, select { border-color: var(--field); }        /* ≥3:1 on the 
   /* The phone's text size (Settings → Display → Text Size) sets the page's (Dynamic Type); fields never under 16 px. */
   @supports (font: -apple-system-body) { html { font: -apple-system-body; } }
   input, select, textarea, form.composer textarea, form.docedit textarea, .newdoc input, form.drive textarea { font-size: max(16px, 1rem); }
+  .docpopout form.docedit textarea { font-size: calc(max(16px, 1rem) * var(--doc-zoom, 1)); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
@@ -1477,3 +1494,16 @@ html.artfull { overflow: hidden; }
 .usage-legend { list-style: none; display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin: .3rem 0 0; padding: 0;
                 font-size: .8rem; color: var(--dim); }
 .usage-legend li { display: flex; align-items: center; gap: .35rem; }
+
+/* A pop out's zoom (web.js applyDocZoom): the rem sizes of what it shows, times --doc-zoom, kept apart from the
+   rules everyone else reads. */
+.docpopout pre { font-size: calc(.8rem * var(--doc-zoom, 1)); }
+.docpopout table { font-size: calc(.86rem * var(--doc-zoom, 1)); }
+.docpopout .md h2 { font-size: calc(2rem * var(--doc-zoom, 1)); }
+.docpopout .md h3 { font-size: calc(1.6rem * var(--doc-zoom, 1)); }
+.docpopout .md h4 { font-size: calc(1.3rem * var(--doc-zoom, 1)); }
+.docpopout .md h5 { font-size: calc(1.15rem * var(--doc-zoom, 1)); }
+.docpopout .md h6 { font-size: calc(1rem * var(--doc-zoom, 1)); }
+.docpopout details.threads > summary { font-size: calc(.85rem * var(--doc-zoom, 1)); }
+.docpopout .post .who { font-size: calc(.78rem * var(--doc-zoom, 1)); }
+.docpopout .md pre.code[data-lang]::before { font-size: calc(.7rem * var(--doc-zoom, 1)); }

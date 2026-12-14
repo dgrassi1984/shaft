@@ -12,6 +12,16 @@ struct MarkdownText: View {
     private var style = ReadingStyle()
     /// A reply still arriving: nothing here may cost a frame per token, so its code stays plain and its tables as sent.
     @Environment(\.markdownStreaming) private var streaming
+    /// A document pop out's zoom, over the reading size.
+    @Environment(\.documentZoom) private var zoom
+
+    private var scale: CGFloat {
+        #if os(macOS)
+        style.size.scale * zoom
+        #else
+        zoom
+        #endif
+    }
 
     var body: some View {
         Markdown(streaming ? AgentMarkdown.normalized(source) : TableColumns.aligned(AgentMarkdown.normalized(source)))
@@ -19,20 +29,16 @@ struct MarkdownText: View {
             .markdownCodeSyntaxHighlighter(CodeColours(plain: streaming))
             .markdownTextStyle {
                 FontFamily(.system(style.font.design))
-                #if os(macOS)
-                FontSize(.em(style.size.scale))
-                #endif
+                FontSize(.em(scale))
             }
-            #if os(macOS)
-            .environment(\.markdownTextScale, style.size.scale)
-            #endif
+            .environment(\.markdownTextScale, scale)
     }
 }
 
 extension EnvironmentValues {
     /// The Markdown below is a reply as it streams, not a finished text.
     @Entry var markdownStreaming = false
-    /// The Mac reading scale also sizes the inline-code pill detector.
+    /// The reading scale over the type's own size (the Mac's reading size, a pop out's zoom) also sizes the inline-code pills.
     @Entry var markdownTextScale: CGFloat = 1
 }
 

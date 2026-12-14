@@ -511,6 +511,29 @@ public final class APIClient: Sendable {
         return DownloadedFile(data: data, filename: Self.filename(response), mimeType: response.mimeType)
     }
 
+    /// A document as a Word file, converted by the server (§10.3): headings, lists, tables and links as Word's own.
+    public func wordDoc(_ instance: String, path: String) async throws -> DownloadedFile {
+        let route = "/app/v1/docs/\(instance)/word"
+        let request = makeRequest("GET", route, query: [URLQueryItem(name: "path", value: path)])
+        let (data, response) = try await send(request, path: route)
+        return DownloadedFile(data: data, filename: Self.filename(response), mimeType: response.mimeType)
+    }
+
+    /// The operator's Google accounts a document can be exported to, and why one cannot (as a deck's).
+    public func docGoogleAccounts(_ instance: String) async throws -> [DeckGoogleAccount] {
+        struct Response: Decodable { let accounts: [DeckGoogleAccount] }
+        let response: Response = try await get("/app/v1/docs/\(instance)/google")
+        return response.accounts
+    }
+
+    /// A document made a new Google Doc in `account`'s Drive; its address.
+    public func exportDocToGoogle(_ instance: String, path: String, account: String) async throws -> URL {
+        struct Response: Decodable { let url: URL }
+        let response: Response = try await post("/app/v1/docs/\(instance)/google",
+                                                json: ["path": path, "account": account], timeout: 180)
+        return response.url
+    }
+
     /// Save (or, with `sha` `"none"`, create) a document. `409 stale` carries the current `sha` and `diff`.
     public func saveDoc(_ instance: String, path: String, text: String, sha: String,
                         dir: String? = nil) async throws -> DocSaveResponse {

@@ -40,6 +40,15 @@ struct DocumentDetailView: View {
     /// The answer of a write made on this page, while it shows.
     @State private var said: String?
     @State private var rendered = ""
+    /// The pop out's comments beside the page (`CommentsSidebar`), when its window is wide enough for both.
+    @AppStorage("documents.commentsSidebar") private var sidebarChosen = true
+    @State private var outerWidth: CGFloat = 0
+    @State private var focusedThread: String?
+    @State private var revealing: DocumentReveal?
+    @State private var exporter = DocumentExporter()
+    /// The pop out edited in place, WYSIWYG (`DocumentRichEditing`); the Markdown it hands to Edit Markdown.
+    @State private var richEditing = false
+    @State private var markdownDraft: String?
     #if os(macOS)
     @State private var pageWidth: CGFloat = 0
     @Environment(\.openWindow) private var openWindow
@@ -63,8 +72,20 @@ struct DocumentDetailView: View {
     private var canEdit: Bool { !actions.archived && doc != nil }
 
     private var polling: Bool {
-        active && !editing && !selecting && composing == nil && tapped == nil && !history
+        active && !editing && !richEditing && !selecting && composing == nil && tapped == nil && !history
             && !poppedOutOnPhone && !docs.loading
+    }
+
+    private var showsSidebar: Bool { popout && sidebarChosen && outerWidth >= 700 && doc != nil }
+
+    /// A passage clicked in the page: its card in the sidebar when it shows, else its threads in a sheet.
+    private func opened(_ ids: [String]) {
+        if showsSidebar, let first = ids.first { focusedThread = first } else { tapped = TappedThreads(ids: ids) }
+    }
+
+    private func reveal(_ thread: String) {
+        focusedThread = thread
+        revealing = DocumentReveal(thread: thread, count: (revealing?.count ?? 0) + 1)
     }
 
     private var poppedOutOnPhone: Bool {
@@ -76,6 +97,14 @@ struct DocumentDetailView: View {
     }
 
     var body: some View {
+        HStack(spacing: 0) {
+        if richEditing, let doc {
+            DocumentRichEditing(path: path, doc: doc, done: { richEditing = false }, editMarkdown: { text in
+                markdownDraft = text
+                richEditing = false
+                editing = true
+            })
+        } else {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Design.Space.turn) {
@@ -85,11 +114,10 @@ struct DocumentDetailView: View {
                         }
                         suggestionSummary(doc, proxy: proxy)
                         DocumentMarkdown(doc: doc, actions: actions,
-                                         comment: actions.archived ? nil : { composing = CommentDraft(anchor: $0) }) {
-                            tapped = TappedThreads(ids: $0)
-                        }
+                                         comment: actions.archived ? nil : { composing = CommentDraft(anchor: $0) },
+                                         opens: opened, reveal: revealing)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        threads(doc)
+                        if !showsSidebar { threads(doc) }
                     } else if let error = docs.error {
                         ContentUnavailableView {
                             Label(error.code == "too_big" ? "Too big to show" : "Could not open it",
@@ -111,6 +139,7 @@ struct DocumentDetailView: View {
                 .padding(.vertical, Design.Space.s16)
             }
             .readingTextSize()
+            .modifier(DocumentZoomed(on: popout))
             #if os(macOS)
             .background(Color.canvas.ignoresSafeArea())          // under the toolbar too: no seam at its foot
             #else
@@ -118,13 +147,23 @@ struct DocumentDetailView: View {
             #endif
             .onChange(of: actions.openThread.wrappedValue) { _, thread in
                 guard let thread, doc != nil else { return }
-                reveal(thread)
+                if showsSidebar {
+                    reveal(thread)
+                    actions.openThread.wrappedValue = nil
+                    return
+                }
+                revealResolved(thread)
                 withAnimation(reduceMotion ? nil : Design.Motion.spring) { proxy.scrollTo(thread, anchor: .top) }
                 actions.openThread.wrappedValue = nil
             }
             .task(id: doc?.sha) {
                 if let thread = actions.openThread.wrappedValue, doc != nil {
-                    reveal(thread)
+                    if showsSidebar {
+                        reveal(thread)
+                        actions.openThread.wrappedValue = nil
+                        return
+                    }
+                    revealResolved(thread)
                     try? await Task.sleep(for: .milliseconds(200))
                     guard !Task.isCancelled, actions.openThread.wrappedValue == thread else { return }
                     proxy.scrollTo(thread, anchor: .top)
@@ -132,6 +171,19 @@ struct DocumentDetailView: View {
                 }
             }
         }
+            if showsSidebar, let doc {
+                Rectangle().fill(Color.hairline).frame(width: 1).ignoresSafeArea()
+                CommentsSidebar(doc: doc, rendered: rendered, archived: actions.archived, focused: $focusedThread,
+                                reveal: reveal,
+                                reply: { composing = CommentDraft(thread: $0) },
+                                edit: { composing = CommentDraft(editing: $0) },
+                                commentWhole: { composing = CommentDraft(anchor: nil) })
+                    .frame(width: min(340, outerWidth * 0.36))
+                    .transition(.move(edge: .trailing))
+            }
+        }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { outerWidth = $0 }
         .navigationTitle(title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -141,7 +193,13 @@ struct DocumentDetailView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .inspectorPage()
         #endif
-        .task(id: path) { if doc == nil { await docs.load(path) } }
+        .task(id: path) {
+            if doc == nil { await docs.load(path) }
+            #if DEBUG
+            // A dev run opens a pop out straight into editing in place: a script cannot press the pencil.
+            if popout, ProcessInfo.processInfo.environment["SHAFT_DEV_DOC_EDIT"] == "1", canEdit { richEditing = true }
+            #endif
+        }
         .task(id: polling) {
             guard polling else { return }
             while !Task.isCancelled {
@@ -176,7 +234,10 @@ struct DocumentDetailView: View {
         }
         #endif
         .sheet(isPresented: $editing) {
-            if let doc { DocumentEditor(path: path, text: doc.text, sha: doc.sha).environment(docs) }
+            if let doc {
+                DocumentEditor(path: path, text: markdownDraft ?? doc.text, sha: doc.sha, original: doc.text)
+                    .environment(docs)
+            }
         }
         .sheet(isPresented: $selecting) {
             if doc != nil {
@@ -218,6 +279,7 @@ struct DocumentDetailView: View {
                 DocumentStatus(text: said, color: Color.textSecondary)
             }
         }
+        .documentExporter(exporter, docs: docs, saver: saver)
         .onChange(of: docs.said) { _, new in said = new }
         .task(id: said) {
             // A write's answer shows for a moment: left up it hid the page, and any failure after it.
@@ -228,30 +290,46 @@ struct DocumentDetailView: View {
     }
 
     /// A resolved thread sits in its fold: opening it from the chat opens the fold too.
-    private func reveal(_ thread: String) {
+    private func revealResolved(_ thread: String) {
         if doc?.threads.contains(where: { $0.id == thread && $0.state != "open" }) == true { showResolved = true }
     }
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         #if os(macOS)
-        if popout {
+        if !richEditing, popout {            // editing in place, the editor's own (Edit Markdown, Cancel, Save) show
             ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
-        } else {
+        } else if !richEditing {
             InspectorHeader(title: (path as NSString).lastPathComponent, width: pageWidth,
                             buttons: 1 + (canEdit ? 1 : 0) + (showsHistory ? 1 : 0),
                             menus: 1, symbol: "chevron.left", label: "Back", action: { dismiss() }) { toolbarActions }
         }
         #else
-        ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
+        if !richEditing { ToolbarItemGroup(placement: .primaryAction) { toolbarActions } }
         #endif
     }
 
     @ViewBuilder
     private var toolbarActions: some View {
+        if popout && doc != nil {
+            DocumentZoomControls()
+            if outerWidth >= 700 {
+                Toggle(isOn: $sidebarChosen) {
+                    Label(sidebarChosen ? "Hide Comments" : "Show Comments", systemImage: "sidebar.right")
+                }
+                .toggleStyle(.button)
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .help(sidebarChosen ? "Hide Comments (⌥⌘C)" : "Show Comments (⌥⌘C)")
+            }
+        }
         if canEdit {
-            Button { editing = true } label: { Image(systemName: "pencil") }
+            Button {
+                markdownDraft = nil
+                if popout { richEditing = true } else { editing = true }
+            } label: { Image(systemName: "pencil") }
+                .keyboardShortcut("e", modifiers: .command)
                 .accessibilityLabel("Edit")
+                .help("Edit (⌘E)")
         }
         if showsHistory {
             Button { history = true } label: { Label("History", systemImage: "clock.arrow.circlepath") }
@@ -283,6 +361,15 @@ struct DocumentDetailView: View {
                 }
             }
             Button { saver.download(path, from: docs) } label: { Label("Download…", systemImage: "arrow.down.doc") }
+            if doc != nil {
+                Button { exporter.word(path, docs: docs, saver: saver) } label: {
+                    Label("Download as Word…", systemImage: "doc.richtext")
+                }
+                Button { exporter.google(path, docs: docs, saver: saver) } label: {
+                    Label("Export to Google Docs…", systemImage: "square.and.arrow.up")
+                }
+                .disabled(exporter.busy != nil)
+            }
             if !actions.archived && doc != nil {
                 Divider()
                 Button(role: .destructive) { deleting = true } label: { Label("Delete…", systemImage: "trash") }
@@ -443,9 +530,10 @@ struct DocumentEditor: View {
     @State private var saving = false
     @State private var leaving = false
 
-    init(path: String, text: String, sha: String) {
+    /// `original` is what the server holds, when `text` comes from elsewhere (the WYSIWYG editor's Edit Markdown).
+    init(path: String, text: String, sha: String, original: String? = nil) {
         self.path = path
-        original = text
+        self.original = original ?? text
         _text = State(initialValue: text)
         _sha = State(initialValue: sha)
     }
@@ -695,11 +783,12 @@ extension View {
 
 private struct ReadingColumn: ViewModifier {
     @State private var width: CGFloat = 0
+    @Environment(\.documentZoom) private var zoom
     private var style = ReadingStyle()
 
     func body(content: Content) -> some View {
         content
-            .frame(maxWidth: style.measure, alignment: .leading)
+            .frame(maxWidth: style.measure * zoom, alignment: .leading)     // a zoomed page keeps its words to a line
             .padding(.horizontal, width > 0 && width < 400 ? Design.Space.s16 : Design.Space.gutter)
             .frame(maxWidth: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }

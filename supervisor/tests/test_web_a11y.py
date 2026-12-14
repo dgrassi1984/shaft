@@ -32,7 +32,8 @@ class FieldNamesTest(unittest.TestCase):
     def test_issue_12_document_editor_label(self):
         """Reverting the editor label loses the persistent document name and accessible context."""
         body = str(web_views.docs_panel('wisp', [], 'sub/a&b.md', 'hello', 'sha', set()))
-        self.assertIn('<label>Markdown of sub/a&amp;b.md<textarea', body)
+        # The label may carry attributes (data-doc-markdown: the pop out hides it while the WYSIWYG editor shows).
+        self.assertRegex(body, r'<label[^>]*>Markdown of sub/a&amp;b\.md<textarea')
         self.assertIn('aria-label="Markdown of sub/a&amp;b.md"', body)
 
     def test_issue_25_config_value_names(self):

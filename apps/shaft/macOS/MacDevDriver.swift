@@ -261,11 +261,28 @@ enum MacDevDriver {
                 guard let view else { return nil }
                 return view as? WKWebView ?? view.subviews.lazy.compactMap { web(in: $0) }.first
             }
-            guard let page = web(in: window?.contentView) else { return log("no web view") }
+            // The main window's, else another window's (a document pop out edited in place).
+            guard let page = web(in: window?.contentView)
+                    ?? NSApp.windows.lazy.filter(\.isVisible).compactMap({ web(in: $0.contentView) }).first
+            else { return log("no web view") }
             do {
                 let result = try await page.callAsyncJavaScript(rest, contentWorld: .page)
                 log("webjs \(result.map { String(describing: $0) } ?? "-")")
             } catch { log("webjs failed: \(error)") }
+        case "websnap":
+            // A web view's own picture (a window's cached drawing leaves its out-of-process page blank).
+            func web(in view: NSView?) -> WKWebView? {
+                guard let view else { return nil }
+                return view as? WKWebView ?? view.subviews.lazy.compactMap { web(in: $0) }.first
+            }
+            guard let page = web(in: window?.contentView)
+                    ?? NSApp.windows.lazy.filter(\.isVisible).compactMap({ web(in: $0.contentView) }).first,
+                  let image = try? await page.takeSnapshot(configuration: nil),
+                  let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff)
+            else { return log("no web view to snap") }
+            let url = dir.appending(path: "\(rest).png")
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            log("websnap \(url.path)")
         case "clickat":
             let xy = rest.split(separator: " ").compactMap { Double($0) }
             guard xy.count == 2 else { return log("clickat needs <x> <y>") }
@@ -632,6 +649,12 @@ enum MacDevDriver {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { state.screen?.showDocuments.toggle() }
+        case "docwindow":
+            // A document in a window of its own (the inspector's Open in New Window), from the open chat.
+            guard let screen = state.screen else { return log("no chat") }
+            let ref = DocumentWindowRef(instance: screen.instance, path: rest, cid: nil, archived: false)
+            DocumentWindowOrigins.shared.note(ref)
+            state.openWindow?(id: DocumentWindowRef.windowID, value: ref)
         case "doc":
             // A document opened in the documents, as a chip or a document card in the feed opens it.
             state.screen?.openDocument(rest)

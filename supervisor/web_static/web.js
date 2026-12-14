@@ -202,7 +202,8 @@
   }
   function editDirty(view) {
     const box = view.querySelector("form.docedit textarea"), raw = view.querySelector("textarea.raw");
-    return !!box && !!raw && box.value !== raw.value;
+    // The WYSIWYG editor holds its text until a save asks: its own dirty flag counts too.
+    return !!box && !!raw && (box.value !== raw.value || !!view.querySelector("form.docedit")?._docEditor?.isDirty?.());
   }
 
   // The network. A refresh sends the version it has (If-None-Match) and an unchanged one costs a 304;
@@ -752,8 +753,16 @@
       return;
     }
     if (form.dataset.busy) return;                  // one at a time: a second Enter sent it twice (Codex review)
+    if (form._docEditorLoading) return;
+    const docResult = form._docEditor && syncDocEditor(form);
+    if (docResult && !docResult.ok) {
+      delete form._afterDocSave;
+      toast(docResult.error, true);
+      return;
+    }
     const cycleQuote = form.dataset.cycleFeedback;
     const box = form.querySelector("textarea[name=text]");
+    const exactDoc = form._docEditor || form._docMarkdown ? docMarkdown(form) : null;
     if (cycleQuote && !box.value.trim()) return;
     const tooBig = filesRefused(form);
     if (tooBig) { toast(tooBig, true); return; }      // before uploading it all to hear so (a phone's video)
@@ -773,7 +782,7 @@
     if (form.dataset.draft) takeQuote(form);
     buttons.forEach(b => { b.disabled = true; });
     form.dataset.busy = "1";
-    const typed = box ? box.value : null;            // what this send carries
+    const typed = exactDoc ?? (box ? box.value : null); // what this send carries
     const mid = chatSend(form) || form.dataset.answer ? form.querySelector("input[name=mid]") : null;
     if (cycleQuote && mid) {
       // Edited words are a new message: under the id of a send whose answer was lost, the server keeps the old ones.
@@ -784,6 +793,7 @@
     const sentMid = mid ? mid.value : "";
     const destination = form._pendingCid !== undefined ? form._pendingCid : pageCid() || "from";
     const payload = new FormData(form);
+    if (exactDoc !== null) payload.set("text", exactDoc);
     addDeckLooking(form, payload);
     if (cycleQuote) {
       // The chat endpoint takes the same quote and answer text as the native app's server formatter.
@@ -2924,6 +2934,10 @@
     leaveDoc(() => showDocHistory(link.dataset.docHistory, url.searchParams.get("doc") || url.searchParams.get("path")));
   });
   function docDirty(view) {
+    const form = view.querySelector("form.docedit");
+    if (form._docEditor && !form._docEditor.getMarkdown().ok) return true;
+    const mount = form.querySelector?.("[data-doc-editor]");
+    if (mount) return docMarkdown(form) !== JSON.parse(mount.dataset.docEditor);
     return view.querySelector("form.docedit textarea").value !== view.querySelector("textarea.raw").value;
   }
   function docDraftKey(form) {
@@ -2944,7 +2958,7 @@
       if (rebase && localStorage.getItem(key) !== form._keptDraft) return;
       if (!docDirty(view)) { localStorage.removeItem(key); delete form._keptDraft; return; }
       const draft = JSON.stringify({
-        text: form.querySelector("textarea").value,
+        text: docMarkdown(form),
         sha: form._draftSha || form.querySelector("input[name=sha]").value,
         revision: Math.random(),
       });
@@ -2970,11 +2984,12 @@
       const note = form.querySelector("[data-doc-draft]");
       note.textContent = draft.sha !== sha.value
         ? "Unsaved draft restored — started from an older version" : "Unsaved draft restored";
-      form.querySelector("textarea").value = draft.text;
+      if (form.querySelector("[data-doc-editor]")) setDocMarkdown(form, draft.text);
+      else form.querySelector("textarea").value = draft.text;
       sha.value = draft.sha;
       form._draftSha = draft.sha;
       form._keptDraft = kept;
-      editing(view, true);
+      return editing(view, true);
     } catch (e) { /* no usable draft */ }
   }
   window.addEventListener("beforeunload", (ev) => {
@@ -3032,7 +3047,7 @@
     const b = ev.target.closest && ev.target.closest("[data-back-docs]");
     if (!b) return;
     const view = document.querySelector("#docs .docview.editing");
-    if (view && view.querySelector("form.docedit textarea").value !== view.querySelector("textarea.raw").value
+    if (view && docDirty(view)
         && !window.confirm("Drop your changes?")) return;
     if (view) {
       if (view.querySelector("form.docedit").dataset.busy) return;
@@ -3450,8 +3465,11 @@
   }
 
   function deckDialog(frame, title) {
-    const stage = frame.closest(".artstage");
-    if (stage.querySelector("dialog.deck-dialog[open]")) return null;
+    return actionDialog(frame, frame.closest(".artstage"), title);
+  }
+
+  function actionDialog(opener, parent, title) {
+    if (parent.querySelector("dialog.deck-dialog[open]")) return null;
     const dialog = deckNode("dialog");
     dialog.className = "deck-dialog";
     dialog.setAttribute("aria-label", title);
@@ -3462,9 +3480,9 @@
     dialog.append(deckNode("h2", title), status, content, deckButton("Close", () => dialog.close()));
     dialog.addEventListener("close", () => {
       dialog.remove();
-      if (frame.isConnected && !frame.hidden) frame.focus();
+      if (opener.isConnected && !opener.hidden) opener.focus();
     });
-    stage.append(dialog);
+    parent.append(dialog);
     dialog.showModal();
     return { dialog, status, content };
   }
@@ -4157,19 +4175,144 @@
       refreshDocs();
     });
   });
-  // Editing a document: the rendered view becomes its Markdown in a box; the panel stops refreshing until Save or
-  // Cancel, and Save's compare-and-set refuses if the instance wrote it meanwhile (the box keeps your text).
+  let docEditorAssets;
+  function loadDocEditor() {
+    if (docEditorAssets) return docEditorAssets;
+    if (window.ShaftDocEditor) return Promise.resolve(window.ShaftDocEditor);
+    const version = document.querySelector('meta[name="static-version"]')?.content;
+    const base = "/static/editor/doc-editor", suffix = version ? "?v=" + encodeURIComponent(version) : "";
+    const stylesheet = document.createElement("link"), script = document.createElement("script");
+    stylesheet.rel = "stylesheet";
+    stylesheet.href = base + ".css" + suffix;
+    script.src = base + ".js" + suffix;
+    const load = element => new Promise((resolve, reject) => {
+      element.onload = resolve;
+      element.onerror = reject;
+      document.head.appendChild(element);
+    });
+    docEditorAssets = Promise.all([load(stylesheet), load(script)]).then(() => window.ShaftDocEditor).catch(error => {
+      stylesheet.remove();
+      script.remove();
+      window.ShaftDocEditor = undefined;
+      docEditorAssets = undefined;
+      throw error;
+    });
+    return docEditorAssets;
+  }
+  function docMarkdown(form) {
+    const value = form.querySelector("textarea").value;
+    const previous = form._docMarkdown;
+    if (!previous) return value;
+    if (previous.value === value) return previous.markdown;
+    let markdown = value;
+    if (previous.markdown.includes("\r")) {
+      // The raw editor exposes LF. Retain the original bytes outside the edited range.
+      let start = 0, oldEnd = previous.value.length, newEnd = value.length;
+      while (start < Math.min(oldEnd, newEnd) && previous.value[start] === value[start]) start++;
+      while (oldEnd > start && newEnd > start && previous.value[oldEnd - 1] === value[newEnd - 1]) {
+        oldEnd--;
+        newEnd--;
+      }
+      const offset = end => {
+        let at = 0;
+        for (let i = 0; i < end; i++, at++) {
+          if (previous.markdown[at] === "\r" && previous.markdown[at + 1] === "\n") at++;
+        }
+        return at;
+      };
+      markdown = previous.markdown.slice(0, offset(start)) + value.slice(start, newEnd) +
+        previous.markdown.slice(offset(oldEnd));
+    }
+    form._docMarkdown = { markdown, value };
+    return markdown;
+  }
+  function setDocMarkdown(form, markdown) {
+    const box = form.querySelector("textarea");
+    box.value = markdown;
+    // Textareas normalize line endings. Keep the exact string until the textarea itself is edited.
+    form._docMarkdown = { markdown, value: box.value };
+  }
+  function syncDocEditor(form) {
+    const result = form._docEditor.getMarkdown();
+    if (result.ok) setDocMarkdown(form, result.markdown);
+    return result;
+  }
+  function closeDocEditor(form) {
+    const mount = form.querySelector?.("[data-doc-editor]");
+    if (!mount) return;
+    delete form._docEditorLoading;
+    form._docEditor?.destroy();
+    delete form._docEditor;
+    mount.replaceChildren();
+    mount.hidden = true;
+    form.querySelector("[data-doc-markdown]").hidden = false;
+    form.querySelector("[data-doc-editor-toggle]").textContent = "Visual editor";
+  }
+  function docEditorStatus(form, message) {
+    const status = form.querySelector("[data-doc-editor-status]");
+    status.textContent = message;
+    status.hidden = !message;
+  }
+  async function openDocEditor(form) {
+    const mount = form.querySelector("[data-doc-editor]");
+    const root = document.createElement("div");
+    form._docEditorLoading = root;
+    docEditorStatus(form, "Loading visual editor…");
+    form.querySelector("[data-doc-markdown]").hidden = true;
+    form.querySelector("[data-doc-editor-toggle]").textContent = "Markdown";
+    let message;
+    try {
+      const bundle = await loadDocEditor();
+      if (form._docEditorLoading !== root) return;
+      const editor = await bundle.create(root, {
+        markdown: docMarkdown(form),
+        onChange() {
+          if (form._docEditor && syncDocEditor(form).ok) keepDocDraft(form);
+        },
+      });
+      if (form._docEditorLoading !== root) { editor.destroy(); return; }
+      if (editor.lossless) {
+        delete form._docEditorLoading;
+        form._docEditor = editor;
+        mount.replaceChildren(root);
+        mount.hidden = false;
+        docEditorStatus(form, "");
+        editor.focus();
+        return;
+      }
+      editor.destroy();
+      message = "This document needs the Markdown editor to save safely.";
+    } catch (error) {
+      if (form._docEditorLoading !== root) return;
+      message = "The visual editor could not open. You can edit Markdown here.";
+    }
+    showDocMarkdown(form, message);
+  }
+  function showDocMarkdown(form, message = "") {
+    closeDocEditor(form);
+    docEditorStatus(form, message);
+    const box = form.querySelector("textarea");
+    box.focus();
+    grow(box, 0.7);
+  }
+  // Keep the panel stable from Edit through Save or Cancel; the original draft SHA
+  // still decides whether Save can replace the version on disk.
   function editing(view, on) {
     view.classList.toggle("editing", on);
     view.querySelector(".docmd").hidden = on;
-    view.querySelector("form.docedit").hidden = !on;
+    const form = view.querySelector("form.docedit");
+    form.hidden = !on;
     if (on) {
-      const form = view.querySelector("form.docedit");
       if (!form._draftSha) form._draftSha = form.querySelector("input[name=sha]").value;
+      const mount = form.querySelector("[data-doc-editor]");
+      if (mount) {
+        if (!form._docMarkdown) setDocMarkdown(form, JSON.parse(mount.dataset.docEditor));
+        return openDocEditor(form);
+      }
       const box = view.querySelector("form.docedit textarea");
       box.focus();
       grow(box, 0.7);
-    }
+    } else closeDocEditor(form);
   }
   // Another document asked for: the panel says it is loading until it arrives — on a phone's network the old one stayed
   // up, looking current and usable, with nothing to say the tap was taken (review C12).
@@ -4194,8 +4337,10 @@
       form.querySelector("input[name=sha]").value = sha;
       form._draftSha = sha;
       view.querySelector("textarea.raw").value = typed;
+      const mount = form.querySelector("[data-doc-editor]");
+      if (mount?.dataset) mount.dataset.docEditor = JSON.stringify(typed);
       form.querySelector("[data-doc-draft]").textContent = "";
-      if (form.querySelector("textarea").value !== typed) {
+      if ((form._docEditor && !syncDocEditor(form).ok) || docMarkdown(form) !== typed) {
         keepDocDraft(form, true);
         return;
       }
@@ -4355,9 +4500,45 @@
     const rail = document.querySelector("nav .rail");
     if (rail) markRail(rail);
   }
+
+  const docZoomSteps = [75, 85, 100, 115, 130, 150, 175, 200];
+  const docZoomKey = "shaft.docZoom", actualDocZoom = docZoomSteps.indexOf(100);
+  let docZoom = actualDocZoom;
+  function applyDocZoom(panel) {
+    if (!panel?.dataset?.docPopout) return;
+    const buttons = panel.querySelectorAll("[data-doc-zoom]");
+    if (!buttons.length) return;
+    panel.style.setProperty("--doc-zoom", docZoomSteps[docZoom] / 100);
+    for (const button of buttons) {
+      const step = Number(button.dataset.docZoom);
+      if (step === 0) button.textContent = `${docZoomSteps[docZoom]}%`;
+      else button.disabled = step < 0 ? docZoom === 0 : docZoom === docZoomSteps.length - 1;
+    }
+  }
+  function changeDocZoom(panel, step) {
+    docZoom = step === 0 ? actualDocZoom : Math.max(0, Math.min(docZoom + step, docZoomSteps.length - 1));
+    store(docZoomKey, String(docZoomSteps[docZoom]));
+    applyDocZoom(panel);
+  }
+  document.addEventListener("click", (ev) => {
+    const button = ev.target.closest?.("[data-doc-zoom]");
+    if (button && !button.disabled)
+      changeDocZoom(button.closest("[data-doc-popout]"), Number(button.dataset.docZoom));
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+    const panel = document.getElementById("docs");
+    if (!panel?.dataset?.docPopout) return;
+    const step = {"+": 1, "=": 1, "-": -1, "0": 0}[ev.key];
+    if (typeof step !== "number") return;
+    ev.preventDefault();                         // the focused editor and dialogs share the pop-out's text zoom
+    changeDocZoom(panel, step);
+  }, true);
+
   document.addEventListener("shaft:swapped", (ev) => {   // keep the requested document panel and editor in step
     if (ev.target.id === "docs") {
       syncSheets();
+      applyDocZoom(ev.target);                    // polling replaces the toolbar, so sync its new buttons before restoring drafts
       ev.target.querySelectorAll(".docview").forEach(restoreDocDraft);
       if (ev.target._docHistoryFocus) {
         ev.target.querySelector(ev.target._docHistoryFocus)?.focus();
@@ -4380,27 +4561,102 @@
   document.addEventListener("click", (ev) => {
     const edit = ev.target.closest && ev.target.closest("[data-edit-doc]");
     const cancel = ev.target.closest && ev.target.closest("[data-cancel-edit]");
+    const toggle = ev.target.closest?.("[data-doc-editor-toggle]");
+    if (toggle) {
+      const form = toggle.closest("form");
+      if (form.dataset.busy) return;
+      if (!form._docEditor && !form._docEditorLoading) return openDocEditor(form);
+      const result = form._docEditor && syncDocEditor(form);
+      if (result && !result.ok) { toast(result.error, true); return; }
+      showDocMarkdown(form);
+    }
     if (edit) {
       // Asked for here: what another window left unsaved is picked up, or the first letter typed here replaced it.
       const view = edit.closest(".docview");
+      if (view.classList.contains("editing")) return;
       elsewhere.delete(docDraftKey(view.querySelector("form.docedit")));
-      restoreDocDraft(view);
-      editing(view, true);
+      const restoring = restoreDocDraft(view);
+      return view.classList.contains("editing") ? restoring : editing(view, true);
     }
     if (cancel) {
       const view = cancel.closest(".docview");
       const form = view.querySelector("form.docedit");
       if (form.dataset.busy) return;
       const box = view.querySelector("form.docedit textarea");
-      if (box.value !== view.querySelector("textarea.raw").value && !window.confirm("Drop your changes?")) return;
+      if (docDirty(view) && !window.confirm("Drop your changes?")) return;
       clearDocDraft(form);
       const choice = form.querySelector("[data-doc-choice]");
       if (choice) choice.remove();
       form.querySelector("[data-doc-draft]").textContent = "";
       box.value = view.querySelector("textarea.raw").value;
+      delete form._docMarkdown;
+      delete form._afterDocSave;
       form.querySelector("input[name=sha]").value = view.dataset.sha;
       delete form._draftSha;
       editing(view, false);
+    }
+  });
+  document.addEventListener("click", async ev => {
+    const button = ev.target.closest?.("[data-doc-google]");
+    if (!button) return;
+    const sheet = actionDialog(button, document.body, "Export to Google Docs");
+    if (!sheet) return;
+    const { dialog, status, content } = sheet;
+    const url = button.dataset.docGoogle;
+    const request = async body => {
+      const response = await fetch(url, {
+        credentials: "same-origin", cache: "no-store",
+        ...(body ? { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf() },
+          body: JSON.stringify(body) } : {}),
+      });
+      if (pairAgain(response)) throw new Error("Pair this browser again to export.");
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result) {
+        throw new Error(result?.error?.message || `Google Docs export failed (HTTP ${response.status}).`);
+      }
+      return result;
+    };
+    const upload = async account => {
+      const tab = window.open("about:blank", "_blank");
+      if (tab) tab.opener = null;
+      content.replaceChildren();
+      status.textContent = "Creating the Google document…";
+      try {
+        const result = await request({ path: button.dataset.path, account });
+        if (typeof result.url !== "string" ||
+            !/^https:\/\/docs\.google\.com\/document\/d\/[A-Za-z0-9_-]+\/edit$/.test(result.url)) {
+          throw new Error("The server did not return a Google Docs link.");
+        }
+        if (tab && !tab.closed) {
+          tab.location.href = result.url;
+          if (dialog.open) dialog.close();
+        } else {
+          const link = deckNode("a", "Open Google Docs");
+          link.href = result.url;
+          link.target = "_blank";
+          link.rel = "noopener";
+          status.textContent = "Document created.";
+          content.append(link);
+          link.focus();
+        }
+      } catch (error) {
+        tab?.close();
+        status.textContent = error.message;
+        toast(error.message, true);
+      }
+    };
+    status.textContent = "Loading Google accounts…";
+    try {
+      const { accounts } = await request();
+      if (!dialog.open) return;
+      const ready = accounts.filter(account => account.ready);
+      status.textContent = ready.length ? "Choose an account for this document." : "No Google accounts are ready. Log in on Access.";
+      for (const { alias, email } of ready) {
+        content.append(deckButton(email && email !== alias ? alias + " · " + email : alias, () => upload(alias)));
+      }
+    } catch (error) {
+      status.textContent = error.message;
+      toast(error.message, true);
     }
   });
   document.addEventListener("click", (ev) => {
@@ -4488,7 +4744,14 @@
       }
     } catch (e) { /* storage refused: the page still works */ }
     const docsPanel = document.getElementById("docs");
-    if (docsPanel) docsPanel.dataset.shown = docsPanel.dataset.poll;
+    if (docsPanel) {
+      docsPanel.dataset.shown = docsPanel.dataset.poll;
+      if (docsPanel.dataset?.docPopout) {
+        const savedZoom = docZoomSteps.indexOf(Number(stored(docZoomKey)));
+        if (savedZoom >= 0) docZoom = savedZoom;
+        applyDocZoom(docsPanel);
+      }
+    }
     const grid = document.querySelector(".chatgrid");
     if (grid) {
       document.body.classList.add("chatapp");

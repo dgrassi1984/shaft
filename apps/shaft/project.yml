@@ -116,6 +116,12 @@ targets:
           [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown,
            UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     postBuildScripts:
+      # The documents' WYSIWYG editor: the web's own build (apps/shaft/Editor → supervisor/web_static/editor), copied
+      # as `editor/` into the bundle, so the apps and the web run the same file.
+      - name: Copy document editor
+        script: |
+          rsync -a --delete "$SRCROOT/../../supervisor/web_static/editor/" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/editor/"
+        basedOnDependencyAnalysis: false
       # Plain http to this machine (the fixture server on 127.0.0.1, apps/shaft/README.md) in Debug builds only: a
       # Release build keeps App Transport Security whole. The processed Info.plist gets NSAllowsLocalNetworking; the
       # stamp is the output the build system needs beside a file it changes in place.
@@ -223,6 +229,12 @@ targets:
         SUVerifyUpdateBeforeExtraction: true
         SURequireSignedFeed: true
     postBuildScripts:
+      # The documents' WYSIWYG editor: the web's own build (apps/shaft/Editor → supervisor/web_static/editor), copied
+      # as `editor/` into the bundle, so the apps and the web run the same file.
+      - name: Copy document editor
+        script: |
+          rsync -a --delete "$SRCROOT/../../supervisor/web_static/editor/" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/editor/"
+        basedOnDependencyAnalysis: false
       # No feed, no key: Sparkle reads an empty SUFeedURL as a feed. AppUpdates also refuses to start without one.
       - name: Drop an empty update feed
         script: |

@@ -392,7 +392,9 @@ def overview() -> dict:
 
 def _static(name: str, versioned: bool = False) -> Response:
     path = (STATIC / name).resolve()
-    if not name or path.parent != STATIC or not path.is_file():
+    editor_asset = (name in {"editor/doc-editor.js", "editor/doc-editor.css", "editor/editor.html"}
+                    and path.parent == STATIC / "editor")
+    if not name or (path.parent != STATIC and not editor_asset) or not path.is_file():
         return _html(404, web_pages.message_page("Not found", "No such file."))
     ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     # ?v= is the files' own hash (web_pages.STATIC_VERSION): that URL never changes content, so it is kept for good
@@ -686,6 +688,11 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
 
 
 def _post(req: Request, dev: str) -> Response:
+    if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/google", req.path):
+        from . import app_api
+        if m[1] not in _names():
+            return app_api.error(404, "not_found", f"No instance named {m[1]}.")
+        return app_api.doc_export_route(req, m[1], "google")
     if m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/deck(?:/(restore|google))?", req.path):
         from . import app_api
         if m[1] not in _names():
@@ -1049,6 +1056,11 @@ def _get(req: Request, csrf: str) -> Response | None:
         if m[1] not in names:
             return app_api.error(404, "not_found", f"No instance named {m[1]}.")
         return app_api.deck_route(req, m[1], m[2] or "")
+    if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/(word|google)", path):
+        from . import app_api
+        if m[1] not in names:
+            return app_api.error(404, "not_found", f"No instance named {m[1]}.")
+        return app_api.doc_export_route(req, m[1], m[2])
     if m := INSTANCE_PAGE.match(path):
         name, tab = m["name"], m["tab"] or ""
         if name not in names:

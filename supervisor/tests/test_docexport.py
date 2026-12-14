@@ -1,0 +1,235 @@
+"""Word and Google Docs exports through the paired app and web routes."""
+from __future__ import annotations
+
+import io
+import json
+import re
+import unittest
+import urllib.parse
+import zipfile
+from unittest import mock
+from xml.etree import ElementTree as ET
+
+from supervisor import core, docexport, docs, gdocs, google
+from supervisor.tests import test_app_api
+
+MARKDOWN = """# Export heading
+
+## Details
+
+**Bold text**, *italic*, ~~strike~~, `inline code`, [link](https://example.test/?a=1&b=2),
+[local](relative.md), [email](mailto:hello@example.test), città 🙌.\x20\x20
+Next line.
+
+- List item
+  - Nested
+
+    3. Nested number
+6. First number
+7. Second number
+
+- [ ] To do
+- [x] Done
+
+> Quoted text
+
+| Column | Amount | Rating |
+| ------ | -----: | :----: |
+| Table cell | 42 | Great |
+
+---
+
+```python
+    print("code")
+    return
+```
+
+![Remote *alt*](https://example.test/image.png) and ![Local **alt**](image.png).
+
+##### Fifth level
+###### Sixth level
+"""
+DOCX_BYTES = b"PK\x03\x04test"
+GOOGLE_URL = "https://docs.google.com/document/d/test-file/edit"
+NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+      "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "dc": "http://purl.org/dc/elements/1.1/",
+      "xml": "http://www.w3.org/XML/1998/namespace"}
+W = "{" + NS["w"] + "}"
+
+
+class DocxTest(unittest.TestCase):
+    def test_markdown_to_word(self):
+        title = 'Città & "idee" 🙌'
+        with zipfile.ZipFile(io.BytesIO(docexport.docx(MARKDOWN, title))) as archive:
+            parts = {name: ET.fromstring(archive.read(name)) for name in archive.namelist()}
+        self.assertEqual(set(parts), {
+            "[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/styles.xml", "word/numbering.xml",
+            "word/_rels/document.xml.rels", "docProps/core.xml", "docProps/app.xml",
+        })
+        self.assertEqual(parts["docProps/core.xml"].findtext("dc:title", namespaces=NS), title)
+        self.assertEqual(parts["docProps/app.xml"].tag,
+                         "{http://schemas.openxmlformats.org/officeDocument/2006/extended-properties}Properties")
+        document = parts["word/document.xml"]
+        styles = parts["word/styles.xml"]
+        for level in range(1, 7):
+            style = styles.find(f"w:style[@w:styleId='Heading{level}']", NS)
+            self.assertEqual(style.find("w:pPr/w:outlineLvl", NS).get(W + "val"), str(level - 1))
+
+        def shown(node):
+            return "".join(node.itertext())
+
+        paragraphs = {shown(p): p for p in document.findall("w:body/w:p", NS)}
+        for label, style in (("Export heading", "Heading1"), ("Details", "Heading2"), ("Fifth level", "Heading5"),
+                             ("Sixth level", "Heading6"), ("Quoted text", "Quote"),
+                             ('    print("code")    return', "CodeBlock")):
+            self.assertEqual(paragraphs[label].find("w:pPr/w:pStyle", NS).get(W + "val"), style)
+        self.assertIn("☐ To do", paragraphs)
+        self.assertIn("☑ Done", paragraphs)
+        self.assertIn("[Remote alt] and [Local alt].", paragraphs)
+
+        numbering = parts["word/numbering.xml"]
+        lists = {}
+        for label, level, abstract in (("List item", 0, "0"), ("Nested", 1, "0"), ("Nested number", 2, "1"),
+                                       ("First number", 0, "1"), ("Second number", 0, "1")):
+            num = paragraphs[label].find("w:pPr/w:numPr", NS)
+            self.assertEqual(num.find("w:ilvl", NS).get(W + "val"), str(level))
+            num_id = num.find("w:numId", NS).get(W + "val")
+            lists[label] = numbering.find(f"w:num[@w:numId='{num_id}']", NS)
+            self.assertEqual(lists[label].find("w:abstractNumId", NS).get(W + "val"), abstract)
+        self.assertIs(lists["First number"], lists["Second number"])
+        self.assertEqual(lists["First number"].find("w:lvlOverride/w:startOverride", NS).get(W + "val"), "6")
+        self.assertEqual(lists["Nested number"].find("w:lvlOverride/w:startOverride", NS).get(W + "val"), "3")
+        self.assertEqual({fmt.get(W + "val") for fmt in numbering.findall(".//w:numFmt", NS)}, {"bullet", "decimal"})
+
+        rels = {rel.get("Id"): rel for rel in parts["word/_rels/document.xml.rels"] if rel.get("TargetMode") == "External"}
+        hyperlinks = document.findall(".//w:hyperlink", NS)
+        self.assertEqual({shown(link): rels[link.get("{" + NS["r"] + "}id")].get("Target") for link in hyperlinks},
+                         {"link": "https://example.test/?a=1&b=2", "email": "mailto:hello@example.test"})
+        self.assertEqual(len(rels), 2)
+        for label, property_name in (("Bold text", "b"), ("italic", "i"), ("strike", "strike"), ("inline code", "rStyle")):
+            run = next(run for run in document.findall(".//w:r", NS) if shown(run) == label)
+            prop = run.find(f"w:rPr/w:{property_name}", NS)
+            self.assertIsNotNone(prop)
+            if property_name == "rStyle":
+                self.assertEqual(prop.get(W + "val"), "Code")
+        self.assertIn("città 🙌", shown(document))
+        code = paragraphs['    print("code")    return']
+        self.assertEqual(code.find("w:r/w:t", NS).get("{" + NS["xml"] + "}space"), "preserve")
+        self.assertIsNotNone(code.find(".//w:br", NS))
+        for path in (".//w:br", ".//w:pPr/w:pBdr/w:bottom"):
+            self.assertIsNotNone(document.find(path, NS))
+        header, row = document.findall(".//w:tbl/w:tr", NS)
+        self.assertIsNotNone(header.find("w:trPr/w:tblHeader", NS))
+        self.assertEqual([shown(cell) for cell in row.findall("w:tc", NS)], ["Table cell", "42", "Great"])
+        self.assertEqual(len(header.findall(".//w:rPr/w:b", NS)), 3)
+        self.assertEqual([jc.get(W + "val") for jc in row.findall(".//w:jc", NS)], ["right", "center"])
+        self.assertIsNotNone(document.find(".//w:tblPr/w:tblBorders", NS))
+
+    def test_other_html_keeps_its_text(self):
+        rendered = '<p><unknown><u>underlined</u></unknown> <img alt="picture &amp; text"> <a href="file:///foo">file</a></p>'
+        with mock.patch.object(docexport, "markdown", return_value=rendered):
+            data = docexport.docx("", "")
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            document = ET.fromstring(archive.read("word/document.xml"))
+        self.assertEqual("".join(document.itertext()), "underlined [picture & text] file")
+        self.assertIsNotNone(document.find(".//w:rPr/w:u", NS))
+        self.assertIsNone(document.find(".//w:hyperlink", NS))
+
+
+class DocExportRouteTest(test_app_api.AppTest):
+    def setUp(self):
+        super().setUp()
+        self.path = "reports/Export sample.md"
+        target = self.inst / "wisp" / "notes" / "docs" / self.path
+        target.parent.mkdir()
+        target.write_text(MARKDOWN, encoding="utf-8")
+        conversion = mock.patch.object(docexport, "docx", return_value=DOCX_BYTES)
+        self.convert = conversion.start()
+        self.addCleanup(conversion.stop)
+
+    def test_word_download_and_document_errors(self):
+        url = "/app/v1/docs/wisp/word"
+        r = self.api(url + "?path=reports/Export%20sample.md")
+        self.assertEqual((r.status, r.body), (200, DOCX_BYTES))
+        self.assertEqual(r.headers["Content-Type"],
+                         "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        self.assertEqual(r.headers["Content-Disposition"],
+                         'attachment; filename="Export sample.docx"; filename*=UTF-8\'\'Export%20sample.docx')
+        self.error(self.api(url + "?path=gone.md"), 404, "not_found")
+        self.error(self.api(url), 400, "bad_request")
+        self.error(self.api(url + "?path=../outside.md"), 409, "refused")
+        with mock.patch.object(docs, "MAX_BYTES", 1):
+            self.error(self.api(url + "?path=reports/Export%20sample.md"), 409, "too_big")
+        self.convert.assert_called_once_with(MARKDOWN, "Export sample")
+
+    def test_word_filename_escaping(self):
+        cookie = self.paired()
+        # Exercise the header with names outside the current document-name allowlist.
+        for title, fallback, encoded in (('A "quote" \\ slash', "A _quote_ _ slash", "A%20%22quote%22%20%5C%20slash"),
+                                         ("Città 🙌", "Citt_ _", "Citt%C3%A0%20%F0%9F%99%8C")):
+            with self.subTest(title=title), mock.patch.object(docs, "NAME", re.compile(r".+")):
+                filename = title + ".md"
+                (self.inst / "wisp" / "notes" / "docs" / filename).write_text(MARKDOWN, encoding="utf-8")
+                path = "/docs/wisp/word?path=" + urllib.parse.quote(filename, safe="")
+                expected = f'attachment; filename="{fallback}.docx"; ' + "filename*=UTF-8''" + encoded + ".docx"
+                for response in (self.api("/app/v1" + path), self.req(path, cookie=cookie)):
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.headers["Content-Disposition"], expected)
+
+    def test_google_accounts_and_export(self):
+        url = "/app/v1/docs/wisp/google"
+        account = {"scope": google.DRIVE_FILE, "address": "test@example.test"}
+        with mock.patch.object(google, "accounts", return_value={"work": account}), \
+                mock.patch.object(gdocs, "export", return_value={"id": "test-file", "url": GOOGLE_URL}) as export:
+            self.assertEqual(self.get(url), {"accounts": [
+                {"alias": "work", "email": "test@example.test", "ready": True, "why": ""}]})
+            self.assertEqual(self.get(url, method="POST", data={"path": self.path, "account": "work"}),
+                             {"url": GOOGLE_URL})
+        self.convert.assert_called_once_with(MARKDOWN, "Export sample")
+        export.assert_called_once_with("work", "Export sample", DOCX_BYTES)
+
+    def test_google_export_errors(self):
+        url = "/app/v1/docs/wisp/google"
+        self.error(self.api(url, "POST", {"path": self.path, "account": []}), 400, "bad_request")
+        self.error(self.api(url, "POST", {"path": "gone.md", "account": "work"}), 404, "not_found")
+        for failure, status, code in ((google.AccountError("missing grant"), 409, "refused"),
+                                      (google.ApiError(503, "failed"), 502, "google"),
+                                      (ValueError("Invalid Google account alias."), 400, "bad_request")):
+            with self.subTest(code=code), mock.patch.object(gdocs, "export", side_effect=failure):
+                self.error(self.api(url, "POST", {"path": self.path, "account": "work"}), status, code)
+
+    def test_web_exports_use_pairing_and_google_post_checks_csrf(self):
+        cookie = self.paired()
+        word = self.req("/docs/wisp/word?path=reports/Export%20sample.md", cookie=cookie)
+        self.assertEqual((word.status, word.body), (200, DOCX_BYTES))
+        url = "/docs/wisp/google"
+        body = json.dumps({"path": self.path, "account": "work"}).encode()
+        headers = {"sec-fetch-site": "same-origin", "content-type": "application/json"}
+        with mock.patch.object(google, "accounts", return_value={}), \
+                mock.patch.object(gdocs, "export", return_value={"url": GOOGLE_URL}) as export:
+            self.assertEqual(json.loads(self.req(url, cookie=cookie).body), {"accounts": []})
+            self.assertEqual(self.req(url, "POST", cookie=cookie, body=body, headers=headers).status, 403)
+            headers["x-csrf-token"] = self.csrf(cookie)
+            self.assertEqual(self.req(url, "POST", cookie=cookie, body=body,
+                                      headers={**headers, "sec-fetch-site": "cross-site"}).status, 403)
+            export.assert_not_called()
+            response = self.req(url, "POST", cookie=cookie, body=body, headers=headers)
+            self.assertEqual((response.status, json.loads(response.body)), (200, {"url": GOOGLE_URL}))
+            export.assert_called_once_with("work", "Export sample", DOCX_BYTES)
+
+
+class GoogleDocsUploadTest(unittest.TestCase):
+    def test_upload_imports_docx_as_a_google_document(self):
+        with mock.patch.object(google, "account", return_value={"scope": google.DRIVE_FILE}), \
+                mock.patch.object(core, "secrets_env", return_value={}), \
+                mock.patch.object(google.Account, "upload", return_value={"id": "test-file"}) as upload:
+            result = gdocs.export("work", "Export sample", DOCX_BYTES)
+        self.assertEqual(result, {"id": "test-file", "url": GOOGLE_URL})
+        upload.assert_called_once()
+        method, url, body, content_type = upload.call_args.args
+        self.assertEqual((method, url), ("POST", google.DRIVE_CREATE))
+        self.assertEqual(upload.call_args.kwargs, {"uploadType": "multipart", "fields": "id"})
+        self.assertTrue(content_type.startswith("multipart/related; boundary="))
+        self.assertIn(b'{"name": "Export sample", "mimeType": "application/vnd.google-apps.document"}', body)
+        self.assertIn(f"Content-Type: {docexport.DOCX}\r\n\r\n".encode() + DOCX_BYTES, body)
