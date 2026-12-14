@@ -1069,7 +1069,7 @@ made by the day's first call and returned again for the rest of the day. Respons
 begins with a delivery tag, `[done]` (it did it; one line to show), `[voice]` (one or two sentences to speak) or
 `[note]` (to read later). The tag is stripped from the recorded answer and from the reply shown while it streams, and
 kept as the assistant item's `delivery`; the stream's own text keeps it, for the Mac app to read. An answer with no
-tag is a `note`. The warm conversation of a Co-work thread stays up `SHAFT_COWORK_SESSION_IDLE_S` (1800) between
+tag is a `note`, a bare tag a `done`. Only spoken messages get the tag: a typed message in the thread is answered as anywhere else. Messages queued while a reply runs become one user turn whose item lists each message's id in `mids`. The warm conversation of a Co-work thread stays up `SHAFT_COWORK_SESSION_IDLE_S` (1800) between
 requests.
 
 ### 7.8 `POST /app/v1/chat/<n>/rename`
