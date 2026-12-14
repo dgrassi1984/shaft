@@ -98,6 +98,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_VOICE_SESSION_IDLE_S` | `300` | seconds a voice conversation keeps its instance's process up between spoken turns (its model session and memory stay warm); 0: none, every spoken turn starts its own process | [api.py](../supervisor/api.py) |
 | `SHAFT_COWORK_SESSION_IDLE_S` | `1800` | seconds a Co-work conversation (the Mac's always-listening mode) keeps its instance's process up between requests, which come minutes apart; capped by SHAFT_IDLE_MINUTES | [api.py](../supervisor/api.py) |
 | `SHAFT_DICTATION_TIMEOUT_S` | `60` | seconds a dictated clip may take to be transcribed again on this Mac (the first one loads the model) before the app keeps its own text | [dictation.py](../supervisor/dictation.py) |
+| `SHAFT_PARALLEL_REPLIES` | `2` | replies one instance writes at once, each in its own thread (a conversation or a chat thread); replies in the same thread always wait for each other. 1: one reply at a time, as before | [api.py](../supervisor/api.py) |
 | `SHAFT_API_HTTPS_PORT` | `8443` | the API's https port on the tailnet (tailscale serve) | [api.py](../supervisor/api.py) |
 | `SHAFT_PAUSE_ALERT_HOURS` | `3` | hours an operator pause may last before an alert; 0 = off. Read by CLI runs and web. | [core.py](../supervisor/core.py) |
 | `SHAFT_BATTERY_VERSION` | `v1` | the battery item set in use (.supervisor/battery/items/<version>) | [battery.py](../supervisor/battery.py) |
