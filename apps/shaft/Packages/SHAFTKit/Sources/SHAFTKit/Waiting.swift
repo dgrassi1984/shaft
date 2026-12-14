@@ -70,6 +70,25 @@ public struct WaitingCounts: Codable, Sendable, Equatable {
     }
 }
 
+/// What `POST /app/v1/waiting/ignore` sends: some questions by key, or every question older than a number of days.
+public struct WaitingIgnoreRequest: Encodable, Sendable, Equatable {
+    public var questions: [String]?
+    public var olderThanDays: Int?
+
+    public static func questions(_ keys: [String]) -> WaitingIgnoreRequest { .init(questions: keys, olderThanDays: nil) }
+    public static func olderThan(days: Int) -> WaitingIgnoreRequest { .init(questions: nil, olderThanDays: days) }
+}
+
+public struct WaitingIgnoreResponse: Decodable, Sendable, Equatable {
+    public let ignored: Int
+    public let skipped: [String]
+
+    public init(ignored: Int, skipped: [String]) {
+        self.ignored = ignored
+        self.skipped = skipped
+    }
+}
+
 /// A question the Waiting for you list asked to show: the chat opens on it, then scrolls to it.
 public struct QuestionFocus: Hashable, Sendable {
     public let chat: ChatTarget
@@ -102,6 +121,26 @@ public final class WaitingStore {
 
     /// Kinds a newer server added: shown together, last.
     public var otherItems: [WaitingItem] { items.filter { $0.knownKind == nil } }
+
+    /// Ignore questions (the row's Ignore, the toolbar's Ignore Older): the server archives them as a dismissal, and
+    /// they leave the list and the chat's open questions. The rows go at once; a refusal reloads the list and says so.
+    @discardableResult
+    public func ignore(_ request: WaitingIgnoreRequest) async -> Bool {
+        if let keys = request.questions {
+            items.removeAll { $0.knownKind == .question && keys.contains($0.itemID) }
+        }
+        generation += 1            // a read started before this must not bring the rows back
+        etag = nil
+        do {
+            _ = try await client.ignoreWaiting(request)
+            await refresh()
+            return true
+        } catch {
+            await refresh()
+            self.error = APIError.from(error)?.message ?? "Could not ignore: \(error.localizedDescription)"
+            return false
+        }
+    }
 
     public func refresh() async {
         generation += 1

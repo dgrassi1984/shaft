@@ -58,6 +58,10 @@ private struct CalendarAgendaScreen: View {
     let joinAndRecord: (URL) async throws -> Void
     let recording: Bool
     @Environment(InstancesStore.self) private var instances
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+    @AppStorage(CalendarViewMode.storageKey) private var storedView = ""
     @State private var date = CalendarDate.calendar.startOfDay(for: .now)
     @State private var pickingDate = false
     @State private var access = false
@@ -65,30 +69,57 @@ private struct CalendarAgendaScreen: View {
     @State private var detail: CalendarEvent?
     #endif
 
-    private var window: AgendaWindow { AgendaWindow(start: CalendarDate.calendar.startOfDay(for: date)) }
+    private var isCompact: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private var mode: CalendarViewMode {
+        CalendarViewMode.resolve(stored: storedView, compactWidth: isCompact)
+    }
+
+    private var modeBinding: Binding<CalendarViewMode> {
+        Binding(get: { mode }, set: { storedView = $0.rawValue })
+    }
+
+    private var window: AgendaWindow {
+        switch mode {
+        case .agenda: AgendaWindow.agenda(from: date)
+        case .week: AgendaWindow.week(containing: date)
+        }
+    }
+
+    private var actions: CalendarActions {
+        CalendarActions(
+            store: store,
+            instances: instances,
+            openThread: openThread,
+            openMeeting: openMeeting,
+            joinAndRecord: joinAndRecord,
+            recording: recording
+        )
+    }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: Design.Space.s12, pinnedViews: [.sectionHeaders]) {
-                    header.id("calendar-header")
-                    if let error = store.loadError {
-                        banner(error.message)
-                    }
-                    if let listing = store.listing, store.loadedWindow == window {
-                        agenda(listing)
-                    } else if store.loadError == nil {
-                        ProgressView().frame(maxWidth: .infinity)
-                    }
-                }
-                .frame(maxWidth: 680, alignment: .leading)
-                .padding(Design.Space.gutter)
+        VStack(spacing: 0) {
+            header
+                .frame(maxWidth: mode == .agenda ? 680 : .infinity, alignment: .leading)
+                .padding(.horizontal, Design.Space.gutter)
+                .padding(.vertical, Design.Space.s12)
                 .frame(maxWidth: .infinity)
+            Divider()
+            if let error = store.loadError {
+                CalendarProblemBanner(message: error.message)
+                    .frame(maxWidth: mode == .agenda ? 680 : .infinity, alignment: .leading)
+                    .padding(.horizontal, Design.Space.gutter)
+                    .padding(.top, Design.Space.s12)
             }
-            .onChange(of: window) { proxy.scrollTo("calendar-header", anchor: .top) }
+            content
         }
         .task(id: window) { await store.refresh(window) }
-        .refreshable { await store.refresh(window) }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -107,7 +138,7 @@ private struct CalendarAgendaScreen: View {
         .sheet(item: $detail) { event in
             NavigationStack {
                 ScrollView {
-                    eventSummary(event, expanded: true)
+                    CalendarEventSummary(event: event, expanded: true, actions: actions)
                         .padding(Design.Space.gutter)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -144,22 +175,75 @@ private struct CalendarAgendaScreen: View {
         }
     }
 
+    @ViewBuilder
+    private var content: some View {
+        switch mode {
+        case .agenda:
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: Design.Space.s12, pinnedViews: [.sectionHeaders]) {
+                        Color.clear.frame(height: 0).id("calendar-agenda-top")
+                        if let listing = store.listing, store.loadedWindow == window {
+                            agenda(listing)
+                        } else if store.loadError == nil {
+                            ProgressView().frame(maxWidth: .infinity)
+                        }
+                    }
+                    .frame(maxWidth: 680, alignment: .leading)
+                    .padding(Design.Space.gutter)
+                    .frame(maxWidth: .infinity)
+                }
+                .refreshable { await store.refresh(window) }
+                .onChange(of: window) { proxy.scrollTo("calendar-agenda-top", anchor: .top) }
+            }
+
+        case .week:
+            if let listing = store.listing, store.loadedWindow == window {
+                CalendarWeekView(listing: listing, selectedDate: date, actions: actions) {
+                    access = true
+                }
+            } else if store.loadError == nil {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: Design.Space.s8) {
-            Text("Calendar for \(store.instance)")
-                .font(.headline)
-                .foregroundStyle(Color.textPrimary)
+        let step = mode == .week ? 7 : 14
+        let prevLabel = mode == .week ? "Previous Week" : "Previous Two Weeks"
+        let nextLabel = mode == .week ? "Next Week" : "Next Two Weeks"
+
+        return VStack(alignment: .leading, spacing: Design.Space.s8) {
+            HStack(spacing: Design.Space.s12) {
+                Text("Calendar for \(store.instance)")
+                    .font(.headline)
+                    .foregroundStyle(Color.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: Design.Space.s8)
+                Picker("Calendar View", selection: modeBinding) {
+                    ForEach(CalendarViewMode.allCases) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
             HStack(spacing: Design.Space.s8) {
-                Button { move(-14) } label: { Label("Previous Two Weeks", systemImage: "chevron.left").labelStyle(.iconOnly) }
-                Button { move(14) } label: { Label("Next Two Weeks", systemImage: "chevron.right").labelStyle(.iconOnly) }
+                Button { move(-step) } label: { Label(prevLabel, systemImage: "chevron.left").labelStyle(.iconOnly) }
+                Button { move(step) } label: { Label(nextLabel, systemImage: "chevron.right").labelStyle(.iconOnly) }
                 Button {
                     pickingDate = true
                 } label: {
-                    Label(date.formatted(.dateTime.month(.abbreviated).day().year()), systemImage: "calendar")
+                    Label(dateButtonLabel, systemImage: "calendar")
+                        .lineLimit(1)
                 }
-                .accessibilityHint("Choose the first day of the agenda")
+                .accessibilityHint(mode == .week ? "Choose a date in the week" : "Choose the first day of the agenda")
                 .popover(isPresented: $pickingDate) {
-                    DatePicker("First day", selection: $date, displayedComponents: .date)
+                    DatePicker(mode == .week ? "Date" : "First day", selection: $date, displayedComponents: .date)
                         .labelsHidden()
                         .datePickerStyle(.graphical)
                         .padding(Design.Space.s16)
@@ -172,20 +256,27 @@ private struct CalendarAgendaScreen: View {
         }
     }
 
+    private var dateButtonLabel: String {
+        switch mode {
+        case .agenda:
+            return date.formatted(.dateTime.month(.abbreviated).day().year())
+        case .week:
+            let start = window.start
+            let end = window.end
+            if start < end {
+                return (start..<end).formatted(.interval.month(.abbreviated).day().year())
+            }
+            return start.formatted(.dateTime.month(.abbreviated).day().year())
+        }
+    }
+
     @ViewBuilder
     private func agenda(_ listing: CalendarListing) -> some View {
         ForEach(listing.problems, id: \.account) { problem in
-            banner("\(problem.account) · \(problem.message)")
+            CalendarProblemBanner(message: "\(problem.account) · \(problem.message)")
         }
         if listing.accounts == 0 {
-            ContentUnavailableView {
-                Label("No Google Account Connected", systemImage: "calendar")
-            } description: {
-                Text("Connect a Google account in the instance’s Access settings.")
-            } actions: {
-                Button("Open Access Settings") { access = true }
-                    .buttonStyle(.borderedProminent)
-            }
+            CalendarNoAccountView { access = true }
         }
         let days = window.days(in: listing)
         if days.isEmpty && listing.accounts > 0 {
@@ -212,26 +303,17 @@ private struct CalendarAgendaScreen: View {
         }
     }
 
-    private func banner(_ message: String) -> some View {
-        Label(message, systemImage: "exclamationmark.triangle")
-            .font(.footnote)
-            .foregroundStyle(Color.warning)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Design.Space.s12)
-            .background(Color.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: Design.Radius.card))
-    }
-
     private func eventRow(_ event: CalendarEvent) -> some View {
         HStack(alignment: .top, spacing: Design.Space.s12) {
             #if os(iOS)
-            Button { detail = event } label: { eventSummary(event) }
+            Button { detail = event } label: { CalendarEventSummary(event: event, actions: actions) }
                 .buttonStyle(.plain)
                 .accessibilityHint("Shows event details")
             #else
-            eventSummary(event)
+            CalendarEventSummary(event: event, actions: actions)
             #endif
             Menu {
-                actions(event)
+                actions.eventMenu(event)
             } label: {
                 Label("Event Actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
             }
@@ -242,16 +324,152 @@ private struct CalendarAgendaScreen: View {
         }
         .padding(Design.Space.s12)
         .background(Color.elevated, in: RoundedRectangle(cornerRadius: Design.Radius.card))
-        .contextMenu { actions(event) }
+        .contextMenu { actions.eventMenu(event) }
     }
 
-    private func eventSummary(_ event: CalendarEvent, expanded: Bool = false) -> some View {
+    private func proposalRow(_ proposal: CalendarProposal) -> some View {
+        let card = RoundedRectangle(cornerRadius: Design.Radius.card)
+        return CalendarProposalContent(proposal: proposal, actions: actions)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Design.Space.s12)
+            .background(Color.elevated, in: card)
+            .overlay {
+                card.strokeBorder(Color.textTertiary, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    .allowsHitTesting(false)
+            }
+            .contextMenu { actions.proposalMenu(proposal) }
+    }
+
+    private func move(_ days: Int) {
+        date = CalendarDate.calendar.date(byAdding: .day, value: days, to: date) ?? date
+    }
+}
+
+@MainActor
+struct CalendarActions {
+    let store: CalendarStore
+    let instances: InstancesStore
+    let openThread: (ChatSelection) -> Void
+    let openMeeting: (String) -> Void
+    let joinAndRecord: (URL) async throws -> Void
+    let recording: Bool
+
+    func eventColor(_ hex: String) -> Color {
+        Color(hexRGB: hex) ?? .brand
+    }
+
+    @ViewBuilder
+    func eventMenu(_ event: CalendarEvent, onTrigger: (() -> Void)? = nil) -> some View {
+        Button(event.threadId == nil ? "Open Thread" : "Go to Thread", systemImage: "bubble.left") {
+            onTrigger?()
+            run {
+                if let id = event.threadId {
+                    try await showThread(id)
+                } else {
+                    let answer = try await store.thread(for: event, prepare: false)
+                    try await showThread(answer.threadId)
+                }
+            }
+        }
+        .disabled(store.working)
+        Button("Prepare Now", systemImage: "sparkles") {
+            onTrigger?()
+            run {
+                let answer = try await store.thread(for: event, prepare: true)
+                store.notice = answer.prepared ? "Preparation requested in the event thread." : "Preparation was skipped."
+                await store.refreshCurrent()
+            }
+        }
+        .disabled(store.working)
+        if let url = event.joinUrl, CalendarDate.parse(event.end, allDay: event.allDay).map({ $0 > .now }) == true {
+            Button("Join & Record", systemImage: "record.circle") {
+                onTrigger?()
+                run { try await joinAndRecord(url) }
+            }
+            .disabled(store.working || recording)
+        }
+        if let id = event.meetingId {
+            Button("Transcript", systemImage: "doc.text") {
+                onTrigger?()
+                openMeeting(id)
+            }
+        }
+        if event.recurring {
+            Button(event.muted ? "Unmute Series" : "Mute Series", systemImage: event.muted ? "bell" : "bell.slash") {
+                onTrigger?()
+                run {
+                    try await store.mute(event)
+                    await store.refreshCurrent()
+                }
+            }
+            .disabled(store.working)
+        }
+    }
+
+    @ViewBuilder
+    func proposalMenu(_ proposal: CalendarProposal, onTrigger: (() -> Void)? = nil) -> some View {
+        Button("Approve", systemImage: "checkmark") {
+            onTrigger?()
+            decide(proposal, .approve)
+        }
+        .disabled(store.working)
+        Button("Decline", systemImage: "xmark", role: .destructive) {
+            onTrigger?()
+            decide(proposal, .decline)
+        }
+        .disabled(store.working)
+    }
+
+    func decide(_ proposal: CalendarProposal, _ decision: Approval.Decision) {
+        run {
+            let answer = try await store.decide(proposal, decision)
+            await store.refreshCurrent()
+            if answer.state == .failed {
+                store.actionMessage = answer.result.isEmpty ? "The calendar change could not be submitted." : answer.result
+            }
+        }
+    }
+
+    private func showThread(_ id: String) async throws {
+        let selection = ChatSelection(store.instance, .thread(id))
+        if instances.resolve(selection).isEarlier {
+            await instances.refreshThreads(selection.instance)
+            if let error = instances.threadsError[selection.instance] { throw error }
+        }
+        openThread(selection)
+    }
+
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !store.working else { return }
+        store.working = true
+        store.actionFix = nil
+        store.notice = nil
+        Task {
+            defer { store.working = false }
+            do {
+                try await action()
+            } catch {
+                if let api = APIError.from(error) {
+                    store.actionMessage = api.message
+                    if case .server(_, let error) = api { store.actionFix = error.fix }
+                }
+            }
+        }
+    }
+}
+
+struct CalendarEventSummary: View {
+    let event: CalendarEvent
+    var expanded: Bool = false
+    let actions: CalendarActions
+
+    var body: some View {
         let ended = CalendarDate.parse(event.end, allDay: event.allDay).map { $0 <= .now } ?? false
         let people = expanded ? event.people[...] : event.people.prefix(3)
         let more = event.people.count - people.count
-        return HStack(alignment: .top, spacing: Design.Space.s8) {
+        HStack(alignment: .top, spacing: Design.Space.s8) {
             Circle()
-                .fill(eventColor(event.color))
+                .fill(actions.eventColor(event.color))
                 .frame(width: 8, height: 8)
                 .padding(.top, 5)
                 .accessibilityHidden(true)
@@ -292,114 +510,62 @@ private struct CalendarAgendaScreen: View {
         .opacity(event.response == "declined" ? 0.6 : 1)
         .accessibilityElement(children: .combine)
     }
+}
 
-    private func eventColor(_ hex: String) -> Color {
-        Color(hexRGB: hex) ?? .brand
-    }
+struct CalendarProposalContent: View {
+    let proposal: CalendarProposal
+    let actions: CalendarActions
+    var onTrigger: (() -> Void)? = nil
 
-    @ViewBuilder
-    private func actions(_ event: CalendarEvent) -> some View {
-        Button(event.threadId == nil ? "Open Thread" : "Go to Thread", systemImage: "bubble.left") {
-            run {
-                if let id = event.threadId {
-                    try await showThread(id)
-                } else {
-                    let answer = try await store.thread(for: event, prepare: false)
-                    try await showThread(answer.threadId)
-                }
-            }
-        }
-        .disabled(store.working)
-        Button("Prepare Now", systemImage: "sparkles") {
-            run {
-                let answer = try await store.thread(for: event, prepare: true)
-                store.notice = answer.prepared ? "Preparation requested in the event thread." : "Preparation was skipped."
-                await store.refreshCurrent()
-            }
-        }
-        .disabled(store.working)
-        if let url = event.joinUrl, CalendarDate.parse(event.end, allDay: event.allDay).map({ $0 > .now }) == true {
-            Button("Join & Record", systemImage: "record.circle") { run { try await joinAndRecord(url) } }
-                .disabled(store.working || recording)
-        }
-        if let id = event.meetingId {
-            Button("Transcript", systemImage: "doc.text") { openMeeting(id) }
-        }
-        if event.recurring {
-            Button(event.muted ? "Unmute Series" : "Mute Series", systemImage: event.muted ? "bell" : "bell.slash") {
-                run {
-                    try await store.mute(event)
-                    await store.refreshCurrent()
-                }
-            }
-            .disabled(store.working)
-        }
-    }
-
-    private func proposalRow(_ proposal: CalendarProposal) -> some View {
-        let card = RoundedRectangle(cornerRadius: Design.Radius.card)
-        return VStack(alignment: .leading, spacing: Design.Space.s4) {
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
             Text(AgendaItem.proposal(proposal).timeLabel).font(.caption.monospacedDigit())
             Text(proposal.headline).font(.subheadline.weight(.semibold)).foregroundStyle(Color.textPrimary)
             Text(proposal.title)
             Text("\(proposal.instance) · \(proposal.calendar)").font(.caption)
             HStack {
-                Button("Approve") { decide(proposal, .approve) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.brand)
-                Button("Decline", role: .destructive) { decide(proposal, .decline) }
-                    .buttonStyle(.bordered)
+                Button("Approve") {
+                    onTrigger?()
+                    actions.decide(proposal, .approve)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.brand)
+                Button("Decline", role: .destructive) {
+                    onTrigger?()
+                    actions.decide(proposal, .decline)
+                }
+                .buttonStyle(.bordered)
             }
-            .disabled(store.working)
+            .disabled(actions.store.working)
         }
         .foregroundStyle(Color.textSecondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Design.Space.s12)
-        .background(Color.elevated, in: card)
-        .overlay {
-            card.strokeBorder(Color.textTertiary, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                .allowsHitTesting(false)
-        }
     }
+}
 
-    private func decide(_ proposal: CalendarProposal, _ decision: Approval.Decision) {
-        run {
-            let answer = try await store.decide(proposal, decision)
-            await store.refreshCurrent()
-            if answer.state == .failed {
-                store.actionMessage = answer.result.isEmpty ? "The calendar change could not be submitted." : answer.result
-            }
-        }
+struct CalendarProblemBanner: View {
+    let message: String
+
+    var body: some View {
+        Label(message, systemImage: "exclamationmark.triangle")
+            .font(.footnote)
+            .foregroundStyle(Color.warning)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Design.Space.s12)
+            .background(Color.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: Design.Radius.card))
     }
+}
 
-    private func move(_ days: Int) {
-        date = CalendarDate.calendar.date(byAdding: .day, value: days, to: date) ?? date
-    }
+struct CalendarNoAccountView: View {
+    let openAccess: () -> Void
 
-    private func showThread(_ id: String) async throws {
-        let selection = ChatSelection(store.instance, .thread(id))
-        if instances.resolve(selection).isEarlier {
-            await instances.refreshThreads(selection.instance)
-            if let error = instances.threadsError[selection.instance] { throw error }
-        }
-        openThread(selection)
-    }
-
-    private func run(_ action: @escaping @MainActor () async throws -> Void) {
-        guard !store.working else { return }
-        store.working = true
-        store.actionFix = nil
-        store.notice = nil
-        Task {
-            defer { store.working = false }
-            do {
-                try await action()
-            } catch {
-                if let api = APIError.from(error) {
-                    store.actionMessage = api.message
-                    if case .server(_, let error) = api { store.actionFix = error.fix }
-                }
-            }
+    var body: some View {
+        ContentUnavailableView {
+            Label("No Google Account Connected", systemImage: "calendar")
+        } description: {
+            Text("Connect a Google account in the instance’s Access settings.")
+        } actions: {
+            Button("Open Access Settings", action: openAccess)
+                .buttonStyle(.borderedProminent)
         }
     }
 }

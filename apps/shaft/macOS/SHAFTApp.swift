@@ -103,17 +103,7 @@ struct SHAFTApp: App {
             Divider()
             CoworkMenuItems(session: delegate.cowork, open: delegate.openCoworkThread)
         } label: {
-            if delegate.cowork.showsBadge, !delegate.meetings.isRecording {
-                Label {
-                    Text(Image(systemName: "ear"))
-                } icon: {
-                    Image(systemName: "waveform.circle")
-                }
-                .labelStyle(.titleAndIcon)
-                .accessibilityLabel("SHAFT meetings and Co-work")
-            } else {
-                MeetingMenuLabel(recorder: delegate.meetings)
-            }
+            MeetingMenuLabel(recorder: delegate.meetings, coworkListening: delegate.cowork.showsBadge)
         }
 
         Settings {
