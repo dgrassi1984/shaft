@@ -7,11 +7,13 @@ import multiprocessing
 import os
 import shutil
 import tempfile
+import threading
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from supervisor import core, doc_comments as comments, docs
+from supervisor import broker, core, doc_comments as comments, docs
 
 
 class CommentsTest(unittest.TestCase):
@@ -45,6 +47,94 @@ class CommentsTest(unittest.TestCase):
 
     def doc(self, text):
         (self.root / "notes/docs/plan.md").write_text(text)
+
+    def test_operator_suggestions_validate_the_entire_batch(self):
+        self.doc("Alpha beta beta")
+        _, sha = docs.read("wisp", "plan.md")
+        valid = {"old": "Alpha", "new": "New"}
+        cases = [
+            (sha, [valid, {**valid, "old": "missing"}], "exactly once"),
+            (sha, [{**valid, "old": "beta"}], "exactly once"),
+            ("stale", [valid], "the document changed: reload"),
+            (sha, [], "1 to 50"),
+            (sha, [valid] * 51, "1 to 50"),
+            (sha, [{**valid, "old": " "}], "empty"),
+            (sha, [{**valid, "new": "Alpha"}], "same"),
+            (sha, [{**valid, "new": "x" * (comments.MAX_TEXT + 1)}], "at most"),
+            (sha, [{**valid, "anchor": {"exact": "Alpha"}}], "anchor prefix"),
+        ]
+        for expected_sha, items, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(comments.Refused, message):
+                    comments.add_suggestions("wisp", "plan.md", expected_sha, items)
+                self.assertEqual(comments.threads("wisp"), [])
+
+    def test_operator_suggestions_are_unsent_threads_and_appear_as_fences(self):
+        self.doc("Alpha\nBeta")
+        _, sha = docs.read("wisp", "plan.md")
+        anchor = {"exact": "Alpha", "prefix": "", "suffix": "\nBeta", "start": 0}
+        ids = comments.add_suggestions("wisp", "notes/docs/plan.md", sha, [
+            {"old": "Alpha", "new": "```New", "anchor": anchor},
+            {"old": "Beta", "new": "", "anchor": None},
+        ])
+        self.assertEqual(ids, ["c1", "c2"])
+        first, second = comments.threads("wisp", "plan.md")
+        self.assertEqual((first["sha"], first["anchor"], second["anchor"]), (sha, anchor, None))
+        [post] = first["posts"]
+        self.assertEqual((post["by"], post["text"]), ("operator", "Suggested edit"))
+        self.assertFalse(comments.delivered(post))
+        self.assertEqual(post["suggestions"], [{"old": "Alpha", "new": "```New", "state": "open"}])
+        self.assertIn("plan.md (c1, c2)", comments.waiting("wisp"))
+        comments.sync_copy("wisp", "plan.md")
+        fence = "````suggestion\n<<<<<<<\nAlpha\n=======\n```New\n>>>>>>>\n````"
+        self.assertIn(fence, (self.root / "notes/comments/plan.md").read_text())
+        self.assertIn(fence, comments.block("wisp", "c1", post["pid"]))
+
+    def test_broker_decides_only_open_operator_suggestions_on_its_document(self):
+        self.doc("Alpha\nBeta\nGamma")
+        _, sha = docs.read("wisp", "plan.md")
+        accept, reject = comments.add_suggestions("wisp", "plan.md", sha, [
+            {"old": "Alpha", "new": "First"}, {"old": "Beta", "new": "Second"},
+        ])
+        comments.parse_answer("wisp", '### comment on notes/docs/plan.md: "Gamma"\n'
+                              '```suggestion\n<<<<<<<\nGamma\n=======\nThird\n>>>>>>>\n```', [])
+        own = next(t["id"] for t in comments.threads("wisp") if t["by"] == "wisp")
+        (self.root / "notes/docs/other.md").write_text("Alpha")
+        b = broker.Broker("wisp", self.base, {}, self.base / "broker.log", root=self.root)
+        args = {"doc": "plan.md", "thread": accept, "n": 0, "decision": "accept"}
+        for update in ({"thread": own}, {"thread": "c99"}, {"doc": "other.md"},
+                       {"doc": "missing.md"}, {"n": 1}, {"n": False}, {"decision": "maybe"}):
+            with self.subTest(update=update):
+                self.assertFalse(b.call("doc_suggestion", {**args, **update})["ok"])
+        self.assertEqual(docs.read("wisp", "plan.md"), ("Alpha\nBeta\nGamma", sha))
+        self.assertEqual(b.call("doc_suggestion", args), {"ok": True, "result": "Accepted."})
+        self.assertFalse(b.call("doc_suggestion", args)["ok"])
+        self.assertEqual(b.call("doc_suggestion", {**args, "thread": reject, "decision": "reject", "note": "Keep Beta"}),
+                         {"ok": True, "result": "Rejected: Keep Beta"})
+        self.assertEqual(docs.read("wisp", "plan.md")[0], "First\nBeta\nGamma")
+        for tid, state, reply in ((accept, "accepted", "Accepted."), (reject, "rejected", "Rejected: Keep Beta")):
+            thread = self.thread(tid)
+            self.assertEqual(thread["state"], "resolved")
+            proposed, outcome = thread["posts"]
+            self.assertTrue(comments.delivered(proposed))
+            self.assertEqual(proposed["suggestions"][0]["state"], state)
+            self.assertEqual((outcome["by"], outcome["text"]), ("wisp", reply))
+        self.assertIn("Rejected: Keep Beta", (self.root / "notes/comments/plan.md").read_text())
+
+    def test_trial_replay_leaves_the_live_suggestion_open(self):
+        self.doc("Alpha")
+        _, sha = docs.read("wisp", "plan.md")
+        [tid] = comments.add_suggestions("wisp", "plan.md", sha, [{"old": "Alpha", "new": "New"}])
+        replay = broker.ReplayBroker("wisp", self.base, {}, self.base / "broker.log",
+                                     state_root=self.base / "replay", start_commit="", as_of=datetime.now(),
+                                     cache={}, cache_lock=threading.Lock(), billed="trial",
+                                     tools_log=self.base / "tools.jsonl")
+        result = replay.call("doc_suggestion", {"doc": "plan.md", "thread": tid, "n": 0, "decision": "accept"})
+        self.assertFalse(result["ok"])
+        self.assertIn("trial replay", result["error"])
+        self.assertEqual(replay.trace[-1]["tool"], "doc_suggestion")
+        self.assertEqual(docs.read("wisp", "plan.md"), ("Alpha", sha))
+        self.assertEqual(self.thread(tid)["posts"][0]["suggestions"][0]["state"], "open")
 
     def test_cli_lists_all_or_one_doc_and_syncs_sent_posts(self):
         self.add(text="First line\nSecond line", doc="plan.md")

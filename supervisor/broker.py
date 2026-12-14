@@ -904,6 +904,16 @@ SPECS["card_artifact"] = _spec(
     "to keep it. Its text becomes notes/artifacts/<id>/index.md, which you then change with write_file, and the card "
     "becomes a link to it.", {"id": S, "conversation": S}, ["id"])
 CARD_TOOLS = ("card_pin", "card_close", "card_list", "card_artifact")
+
+SPECS["doc_suggestion"] = _spec(
+    "doc_suggestion", "Accept or reject an open suggestion by the operator in notes/comments/. "
+    "Accept applies the edit to your document. Either decision leaves a reply on the thread.",
+    {"doc": {"type": "string", "description": "Path of the document under notes/docs/"},
+     "thread": {"type": "string", "description": "Comment thread id (c<n>)"},
+     "n": {"type": "integer", "description": "Zero-based suggestion index in the operator's post"},
+     "decision": {"type": "string", "enum": ["accept", "reject"]},
+     "note": {"type": "string", "description": "Optional explanation for the operator"}},
+    ["doc", "thread", "n", "decision"])
 NEW_THREADS_PER_RUN = 3
 NEW_THREADS_UNANSWERED = 5   # open threads an instance opened that the operator never wrote in: a cycle opens no more
 
@@ -2128,6 +2138,8 @@ class Broker:
         for tool, spec in SPECS.items():
             if tool == "read_thread" and self.as_of is not None:
                 continue
+            if tool == "doc_suggestion" and (self.as_of is not None or tool in getattr(self, "unavailable", {})):
+                continue
             if tool in self.disabled or (tool in MAIL_ALL_TOOLS and not grants) or (tool in CALENDAR_TOOLS and not calendars) \
                     or (tool in DRIVE_TOOLS and not drives) or (tool in GCHAT_TOOLS and not chats) \
                     or (tool in MESSENGER_TOOLS and not messengers) \
@@ -2313,6 +2325,15 @@ class Broker:
                 web_chat.thread_of(self.name, own, writing=writing)
                 return own
         raise pinned_cards.Refused("cards need a web or app chat. Pass a conversation from read_thread when outside a chat.")
+
+    def _doc_suggestion(self, doc: str, thread: str, n: int, decision: str, note: str = "") -> str:
+        from . import doc_comments, docs
+        said = doc_comments.decide_operator_suggestion(self.name, doc, thread, n, decision, note)
+        try:
+            doc_comments.sync_copy(self.name, docs._rel(doc))
+        except (doc_comments.Refused, OSError) as e:
+            self._log(f"{self.name}: could not sync comments after doc_suggestion: {e}")
+        return said
 
     def _card_pin(self, id, title, body, open="", conversation="", reopen=False) -> str:
         from . import pinned_cards
@@ -4843,6 +4864,7 @@ class ReplayBroker(Broker):
         super().__init__(name, project, secrets_env, log_path, max_calls=max_calls, root=state_root, usage_name=billed,
                          share=True)   # it replays the instance's own cycle, which could read the folder
         self.start_commit, self.as_of = start_commit, as_of
+        self.unavailable["doc_suggestion"] = "in a trial replay (historical suggestion decisions are unavailable)"
         self.history_as_of = as_of
         self.cache, self.cache_lock, self.tools_log = cache, cache_lock, tools_log
         self.trace: list[dict] = []          # every tool call, as the supervisor saw it

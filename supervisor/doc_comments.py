@@ -5,8 +5,8 @@ module is involved. The Markdown in notes/comments/ is an explicit, rebuildable 
 or not, so the operator can leave several comments and then ask for a review; of a resolved one, only what was sent.
 Deleting an artifact resolves its open threads and rebuilds their copy without queueing comment notices.
 
-An instance's post on a document can carry suggestions: an exact text of the file and what to put in its place, written in
-a ```suggestion fence. Nothing is written until the operator accepts one; `state` is open, accepted or rejected.
+A post on a document can carry suggestions: exact text from the file and what to put in its place, shown in a
+```suggestion fence. The operator can decide any suggestion. The instance can decide the operator's suggestions.
 
 A post's delivery: `sent` (a chat turn carried it as a message), `turn` (the instance's own answer), `seen` (left unsent
 but answered by the instance from the copy). Any of them freezes it: it can no longer be edited, deleted or sent.
@@ -35,6 +35,10 @@ _locks_lock = threading.Lock()
 
 
 class Refused(Exception):
+    pass
+
+
+class Stale(Refused):
     pass
 
 
@@ -168,6 +172,9 @@ SUGGEST = ("To propose a change to the text for the operator to accept or reject
            "Use a longer fence if the text itself has one. Make the change in the file yourself when they asked for it "
            "to be done; suggest when the wording or the decision is theirs.")
 MAX_SUGGESTIONS = 30               # in one post
+MAX_OPERATOR_SUGGESTIONS = 50     # one thread per suggestion
+OPERATOR_SUGGESTIONS = ("Use doc_suggestion to accept or reject an open suggestion by the operator. "
+                        "Pass the document path, the thread id and n=0 for its first suggestion.")
 _OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*suggestion\s*$")
 
 
@@ -219,6 +226,10 @@ def _suggestion(block: list[str]) -> dict | str:
     if any(l.strip() for l in block[:a] + block[c + 1:]):
         return "the fence holds words outside its marks: write them above it"
     old, new = "\n".join(block[a + 1:b]), "\n".join(block[b + 1:c])
+    return _suggestion_text(old, new)
+
+
+def _suggestion_text(old: str, new: str) -> dict | str:
     if not old.strip():
         return "the text now is empty: to add text, quote the line beside it and repeat it in the new text"
     if old == new:
@@ -226,6 +237,11 @@ def _suggestion(block: list[str]) -> dict | str:
     if len(old) > MAX_TEXT or len(new) > MAX_TEXT:
         return f"at most {MAX_TEXT} characters"
     return {"old": old, "new": new, "state": "open"}
+
+
+def _suggestion_fence(one: dict) -> str:
+    return prompt_text.fenced(f"<<<<<<<\n{one['old']}\n=======\n{one['new']}\n>>>>>>>").replace(
+        "\n", "suggestion\n", 1)
 
 
 def _place(text: str, one: dict) -> tuple[int, int, str] | None:
@@ -286,7 +302,7 @@ def shown_suggestions(post: dict, text: str | None) -> list[dict]:
 
 
 def _chosen(store: dict, doc: str, items: list) -> list[tuple[str, dict, dict]]:
-    """[(thread id, thread, suggestion)] for [{pid, n}], all of them on `doc`."""
+    """[(thread id, post, suggestion)] for [{pid, n}], all of them on `doc`."""
     if not isinstance(items, list) or not items or len(items) > 200:
         raise Refused("name the suggestions: [{pid, n}]")
     out = []
@@ -298,7 +314,7 @@ def _chosen(store: dict, doc: str, items: list) -> list[tuple[str, dict, dict]]:
         if thread["doc"] != doc or not 0 <= item["n"] < len(made):
             raise Refused("no such suggestion")
         if all(made[item["n"]] is not s for _, _, s in out):
-            out.append((tid, thread, made[item["n"]]))
+            out.append((tid, post, made[item["n"]]))
     return out
 
 
@@ -324,6 +340,17 @@ def accepted_text(name: str, doc: str, items: list, text: str) -> str:
     return text
 
 
+def decision_lock(name: str, doc: str):
+    """Serialize decisions from the operator and the broker on the same document."""
+    _path(name)
+    return core.config_lock(core.SUP_DIR / "web" / "suggestions" / name / docs._rel(doc))
+
+
+def _resolve_decided(thread: dict) -> None:
+    if not any(s["state"] == "open" for p in thread["posts"] for s in p.get("suggestions") or []):
+        thread["state"] = "resolved"
+
+
 def decide(name: str, doc: str, items: list, state: str) -> list[str]:
     """Mark these suggestions accepted or rejected, resolve a thread left with none open, and tell the instance with the
     operator's next message. The threads they are in."""
@@ -334,17 +361,16 @@ def decide(name: str, doc: str, items: list, state: str) -> list[str]:
         chosen = _chosen(store, doc, items)
         if any(one["state"] not in ("open", state) for _, _, one in chosen):
             raise Refused("this suggestion was already decided")
-        done: dict[str, list[str]] = {}
-        for tid, _, one in chosen:
+        done: dict[tuple[str, str], list[str]] = {}
+        for tid, post, one in chosen:
             if one["state"] == "open":
                 one["state"] = state
-                done.setdefault(tid, []).append(prompt_text.one_line(one["new"][:200] or one["old"][:200]))
-        for tid, texts in done.items():
-            thread = store["threads"][tid]
-            if not any(s["state"] == "open" for p in thread["posts"] for s in p.get("suggestions") or []):
-                thread["state"] = "resolved"
+                whose = "their own" if post["by"] == "operator" else "your"
+                done.setdefault((tid, whose), []).append(prompt_text.one_line(one["new"][:200] or one["old"][:200]))
+        for (tid, whose), texts in done.items():
+            _resolve_decided(store["threads"][tid])
             said = "it is in the file now" if state == "accepted" else "the file is unchanged"
-            store["notices"].append(f"[The operator {state} your suggestion in {tid} on {where(doc)} ({said}): "
+            store["notices"].append(f"[The operator {state} {whose} suggestion in {tid} on {where(doc)} ({said}): "
                                     + "; ".join(texts) + "]")
         return list(dict.fromkeys(tid for tid, _, _ in chosen))
 
@@ -382,6 +408,88 @@ def add_thread(name: str, pid: str, doc: str, anchor: dict | None, sha: str, tex
             if artifacts.summary(name, ARTIFACT.fullmatch(doc)[1]) is None:      # a page still open elsewhere
                 raise Refused(f"{doc} is not there (any more)")
         return _new(store, pid, doc, anchor, sha, text, by)
+
+
+def add_suggestions(name: str, doc: str, sha: str, items: list, by: str = "operator") -> list[str]:
+    """Create one unsent thread per suggestion after validating the whole batch."""
+    if not isinstance(items, list) or not 1 <= len(items) <= MAX_OPERATOR_SUGGESTIONS:
+        raise Refused(f"send 1 to {MAX_OPERATOR_SUGGESTIONS} suggestions")
+    try:
+        doc = docs._rel(doc)
+        path = docs._path(name, doc)
+        with core.config_lock(path), _store(name, True) as store:
+            text, current_sha = docs.read(name, doc)
+            if sha != current_sha:
+                raise Stale("the document changed: reload")
+            if text is None:
+                raise Refused(f"{where(doc)} is not there (any more)")
+            tids = []
+            for item in items:
+                if not isinstance(item, dict):
+                    raise Refused("invalid suggestion")
+                old, new = item.get("old"), item.get("new")
+                if not isinstance(old, str) or not isinstance(new, str):
+                    raise Refused("suggestion old and new must be strings")
+                one = _suggestion_text(old, new)
+                if isinstance(one, str):
+                    raise Refused(one)
+                if _place(text, one) is None:
+                    raise Refused("the old text must occur exactly once in the document")
+                new.encode("utf-8")
+                anchor = _anchor(item.get("anchor"), doc)
+                tid = _new(store, "p-" + secrets.token_hex(8), doc, anchor, sha, "Suggested edit", by)
+                store["threads"][tid]["posts"][0]["suggestions"] = [one]
+                tids.append(tid)
+            return tids
+    except UnicodeEncodeError:
+        raise Refused("the suggestion cuts a character in half") from None
+    except (docs.Refused, OSError) as e:
+        raise Refused(str(e)) from None
+
+
+def decide_operator_suggestion(name: str, doc: str, tid: str, n: int, decision: str, note: str = "") -> str:
+    """Apply an instance's decision to an open suggestion by the operator."""
+    if decision not in ("accept", "reject"):
+        raise Refused("decision must be accept or reject")
+    if not isinstance(note, str):
+        raise Refused("note must be text")
+    said = decision.capitalize() + "ed" + (f": {note}" if note else ".")
+    _text(said)
+    said.encode("utf-8")
+    doc = docs._rel(doc)
+    path = docs._path(name, doc)
+    with decision_lock(name, doc), core.config_lock(path), _store(name, True) as store:
+        text, _ = docs.read(name, doc)
+        if text is None:
+            raise Refused(f"{where(doc)} is not there (any more)")
+        thread = _thread(store, tid)
+        if thread["doc"] != doc:
+            raise Refused("no such suggestion on this document")
+        # Operator suggestions are each on the first post of their own thread.
+        post = thread["posts"][0]
+        made = post.get("suggestions") or []
+        if post["by"] != "operator" or type(n) is not int or not 0 <= n < len(made):
+            raise Refused("no such operator suggestion")
+        one = made[n]
+        if one["state"] != "open":
+            raise Refused("this suggestion was already decided")
+        if decision == "accept":
+            if (place := _place(text, one)) is None:
+                raise Refused(f"the text the suggestion in {tid} is on has changed")
+            start, end, new = place
+            changed = text[:start] + new + text[end:]
+            if changed != text:
+                data = changed.encode()
+                if len(data) > docs.MAX_BYTES:
+                    raise Refused(f"{where(doc)} would exceed {docs.MAX_BYTES} bytes")
+                core.safe_write_bytes(core.instance_root(name), where(doc), data)
+        one["state"] = decision + "ed"
+        ref = f"suggestion:{tid}"
+        if not delivered(post):
+            post["seen"] = ref
+        thread["posts"].append(_post("p-" + secrets.token_hex(8), said, name, ref))
+        _resolve_decided(thread)
+    return said
 
 
 def reply(name: str, pid: str, thread: str, text: str, by: str) -> str:
@@ -602,6 +710,9 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
     if slide:
         intro += f"\n[{slide}]"
     body = "> " + post["text"] if "\n" not in post["text"] else _quote(post["text"])
+    if post["by"] == "operator" and (suggestions := post.get("suggestions")):
+        body += "\n\n" + "\n\n".join(_suggestion_fence(one) for one in suggestions)
+        return f"{intro}\n{body}\n[{OPERATOR_SUGGESTIONS}]"
     if cycle:
         contract = (f'[Answer it with send_message to the operator, under a line "### {tid}" in your message. Open a '
                     'thread of your own with a line \'### comment on notes/docs/<doc>.md: "exact text from it"\' '
@@ -742,6 +853,9 @@ def _copy(items: list[dict], doc: str) -> str:
                    'reply under a line "### c<n>".')
         if not is_artifact(doc):
             out.append(SUGGEST)
+            if any(p["by"] == "operator" and any(s["state"] == "open" for s in p.get("suggestions") or [])
+                   for t in items for p in t["posts"]):
+                out.append(OPERATOR_SUGGESTIONS)
     for thread in items:
         # Resolved: only what reached the instance; a note left unsent on it is the operator's.
         posts = [p for p in thread["posts"] if thread["state"] == "open" or delivered(p)]
@@ -757,8 +871,7 @@ def _copy(items: list[dict], doc: str) -> str:
             how = post.get("turn") or post.get("sent") or "not sent as a message"
             out.append(f"### {post['by']} · {post['ts']} · {how}\n\n{post['text']}".rstrip())
             for one in post.get("suggestions") or []:
-                out.append(f"Suggestion, {one['state']}:\n\n" + prompt_text.fenced(
-                    f"<<<<<<<\n{one['old']}\n=======\n{one['new']}\n>>>>>>>"))
+                out.append(f"Suggestion, {one['state']}:\n\n" + _suggestion_fence(one))
         for ref in thread["unsectioned"]:
             out.append(f"Answered in the chat, without a section for {thread['id']}: {ref}")
     return "\n\n".join(out) + "\n"

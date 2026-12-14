@@ -1165,7 +1165,7 @@ A post:
 | `sent` | str or null | how it was sent: `"<cid>#<k>"` (a chat turn), `"inbox/<file>"` ("⏾ for its next cycle", file = a message file), `"message:<file>"` ("in a message") |
 | `turn` | str or null | the instance's own post: the chat turn or message that wrote it, same forms |
 | `seen` | str or null | answered from the copy without being sent: the turn that answered it |
-| `suggestions` | list | changes the instance proposes in this post (§10.8), `[]` for none. `text` may then be `""` |
+| `suggestions` | list | changes the post's author proposes (§10.8), `[]` for none. `text` may then be `""` |
 
 - **Errors:** `404 not_found` (not there any more); `409 too_big` (download it: §10.3); `409 refused` (a path that
   is not a document's).
@@ -1268,7 +1268,8 @@ and 20 MB a document.
 
 ### 10.8 Suggestions
 
-A change the instance proposes in a comment post. The document changes only when the operator accepts it.
+A change proposed in a comment post. The operator can decide any suggestion. The instance can decide suggestions by
+the operator using `doc_suggestion`. The document changes when a suggestion is accepted.
 
 | Field | Type | |
 |---|---|---|
@@ -1277,6 +1278,17 @@ A change the instance proposes in a comment post. The document changes only when
 | `old`, `new` | str | the Markdown it replaces, and what it puts there (`""`: it removes the text) |
 | `diff` | list of `[op, text]` | the two by words: `"="` kept, `"-"` only in `old`, `"+"` only in `new` |
 | `applies` | bool | it is open and `old` is in the document exactly once. Else it cannot be accepted: "the text has changed" |
+
+`POST /app/v1/docs/<n>/suggest` takes
+`{"path": str, "sha": str, "suggestions": [{"old": str, "new": str, "anchor": object|null}], "cid"?}`.
+It returns `200 {"said": str, "threads": [str]}`. A batch has 1 to 50 suggestions and creates one thread per item
+in the order submitted. Each `old` has text and occurs exactly once in the current Markdown. `old` and `new`
+differ and each has at most 20,000 characters. Anchors use the comment fields in §10.6. The operator's posts are
+saved unsent. The instance finds them in its comments copy and the operator's next message names the waiting threads.
+An optional `cid` is accepted. Posting suggestions never starts a reply.
+`400 bad_request` covers an invalid JSON body or field type. `409 stale` means the document changed and needs to
+be reloaded. `409 refused` covers a batch the document or comments store cannot accept. The paired browser can use
+`POST /docs/<n>/suggest` with the same JSON, same-origin check and CSRF header.
 
 `POST /app/v1/docs/<n>/suggestion` `{"doc": str, "items": [{"pid": str, "n": int}], "action": "accept"|"reject", "cid"?}`
 answers `{"said": str, "threads": [str]}`. Several are accepted together or not at all. An accepted one is a save: the

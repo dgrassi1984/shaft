@@ -74,7 +74,7 @@ class IdleExitTest(IsolatedCase):
         cases = [("talk", {}, "nothing due", "not counted")]
         prior = ("send_message", "mail_draft", "mail_draft_update", "calendar_create", "calendar_move",
                  "calendar_respond", "delegate_coding", "set_config", "secret_set", "secret_delete",
-                 "trial", "record_order", "predict")
+                 "trial", "record_order", "predict", "doc_suggestion")
         cases += [("live", {tool: 1}, "nothing due", "not counted") for tool in prior]
         cases += [("live", {}, "  ", "error")]
         for kind, counts, reason, expected in cases:

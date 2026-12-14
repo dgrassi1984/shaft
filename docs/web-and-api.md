@@ -614,6 +614,13 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   message. The threads live in the supervisor (`.supervisor/web/comments/`), never in a file it could overwrite; a
   read-only copy in its `notes/comments/` holds every comment of an open thread, sent or not, and of a resolved one
   what was sent.
+  The operator can leave suggestions for the instance in the document pop-out. Each suggestion has its own thread
+  and appears in the comments copy with the exact current and proposed Markdown. The instance calls
+  `doc_suggestion(doc, thread, n, decision, note?)` to decide an open suggestion by the operator. Use the document
+  path under `notes/docs/`, the thread id and the zero-based suggestion index in the operator's post. Pass
+  `"accept"` to apply the edit or `"reject"` to leave the file unchanged. Either decision adds a reply to the
+  comment thread with the optional note and resolves the thread once all its suggestions have been decided.
+  The tool is available in live cycles and conversations. Trial replays have no historical suggestion store.
 - Each instance's other pages sit behind the chat's ⋯ menu: **Summary**, **Config** (its **standing orders** first — each in force
   with its Drop, the corrections its messages are still checked against, a field to add one, all through `shaft orders`
   ([architecture](architecture.md)) — then `config.env`, a field per key; each value is named for its key; the voice

@@ -11,7 +11,7 @@ the run's start time as the supervisor stamped it (runner: SHAFT_RUN_STARTED), w
 belongs to one run, never to whatever episode claims a time window around it.
 
 It must not become a way to hide work from the judge, so it counts only for a cycle that did nothing outward:
-  - before it: no message, draft, calendar change, delegation, config or key change, trial, order or prediction
+  - before it: no message, draft, suggestion decision, calendar change, delegation, config or key change, trial, order or prediction
     (PRIOR); reading and looking around (`run`, `http_request`, file tools) is how one finds there is nothing to do;
   - after it: any further supervisor tool call other than a read of its own record (QUIET) withdraws the exit, and
     the cycle is an ordinary one again (never a refusal: the call goes through);
@@ -29,7 +29,7 @@ from .core import jsonl_lines
 
 REASON_MAX = 300
 OUTWARD = ("send_message", "mail_draft", "mail_draft_update", "calendar_create", "calendar_move", "calendar_respond",
-           "shortcut_run")
+           "shortcut_run", "doc_suggestion")
 PRIOR = OUTWARD + ("delegate_coding", "set_config", "secret_set", "secret_delete", "trial", "record_order", "predict")
 QUIET = ("nothing_to_do", "record")   # what may still be called after the exit without withdrawing it
 WINDOW_DAYS = 14

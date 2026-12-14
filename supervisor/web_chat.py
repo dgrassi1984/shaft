@@ -51,7 +51,7 @@ DOCS_NOTE = ("[Web chat: a Markdown file you write under notes/docs/ appears bes
              "notes/comments/X.md. To propose a change for him to accept or reject instead of making it, open a thread in "
              "your final reply with a line '### comment on notes/docs/X.md: \"exact text from it\"', and under it a "
              "```suggestion fence holding <<<<<<<, the exact Markdown now, =======, the new Markdown, >>>>>>>, each mark "
-             "on its own line.]")
+             "on its own line. Use doc_suggestion to decide an open suggestion by the operator in the comments copy.]")
 
 
 # A new instance's opening (opening): what setup asks it, as a user turn the operator never sees (`hidden`) — the API

@@ -118,6 +118,24 @@ class CommentRoutesTest(WebTest):
             self.assertEqual(self.post(action, pid=self.pid, text="No").status, 409)
         self.assertEqual(self.post("state", thread="c999", state="resolved").status, 409)
 
+    def test_suggest_json_requires_same_origin_and_csrf(self):
+        route = "/docs/wisp/suggest"
+        data = {"path": "plan.md", "sha": docs.sha(b"a plan"), "cid": "web-cafe",
+                "suggestions": [{"old": "plan", "new": "draft", "anchor": None}]}
+        headers = {"sec-fetch-site": "same-origin", "content-type": "application/json"}
+        self.assertEqual(self.req(route, "POST", cookie=self.cookie, body=json.dumps(data).encode(),
+                                  headers=headers).status, 403)
+        headers["x-csrf-token"] = self.csrf(self.cookie)
+        self.assertEqual(self.req(route, "POST", cookie=self.cookie, body=json.dumps(data).encode(),
+                                  headers={**headers, "sec-fetch-site": "cross-site"}).status, 403)
+        for payload, status in ((b"[]", 400), (json.dumps({**data, "sha": "stale"}).encode(), 409)):
+            self.assertEqual(self.req(route, "POST", cookie=self.cookie, body=payload, headers=headers).status, status)
+        self.assertEqual(comments.threads("wisp"), [])
+        response = self.req(route, "POST", cookie=self.cookie, body=json.dumps(data).encode(), headers=headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(response.body)["threads"], ["c1"])
+        self.sync.assert_called_once_with("wisp", ["plan.md"])
+
     def test_send_failure_keeps_new_post_unsent_and_explicit_send_refuses(self):
         with mock.patch.object(web_chat, "send_comment", side_effect=web_chat.Refused("busy <now>")):
             r = self.add(send="1")
