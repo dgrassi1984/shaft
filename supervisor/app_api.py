@@ -1575,6 +1575,8 @@ def _contact_action(req: Request, act: str, ident: str | None = None) -> Respons
             contacts.setup()
         elif act == "invite":
             result = contacts.invite(data)
+        elif act == "reinvite":
+            result = contacts.reinvite(ident, data)
         elif act == "open":
             invitation = contacts.open_invitation(data.get("link"))
         elif act == "accept":
@@ -3130,7 +3132,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages/(?P<mid>[0-9a-f]{16})/"
      r"(?P<act>approve|reject|draft|dismiss|pass)", {"POST": _contact_messages}),
     (r"/contacts/(?P<act>setup|invite|open|accept|stop)", {"POST": _contact_action}),
-    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>confirm|edit|block|unblock|remove)", {"POST": _contact_action}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>confirm|edit|block|unblock|remove|reinvite)", {"POST": _contact_action}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics", {"POST": _contact_topic}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})", {"POST": _contact_topic}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})/(?P<op>share|remove)", {"POST": _contact_topic}),

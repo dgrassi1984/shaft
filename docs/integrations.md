@@ -897,7 +897,9 @@ The paired app can link an operator's instance with an instance on another SHAFT
 or install Contacts encryption in the app. To make invitations, configure your mailbox with
 `shaft contacts mailbox set <origin>` and supply the admin key on standard input. An operator can accept an invitation
 without running a mailbox. The introduction name comes from the invitation. Compare the six-digit code by voice
-before both operators confirm. The mailbox sees connection times and network addresses. See the
+before both operators confirm. An invitation lasts a day; one that expired, or a contact that ended, can be invited
+again from its row with **Invite Again**: a new link with the same name, instance and topics, and the ended contact is
+removed with its earlier messages. The mailbox sees connection times and network addresses. See the
 [mailbox protocol](../relay/PROTOCOL.md).
 
 The tool-free Contacts reader and its provider see the enabled topics' notes and shared document copies, plus up to

@@ -742,6 +742,71 @@ class PairingRoutes(MailboxCase):
         self.assertIn("expired", self.refusal("/accept", {**FIELDS, "link": link}))
         self.assertEqual(self.state()["reason"], "expired")
 
+    def test_reinvite_expired_invitation_keeps_name_instance_topics(self):
+        invited = self.local_invite()
+        ident = invited["id"]
+        tid = invited["topics"][0]["id"]
+        document = self.instances / "example" / "notes" / "docs" / "plan.md"
+        document.parent.mkdir(parents=True)
+        document.write_text("shared plan")
+        self.request_json(f"/{ident}/topics/{tid}", {"on": False, "documents": [{"path": "plan.md"}]})
+        self.request_json(f"/{ident}/edit", {"level": "topics"})
+        document.unlink()
+        self.now += 86401
+        ended = self.state()
+        self.assertEqual((ended["state"], ended["reason"]), ("ended", "expired"))
+
+        row = self.request_json(f"/{ident}/reinvite", {})["contact"]
+        self.assertNotEqual(row["id"], ident)
+        self.assertEqual((row["state"], row["level"]), ("invited", "approve"))
+        self.assertEqual((row["name"], row["instance"]), (ended["name"], ended["instance"]))
+        self.assertEqual(row["topics"], ended["topics"])
+        self.assertEqual(self.request_json("/open", {"link": row["invite"]})["invitation"]["from"],
+                         "Example introduction")
+        detail = self.request_json(f"/{row['id']}/topics/{tid}/document?path=plan.md")
+        self.assertEqual((detail["text"], detail["state"]), ("shared plan", "missing"))
+        self.assertEqual(self.request_json()["contacts"], [row])
+
+    def test_reinvite_refuses_active_contact(self):
+        ident, _ = self.seed_link()
+        contacts.mailbox_set(ORIGIN, self.admin["private"])
+        before = self.request_json()
+        self.assertEqual(before["contacts"][0]["state"], "active")
+        self.mailbox.seen.clear()
+        self.assertEqual(self.refusal(f"/{ident}/reinvite", {}), "Only an ended contact can be invited again.")
+        self.assertEqual(self.request_json(), before)
+        self.assertEqual(self.mailbox.seen, [])
+
+    def test_reinvite_mailbox_failure_keeps_ended_contact(self):
+        ident = self.local_invite()["id"]
+        self.now += 86401
+        ended = self.state()
+        self.assertEqual((ended["state"], ended["reason"]), ("ended", "expired"))
+        self.down = True
+        self.refusal(f"/{ident}/reinvite", {"from": "New introduction"}, status=502, code="mailbox")
+        self.assertEqual(self.request_json()["contacts"], [ended])
+
+    def test_reinvite_finished_in_background_keeps_topics_and_retires_the_ended_contact(self):
+        # Bug (review, 2026-12-14): a replacement left half made by a mailbox failure was finished by the background
+        # pass with no topics, the ended contact stayed, and Invite Again then made a second invitation.
+        ident = self.local_invite()["id"]
+        self.now += 86401
+        ended = self.state()
+        self.down = True
+        self.refusal(f"/{ident}/reinvite", {}, status=502, code="mailbox")
+        self.refusal(f"/{ident}/reinvite", {}, status=502, code="mailbox")
+        self.assertEqual(sum(1 for row in contacts._data()["contacts"].values() if row.get("replaces") == ident), 1)
+        self.down = False
+        self.now += 3600
+        contacts._run_pass(interactive=False)                  # the background pass, as the scheduler runs it
+        listed = self.request_json()["contacts"]
+        self.assertEqual(len(listed), 1)
+        row = listed[0]
+        self.assertNotEqual(row["id"], ident)
+        self.assertEqual((row["state"], row["name"]), ("invited", ended["name"]))
+        self.assertTrue(row["invite"])
+        self.assertEqual(row["topics"], ended["topics"])
+
     def test_invite_already_used_by_someone_else(self):
         link = self.peer_invite()
         other = ContactsLink(self.root / "other.db")

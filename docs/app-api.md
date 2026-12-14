@@ -2676,6 +2676,7 @@ with a sentence to show; a mailbox that cannot be reached is `502 mailbox`.
 | `<id>/edit` | `{name?, instance?, level?}` | changing the instance removes all documents and their shared copies and switches off each topic that had documents |
 | `<id>/block`, `<id>/unblock` | none | only an active contact can be blocked |
 | `<id>/remove` | none | ends the channel on the mailbox and forgets the contact; an unreachable mailbox is retried in the background |
+| `<id>/reinvite` | `{from?}` | invites an ended contact again with the same name, instance and topics, including shared copies and topic switches. `from` is at most 60 characters and defaults to the old introduction. Returns the new `approve` row and removes the old contact after the invitation exists. |
 
 While a contact is `invited`, `joining`, `compare` or `waiting`, the app reads `GET /contacts` every 3 seconds with its
 screen open. Such a read makes the server look at the mailbox in the background, at most every 3 seconds per contact.
