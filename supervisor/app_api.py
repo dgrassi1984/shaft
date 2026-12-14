@@ -1329,7 +1329,7 @@ def doc_export_route(req: Request, n: str, action: str) -> Response:
 
 def _save(req: Request, n: str) -> Response:
     data = _body(req)
-    form = {k: _str(data, k, "") for k in ("path", "text", "sha", "dir")}
+    form = {k: _str(data, k, "") for k in ("path", "text", "sha", "dir", "cid")}
     return _write_doc(form, lambda: web.save_doc(n, _login(req), form))
 
 

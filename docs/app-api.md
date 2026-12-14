@@ -1222,8 +1222,9 @@ Google export also returns `409 refused` for an account error and `502 google` f
 Edit a document, or create one (`web._save_doc`: `shaft docs set` with its compare-and-set). The instance hears of it
 at once while it replies, else with the operator's next message.
 
-- **Request:** `{"path": str, "text": str, "sha": str, "dir": str}`. `sha`: the one the app read; `"none"` to create.
-  `dir` (optional): a folder the new document goes in. `.md` is added when missing.
+- **Request:** `{"path": str, "text": str, "sha": str, "dir": str, "cid": str}`. `sha`: the one the app read; `"none"`
+  to create. `dir` (optional): a folder the new document goes in. `.md` is added when missing. `cid` (optional): the
+  conversation the document is open in; the save is recorded there (its overwritten-lines notice, §10.2), else in Main.
 - **Response 200:** `{"said": str, "path": str, "sha": str}`: the path as stored and the new sha ("saved · example gets
   the change with your next message").
 - **`409 stale`**: the document changed since the app read it (or, creating, it exists). `error.sha` is what it has now

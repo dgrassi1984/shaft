@@ -1388,7 +1388,12 @@
     const keeping = ev.target.closest && ev.target.closest("form[data-keep]");
     if (keeping && ev.target.tagName === "TEXTAREA") keepText(keeping);
     const docform = ev.target.closest && ev.target.closest("form.docedit");
-    if (docform) { grow(ev.target, 0.7); keepDocDraft(docform); return; }
+    if (docform) {
+      // The visual editor's text is not a box to size: capped, the document ran under its Save bar.
+      if (!ev.target.isContentEditable) grow(ev.target, 0.7);
+      keepDocDraft(docform);
+      return;
+    }
     const midf = ev.target.closest && ev.target.closest("form[data-files]");
     if (midf) composerChanged(midf);
     const form = ev.target.closest && ev.target.closest("form[data-draft]");

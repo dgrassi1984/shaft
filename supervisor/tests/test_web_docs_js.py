@@ -389,6 +389,22 @@ assert.equal(created[1].destroyed, true);
 assert.equal(storage.size, 0);
 """)
 
+    def test_visual_editor_input_does_not_cap_its_height_and_still_keeps_the_draft(self):
+        self.run_editor(r"""
+const {created, toggle} = popout();
+await click('[data-edit-doc]');
+created[0].change('visual edit');
+storage.clear();
+const prose = {isContentEditable:true, style:{}, scrollHeight:1000, closest:q=>q==='form.docedit'?form:null};
+for (const fn of handlers.input) fn({target:prose});
+assert.equal(prose.style.height, undefined);
+assert.equal(JSON.parse([...storage.values()][0]).text, 'visual edit');
+await click('[data-doc-editor-toggle]', toggle);
+box.scrollHeight = 1000;
+await type('raw edit');
+assert.equal(box.style.height, '560px');
+""")
+
     def test_popout_guard_blocks_submit_and_unmapped_document_opens_markdown(self):
         self.run_editor(r"""
 const {mount: editorMount, label, status, toggle, created, bundle} = popout();
