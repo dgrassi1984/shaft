@@ -144,7 +144,12 @@ struct FeedView: View {
         .task(id: stranded) {
             guard stranded else { return }
             try? await Task.sleep(for: .milliseconds(300))      // a row being measured shows in a frame or two
-            guard !Task.isCancelled, stranded, rescues < 3 else { return }
+            guard !Task.isCancelled, stranded else { return }
+            guard rescues < 3 else {
+                // What the next blank chat needs to be understood: it is left following its end with nothing drawn.
+                Self.log.notice("feed stranded after 3 rescues: \(state, privacy: .public)")
+                return
+            }
             rescues += 1
             end.jumped()
             landings += 1
@@ -210,8 +215,15 @@ struct FeedView: View {
         _ = hear()
         end.landed()
         if rests < 3 || moves > 5 {
-            Self.log.notice("feed \(rests < 3 ? "did not land" : "landed", privacy: .public) after \(moves) moves")
+            Self.log.notice("feed \(rests < 3 ? "did not land" : "landed", privacy: .public) after \(moves) moves: \(state, privacy: .public)")
         }
+    }
+
+    /// The feed's landing state, for the log: no message text, only where it is and what it has drawn.
+    private var state: String {
+        let lastShown = lastOnScreen != nil && lastOnScreen == rows.last?.id
+        return "distance \(latest.withLock { $0 }), rows \(rows.count), last row on screen \(lastShown), "
+            + "rescues \(rescues), follows \(end.follows)"
     }
 
     private func stickToBottom() { stick(to: Self.bottomID) }
