@@ -171,6 +171,54 @@ test('deleting a block keeps both neighbours byte-identical', () => edit(source,
   assert.equal(output(editor), before + after.slice(2));
 }));
 
+test('delete a paragraph without saving a stray <br /> line', async () => {
+  await edit(source, (editor, view) => {
+    const start = view.state.doc.child(0).nodeSize + 1;
+    view.dispatch(view.state.tr.delete(start, start + view.state.doc.child(1).content.size));
+    assert.equal(output(editor), before + after.slice(2));
+  });
+  await edit(paragraph + '\n', (editor, view) => {
+    view.dispatch(view.state.tr.delete(1, 1 + view.state.doc.firstChild.content.size));
+    assert.equal(output(editor), '');
+  });
+});
+
+test('insert hr after a paragraph without a stray <br /> line or extra blank lines', () => edit('Target.\n', (editor, view) => {
+  const end = position(view, 'Target.') + 'Target.'.length;
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, end)));
+  assert.equal(editor.exec('hr'), true);
+  assert.equal(output(editor), 'Target.\n\n***\n');
+}));
+
+test('code blocks avoid a double background while inline code stays shaded', async () => {
+  const css = await readFile(new URL('doc-editor.css', files), 'utf8');
+  assert.match(css, /\.ProseMirror :where\(pre,code,\[data-type=["']?html["']?\]\)\{[^}]*background:/);
+  assert.match(css, /\.ProseMirror pre code\{[^}]*background:transparent/);
+});
+
+test('native Link toolbar prompt has a text input delegate attached to the editor web view', async () => {
+  // The headless bridge tests run without WebKit. Check the Swift wiring that handles its prompt.
+  const swift = await readFile(new URL('../../Shared/Documents/DocumentRichEditor.swift', import.meta.url), 'utf8');
+  assert.match(swift, /view\.uiDelegate = NavigationGuard\.shared/);
+  assert.match(swift, /class NavigationGuard: NSObject, WKNavigationDelegate, WKUIDelegate/);
+  assert.match(swift, /func webView\(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,/);
+});
+
+test('document images render placeholders instead of broken images and keep their Markdown', async () => {
+  const image = 'See ![a diagram](relative.png "Original title") and ![](other.png).';
+  const markdown = 'Target.\n\n' + image;
+  await edit(markdown, (editor, view) => {
+    const placeholders = [...view.dom.querySelectorAll('span.shaft-image')];
+    assert.deepEqual(placeholders.map(span => [span.textContent, span.title, span.getAttribute('contenteditable')]), [
+      ['🖼 a diagram', 'relative.png', 'false'], ['🖼 image', 'other.png', 'false'],
+    ]);
+    assert.equal(view.dom.querySelector('img'), null);
+    assert.equal(output(editor), markdown);
+    view.dispatch(view.state.tr.insertText('New ', position(view, 'Target')));
+    assert.equal(output(editor), 'New Target.\n\n' + image);
+  });
+});
+
 test('losing Milkdown’s source state blocks full reserialization', () => edit(source, (editor, view) => {
   view.dispatch(view.state.tr.insertText('Change ', position(view, 'Target'))
     .setMeta(markdownSourceKey, { source: null }));
@@ -195,6 +243,15 @@ test('edits leave front matter and untouched HTML, footnotes, references and mat
     assert.equal(container.querySelector('.ProseMirror script'), null);
     view.dispatch(view.state.tr.insertText('New ', position(view, 'Target')));
     assert.equal(output(editor), prefix + 'New Target.' + suffix);
+  });
+});
+
+test('a thematic break at the top is not front matter (bug: the text up to the next --- was hidden)', () => {
+  const markdown = '---\n\nIntro text.\n\n---\n\nFinal.\n';
+  return edit(markdown, (editor, view) => {
+    assert.equal(container.textContent.includes('Intro text.'), true);
+    view.dispatch(view.state.tr.insertText('New ', position(view, 'Final')));
+    assert.equal(output(editor), '---\n\nIntro text.\n\n---\n\nNew Final.\n');
   });
 });
 

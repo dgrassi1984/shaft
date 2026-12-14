@@ -243,6 +243,7 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
         configuration.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = NavigationGuard.shared
+        view.uiDelegate = NavigationGuard.shared
         #if os(macOS)
         view.setValue(false, forKey: "drawsBackground")
         #else
@@ -279,7 +280,8 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
 }
 
 /// Only the bundled page loads; a link clicked in the document opens in the browser.
-private final class NavigationGuard: NSObject, WKNavigationDelegate {
+@MainActor
+private final class NavigationGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     static let shared = NavigationGuard()
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
@@ -293,6 +295,43 @@ private final class NavigationGuard: NSObject, WKNavigationDelegate {
             #endif
         }
         return .cancel
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                 defaultText: String?, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor @Sendable (String?) -> Void) {
+        #if os(macOS)
+        let alert = NSAlert()
+        alert.messageText = prompt
+        alert.addButton(withTitle: String(localized: "OK"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.stringValue = defaultText ?? ""
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        if let window = webView.window {
+            alert.beginSheetModal(for: window) { response in
+                completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
+            }
+        } else {
+            completionHandler(alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil)
+        }
+        #else
+        guard var presenter = webView.window?.rootViewController else {
+            completionHandler(nil)
+            return
+        }
+        while let presented = presenter.presentedViewController { presenter = presented }
+        let alert = UIAlertController(title: prompt, message: nil, preferredStyle: .alert)
+        alert.addTextField { $0.text = defaultText }
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel) { _ in
+            completionHandler(nil)
+        })
+        alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default) { [weak alert] _ in
+            completionHandler(alert?.textFields?.first?.text)
+        })
+        presenter.present(alert, animated: true)
+        #endif
     }
 }
 

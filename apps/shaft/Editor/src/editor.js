@@ -1,9 +1,9 @@
 import {
-  Editor, defaultValueCtx, editorViewCtx, editorViewOptionsCtx, markdownSourceKey,
+  Editor, defaultValueCtx, documentSerializerCtx, editorViewCtx, editorViewOptionsCtx, markdownSourceKey,
   preserveSourceCtx, rootCtx, sourceParserCtx,
 } from '@milkdown/kit/core';
 import {
-  commonmark, createCodeBlockCommand, insertHrCommand, setLinkCommand,
+  commonmark, createCodeBlockCommand, insertHrCommand, remarkPreserveEmptyLinePlugin, setLinkCommand,
   toggleBlockquoteCommand, toggleBulletListCommand, toggleEmphasisCommand,
   toggleInlineCodeCommand, toggleOrderedListCommand, toggleStrongCommand, wrapInHeadingCommand,
 } from '@milkdown/kit/preset/commonmark';
@@ -11,9 +11,12 @@ import {
   gfm, insertTableCommand, taskCheckboxPlugin, toggleStrikethroughCommand, toggleTaskListCommand,
 } from '@milkdown/kit/preset/gfm';
 import { history, redoCommand, undoCommand } from '@milkdown/kit/plugin/history';
-import { callCommand, getMarkdown as serialize, $prose } from '@milkdown/kit/utils';
+import { callCommand, $prose } from '@milkdown/kit/utils';
+import { Fragment } from '@milkdown/kit/prose/model';
 import { Plugin } from '@milkdown/kit/prose/state';
 import { decorations, selectionAnchor, trackedSuggestions } from './annotations.js';
+
+const documentCommonmark = commonmark.filter(plugin => !remarkPreserveEmptyLinePlugin.includes(plugin));
 
 // What a button shows: a glyph, its name in the tooltip and to VoiceOver.
 const glyphs = {
@@ -53,6 +56,16 @@ const commands = [
 ];
 const byName = new Map(commands.flat().map(entry => [entry[0], entry]));
 const refused = { ok: false, error: 'Saving here would rewrite parts of the document you did not change. Use Edit Markdown instead.' };
+
+function withoutEmptyParagraphs(doc) {
+  const blocks = [];
+  doc.forEach(node => {
+    if (node.type.name !== 'paragraph' || node.content.size) blocks.push(node);
+  });
+  // Remark adds separators around empty paragraphs. Keep one only for an empty document.
+  return blocks.length === doc.childCount || doc.childCount === 1
+    ? doc : doc.copy(Fragment.fromArray(blocks.length ? blocks : [doc.firstChild]));
+}
 
 function touchedSpan(loaded, current, source) {
   let first = 0, oldEnd = loaded.childCount, newEnd = current.childCount;
@@ -124,7 +137,9 @@ export async function create(container, {
 }) {
   mode = readOnly ? 'view' : mode;
   let annotations = { threads, suggestions };
-  const frontMatter = markdown.match(/^---[ \t]*\r?\n(?:[^\n]*\n)*?---[ \t]*(?:\r?\n|$)/)?.[0] ?? '';
+  // Front matter starts on the line after the opening ---; a blank line there makes it a thematic break, and what
+  // follows is the document's own text, shown and edited.
+  const frontMatter = markdown.match(/^---[ \t]*\r?\n(?![ \t]*\r?\n)(?:[^\n]*\n)*?---[ \t]*(?:\r?\n|$)/)?.[0] ?? '';
   const body = markdown.slice(frontMatter.length);
   const root = document.createElement('div');
   root.className = 'shaft-editor';
@@ -136,7 +151,19 @@ export async function create(container, {
   };
   content.addEventListener('click', pickThreads);
   const changes = $prose(() => new Plugin({
-    props: { decorations: state => draw?.(state.doc) },
+    props: {
+      decorations: state => draw?.(state.doc),
+      nodeViews: {
+        image(node) {
+          const dom = document.createElement('span');
+          dom.className = 'shaft-image';
+          dom.setAttribute('contenteditable', 'false');
+          dom.textContent = '🖼 ' + (node.attrs.alt.trim() ? node.attrs.alt : 'image');
+          dom.title = node.attrs.src;
+          return { dom };
+        },
+      },
+    },
     view: () => ({
       update(view, previous) {
         if (view.state.doc !== previous.doc) notify?.();
@@ -151,7 +178,7 @@ export async function create(container, {
     ctx.set(defaultValueCtx, body);
     ctx.set(preserveSourceCtx, true);
     ctx.set(editorViewOptionsCtx, { editable: () => mode !== 'view', attributes: { 'aria-label': 'Document' } });
-  }).use(commonmark).use(gfm).use(history).use(taskCheckboxPlugin).use(changes);
+  }).use(documentCommonmark).use(gfm).use(history).use(taskCheckboxPlugin).use(changes);
 
   const picker = modePicker ? document.createElement('select') : null;
   if (picker) {
@@ -194,17 +221,19 @@ export async function create(container, {
   view.updateState(view.state);
   let cachedDoc, cachedSource, result;
   function getMarkdown() {
-    const doc = view.state.doc;
-    if (loaded.eq(doc)) return { ok: true, markdown };
-    const source = markdownSourceKey.getState(view.state)?.current;
-    if (doc === cachedDoc && source === cachedSource) return result;
-    cachedDoc = doc;
+    const current = view.state.doc;
+    if (loaded.eq(current)) return { ok: true, markdown };
+    const sources = markdownSourceKey.getState(view.state);
+    const source = sources?.current;
+    if (current === cachedDoc && source === cachedSource) return result;
+    cachedDoc = current;
     cachedSource = source;
     result = refused;
     if (!lossless || source !== original) return result;
     try {
+      const doc = withoutEmptyParagraphs(current);
       const span = touchedSpan(loaded, doc, original);
-      const output = editor.action(serialize());
+      const output = editor.action(ctx => ctx.get(documentSerializerCtx)(doc, sources));
       const prefix = body.slice(0, span.from), suffix = body.slice(span.to);
       if (span.from <= span.to && output.length >= prefix.length + suffix.length &&
           output.startsWith(prefix) && output.endsWith(suffix) &&
@@ -266,7 +295,8 @@ export async function create(container, {
     },
     getSuggestions() {
       try {
-        return trackedSuggestions(loaded, view.state.doc, original, getMarkdown(), markdown, frontMatter.length, parse);
+        return trackedSuggestions(loaded, withoutEmptyParagraphs(view.state.doc), original, getMarkdown(), markdown,
+          frontMatter.length, parse);
       } catch {
         return { ok: false, error: 'These changes could not be matched to the original Markdown.' };
       }

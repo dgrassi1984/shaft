@@ -64,14 +64,13 @@
 .shaft-editor .ProseMirror h5 { font-size: 1.1em; }
 .shaft-editor .ProseMirror h6 { font-size: 1em; }
 .shaft-editor .ProseMirror a { color: var(--shaft-editor-accent); text-decoration: underline; }
-.shaft-editor .ProseMirror img { max-width: 100%; }
 .shaft-editor .ProseMirror blockquote {
   border-inline-start: .2em solid var(--shaft-editor-line);
   margin: .8em 0;
   padding-inline-start: 1em;
   color: var(--shaft-editor-dim);
 }
-.shaft-editor .ProseMirror :is(pre, code, [data-type="html"]) {
+.shaft-editor .ProseMirror :where(pre, code, [data-type="html"]) {
   font: .9em/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
   background: color-mix(in srgb, currentColor 7%, transparent);
 }
