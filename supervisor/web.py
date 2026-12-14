@@ -2257,6 +2257,9 @@ class Handler(BaseHTTPRequestHandler):
         if browser_answer:
             from .tabs import BODY_LIMIT
             limit = BODY_LIMIT
+        if method == "POST" and self.path.partition("?")[0] == "/app/v1/transcribe":   # a dictated clip
+            from .app_api import TRANSCRIBE_LIMIT
+            limit = TRANSCRIBE_LIMIT
         chunk = method == "PUT" and re.fullmatch("/app/v1" + meetings.CHUNK_ROUTE, self.path.partition("?")[0])
         raw_length = self.headers.get("Content-Length")
         if chunk:

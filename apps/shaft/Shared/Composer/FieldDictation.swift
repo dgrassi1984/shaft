@@ -24,6 +24,8 @@ final class FieldDictation {
         case listening
         /// The language's speech model is downloading (the problem's Download), then dictation starts.
         case downloading(VoiceLanguage)
+        /// Waiting for the server Mac to refine the dictated audio clip.
+        case refining
     }
 
     private(set) var phase: Phase = .idle {
@@ -35,10 +37,10 @@ final class FieldDictation {
     /// Why dictation could not start, for the button's alert.
     var problem: VoiceStartProblem? { didSet { tell() } }
 
-    var isActive: Bool { phase != .idle }
+    var isActive: Bool { phase != .idle && phase != .refining }
 
     private func tell() {
-        if isActive || problem != nil {
+        if isActive || phase == .refining || problem != nil {
             DictationUnderWay.shared.dictation = self
         } else if DictationUnderWay.shared.dictation === self {
             DictationUnderWay.shared.dictation = nil
@@ -87,29 +89,43 @@ final class FieldDictation {
 
     @ObservationIgnored private var source: (any TranscriptSource)?
     @ObservationIgnored private var graph: VoiceAudioGraph?
+    @ObservationIgnored private var capture: DictationAudioCapture?
+    @ObservationIgnored private var client: APIClient?
+    @ObservationIgnored private var instance: String?
+    @ObservationIgnored private var language: VoiceLanguage?
     /// This run holds `IOSAudioUse` (the microphone and, on iOS, the audio session) as `.dictation`.
     @ObservationIgnored private var claimed = false
     @ObservationIgnored private var field: Binding<String>?
     @ObservationIgnored private var text = DictationText(base: "")
     /// What dictation last wrote into the field: a text that no longer reads so was changed by hand.
     @ObservationIgnored private var written: String?
+    /// In-flight server refinement: cancelled if the operator edits the dictated span, sends or starts again.
+    @ObservationIgnored private var refineTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingField: Binding<String>?
+    @ObservationIgnored private var pendingSpan: DictationSpan?
     /// Bumped by every start and stop, so a late result or a start that finished after a stop does nothing.
     @ObservationIgnored private var generation = 0
 
+    /// Client cap for waiting on the server Mac's refinement.
+    private static let refinementTimeout: Duration = .seconds(20)
+
     /// Start dictating into `field` in `language`, or stop when already dictating.
-    func toggle(_ field: Binding<String>, language: VoiceLanguage) async {
+    func toggle(_ field: Binding<String>, language: VoiceLanguage, client: APIClient? = nil,
+                instance: String? = nil) async {
         if isActive {
-            await stop()
+            await stop(refine: phase == .listening)
         } else {
-            await start(field, language: language)
+            await start(field, language: language, client: client, instance: instance)
         }
     }
 
     /// Every start, stop and download takes its turn (`generation`) before its first wait, and gives up after any wait
     /// once a later one has taken it: a stop, a send or the field closing always wins over a start still on its way.
-    func start(_ field: Binding<String>, language: VoiceLanguage) async {
+    func start(_ field: Binding<String>, language: VoiceLanguage, client: APIClient? = nil,
+               instance: String? = nil) async {
         generation += 1
         let mine = generation
+        cancelRefinement()
         problem = nil
         phase = .starting
         if let other = Self.latest, other !== self { other.stopNow() }
@@ -123,9 +139,10 @@ final class FieldDictation {
             return
         }
         claimed = true
+        let audioCapture = (client != nil && VoicePreferences.refineDictation()) ? DictationAudioCapture() : nil
         let made: (any TranscriptSource, VoiceAudioGraph)
         do {
-            made = try await VoiceSetup.makeDictation(language: language)
+            made = try await VoiceSetup.makeDictation(language: language, onAudio: audioCapture?.audioTap)
         } catch {
             guard mine == generation else { return }
             await release()
@@ -140,12 +157,23 @@ final class FieldDictation {
         let (source, graph) = made
         self.source = source
         self.graph = graph
+        self.capture = audioCapture
+        self.client = client
+        self.instance = instance
+        self.language = language
         self.field = field
         text = DictationText(base: field.wrappedValue)
         written = field.wrappedValue
         do {
-            try await source.start(language: language) { [weak self] event in
+            let onResult: @Sendable (TranscriptEvent) -> Void = { [weak self] event in
                 Task { @MainActor in self?.heard(event, generation: mine) }
+            }
+            if let recoverable = source as? any RecoverableTranscriptSource {
+                try await recoverable.start(language: language, onFailure: { [weak self] _ in
+                    Task { @MainActor in await self?.endedBySource(generation: mine) }
+                }, onResult: onResult)
+            } else {
+                try await source.start(language: language, onResult: onResult)
             }
         } catch {
             // A stop that came meanwhile already let go of this run (MicTranscriber never opened the microphone).
@@ -162,10 +190,52 @@ final class FieldDictation {
             return
         }
         phase = .listening
+        if let client, audioCapture != nil {
+            Task { await client.warmTranscription() }
+        }
     }
 
-    /// Stop, keeping the text as it stands (the volatile words included). Safe when not dictating.
-    func stop() async {
+    /// Stop, keeping the text as it stands (the volatile words included). When `refine` is true and refinement is
+    /// enabled, sends the captured clip to the server Mac to refine the inserted span. Safe when not dictating.
+    func stop(refine: Bool = false) async {
+        if refine, phase == .listening, VoicePreferences.refineDictation(),
+           let client, let capture, let field, let language,
+           field.wrappedValue == written {
+            let span = text.span
+            let instance = self.instance
+            generation += 1
+            let mine = generation
+            cancelRefinement()
+            letGo()
+            pendingField = field
+            pendingSpan = span
+            phase = .refining
+            let releasing = Self.releasing
+            refineTask = Task { [weak self] in
+                await releasing?.value
+                guard !Task.isCancelled, let self, self.generation == mine, self.phase == .refining else { return }
+                let wav = await Task.detached(priority: .userInitiated) { capture.finish() }.value
+                guard !Task.isCancelled, self.generation == mine, self.phase == .refining else { return }
+                guard let wav else {
+                    self.finishRefining(generation: mine)
+                    return
+                }
+                let refined = await Self.transcribeWithTimeout(client: client, clip: wav, language: language,
+                                                               instance: instance, timeout: Self.refinementTimeout)
+                guard !Task.isCancelled, self.generation == mine, self.phase == .refining else { return }
+                guard let refined, let target = self.pendingField, var tracked = self.pendingSpan else {
+                    self.finishRefining(generation: mine)
+                    return
+                }
+                let current = target.wrappedValue
+                self.finishRefining(generation: mine)
+                if let updated = tracked.apply(refined: refined, to: current), updated != current {
+                    target.wrappedValue = updated
+                }
+            }
+            await releasing?.value
+            return
+        }
         stopNow()
         await release()
     }
@@ -173,7 +243,8 @@ final class FieldDictation {
     /// Stop writing at once, for a send that reads the field next; the microphone is let go right after.
     func stopNow() {
         generation += 1
-        if isActive { phase = .idle }
+        cancelRefinement()
+        if phase != .idle { phase = .idle }
         letGo()
     }
 
@@ -184,11 +255,17 @@ final class FieldDictation {
 
     /// Stop dictating into `chat`, its main field or a card's answer (its send takes them all).
     static func stop(in chat: ChatStore) async {
+        if let fields = ofChats.object(forKey: chat)?.fields.values {
+            for field in fields where field.phase != .idle { await field.stop() }
+        }
         if let latest, latest.chat === chat { await latest.stop() }
     }
 
     /// Stop dictating into an answer of `chat`'s Reply cards, at once.
     static func stopAnswers(in chat: ChatStore) {
+        if let fields = ofChats.object(forKey: chat)?.fields {
+            for (answer, field) in fields where answer != nil && field.phase != .idle { field.stopNow() }
+        }
         if let latest, latest.chat === chat, latest.answer != nil { latest.stopNow() }
     }
 
@@ -206,9 +283,11 @@ final class FieldDictation {
     }
 
     /// The problem's Download: the speech model, then dictation into `field`.
-    func download(_ language: VoiceLanguage, into field: Binding<String>) async {
+    func download(_ language: VoiceLanguage, into field: Binding<String>, client: APIClient? = nil,
+                  instance: String? = nil) async {
         generation += 1
         let mine = generation
+        cancelRefinement()
         problem = nil
         if let other = Self.latest, other !== self { other.stopNow() }
         Self.latest = self
@@ -224,13 +303,28 @@ final class FieldDictation {
             return
         }
         guard mine == generation else { return }
-        await start(field, language: language)
+        await start(field, language: language, client: client, instance: instance)
     }
 
-    /// The field's text changed: by dictation (nothing to do), or by hand while dictating, which stops it.
+    /// The field's text changed: by dictation (nothing to do), or by hand while dictating (stops it) or while refining
+    /// (tracks the span or drops the refinement if the dictated span itself was edited).
     func textChanged(to text: String) {
+        if phase == .refining {
+            pendingSpan?.trackEdit(to: text)
+            if pendingSpan?.isIntact == false {
+                generation += 1
+                cancelRefinement()
+                phase = .idle
+            }
+            return
+        }
         guard phase == .listening, let written, text != written else { return }
         stopNow()
+    }
+
+    private func endedBySource(generation mine: Int) async {
+        guard mine == generation, phase == .listening else { return }
+        await stop(refine: true)
     }
 
     private func heard(_ event: TranscriptEvent, generation mine: Int) {
@@ -242,6 +336,38 @@ final class FieldDictation {
         guard new != field.wrappedValue else { return }
         written = new
         field.wrappedValue = new
+    }
+
+    private func cancelRefinement() {
+        refineTask?.cancel()
+        refineTask = nil
+        pendingField = nil
+        pendingSpan = nil
+    }
+
+    private func finishRefining(generation mine: Int) {
+        guard mine == generation else { return }
+        refineTask = nil
+        pendingField = nil
+        pendingSpan = nil
+        if phase == .refining { phase = .idle }
+    }
+
+    private nonisolated static func transcribeWithTimeout(
+        client: APIClient, clip: Data, language: VoiceLanguage, instance: String?, timeout: Duration
+    ) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                try? await client.transcribe(clip: clip, language: language, instance: instance)
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            let result = await group.next() ?? nil
+            group.cancelAll()
+            return result
+        }
     }
 
     /// Let go of the run, and wait until it and any run before it, in any field, has let go of the microphone.
@@ -258,6 +384,10 @@ final class FieldDictation {
         let wasClaimed = claimed
         self.source = nil
         self.graph = nil
+        self.capture = nil
+        self.client = nil
+        self.instance = nil
+        self.language = nil
         claimed = false
         field = nil
         written = nil

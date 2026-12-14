@@ -7,9 +7,11 @@ import SwiftUI
 struct DictateButton: View {
     let dictation: FieldDictation
     @Binding var text: String
+    private let instance: String
     /// The side of its square: the composer's own, else a finger's target on iOS and a compact control on the Mac.
     var side: CGFloat
     @AppStorage private var language: VoiceLanguage
+    @Environment(InstancesStore.self) private var store: InstancesStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     #if os(iOS)
@@ -26,6 +28,7 @@ struct DictateButton: View {
     init(_ dictation: FieldDictation, text: Binding<String>, instance: String, side: CGFloat = Self.compactSide) {
         self.dictation = dictation
         _text = text
+        self.instance = instance
         self.side = side
         _language = AppStorage(wrappedValue: .en, VoicePreferences.languageKey(instance))
     }
@@ -41,8 +44,10 @@ struct DictateButton: View {
                 .iconMenu()
             #endif
         }
-        .help(dictation.isActive ? "Stop dictation" : "Dictate in \(VoiceLabels.language(language))")
-        .accessibilityLabel(dictation.isActive ? "Stop dictation" : "Dictate")
+        .help(dictation.phase == .refining ? "Refining dictation…"
+              : dictation.isActive ? "Stop dictation" : "Dictate in \(VoiceLabels.language(language))")
+        .accessibilityLabel(dictation.phase == .refining ? "Refining dictation"
+                            : dictation.isActive ? "Stop dictation" : "Dictate")
         .accessibilityValue(VoiceLabels.language(language))
         #if os(macOS)
         .accessibilityHint("Right-click to dictate in another language")
@@ -64,7 +69,9 @@ struct DictateButton: View {
             case .openSettings:
                 Button("Open Settings") { if let url = VoiceSystemSettings.url { openURL(url) } }
             case .downloadModel(let model):
-                Button("Download") { Task { await dictation.download(model, into: $text) } }
+                Button("Download") {
+                    Task { await dictation.download(model, into: $text, client: store?.client, instance: instance) }
+                }
             case nil:
                 EmptyView()
             }
@@ -82,7 +89,7 @@ struct DictateButton: View {
     private var face: some View {
         Group {
             switch dictation.phase {
-            case .starting, .downloading:
+            case .starting, .downloading, .refining:
                 ProgressView().controlSize(.small)
             case .listening:
                 Image(systemName: "waveform")
@@ -116,7 +123,7 @@ struct DictateButton: View {
     }
 
     private func toggle() {
-        Task { await dictation.toggle($text, language: language) }
+        Task { await dictation.toggle($text, language: language, client: store?.client, instance: instance) }
     }
 
     /// Dictating already, it goes on in the new language.
@@ -124,6 +131,6 @@ struct DictateButton: View {
         guard new != language else { return }
         language = new
         guard dictation.isActive else { return }
-        Task { await dictation.start($text, language: new) }
+        Task { await dictation.start($text, language: new, client: store?.client, instance: instance) }
     }
 }

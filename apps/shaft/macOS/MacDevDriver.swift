@@ -437,7 +437,7 @@ enum MacDevDriver {
         case "dictationwait":
             let parts = rest.split(separator: " ")
             guard parts.count == 2, let seconds = Double(parts[1]) else {
-                return log("dictationwait <idle|starting|listening|downloading> <seconds>")
+                return log("dictationwait <idle|starting|listening|refining|downloading> <seconds>")
             }
             let wanted = String(parts[0])
             let start = Date()

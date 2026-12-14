@@ -98,7 +98,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var keywords: [String] {
         switch self {
         case .general: ["version", "updates", "update", "privacy", "policy", "about", "sparkle",
-                        "close", "thread", "confirm", "ask"]
+                        "close", "thread", "confirm", "ask", "dictation", "refine", "whisper"]
         case .appearance: ["theme", "dark", "light", "text", "size", "font", "typeface", "serif", "rounded", "width",
                            "column", "spacing", "compact", "roomy"]
         case .notifications: ["push", "alerts", "permission", "apns"]
@@ -341,6 +341,7 @@ extension View {
 private struct GeneralPane: View {
     let session: SHAFTSession?
     @AppStorage(CloseConfirmation.storageKey) private var confirmsClose = true
+    @AppStorage(VoicePreferences.refineDictationKey) private var refineDictation = true
     #if os(macOS)
     @Environment(\.appUpdates) private var updates
     #endif
@@ -370,6 +371,15 @@ private struct GeneralPane: View {
                 Text("Threads")
             } footer: {
                 Text("Off, Close Thread ends it at once. It still writes up its journal, and the thread stays in Earlier chats.")
+                    .foregroundStyle(Color.textSecondary)
+            }
+            .listRowBackground(Color.elevated)
+            Section {
+                Toggle("Refine dictation on the server Mac", isOn: $refineDictation)
+            } header: {
+                Text("Dictation")
+            } footer: {
+                Text("When you stop dictating, sends the clip to your server Mac's speech model and replaces the on-device text if you have not edited it. Nothing is kept or logged.")
                     .foregroundStyle(Color.textSecondary)
             }
             .listRowBackground(Color.elevated)

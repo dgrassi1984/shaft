@@ -1786,6 +1786,40 @@ def _screen_answer(req: Request) -> Response:
     return _json(200, {"ok": True})
 
 
+# -- dictation refined on this Mac (dictation.py) ----------------------------------------------------------------------
+TRANSCRIBE_LIMIT = 5_000_000   # two minutes of 16 kHz mono 16-bit WAV (3.84 MB) and the form around it
+
+
+def _transcribe(req: Request) -> Response:
+    """A dictated clip transcribed again by Listen's Whisper here: multipart, one WAV file (16 kHz mono), `language`
+    (it|en), optional `instance` (its name and the others' are hints). Never kept, never logged."""
+    from . import dictation, web_chat
+    if len(req.body) > TRANSCRIBE_LIMIT:
+        raise Refusal(413, "too_large", "Too large: a dictated clip is at most two minutes.")
+    try:
+        fields, files = web_chat.parse_multipart(req.headers.get("content-type", ""), req.body)
+    except web_chat.Refused as e:
+        raise Refusal(400, "bad_request", f"The body must be multipart/form-data: {e}") from None
+    if len(files) != 1:
+        raise Refusal(400, "bad_request", "Send the clip as one WAV file part.")
+    clip = files[0][1]
+    instance = fields.get("instance", "")
+    if instance and not NAME_RE.fullmatch(instance):
+        raise Refusal(400, "bad_request", "instance is an instance's name.")
+    try:
+        text = dictation.transcribe(clip, fields.get("language", ""), instance)
+    except dictation.Refused as e:
+        raise Refusal(422 if "Listen" not in str(e) else 503, "refused", str(e)) from None
+    return _json(200, {"text": text, "engine": "whisper-large-v3-turbo"})
+
+
+def _transcribe_warm(req: Request) -> Response:
+    """Dictation began: load the speech model now, in the background (202)."""
+    from . import dictation
+    dictation.warm()
+    return _json(202, {"warming": True})
+
+
 # -- approvals --------------------------------------------------------------------------------------------------------
 
 def _approvals(req: Request) -> Response:
@@ -3229,6 +3263,8 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/screen/link", {"POST": _screen_link}),
     (r"/screen/work", {"GET": _screen_work}),
     (r"/screen/answer", {"POST": _screen_answer}),
+    (r"/transcribe", {"POST": _transcribe}),
+    (r"/transcribe/warm", {"POST": _transcribe_warm}),
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
     (r"/contacts", {"GET": _contacts}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages", {"GET": _contact_messages}),
