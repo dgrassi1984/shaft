@@ -1445,6 +1445,8 @@ html.artfull { overflow: hidden; }
 .usage-s3 { fill: var(--s3); }
 .usage-s4 { fill: var(--s4); }
 .usage-other { fill: var(--sother); }
+.usage-src-conversation { fill: var(--talk); }
+.usage-src-autonomous { fill: var(--cycle); }
 
 .usage-dashboard { position: relative; margin-top: 1.1rem; }
 .usage-heading { align-items: center; margin-bottom: .6rem; }

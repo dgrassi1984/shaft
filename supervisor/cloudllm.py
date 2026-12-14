@@ -48,6 +48,10 @@ from .core import (NETWORK_ERRORS, SUP_DIR, knob, dollars, model_names, cloud_mo
                    custom_prices)
 
 _fallback_label: contextvars.ContextVar[str | None] = contextvars.ContextVar("cloudllm_fallback_label", default=None)
+# Whom the calls of the request being served are for, as the broker says it (Broker.usage_source): "conversation" (a
+# reply to the operator) or "autonomous" (the instance's own run). Plan channels record from their own threads, so they
+# carry theirs (Channel.source) and pass it to _record.
+usage_source: contextvars.ContextVar[str | None] = contextvars.ContextVar("cloudllm_usage_source", default=None)
 
 
 @contextlib.contextmanager
@@ -327,8 +331,8 @@ def complete(instance: str, body: dict, secrets: dict, remembered: dict[str, lis
 
 
 def _record(instance: str, model: str, tokens_in, tokens_out, usd: float | None, started: float, stop, error,
-            cache: dict | None = None, extra: dict | None = None) -> None:
-    """One cloud_usage row. `usd` None is unpriced: a self-hosted model (no price, never $0) or an OpenRouter reply
+            cache: dict | None = None, extra: dict | None = None, source: str | None = None) -> None:
+    """One cloud_usage row, with whom it served (`source`, else usage_source; left out when nobody says). `usd` None is unpriced: a self-hosted model (no price, never $0) or an OpenRouter reply
     without a cost. A self-hosted or Codex plan call spends no API dollars, so it adds nothing to the run's charges:
     the run's priced calls still sum. An OpenRouter call without a cost spent money nobody knows, so the run's
     spend is unknown (None), never counted as none."""
@@ -340,12 +344,13 @@ def _record(instance: str, model: str, tokens_in, tokens_out, usd: float | None,
     plan_or_hosted = " (fallback " not in model and (planchannel.serves(head) or selfhosted.serves(head))
     if cost is not None or not plan_or_hosted:
         ledger.record_charge(cost)
+    source = source or usage_source.get()
     USAGE.parent.mkdir(parents=True, exist_ok=True)
     with USAGE.open("a") as f:
         f.write(json.dumps({"ts": datetime.now().isoformat(timespec="seconds"), "instance": instance, "model": model,
                             "input_tokens": tokens_in, "output_tokens": tokens_out, **(cache or {}),
                             **(extra or {}), "usd": cost, "unpriced": cost is None, "seconds": round(time.monotonic() - started, 1),
-                            "stop_reason": stop, "error": error}) + "\n")
+                            "stop_reason": stop, "error": error, **({"source": source} if source else {})}) + "\n")
 
 
 def _send(req: urllib.request.Request) -> tuple[dict | None, str | None]:

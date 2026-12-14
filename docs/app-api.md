@@ -273,7 +273,7 @@ Each row contains these fields:
 | `last_cycle` | End of the newest live cycle, as a timestamp (§1.6), or null |
 | `cycles_24h` | Number of live cycles that ended in the last 24 hours |
 | `interval_s` | Median gap in seconds between consecutive starts of those cycles, rounded to the nearest second. Uses the end timestamp when the start is unavailable. Null with fewer than two cycles. |
-| `windows` | Three rows with `hours` of 1, 24 and 168 and integer `input_tokens`, `cached_tokens` and `output_tokens`. The windows roll at local minute precision. Input counts the whole prompt, including cached tokens. |
+| `windows` | Three rows with `hours` of 1, 24 and 168 and integer `input_tokens`, `cached_tokens` and `output_tokens`. The windows roll at local minute precision. Input counts the whole prompt, including cached tokens. Each row also has `sources`: the same three counts per source (`conversation`, `autonomous`, `unattributed`, in that order, as in §15.3), leaving out a source with nothing. |
 | `hourly` | 24 rows with `hour` (`YYYY-MM-DDTHH`, local time), `input_tokens` and `output_tokens`. Oldest first, ending at the current local hour. |
 | `plan` | The latest allowance for the instance's Codex or Claude Code model plan, or null. |
 
@@ -1745,9 +1745,9 @@ It is read-only and is not a setting: the Model pane reads it when it opens.
 | Field | Value |
 |---|---|
 | `instance`, `model` | str: the instance and its `LLM_MODEL` now |
-| `periods` | list, in this order: `today`, `7 days`, `30 days` (each counting today). Each has `label`, `days`, `since` (a date, `YYYY-MM-DD`), `calls`, `errors`, `input_tokens`, `cached_tokens`, `output_tokens`, `usd`, `priced_calls`, `plan_calls` (on a subscription plan: no charge per call), `unpriced_calls` (no price at all, e.g. self-hosted), `api_equivalent_usd`, `api_equivalent_calls`, `seconds`, `timed_calls`, and `models`: the same counts per model, busiest first, only when the period saw more than one model (else `[]`) |
-| `daily` | 30 entries, oldest first, ending on today's local date. Each has `date` (`YYYY-MM-DD`), the same counts as a period, and `models` with every model that has a row in the bucket. Empty buckets have zero counts and `models: []`. |
-| `hourly` | 24 entries, oldest first, ending at the current local hour. Same counts and models as `daily`, with `hour` (`YYYY-MM-DDTHH`) in place of `date`. |
+| `periods` | list, in this order: `today`, `7 days`, `30 days` (each counting today). Each has `label`, `days`, `since` (a date, `YYYY-MM-DD`), `calls`, `errors`, `input_tokens`, `cached_tokens`, `output_tokens`, `usd`, `priced_calls`, `plan_calls` (on a subscription plan: no charge per call), `unpriced_calls` (no price at all, e.g. self-hosted), `api_equivalent_usd`, `api_equivalent_calls`, `seconds`, `timed_calls`, and `models`: the same counts per model, busiest first, only when the period saw more than one model (else `[]`), and `sources`: the same counts per source, below |
+| `daily` | 30 entries, oldest first, ending on today's local date. Each has `date` (`YYYY-MM-DD`), the same counts as a period, `models` with every model that has a row in the bucket, and `sources`. Empty buckets have zero counts, `models: []` and `sources: []`. |
+| `hourly` | 24 entries, oldest first, ending at the current local hour. Same counts, models and sources as `daily`, with `hour` (`YYYY-MM-DDTHH`) in place of `date`. |
 | `allowance` | null when the provider reports nothing (the Claude API, self-hosted and local models); else an object, below |
 | `allowances` | list: `allowance` first when there is one (with `backend` and `in_use: true`), then every other offered plan that reports an allowance (Codex, Claude Code), each with `backend` and `in_use: false`, so the operator can weigh a switch of backend |
 | `cap` | `{"daily_usd": float, "spent_today_usd": float}`, the instance's daily cloud cap; when the ledger cannot be read, `spent_today_usd` is null and `error` says why |
@@ -1762,6 +1762,12 @@ and Antigravity plans' `api_equivalent_usd` is what the same tokens would cost o
 Models are ordered by input plus output tokens. `seconds` sums model time for counted calls with a numeric
 ledger duration, rounded to three decimal places. `timed_calls` counts those calls. Divide `seconds` by
 `timed_calls` for average latency when `timed_calls` is nonzero.
+
+`sources` splits the counts by whom the calls served, always in this order and leaving out a source with nothing:
+`conversation` (replies to the operator: app and web chat, voice, a terminal talk), `autonomous` (the instance's own
+runs: cycles, sleep, write-ups) and `unattributed`. The broker writes the source on every row. A row from before rows
+carried it takes the kind of the instance's run going on at its time (`served/<n>.runs.jsonl`); a row that no run
+covers, or that a conversation and an autonomous run covered at once, is `unattributed`.
 
 `allowance.kind` is `plan` or `credit`, with `provider` (a label). A plan has `windows`, shortest first, each
 `{"name": "5 hours" | "week" | …, "window_mins": int or null, "used_percent": number, "resets_at": epoch seconds or

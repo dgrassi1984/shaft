@@ -306,6 +306,7 @@ class Channel:
     effort_in_session = True
     calls_need_turn = False
     replies_to_operator = False  # Only conversation replies can use the operator's weekly reserve.
+    source = None                # whom its steps serve, on their cloud_usage rows (Broker.usage_source)
 
     def _weekly_cap(self, configured_cap: int) -> int:
         return 100 if self.replies_to_operator else configured_cap
@@ -427,7 +428,7 @@ class Channel:
         self.stats["tokens"] += sum(step.usage.values())
         cloudllm._record(self.usage_name, step.model, step.usage["prompt_tokens"], step.usage["completion_tokens"],
                          None, step.started, step.finish, type(step.error).__name__ if step.error else None,
-                         cache=self._usage_cache(step))
+                         cache=self._usage_cache(step), source=self.source)
         self.log(f"{self.label} step " + " ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}"
                                            for k, v in self.stats.items()))
 
