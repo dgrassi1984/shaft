@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import UserNotifications
 @testable import SHAFTKit
@@ -85,9 +86,22 @@ struct QuoteTextTests {
 }
 
 struct DocsTreeTests {
-    func entry(_ path: String, bytes: Int, minutes: Double, inChat: Bool = false, comments: Int = 0) -> DocEntry {
+    func entry(_ path: String, bytes: Int, minutes: Double, inChat: Bool = false, comments: Int = 0,
+               favorite: Bool? = nil) -> DocEntry {
         DocEntry(path: path, bytes: bytes, mtime: Date(timeIntervalSince1970: minutes * 60), sha: "x", tooBig: false,
-                 openComments: comments, inChat: inChat)
+                 openComments: comments, inChat: inChat, favorite: favorite)
+    }
+
+    @Test func favoritesAreFlatAndSortByTheDisplayedPathSizeOrDate() {
+        let docs = [entry("plans/deep/a.md", bytes: 10, minutes: 5, favorite: true),
+                    entry("plans/other.md", bytes: 100, minutes: 9, favorite: false),
+                    entry("ledger.md", bytes: 50, minutes: 1, favorite: true),
+                    entry("old.md", bytes: 20, minutes: 2)]
+        let names = DocsTree.favorites(docs, sort: .name, ascending: true)
+        #expect(names.folders.isEmpty)
+        #expect(names.docs.map(\.path) == ["ledger.md", "plans/deep/a.md"])
+        #expect(DocsTree.favorites(docs, sort: .size).docs == names.docs)
+        #expect(DocsTree.favorites(docs).docs == Array(names.docs.reversed()))
     }
 
     @Test func aLevelListsItsFoldersWithTheirTotalsThenItsDocuments() {
@@ -170,6 +184,43 @@ struct CommentRoutingTests {
 
 @MainActor
 struct DocumentsStoreTests {
+    @Test func aFavoriteSurvivesPollingAndARefusalRollsBackOnlyItsRow() async throws {
+        let released = Atomic(false)
+        defer { released.store(true, ordering: .relaxed) }
+        let listing = fixtureText(try DecodingTests.fixture("docs"))
+        let server = StubServer { request in
+            guard request.path == "/app/v1/docs/example/favorite" else { return .json(200, listing) }
+            if request.json?["path"] as? String == "ledger.md" {
+                return .json(200, #"{"path":"ledger.md","favorite":false}"#)
+            }
+            var refused = StubServer.Response.json(404, #"{"error":{"code":"not_found","message":"Document not found."}}"#)
+            refused.beforeReply = {
+                while !released.load(ordering: .relaxed) { try? await Task.sleep(for: .milliseconds(5)) }
+            }
+            return refused
+        }
+        let store = DocumentsStore(client: server.client, instance: "example")
+        await store.refresh()
+        let pending = Task { await store.setFavorite(path: "reports/october.md", on: true) }
+        for _ in 0..<200 {
+            if server.requests.last?.method == "POST" { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let request = try #require(server.requests.last)
+        #expect(request.path == "/app/v1/docs/example/favorite")
+        #expect(request.method == "POST")
+        #expect(request.json?["path"] as? String == "reports/october.md")
+        #expect(request.json?["favorite"] as? Bool == true)
+        #expect(store.list?.docs.map(\.favorite) == [true, true])
+        await store.refreshList()
+        #expect(store.list?.docs.map(\.favorite) == [true, true])
+        #expect(await store.setFavorite(path: "ledger.md", on: false) == nil)
+        released.store(true, ordering: .relaxed)
+        #expect(await pending.value?.code == "not_found")
+        #expect(store.error?.message == "Document not found.")
+        #expect(store.list?.docs.map(\.favorite) == [false, false])
+    }
+
     @Test func versionsAndSuggestionsDecodeAcrossServerVersions() throws {
         let decoder = SHAFTJSON.decoder()
         let current = try DecodingTests.fixture("doc-comments")

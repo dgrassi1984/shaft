@@ -198,6 +198,8 @@ private final class DemoState: @unchecked Sendable {
     /// The demo artifact pinned to the sidebar (§10.9): only on this device, gone with the demo.
     private var artifactPinned = false
     private var artifactDeleted = false
+    /// There is one sample document per demo instance that has documents. Its star lasts for this demo session.
+    private var starredDocuments: Set<String> = []
     /// Threads pinned to the top, per instance, the last pinned first: only on this device, gone with the demo.
     private var threadPins: [String: [String]] = [:]
     /// The unpinned threads in the order they were moved into by hand, per instance (none: by last update).
@@ -672,7 +674,7 @@ private final class DemoState: @unchecked Sendable {
                 return .json(["dir": "notes/docs", "max_bytes": 262144, "docs": [
                     ["path": DemoData.businessPlanPath, "bytes": DemoData.businessPlanCurrent.utf8.count,
                      "mtime": DemoData.stamp(now), "sha": DemoData.businessPlanSHA, "too_big": false,
-                     "open_comments": 0, "in_chat": false]
+                     "open_comments": 0, "in_chat": false, "favorite": starredDocuments.contains(name)]
                 ]])
             case ("GET", "docs") where parts.count == 3 && name == "tundra" && value("path") == DemoData.businessPlanPath:
                 if action == "raw" {
@@ -684,7 +686,8 @@ private final class DemoState: @unchecked Sendable {
             case ("GET", "docs") where parts.count == 2:
                 return .json(["dir": "notes/docs", "max_bytes": 262144, "docs": name == "ada" ?
                     [["path": "field-notes.md", "bytes": DemoData.document.utf8.count, "mtime": DemoData.stamp(now),
-                      "sha": DemoData.documentSHA, "too_big": false, "open_comments": 0, "in_chat": true]] : []])
+                      "sha": DemoData.documentSHA, "too_big": false, "open_comments": 0, "in_chat": true,
+                      "favorite": starredDocuments.contains(name)]] : []])
             case ("GET", "docs") where parts.count == 3 && name == "ada" && value("path") == "field-notes.md":
                 if action == "raw" {
                     return DemoResponse(type: "text/markdown; charset=utf-8", body: Data(DemoData.document.utf8))
@@ -692,6 +695,17 @@ private final class DemoState: @unchecked Sendable {
                 guard action == "doc" else { return .unavailable }
                 return .json(["path": "field-notes.md", "text": DemoData.document, "sha": DemoData.documentSHA,
                               "in_chat": true, "threads": []])
+            case ("POST", "docs") where parts.count == 3 && action == "favorite":
+                guard let path = json["path"] as? String,
+                      (name == "ada" && path == "field-notes.md")
+                        || (name == "tundra" && path == DemoData.businessPlanPath) else {
+                    return .error(404, code: "not_found", message: "Document not found.")
+                }
+                guard let favorite = (json["favorite"] ?? true) as? Bool else {
+                    return .error(400, code: "bad_request", message: "Favorite must be a boolean.")
+                }
+                if favorite { starredDocuments.insert(name) } else { starredDocuments.remove(name) }
+                return .json(["path": path, "favorite": favorite])
             case ("GET", "artifacts") where parts.count == 2:
                 var entry = Self.artifact
                 entry["html"] = nil

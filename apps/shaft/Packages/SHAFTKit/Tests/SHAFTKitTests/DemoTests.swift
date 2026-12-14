@@ -20,6 +20,21 @@ struct DemoTests {
         return feed
     }
 
+    @Test func demoDocumentFavoritesAreListedAfterEachToggle() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let list = try await client.docs("tundra")
+        let doc = try #require(list.docs.first)
+        #expect(doc.favoriteSupported && !doc.favorite)
+        let answer = try await client.setDocFavorite("tundra", path: doc.path, favorite: true)
+        #expect(answer.path == doc.path && answer.favorite)
+        #expect(try await client.docs("tundra").docs.first?.favorite == true)
+        #expect(try await client.docs("ada").docs.first?.favorite == false)
+        #expect(try await client.setDocFavorite("tundra", path: doc.path, favorite: false).favorite == false)
+        #expect(try await client.docs("tundra").docs.first?.favorite == false)
+    }
+
     @Test func demoDeletionRemovesTheArtifactAndItsPinUntilTheNextRun() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }

@@ -1114,7 +1114,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 |---|---|---|
 | `dir` | str | `"notes/docs"` |
 | `max_bytes` | int | 262144: a larger document can only be downloaded (§10.3) |
-| `docs` | list | `{path, bytes, mtime, sha, too_big, open_comments, in_chat}` |
+| `docs` | list | `{path, bytes, mtime, sha, too_big, open_comments, in_chat, favorite}` |
 | `path` | str | |
 | `bytes` | int | |
 | `mtime` | timestamp | |
@@ -1122,6 +1122,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 | `too_big` | bool | over `max_bytes` |
 | `open_comments` | int | open comment threads on it ("💬 2") |
 | `in_chat` | bool | a reply of the chat (`cid`, else the current one) created or changed it (the ● mark) |
+| `favorite` | bool | starred by the operator (§10.5.1), on every device; absent from a server before favorites, which offers no star |
 
 `500 internal` "documents not readable: …" when the folder cannot be read.
 
@@ -1229,7 +1230,15 @@ at once while it replies, else with the operator's next message.
 ### 10.5 `POST /app/v1/docs/<n>/delete`
 
 `{"path": str, "sha": str}` → `{"said": str}` ("deleted · …"). `409 stale` when the sha is not current; `409 refused`
-when it is not there any more.
+when it is not there any more. Deleting a document takes its star (§10.5.1) off.
+
+### 10.5.1 `POST /app/v1/docs/<n>/favorite`
+
+`{"path": str, "favorite": bool}` → `{"path": str, "favorite": bool}`: star the document as a favorite (`true`, the
+default) or take its star off; either is idempotent, and every device sees it at its next list (§10.1). The apps and the
+web show a ☆/★ on each document and a Favorites filter: every starred document, whatever its folder. `404 not_found`
+when starring a document that is not there (any more); `409 refused` for a bad path; `400 bad_request` when `favorite`
+is not a bool. A star whose document is gone is not listed.
 
 ### 10.6 Comments
 

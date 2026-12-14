@@ -9,6 +9,21 @@ import Testing
 /// A fixture is matched to its model by its shape (its top-level keys), so a new one needs no code here. A fixture
 /// that matches no model fails: either the contract grew or the fixture is not an /app/v1 answer.
 struct FixtureTests {
+    @Test func documentFavoritesDecodeFromCurrentAndOlderServers() throws {
+        let decoder = SHAFTJSON.decoder()
+        let list = try decoder.decode(DocsList.self, from: DecodingTests.fixture("docs"))
+        let ledger = try #require(list.docs.first { $0.path == "ledger.md" })
+        #expect(ledger.favorite && ledger.favoriteSupported)
+        let report = try #require(list.docs.first { $0.path == "reports/october.md" })
+        #expect(!report.favorite && report.favoriteSupported)
+        let old = try decoder.decode(DocEntry.self, from: Data(
+            #"{"path":"old.md","bytes":3,"mtime":"2026-11-03T14:00:00+01:00","sha":"x","too_big":false,"open_comments":0,"in_chat":false}"#.utf8))
+        #expect(!old.favorite && !old.favoriteSupported)
+        for entry in [ledger, report, old] {
+            #expect(try decoder.decode(DocEntry.self, from: SHAFTJSON.encoder().encode(entry)) == entry)
+        }
+    }
+
     @Test func artifactsAndPageDecodeFromServerFixtures() throws {
         let decoder = SHAFTJSON.decoder()
         let list = try decoder.decode(ArtifactsList.self, from: DecodingTests.fixture("artifacts"))
