@@ -127,6 +127,30 @@ class QuoteReplyLinksTest(unittest.TestCase):
             "unprompted offers, week to 11-18 (self-origin cycles): 0 — replied by quote 0, other link (reply, thumb or comment) 0, no reply 0, open 0",
         ]
 
+    def test_weekly_offer_quote_counts_after_app_reply_link(self):
+        """The app Reply link hid the quote: replied by quote 0."""
+        self_end = SENT + timedelta(minutes=5)
+        reply_at = SENT + timedelta(hours=1)
+        cycle = {"kind": "live", "run_started": SENT.isoformat(), "ts": self_end.isoformat()}
+        write_rows(self.sup / "messages.jsonl", [message()])
+        write_rows(self.sup / "judgments" / "m.jsonl", [{"episode_ts": self_end.isoformat(), "origin": "self"}])
+        write_rows(self.sup / "reply-links.jsonl", [
+            {"instance": "m", "in_reply_to": "offer.md", "ts": reply_at.isoformat(),
+             "key": "send:m:answer", "client": "app"},
+        ])
+        write_rows(self.episodes, [cycle])
+        assert outcomes.offer_lines("m", NOW, weeks=1) == [
+            "unprompted offers, week to 11-25 (self-origin cycles): 1 — replied by quote 0, other link (reply, thumb or comment) 1, no reply 0, open 0",
+        ]
+
+        write_rows(self.episodes, [cycle, turn("> " + BODY + "\n\nYes.", reply_at + timedelta(seconds=3))])
+        assert outcomes.offer_lines("m", NOW, weeks=1) == [
+            "unprompted offers, week to 11-25 (self-origin cycles): 1 — replied by quote 1, other link (reply, thumb or comment) 0, no reply 0, open 0",
+        ]
+        row, = outcomes.records("m", NOW)
+        assert row["evidence"] == "reply:send:m:answer"
+        assert row["quoted"] is True
+
     def test_push_review_survives_offer_read_failure(self):
         """#14: conversation quote-replies were never linked."""
         def fail(*args):
