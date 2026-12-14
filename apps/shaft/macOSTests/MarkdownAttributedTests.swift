@@ -286,6 +286,90 @@ struct MarkdownAttributedTests {
         #expect(table.content.height < 2 * (font.pointSize * 2 + 2 * Design.Space.s8))
     }
 
+    /// Bug 2026-12-14: a quote whose paragraphs ran on into a table ("> text\n>\n> | a | b |") shared one quote block
+    /// between the prose container and the table's, TextKit retried the table's first cell forever ("block retry
+    /// failed"), and the Mac app froze on "Loading the chat…" each time that chat was opened.
+    @Test func aQuoteRunningIntoATableKeepsNoTextBlockAcrossSegments() throws {
+        let rendered = render(Self.quotedTable)
+        #expect(rendered.segments.map(\.kind) == [.prose, .table, .prose])
+        var owner: [ObjectIdentifier: Int] = [:]
+        for (index, segment) in rendered.segments.enumerated() {
+            rendered.text.enumerateAttribute(.paragraphStyle, in: segment.range) { value, _, _ in
+                for block in (value as? NSParagraphStyle)?.textBlocks ?? [] {
+                    let id = ObjectIdentifier(block)
+                    #expect(owner[id, default: index] == index, "a text block in segments \(owner[id]!) and \(index)")
+                    owner[id] = index
+                }
+            }
+        }
+        // Still a quote around its table: the cell sits in a quote block of its own segment.
+        let table = try #require(rendered.segments.first { $0.kind == .table })
+        let style = try #require(rendered.text.attribute(.paragraphStyle, at: table.range.location,
+                                                         effectiveRange: nil) as? NSParagraphStyle)
+        #expect(style.textBlocks.count == 2)
+        #expect(style.textBlocks.last is NSTextTableBlock)
+    }
+
+    /// The same message laid out as the Mac's message view lays it out (one layout, a container per segment) finishes,
+    /// with every glyph placed. Before the fix it never returned, so it runs on a thread of its own and is given 20 s:
+    /// a regression fails here instead of hanging the suite.
+    @Test @MainActor func aQuoteRunningIntoATableLaysOutInTheMessagesContainers() {
+        let rendered = render(Self.quotedTable)
+        let placed = MarkdownAttributed.Measure(rendered).layout(width: 300).placed
+        let storage = NSTextStorage(attributedString: rendered.text)
+        let manager = NSLayoutManager()
+        storage.addLayoutManager(manager)
+        for (index, segment) in rendered.segments.enumerated() {
+            let container = MessageTextContainer()
+            manager.addTextContainer(container)
+            container.end = index == rendered.segments.count - 1 ? .max : NSMaxRange(segment.range)
+            if segment.kind == .prose { container.limit = placed[index].frame.width }
+        }
+        nonisolated(unsafe) let layout = manager
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            for container in layout.textContainers { layout.ensureLayout(for: container) }
+            done.signal()
+        }
+        thread.qualityOfService = .userInteractive     // the test waits on it
+        thread.start()
+        let finished = done.wait(timeout: .now() + 20) == .success
+        #expect(finished, "the layout never finished: the typesetter is retrying a block")
+        guard finished else { return }
+        #expect(manager.firstUnlaidGlyphIndex() == manager.numberOfGlyphs)
+        #expect(manager.glyphRange(for: manager.textContainers[1]).location == rendered.segments[1].range.location)
+    }
+
+    /// The shape of the message that froze the app: prose, then a quote with a heading, long paragraphs and a table of
+    /// long cells, then more of the quote.
+    private static let quotedTable: String = {
+        let words = { (count: Int) in (0..<count).map { ["share", "plan", "terms", "value", "option"][$0 % 5] }
+            .joined(separator: " ") }
+        return """
+            \(words(60)).
+
+            ## 1. \(words(4))
+
+            \(words(40)) **\(words(8))**.
+
+            > ### 3.1 \(words(4))
+            >
+            > \(words(50)).
+            >
+            > \(words(25)).
+            >
+            > | Part | Terms |
+            > |---|---|
+            > | 80% \(words(2)) | \(words(18)). |
+            > | 20% \(words(2)) | \(words(22)). |
+            > | \(words(1)) | \(words(30)). |
+            >
+            > \(words(35)).
+            >
+            > \(words(30)).
+            """
+    }()
+
     @Test func aNarrowTableHugsItsColumns() throws {
         let rendered = render("| A | B |\n|---|---|\n| 1 | 2 |")
         let layout = MarkdownAttributed.Measure(rendered).layout(width: 620)

@@ -235,8 +235,40 @@ enum MarkdownAttributed {
             copy.paragraphSpacingBefore = 0
             text.addAttribute(.paragraphStyle, value: copy, range: first)
         }
+        ownBlocksPerSegment(text, segments)
         return Rendered(text: text, textScale: scale, textDesign: design, codeBlocks: code, tables: tables,
                         segments: segments)
+    }
+
+    /// Gives each segment its own copy of a text block that earlier segments use too (a quote's bar). TextKit cannot
+    /// carry one block from a container into the next: a quote whose paragraphs run on into a table, as in
+    /// "> text\n>\n> | a | b |", made the typesetter retry the table's first cell forever and froze the Mac app on
+    /// opening that chat (2026-12-14). A table's cells are only ever in its own segment, so they are never copied.
+    static func ownBlocksPerSegment(_ text: NSMutableAttributedString, _ segments: [Segment]) {
+        var seen = Set<ObjectIdentifier>()
+        for segment in segments where segment.range.length > 0 {
+            var copies: [ObjectIdentifier: NSTextBlock] = [:]
+            var used = Set<ObjectIdentifier>()
+            text.enumerateAttribute(.paragraphStyle, in: segment.range) { value, range, _ in
+                guard let style = value as? NSParagraphStyle, !style.textBlocks.isEmpty else { return }
+                var changed = false
+                let blocks = style.textBlocks.map { block -> NSTextBlock in
+                    let id = ObjectIdentifier(block)
+                    used.insert(id)
+                    guard seen.contains(id), !(block is NSTextTableBlock) else { return block }
+                    changed = true
+                    if let copy = copies[id] { return copy }
+                    let copy = block.copy() as! NSTextBlock
+                    copies[id] = copy
+                    return copy
+                }
+                guard changed, let copy = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+                copy.textBlocks = blocks
+                text.addAttribute(.paragraphStyle, value: copy, range: range)
+            }
+            seen.formUnion(used)
+            seen.formUnion(copies.values.map(ObjectIdentifier.init))
+        }
     }
 
     private static func split(length: Int, code: [CodeBlock], tables: [Table]) -> [Segment] {

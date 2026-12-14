@@ -91,7 +91,12 @@ ME = "operator@example.com"
 PAIR_AFTER_S = 3.0          # a pairing code "sent to the bot" this long after the wizard asked for it (tests shorten it)
 TOPIC = os.environ.get("SHAFT_APNS_TOPIC", "")
 INSTANCES = ("tundra", "wisp", "ada")
-GOOGLE_LABELS = ["Assistant", "Receipts", "Refused here", "Travel"]
+# As many as a long-lived mailbox holds, nested ones too, so the label lists in settings fold and filter as they do there.
+GOOGLE_LABELS = [  # sorted, as the server lists them
+    "Assistant", "Bank", "Bills", "Books", "Car", "Clients/Acme", "Clients/Globex", "Clients/Initech", "Conferences",
+    "Family", "Friends", "Health", "Home", "Insurance", "Kids/School", "Kids/Sport", "Newsletters", "Notifications",
+    "Orders", "Photos", "Projects/Alpha", "Projects/Beta", "Receipts", "Recruiting", "Refused here", "Taxes",
+    "Travel", "Università", "Utilities", "Work"]
 GOOGLE_CALENDARS = [{"id": ME, "title": ME, "summary": ME, "primary": True, "access": "owner"},
                     {"id": "team@group.calendar.google.com", "title": "Team", "summary": "Team", "primary": False,
                      "access": "reader"}]
