@@ -115,7 +115,17 @@
         "gmail.readonly",
         "calendar.readonly",
         "drive.readonly"
-      ]
+      ],
+      "fix": {
+        "kind": "google_scope",
+        "alias": "work",
+        "address": "me@example.com",
+        "client": "work",
+        "command": "shaft google login work me@example.com",
+        "web": false,
+        "scope": "gmail.compose, gmail.modify, calendar.events, drive.file, chat.spaces.readonly, chat.messages.readonly, chat.memberships.readonly",
+        "console": "https://console.cloud.google.com/auth/scopes"
+      }
     }
   ]
 }

@@ -2723,8 +2723,7 @@ def _google_login(req: Request, alias: str) -> Response:
         return _json(200, row)
     saved = google.account(alias)
     if not saved or not saved.get("address"):
-        raise Refusal(404, "not_found", f"No Google account {alias!r} is logged in: run "
-                                        f"`shaft google login {alias} <address>` on this Mac.")
+        raise Refusal(404, "not_found", f"No Google account {alias!r} is logged in: set it up in Access first.")
     with _logins_lock:
         row = _logins.get(alias)
         if row and row["state"] == "waiting":
