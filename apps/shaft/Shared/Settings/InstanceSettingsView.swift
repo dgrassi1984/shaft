@@ -1087,18 +1087,18 @@ private struct GoogleAccountAccess: View {
         }
         if showsLabels {
             let available = labels ?? []
-            ForEach(available + readLabels.filter { !available.contains($0) }, id: \.self) { label in
-                Toggle(label, isOn: Binding(
-                    get: { readLabels.contains(label) },
-                    set: { on in
-                        choosingLabels = true
-                        draftsWithoutMail = draftsOn
-                        setGrants(AccessChanges.mailLabel(alias: alias, label: label, on: on, current: access,
-                                                          writableWhenEmpty: draftsWithoutMail))
-                    }
-                ))
-                .padding(.leading, Design.Space.s24)   // under Mail: its labels, not rows of their own
-            }
+            LabelChecklist(
+                title: "Labels it reads",
+                labels: available + readLabels.filter { !available.contains($0) },
+                chosen: readLabels,
+                set: { label, on in
+                    choosingLabels = true
+                    draftsWithoutMail = draftsOn
+                    setGrants(AccessChanges.mailLabel(alias: alias, label: label, on: on, current: access,
+                                                      writableWhenEmpty: draftsWithoutMail))
+                }
+            )
+            .padding(.leading, Design.Space.s24)   // under Mail: its labels, not rows of their own
             labelsStatus
         }
         if showsMail {
@@ -1132,15 +1132,15 @@ private struct GoogleAccountAccess: View {
                 Text("Chosen labels").tag(true)
             }
             if showsChosen {
-                ForEach(candidates + held.filter { !candidates.contains($0) }, id: \.self) { label in
-                    Toggle(label, isOn: Binding(
-                        get: { held.contains(label) },
-                        set: { on in
-                            if !on { choosingWatchLabels = false }
-                            setGrants([.mailWatch(alias: alias, label: label, action: on ? "grant" : "revoke")])
-                        }
-                    ))
-                }
+                LabelChecklist(
+                    title: "Labels it watches",
+                    labels: candidates + held.filter { !candidates.contains($0) },
+                    chosen: held,
+                    set: { label, on in
+                        if !on { choosingWatchLabels = false }
+                        setGrants([.mailWatch(alias: alias, label: label, action: on ? "grant" : "revoke")])
+                    }
+                )
                 if held.isEmpty {
                     Text("Until you pick one, it is told about every label it reads.")
                         .font(.footnote).foregroundStyle(.secondary)
