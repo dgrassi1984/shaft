@@ -31,7 +31,7 @@ import secrets
 import socket
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -729,6 +729,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
         items.append({"key": f"a{k}", "type": "assistant", "k": k, "ts": t["ts"], "content": t.get("content") or "",
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                       "activity": list(t.get("activity") or []), "incomplete": bool(t.get("content") and t.get("note")),
+                      **({"delivery": t["delivery"]} if t.get("delivery") else {}),   # Co-work: done, voice or note
                       "failure": failure(name, t, archived or _turn_cleared(chat, k), k, turns[k - 1] if k else None),
                       "docs": [{"path": d["path"], "created": bool(d.get("created"))} for d in t.get("docs") or []],
                       "artifacts": [{"slug": a["slug"], "title": a.get("title") or a["slug"], "created": bool(a.get("created"))}
@@ -752,8 +753,10 @@ def reply_of(chat: dict | None) -> dict | None:
     relay = _relays.get(chat.get("id", ""))
     watch = ({"stream_id": relay.id, "watch_mids": relay.watch_mids}
              if relay and relay.watch_mids and relay.ended is None else {})
-    return {"started": r.get("started") or "", "activity": list(r.get("activity") or []),
-            "answer": r.get("answer") or "", **watch}
+    answer = r.get("answer") or ""
+    if chat.get("cowork"):                         # its delivery tag is for the Mac app, not to be read
+        answer = delivery(answer)[1] if COWORK_TAG.match(answer) else answer
+    return {"started": r.get("started") or "", "activity": list(r.get("activity") or []), "answer": answer, **watch}
 
 
 def sent_mids(chat: dict | None, sent: list[dict]) -> list[str]:
@@ -905,9 +908,33 @@ def new_thread(name: str, login: str, title: str = "") -> dict:
     return _new_thread(name, login, title)
 
 
-def _new_thread(name: str, login: str, title: str, before_save=None) -> dict:
+# Co-work (the Mac's always-listening mode): what the operator says to the instance by name lands in one thread a day.
+# Its answers begin with a delivery tag (template prompts.COWORK_NOTE), stripped here and kept as the turn's `delivery`.
+COWORK_TAG = re.compile(r"\A\s*\[(done|voice|note)\]\s*", re.IGNORECASE)
+
+
+def cowork_thread(name: str, login: str, today: date | None = None) -> dict:
+    """Today's Co-work thread of the instance, made on the first request of the day (open and flagged `cowork` with
+    the day); the same thread for the rest of the day, also after the app restarts."""
+    day = (today or date.today()).isoformat()
+    with _inst_lock(name):
+        found = next((c for c in _all_chats(name) if c.get("cowork") == day and c.get("state") != "ended"), None)
+    if found:
+        return found
+    title = f"Co-work {date.fromisoformat(day).day} {date.fromisoformat(day):%b}"
+    return _new_thread(name, login, title, before_save=None, extra={"cowork": day})
+
+
+def delivery(answer: str) -> tuple[str, str]:
+    """(how the answer is delivered, the answer without its tag) for a Co-work reply: done, voice or note. No tag:
+    note, so nothing is ever spoken by mistake."""
+    m = COWORK_TAG.match(answer or "")
+    return (m[1].lower(), answer[m.end():]) if m else ("note", answer or "")
+
+
+def _new_thread(name: str, login: str, title: str, before_save=None, extra: dict | None = None) -> dict:
     chat = {"id": f"web-{secrets.token_hex(8)}", "instance": name, "login": login, "created": _now(), "state": "idle",
-            "turns": [], "reply": None}
+            "turns": [], "reply": None, **(extra or {})}
     if value := _title(title):
         chat["title"] = value
     with _inst_lock(name):
@@ -1242,7 +1269,8 @@ def warm_voice(chat: dict) -> None:
     name = chat["instance"]
     try:
         messages = [m for m in _api_messages(chat) if m["role"] == "system"]
-        status, body = _post(chat, "warm", {"model": name, "messages": messages}, timeout=120)   # it answers once ready
+        status, body = _post(chat, "warm", {"model": name, "messages": messages,   # it answers once ready
+                                            **({"cowork": True} if chat.get("cowork") else {})}, timeout=120)
         if status != 200:
             log(f"{name}: voice session not warmed (API {status}: {body.get('error', {}).get('message', '')})")
     except (Refused, OSError, http.client.HTTPException) as e:
@@ -1485,6 +1513,8 @@ def _run(relay: Relay) -> None:
         body = {"model": chat["instance"], "messages": _api_messages(chat), "stream": True}
         if spoken(chat):                            # the API tells the instance it is heard aloud
             body["voice"] = True
+            if chat.get("cowork"):                  # ... in Co-work: it answers with a delivery tag
+                body["cowork"] = True
         conn.request("POST", "/v1/chat/completions", json.dumps(body), _headers(chat))
         posted = True
         relay.sock = conn.sock
@@ -1640,7 +1670,10 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         previous = max((i for i, t in enumerate(chat["turns"]) if t["role"] == "assistant"), default=-1)
         relay.answered_operator = not note and any(t["role"] == "user" and not t.get("hidden") and not t.get("retried")
                                                    for t in chat["turns"][previous + 1:])
-        chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(),
+        how = None
+        if chat.get("cowork") and not note:
+            how, answer = delivery(answer)
+        chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), **({"delivery": how} if how else {}),
                               "activity": activity[-200:], "note": note, **cause,
                               **({"docs": made} if made else {}), **({"artifacts": built} if built else {}),
                               **({"attachments": seen} if seen else {})})

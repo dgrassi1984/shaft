@@ -835,6 +835,9 @@ def _action(req: Request, n: str, act: str) -> Response:
         if act == "new":
             chat = web_chat.new_thread(n, _login(req), title=_str(data, "title", ""))
             return _said("thread created", chat={"id": chat["id"], "title": web_chat.title(chat)})
+        if act == "cowork":   # the Mac's Co-work mode: today's thread, made on the day's first request
+            chat = web_chat.cowork_thread(n, _login(req))
+            return _said("today's Co-work thread", chat={"id": chat["id"], "title": web_chat.title(chat)})
         if act == "uncycle":
             return _said(web_chat.uncycle(n, _login(req), mid=_str(data, "mid", ""), file=_str(data, "file", "")))
         if act == "unqueue":
@@ -3075,7 +3078,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/stream", {"GET": _stream}),
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),
     (r"/speech", {"POST": _speech}),
-    (rf"/chat/{N}/(?P<act>new|rename|unqueue|uncycle|stop|end|clear|seen|away)", {"POST": _action}),
+    (rf"/chat/{N}/(?P<act>new|cowork|rename|unqueue|uncycle|stop|end|clear|seen|away)", {"POST": _action}),
     (rf"/chat/{N}/{CID}", {"GET": _feed}),
     (rf"/chats/{N}", {"GET": _chats}),
     (rf"/threads/{N}", {"GET": _threads}),

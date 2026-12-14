@@ -180,3 +180,20 @@ class SpokenTurnJudgeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CoworkIdleTest(unittest.TestCase):
+    def test_a_cowork_session_stays_up_longer_than_a_voice_one(self):
+        """Co-work requests come minutes apart: with the voice limit (300 s) almost every one started cold (~6 s)."""
+        import time
+        from supervisor import api
+        from supervisor.runner import Warm
+        sessions = api.VoiceSessions()
+        s = Warm.__new__(Warm)
+        s.name, s.talk_id, s.closed, s.started, s.idle_s = "wisp", "t", False, 0, None
+        s.last = time.monotonic() - api.VOICE_SESSION_IDLE_S - 10
+        with mock.patch.object(api, "paused", return_value=False):
+            self.assertIn("no turn for", sessions.why_end(s, {"wisp"}))
+            s.idle_s = api.COWORK_SESSION_IDLE_S
+            self.assertIsNone(sessions.why_end(s, {"wisp"}))
+        self.assertGreater(api.COWORK_SESSION_IDLE_S, api.VOICE_SESSION_IDLE_S)
