@@ -351,11 +351,12 @@ def _answer_toolbox(cfg, state: State, talk_id: str) -> Toolbox:
 def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dict | None) -> str:
     app = request.get("client") or "an app"
     voice = request.get("voice") is True
+    cowork = voice and request.get("cowork") is True   # spoken in the Mac's Co-work mode: COWORK_NOTE
     app_rules = "\n\n".join(_text(m.get("content")) for m in request.get("messages", []) if m.get("role") == "system")
     specs = toolbox.specs()
 
     def made_of(at) -> str:
-        return json.dumps([voice, app, app_rules, specs, prompts.sources(state, cfg, at)], default=str)
+        return json.dumps([voice, cowork, app, app_rules, specs, prompts.sources(state, cfg, at)], default=str)
 
     if held is not None and "at" in held and held.get("kept") == made_of(held["at"]):
         return held["system"]
@@ -365,7 +366,9 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
                                    since="" if held is not None else since_last_talk(state, cfg.OPERATOR_NAME))
     mode += prompts.conversation_orders({t["function"]["name"] for t in specs})
     mode += prompts.reply_budget(cfg)
-    if voice:
+    if cowork:
+        mode += prompts.COWORK_NOTE
+    elif voice:
         mode += prompts.VOICE_NOTE
     system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
     if app_rules.strip():
