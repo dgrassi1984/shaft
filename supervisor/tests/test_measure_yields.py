@@ -29,11 +29,10 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
 
     def _after_cycle(self, slow_step, seen: dict, held):
         """after_cycle with every step stubbed: write_stats runs `slow_step`, check_probation records the lock."""
-        from supervisor import judge_probe, predictions, unrecorded
+        from supervisor import judge_probe, unrecorded
         stub = lambda name, *a, **kw: 0
         with mock.patch.object(self.metrics, "judge_pending", stub), mock.patch.object(judge_probe, "run", stub), \
-             mock.patch.object(judge_probe, "prepare", stub), \
-             mock.patch.object(predictions, "score", stub), mock.patch.object(unrecorded, "run", stub), \
+             mock.patch.object(judge_probe, "prepare", stub), mock.patch.object(unrecorded, "run", stub), \
              mock.patch.object(self.metrics, "use_regrade_run", stub), \
              mock.patch.object(self.metrics, "_after_cycle_stats", slow_step), \
              mock.patch.object(self.metrics, "check_probation",
@@ -94,7 +93,7 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
     def test_the_judges_read_the_cycle_before_a_reply_may_have_the_instance(self):
         """A reply waiting already must not change the files the judge builds its case from (Codex review), and gets
         the instance while the judges are asked (2026-12-03: 70–406 s of judge calls held it)."""
-        from supervisor import judge_probe, predictions, unrecorded
+        from supervisor import judge_probe, unrecorded
         runner = self.runner
         held = runner._Held("shaft", "live")
         held.acquire(wait=True)
@@ -114,7 +113,6 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
         stub = lambda name, *a, **kw: 0
         with runner.Reply("shaft", "web"), mock.patch.object(self.metrics, "judge_pending", judge), \
              mock.patch.object(judge_probe, "run", stub), mock.patch.object(judge_probe, "prepare", stub), \
-             mock.patch.object(predictions, "score", stub), \
              mock.patch.object(unrecorded, "run", stub), mock.patch.object(self.metrics, "use_regrade_run", stub), \
              mock.patch.object(self.metrics, "_after_cycle_stats", stub), \
              mock.patch.object(self.metrics, "check_probation", stub):

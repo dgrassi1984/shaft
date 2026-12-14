@@ -671,8 +671,8 @@ jobs, batteries, and trial replays. A live run still settles its journal, gate, 
 `--wait` seconds, default 120. Resume removes the pause.
 
 `shaft delete` removes the instance folder, branch, mind store, supervisor records, and Telegram token. It
-also removes probation history, saved head verdicts, idle exits,
-predictions, unrecorded-order findings and locks, and its provenance index (`supervisor/delete.py`, `own_files`). It
+also removes probation history, saved head verdicts, idle exits, unrecorded-order findings and locks, and its
+provenance index (`supervisor/delete.py`, `own_files`). It
 refuses active instances; kill first. It asks for the name unless `--yes` is set. By default it archives the
 mind store, branch bundle, supervisor records, purged shared-record rows, and instance folder in
 `.supervisor/deleted/<name>-<stamp>.tar.gz`, with `RESTORE.md`. The folder excludes `.git`, `.venv`, `.uv`,

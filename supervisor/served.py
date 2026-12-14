@@ -1,7 +1,7 @@
 """Fingerprints of the tool results the broker served: what a cited tool-log step is checked against.
 
-A kept commitment's evidence and a prediction's outcome cite a step of an episode, and the episode is the instance's
-own file: the tool, its arguments, the result text and the run times it carries are its word. The broker's log line
+A kept commitment's evidence cites a step of an episode. The episode is the instance's own file: the tool, its
+arguments, the result text and the run times it carries are its word. The broker's log line
 says a call happened (time, tool, ok or error) but keeps nothing of the result, and the result may hold the operator's
 mail, Drive or Chat. So at each supervisor-tool call the broker keeps a fingerprint of the result, never the result:
 its length and the sha256 of its text, and, for a result longer than the template's tool log keeps whole, the sha256

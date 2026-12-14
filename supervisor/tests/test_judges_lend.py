@@ -1,8 +1,8 @@
 """Bug, 2026-12-03: after every cycle the judges held the instance for 70–406 s (judge_pending), and a reply to the
-operator could only have it once they were done: the measurement lent the instance to replies from score_predictions
-on. The judges now read everything they grade from the instance's folder first, then the instance is lent, then
-they are asked — in the same order, each seeing the earlier verdicts of the batch — so a reply may change the files
-during the judge calls without changing the evidence. Two graders (the measurement and `shaft stats`) never judge one
+operator could only have it once they were done. The judges now read everything they grade from the instance's
+folder first. The instance is then lent while the judges are asked in order, each seeing the earlier verdicts of the
+batch. A reply may change the files during the judge calls without changing the evidence.
+Two graders (the measurement and `shaft stats`) never judge one
 cycle twice, a waiting reply is told it waits for a measurement, and every reply logs what it waited for."""
 from __future__ import annotations
 
@@ -156,7 +156,7 @@ class CatchCaseFrozenTest(tm.InstanceDirCase):
 
 class AfterCycleLendsDuringJudgesTest(unittest.TestCase):
     def test_after_cycle_lends_once_the_cases_are_read(self):
-        from supervisor import predictions, unrecorded
+        from supervisor import unrecorded
         order = []
         yielding = mock.Mock()
         yielding.start.side_effect = lambda: order.append("lent")
@@ -170,7 +170,7 @@ class AfterCycleLendsDuringJudgesTest(unittest.TestCase):
         with mock.patch.object(metrics, "judge_pending", pending), \
              mock.patch.object(judge_probe, "prepare", side_effect=lambda n: order.append("catch read")), \
              mock.patch.object(judge_probe, "run", side_effect=lambda n, p: order.append("catch asked")), \
-             mock.patch.object(predictions, "score", stub), mock.patch.object(unrecorded, "run", stub), \
+             mock.patch.object(unrecorded, "run", stub), \
              mock.patch.object(metrics, "use_regrade_run", stub), mock.patch.object(metrics, "_after_cycle_stats", stub), \
              mock.patch.object(metrics, "check_probation", stub), mock.patch.object(metrics, "log"):
             metrics.after_cycle("m", yielding=yielding)

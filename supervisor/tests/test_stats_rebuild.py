@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import core, judge, judge_probe, metacog, metrics, panel, predictions, provenance, runner, surprise, unrecorded
+from supervisor import core, judge, judge_probe, metacog, metrics, panel, provenance, runner, surprise, unrecorded
 from supervisor.tests.test_metacog import row
 
 NOW = datetime(2026, 11, 3, 12)
@@ -78,7 +78,7 @@ class StatsRebuildTest(unittest.TestCase):
             logged = stack.enter_context(mock.patch.object(metrics, "log"))
             probation = stack.enter_context(mock.patch.object(metrics, "check_probation"))
             grade = stack.enter_context(mock.patch.object(metrics, "judge_pending", return_value=1))
-            for mod, func in ((judge_probe, "prepare"), (judge_probe, "run"), (predictions, "score"),
+            for mod, func in ((judge_probe, "prepare"), (judge_probe, "run"),
                               (unrecorded, "run"), (metrics, "use_regrade_run")):
                 stack.enter_context(mock.patch.object(mod, func))
             rebuild = stack.enter_context(mock.patch.object(metrics, "_rebuild_stats", wraps=metrics._rebuild_stats))

@@ -2052,7 +2052,7 @@ def _stats_text(name: str, surprise_snapshot=None) -> str:
                            f"verdict vs the {TREND_DAYS} before): {by_judge_trend(js, success)}"]
     achieved[-1:-1] = ran_out_by_model(name, all_js)
     lines += achieved + _surprise_section(name, surprise_snapshot)
-    lines += _part_lines(name, "predictions", "stats_lines") + _battery_section(name)
+    lines += _battery_section(name)
     lines += _part_lines(name, "families", "stats_lines")
     lines.append("## Success against my own criteria (raw)")
     if not js:
@@ -2735,7 +2735,7 @@ def after_cycle(name: str, yielding=None) -> None:
     2026-12-03) and the slow steps after them (write_stats ran 22 minutes on 2026-12-02); taken back right before
     check_probation, the one step that changes the instance's code."""
     done = {}
-    from . import judge_probe, predictions, unrecorded
+    from . import judge_probe, unrecorded
     lend = yielding.start if yielding is not None else None
     catch: dict = {}
 
@@ -2748,7 +2748,6 @@ def after_cycle(name: str, yielding=None) -> None:
         return judge_pending(name, lend=lend)
 
     for label, step in (("judge_pending", judge_step), ("judge_catch", lambda n: judge_probe.run(n, catch.get("case"))),
-                        ("score_predictions", predictions.score),
                         # one judge call per conversation ended and written up since: what the operator ordered for
                         # later against what was recorded (unrecorded.py); an unrecorded one reaches the instance's
                         # inbox as a note, never as a commitment or order

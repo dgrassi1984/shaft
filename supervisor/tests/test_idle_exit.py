@@ -70,11 +70,11 @@ class IdleExitTest(IsolatedCase):
         self.assertIn("ember", json.loads(autonomy.STATE.read_text())["idle_exits"])
 
     def test_nonlive_prior_work_and_empty_reason_never_record_exit(self):
-        """Delegation, predictions and mutations must not escape judging as idle cycles."""
+        """Delegation and mutations must not escape judging as idle cycles."""
         cases = [("talk", {}, "nothing due", "not counted")]
         prior = ("send_message", "mail_draft", "mail_draft_update", "calendar_create", "calendar_move",
                  "calendar_respond", "delegate_coding", "set_config", "secret_set", "secret_delete",
-                 "trial", "record_order", "predict", "doc_suggestion")
+                 "trial", "record_order", "doc_suggestion")
         cases += [("live", {tool: 1}, "nothing due", "not counted") for tool in prior]
         cases += [("live", {}, "  ", "error")]
         for kind, counts, reason, expected in cases:

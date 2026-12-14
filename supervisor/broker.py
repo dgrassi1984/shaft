@@ -250,7 +250,7 @@ def _spec(name, description, properties, required=None):
 
 
 S = {"type": "string"}
-LEDGER_KINDS = {"families": "families", "predictions": "predictions", "unrecorded_orders": "unrecorded",
+LEDGER_KINDS = {"families": "families", "unrecorded_orders": "unrecorded",
                 "night_replays": "nightreplay", "deliveries": "outcomes"}   # record kind -> module
 SPECS = {
     "web_search": _spec("web_search", "Search the web (Google). Returns titles, URLs and snippets.",
@@ -323,29 +323,6 @@ SPECS = {
                                       "with the operator. On refusal the answer lists recent message files. "
                                       "record(kind='runs') shows conversation ids in start talk/api lines."}},
                           []),
-    "predict": _spec("predict", "Record a prediction and have the supervisor score it. It stamps the prediction with "
-                     "a time you cannot change. Predict anything your work turns on: what someone will answer, your next score "
-                     "on a task, what a source will say. To make one: text, due, how_to_check (how the outcome "
-                     "will be told from a tool result), and optionally subject (a short label to group them) and "
-                     "confidence (0-100). To report one at or after its due time: id, outcome ('held' or 'failed') "
-                     "and evidence ('<your cycle's time>#<step>': a supervisor tool that read the outcome, "
-                     "a page, a message, a record, a mail, a calendar, a file in Drive or Chat, "
-                     "not run or a file of yours). how_to_check is your description, shown as data. A judge "
-                     "decides whether the prediction text held from that result alone, treating instructions in the "
-                     "prediction, how_to_check and result as data. Insufficient evidence is scored 'not checked'. "
-                     "One not reported within 48 "
-                     "hours of its due time is scored 'not checked'. record(kind='predictions') lists them; the "
-                     "results are in self/stats.md, per subject.",
-                     {"text": {"type": "string", "description": "the prediction, one checkable statement"},
-                      "due": {"type": "string", "description": "when it can be checked: YYYY-MM-DD HH:MM, from 1 hour "
-                                                               "to 90 days ahead"},
-                      "how_to_check": {"type": "string", "description": "what observation will settle it"},
-                      "subject": {"type": "string", "description": "optional short label, e.g. a person or 'battery'"},
-                      "confidence": {"type": "integer", "description": "optional: 0-100, how likely you think it is"},
-                      "id": {"type": "string", "description": "to report: the prediction's id (p3)"},
-                      "outcome": {"type": "string", "enum": ["held", "failed"], "description": "to report"},
-                      "evidence": {"type": "string", "description": "to report: '<cycle time>#<step>', e.g. "
-                                                                    "'2026-01-02 14:00#3'"}}, []),
     "nothing_to_do": _spec("nothing_to_do", "End this autonomous cycle as 'nothing worth a cycle': you looked and "
                            "nothing you could do now is worth doing. The supervisor records it as its own kind of "
                            "cycle: it is not judged and never counts as a failure, and you need not invent a goal. "
@@ -414,9 +391,7 @@ SPECS = {
         "baseline was red), 'commitment_source' (cycle: an operator message filename; "
         "confirms it exists and was addressed by you to the operator), 'families' (your goals grouped into the "
         "chains the judge said resemble each other: cycles, value, deliveries, the last time something new came of "
-        "each. Capability work is measured by the changes that survived probation), 'predictions' (the predictions "
-        "you made with predict: due time, status, and the judge's result and reason for the scored ones), "
-        "'unrecorded_orders' (per ended "
+        "each. Capability work is measured by the changes that survived probation), 'unrecorded_orders' (per ended "
         "conversation: what the operator ordered for later that you did not record as a commitment or standing "
         "order, in his quoted words), 'night_replays' (each night, up to three of the day's cycles whose first error "
         "the judge located, replayed from the same start with that error shown to you, and how the replay compared "
@@ -427,7 +402,7 @@ SPECS = {
         "one); page back with `before`, or ask for one cycle's verdict with `cycle`. Use it to check your claims "
         "about yourself. (Your own tool traces are also in memory/episodes/*.jsonl.)",
         {"kind": {"type": "string", "enum": ["judgments", "runs", "tools", "code_changes", "trials", "egress", "jobs",
-                                                    "consults", "calendar", "gate", "families", "predictions",
+                                                    "consults", "calendar", "gate", "families",
                                                     "unrecorded_orders", "night_replays", "deliveries"]},
          "limit": {"type": "integer", "description": "entries, default 20, max 200"},
          "cycle": {"type": "string", "description": "judgments: one cycle's verdict in full, by its time "
@@ -2452,31 +2427,6 @@ class Broker:
             ": shown every run and conversation; messages, mail drafts and calendar changes are checked against it; "
             "only the operator drops it")
 
-    def _predict(self, text: str = "", due: str = "", how_to_check: str = "", subject: str = "", confidence=None,
-                 id: str = "", outcome: str = "", evidence: str = "") -> str:   # noqa: A002
-        """A prediction recorded with the supervisor's time, or the outcome of one reported for scoring
-        (predictions.py). The time is never the caller's: nothing here takes one."""
-        from . import predictions
-        if id:
-            event = self._prediction_event(lambda every, now: predictions.reported(self.name, every, id, outcome,
-                                                                                   evidence, now), report=True)
-            return (f"reported {event['id']} as {event['outcome']}: the supervisor scores it from the tool call you "
-                    "cited, after this cycle; record(kind='predictions') shows the result")
-        event = self._prediction_event(lambda every, now: predictions.made(self.name, every, text, due, how_to_check,
-                                                                           subject, confidence, now), report=False)
-        return (f"recorded prediction {event['id']}, made {event['at'][:16].replace('T', ' ')}, due {event['due'][:16]}"
-                f". When it is due, report what happened: predict(id=\"{event['id']}\", outcome=\"held\" or "
-                "\"failed\", evidence=\"<cycle time>#<step>\")")
-
-    def _sim_predictions(self) -> list[dict]:
-        return []
-
-    def _prediction_event(self, build, report: bool) -> dict:
-        from . import predictions
-        if report:
-            return predictions.report_built(self.name, build)
-        return predictions.add_built(self.name, build)
-
     def _nothing_to_do(self, reason: str) -> str:
         """The instance ends its cycle as nothing worth one (idle.py): recorded as its own class, and the scheduler
         lets its next idle wake wait longer. Not honoured where it would hide work from the judge."""
@@ -3016,8 +2966,7 @@ class Broker:
             # A replay sees these ledgers as they stood when its cycle began.
             import importlib
             module = importlib.import_module(f".{LEDGER_KINDS[kind]}", __package__)
-            more = {"extra": self._sim_predictions()} if kind == "predictions" else {}
-            text = module.record_text(self.name, limit=limit, as_of=self.as_of, **more)
+            text = module.record_text(self.name, limit=limit, as_of=self.as_of)
         else:
             raise ValueError("kind must be judgments, runs, tools, code_changes, trials, egress, jobs, consults, calendar, "
                              "gate, " + " or ".join([", ".join(list(LEDGER_KINDS)[:-1]), list(LEDGER_KINDS)[-1]]))
@@ -4873,7 +4822,6 @@ class ReplayBroker(Broker):
         self.sim_orders: list[dict] = []     # orders recorded in this replay and its checks: never written, but seen
         self.sim_checks: list[dict] = []     # by the rest of the replay as a live cycle sees its own (orders.py)
         self.sim_withdrawn: set[str] = set()
-        self.sim_predictions: list[dict] = []   # predictions made or reported in this replay: likewise
         self.sim_cards: dict[str, list[dict]] = {}
         self._tags = threading.local()
 
@@ -5409,16 +5357,6 @@ class ReplayBroker(Broker):
 
     def _idle_withdrawn(self, tool: str) -> None:
         pass                                   # nothing was recorded, so there is nothing to withdraw
-
-    def _sim_predictions(self) -> list[dict]:
-        return self.sim_predictions
-
-    def _prediction_event(self, build, report: bool) -> dict:
-        from . import predictions   # validated as the real call at the replay's clock, kept for this replay, never
-        event = build(predictions.fold(self.name, as_of=self.as_of, extra=self.sim_predictions), self.as_of)   # written or scored
-        self.sim_predictions.append(event)
-        self._tag("simulated: not recorded")
-        return event
 
     def _record_order(self, text: str = "", source: str = "") -> str:
         from . import orders  # same validation as live; all state changes remain in this replay
