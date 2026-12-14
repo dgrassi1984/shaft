@@ -72,11 +72,13 @@ def doc_sort(value: str | None) -> str:
     return value if value in DOC_SORTS else DOC_SORT_DEFAULT
 
 
-def _sort_bar(sort: str, folder: str, chat_id: str = "") -> Html:
+def _sort_bar(sort: str, folder: str, chat_id: str = "", *, favorites_only: bool = False) -> Html:
     """The list's column heads: Name, Size, Modified; the one it is sorted by is marked, with its direction. Each is a
     link that works without the script too: it asks for the list (list=1: without it the page opens what this chat
     last changed), in this folder, of this conversation (id)."""
     keep = (f"&dir={q(folder)}" if folder else "") + (f"&id={q(chat_id)}" if chat_id else "")
+    if favorites_only:
+        keep += "&fav=1"
     key, reverse = DOC_SORTS[sort]
     heads = []
     for k, label, first, second, cls in _DOC_COLUMNS:
@@ -1694,10 +1696,22 @@ def _threads_list(name: str, doc: str, sha: str, threads: list[dict], active: st
              o=Html(" open") if active or pending else "", s=summary, body=body)
 
 
+def _doc_star(name: str, path: str, on: bool, archived: bool) -> Html:
+    from .web_actions import post_attrs
+    if archived:
+        return Html('<span class="docstar" role="img" aria-label="Favorite" title="Favorite">★</span>') if on else Html("")
+    return h('<form class="docstar" data-post="/docs/{n}/favorite"{a}><input type="hidden" name="path" value="{p}">'
+             '<input type="hidden" name="favorite" value="{v}"><button type="submit" data-focus="star-{p}" '
+             'aria-label="{label}" title="{label}">{star}</button></form>',
+             n=q(name), p=path, v="0" if on else "1", label="Remove from favorites" if on else "Add to favorites",
+             star="★" if on else "☆", a=post_attrs("Documents"))
+
+
 def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None, sha: str, marked: set[str],
                problem: str = "", saved: dict | None = None, threads: list[dict] | None = None,
                counts: dict | None = None, thread: str = "", archived: bool = False, folder: str = "",
-               sort: str = DOC_SORT_DEFAULT, chat_id: str = "", *, history: dict | None = None) -> Html:
+               sort: str = DOC_SORT_DEFAULT, chat_id: str = "", *, history: dict | None = None,
+               starred: set[str] | None = None, favorites_only: bool = False) -> Html:
     """The documents panel beside the chat (/fragment/docs/<name>): the list of one folder (`folder`, "" for notes/docs/
     itself: its subfolders, then its documents, each in the `sort` order of DOC_SORTS) or the open one rendered, whose ←
     goes back to its folder. A folder's size is all its documents', its time its latest document's."""
@@ -1706,25 +1720,28 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
     from .web_actions import post_attrs
     if open_path:
         folder = open_path.rpartition("/")[0]
+    starred = starred or set()
     keep = f"&id={q(chat_id)}" if chat_id else ""
     prefix = folder + "/" if folder else ""
     subs: dict[str, dict] = {}
     here_docs = []
     for d in listing:
-        if not d["path"].startswith(prefix):
+        path = d["path"]
+        if not (path in starred if favorites_only else path.startswith(prefix)):
             continue
-        rest = d["path"][len(prefix):]
-        n = 0 if counts is None else counts.get(d["path"]) or 0
-        if "/" in rest:
+        rest = path if favorites_only else path[len(prefix):]
+        n = 0 if counts is None else counts.get(path) or 0
+        if not favorites_only and "/" in rest:
             s = subs.setdefault(rest.partition("/")[0], {"docs": 0, "marked": False, "comments": 0, "bytes": 0, "mtime": 0.0})
             s["docs"] += 1
-            s["marked"] |= d["path"] in marked
+            s["marked"] |= path in marked
             s["comments"] += n
             s["bytes"] += d["bytes"]
             s["mtime"] = max(s["mtime"], d["mtime"])
             continue
         here_docs.append((rest, d, n))
-    key, reverse = DOC_SORTS[doc_sort(sort)]
+    sort = doc_sort(sort)
+    key, reverse = DOC_SORTS[sort]
     # By name first, then by the key: sorted() is stable (reversed too), so equal sizes or times stay A→Z.
     by = (lambda name, row: name.casefold()) if key == "name" else (lambda name, row: row[key])
     here_docs = sorted(sorted(here_docs, key=lambda x: x[0].casefold()), key=lambda x: by(x[0], x[1]), reverse=reverse)
@@ -1732,11 +1749,13 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
                          reverse=reverse)
     items = []
     for rest, d, n in here_docs:
+        path = d["path"]
         big = d["sha"] == "too-big"
-        items.append(h('<a href="?doc={u}{keep}" data-open-doc="{p}"><span>{dot}{f}{ccount}{big}</span>'
-                       '<span class="dim docsize" title="{b} bytes">{size}</span>{when}</a>',
-                       u=q(d["path"]), keep=keep, p=d["path"], f=rest, b=f"{d['bytes']:,}", size=size_label(d["bytes"]),
-                       when=when_label(d["mtime"]), dot=_DOT if d["path"] in marked else "",
+        items.append(h('<div class="docrow"><a href="?doc={u}{keep}" data-open-doc="{p}"><span>{dot}{f}{ccount}{big}</span>'
+                       '<span class="dim docsize" title="{b} bytes">{size}</span>{when}</a>{star}</div>',
+                       u=q(path), keep=keep + ("&fav=1" if favorites_only else ""), p=path, f=rest,
+                       b=f"{d['bytes']:,}", size=size_label(d["bytes"]), when=when_label(d["mtime"]),
+                       dot=_DOT if path in marked else "", star=_doc_star(name, path, path in starred, archived),
                        ccount=h(' <span class="ccount" title="open comments">💬 {n}</span>', n=n) if n > 0 else "",
                        big=h(' <span class="bad toobig" title="over {m}: it cannot be shown or edited here, only downloaded">'
                              'too big to show</span>', m=size_label(MAX_BYTES)) if big else ""))
@@ -1761,7 +1780,7 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
         title = h('<button type="button" class="small" data-back-docs data-dir="{f}" aria-label="Back to {to}">← {w}'
                   '</button>', f=folder, w=here or "Documents",
                   to=f"{folder}/" if folder else "the documents")
-    elif folder:                                   # Documents / a / b: each one above is a link up
+    elif folder and not favorites_only:            # Documents / a / b: each one above is a link up
         steps = folder.split("/")
         crumbs = [h('<a href="?dir={keep}" data-open-dir="">Documents</a>', keep=keep)] + [
             h('<a href="?dir={u}{keep}" data-open-dir="{p}">{s}</a>', u=q("/".join(steps[:k + 1])), keep=keep, p="/".join(steps[:k + 1]),
@@ -1772,7 +1791,8 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
     else:
         title = Html("")
     entries = folders + items
-    empty = (h('<p class="dim">No documents in {f}/ (any more).</p>', f=folder) if folder else
+    empty = (Html('<p class="dim">No favorites yet: star a document with ☆.</p>') if favorites_only else
+             h('<p class="dim">No documents in {f}/ (any more).</p>', f=folder) if folder else
              h('<p class="dim">No current files.</p>') if archived else
              h('<p class="dim">none yet: ask {n} for one, it appears here as it writes it.</p>', n=name))
     controls = (h('{expand}<a class="small" href="{url}" target="_blank" rel="noopener" '
@@ -1780,11 +1800,18 @@ def docs_panel(name: str, listing: list[dict], open_path: str, text: str | None,
                   expand=FULLSCREEN, url=_doc_url(name, open_path, chat_id, True), name=name, rel=open_path,
                   suffix=f"/{chat_id}" if chat_id else "")
                 if open_path and text is not None and not problem else Html(""))
+    toggle = h('<a class="docfavorites{on}" href="?list=1&amp;sort={sort}{keep}" data-doc-favorites="{next}" '
+               'data-dir="{folder}" data-focus="doc-favorites"{current}>★ Favorites</a>',
+               sort=sort, keep=keep + (f"&dir={q(folder)}" if folder else "") + ("" if favorites_only else "&fav=1"),
+               on=" on" if favorites_only else "", next="0" if favorites_only else "1", folder=folder,
+               current=Html(' aria-current="true"') if favorites_only else "") if listing or favorites_only else ""
     head = h('<div class="docshead">{title}{new}{controls}<button type="button" '
              'class="small closedocs" data-close-docs aria-label="Close the documents">{x}</button></div>{list}',
              x=_CLOSE, title=title, controls=controls, new="" if open_path or archived else new,
-             list="" if open_path else h('{s}<div class="doclist">{i}</div>', i=join(entries) if entries else empty,
-                                                    s=_sort_bar(doc_sort(sort), folder, chat_id) if len(entries) > 1 else ""))
+             list="" if open_path else h('{toggle}{s}<div class="doclist">{i}</div>', toggle=toggle,
+                                         i=join(entries) if entries else empty,
+                                         s=_sort_bar(sort, folder, chat_id, favorites_only=favorites_only)
+                                         if len(entries) > 1 else ""))
     too_big = open_path and problem and any(d["path"] == open_path and d["sha"] == "too-big" for d in listing)
     view = _document_view(name, open_path, text, sha, problem, too_big=too_big, saved=saved,
                           threads=threads, counts=counts, thread=thread, archived=archived, chat_id=chat_id,
@@ -2453,7 +2480,7 @@ def _from_html(model: dict) -> Html:
 def from_page(name: str, model: dict, past: list[dict], live: dict, names: list[str], csrf: str,
               later: str = "", whole: bool = False, panel: Html = Html(""), doc: str = "", att: str = "",
               folder: str = "", sort: str = "", listing_only: bool = False,
-              art: str | None = None, thread: str = "", *, history: str = "") -> Html:
+              art: str | None = None, thread: str = "", *, history: str = "", favorites_only: bool = False) -> Html:
     """/i/<n>/chat: Main, the instance's own conversation (web_chat.from_chat) — its turns and what the instance sent
     outside any thread, refreshed like a thread's — with a thread's composer and the documents panel beside it.
     Clicking the instance opens it (2026-11-11: it was "From <instance>", a row of its own)."""
@@ -2464,7 +2491,8 @@ def from_page(name: str, model: dict, past: list[dict], live: dict, names: list[
                          mids=model["mids"], later=later)
     body = join([_chat_panel(model, feed_url, from_feed=True), composer,
                  Html('<div class="dropzone" data-dropzone hidden>Drop to attach</div>')])
-    aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort, art=art, thread=thread, history=history)
+    aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort,
+                        art=art, thread=thread, history=history, favorites_only=favorites_only)
     return chat_frame(name, chat_header(name, live, None, past, from_feed=True),
                       h('<div class="chatgrid" data-conversation-docs="{touched}"><div class="chatpage">{b}</div>{a}</div>',
                         touched=int(any(it.get("docs") for it in model["items"])), b=body, a=aside),
@@ -2517,7 +2545,8 @@ def _composer(name: str, *, cid: str, draft: str, replying: bool, mids: list[str
 def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], live: dict, names: list[str],
               csrf: str, read_only: bool = False, panel: Html = Html(""), doc: str = "", att: str = "",
               later: str = "", folder: str = "", sort: str = "", listing_only: bool = False, whole: bool = False,
-              selected: bool = False, art: str | None = None, thread: str = "", *, history: str = "") -> Html:
+              selected: bool = False, art: str | None = None, thread: str = "", *, history: str = "",
+              favorites_only: bool = False) -> Html:
     """`att` (<message file>/<index>): the panel shows that text attachment, not a document (attachment_panel).
     `folder` (?dir=): with no document open, the panel lists that folder of notes/docs/.
     `later`: when its next cycle is (autonomy.next_cycle), the Next cycle button's title."""
@@ -2537,7 +2566,8 @@ def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], 
     body = join([banner, _chat_panel(model, feed_url), composer,
                  Html('<div class="dropzone" data-dropzone hidden>Drop to attach</div>') if not read_only else Html("")])
     aside = _docs_aside(name, panel, doc=doc, att=att, folder=folder, listing_only=listing_only, sort=sort,
-                        archived_id=chat["id"] if (selected or read_only) and chat else "", art=art, thread=thread, history=history)
+                        archived_id=chat["id"] if (selected or read_only) and chat else "", art=art, thread=thread,
+                        history=history, favorites_only=favorites_only)
     return chat_frame(name, chat_header(name, live, chat, past, read_only),
                       h('<div class="chatgrid" data-conversation-docs="{touched}"{archived}><div class="chatpage">{b}</div>{a}</div>',
                         touched=int(bool(in_chat(chat))), archived=Html(" data-chat-archived") if read_only else "",
@@ -2547,16 +2577,19 @@ def chat_page(name: str, chat: dict | None, sent: list[dict], past: list[dict], 
 
 
 def _docs_aside(name: str, panel: Html, *, doc: str = "", att: str = "", folder: str = "", listing_only: bool = False,
-                sort: str = "", archived_id: str = "", art: str | None = None, thread: str = "", history: str = "") -> Html:
+                sort: str = "", archived_id: str = "", art: str | None = None, thread: str = "", history: str = "",
+                favorites_only: bool = False) -> Html:
     """The documents panel beside a conversation, refreshed on its own.
 
     `archived_id` retains the selected conversation's id.
     """
     docs_url = (f"/fragment/docs/{q(name)}?" + (f"art={q(art)}" if art is not None else f"att={q(att)}" if att else f"list=1&dir={q(folder)}"
-                                                if (folder or listing_only) and not doc else f"doc={q(doc)}")
+                                                if (folder or listing_only or favorites_only) and not doc else f"doc={q(doc)}")
                 + (f"&thread={q(thread)}" if thread else "") + (f"&id={q(archived_id)}" if archived_id else "") + (f"&sort={sort}" if sort else ""))
     if doc and history:
         docs_url += f"&history={q(history)}"
+    if favorites_only:
+        docs_url += "&fav=1"
     return h('<aside class="docs" id="docs" data-poll="{u}" data-every="1500" data-lazy="1" data-etag="{t}" '
              'data-etag-url="{u}">{p}</aside>', u=docs_url, t=etag(str(panel).encode()), p=panel)
 

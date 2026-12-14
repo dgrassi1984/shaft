@@ -1141,8 +1141,37 @@ public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
     public var tooBig: Bool
     public var openComments: Int
     public var inChat: Bool
+    /// Older servers omit this field. Keep that distinction when encoding the row again.
+    private var favoriteValue: Bool?
+    public var favoriteSupported: Bool { favoriteValue != nil }
+    public internal(set) var favorite: Bool {
+        get { favoriteValue ?? false }
+        set { favoriteValue = newValue }
+    }
 
     public var id: String { path }
+
+    private enum CodingKeys: String, CodingKey {
+        case path, bytes, mtime, sha, tooBig, openComments, inChat
+        case favoriteValue = "favorite"
+    }
+
+    init(path: String, bytes: Int, mtime: Date, sha: String, tooBig: Bool, openComments: Int, inChat: Bool,
+         favorite: Bool? = nil) {
+        self.path = path
+        self.bytes = bytes
+        self.mtime = mtime
+        self.sha = sha
+        self.tooBig = tooBig
+        self.openComments = openComments
+        self.inChat = inChat
+        self.favoriteValue = favorite
+    }
+}
+
+public struct DocFavoriteResponse: Codable, Sendable, Equatable {
+    public var path: String
+    public var favorite: Bool
 }
 
 public struct DocumentDetail: Codable, Sendable, Equatable {

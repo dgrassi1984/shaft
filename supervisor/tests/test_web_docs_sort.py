@@ -88,6 +88,9 @@ class DocsSortViewTest(unittest.TestCase):
             html = str(docs_panel("ada", LISTING, "", None, "none", set(), archived=True, chat_id="web-a1"))
         self.assertIn('href="?list=1&amp;sort=name&amp;id=web-a1"', html)
 
+    def test_a_single_document_still_has_the_favorites_filter(self):
+        self.assertIn('data-doc-favorites="1"', self.panel(listing=LISTING[:1]))
+
     def test_equal_keys_fall_back_to_the_name(self):
         same = [dict(d, bytes=7, mtime=NOW - 5) for d in LISTING]
         self.assertEqual(order(self.panel("size", same)), ["a.md", "b.md", "C.md"])
@@ -169,6 +172,70 @@ class DocsSortRouteTest(test_web.WebTest):
         page = self.req("/i/wisp/chat?sort=size", cookie=self.cookie).body.decode()
         self.assertIn("&amp;sort=size\"", page.split('id="docs"')[1].split(">")[0])  # a followed link keeps its order
 
+    def favorite(self, path, value, name="wisp"):
+        from urllib.parse import urlencode
+        return self.req(f"/docs/{name}/favorite", "POST", cookie=self.cookie,
+                        headers={"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(self.cookie),
+                                 "content-type": "application/x-www-form-urlencoded"},
+                        body=urlencode({"path": path, "favorite": value}).encode())
+
+    def test_the_star_form_toggles_a_document_and_changes_the_fragment(self):
+        url = "/fragment/docs/wisp?list=1"
+        before = self.req(url, cookie=self.cookie)
+        self.assertEqual(self.favorite("alpha.md", "1").status, 200)
+        after = self.req(url, cookie=self.cookie, headers={"if-none-match": before.headers["ETag"]})
+        self.assertEqual(after.status, 200)
+        self.assertNotEqual(after.headers["ETag"], before.headers["ETag"])
+        body = after.body.decode()
+        for path, value, label, star in (("alpha.md", "0", "Remove from favorites", "★"),
+                                          ("zeta.md", "1", "Add to favorites", "☆")):
+            row = body.split(f'data-open-doc="{path}"', 1)[1].split("</div>", 1)[0]
+            self.assertIn('</a><form class="docstar" data-post="/docs/wisp/favorite" data-check="Documents">', row)
+            self.assertIn(f'name="path" value="{path}"', row)
+            self.assertIn(f'name="favorite" value="{value}"', row)
+            self.assertIn(f'aria-label="{label}" title="{label}">{star}</button>', row)
+        self.assertEqual(self.favorite("alpha.md", "0").status, 200)
+        self.assertEqual(self.req(url, cookie=self.cookie).body, before.body)
+
+    def test_the_favorite_post_refuses_missing_documents_bad_paths_and_unknown_instances(self):
+        missing = self.favorite("gone.md", "1")
+        self.assertEqual(missing.status, 404)
+        self.assertIn(b"<p>notes/docs/gone.md is not there", missing.body)
+        self.assertEqual(self.favorite("../bad.md", "1").status, 409)
+        self.assertEqual(self.favorite("alpha.md", "").status, 400)
+        self.assertEqual(self.favorite("alpha.md", "1", "nobody").status, 404)
+
+    def test_favorites_list_only_starred_documents_across_folders_in_the_chosen_order(self):
+        for path in ("q4/notes.md", "q1/plan.md", "q4/other.md"):
+            file = self.docs / path
+            file.parent.mkdir(exist_ok=True)
+            file.write_text("x")
+        query = "dir=q4&sort=name-desc&fav=1"
+        url = "/fragment/docs/wisp?" + query
+        self.assertIn("No favorites yet: star a document with ☆.", self.req(url, cookie=self.cookie).body.decode())
+        for path in ("q4/notes.md", "q1/plan.md"):
+            self.assertEqual(self.favorite(path, "1").status, 200)
+        body = self.req(url, cookie=self.cookie).body.decode()
+        self.assertEqual(body.count("data-open-doc="), 2)
+        self.assertEqual(order(body, ("q1/plan.md", "q4/notes.md")), ["q4/notes.md", "q1/plan.md"])
+        self.assertIn("<span>q4/notes.md</span>", body)
+        self.assertIn("<span>q1/plan.md</span>", body)
+        self.assertNotIn("data-open-dir", body)
+        self.assertIn('href="?list=1&amp;sort=name&amp;dir=q4&amp;fav=1"', body)
+        self.assertIn('href="?list=1&amp;sort=name-desc&amp;dir=q4" data-doc-favorites="0"', body)
+        page = self.req("/i/wisp/chat?" + query, cookie=self.cookie).body.decode()
+        self.assertIn('data-poll="/fragment/docs/wisp?list=1&amp;dir=q4&amp;sort=name-desc&amp;fav=1"', page)
+
+    def test_an_archived_chat_only_shows_read_only_stars(self):
+        self.assertEqual(self.favorite("alpha.md", "1").status, 200)
+        chat = web_chat.new_thread("wisp", test_web.ME)
+        chat["state"] = "ended"
+        web_chat.save(chat)
+        body = self.req(f"/fragment/docs/wisp?list=1&id={chat['id']}", cookie=self.cookie).body.decode()
+        self.assertIn('aria-label="Favorite" title="Favorite">★</span>', body)
+        self.assertNotIn('<form class="docstar"', body)
+        self.assertNotIn("☆", body)
+
 
 @requires_node
 class DocsSortJsTest(unittest.TestCase):
@@ -177,22 +244,37 @@ class DocsSortJsTest(unittest.TestCase):
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 const handlers = {};
 let ticks = 0, replaced = "", prevented = false;
-const panel = { dataset: { poll: "/fragment/docs/wisp?list=1&dir=ucg&sort=name", etag: "x" }, _tick() { ticks++; } };
+const panel = { dataset: { poll: "/fragment/docs/wisp?list=1&dir=ucg&sort=name", etag: "x" },
+  querySelector: () => null, _tick() { ticks++; } };
 const document = { readyState: "loading", cookie: "", addEventListener(k, fn) { (handlers[k] ||= []).push(fn); },
   querySelector: () => null, querySelectorAll: () => [], getElementById: id => id === "docs" ? panel : null };
+const location = { href: "https://shaft.test/i/wisp/chat?dir=ucg&sort=name" };
 vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), { document, URL, setInterval() {}, setTimeout() {},
-  location: { href: "https://shaft.test/i/wisp/chat?dir=ucg&sort=name" }, navigator: {},
-  history: { replaceState(a, b, u) { replaced = String(u); } }, window: { addEventListener() {} } });
+  location, navigator: {},
+  history: { replaceState(a, b, u) { location.href = replaced = String(u); } }, window: { addEventListener() {} } });
 const head = { dataset: { sortDocs: "size-asc" } };
-const target = { closest: q => q === "[data-sort-docs]" ? head : null };
-(async () => {
+const toggle = { dataset: { docFavorites: "1", dir: "ucg" } };
+async function click(selector, control) {
+  const target = { closest: q => q === selector ? control : null };
+  prevented = false;
   for (const fn of handlers.click) await fn({ target, preventDefault() { prevented = true; } });
   assert.ok(prevented);
-  assert.match(document.cookie, /^shaft_docsort=size-asc; Path=\/; Max-Age=\d+; Secure; SameSite=Strict$/);
-  assert.equal(panel.dataset.poll, "/fragment/docs/wisp?list=1&dir=ucg");     // the cookie decides from now on
-  assert.equal(replaced, "https://shaft.test/i/wisp/chat?dir=ucg");
+}
+(async () => {
+  await click("[data-doc-favorites]", toggle);
+  assert.equal(new URL(panel.dataset.poll, location.href).searchParams.get("fav"), "1");
+  assert.equal(replaced, "https://shaft.test/i/wisp/chat?dir=ucg&sort=name&fav=1");
   assert.equal(panel.dataset.etag, undefined);
   assert.equal(ticks, 1);
+  await click("[data-sort-docs]", head);
+  assert.match(document.cookie, /^shaft_docsort=size-asc; Path=\/; Max-Age=\d+; Secure; SameSite=Strict$/);
+  assert.equal(new URL(panel.dataset.poll, location.href).searchParams.get("fav"), "1");
+  assert.equal(replaced, "https://shaft.test/i/wisp/chat?dir=ucg&fav=1");
+  toggle.dataset.docFavorites = "0";
+  await click("[data-doc-favorites]", toggle);
+  assert.equal(panel.dataset.poll, "/fragment/docs/wisp?list=1&dir=ucg");     // the cookie decides from now on
+  assert.equal(replaced, "https://shaft.test/i/wisp/chat?dir=ucg");
+  assert.equal(ticks, 3);
 })().catch(e => { console.error(e); process.exitCode = 1; });
 """
         result = subprocess.run([NODE, "-e", script, str(JS)], text=True, capture_output=True, timeout=NODE_TIMEOUT_S)

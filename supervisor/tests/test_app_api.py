@@ -1501,6 +1501,31 @@ class DocsTest(AppTest):
                                           data={"path": "plan.md", "sha": sha})["said"])
         self.error(self.api("/app/v1/docs/wisp/delete", "POST", {"path": "plan.md", "sha": sha}), 409, "refused")
 
+    def test_favorites_star_list_and_go_with_a_deletion(self):
+        """A star on a document: listed as `favorite` on every list, idempotent both ways, only on a document that is
+        there, and gone with the document when the operator deletes it (a document made again starts unstarred)."""
+        sha = self.doc("plan.md", "one")
+        self.doc("q4/notes.md", "two")
+        self.assertEqual({d["path"]: d["favorite"] for d in self.get("/app/v1/docs/wisp")["docs"]},
+                         {"plan.md": False, "q4/notes.md": False})
+        for _ in range(2):
+            self.assertEqual(self.get("/app/v1/docs/wisp/favorite", method="POST",
+                                      data={"path": "q4/notes.md", "favorite": True}),
+                             {"path": "q4/notes.md", "favorite": True})
+        self.get("/app/v1/docs/wisp/favorite", method="POST", data={"path": "plan.md"})       # true by default
+        self.assertEqual({d["path"]: d["favorite"] for d in self.get("/app/v1/docs/wisp")["docs"]},
+                         {"plan.md": True, "q4/notes.md": True})
+        self.assertEqual(self.get("/app/v1/docs/wisp/favorite", method="POST",
+                                  data={"path": "q4/notes.md", "favorite": False})["favorite"], False)
+        self.error(self.api("/app/v1/docs/wisp/favorite", "POST", {"path": "gone.md"}), 404, "not_found")
+        self.error(self.api("/app/v1/docs/wisp/favorite", "POST", {"path": "../x.md"}), 409, "refused")
+        self.error(self.api("/app/v1/docs/wisp/favorite", "POST", {"path": "plan.md", "favorite": "yes"}),
+                   400, "bad_request")
+        self.get("/app/v1/docs/wisp/delete", method="POST", data={"path": "plan.md", "sha": sha})
+        self.doc("plan.md", "again")
+        self.assertEqual({d["path"]: d["favorite"] for d in self.get("/app/v1/docs/wisp")["docs"]},
+                         {"plan.md": False, "q4/notes.md": False})
+
     def test_comments_threads_and_their_state(self):
         sha = self.doc("plan.md", "Net totals are rounded once.\n")
         anchor = {"exact": "rounded once", "prefix": "Net totals are ", "suffix": ".", "start": 15}
@@ -2067,6 +2092,7 @@ class FixturesTest(AppTest):
                         "ts": "2026-11-03T12:30:00", "sent": "inbox/20261103-123000-1-from-operator.md"}]}}}
         (self.sup / "web" / "comments").mkdir(parents=True, exist_ok=True)
         (self.sup / "web" / "comments" / "wisp.json").write_text(json.dumps(store))
+        self.get("/app/v1/docs/wisp/favorite", method="POST", data={"path": "ledger.md", "favorite": True})  # §10.5.1
         self.keep("docs", self.get(f"/app/v1/docs/wisp?cid={CID}"))
         self.keep("doc-comments", self.get(f"/app/v1/docs/wisp/doc?path=ledger.md&cid={CID}"))
         shutil.rmtree(self.sup / "web" / "doc-history")      # what reading it just kept: these two versions instead

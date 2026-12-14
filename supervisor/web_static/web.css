@@ -503,9 +503,15 @@ a.icon.small:hover, .docshead > a.small:hover { border-color: var(--accent); }
 aside.docs { min-height: 0; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
              padding: .5rem .8rem; }
 .docshead { display: flex; align-items: center; gap: .4rem; margin-bottom: .3rem; }   /* icons have no baseline */
+.docs { --doc-star-width: 2rem; }
 .doclist { display: flex; flex-direction: column; margin-bottom: .5rem; font-size: .85rem; }
 .doclist a { display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .6rem .2rem;
              border-bottom: 1px solid var(--line); color: var(--text); overflow-wrap: anywhere; }
+.docrow { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.docrow > a { flex: 1 1 auto; border-bottom: 0; }
+.docstar { flex: 0 0 var(--doc-star-width); text-align: center; color: var(--accent); font-size: 1rem; }
+.docstar button { width: 100%; padding: 0; line-height: 1.8; color: inherit; background: transparent; border-color: transparent; }
+.docrow:not(:has(.docstar)) { padding-inline-end: var(--doc-star-width); }
 .docsize { flex-shrink: 0; font-size: .75rem; }
 /* Name | Size | Modified: the column heads above share the rows' widths, so each lines up with its values */
 .doclist a > span:first-child, .docsort > a:first-child { flex: 1 1 auto; min-width: 0; }
@@ -513,9 +519,11 @@ aside.docs { min-height: 0; overflow-y: auto; background: var(--panel); border: 
 .docdate { flex-shrink: 0; width: 7.6em; text-align: right; font-size: .75rem; white-space: nowrap; }
 .docsort { display: flex; align-items: baseline; gap: .6rem; padding: 0 .2rem .2rem; font-size: .75rem;
            border-bottom: 1px solid var(--line); }
-.docsort a { flex-shrink: 0; color: var(--dim); text-decoration: none; white-space: nowrap; }
-.docsort a.on { color: var(--text); font-weight: 600; }
-.docsort a:hover { color: var(--accent); }
+.doclist .folder, .docsort { padding-inline-end: calc(.2rem + var(--doc-star-width)); }
+.docsort a, .docfavorites { flex-shrink: 0; color: var(--dim); text-decoration: none; white-space: nowrap; }
+.docfavorites { display: inline-flex; align-items: center; font-size: .85rem; padding: .35rem .2rem; }
+.docsort a.on, .docfavorites.on { color: var(--text); font-weight: 600; }
+.docsort a:hover, .docfavorites:hover { color: var(--accent); }
 .doclist .toobig { font-size: .7rem; }
 .doclist .mark { color: var(--accent); font-size: .7rem; }
 .docshead .crumbs { min-width: 0; overflow-wrap: anywhere; }
@@ -608,7 +616,8 @@ form.clearbtn { display: inline; margin: 0; }
   /* Fingers: 44 pt targets (Apple's guideline). */
   button, button.small, button.act, a.icon.small, .docshead > a.small, details.menu > summary, label.pick, .newdoc > summary {
     min-height: 44px; min-width: 44px; padding-top: .45rem; padding-bottom: .45rem; }
-  .doclist a, .doccard, .menupages a, .editchip, .tabs a, .docsort a {
+  .docs { --doc-star-width: 44px; }
+  .doclist a, .doccard, .menupages a, .editchip, .tabs a, .docsort a, .docfavorites {
     min-height: 44px; display: inline-flex; align-items: center; }
   .docsort a.docsize, .docsort a.docdate { justify-content: flex-end; }   /* flex: text-align no longer places it */
   /* The rail keeps its own layout: on an iPad it is a sidebar list (a chat is its name over its last line, Manage one

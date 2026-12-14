@@ -124,13 +124,19 @@ struct DocsListView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("docs.sort") private var sort = DocsTree.Sort.modified.rawValue
     @AppStorage("docs.ascending") private var ascending = false
+    @AppStorage("docs.favoritesOnly") private var favoritesOnly = false
+    @State private var favoriteProblem: String?
     #if os(macOS)
     @State private var pageWidth: CGFloat = 0
     #endif
 
     var body: some View {
         let order = DocsTree.Sort(rawValue: sort) ?? .modified
-        let level = DocsTree.level(docs.list?.docs ?? [], in: folder, sort: order, ascending: ascending)
+        let entries = docs.list?.docs ?? []
+        let offersFavorites = folder.isEmpty && entries.contains(where: \.favoriteSupported)
+        let showingFavorites = offersFavorites && favoritesOnly
+        let level = showingFavorites ? DocsTree.favorites(entries, sort: order, ascending: ascending)
+            : DocsTree.level(entries, in: folder, sort: order, ascending: ascending)
         List {
             if screen.archived {
                 Text("Current files — not as they were in this chat")
@@ -146,9 +152,9 @@ struct DocsListView: View {
                     .listRowSeparator(.hidden)
             }
             #if os(macOS)
-            rows(level)     // a section there has a header's room and a line above its first row, empty or not
+            rows(level, showingFavorites: showingFavorites)   // a section there adds room and a line above its first row
             #else
-            Section { rows(level) }
+            Section { rows(level, showingFavorites: showingFavorites) }
                 .listSectionSeparator(.hidden)
             #endif
         }
@@ -159,14 +165,23 @@ struct DocsListView: View {
             if docs.list == nil && docs.error == nil {
                 ProgressView()
             } else if docs.list != nil && level.folders.isEmpty && level.docs.isEmpty {
-                ContentUnavailableView {
-                    Label(folder.isEmpty ? "No documents yet." : "This folder is empty.", systemImage: "doc.text")
-                } actions: {
-                    if !screen.archived {
-                        Button("New document", action: newDocument).compactPrimary()
+                if showingFavorites {
+                    ContentUnavailableView("No favorites yet", systemImage: "star",
+                                           description: Text("Star a document to find it here."))
+                } else {
+                    ContentUnavailableView {
+                        Label(folder.isEmpty ? "No documents yet." : "This folder is empty.", systemImage: "doc.text")
+                    } actions: {
+                        if !screen.archived {
+                            Button("New document", action: newDocument).compactPrimary()
+                        }
                     }
                 }
             }
+        }
+        .alert(favoriteProblem ?? "", isPresented: Binding(get: { favoriteProblem != nil },
+                                                            set: { if !$0 { favoriteProblem = nil } })) {
+            Button("OK", role: .cancel) { favoriteProblem = nil }
         }
         .refreshable { await docs.refresh() }
         // The root's name is the segment above it (SidePanel): only a folder has a title of its own
@@ -177,7 +192,11 @@ struct DocsListView: View {
         .toolbar {
             #if os(macOS)
             if folder.isEmpty {
-                InspectorActions { newButton; sortMenu(order) }      // ✕ and the name: the side panel's bar
+                InspectorActions {
+                    newButton
+                    if offersFavorites { favoritesButton }
+                    sortMenu(order)
+                }
             } else {
                 InspectorHeader(title: (folder as NSString).lastPathComponent, width: pageWidth,
                                 buttons: screen.archived ? 0 : 1, menus: 1, symbol: "chevron.left", label: "Back",
@@ -185,6 +204,9 @@ struct DocsListView: View {
             }
             #else
             ToolbarItem(placement: .primaryAction) { newButton }
+            if offersFavorites {
+                ToolbarItem(placement: .primaryAction) { favoritesButton }
+            }
             ToolbarItem(placement: .primaryAction) { sortMenu(order) }
             #endif
         }
@@ -195,7 +217,7 @@ struct DocsListView: View {
     }
 
     @ViewBuilder
-    private func rows(_ level: DocsTree.Level) -> some View {
+    private func rows(_ level: DocsTree.Level, showingFavorites: Bool) -> some View {
         ForEach(level.folders) { entry in
             NavigationLink(value: DocumentsPanel.Route.folder(entry.path)) {
                 DocRow(name: entry.name, folder: true, bytes: entry.bytes, date: entry.latest,
@@ -204,10 +226,13 @@ struct DocsListView: View {
             .docRow()
         }
         ForEach(level.docs) { entry in
+            let canFavorite = !screen.archived && entry.favoriteSupported
             NavigationLink(value: DocumentsPanel.Route.doc(entry.path)) {
-                DocRow(name: (entry.path as NSString).lastPathComponent, folder: false, bytes: entry.bytes,
+                DocRow(name: showingFavorites ? entry.path : (entry.path as NSString).lastPathComponent,
+                       folder: false, bytes: entry.bytes,
                        date: entry.mtime, inChat: entry.inChat, comments: entry.openComments, count: nil,
-                       tooBig: entry.tooBig)
+                       tooBig: entry.tooBig, favorite: entry.favorite,
+                       toggleFavorite: canFavorite ? { toggleFavorite(entry) } : nil)
             }
             .docRow()
             // Download without opening it: right-click (or long-press) the row, or swipe it on a phone.
@@ -215,6 +240,7 @@ struct DocsListView: View {
                 Button { saver.download(entry.path, from: docs) } label: {
                     Label("Download…", systemImage: "arrow.down.doc")
                 }
+                if canFavorite { favoriteAction(entry) }
             }
             #if os(iOS)
             .swipeActions(edge: .leading) {
@@ -222,8 +248,36 @@ struct DocsListView: View {
                     Label("Download", systemImage: "arrow.down.doc")
                 }
                 .tint(Color.brand)
+                if canFavorite { favoriteAction(entry).tint(Color.brand) }
             }
             #endif
+        }
+    }
+
+    private var favoritesButton: some View {
+        Button {
+            favoritesOnly.toggle()
+        } label: {
+            Image(systemName: favoritesOnly ? "star.fill" : "star")
+        }
+        .accessibilityLabel("Favorites")
+        .accessibilityAddTraits(favoritesOnly ? .isSelected : [])
+        #if os(macOS)
+        .help("Favorites")
+        #endif
+    }
+
+    private func favoriteAction(_ entry: DocEntry) -> some View {
+        Button { toggleFavorite(entry) } label: {
+            Label(DocRow.favoriteLabel(entry.favorite), systemImage: entry.favorite ? "star.fill" : "star")
+        }
+    }
+
+    private func toggleFavorite(_ entry: DocEntry) {
+        Task {
+            if let error = await docs.setFavorite(path: entry.path, on: !entry.favorite) {
+                favoriteProblem = error.message
+            }
         }
     }
 
@@ -279,6 +333,8 @@ struct DocRow: View {
     let comments: Int
     let count: Int?
     let tooBig: Bool
+    var favorite = false
+    var toggleFavorite: (() -> Void)? = nil
     @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -316,11 +372,29 @@ struct DocRow: View {
             }
             Spacer(minLength: 0)
             if !large { commentCount }
+            if let toggleFavorite {
+                Button(action: toggleFavorite) {
+                    Image(systemName: favorite ? "star.fill" : "star")
+                        .foregroundStyle(favorite ? Color.brand : Color.secondary)
+                        .padding(Design.Space.s8)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(Self.favoriteLabel(favorite))
+            } else if favorite {
+                Image(systemName: "star.fill")
+                    .foregroundStyle(Color.brand)
+                    .accessibilityLabel("Favorite")
+            }
         }
         .frame(minHeight: 44)
         // The hairline starts under the name, whatever else the row holds.
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + iconWidth + Design.Space.s12 }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: toggleFavorite == nil ? .combine : .contain)
+    }
+
+    static func favoriteLabel(_ favorite: Bool) -> LocalizedStringKey {
+        favorite ? "Remove from Favorites" : "Add to Favorites"
     }
 
     @ViewBuilder

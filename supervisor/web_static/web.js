@@ -3038,7 +3038,7 @@
     form.appendChild(prompt);
     prompt.lastElementChild.focus();
   }
-  function docsList(dir = "") {
+  function docsList(dir = "", favorites = null) {
     const panel = document.getElementById("docs");
     if (!panel) return;
     const view = panel.querySelector(".docview.editing");
@@ -3052,6 +3052,14 @@
     u.searchParams.delete("att");
     if (dir) u.searchParams.set("dir", dir);
     else u.searchParams.delete("dir");
+    if (favorites !== null) {
+      const poll = new URL(panel.dataset.poll, location.href);
+      for (const url of [u, poll]) {
+        if (favorites) url.searchParams.set("fav", "1");
+        else url.searchParams.delete("fav");
+      }
+      panel.dataset.poll = poll.pathname + poll.search;
+    }
     history.replaceState(null, "", u);
     refreshDocs();
   }
@@ -3066,6 +3074,12 @@
       clearDocDraft(view.querySelector("form.docedit"));
     }
     leaveDeck(() => docsList(b.dataset.dir || ""));                  // the open document's folder, or the folder above this one
+  });
+  document.addEventListener("click", (ev) => {
+    const a = ev.target.closest && ev.target.closest("[data-doc-favorites]");
+    if (!a || !document.getElementById("docs") || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    ev.preventDefault();
+    docsList(a.dataset.dir, a.dataset.docFavorites === "1");
   });
   // A column head above the list sorts it. The order is this browser's (a cookie the server reads, so a reload, another
   // chat or another tab lists them the same way): a ?sort= left by a link followed without the script would outrank it.

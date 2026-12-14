@@ -597,6 +597,11 @@ public final class APIClient: Sendable {
         try await post("/app/v1/docs/\(instance)/delete", json: ["path": path, "sha": sha])
     }
 
+    public func setDocFavorite(_ instance: String, path: String, favorite: Bool) async throws -> DocFavoriteResponse {
+        struct Body: Encodable { let path: String; let favorite: Bool }
+        return try await post("/app/v1/docs/\(instance)/favorite", json: Body(path: path, favorite: favorite))
+    }
+
     /// A new thread on `doc` (`anchor` nil: the whole document). `send`: `""` keeps it unsent, `"now"`, `"cycle"`.
     public func comment(_ instance: String, pid: String = APIClient.newPid(), doc: String, anchor: CommentAnchor?,
                         sha: String, text: String, send: String, cid: String? = nil) async throws -> CommentResponse {
