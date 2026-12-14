@@ -34,7 +34,7 @@ class ChannelStreamTest(unittest.TestCase):
             {'choices': [], 'usage': {'prompt_tokens': 12, 'completion_tokens': 2}, 'shaft_same_turn': False}])
         self.assertEqual(rest[-2:], [b'data: [DONE]\n', b'\n'])
         self.record.assert_called_once_with('usage-label', 'codex/gpt-6-astra', 12, 2, None,
-            self.channel._step.started, 'stop', None, cache={'cached_input_tokens': 3})
+            self.channel._step.started, 'stop', None, cache={'cached_input_tokens': 3}, source=None)
 
     def test_disagreement_after_forwarded_delta_fails(self):
         """Guard against silently replacing text already sent to the instance."""
@@ -67,7 +67,7 @@ class ChannelStreamTest(unittest.TestCase):
         self.record.assert_not_called()
         self.channel.close()
         self.record.assert_called_once_with('usage-label', 'codex/gpt-6-astra', 0, 0, None,
-            self.channel._step.started, 'tool_calls', None, cache={'cached_input_tokens': 0})
+            self.channel._step.started, 'tool_calls', None, cache={'cached_input_tokens': 0}, source=None)
 
     def test_complete_plain_result_unchanged(self):
         """Guard the non-stream completion wire format while introducing streaming."""
