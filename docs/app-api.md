@@ -528,6 +528,7 @@ Native apps normalize this only for drawing; Copy and Reply keep the source.
 | `ts` | timestamp | |
 | `content` | str | the answer, Markdown (GFM). `""` with no answer: with `failure` null the app shows "(no answer)" |
 | `activity` | list of str | what it did during the reply ("what it did (n)"), oldest first, at most 200 |
+| `timing` | object | where the reply's time went, when the API measured it (absent on older answers): `whole` ("2m 01s", from the send to the saved answer) and `lines`, its phases longest first ("1m 10s model, 9 calls, first token 3.2s"), shown as they are under "⏱ <whole>", collapsed; also the numbers they come from (`total_s`, `waited_s`, `waited`, `startup_s`, `prompt_s`, `memory_s`, `model_s`, `model_calls`, `first_token_s`, `first_token_median_s`, `tools_s`, `tools`, `finish_s`, `other_s`, `web_s`) |
 | `incomplete` | bool | a partial answer that then failed (content and a failure both) |
 | `failure` | object or null | why it failed and how to recover (below); null for a reply that ended normally |
 | `docs` | list | documents it created or changed: `{path, created}` (`created` false: changed). In an archived chat a card opens the current document ("Open in the current chat to edit or comment") |
@@ -2946,6 +2947,18 @@ nothing. `prepare: true` asks the instance to prepare a brief in that thread now
 granted is described in the note itself, since the instance cannot read it. `mute` applies to a recurring event's
 series only (a single event is `400 bad_request`); the threads already open stay. An event or calendar no longer
 there is `404 not_found`; an account that cannot be read is `409 refused` with its `fix`.
+
+## 28. Dictation refined on the server Mac
+
+`POST /app/v1/transcribe`, paired-device bearer: multipart with one WAV file part (16 kHz, mono, 16-bit, 0.2 to 120
+seconds), `language` (`it` or `en`, always given: Whisper left to detect it turns an Italian sentence with English words
+into English) and optional `instance` (the instance dictated to; the instances' names, Listen's vocabulary and the
+people Listen knows by voice are given to the model as hints). Response 200 `{text, engine}`. The clip is transcribed by
+Listen's Whisper (`whisper-large-v3-turbo`, MLX) in a process kept loaded while clips come and ended after ten quiet
+minutes; nothing is kept or logged. `422 refused` for a clip it cannot take, `503 refused` when Listen is not set up
+(`shaft listen on`). Body limit 5 MB. `POST /app/v1/transcribe/warm` (no body, 202) loads the model in the background: the apps call it when
+dictation begins, so the first clip does not wait the ~4 s a cold load takes. The apps show the on-device text while the operator speaks and put this one in its
+place when it comes back, unless he has edited it meanwhile.
 
 ## Appendix A. Implementation notes
 

@@ -68,10 +68,11 @@ struct SHAFTApp: App {
 
         // A separate window for an artifact opened from the inspector.
         WindowGroup("Artifact", id: ArtifactWindowRef.windowID, for: ArtifactWindowRef.self) { $ref in
-            if let ref, let client = delegate.model.session?.store?.client {
-                ArtifactWindow(client: client, ref: ref)
+            if let ref, let store = delegate.model.session?.store {
+                ArtifactWindow(client: store.client, ref: ref)
+                    .environment(store)
                     .environment(\.googleRelogin, delegate.model.session.flatMap { delegate.setup.googleRelogin(for: $0) })
-                    .id(ObjectIdentifier(client))
+                    .id(ObjectIdentifier(store.client))
                     .modifier(MacAppearance())
             } else {
                 MarkMessage("Artifact unavailable", message: Text("Pair this Mac in the SHAFT window first."))

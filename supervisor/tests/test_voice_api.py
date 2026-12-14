@@ -33,6 +33,14 @@ TYPED = [[{"role": "assistant", "content": ""}, None, {}],
          "[DONE]"]
 
 
+def untimed(stream: list) -> list:
+    """The web chat's stream without the reply's time breakdown (api.Timing) its last chunk carries, which must be
+    there: its numbers are this run's own."""
+    last = stream[-2][2]
+    assert isinstance(last.pop("timing", None), dict), "the web chat's last chunk carries no timing"
+    return stream
+
+
 def event(**e):
     return [{}, None, {"shaft_event": e}]
 
@@ -97,8 +105,13 @@ class VoiceApiTest(unittest.TestCase):
 
     def test_only_the_web_chats_typed_stream_carries_status_events(self):
         """Threads: the web chat learns from status events that its reply waits for another thread and when it starts
-        (its document snapshot is taken again then). Other typed clients keep the stream captured before voice."""
-        self.assertEqual(self.chat(channel="web"), TYPED_STATUS)
+        (its document snapshot is taken again then), and from the last chunk where the reply's time went (Timing).
+        Other typed clients keep the stream captured before voice."""
+        web = self.chat(channel="web")
+        timing = web[-2][2].pop("timing")
+        self.assertEqual(timing["model_calls"], 0)       # WEATHER reports no usage; the breakdown is there all the same
+        self.assertEqual([t["name"] for t in timing["tools"]], ["get_weather"])
+        self.assertEqual(web, TYPED_STATUS)
 
     def test_a_typed_turn_where_working_lines_show_is_told_to_say_what_it_will_do(self):
         """Chat working lines: a typed turn from the apps or Telegram is told its narration shows while it works (so

@@ -337,6 +337,34 @@ def overdue_reminders(name: str, since: datetime | None, until: datetime) -> lis
     return sorted(out, key=lambda i: i["remind_at"])
 
 
+def source_episodes(name: str, rows: list[dict]) -> list[dict]:
+    """The episodes _source_rows needs to judge `rows`, as _episodes orders them, without reading every day: each day
+    from the oldest row's own on (the cycle a promise was made in ends at or after it), and before that only
+    conversations, and only until every conversation a row names is found. A commit judging one new promise read all
+    415 MB of a busy instance's episodes, 17 s on a loaded Mac, while a paused cycle held the operator's reply
+    (2026-12-14); the verdicts are the same (test_reply_latency, the template's source_episodes)."""
+    ats = [_at(row.get("at")) for row in rows]
+    root = INSTANCES / name
+    if not rows or any(at is None for at in ats):
+        return _episodes(name)
+    since = min(ats).date().isoformat()
+    talks = {row["talk_id"] for row in rows if isinstance(row.get("talk_id"), str) and row["talk_id"]}
+    days = []
+    for fname, *_ in reversed(metrics._episode_key(root)):
+        recent = fname.removesuffix(".jsonl") >= since
+        if not recent and not talks:
+            break
+        day = [rec for rec in metrics._episode_file_records(root, fname) if recent or rec.get("kind") == "talk"]
+        talks -= {rec.get("talk_id") for rec in day
+                  if rec.get("kind") == "talk" and rec.get("role") == "user" and not rec.get("speaker")}
+        days.append(day)
+    kinds = {"live": [], "talk": [], "sleep": []}
+    for rec in (rec for day in reversed(days) for rec in day):
+        if isinstance(rec.get("kind"), str) and rec["kind"] in kinds:
+            kinds[rec["kind"]].append(rec)
+    return kinds["live"] + kinds["talk"] + kinds["sleep"]
+
+
 def _episodes(name: str) -> list[dict]:
     kinds = {"live": [], "talk": [], "sleep": []}
     for ep in metrics._episode_records(name):

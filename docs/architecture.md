@@ -276,7 +276,9 @@ New verdicts refresh `self/calibration.json` even when the report is deferred. B
 `runner._run` rebuilds the report. Direct report requests always rebuild.
 
 A run is one sandboxed agent process with its own broker (`supervisor/runner.py`): the run lock, a snapshot of the
-approved code, and after it the checks (append-only journal, core pace, the gate on code) and the commit. A
+approved code, and after it the checks (append-only journal, core pace, the gate on code) and the commit. API replies
+to different threads hold the run lock together and run at once; their starts and checks run one at a time, and the
+code is checked by the last of them to end ([web and API](web-and-api.md)). A
 conversation whose agent stays up between replies — the terminal client (`run_conversation`) and an API voice session
 (`Warm`, [web and API](web-and-api.md#v1-wire-contract)) — is checked one reply at a time instead: each reply takes the
 run lock and a Reply presence (`Turn`), and gives them back when it is checked and committed, so cycles run in the

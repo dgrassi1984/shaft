@@ -85,6 +85,20 @@ struct ComposerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding([.horizontal, .top], Design.Space.s8)
                 }
+                if dictation.phase == .refining {
+                    HStack(spacing: Design.Space.s8) {
+                        ProgressView().controlSize(.mini)
+                        Text("Refining…")
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                    .font(Design.Text.pill)
+                    .padding(.horizontal, Design.Space.s12)
+                    .padding(.vertical, Design.Space.s4)
+                    .background(Color.hairline, in: Capsule())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .top], Design.Space.s8)
+                    .accessibilityElement(children: .combine)
+                }
                 if !chat.draft.quotes.isEmpty || !chat.draft.attachments.isEmpty {
                     ScrollView {
                         VStack(spacing: Design.Space.s8) {
@@ -189,6 +203,8 @@ struct ComposerView: View {
         case .downloading(let model):
             let done = VoiceModelDownload.shared.fraction.map { " \(Int(($0 * 100).rounded()))%" } ?? ""
             return String(localized: "Downloading the \(VoiceLabels.language(model)) speech model…\(done)")
+        case .refining:
+            return String(localized: "Refining…")
         case .idle:
             return !chat.draft.quotes.isEmpty ? String(localized: "Anything else…")
                 : String(localized: "Message \(screen.instance)")
@@ -269,7 +285,10 @@ struct ComposerView: View {
     /// Chat → Dictate: into the card's answer that has the keyboard (QuoteCard), else into the main field.
     private func dictateFromMenu() {
         guard focusedAnswer == nil else { return }
-        Task { await dictation.toggle(draftText, language: VoicePreferences.language(for: screen.instance)) }
+        Task {
+            await dictation.toggle(draftText, language: VoicePreferences.language(for: screen.instance),
+                                   client: store.client, instance: screen.instance)
+        }
     }
 
     private var moreWaysToSend: some View {
@@ -428,6 +447,7 @@ struct QuoteCard: View {
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(ChatScreenModel.self) private var screen
+    @Environment(InstancesStore.self) private var store: InstancesStore?
     #if os(iOS)
     @State private var answerHeight: CGFloat = 40
     @State private var answerFocused = false
@@ -491,7 +511,10 @@ struct QuoteCard: View {
         // Chat → Dictate goes where the keyboard is.
         .onChange(of: screen.dictateRequest) {
             guard focused.wrappedValue == index else { return }
-            Task { await dictation.toggle($quote.answer, language: VoicePreferences.language(for: screen.instance)) }
+            Task {
+                await dictation.toggle($quote.answer, language: VoicePreferences.language(for: screen.instance),
+                                       client: store?.client, instance: screen.instance)
+            }
         }
     }
 

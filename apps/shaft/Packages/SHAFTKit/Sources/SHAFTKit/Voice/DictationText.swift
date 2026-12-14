@@ -37,4 +37,124 @@ public struct DictationText: Sendable, Equatable {
         guard let last = base.last, !last.isWhitespace else { return base + heard }
         return base + " " + heard
     }
+
+    /// Snapshot of the span this dictation inserted, for replacing it with a server refinement later.
+    public var span: DictationSpan {
+        let heard = heard
+        let snapshot = text
+        let start = max(0, snapshot.count - heard.count)
+        return DictationSpan(base: base, snapshot: snapshot, inserted: heard, range: start..<snapshot.count)
+    }
+}
+
+/// The span a finished dictation inserted into a field, tracked across any edits the operator makes while waiting for
+/// the server Mac's refinement. If the operator edits inside or directly attached to the span, the span is invalidated
+/// and the refinement is dropped silently; edits strictly before or after the span (separated by whitespace at the
+/// boundary) keep or shift the span so only the dictated words are replaced.
+public struct DictationSpan: Sendable, Equatable {
+    /// The field text before this dictation began.
+    public let base: String
+    /// The exact text this dictation inserted (empty if the on-device transcriber heard nothing before stop).
+    public let inserted: String
+    private var lastText: String
+    /// Character range of `inserted` in `lastText`, or nil once the operator edited the span.
+    private var range: Range<Int>?
+
+    public init(base: String, snapshot: String, inserted: String, range: Range<Int>) {
+        self.base = base
+        self.inserted = inserted
+        self.lastText = snapshot
+        let chars = Array(snapshot)
+        if range.lowerBound >= 0, range.upperBound <= chars.count,
+           String(chars[range]) == inserted {
+            self.range = range
+        } else {
+            self.range = nil
+        }
+    }
+
+    /// True while the operator has not edited the dictated span.
+    public var isIntact: Bool { range != nil }
+
+    /// Update the tracked range after the field changed to `newText`.
+    public mutating func trackEdit(to newText: String) {
+        guard newText != lastText else { return }
+        guard let currentRange = range else {
+            lastText = newText
+            return
+        }
+        if inserted.isEmpty {
+            range = nil
+            lastText = newText
+            return
+        }
+        let old = Array(lastText)
+        let new = Array(newText)
+        let delta = new.count - old.count
+
+        // Edit strictly at or after the span: everything through `currentRange.upperBound` is untouched.
+        if new.count >= currentRange.upperBound,
+           new[..<currentRange.upperBound].elementsEqual(old[..<currentRange.upperBound]) {
+            if new.count == currentRange.upperBound || new[currentRange.upperBound].isWhitespace {
+                lastText = newText
+                return
+            }
+            range = nil
+            lastText = newText
+            return
+        }
+
+        // Edit strictly before the span: everything from `currentRange.lowerBound` to the end shifted by `delta`.
+        let shiftedStart = currentRange.lowerBound + delta
+        let shiftedEnd = currentRange.upperBound + delta
+        if shiftedStart >= 0, shiftedEnd <= new.count,
+           new[shiftedStart...].elementsEqual(old[currentRange.lowerBound...]) {
+            if shiftedStart == 0 || new[shiftedStart - 1].isWhitespace {
+                range = shiftedStart..<shiftedEnd
+                lastText = newText
+                return
+            }
+            range = nil
+            lastText = newText
+            return
+        }
+
+        // Edit overlapped or touched the dictated span.
+        range = nil
+        lastText = newText
+    }
+
+    /// Replace the dictated span in `current` with `rawRefined`, or return nil if the span was edited or the refinement
+    /// is empty.
+    public mutating func apply(refined rawRefined: String, to current: String) -> String? {
+        trackEdit(to: current)
+        let refined = rawRefined.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !refined.isEmpty, let currentRange = range else { return nil }
+        if inserted.isEmpty {
+            guard current == base else {
+                range = nil
+                return nil
+            }
+            let updated: String
+            if let last = base.last, !last.isWhitespace {
+                updated = base + " " + refined
+            } else {
+                updated = base + refined
+            }
+            lastText = updated
+            range = nil
+            return updated
+        }
+        var chars = Array(current)
+        guard currentRange.lowerBound >= 0, currentRange.upperBound <= chars.count,
+              String(chars[currentRange]) == inserted else {
+            range = nil
+            return nil
+        }
+        chars.replaceSubrange(currentRange, with: Array(refined))
+        let updated = String(chars)
+        lastText = updated
+        range = nil
+        return updated
+    }
 }

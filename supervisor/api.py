@@ -65,6 +65,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import core
 from .core import (jsonl_lines, API_TALKS as TALKS, IDLE_MINUTES, SUP_DIR, UnsafePath, instance_names, instance_root, knob, log,
                    paused, port, safe_write, secrets_env, set_secret_env, unlink_beneath, whole)
+from . import runner
 from .runner import (MEASURING, PAUSABLE, REFUSED, Reply, Warm, busy_with, request_yield, run_agent, spawn_recover,
                      stop_runs_on_signal)
 
@@ -133,38 +134,69 @@ def web_thread_of_talk(model: str, talk_id: str) -> str | None:
                  if row.get("talk_id") == talk_id and row.get("model") == model and not row.get("written")), None)
 
 
-class ReplyQueue:
-    """Tickets keep API replies in arrival order; terminal conversations use the run lock alone."""
+PARALLEL_REPLIES, _ = knob(
+    "SHAFT_PARALLEL_REPLIES", "2", whole, "replies one instance writes at once, each in its own thread (a conversation "
+    "or a chat thread); replies in the same thread always wait for each other. 1: one reply at a time, as before",
+    group="Runs and conversations", services=("api",))
 
-    def __init__(self):
+
+class ReplyQueue:
+    """Tickets keep API replies in arrival order within a thread (one conversation: its talk id); replies to different
+    threads run at once, up to PARALLEL_REPLIES an instance (2026-12-14: a question waited 37 minutes in a day for
+    answers in other threads). Terminal conversations use the run lock alone."""
+
+    def __init__(self, parallel: int | None = None):
         self.changed = threading.Condition()
         self.queues = {}
+        self.running: dict[str, list] = {}       # model -> tickets past wait() and not left yet
+        self.parallel = parallel
 
-    def join(self, model: str, title: str):
-        ticket = (object(), title)
+    def join(self, model: str, title: str, thread: str | None = None):
+        ticket = (object(), title, thread)
         with self.changed:
             self.queues.setdefault(model, []).append(ticket)
         return ticket
 
+    def _ahead(self, model, ticket):
+        """The ticket this one waits for, or None when it may go: an earlier one of its thread, else the first running
+        one when as many run as may (an earlier ticket of another thread waiting for its own thread never holds it)."""
+        queue, running = self.queues[model], self.running.get(model, [])
+        mine = queue.index(ticket)
+        earlier = queue[:mine]
+        if ticket[2] is None:                     # a reply that names no thread waits for every earlier one
+            return earlier[0] if earlier else None
+        same = [t for t in earlier if t[2] == ticket[2] or t[2] is None]
+        if same:
+            return same[0]
+        limit = max(1, self.parallel if self.parallel is not None else PARALLEL_REPLIES)
+        return running[0] if len(running) >= limit else None
+
     def wait(self, model, ticket, cancelled, status):
         with self.changed:
             previous = None
-            while self.queues[model][0] is not ticket:
+            while (ahead := self._ahead(model, ticket)) is not None:
                 if cancelled.is_set():
                     return False
-                title = self.queues[model][0][1]
+                title = ahead[1]
                 phase = f"waiting: answering in «{title}»" if title else f"waiting: {model} is in another conversation"
                 if phase != previous:
                     status({"type": "status", "phase": phase})
                     previous = phase
                 self.changed.wait(0.1)
-            return not cancelled.is_set()
+            if cancelled.is_set():
+                return False
+            self.running.setdefault(model, []).append(ticket)
+            return True
 
     def leave(self, model, ticket):
         with self.changed:
             self.queues[model].remove(ticket)
             if not self.queues[model]:
                 del self.queues[model]
+            if ticket in self.running.get(model, []):
+                self.running[model].remove(ticket)
+                if not self.running[model]:
+                    del self.running[model]
             self.changed.notify_all()
 
 
@@ -195,6 +227,90 @@ class Waits:
         shown = ", ".join(f"{label} {s:.0f}s" for label, s in self.parts if s >= 0.5) or "nothing"
         where = f" «{title}»" if title else ""
         return f"{model}: reply{where} {outcome or 'started'} after waiting {total:.0f}s: {shown}"
+
+
+REPLY_TIMINGS = "reply_timings.jsonl"   # one row per finished reply: where its time went (Timing)
+
+
+class Timing:
+    """Where one reply's time went, from the agent's own events as the API receives them (2026-12-14: a reply took
+    two minutes at the median and nobody could say whether the model, a tool or a queue held it). Phases, in order:
+    waited (Waits: another thread, a cycle pausing, a measurement), start-up (the run lock, the code check, the
+    launch), prompt (launch to the agent's `ready`: its standing context), memory (`ready` to its first model call:
+    recall and corrections), model (each call's own seconds, with the time to its first token), tools (tool_start to
+    tool_end, by name), finish (the answer to the end: its episode, the supervisor's checks and commit) and other (what
+    none of those hold: the agent's steps between calls)."""
+
+    def __init__(self, waits: Waits):
+        self.waits = waits
+        self.launched = self.ready = self.asked = self.answered = None
+        self.calls: list[tuple[float, float | None]] = []   # (seconds, first_token_s) of each model call
+        self.tools: dict[str, list[float]] = {}              # name -> seconds of each run
+        self.running: dict[str, list[float]] = {}            # name -> start times of runs not ended yet
+
+    def event(self, ev: dict, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        t = ev.get("type")
+        if t == "status" and ev.get("phase") == "started" and self.launched is None:
+            self.launched = now
+        elif t == "ready" and self.ready is None:
+            self.ready = now
+        elif t == "status" and ev.get("phase") == "waiting for the model" and self.asked is None:
+            self.asked = now
+        elif t == "usage":
+            try:
+                seconds = max(0.0, float(ev.get("seconds") or 0))
+                first = ev.get("first_token_s")
+                self.calls.append((seconds, float(first) if first is not None else None))
+            except (TypeError, ValueError):
+                pass
+        elif t == "tool_start":
+            self.running.setdefault(str(ev.get("name")), []).append(now)
+        elif t == "tool_end":
+            starts = self.running.get(str(ev.get("name")))
+            if starts:
+                self.tools.setdefault(str(ev.get("name")), []).append(now - starts.pop(0))
+        elif t == "turn_end" and self.answered is None:
+            self.answered = now
+
+    def summary(self, now: float | None = None) -> dict:
+        """The breakdown, in seconds (one decimal); phases the reply never reached are 0."""
+        now = time.monotonic() if now is None else now
+        r = lambda s: round(max(0.0, s), 1)   # noqa: E731
+        waited = [[label, s] for label, s in self.waits.parts if label != "start-up"]
+        startup = sum(s for label, s in self.waits.parts if label == "start-up")
+        launched = self.launched if self.launched is not None else now
+        prompt = (self.ready - launched) if self.ready is not None else 0.0
+        memory = (self.asked - self.ready) if self.ready is not None and self.asked is not None else 0.0
+        model = sum(s for s, _ in self.calls)
+        tools = sum(sum(v) for v in self.tools.values())
+        finish = (now - self.answered) if self.answered is not None else 0.0
+        total = now - self.waits.t0
+        firsts = sorted(f for _, f in self.calls if f is not None)
+        out = {"total_s": r(total), "waited_s": r(sum(s for _, s in waited)),
+               "waited": [{"for": label, "s": r(s)} for label, s in waited if s >= 0.5],
+               "startup_s": r(startup), "prompt_s": r(prompt), "memory_s": r(memory),
+               "model_s": r(model), "model_calls": len(self.calls),
+               "first_token_s": r(self.calls[0][1]) if self.calls and self.calls[0][1] is not None else None,
+               "first_token_median_s": r(firsts[len(firsts) // 2]) if firsts else None,
+               "tools_s": r(tools),
+               "tools": sorted(({"name": n, "s": r(sum(v)), "n": len(v)} for n, v in self.tools.items()),
+                               key=lambda t: -t["s"]),
+               "finish_s": r(finish)}
+        known = sum(out[k] for k in ("waited_s", "startup_s", "prompt_s", "memory_s", "model_s", "tools_s",
+                                     "finish_s"))
+        out["other_s"] = r(out["total_s"] - known)
+        return out
+
+    @staticmethod
+    def line(model: str, title: str, s: dict) -> str:
+        where = f" «{title}»" if title else ""
+        slow = ", ".join(f"{t['name']} {t['s']:.0f}s" for t in s["tools"][:3] if t["s"] >= 1)
+        return (f"{model}: reply{where} took {s['total_s']:.0f}s: waited {s['waited_s']:.0f}s, start-up "
+                f"{s['startup_s']:.0f}s, prompt {s['prompt_s']:.0f}s, memory {s['memory_s']:.0f}s, model "
+                f"{s['model_s']:.0f}s in {s['model_calls']} calls (first token {s['first_token_s']}s), tools "
+                f"{s['tools_s']:.0f}s{f' ({slow})' if slow else ''}, finish {s['finish_s']:.0f}s, other "
+                f"{s['other_s']:.0f}s")
 
 
 class Conversations:
@@ -827,6 +943,21 @@ class Handler(BaseHTTPRequestHandler):
         stops.clear()                             # over: a late Stop must not reach the next turn
         return code, (session.stderr_tail() if code is not None else None)
 
+    @staticmethod
+    def _timed(model: str, title: str, talk_id: str, channel: str, timing: Timing, answered: bool) -> dict | None:
+        """Log where a finished reply's time went (supervisor.log and REPLY_TIMINGS) and return the breakdown; never
+        costs the reply: a breakdown that cannot be made or written is None."""
+        try:
+            spent = timing.summary()
+            log(Timing.line(model, title, spent))
+            row = {"ts": datetime.now().isoformat(timespec="seconds"), "instance": model, "talk_id": talk_id,
+                   "channel": channel, "title": title[:120], "answered": answered, **spent}
+            with (SUP_DIR / REPLY_TIMINGS).open("a") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            return spent
+        except Exception:
+            return None
+
     def _chat(self, model: str, messages: list[dict], stream: bool, app: str, cid: str | None = None,
               channel: str = "api", rid: str | None = None, voice: bool = False, cowork: bool = False) -> None:
         events: queue.Queue = queue.Queue()
@@ -855,6 +986,7 @@ class Handler(BaseHTTPRequestHandler):
         request = self._request(messages, talk_id, app, voice, channel, cowork)
 
         waits = Waits()
+        timing = Timing(waits)
         logged_wait = []
 
         def log_wait(outcome: str = "") -> None:
@@ -890,7 +1022,8 @@ class Handler(BaseHTTPRequestHandler):
         answered = threading.Event()
         errored = threading.Event()
 
-        ticket = self.reply_queue.join(model, title)
+        # a warm voice turn holds the instance alone (its session's lock): it never runs beside another reply
+        ticket = self.reply_queue.join(model, title, None if warm else talk_id)
 
         def work():
             reply = Reply(model, "api")      # a running cycle of this instance pauses for this reply, then resumes
@@ -906,7 +1039,9 @@ class Handler(BaseHTTPRequestHandler):
                 waits.mark(None)
                 b = busy_with(model)
                 # This talk's warm-up never joins the reply queue. Warm.reply waits for it on the session lock.
-                if b and not (warm and b.startswith(f"api-warm:{talk_id} ")):
+                # Replies to other threads holding it together (run_lock shared) are joined, not waited for.
+                if b and not (warm and b.startswith(f"api-warm:{talk_id} ")) and not (
+                        not warm and b.startswith("api ") and runner.sharing(model)):
                     if not b.startswith(("talk", "api", MEASURING, *PAUSABLE)):
                         request_yield([model])          # anything else: ask it to wrap up
                     what = ("warming a voice session" if b.startswith("api-warm:") else
@@ -916,6 +1051,8 @@ class Handler(BaseHTTPRequestHandler):
                             "finishing a run")
                     events.put({"type": "status", "phase": f"waiting: {model} is {what} ({b})"})
                     while b := busy_with(model):
+                        if not warm and b.startswith("api ") and runner.sharing(model):
+                            break                       # replies of other threads took it meanwhile: join them
                         waits.mark(b)
                         if cancelled.is_set():          # the client left while waiting: never run it later
                             log_wait("left")
@@ -929,7 +1066,8 @@ class Handler(BaseHTTPRequestHandler):
                     code, err = self._warm_turn(model, talk_id, request, live, events, answered, errored, stops,
                                                 cancelled, started=log_wait)
                 else:
-                    code = run_agent(model, "api", ["answer"], interactive=True, driver=driver, talk_id=talk_id)
+                    code = run_agent(model, "api", ["answer"], interactive=True, driver=driver, talk_id=talk_id,
+                                     shared=True)
                     err = None
                 if code == REFUSED:
                     events.put({"type": "error", "message": f"the supervisor refused to start {model}'s run: its "
@@ -1005,6 +1143,7 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 idle = 0
                 t = ev["type"]
+                timing.event(ev)
                 if t == "status" and ev.get("phase") == "planned" and channel == "telegram":
                     from . import telegram
                     telegram._planned(model, ev.get("detail", ""))
@@ -1070,11 +1209,14 @@ class Handler(BaseHTTPRequestHandler):
                 content = [f"(no answer: the reply stopped after {ended.get('steps')} steps — {ended['ended_by']})"]
                 if stream:
                     self.wfile.write(_chunk(cid, model, {"content": content[0]}))
+            spent = self._timed(model, title, talk_id, channel, timing, answered=bool(content) and not error)
             if stream:
                 if error and not content:
                     self.wfile.write(_chunk(cid, model, {"content": f"[error: {error}]"}))
+                # the breakdown goes to the web chat only: every other client's stream stays as it was
                 self.wfile.write(_chunk(cid, model, {}, "stop", interjections_heard=heard,
-                                        **({"reply_error": {"message": error, "tools_ran": tools_ran}} if error else {})))
+                                        **({"reply_error": {"message": error, "tools_ran": tools_ran}} if error else {}),
+                                        **({"timing": spent} if spent and channel == "web" else {})))
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             elif error and not content:

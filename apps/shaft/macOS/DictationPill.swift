@@ -6,6 +6,7 @@ import SwiftUI
 struct DictationPill: View {
     let chat: String
     let failed: Bool
+    var refining: Bool = false
     let open: () -> Void
     let stop: () -> Void
 
@@ -13,11 +14,20 @@ struct DictationPill: View {
         HStack(spacing: 0) {
             Button(action: open) {
                 HStack(spacing: 6) {
-                    Image(systemName: failed ? "exclamationmark.triangle.fill" : "waveform")
-                        .foregroundStyle(failed ? Color.warning : Color.brand)
-                    Text(failed ? "Dictation could not start" : "Dictating to \(chat)")
+                    if failed {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.warning)
+                    } else if refining {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "waveform")
+                            .foregroundStyle(Color.brand)
+                    }
+                    Text(failed ? "Dictation could not start"
+                         : refining ? "Refining for \(chat)…"
+                         : "Dictating to \(chat)")
                         .fontWeight(.medium)
-                        .foregroundStyle(Color.textPrimary)
+                        .foregroundStyle(refining && !failed ? Color.textSecondary : Color.textPrimary)
                         .lineLimit(1)
                 }
                 .padding(.leading, 12)
@@ -34,15 +44,15 @@ struct DictationPill: View {
                 .frame(width: 1, height: 16)
 
             Button(action: stop) {
-                Image(systemName: failed ? "xmark" : "stop.fill")
+                Image(systemName: failed || refining ? "xmark" : "stop.fill")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.brand)
+                    .foregroundStyle(refining && !failed ? Color.textSecondary : Color.brand)
                     .frame(minWidth: 32, minHeight: 30)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(failed ? "Dismiss" : "Stop dictation")
-            .help(failed ? "Dismiss" : "Stop dictation")
+            .accessibilityLabel(failed ? "Dismiss" : refining ? "Cancel refining" : "Stop dictation")
+            .help(failed ? "Dismiss" : refining ? "Cancel refining" : "Stop dictation")
         }
         .font(.callout)
         .glassSurface(in: Capsule())
