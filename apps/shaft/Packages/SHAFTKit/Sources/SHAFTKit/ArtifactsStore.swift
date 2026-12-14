@@ -45,7 +45,7 @@ public final class ArtifactsStore: CommentWriting {
             if let instances {
                 try await instances.withPinWrite {
                     let answer = try await requestDeletion(slug)
-                    instances.forgetArtifactPin(instance, slug: slug, pins: answer?.pins)
+                    instances.forgetArtifactPin(instance, slug: slug, pins: answer.map { PinsResponse(pins: $0.pins, sidebarPins: $0.sidebarPins) })
                 }
             } else {
                 _ = try await requestDeletion(slug)

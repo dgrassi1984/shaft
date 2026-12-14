@@ -1701,6 +1701,20 @@ def _threads_list(name: str, doc: str, sha: str, threads: list[dict], active: st
              o=Html(" open") if active or pending else "", s=summary, body=body)
 
 
+def doc_pin_button(name: str, path: str) -> Html:
+    """Pin the document to the sidebar (the rail's Pinned, and the apps'), or unpin it: one list for every device, as
+    an artifact's (pin_button). Not a favorite (★): that one marks it in this instance's Documents only."""
+    from . import order
+    from .web_actions import post_attrs
+    on = path in order.pinned_docs(name)
+    label = "Unpin it from the sidebar" if on else "Pin it to the sidebar"
+    return h('<form class="act docpin" data-post="/docs/{n}/pin"{a}><input type="hidden" name="path" value="{p}">'
+             '<input type="hidden" name="pinned" value="{v}"><button type="submit" class="small icon" data-focus="doc-pin" '
+             'aria-pressed="{pressed}" aria-label="{label}" title="{label}">{i}</button></form>',
+             n=q(name), p=path, v="0" if on else "1", pressed=str(on).lower(), label=label, i=icon("pin", 16),
+             a=post_attrs("Documents"))
+
+
 def _doc_star(name: str, path: str, on: bool, archived: bool) -> Html:
     from .web_actions import post_attrs
     if archived:
@@ -1954,7 +1968,7 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
     return h('<div class="docview" data-doc="{p}" data-sha="{s}"{tattr}><div class="doctitle"><b>{p}</b>'
              '{edit}{cbtn}'
              '<a class="small icon" href="{history_url}" data-doc-history="list" title="History" aria-label="History">{hist}</a>'
-             '{zoom}{copy}'
+             '{zoom}{copy}{pin}'
              '{download}{exports}<form class="docdelete" data-post="/docs/{n}/delete" data-after="doc-deleted" '
              'data-confirm="Delete {p}?"{a}><input type="hidden" name="path" value="{p}">'
              '<input type="hidden" name="sha" value="{s}"><button type="submit" class="small icon" '
@@ -1971,6 +1985,7 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
              '</div>{suggest_actions}<div class="bad wrap" data-refusal></div></form></div>',
              edit_actions=Html(" data-doc-edit-actions") if popout else "", suggest_actions=suggest_actions,
              p=open_path, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=edit, zoom=zoom, copy=copy,
+             pin=doc_pin_button(name, open_path),
              hist=icon("history", 16),
              delete=ICONS["delete"], history_url=_doc_url(name, open_path, chat_id, popout) + "&history=list",
              over=_overwritten(saved, sha, text), a=post_attrs("Documents", actions.RUN_NOW_S), download=download,

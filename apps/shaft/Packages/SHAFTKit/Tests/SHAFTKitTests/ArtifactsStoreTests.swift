@@ -68,7 +68,7 @@ struct ArtifactsStoreTests {
         #expect(await store.delete("board", updating: instances))
         #expect(store.list?.artifacts.isEmpty == true)
         #expect(store.open == nil)
-        #expect(instances.pins == [PinnedArtifact(instance: "wisp", slug: "plan", title: "Plan", version: "v2")])
+        #expect(instances.pins == [SidebarPin(instance: "wisp", slug: "plan", title: "Plan", version: "v2")])
         let request = try #require(server.requests.last)
         #expect(request.method == "POST")
         #expect(request.path == "/app/v1/artifacts/wisp/delete")

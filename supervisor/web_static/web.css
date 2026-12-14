@@ -1163,6 +1163,8 @@ nav .railrow a.pin .pinof { flex: none; max-width: 40%; overflow: hidden; text-o
 .artpin { margin: 0; }
 .artpin button { display: inline-flex; align-items: center; gap: .3rem; }
 .artpin button[aria-pressed="true"] { color: var(--accent); }
+.docpin { display: inline-flex; margin: 0; }
+.docpin button[aria-pressed="true"] { color: var(--accent); }
 .railrow { display: flex; flex-wrap: wrap; align-items: center; position: relative; min-width: 0; gap: 0; border-radius: 6px; }
 nav .railrow > a { flex: 1; min-width: 0; margin: 0; }
 nav .railrow > a.inst { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px; padding: 6px 2px; border: 0; }

@@ -530,7 +530,7 @@ async function click(href, popout = "", blocked = false) {
         for invalid in ("../board", "board\n", [], ""):
             self.error(self.api(path, "POST", {"slug": invalid}), 400, "bad_request")
         self.assertEqual(self.get(path, method="POST", data={"slug": "board"}),
-                         {"said": "Board deleted.", "pins": []})
+                         {"said": "Board deleted.", "pins": [], "sidebar_pins": []})
         self.error(self.api(path, "POST", {"slug": "board"}), 404, "not_found")
         self.assertEqual(self.get("/app/v1/artifacts/wisp")["artifacts"], [])
         target = "notes/artifacts/board/"

@@ -6,5 +6,20 @@
       "title": "Ledger board",
       "version": "f6dd107703c46bee"
     }
+  ],
+  "sidebar_pins": [
+    {
+      "kind": "artifact",
+      "instance": "wisp",
+      "slug": "ledger-board",
+      "title": "Ledger board",
+      "version": "f6dd107703c46bee"
+    },
+    {
+      "kind": "document",
+      "instance": "wisp",
+      "path": "reports/october.md",
+      "title": "october.md"
+    }
   ]
 }

@@ -32,8 +32,12 @@ public struct InstancesResponse: Codable, Sendable, Equatable {
     public var badge: Int
     public var instancesRev: OrderRevision? = nil
     public var paused: [PausedInstance]? = nil
-    /// Artifacts pinned to the sidebar (§10.9), the last pinned first; nil from a server before pins.
-    public var pins: [PinnedArtifact]? = nil
+    /// Artifacts pinned to the sidebar (§10.9), the last pinned first; nil from a server before pins. The artifacts
+    /// alone: read `sidebarPins` when the server sends it.
+    public var pins: [SidebarPin]? = nil
+    /// Artifacts and documents pinned to the sidebar (§10.9, §10.5.2), the last pinned first; nil from a server
+    /// before document pins.
+    public var sidebarPins: [SidebarPin]? = nil
     /// The reminder counts for the sidebar; nil from a server before reminders.
     public var reminders: ReminderCounts? = nil
     public var approvals: ApprovalCounts? = nil
@@ -41,26 +45,70 @@ public struct InstancesResponse: Codable, Sendable, Equatable {
     public var meetings: MeetingCounts? = nil
 }
 
-/// An artifact pinned to the sidebar (§10.9): one list for every device, as the server keeps it.
-public struct PinnedArtifact: Codable, Sendable, Equatable, Hashable, Identifiable {
+/// An artifact (§10.9) or a document (§10.5.2) pinned to the sidebar: one list for every device, as the server keeps
+/// it. A document's pin is not its favorite star (§10.5.1).
+public struct SidebarPin: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public enum Kind: String, Codable, Sendable {
+        case artifact, document
+    }
+
+    public var kind: Kind
     public var instance: String
+    /// The artifact's folder in notes/artifacts/; "" for a document.
     public var slug: String
+    /// The document's path inside notes/docs/; nil for an artifact.
+    public var path: String?
     public var title: String
+    /// The artifact's version (a changed one is marked); "" for a document.
     public var version: String
 
-    public var id: String { "\(instance)/\(slug)" }
+    /// As the server's list names it: `instance/slug`, `instance/doc:path`.
+    public var id: String { path.map { "\(instance)/doc:\($0)" } ?? "\(instance)/\(slug)" }
 
     public init(instance: String, slug: String, title: String, version: String) {
+        self.kind = .artifact
         self.instance = instance
         self.slug = slug
+        self.path = nil
         self.title = title
         self.version = version
     }
+
+    public init(instance: String, document path: String) {
+        self.kind = .document
+        self.instance = instance
+        self.slug = ""
+        self.path = path
+        self.title = (path as NSString).lastPathComponent
+        self.version = ""
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .artifact     // `pins` of a server before documents
+        instance = try c.decode(String.self, forKey: .instance)
+        title = try c.decode(String.self, forKey: .title)
+        switch kind {
+        case .artifact:
+            slug = try c.decode(String.self, forKey: .slug)
+            path = nil
+            version = try c.decode(String.self, forKey: .version)
+        case .document:
+            slug = ""
+            path = try c.decode(String.self, forKey: .path)
+            version = ""
+        }
+    }
 }
 
-/// `POST /app/v1/artifacts/<n>/pin`'s answer: the sidebar's pins now.
+/// `POST /app/v1/artifacts/<n>/pin`'s and `POST /app/v1/docs/<n>/pin`'s answer: the sidebar's pins now.
 public struct PinsResponse: Codable, Sendable, Equatable {
-    public var pins: [PinnedArtifact]
+    public var pins: [SidebarPin]
+    /// Every pin, documents too; nil from a server before document pins.
+    public var sidebarPins: [SidebarPin]? = nil
+
+    /// What the sidebar lists.
+    public var shown: [SidebarPin] { sidebarPins ?? pins }
 }
 
 public struct PausedInstance: Codable, Sendable, Equatable {
@@ -952,7 +1000,9 @@ extension ArtifactsList {
 
 public struct ArtifactDeletion: Codable, Sendable, Equatable {
     public var said: String
-    public var pins: [PinnedArtifact]
+    public var pins: [SidebarPin]
+    /// Every pin, documents too; nil from a server before document pins.
+    public var sidebarPins: [SidebarPin]? = nil
 }
 
 public struct ArtifactEntry: Codable, Sendable, Equatable, Identifiable {
@@ -1198,11 +1248,14 @@ public struct DocEntry: Codable, Sendable, Equatable, Identifiable {
         get { favoriteValue ?? false }
         set { favoriteValue = newValue }
     }
+    /// Pinned to the sidebar (§10.5.2), as listed; nil from a server before document pins. The sidebar's own list
+    /// (InstancesStore.pins) is what the apps show, as it changes at once on a pin.
+    public var pinned: Bool?
 
     public var id: String { path }
 
     private enum CodingKeys: String, CodingKey {
-        case path, bytes, mtime, sha, tooBig, openComments, inChat
+        case path, bytes, mtime, sha, tooBig, openComments, inChat, pinned
         case favoriteValue = "favorite"
     }
 

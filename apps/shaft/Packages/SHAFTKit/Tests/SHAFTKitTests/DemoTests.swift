@@ -35,6 +35,20 @@ struct DemoTests {
         #expect(try await client.docs("tundra").docs.first?.favorite == false)
     }
 
+    @Test func demoDocumentPinsJoinTheArtifactInTheSidebarAndAreNotFavorites() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let doc = try #require(try await client.docs("ada").docs.first)
+        #expect(try await client.setPin("tundra", slug: "build-times", pinned: true).shown.map(\.kind) == [.artifact])
+        let answer = try await client.setDocPin("ada", path: doc.path, pinned: true)
+        #expect(answer.shown.map(\.id) == ["ada/doc:\(doc.path)", "tundra/build-times"])
+        #expect(answer.pins.map(\.slug) == ["build-times"])
+        #expect(try await client.docs("ada").docs.first?.favorite == false)
+        await #expect(throws: (any Error).self) { try await client.setDocPin("ada", path: "nope.md", pinned: true) }
+        #expect(try await client.setDocPin("ada", path: doc.path, pinned: false).shown.map(\.id) == ["tundra/build-times"])
+    }
+
     @Test func demoDeletionRemovesTheArtifactAndItsPinUntilTheNextRun() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
