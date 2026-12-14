@@ -7,6 +7,10 @@ import SwiftUI
 enum SettingsPane: String, CaseIterable, Identifiable {
     case general, appearance, notifications, meetings, instances, server, supervisor, serverKeys, device, location, contacts
 
+    #if os(macOS)
+    case cowork
+    #endif
+
     var id: String { rawValue }
 
     /// The pane open in the Mac's Settings window, kept for the next time it opens.
@@ -18,6 +22,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .appearance: "Appearance"
         case .notifications: "Notifications"
         case .meetings: "Meetings"
+        #if os(macOS)
+        case .cowork: "Co-work"
+        #endif
         case .instances: "Instances"
         case .server: "Server"
         case .supervisor: "Supervisor"
@@ -35,6 +42,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .appearance: String(localized: "Appearance")
         case .notifications: String(localized: "Notifications")
         case .meetings: String(localized: "Meetings")
+        #if os(macOS)
+        case .cowork: String(localized: "Co-work")
+        #endif
         case .instances: String(localized: "Instances")
         case .server: String(localized: "Server")
         case .supervisor: String(localized: "Supervisor")
@@ -51,6 +61,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .appearance: "textformat.size"
         case .notifications: "bell.badge.fill"
         case .meetings: "waveform"
+        #if os(macOS)
+        case .cowork: "ear"
+        #endif
         case .instances: "square.stack.3d.up.fill"
         case .server: "server.rack"
         case .supervisor: "slider.horizontal.3"
@@ -68,6 +81,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .appearance: .blue
         case .notifications: .red
         case .meetings: .purple
+        #if os(macOS)
+        case .cowork: .teal
+        #endif
         case .instances: .orange
         case .server: .green
         case .supervisor: .teal
@@ -87,6 +103,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
                            "column", "spacing", "compact", "roomy"]
         case .notifications: ["push", "alerts", "permission", "apns"]
         case .meetings: ["record", "recording", "calendar", "call", "zoom", "teams", "meet", "suggest", "popup"]
+        #if os(macOS)
+        case .cowork: ["microphone", "voice", "dictation", "shortcuts", "hold to talk"]
+        #endif
         case .instances: ["paused", "pause", "resume", "hidden", "new", "create", "add", "delete", "remove", "backend",
                           "model"]
         case .server: ["services", "restart", "api", "scheduler", "deploy", "update server", "address", "tailnet",
@@ -115,6 +134,7 @@ struct SettingsView: View {
     #if os(macOS)
     @AppStorage(SettingsPane.storageKey) private var rawPane = SettingsPane.general.rawValue
     @Environment(\.serverKeys) private var serverKeys
+    @Environment(\.coworkSession) private var cowork
     #else
     @State private var pane: SettingsPane?
     #endif
@@ -125,6 +145,9 @@ struct SettingsView: View {
         return SettingsPane.allCases.filter { pane in
             switch pane {
             case .instances, .supervisor: !session.isDemo
+            #if os(macOS)
+            case .cowork: !session.isDemo && cowork != nil
+            #endif
             case .meetings:
                 #if os(macOS)
                 true
@@ -220,6 +243,10 @@ struct SettingsView: View {
                 #else
                 EmptyView()
                 #endif
+            #if os(macOS)
+            case .cowork:
+                if let cowork, let store = session?.store { CoworkSettingsPane(session: cowork, store: store) }
+            #endif
             case .instances: if let session { InstancesPane(session: session) }
             case .server: if let session { ServerPane(session: session) }
             case .supervisor:

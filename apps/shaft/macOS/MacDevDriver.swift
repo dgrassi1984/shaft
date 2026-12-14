@@ -83,6 +83,7 @@ import WebKit
 ///     nofocus                       take the keyboard from whatever has it
 ///     capture <name>                the window as the screen shows it (with a terminal that answers, see the step)
 ///     capturewindow <title> | <name>  the same for another window (Settings)
+///     cowork on|off|state          toggle Co-work or log its state, addressed queue and recent deliveries
 ///     appearance light|dark         draw the app in that appearance (the system's stays as it is)
 ///     pref <key> <value>            a preference (an @AppStorage key, such as appearance.font serif) for this run only:
 ///                                   in memory, never written to the app's saved preferences
@@ -575,7 +576,10 @@ enum MacDevDriver {
                     .environment(model))
             } else {
                 arguments[SettingsPane.storageKey] = parts[0]
-                root = AnyView(MacSettings(model: model, setup: delegate.setup, updates: delegate.updates, state: delegate.state))
+                root = AnyView(MacSettings(model: model, setup: delegate.setup, updates: delegate.updates, state: delegate.state)
+                    .environment(delegate.locationSharing)
+                    .environment(delegate.screenHost)
+                    .environment(\.coworkSession, delegate.cowork))   // as the Settings scene gives them
             }
             UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
             // SHAFT_DEV_SETTINGS_HEIGHT: a taller window, to draw a long pane (Usage) whole.
@@ -830,6 +834,22 @@ enum MacDevDriver {
             let start = Date()
             while !FileManager.default.fileExists(atPath: ack.path), Date().timeIntervalSince(start) < 5 {
                 try? await Task.sleep(for: .milliseconds(50))
+            }
+        case "cowork":
+            let cowork = delegate.cowork
+            switch rest {
+            case "on": cowork.setDevEnabled(true)
+            case "off": cowork.setDevEnabled(false)
+            case "state": break
+            default: return log("cowork: expected on, off or state")
+            }
+            log("cowork: \(cowork.debugStatus)")
+            for request in cowork.queue.active + cowork.queue.finished {
+                let words = request.text.split(whereSeparator: \.isWhitespace).prefix(7).joined(separator: " ")
+                log("cowork queue \(request.id): \(request.state) \(words)")
+            }
+            for answer in cowork.answers {
+                log("cowork delivery \(answer.route.rawValue): \(answer.line)")
             }
         case "appearance":
             NSApp.appearance = NSAppearance(named: rest == "dark" ? .darkAqua : .aqua)

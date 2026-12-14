@@ -83,6 +83,9 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     private var built = false
     /// The graph is meant to run: between `start()` and `stop()`, whatever the system did to the engine meanwhile.
     private var running = false
+    #if os(macOS)
+    private var microphoneRetired = false
+    #endif
     /// An interruption paused the graph and the system has not said it may resume.
     private var interrupted = false
     /// The microphone tap the graph keeps installed in the input's current format (`installMicrophoneTap`), and that
@@ -150,6 +153,9 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// the engine, this runs it again even before its configuration change is handled.
     public func start() throws {
         let dropped: Bool = try lock.withLock {
+            #if os(macOS)
+            guard !microphoneRetired else { throw CancellationError() }
+            #endif
             if running && !interrupted && engine.isRunning { return false }
             try activateSession()
             if !built {
@@ -223,12 +229,17 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// another format than the built-in one), so hearing goes on. A silent graph refuses.
     func installMicrophoneTap(_ onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         let node = try microphoneNode()
-        lock.withLock {
+        let installed = lock.withLock {
+            #if os(macOS)
+            guard !microphoneRetired else { return false }
+            #endif
             node.removeTap(onBus: 0)
             microphoneTap = onBuffer
             tapFormat = nil
             refreshMicrophoneTap()
+            return true
         }
+        guard installed else { throw CancellationError() }
     }
 
     /// Stop hearing the microphone (safe when not hearing).
@@ -240,6 +251,15 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             engine.inputNode.removeTap(onBus: 0)
         }
     }
+
+    #if os(macOS)
+    /// Release input now and prevent a transcriber still starting from reopening this graph.
+    public func retireMicrophone() {
+        lock.withLock { microphoneRetired = true }
+        removeMicrophoneTap()
+        stop()
+    }
+    #endif
 
     // MARK: - Changes the system makes (M3)
 

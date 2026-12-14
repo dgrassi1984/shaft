@@ -148,3 +148,121 @@ struct CoworkTests {
         #expect(form.field("cid") == "cowork-1")
     }
 }
+
+#if os(macOS)
+extension CoworkTests {
+    @Test func manualCaptureAccumulatesAndClearsVolatileWords() {
+        var capture = CoworkCapture()
+        capture.apply(TranscriptEvent(text: "Example, call", isFinal: true, at: 2, audio: 1...2))
+        capture.apply(TranscriptEvent(text: "next", isFinal: false, at: 3, audio: 2...3))
+        capture.apply(TranscriptEvent(text: "next week", isFinal: false, at: 4, audio: 2...4))
+        #expect(capture.text == "Example, call next week")
+        #expect(capture.take() == "Example, call next week")
+        #expect(capture.text.isEmpty)
+
+        capture.apply(TranscriptEvent(text: "next week", isFinal: true, at: 5, audio: 2...4))
+        #expect(capture.text.isEmpty)
+        capture.apply(TranscriptEvent(text: "different words", isFinal: true, at: 6, audio: 5...6))
+        #expect(capture.text == "different words")
+    }
+
+    @Test func manualCommandsAreAddressedAndDoNotSendTheCommand() {
+        let go = CoworkCapture.command(in: "call tomorrow. Example, go!", addressedTo: "example")
+        #expect(go?.0 == .send)
+        #expect(go?.remaining == "call tomorrow.")
+        #expect(CoworkCapture.command(in: "Example, vai", addressedTo: "example")?.0 == .send)
+        #expect(CoworkCapture.command(in: "Example, lascia stare", addressedTo: "example")?.0 == .clear)
+        #expect(CoworkCapture.command(in: "example go tomorrow", addressedTo: "example") == nil)
+        #expect(CoworkCapture.command(in: "go", addressedTo: "example") == nil)
+        #expect(CoworkCapture.stopsSpeech("Fermati!", name: "example"))
+        #expect(CoworkCapture.stopsSpeech("Example", name: "example"))
+        #expect(!CoworkCapture.stopsSpeech("unstoppable", name: "example"))
+    }
+
+    @Test func lateResultsCannotPutAudioBeforeHoldBackIntoTheRequest() {
+        var capture = CoworkCapture()
+        capture.discard(before: 3)
+        capture.apply(TranscriptEvent(text: "ambient", isFinal: false, at: 4, audio: 1...4))
+        #expect(capture.text.isEmpty)
+        capture.apply(TranscriptEvent(text: "ambient call", isFinal: true, at: 5, audio: 1...4, words: [
+            .init(text: "ambient ", said: 1...2),
+            .init(text: "call", said: 3...4),
+        ]))
+        #expect(capture.take() == "call")
+    }
+
+    @Test func microphonePauseResumesAfterTwoContinuousSecondsOfNoInput() {
+        var pause = CoworkInputPause()
+        #expect(pause.update(otherApp: nil, at: 0) == nil)
+        #expect(pause.update(otherApp: "Dictation App", at: 1) == "Dictation App")
+        #expect(pause.update(otherApp: nil, at: 2) == "Dictation App")
+        #expect(pause.update(otherApp: nil, at: 3.9) == "Dictation App")
+        #expect(pause.update(otherApp: "Meeting App", at: 4) == "Meeting App")
+        #expect(pause.update(otherApp: nil, at: 5) == "Meeting App")
+        #expect(pause.update(otherApp: nil, at: 7) == nil)
+    }
+
+    @Test func pausedDeliveriesWaitAndBusyMicrophoneDowngradesThemToNotes() {
+        for kind in CoworkDelivery.Delivery.allCases {
+            let note = CoworkDeliveryRoute.deferAsNote(kind, microphoneBusy: true)
+            #expect(CoworkDeliveryRoute.resolve(note, voiceReplies: true, paused: true,
+                                                quietFor: 3, waitingFor: 5) == .wait)
+            #expect(CoworkDeliveryRoute.resolve(note, voiceReplies: true, paused: false,
+                                                quietFor: 3, waitingFor: 5) == .note)
+        }
+        #expect(CoworkDeliveryRoute.resolve(.done, voiceReplies: true, paused: false,
+                                            quietFor: 0, waitingFor: 0) == .sound)
+        #expect(CoworkDeliveryRoute.resolve(.voice, voiceReplies: true, paused: false,
+                                            quietFor: 1.99, waitingFor: 29) == .wait)
+        #expect(CoworkDeliveryRoute.resolve(.voice, voiceReplies: true, paused: false,
+                                            quietFor: 2, waitingFor: 29) == .speak)
+        #expect(CoworkDeliveryRoute.resolve(.voice, voiceReplies: true, paused: false,
+                                            quietFor: 2, waitingFor: 30) == .note)
+        #expect(CoworkDeliveryRoute.resolve(.voice, voiceReplies: false, paused: false,
+                                            quietFor: 2, waitingFor: 2) == .note)
+    }
+
+    @Test func feedAssociatesRepliesWithTheirRequestIDs() throws {
+        let wire = #"""
+        {
+          "instance": "example", "partial": false, "version": "2", "live": "3",
+          "chat": null, "last": null, "archived": false, "earlier": 0, "queued": [],
+          "pendingFeedback": [], "pendingEdits": [], "mids": ["first", "second", "third"],
+          "canStop": true, "canEnd": false, "canClear": false,
+          "reply": {"started":"2026-12-14T09:02:00Z","activity":[],"answer":"","watchMids":["third"]},
+          "items": [
+            {"type":"assistant","key":"a1","k":1,"ts":"2026-12-14T09:00:00Z","content":"First",
+             "activity":[],"incomplete":false,"docs":[],"answered":[],"opened":[],"last":false,
+             "watchMids":["first"],"delivery":"done"},
+            {"type":"assistant","key":"a2","k":2,"ts":"2026-12-14T09:01:00Z","content":"Second",
+             "activity":[],"incomplete":false,"docs":[],"answered":[],"opened":[],"last":true,
+             "watchMids":["second"],"delivery":"voice"}
+          ]
+        }
+        """#
+        let feed = try SHAFTJSON.decoder().decode(Feed.self, from: Data(wire.utf8))
+        #expect(feed.coworkReply(to: "first")?.content == "First")
+        #expect(feed.coworkReply(to: "second")?.delivery == "voice")
+        #expect(feed.coworkReply(to: "third") == nil)
+        #expect(feed.coworkIsWorking(on: "third"))
+        #expect(!feed.coworkIsWorking(on: "second"))
+    }
+
+    @Test @MainActor func coworkYieldsSynchronouslyToOtherSHAFTAudio() {
+        let audio = IOSAudioUse()
+        var yieldedTo: IOSAudioUse.Owner?
+        #expect(audio.claimCowork { yieldedTo = $0 })
+        #expect(audio.claim(.meeting))
+        #expect(yieldedTo == .meeting)
+        #expect(audio.owner == .meeting)
+        #expect(!audio.claimCowork { _ in })
+        audio.release(.meeting)
+        #expect(audio.claimCowork { yieldedTo = $0 })
+        audio.beginReadingAloud()
+        #expect(yieldedTo == .readAloud)
+        #expect(!audio.claimCowork { _ in })
+        audio.endReadingAloud()
+        #expect(audio.claimCowork { _ in })
+    }
+}
+#endif

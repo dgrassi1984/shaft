@@ -67,6 +67,15 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     private var clip: AVAudioPlayer?
     private var clipDelegate: ClipDelegate?
     private var onClipFinish: (@MainActor (Bool) -> Void)?
+    #if os(macOS)
+    private var coworkPlayback = false
+    private var readingAloud = false
+
+    public convenience init(coworkPlayback: Bool) {
+        self.init()
+        self.coworkPlayback = coworkPlayback
+    }
+    #endif
     #if os(iOS)
     private var ownsSession = false
     private var teardown: UUID?
@@ -213,6 +222,12 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             Task { @MainActor in self.sessionReady(ready, for: reading) }
         }
         #else
+        #if os(macOS)
+        if !coworkPlayback {
+            IOSAudioUse.shared.beginReadingAloud()
+            readingAloud = true
+        }
+        #endif
         begin()
         #endif
     }
@@ -305,6 +320,12 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             #endif
         }
         onProgress = nil
+        #if os(macOS)
+        if readingAloud {
+            readingAloud = false
+            IOSAudioUse.shared.endReadingAloud()
+        }
+        #endif
         #if os(iOS)
         starting = nil
         deactivateSession()

@@ -276,6 +276,9 @@ final class FieldDictation {
         case .meeting: "Stop the meeting recording before dictating."
         case .voice: "Voice mode is using the microphone. End it before dictating."
         case .readAloud: "Read-aloud is still stopping. Try dictating again in a moment."
+        #if os(macOS)
+        case .cowork: "Co-work is still releasing the microphone."
+        #endif
         case .dictation, nil: "Dictation is still stopping. Try again in a moment."
         }
     }
