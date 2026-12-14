@@ -1743,6 +1743,17 @@ def _doc_saved(name: str, login: str, path: str, old: str | None, new: str | Non
     return f"{verb} · {name} gets the change with your next message"
 
 
+def forget_saved_doc(name: str, login: str, path: str, cid: str = "") -> None:
+    """Dismiss the saved version for this document in the selected conversation."""
+    chat = target(name, cid, login, writing=False)
+    if chat is None:
+        return
+    with _lock(chat["id"]):
+        chat = load(chat["id"])
+        if chat and chat.get("saved_docs", {}).pop(path, None) is not None:
+            save(chat)
+
+
 def _take_edits(chat: dict) -> tuple[str, list[str], list[str]]:
     """The pending edits as the message's extra text, the paths edited and the paths deleted; cleared from the chat (the
     caller saves it)."""

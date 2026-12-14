@@ -210,6 +210,13 @@ public final class DocumentsStore: CommentWriting {
         }
     }
 
+    /// Stop showing that a later write dropped lines the operator saved (the notice's Ignore).
+    public func ignoreOverwritten(path: String) async -> Bool {
+        await revise(path) { [self] in
+            try await client.ignoreOverwritten(instance, path: path, cid: cid).said
+        }
+    }
+
     /// An edit the operator suggests: the file's exact text, what to put in its place, and the passage it reads as.
     public struct SuggestedEdit: Codable, Sendable, Equatable {
         public var old: String

@@ -1091,6 +1091,17 @@ def _doc(req: Request, n: str) -> Response:
                        "threads": [_thread(t, sha, text) for t in doc_comments.threads(n, rel)]})
 
 
+def _ignore_overwritten(req: Request, n: str) -> Response:
+    from . import web_chat
+    data = _body(req)
+    path, cid = _doc_path(_str(data, "path", "")), _str(data, "cid", "")
+    try:
+        web_chat.forget_saved_doc(n, _login(req), path, cid)
+    except web_chat.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return _said("ignored")
+
+
 def _doc_versions(req: Request, n: str) -> Response:
     from . import doc_history, docs
     try:
@@ -2926,6 +2937,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/feedback/{N}", {"POST": _feedback}),
     (rf"/docs/{N}", {"GET": _docs}),
     (rf"/docs/{N}/doc", {"GET": _doc}),
+    (rf"/docs/{N}/overwritten", {"POST": _ignore_overwritten}),
     (rf"/docs/{N}/raw", {"GET": _raw}),
     (rf"/docs/{N}/(?P<action>word)", {"GET": doc_export_route}),
     (rf"/docs/{N}/(?P<action>google)", {"GET": doc_export_route, "POST": doc_export_route}),

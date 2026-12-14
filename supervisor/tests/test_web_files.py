@@ -242,6 +242,34 @@ class FilesTest(WebTest):
         self.assertEqual(docs.read("wisp", "plan.md"), (old, sha_old))
         self.assertEqual(web_chat.load(cid)["saved_docs"]["plan.md"]["sha"], sha_old)
 
+    def test_ignore_overwritten_in_the_open_thread_requires_csrf(self):
+        path = "plan.md"
+        cid = web_chat.new_thread("wisp", ME)["id"]
+        with mock.patch.object(actions, "run_now", side_effect=self._write_doc):
+            saved = self._post_doc("save", path=path, text="operator line\n", sha="none", cid=cid)
+        self.assertEqual(saved.status, 200, saved.body)
+        docs.write("wisp", path, "instance line\n", saved.headers["X-Doc-Sha"])
+        pending = web_chat.load(cid)["pending_edits"]
+        notice = b'class="overwritten warn"'
+        page = self.get("doc", path, f"&cid={cid}")
+        self.assertIn(notice, page.body)
+        self.assertIn(b'data-post="/docs/wisp/overwritten" data-after="comment-saved"', page.body)
+        self.assertIn(b'>Ignore</button>', page.body)
+
+        denied = self.req("/docs/wisp/overwritten", "POST", cookie=self.cookie,
+                          body=urlencode({"path": path, "cid": cid}).encode(),
+                          headers={"sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded"})
+        self.assertEqual(denied.status, 403)
+        self.assertIn(notice, self.get("doc", path, f"&cid={cid}").body)
+        self.assertEqual(self._post_doc("overwritten", path="../plan.md", cid=cid).status, 409)
+        for _ in range(2):
+            ignored = self._post_doc("overwritten", path=path, cid=cid)
+            self.assertEqual((ignored.status, ignored.body), (200, b"<p>ignored</p>"))
+            page = self.get("doc", path, f"&cid={cid}")
+            self.assertEqual(page.status, 200)
+            self.assertNotIn(notice, page.body)
+        self.assertEqual(web_chat.load(cid)["pending_edits"], pending)
+
     def test_popout_uses_thread_context_and_keeps_archives_read_only(self):
         docs.write("wisp", "plan.md", "# Plan", "none")
         chat = web_chat.new_thread("wisp", ME)

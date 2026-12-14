@@ -513,12 +513,20 @@ struct OverwrittenNotice: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
-            Text(overwritten.lines == 1
-                 ? "1 line you saved at \(Stamp.short(overwritten.ts)) was dropped by a later write."
-                 : "\(overwritten.lines) lines you saved at \(Stamp.short(overwritten.ts)) were dropped by a later write.")
-                .foregroundStyle(Color.textPrimary)
-            Button("Restore yours") { confirmRestore = true }
-            .compactPrimary()
+            HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
+                Text(overwritten.lines == 1
+                     ? "1 line you saved at \(Stamp.short(overwritten.ts)) was dropped by a later write."
+                     : "\(overwritten.lines) lines you saved at \(Stamp.short(overwritten.ts)) were dropped by a later write.")
+                    .foregroundStyle(Color.textPrimary)
+            }
+            HStack(spacing: Design.Space.s12) {
+                Button("Restore yours") { confirmRestore = true }
+                    .compactPrimary()
+                // The later version is the one to keep: the notice goes, and the chat forgets the save it compared.
+                Button("Ignore") { Task { _ = await docs.ignoreOverwritten(path: path) } }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .help("Keep the current version and hide this")
+            }
             // As the web asks: putting it back replaces the current version, whose later changes are only in the diff.
             .confirmationDialog("Put your version back?", isPresented: $confirmRestore, titleVisibility: .visible) {
                 Button("Restore yours", role: .destructive) {
