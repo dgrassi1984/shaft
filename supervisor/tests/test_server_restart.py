@@ -139,8 +139,7 @@ class ServerRestartTest(AppTest):
         with mock.patch.object(version, "_alive", side_effect=lambda pid: pid == os.getpid()):
             answer = self.get(ROUTE)
         self.assertEqual(answer, {"pid": os.getpid(), "state": "failed", "at": app_api.stamp(1796893200),
-                                  "error": "The restart process stopped before it finished.", "stale": [],
-                                  "open": NOTHING_OPEN})
+                                  "error": "The restart process stopped before it finished.", "stale": []})
 
     def test_second_post_refuses_during_restart(self):
         def while_running(at):
@@ -176,8 +175,7 @@ class ServerRestartTest(AppTest):
                 mock.patch.object(version, "_alive", side_effect=lambda pid: pid == os.getpid()), \
                 mock.patch.object(app_api, "os", mock.Mock(getpid=lambda: 12345)):
             answer = self.get(ROUTE)
-        self.assertEqual(answer, {"pid": 12345, "state": "idle", "at": None, "error": None, "stale": ["api", "web"],
-                                  "open": NOTHING_OPEN})
+        self.assertEqual(answer, {"pid": 12345, "state": "idle", "at": None, "error": None, "stale": ["api", "web"]})
         write_or_check_fixtures(self, {"server-restart": answer})
 
     def test_post_writes_running_response_before_releasing_child_in_its_own_session(self):
@@ -271,5 +269,33 @@ class ServerRestartTest(AppTest):
                 mock.patch.object(panel, "scheduled_runs", return_value=["kite (live since 13:50)"]), \
                 runner.Presence("wisp", "one"), runner.Presence("wisp", "two"), runner.Presence("kite", "three"), \
                 runner.Reply("wisp", "api"):
-            answer = self.get(ROUTE)
+            self.assertNotIn("open", self.get(ROUTE))                # the 1 s restart poll never counts
+            answer = self.get(ROUTE + "?open=1")
         self.assertEqual(answer["open"], {"conversations": 3, "replying": ["wisp"], "cycles": ["kite (live since 13:50)"]})
+
+    def test_force_marks_a_waiting_drain_cancelled_so_settings_shows_no_stale_wait(self):
+        autonomy.request_restart(os.getpid(), within_s=600)
+        autonomy._write_json(autonomy._drain_path(), {"pid": os.getpid(), "at": 1, "state": "draining",
+                                                      "waiting": ["wisp (live)"]})
+        self.forced = True
+        with mock.patch.object(actions, "log_forced"):
+            self.assertEqual(self.cli("--force"), (0, '{"ok": true}\n'))
+        self.assertEqual(autonomy.drain_status()["state"], "cancelled")
+        self.assertIsNone(autonomy.draining_now())
+
+    def test_force_never_kicks_a_scheduler_that_already_drained_and_relaunches_itself(self):
+        """Codex review: drain_tick commits 'drained' and drops the request before relaunch(); a cancel then finds
+        nothing, and a second kickstart could kill the fresh scheduler."""
+        autonomy._write_json(autonomy._drain_path(), {"pid": os.getpid(), "at": 1, "state": "drained", "waiting": []})
+        self.forced = True
+        waited = []
+        with mock.patch.object(actions, "log_forced"), \
+                mock.patch.object(deploy, "_new_process", side_effect=lambda n, old: waited.append(n)):
+            self.assertEqual(self.cli("--force"), (0, '{"ok": true}\n'))
+        self.assertEqual(self.touched, ["api", "telegram", "web"])
+        self.assertEqual(waited[0], "scheduler")
+
+    def test_an_unreadable_run_list_never_blocks_the_count(self):
+        with mock.patch.object(panel, "scheduled_runs", side_effect=OSError("no pgrep")):
+            open_ = self.get(ROUTE + "?open=1")["open"]
+        self.assertTrue(open_["cycles"][0].startswith("unknown:"))

@@ -743,9 +743,10 @@ public final class APIClient: Sendable {
         try await serverRestart(timeout: 15)
     }
 
-    func serverRestart(timeout: TimeInterval) async throws -> ServerRestart {
+    /// `open`: also what Restart Now would interrupt (`?open=1`, counted by the server: never on the restart's poll).
+    func serverRestart(timeout: TimeInterval, open: Bool = false) async throws -> ServerRestart {
         let path = "/app/v1/server/restart"
-        var request = makeRequest("GET", path)
+        var request = makeRequest("GET", path, query: open ? [URLQueryItem(name: "open", value: "1")] : [])
         request.timeoutInterval = timeout
         let (data, _) = try await send(request, path: path)
         return try Self.decode(data, path: path)

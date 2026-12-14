@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import select
+import subprocess
 import sys
 import threading
 import time
@@ -52,7 +53,11 @@ def open_work() -> dict:
         conversations += len(runner.open_conversations(name))
         if runner.replying(name) or (runner.busy_with(name) or "").startswith("api"):
             replying.append(name)
-    return {"conversations": conversations, "replying": replying, "cycles": panel.scheduled_runs()}
+    try:
+        cycles = panel.scheduled_runs()
+    except (OSError, subprocess.SubprocessError) as e:     # a count that cannot be read never blocks the restart
+        cycles = [f"unknown: the scheduler's runs could not be read ({type(e).__name__})"]
+    return {"conversations": conversations, "replying": replying, "cycles": cycles}
 
 
 def _check_no_reply() -> None:
@@ -72,8 +77,16 @@ def _restart_services(force: bool = False) -> None:
         if not autonomy.installed(name) or not autonomy.running(name):
             continue
         if name == "scheduler" and force:
-            autonomy.cancel_restart()      # the new scheduler must not drain again for a request made of the old one
             old = autonomy.launchd_pid(name)
+            withdrawn = autonomy.cancel_restart()   # no request is left for the new scheduler to drain for
+            drain = autonomy.drain_status() or {}
+            if not withdrawn and drain.get("state") == "drained" and drain.get("pid") == old:
+                deploy._new_process(name, old)      # it drained already and is relaunching itself: never kick it twice
+                continue
+            if drain.get("state") == "draining" and drain.get("pid") == old:
+                # The old scheduler is not left to tick again and say so: Settings must not show a drain still waiting.
+                autonomy._write_json(autonomy._drain_path(), {**drain, "state": "cancelled", "waiting": [],
+                                                              "ended": autonomy._now_iso()})
             deploy._kickstart(name)
             deploy._new_process(name, old)
         elif name == "scheduler":

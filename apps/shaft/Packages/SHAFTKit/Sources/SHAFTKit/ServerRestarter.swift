@@ -57,7 +57,11 @@ public final class ServerRestarter {
     /// phase saying why, when the server did not answer or predates Restart Now.
     public func openWork() async -> OpenWork? {
         guard phase != .running else { return nil }
-        guard let status = await status() else {
+        let status: ServerRestart
+        do {
+            status = try await client.serverRestart(timeout: 15, open: true)
+        } catch {
+            if let error = APIError.from(error), error.isUnpaired { owner?.report(error) }
             phase = .failed("The server did not say what is open: try again.")
             return nil
         }

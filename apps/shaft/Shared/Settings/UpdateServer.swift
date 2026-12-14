@@ -20,8 +20,7 @@ extension EnvironmentValues {
 /// step that waited for a conversation.
 struct UpdateServerRows: View {
     let updater: ServerUpdater
-    /// Restart Now for an update whose services wait for the open conversations; nil where none is offered.
-    var restarter: ServerRestarter? = nil
+    @State private var confirmingRestartNow: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
@@ -29,10 +28,13 @@ struct UpdateServerRows: View {
             ForEach(updater.rows) { row in rowView(row) }
             outcome
         }
-        .onChange(of: restarter?.completions) { _, _ in
-            // Restarted now: the services run the new release, so the deploy's services step finds them current and
-            // its verify step ends the update.
-            if case .waiting = updater.phase { updater.retryServices() }
+        .confirmationDialog("Restart all SHAFT services now?", isPresented: Binding(
+            get: { confirmingRestartNow != nil }, set: { if !$0 { confirmingRestartNow = nil } }
+        ), titleVisibility: .visible, presenting: confirmingRestartNow) { _ in
+            Button("Restart Now", role: .destructive) { updater.restartNow() }
+        } message: { who in
+            Text("This interrupts what is open (\(who)), a reply being written and the scheduler's runs. They end "
+                 + "unfinished. Then the update finishes.")
         }
     }
 
@@ -114,7 +116,10 @@ struct UpdateServerRows: View {
                     .foregroundStyle(Color.textSecondary)
                 HStack(spacing: Design.Space.s16) {
                     Button("Retry") { updater.retryServices() }.foregroundStyle(Color.brand)
-                    if let restarter { ServerRestartNowButton(restarter: restarter) }
+                    Button("Restart Now", role: .destructive) {
+                        confirmingRestartNow = why.replacingOccurrences(of: "waiting: ", with: "")
+                    }
+                    .foregroundStyle(Color.warning)
                 }
                 .buttonStyle(.borderless)
             case .done:

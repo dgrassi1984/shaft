@@ -36,7 +36,7 @@ struct ServerSection: View {
             .onChange(of: restarter.completions) { _, _ in Task { await store.load() } }
             #if os(macOS)
             if let updater {
-                UpdateServerRows(updater: updater, restarter: restarter).disabled(restarter.phase == .running)
+                UpdateServerRows(updater: updater).disabled(restarter.phase == .running)
             }
             if let phoneAccess { PhoneAccessRows(access: phoneAccess) }
             if let macMailbox, macMailbox.available { WatchMailboxRow(mailbox: macMailbox) }

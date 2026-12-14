@@ -6,10 +6,5 @@
   "stale": [
     "api",
     "web"
-  ],
-  "open": {
-    "conversations": 0,
-    "replying": [],
-    "cycles": []
-  }
+  ]
 }

@@ -266,7 +266,7 @@ public struct OpenWork: Codable, Sendable, Equatable {
 
     /// One sentence for the Restart Now confirmation: what it interrupts, counted.
     public var summary: String {
-        if isEmpty { return "Nothing is open now: every service restarts at once." }
+        if isEmpty { return "No conversation or reply is open now. Every service restarts at once." }
         var parts: [String] = []
         if conversations > 0 {
             parts.append("\(conversations) open conversation\(conversations == 1 ? "" : "s")")

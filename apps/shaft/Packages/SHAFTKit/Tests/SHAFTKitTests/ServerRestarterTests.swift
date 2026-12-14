@@ -180,6 +180,7 @@ struct ServerRestarterTests {
         }
         let restarter = ServerRestarter(client: current.client)
         let open = await restarter.openWork()
+        #expect(current.requests.first?.query("open") == "1")
         #expect(open == OpenWork(conversations: 2, replying: ["wisp"], cycles: ["kite (live since 13:50)"]))
         #expect(restarter.phase == .idle)
 
@@ -192,7 +193,7 @@ struct ServerRestarterTests {
 
     @Test func openWorkSummaryCountsWhatItInterrupts() {
         #expect(OpenWork(conversations: 0, replying: [], cycles: []).summary
-                == "Nothing is open now: every service restarts at once.")
+                == "No conversation or reply is open now. Every service restarts at once.")
         #expect(OpenWork(conversations: 1, replying: [], cycles: []).summary
                 == "This interrupts 1 open conversation. They end unfinished.")
         #expect(OpenWork(conversations: 3, replying: ["wisp"], cycles: ["kite (live since 13:50)"]).summary
