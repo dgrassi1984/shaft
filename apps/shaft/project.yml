@@ -94,6 +94,9 @@ targets:
           SHAFT uses the microphone for voice mode, dictation and meeting recordings. Voice mode and dictation send
           only the transcript.
           When you record a meeting, SHAFT sends the recording to your paired SHAFT server.
+        NSCameraUsageDescription: >-
+          SHAFT uses the camera when you take a photo to attach to a message. The photo is sent to your paired SHAFT
+          server only when you send the message.
         NSSpeechRecognitionUsageDescription: >-
           SHAFT turns what you say into text on this iPhone while voice mode is open or you dictate a message. The
           audio stays on the device: only the transcript is sent, as your message.
