@@ -96,7 +96,8 @@ shows the Mac updater if available and reloads the notes after a successful upda
   MarkdownUI and selects through the long-press menu's Select text; the Mac draws them in an `NSTextView` that selects
   in place (`../macOS/MessageTextView.swift`), with its right-click menu drawn from the `messageMenu` the
   `messageMenu(_:)` modifier puts in the environment. On the Mac a quote's new card takes the keyboard
-  (`ChatScreenModel.quote`), as on a computer in the web.
+  (`ChatScreenModel.quote`), as on a computer in the web. Open pinned cards use the same `MessageMarkdown` seam and
+  have their own long-press menu on iOS.
 - **Documents beside the chat** (`Chat/ChatShell.swift`): a shell puts `ChatShell` in the environment of its chat
   column and `.documentsInspector(shell, store:)` on its split view, outside the chat's navigation stack. A phone sets
   `sheetsDocuments`, so documents open in a system sheet instead of the inspector. The chat stops watching while the sheet covers it, but keeps polling while visible and active.

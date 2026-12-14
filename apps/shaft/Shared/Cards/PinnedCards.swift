@@ -71,6 +71,7 @@ struct PinnedCardsBar: View {
     }
 }
 
+/// The card's text selects in place on the Mac and through Select text in the long-press menu on iOS.
 private struct OpenPinnedCard: View {
     let card: PinnedCard
     let bodyLimit: CGFloat
@@ -106,18 +107,26 @@ private struct OpenPinnedCard: View {
     }
 
     private var markdown: some View {
-        MarkdownText(source: card.body)
+        MessageMarkdown(source: card.body)
             .readingTextSize()
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Design.Space.s12)
             .padding(.bottom, Design.Space.s12)
-            .environment(\.openURL, OpenURLAction { url in
-                if let path = ChatLink.document(url) {
-                    screen.openDocument(path)
-                    return .handled
+            .environment(\.quoteSource, "From the card “\(card.title)”")
+            #if os(iOS)
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: Design.Radius.card))
+            .contextMenu {
+                Button { Clipboard.copy(card.body) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                if !screen.archived {
+                    Button { screen.replyToPinnedCard(card) } label: {
+                        Label("Reply", systemImage: "arrowshape.turn.up.left")
+                    }
                 }
-                return ChatLink.opensOutside(url) ? .systemAction : .discarded
-            })
+                Button { screen.selectPinnedCard(card) } label: {
+                    Label("Select text", systemImage: "selection.pin.in.out")
+                }
+            }
+            #endif
     }
 
     private var controls: some View {
