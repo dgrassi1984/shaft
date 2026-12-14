@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import SHAFTKit
@@ -369,6 +370,191 @@ extension CoworkTests {
         #expect(!audio.claimCowork { _ in })
         audio.endReadingAloud()
         #expect(audio.claimCowork { _ in })
+    }
+
+    // MARK: - Co-work Whisper refinement and per-segment audio capture
+
+    @Test func refinementChoosesAddressedWhisperTextAndStripsInstanceName() {
+        let addressing = CoworkAddressing(names: ["marlow", "Marlow"])
+        let chosen = CoworkRefinement.resolve(
+            whisper: "Marlow, ricordami domani alle nove.",
+            fallback: "ricordami domani",
+            kind: .addressed(at: 10, deliveredAt: nil),
+            addressing: addressing
+        )
+        #expect(chosen == "ricordami domani alle nove.")
+
+        // Follow-up within the delivery window keeps Whisper's full text without requiring the name.
+        let followUp = CoworkRefinement.resolve(
+            whisper: "E anche venerdì alle dieci.",
+            fallback: "E anche venerdì",
+            kind: .addressed(at: 15, deliveredAt: 10),
+            addressing: addressing
+        )
+        #expect(followUp == "E anche venerdì alle dieci.")
+    }
+
+    @Test func refinementFallsBackToAppleTextWhenWhisperIsUnaddressedOrMissing() {
+        let addressing = CoworkAddressing(names: ["marlow", "Marlow"])
+
+        // Whisper dropped the instance name outside a follow-up window -> fall back to Apple's addressed text.
+        #expect(CoworkRefinement.resolve(
+            whisper: "Ricordami domani alle nove.",
+            fallback: "ricordami domani",
+            kind: .addressed(at: 30, deliveredAt: 10),
+            addressing: addressing
+        ) == "ricordami domani")
+
+        // Whisper heard only the name and no request -> fall back.
+        #expect(CoworkRefinement.resolve(
+            whisper: "Marlow!",
+            fallback: "ricordami domani",
+            kind: .addressed(at: 10, deliveredAt: nil),
+            addressing: addressing
+        ) == "ricordami domani")
+
+        // Timeout or server refusal (nil) or empty punctuation -> fall back.
+        #expect(CoworkRefinement.resolve(
+            whisper: nil,
+            fallback: "ricordami domani",
+            kind: .addressed(at: 10, deliveredAt: nil),
+            addressing: addressing
+        ) == "ricordami domani")
+        #expect(CoworkRefinement.resolve(
+            whisper: "  ...  ",
+            fallback: "ricordami domani",
+            kind: .addressed(at: 10, deliveredAt: nil),
+            addressing: addressing
+        ) == "ricordami domani")
+
+        // Neither Whisper nor Apple yielded words -> nil (do not send).
+        #expect(CoworkRefinement.resolve(
+            whisper: nil,
+            fallback: "   ",
+            kind: .addressed(at: 10, deliveredAt: nil),
+            addressing: addressing
+        ) == nil)
+    }
+
+    @Test func refinementInHoldModeUsesWhisperDirectlyAndFallsBackOnFailure() {
+        let addressing = CoworkAddressing(names: ["marlow", "Marlow"])
+
+        // Hold-to-talk does not require the instance's name.
+        #expect(CoworkRefinement.resolve(
+            whisper: "Ricordami domani alle nove.",
+            fallback: "Ricordami domani",
+            kind: .direct,
+            addressing: addressing
+        ) == "Ricordami domani alle nove.")
+
+        // Even if Apple missed a very short hold utterance entirely, Whisper's text is sent.
+        #expect(CoworkRefinement.resolve(
+            whisper: "Fallo pure.",
+            fallback: "",
+            kind: .direct,
+            addressing: addressing
+        ) == "Fallo pure.")
+
+        // Timeout or refusal falls back to Apple's text.
+        #expect(CoworkRefinement.resolve(
+            whisper: nil,
+            fallback: "Ricordami domani",
+            kind: .direct,
+            addressing: addressing
+        ) == "Ricordami domani")
+    }
+
+    @Test func refinementInManualModeStripsSendCommandAndPreservesDraftPrefix() {
+        let addressing = CoworkAddressing(names: ["example", "Example"])
+
+        let refined = CoworkRefinement.resolve(
+            whisper: "Call tomorrow at nine. Example, go!",
+            fallback: "Call tomorrow.",
+            kind: .manualCommand(instance: "example"),
+            addressing: addressing
+        )
+        #expect(refined == "Call tomorrow at nine.")
+        #expect(CoworkRefinement.combine(prefix: "First part.", segment: refined)
+                == "First part. Call tomorrow at nine.")
+
+        // If Whisper missed the send command, fall back to Apple's remainder.
+        let fallback = CoworkRefinement.resolve(
+            whisper: "Call tomorrow at nine.",
+            fallback: "Call tomorrow.",
+            kind: .manualCommand(instance: "example"),
+            addressing: addressing
+        )
+        #expect(fallback == "Call tomorrow.")
+        #expect(CoworkRefinement.combine(prefix: "Only prior draft.", segment: nil) == "Only prior draft.")
+    }
+
+    @Test func segmentAudioPreservesPreRollFromSegmentStartAndIsolatesHoldMode() throws {
+        final class FakeClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: TimeInterval = 0
+            func set(_ t: TimeInterval) { lock.withLock { value = t } }
+            func now() -> TimeInterval { lock.withLock { value } }
+        }
+        func tone(seconds: Double) throws -> AVAudioPCMBuffer {
+            let rate = Double(DictationClip.sampleRate)
+            let frames = AVAudioFrameCount((seconds * rate).rounded())
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+                  let ch = buffer.floatChannelData?[0] else {
+                Issue.record("Failed to allocate test PCM buffer")
+                throw CancellationError()
+            }
+            buffer.frameLength = frames
+            for i in 0..<Int(frames) { ch[i] = 0.25 }
+            return buffer
+        }
+        func wavDuration(_ wav: Data) -> Double {
+            let dataBytes = UInt32(wav[40]) | (UInt32(wav[41]) << 8) | (UInt32(wav[42]) << 16) | (UInt32(wav[43]) << 24)
+            return Double(dataBytes / 2) / Double(DictationClip.sampleRate)
+        }
+
+        let clock = FakeClock()
+        let audio = CoworkSegmentAudio(preRollSeconds: 5.0, clock: { clock.now() })
+
+        // Ambient audio before a discard boundary must not leak into the next segment.
+        clock.set(1.5)
+        audio.append(try tone(seconds: 0.5))
+        audio.discard(before: 2.0)
+
+        // Addressed utterance begins at t=3.0; first Apple result arrives at t=3.6.
+        clock.set(3.5)
+        audio.append(try tone(seconds: 0.5))
+        clock.set(3.6)
+        audio.beginSegment(from: 3.0 - 0.3)
+        #expect(audio.hasActiveSegment)
+        // Remaining utterance + SmartPause tail.
+        clock.set(4.6)
+        audio.append(try tone(seconds: 1.0))
+
+        let addressedCapture = try #require(audio.takeCapture(at: 4.6))
+        #expect(!audio.hasActiveSegment)
+        let addressedWav = try #require(addressedCapture.finish())
+        #expect(abs(wavDuration(addressedWav) - 1.5) < 0.05)
+
+        // Hold mode: ambient audio before hold-down is dropped; capture runs from hold-down through release tail.
+        clock.set(5.5)
+        audio.append(try tone(seconds: 0.5))
+        audio.beginImmediate(at: 6.0)
+        clock.set(6.5)
+        audio.append(try tone(seconds: 0.5))
+        clock.set(7.2)
+        audio.append(try tone(seconds: 0.7))
+
+        let holdCapture = try #require(audio.takeCapture(at: 7.2))
+        let holdWav = try #require(holdCapture.finish())
+        #expect(abs(wavDuration(holdWav) - 1.2) < 0.05)
+
+        // Disabled mode buffers nothing and produces no capture.
+        audio.setEnabled(false)
+        audio.beginImmediate(at: 8.0)
+        clock.set(8.5)
+        audio.append(try tone(seconds: 0.5))
+        #expect(audio.takeCapture(at: 8.5) == nil)
     }
 }
 #endif

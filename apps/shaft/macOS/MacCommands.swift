@@ -167,7 +167,7 @@ final class MacMenu: ObservableObject {
         return Snapshot(chat: state.screen != nil, current: screen != nil, canStop: content?.canStop == true,
                         canEnd: content?.canEnd == true, canClear: content?.canClear == true,
                         threads: state.selection.map { state.store?.threads($0.instance) != nil } ?? false,
-                        canSend: screen.map { !$0.chat.draft.isEmpty && !$0.showVoice } ?? false,
+                        canSend: screen.map { (!$0.chat.draft.isEmpty || FieldDictation.hasPendingAudio(in: $0.chat)) && !$0.showVoice } ?? false,
                         canDictate: screen.map { !$0.showVoice } ?? false,
                         canTalk: screen.map { state.store?.row($0.instance)?.voiceMode == "on" } ?? false,
                         replying: screen?.chat.feed?.reply != nil,
