@@ -290,6 +290,12 @@ struct AssistantItemView: View {
             if timed, let timing = answer.timing, !timing.lines.isEmpty {
                 ActivityList(activity: timing.lines).transition(.opacity)
             }
+            #if os(iOS)
+            // The iPhone's footer has no room for a second pill: the time breakdown opens with the steps, first.
+            if steps, let timing = answer.timing, !timing.lines.isEmpty {
+                ActivityList(activity: ["⏱ \(timing.whole)"] + timing.lines).transition(.opacity)
+            }
+            #endif
             if steps && !answer.activity.isEmpty {
                 ActivityList(activity: answer.activity).transition(.opacity)
             }
@@ -322,7 +328,8 @@ struct AnswerFooter: View {
     /// How many steps the answer took, and their list being open below this row.
     var steps = 0
     var stepsOpen: Binding<Bool> = .constant(false)
-    /// Where the reply's time went ("⏱ 2m 01s"), and its lines being open below this row.
+    /// Where the reply's time went ("⏱ 2m 01s"), and its lines being open below this row: a pill of its own on the Mac;
+    /// on iOS its lines open with the steps.
     var timing: ReplyTiming? = nil
     var timingOpen: Binding<Bool> = .constant(false)
     /// A question not answered yet: Reply stands out in `accent`, at the end of the row.
@@ -342,9 +349,11 @@ struct AnswerFooter: View {
                 if steps > 0 {
                     StepsPill(count: steps, open: stepsOpen).padding(.trailing, Design.Space.s4)
                 }
+                #if os(macOS)
                 if let timing, !timing.lines.isEmpty {
                     TimingPill(whole: timing.whole, open: timingOpen).padding(.trailing, Design.Space.s4)
                 }
+                #endif
                 #if os(iOS)
                 if keepActions && !source.isEmpty {
                     CopyButton(text: source)
