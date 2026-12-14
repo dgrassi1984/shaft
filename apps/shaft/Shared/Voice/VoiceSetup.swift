@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Observation
 import SHAFTKit
@@ -14,7 +15,13 @@ import SwiftUI
 enum VoicePreferences {
     /// The tuning as JSON under one key; the language per instance under `voice.language.<instance>`.
     static let tuningKey = "voice.tuning"
+    static let refineDictationKey = "voice.dictation.refine"
     static func languageKey(_ instance: String) -> String { "voice.language.\(instance)" }
+
+    /// Whether dictation clips are sent to the server Mac for Whisper refinement after stopping (on until turned off).
+    static func refineDictation(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: refineDictationKey) as? Bool ?? true
+    }
 
     /// The tuning saved on this device, laid over the defaults (`VoiceTuning.saved`).
     static func tuning(defaults: UserDefaults = .standard) -> VoiceTuning {
@@ -151,7 +158,9 @@ enum VoiceSetup {
     /// Dictation into the composer: the permissions and the language's speech model, as voice mode checks them, then
     /// the microphone into the on-device transcriber (Debug: the same test hooks as voice mode). The caller starts
     /// and stops the source; `graph` is the source's own, stopped with it. Throws `VoiceStartProblem`.
-    static func makeDictation(language: VoiceLanguage) async throws -> (any TranscriptSource, VoiceAudioGraph) {
+    static func makeDictation(language: VoiceLanguage,
+                              onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)? = nil)
+        async throws -> (any TranscriptSource, VoiceAudioGraph) {
         #if DEBUG
         let hooks = try VoiceDevHooks.read()
         #else
@@ -160,9 +169,9 @@ enum VoiceSetup {
         if hooks.files == nil && !hooks.silent { try await askPermissions() }
         try await checkModel(language)
         let graph = VoiceAudioGraph(silent: hooks.silent, echoCancellation: false)
-        if let files = hooks.files { return (FileTranscriber(files), graph) }
-        if hooks.silent { return (FileTranscriber([]), graph) }
-        return (MicTranscriber(graph: graph), graph)
+        if let files = hooks.files { return (FileTranscriber(files, onAudio: onAudio), graph) }
+        if hooks.silent { return (FileTranscriber([], onAudio: onAudio), graph) }
+        return (MicTranscriber(graph: graph, onAudio: onAudio), graph)
     }
 
     // MARK: - Permissions

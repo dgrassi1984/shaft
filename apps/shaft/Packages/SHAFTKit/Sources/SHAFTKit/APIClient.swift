@@ -346,6 +346,30 @@ public final class APIClient: Sendable {
         let _: Answer = try await post("/app/v1/chat/\(instance)/voice/warm", json: Body(cid: cid))
     }
 
+    /// Refine a dictated 16 kHz mono 16-bit WAV clip on the server Mac (§28).
+    /// Throws `APIError` (422/503 refusals mean the caller keeps the on-device text).
+    public func transcribe(clip: Data, language: VoiceLanguage, instance: String? = nil) async throws -> String {
+        let path = "/app/v1/transcribe"
+        var form = MultipartForm()
+        form.addField("language", language.rawValue)
+        if let instance, !instance.isEmpty { form.addField("instance", instance) }
+        form.addFile("audio", filename: "clip.wav", mimeType: "audio/wav", data: clip)
+        var request = makeRequest("POST", path)
+        request.setValue(form.contentType, forHTTPHeaderField: "Content-Type")
+        request.httpBody = form.body()
+        request.timeoutInterval = 20
+        let (data, _) = try await send(request, path: path)
+        struct Response: Decodable { let text: String }
+        let answer: Response = try Self.decode(data, path: path)
+        return answer.text
+    }
+
+    /// Ask the server Mac to load the speech model in the background when dictation starts (§28). Ignores errors.
+    public func warmTranscription() async {
+        let path = "/app/v1/transcribe/warm"
+        _ = try? await send(makeRequest("POST", path), path: path)
+    }
+
     /// `ifEmpty`: close it only while nothing is in it (`409 not_empty` otherwise), for a close that did not ask first.
     public func end(_ instance: String, cid: String, ifEmpty: Bool = false) async throws -> SaidResponse {
         struct Body: Encodable {

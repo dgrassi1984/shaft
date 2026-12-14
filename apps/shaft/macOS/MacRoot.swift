@@ -318,9 +318,15 @@ struct MacChats: View {
                                   open: { state.show(.meetings) }, stop: { Task { await recorder.stop() } })
                 } else if let dictation = DictationUnderWay.shared.dictation, !dictation.onShow, let chat = dictation.chat {
                     DictationPill(chat: chat.ref.isFrom ? chat.instance : "\(chat.instance) · \(chat.title ?? "")",
-                                  failed: dictation.problem != nil, open: { state.open(ChatSelection(chat.instance, chat.ref)) },
+                                  failed: dictation.problem != nil,
+                                  refining: dictation.phase == .refining,
+                                  open: { state.open(ChatSelection(chat.instance, chat.ref)) },
                                   stop: {
-                                      dictation.stopNow()
+                                      if dictation.phase == .listening {
+                                          Task { await dictation.stop(refine: true) }
+                                      } else {
+                                          dictation.stopNow()
+                                      }
                                       dictation.problem = nil
                                   })
                 }
