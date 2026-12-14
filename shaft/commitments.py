@@ -201,6 +201,29 @@ def _source_rows(rows: list[dict], episodes: list[dict], delivered, own: str, re
     return out
 
 
+def source_episodes(root: Path, rows: list[dict]) -> list[dict]:
+    """The episodes _source_rows needs to judge `rows`, oldest first, without reading every day: each day from the
+    oldest row's own on (the cycle a promise was made in ends at or after it), and before that only conversations, and
+    only until every conversation a row names is found. commit_to read every episode twice, 5 s a promise and 17 s on
+    a busy Mac (2026-12-14); its verdicts are the same (test_commitments)."""
+    ats = [_at(row.get("at")) for row in rows]
+    base = Path(root) / "memory" / "episodes"
+    if not rows or any(at is None for at in ats) or not base.is_dir():
+        return surprises.episodes(root)
+    since = min(ats).date().isoformat()
+    talks = {row["talk_id"] for row in rows if isinstance(row.get("talk_id"), str) and row["talk_id"]}
+    days = []
+    for path in sorted(base.glob("*.jsonl"), reverse=True):
+        recent = path.stem >= since
+        if not recent and not talks:
+            break
+        day = [dict(rec) for rec in surprises._day(path) if recent or rec.get("kind") == "talk"]
+        talks -= {rec.get("talk_id") for rec in day
+                  if rec.get("kind") == "talk" and rec.get("role") == "user" and not rec.get("speaker")}
+        days.append(day)
+    return [rec for day in reversed(days) for rec in day]
+
+
 def _delivered(message: str) -> bool:
     """Asked of the broker, which sees the operator's inbox; a broker failure is raised, never read as "no"."""
     return bool(re.search(r"(?m)^To: operator$", broker.call("record", kind="commitment_source", cycle=message)))
@@ -286,7 +309,8 @@ def add(root: Path, args: dict, source: str, now: datetime) -> str:
     refs = {k: args[k] for k in ("talk_id", "message_file", "inbox_file") if isinstance(args.get(k), str) and args[k]}
     event = {"event": "made", **item, **refs, "sourced": True, "source": source, "at": _local(now).isoformat()}
     try:
-        checked = _source_rows([event], surprises.episodes(root), _delivered, Path(root).name, _received(root))[0]
+        checked = _source_rows([event], source_episodes(root, [event]), _delivered, Path(root).name,
+                               _received(root))[0]
     except broker.BrokerError as e:   # an outage is not a missing source: nothing is recorded
         return f"ERROR: commitment not recorded: could not check the operator message ({e}); try again later"
     if checked["made_to"] != item["made_to"]:
@@ -295,10 +319,11 @@ def add(root: Path, args: dict, source: str, now: datetime) -> str:
                 "conversation, a message already delivered to the operator with send_message, or an operator "
                 "message (his own, or his chat or mail watch) in this cycle's inbox. Tell the operator with "
                 "send_message first, then call commit_to again.")
-    items = fold(root, now)
+    path = Path(root) / FILE      # every id ever written, not the fold's: the fold read every episode (5 s)
+    taken = {row.get("id") for row in (_rows(path.read_text(errors="replace")) if path.is_file() else [])}
     prefix = f"c{_local(now):%m%d-%H%M}-"
     n = 1
-    while prefix + str(n) in items:
+    while prefix + str(n) in taken:
         n += 1
     cid = prefix + str(n)
     _append(root, {"event": "made", "id": cid, **item, **refs, "due": due.isoformat(),
