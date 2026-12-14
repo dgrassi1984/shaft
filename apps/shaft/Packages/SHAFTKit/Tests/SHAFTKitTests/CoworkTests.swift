@@ -275,7 +275,14 @@ extension CoworkTests {
             #expect(CoworkDeliveryRoute.resolve(note, voiceReplies: true, paused: false,
                                                 quietFor: 3, waitingFor: 5) == .note)
         }
+        // Voice Replies on: "done" is said, after the same quiet as a voice answer (a reminder heard only as a tick).
         #expect(CoworkDeliveryRoute.resolve(.done, voiceReplies: true, paused: false,
+                                            quietFor: 0, waitingFor: 0) == .wait)
+        #expect(CoworkDeliveryRoute.resolve(.done, voiceReplies: true, paused: false,
+                                            quietFor: 2, waitingFor: 1) == .speak)
+        #expect(CoworkDeliveryRoute.resolve(.done, voiceReplies: true, paused: false,
+                                            quietFor: 2, waitingFor: 30) == .sound)
+        #expect(CoworkDeliveryRoute.resolve(.done, voiceReplies: false, paused: false,
                                             quietFor: 0, waitingFor: 0) == .sound)
         #expect(CoworkDeliveryRoute.resolve(.voice, voiceReplies: true, paused: false,
                                             quietFor: 1.99, waitingFor: 29) == .wait)

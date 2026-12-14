@@ -25,10 +25,18 @@ final class CoworkHUD {
         place(panel)
         panel.orderFrontRegardless()
         hide?.cancel()
+        // "Listening" stays exactly as long as it listens (hideNow); "Sent" for a moment. The listening one has a
+        // long safety limit only, should its end never come.
         hide = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(cue == .sent ? 2.2 : 4)) } catch { return }
+            do { try await Task.sleep(for: .seconds(cue == .sent ? 1.5 : 600)) } catch { return }
             self?.panel?.orderOut(nil)
         }
+    }
+
+    func hideNow() {
+        hide?.cancel()
+        hide = nil
+        panel?.orderOut(nil)
     }
 
     private func make() -> NSPanel {

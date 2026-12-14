@@ -177,7 +177,11 @@ public enum CoworkDeliveryRoute: Equatable {
                                quietFor: TimeInterval, waitingFor: TimeInterval) -> Self {
         guard !paused else { return .wait }
         switch delivery {
-        case .done: return .sound
+        case .done:
+            // With Voice Replies on, "done" is said too: its line is what was done ("Domattina alle 9 ti ricordo…").
+            // Live 2026-12-14: the instance tagged a reminder done, and Daniele heard only a tick ("it never reads").
+            guard voiceReplies, waitingFor < 30 else { return .sound }
+            return quietFor >= 2 ? .speak : .wait
         case .note: return .note
         case .voice:
             guard voiceReplies, waitingFor < 30 else { return .note }

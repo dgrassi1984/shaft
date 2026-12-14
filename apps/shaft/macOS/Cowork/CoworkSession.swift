@@ -11,6 +11,9 @@ protocol CoworkSystem: AnyObject {
     func playDone(onFinish: @escaping @MainActor () -> Void)
     /// A short confirmation the operator hears and sees at once: his name was heard, or his request was taken.
     func acknowledge(_ cue: CoworkCue, instance: String, text: String)
+    /// Listening for this request is over without a send (it was dropped, let go empty, or paused): the
+    /// "listening" confirmation goes at once (Daniele, 2026-12-14: "it must disappear as soon as it stops listening").
+    func endListening()
     func speak(id: String, body: String, voice: String?, language: VoiceLanguage, client: APIClient,
                waitToPlay: @escaping @MainActor () async -> Bool, onFinish: @escaping @MainActor (Bool) -> Void)
     func stopOutput()
@@ -21,6 +24,7 @@ protocol CoworkSystem: AnyObject {
 enum CoworkCue: Equatable {
     case heard   // the instance's name (or the hold key) began a request
     case sent    // the request was taken and is on its way
+    case ended   // listening stopped without a send (only the dev log records it)
 }
 
 @MainActor @Observable
@@ -119,6 +123,7 @@ final class CoworkSession {
             if !voiceReplies, playing { interruptDelivery() }
         }
     }
+    let shortcuts: CoworkShortcuts
 
     private(set) var queue = CoworkQueue()
     private(set) var answers: [Answer] = []
@@ -151,7 +156,7 @@ final class CoworkSession {
         case .off: "Off"
         case .listening:
             mode == .hold && !holding ? (holdPending ? "Starting microphone…"
-                                         : "Hold \(CoworkHotKeys.holdShortcut) to talk to \(spokenName)")
+                                         : "Hold \(shortcuts.holdDisplay) to talk to \(spokenName)")
             : ready ? "Listening for \(spokenName)" : "Starting microphone…"
         case .hearing(let words): "Hearing: \(words)"
         case .sending: "Sending…"
@@ -241,6 +246,7 @@ final class CoworkSession {
         language = defaults.string(forKey: "cowork.language").flatMap(VoiceLanguage.init(rawValue:)) ?? .en
         mode = defaults.string(forKey: "cowork.mode").flatMap(Mode.init(rawValue:)) ?? .auto
         voiceReplies = defaults.object(forKey: "cowork.voiceReplies") == nil || defaults.bool(forKey: "cowork.voiceReplies")
+        shortcuts = CoworkShortcuts(defaults: defaults)
         pauseUntil = defaults.object(forKey: "cowork.pauseUntil") as? Date
     }
 
@@ -352,9 +358,12 @@ final class CoworkSession {
     func clear() {
         clearSegment()
         manualDraft = CoworkManualDraft()
+        endListeningCue()
     }
 
     private func clearSegment() {
+        // Manual keeps listening for the rest of the request: its draft goes on until it is sent or cleared.
+        if heardCued, mode != .manual || manualDraft.text.isEmpty { endListeningCue() }
         heardCued = false
         _ = capture.take()
         segmentChangedAt = nil
@@ -587,9 +596,17 @@ final class CoworkSession {
         }
     }
 
+    private func endListeningCue() {
+        guard flash == .heard else { return }   // a "sent" confirmation stays its moment
+        flash = nil
+        flashEnd?.cancel()
+        system.endListening()
+    }
+
     private func cue(_ kind: CoworkCue, text: String) {
         flash = kind
         flashEnd?.cancel()
+        if kind == .heard { system.acknowledge(kind, instance: spokenName, text: text); return }   // shown while heard
         flashEnd = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(kind == .sent ? 2 : 4)) } catch { return }
             self?.flash = nil

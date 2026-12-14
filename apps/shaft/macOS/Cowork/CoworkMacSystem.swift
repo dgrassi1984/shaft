@@ -48,6 +48,11 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
         if !silent { hud.show(cue, instance: instance, text: text) }   // a silent dev run shows nothing on screen
     }
 
+    func endListening() {
+        cues.append(.ended)
+        hud.hideNow()
+    }
+
     /// The confirmations given so far (a dev run's driver reads them: `cowork state`).
     private(set) var cues: [CoworkCue] = []
 

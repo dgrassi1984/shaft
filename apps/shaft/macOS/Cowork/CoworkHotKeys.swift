@@ -1,24 +1,89 @@
 import Carbon.HIToolbox
 import Foundation
 import Observation
+import SHAFTKit
+
+/// Stored Co-work shortcuts, layout-aware display strings, live recording state, and Carbon registration errors.
+@MainActor @Observable
+final class CoworkShortcuts {
+    private(set) var current: CoworkShortcutSet
+    var registrationErrors: [CoworkShortcutAction: String] = [:]
+    var recordingAction: CoworkShortcutAction?
+    private var layoutGeneration = 0
+
+    private let defaults: UserDefaults
+    @ObservationIgnored nonisolated(unsafe) private var layoutObserver: (any NSObjectProtocol)?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.current = CoworkShortcutSet.load(from: defaults)
+        layoutObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.layoutGeneration &+= 1 }
+        }
+    }
+
+    deinit {
+        if let layoutObserver {
+            DistributedNotificationCenter.default().removeObserver(layoutObserver)
+        }
+    }
+
+    var isRecording: Bool { recordingAction != nil }
+    var isDefault: Bool { current.isDefault }
+
+    var toggleDisplay: String { displayString(for: .toggle) }
+    var holdDisplay: String { displayString(for: .hold) }
+    var sendDisplay: String { displayString(for: .send) }
+
+    func shortcut(for action: CoworkShortcutAction) -> CoworkShortcut {
+        current[action]
+    }
+
+    func displayString(for action: CoworkShortcutAction) -> String {
+        _ = layoutGeneration
+        return current[action].displayString(keyName: KeyboardLayoutNames.keyName(for:))
+    }
+
+    @discardableResult
+    func update(_ shortcut: CoworkShortcut, for action: CoworkShortcutAction) -> CoworkShortcutValidationError? {
+        var next = current
+        if let error = next.set(shortcut, for: action) { return error }
+        current = next
+        CoworkShortcutSet.save(shortcut, for: action, to: defaults)
+        return nil
+    }
+
+    func restoreDefaults() {
+        current = .defaults
+        CoworkShortcutSet.clear(in: defaults)
+    }
+}
 
 /// Carbon delivers these events on the app's event loop, including the release when SHAFT is in the background.
 @MainActor
 final class CoworkHotKeys {
-    private enum Key: UInt32 {
-        case toggle = 1, hold, send
+    static let systemConflictMessage = "macOS or another app already uses this shortcut"
+
+    private struct Snapshot {
+        let enabled: Bool
+        let mode: CoworkSession.Mode
+        let shortcuts: CoworkShortcutSet
+        let isRecording: Bool
     }
 
     private nonisolated static let signature: OSType = "SHCW".utf8.reduce(0) { $0 << 8 | OSType($1) }
-    static let toggleShortcut = "⌃⌥⌘C"
-    static let holdShortcut = "⌥Space"
-    static let sendShortcut = "⌥⏎"
 
     private let session: CoworkSession
     private var handler: EventHandlerRef?
-    private var registrations: [Key: EventHotKeyRef] = [:]
+    private var registrations: [CoworkShortcutAction: (shortcut: CoworkShortcut, ref: EventHotKeyRef)] = [:]
+    private var probed: [CoworkShortcutAction: CoworkShortcut] = [:]
+    private var wasRecording = false
     private var observing = false
-    private var keysDown: Set<Key> = []
+    private var keysDown: Set<CoworkShortcutAction> = []
 
     init(session: CoworkSession) { self.session = session }
 
@@ -33,12 +98,13 @@ final class CoworkHotKeys {
             var id = EventHotKeyID()
             let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                                            nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
-            guard status == noErr, id.signature == CoworkHotKeys.signature, let key = Key(rawValue: id.id) else {
+            guard status == noErr, id.signature == CoworkHotKeys.signature,
+                  let action = CoworkHotKeys.action(for: id.id) else {
                 return OSStatus(eventNotHandledErr)
             }
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
             MainActor.assumeIsolated {
-                Unmanaged<CoworkHotKeys>.fromOpaque(context).takeUnretainedValue().handle(key, pressed: pressed)
+                Unmanaged<CoworkHotKeys>.fromOpaque(context).takeUnretainedValue().handle(action, pressed: pressed)
             }
             return noErr
         }, types.count, types, Unmanaged.passUnretained(self).toOpaque(), &handler)
@@ -46,61 +112,194 @@ final class CoworkHotKeys {
             NSLog("SHAFT Co-work: hotkey handler registration failed (%d)", result)
             return
         }
-        register(.toggle, code: kVK_ANSI_C, modifiers: controlKey | optionKey | cmdKey)
         observing = true
         observe()
     }
 
     func stop() {
         observing = false
-        for key in Array(registrations.keys) { unregister(key) }
+        for action in Array(registrations.keys) { unregister(action) }
+        probed.removeAll()
+        wasRecording = false
         if let handler { RemoveEventHandler(handler) }
         handler = nil
     }
 
     private func observe() {
         guard observing else { return }
-        withObservationTracking {
-            if session.enabled {
-                register(.hold, code: kVK_Space, modifiers: optionKey)
-                if session.mode == .manual { register(.send, code: kVK_Return, modifiers: optionKey) }
-                else { unregister(.send) }
-            } else {
-                unregister(.hold)
-                unregister(.send)
-            }
+        let snapshot = withObservationTracking {
+            Snapshot(
+                enabled: session.enabled,
+                mode: session.mode,
+                shortcuts: session.shortcuts.current,
+                isRecording: session.shortcuts.isRecording
+            )
         } onChange: { [weak self] in
             Task { @MainActor in self?.observe() }
         }
+        apply(snapshot)
     }
 
-    private func register(_ key: Key, code: Int, modifiers: Int) {
-        guard registrations[key] == nil else { return }
+    private func apply(_ snapshot: Snapshot) {
+        if snapshot.isRecording {
+            for action in CoworkShortcutAction.allCases { unregister(action) }
+            wasRecording = true
+            return
+        }
+        if wasRecording {
+            probed.removeAll()
+            wasRecording = false
+        }
+
+        let active: Set<CoworkShortcutAction> = {
+            var set: Set<CoworkShortcutAction> = [.toggle]
+            if snapshot.enabled {
+                set.insert(.hold)
+                if snapshot.mode == .manual { set.insert(.send) }
+            }
+            return set
+        }()
+
+        // Unregister inactive or changed bindings first so swapped shortcuts never self-conflict.
+        for action in CoworkShortcutAction.allCases {
+            let desired = snapshot.shortcuts[action]
+            if !active.contains(action) || registrations[action]?.shortcut != desired {
+                unregister(action)
+            }
+        }
+
+        for action in CoworkShortcutAction.allCases {
+            let desired = snapshot.shortcuts[action]
+            if active.contains(action) {
+                register(action, shortcut: desired)
+                probed[action] = desired
+            } else if probed[action] != desired {
+                probe(action, shortcut: desired)
+                probed[action] = desired
+            }
+        }
+    }
+
+    private func register(_ action: CoworkShortcutAction, shortcut: CoworkShortcut) {
+        if registrations[action]?.shortcut == shortcut {
+            setRegistrationError(nil, for: action)
+            return
+        }
         var registration: EventHotKeyRef?
-        let id = EventHotKeyID(signature: Self.signature, id: key.rawValue)
-        let result = RegisterEventHotKey(UInt32(code), UInt32(modifiers), id, GetApplicationEventTarget(), 0, &registration)
+        let id = EventHotKeyID(signature: Self.signature, id: Self.hotKeyID(for: action))
+        let result = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, id, GetApplicationEventTarget(), 0, &registration)
         if let registration, result == noErr {
-            registrations[key] = registration
+            registrations[action] = (shortcut, registration)
+            setRegistrationError(nil, for: action)
         } else {
-            NSLog("SHAFT Co-work: hotkey %u registration failed (%d)", key.rawValue, result)
+            NSLog("SHAFT Co-work: hotkey %@ registration failed (%d)", action.rawValue, result)
+            setRegistrationError(Self.systemConflictMessage, for: action)
         }
     }
 
-    private func unregister(_ key: Key) {
-        keysDown.remove(key)
-        if let registration = registrations.removeValue(forKey: key) { UnregisterEventHotKey(registration) }
+    /// Check whether an inactive shortcut is free in Carbon without keeping it registered.
+    private func probe(_ action: CoworkShortcutAction, shortcut: CoworkShortcut) {
+        var registration: EventHotKeyRef?
+        let id = EventHotKeyID(signature: Self.signature, id: Self.hotKeyID(for: action))
+        let result = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, id, GetApplicationEventTarget(), 0, &registration)
+        if let registration, result == noErr {
+            UnregisterEventHotKey(registration)
+            setRegistrationError(nil, for: action)
+        } else {
+            NSLog("SHAFT Co-work: hotkey %@ unavailable (%d)", action.rawValue, result)
+            setRegistrationError(Self.systemConflictMessage, for: action)
+        }
     }
 
-    private func handle(_ key: Key, pressed: Bool) {
+    private func unregister(_ action: CoworkShortcutAction) {
+        let wasDown = keysDown.remove(action) != nil
+        if let entry = registrations.removeValue(forKey: action) {
+            UnregisterEventHotKey(entry.ref)
+        }
+        if wasDown, action == .hold { session.hold(false) }
+    }
+
+    private func setRegistrationError(_ message: String?, for action: CoworkShortcutAction) {
+        if session.shortcuts.registrationErrors[action] != message {
+            session.shortcuts.registrationErrors[action] = message
+        }
+    }
+
+    private func handle(_ action: CoworkShortcutAction, pressed: Bool) {
         if pressed {
-            guard keysDown.insert(key).inserted else { return }
+            guard keysDown.insert(action).inserted else { return }
         } else {
-            guard keysDown.remove(key) != nil else { return }
+            guard keysDown.remove(action) != nil else { return }
         }
-        switch key {
+        switch action {
         case .toggle: if pressed { session.toggle() }
         case .hold: session.hold(pressed)
         case .send: if pressed { session.sendNow() }
         }
+    }
+
+    private static func hotKeyID(for action: CoworkShortcutAction) -> UInt32 {
+        switch action {
+        case .toggle: 1
+        case .hold: 2
+        case .send: 3
+        }
+    }
+
+    private nonisolated static func action(for id: UInt32) -> CoworkShortcutAction? {
+        switch id {
+        case 1: .toggle
+        case 2: .hold
+        case 3: .send
+        default: nil
+        }
+    }
+}
+
+private enum KeyboardLayoutNames {
+    @MainActor
+    static func keyName(for keyCode: UInt32) -> String? {
+        guard !CoworkShortcut.isSpecialKey(keyCode), keyCode <= UInt32(UInt16.max) else { return nil }
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let data = layoutData(from: source) ?? asciiLayoutData(),
+              let bytes = CFDataGetBytePtr(data) else {
+            return nil
+        }
+        let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
+        var deadKeyState: UInt32 = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        var length = 0
+        let status = UCKeyTranslate(
+            layout,
+            UInt16(keyCode),
+            UInt16(kUCKeyActionDisplay),
+            0,
+            UInt32(LMGetKbdType()),
+            OptionBits(kUCKeyTranslateNoDeadKeysMask),
+            &deadKeyState,
+            chars.count,
+            &length,
+            &chars
+        )
+        guard status == noErr, length > 0 else { return nil }
+        let raw = String(utf16CodeUnits: chars, count: length)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else {
+            return nil
+        }
+        return trimmed.uppercased()
+    }
+
+    @MainActor
+    private static func layoutData(from source: TISInputSource) -> CFData? {
+        guard let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        return Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue()
+    }
+
+    @MainActor
+    private static func asciiLayoutData() -> CFData? {
+        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue() else { return nil }
+        return layoutData(from: source)
     }
 }
