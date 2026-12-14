@@ -38,19 +38,27 @@ def _on_signal(signum, frame):
         raise Paused()
 
 
-def install() -> None:
+def install(refreshes: bool = False) -> None:
+    """`refreshes` (live cycles, #200): I wait for a pause at my first step and rebuild my prompt after it, so the
+    supervisor lets my preparation go on reading while a reply has the instance, instead of ending me and starting
+    me again after it."""
     signal.signal(signal.SIGUSR1, _on_signal)
     _state["installed"] = True
     tmp = _root() / ".tmp"
     tmp.mkdir(parents=True, exist_ok=True)
-    _mine("pausable").write_text(str(os.getpid()))   # SIGUSR1 kills a process without this handler: say I have it
+    # SIGUSR1 kills a process without this handler: say I have it, and whether I refresh after a pause
+    _mine("pausable").write_text(f"{os.getpid()}{' refresh' if refreshes else ''}")
 
 
 @contextmanager
 def interruptible():
-    """Around a model call: a pause cuts it off (only if this run installed pausing)."""
+    """Around a model call: a pause cuts it off (only if this run installed pausing). One requested before the call
+    is armed cuts it before it is sent: the signal came after my step checked for a pause (#200: a cycle still
+    preparing must not ask its model while a reply has the instance)."""
     _state["in_call"] = _state["installed"]
     try:
+        if requested():
+            raise Paused()
         yield
     finally:
         _state["in_call"] = False
