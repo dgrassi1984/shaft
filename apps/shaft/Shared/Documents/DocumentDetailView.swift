@@ -177,6 +177,7 @@ struct DocumentDetailView: View {
                 }
             }
         }
+        }
             if showsSidebar, let doc {
                 Rectangle().fill(Color.hairline).frame(width: 1).ignoresSafeArea()
                 CommentsSidebar(doc: doc, rendered: rendered, archived: actions.archived, focused: $focusedThread,
@@ -187,7 +188,6 @@ struct DocumentDetailView: View {
                     .frame(width: min(340, outerWidth * 0.36))
                     .transition(.move(edge: .trailing))
             }
-        }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { outerWidth = $0 }
         .navigationTitle(title)
@@ -344,6 +344,7 @@ struct DocumentDetailView: View {
                 Label(mode.title, systemImage: mode.symbol)
             }
             .pickerStyle(.menu)
+            .labelStyle(.titleAndIcon)
             .fixedSize()
             .help("Mode: view, edit in place or suggest edits")
             .disabled(bridge?.dirty == true)
