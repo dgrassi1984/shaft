@@ -100,6 +100,29 @@ struct DocumentDetailView: View {
         #endif
     }
 
+    #if os(iOS)
+    private var popoutOnPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    private var popoutPage: some View {
+        DocumentPopout(path: path, docs: docs, archived: actions.archived,
+                       hasQuotes: actions.hasQuotes, reply: { popoutReply = $0 }, deleted: {
+            docs.close()
+            popoutDeleted = true
+        })
+    }
+
+    private func popoutDismissed() {
+        if let text = popoutReply {
+            popoutReply = nil
+            actions.reply(text)
+        }
+        if popoutDeleted {
+            popoutDeleted = false
+            dismiss()
+        }
+    }
+    #endif
+
     var body: some View {
         HStack(spacing: 0) {
         if popout, let doc, let bridge {
@@ -223,27 +246,17 @@ struct DocumentDetailView: View {
                 UserDefaults.standard.object(forKey: DocumentZoom.storageKey) as? Double ?? 1), mode: mode)
         }
         .onChange(of: doc?.text, initial: true) { _, text in
-            rendered = RenderedText.plain(text ?? "")
+            rendered = RenderedText.plain(AgentMarkdown.documentBody(text ?? ""))
         }
         .refreshable { await docs.load(path) }
         #if os(iOS)
-        .sheet(isPresented: $poppedOut, onDismiss: {
-            if let text = popoutReply {
-                popoutReply = nil
-                actions.reply(text)
-            }
-            if popoutDeleted {
-                popoutDeleted = false
-                dismiss()
-            }
-        }) {
-            DocumentPopout(path: path, docs: docs, archived: actions.archived,
-                           hasQuotes: actions.hasQuotes, reply: { popoutReply = $0 }, deleted: {
-                docs.close()
-                popoutDeleted = true
-            })
-            .presentationSizing(.page)
-            .presentationDetents([.large])
+        .fullScreenCover(isPresented: popoutOnPad ? $poppedOut : .constant(false), onDismiss: popoutDismissed) {
+            popoutPage
+        }
+        .sheet(isPresented: popoutOnPad ? .constant(false) : $poppedOut, onDismiss: popoutDismissed) {
+            popoutPage
+                .presentationSizing(.page)
+                .presentationDetents([.large])
         }
         #endif
         .sheet(isPresented: $editing) {

@@ -51,9 +51,11 @@ struct DocumentPopout: View {
         NavigationStack {
             page(active: !fullScreen).toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { fullScreen = true } label: {
-                        Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                if UIDevice.current.userInterfaceIdiom != .pad {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { fullScreen = true } label: {
+                            Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
                     }
                 }
             }

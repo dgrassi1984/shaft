@@ -20,7 +20,7 @@ struct DocumentMarkdown: View {
 
     private var source: String {
         if let marked, marked.sha == doc.sha { return marked.source }
-        return doc.text
+        return AgentMarkdown.documentBody(doc.text)
     }
 
     /// What the marks depend on: the text, and which threads are open on what.
@@ -33,7 +33,8 @@ struct DocumentMarkdown: View {
             .task(id: marks) {
                 let (sha, text, threads) = (doc.sha, doc.text, doc.threads)
                 let source = await Task.detached(priority: .userInitiated) {
-                    CommentHighlight.marked(TableColumns.aligned(AgentMarkdown.normalized(text)), threads: threads)
+                    let body = AgentMarkdown.documentBody(text)
+                    return CommentHighlight.marked(TableColumns.aligned(AgentMarkdown.normalized(body)), threads: threads)
                 }.value
                 if !Task.isCancelled { marked = (sha, source) }
             }
@@ -47,8 +48,8 @@ struct DocumentMarkdown: View {
                 actions: actions,
                 comment: comment.map { comment in
                     { shown, range in
-                        if let anchor = DocumentSelection.anchor(selecting: range, in: shown,
-                                                                 rendered: RenderedText.plain(doc.text)) {
+                        let rendered = RenderedText.plain(AgentMarkdown.documentBody(doc.text))
+                        if let anchor = DocumentSelection.anchor(selecting: range, in: shown, rendered: rendered) {
                             problem = nil
                             comment(anchor)
                         } else {

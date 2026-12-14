@@ -30,6 +30,7 @@ _QUOTE = re.compile(r"^ {0,3}> ?")
 _ITEM = re.compile(r"^( *)([-*+•]|\d{1,9}[.)])([ \t]+|$)(.*)$")
 _TASK = re.compile(r"^\[([ xX])\][ \t]+")
 _TABLE_SEP = re.compile(r"^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$")
+_FRONT_MATTER = re.compile(r"\A---[ \t]*\n(?![ \t]*\n)(?:[^\n]*\n)*?---[ \t]*(?:\n|\Z)")
 
 
 def esc(s: str) -> str:
@@ -39,7 +40,10 @@ def esc(s: str) -> str:
 def render(text: str) -> Html:
     """The whole text, as the page shows it."""
     src = clean(str(text)).replace(OPEN, "").replace(CLOSE, "").replace("\r\n", "\n").replace("\r", "\n")
-    return Html(f'<div class="md">{_blocks(_numbered_sections(src.split(chr(10))))}</div>')
+    src = _FRONT_MATTER.sub("", src, count=1)
+    references: dict[str, str] = {}
+    lines = _numbered_sections(src.split("\n"), references)
+    return Html(f'<div class="md">{_blocks(lines, references)}</div>')
 
 
 # -- inline ----------------------------------------------------------------------------------------------------------
@@ -49,8 +53,13 @@ _AUTOLINK = re.compile(r"<((?:https?://|mailto:)[^\s<>]+)>")
 # The destination never holds a placeholder (a code span or an autolink cut out before): it would expand inside
 # href="…" and break out of the attribute (W16, review 2026-10-24). _BARE excludes them the same way.
 _URL = r"[^\s()<>" + OPEN + CLOSE + r"]"
-_LINK = re.compile(r"(!?)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*<?(" + _URL + r"*(?:\(" + _URL + r"*\)" + _URL + r"*)*)>?"
+_DESTINATION = _URL + r"*(?:\(" + _URL + r"*\)" + _URL + r"*)*"
+_LINK_TEXT = r"(!?)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]"
+_LINK = re.compile(_LINK_TEXT + r"\(\s*<?(" + _DESTINATION + r")>?"
                    r"(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
+_REFERENCE = re.compile(_LINK_TEXT + r"(?:\[([^\[\]]*)\])?")
+_DEFINITION = re.compile(r"^ {0,3}\[((?:\\.|[^\\\[\]]){1,999})\]:[ \t]*(?:<([^<>\s]*)>|(" + _DESTINATION + r"))"
+                         r"""(?:[ \t]+(?:"(?:\\.|[^\\"])*"|'(?:\\.|[^\\'])*'|\((?:\\.|[^\\()])*\)))?[ \t]*$""")
 _BARE = re.compile(r"(?<![\w/@=\"'])(https?://[^\s<>" + OPEN + CLOSE + r"]+)")
 _STRONG = (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), re.compile(r"(?<![\w_])__(?=\S)(.+?)(?<=\S)__(?![\w_])"))
 _EM = (re.compile(r"(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![*\w])"),
@@ -86,26 +95,53 @@ def linkify(text: str) -> Html:
 def inline(text: str, links: bool = True, kept: list[str] | None = None) -> str:
     """`kept`: the pieces already cut out, when this is a link's label inside inline(): a code span in the label is
     a placeholder of the outer call's (a list of its own raised IndexError: the whole page failed)."""
+    return _inline(text, links, kept)
+
+
+def _reference_key(label: str) -> str:
+    return " ".join(label.split()).casefold()
+
+
+def _reference_url(match: re.Match, references: dict[str, str], raw: dict[str, str] | None = None) -> str | None:
+    image, label, reference = match.groups()
+    if image or label.startswith("^"):
+        return None
+    key = reference or label
+    if raw:
+        key = _PLACE.sub(lambda mark: raw.get(mark[0], mark[0]), key)
+    return references.get(_reference_key(key))
+
+
+def _inline(text: str, links: bool = True, kept: list[str] | None = None,
+            references: dict[str, str] | None = None) -> str:
     kept = [] if kept is None else kept
+    raw: dict[str, str] = {}
 
-    def keep(fragment: str) -> str:
+    def keep(fragment: str, source: str | None = None) -> str:
         kept.append(fragment)
-        return f"{OPEN}{len(kept) - 1}{CLOSE}"
+        mark = f"{OPEN}{len(kept) - 1}{CLOSE}"
+        if references and source is not None:
+            raw[mark] = source
+        return mark
 
-    s = _CODE.sub(lambda m: keep(f"<code>{esc(_code_text(m[2]))}</code>"), text)
-    s = _ESCAPE.sub(lambda m: keep(esc(m[1])), s)
+    s = _CODE.sub(lambda m: keep(f"<code>{esc(_code_text(m[2]))}</code>", m[0]), text)
+    s = _ESCAPE.sub(lambda m: keep(esc(m[1]), m[0]), s)
     if links:
         s = _AUTOLINK.sub(lambda m: keep(_anchor(m[1], esc(m[1]))), s)
 
-        def link(m: re.Match) -> str:
-            image, label, url = m[1], m[2], m[3]
+        def link(image: str, label: str, url: str) -> str:
             shown = inline(label, links=False, kept=kept) if label.strip() else esc(url)
             if image:
                 shown = "🖼 " + (inline(label, links=False, kept=kept) if label.strip() else "image")
             if not url.lower().startswith(SCHEMES):        # javascript:, data:, a path: the text only, never a link
                 return keep(shown)
             return keep(_anchor(url, shown))
-        s = _LINK.sub(link, s)
+        s = _LINK.sub(lambda m: link(*m.groups()), s)
+        if references:
+            def reference(m: re.Match) -> str:
+                url = _reference_url(m, references, raw)
+                return m[0] if url is None else link(m[1], m[2], url)
+            s = _REFERENCE.sub(reference, s)
 
         def bare(m: re.Match) -> str:
             url, tail = _trim_bare_url(m[1])
@@ -131,10 +167,18 @@ def points(text: str) -> tuple[str, list[str]] | None:
     """A line of points, "Lead: a · b · c", as (lead with its colon, the points), else None: what the page shows as
     the lead over a bullet list (the instances write their lists this way in chat and in documents alike). A · in a
     code span, a link or (an aside) is its text; the lead is the first point's text up to its last ": "."""
+    return _points(text, {})
+
+
+def _points(text: str, references: dict[str, str]) -> tuple[str, list[str]] | None:
     shielded = list(text)
     for rx in (_CODE, _LINK, _AUTOLINK):
         for m in rx.finditer(text):
             shielded[m.start():m.end()] = "x" * (m.end() - m.start())
+    if references:
+        for m in _REFERENCE.finditer(text):
+            if _reference_url(m, references) is not None:
+                shielded[m.start():m.end()] = "x" * (m.end() - m.start())
     s = "".join(shielded)
     while m := _PAREN.search(s):                          # innermost first, so nested asides are shielded whole
         s = s[:m.start()] + "x" * (m.end() - m.start()) + s[m.end():]
@@ -190,7 +234,7 @@ def _code_text(s: str) -> str:
     return s[1:-1] if len(s) > 2 and s[0] == " " and s[-1] == " " and s.strip() else s
 
 
-def _para(lines: list[str]) -> str:
+def _para(lines: list[str], references: dict[str, str]) -> str:
     """Lines of one paragraph: joined by a space, or by a line break where a line ends in two spaces or a backslash."""
     out = []
     for k, line in enumerate(lines):
@@ -199,7 +243,7 @@ def _para(lines: list[str]) -> str:
         text = line.strip()
         if hard and text.endswith("\\"):
             text = text[:-1].rstrip()
-        out.append(inline(text) + ("<br>" if hard else "" if last else " "))
+        out.append(_inline(text, references=references) + ("<br>" if hard else "" if last else " "))
     return "".join(out)
 
 
@@ -218,8 +262,8 @@ def _fence_close(fence: str) -> re.Pattern:
     return re.compile(r"^ {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*$")
 
 
-def _numbered_sections(lines: list[str]) -> list[str]:
-    """Separate a sequential numbered section from its preceding paragraph, leaving tight lists tight."""
+def _numbered_sections(lines: list[str], references: dict[str, str] | None = None) -> list[str]:
+    """Separate sequential numbered sections and optionally collect reference definitions outside code."""
     out = []
     close = None
     fence_depth = fence_base = 0
@@ -235,7 +279,9 @@ def _numbered_sections(lines: list[str]) -> list[str]:
             while depth < fence_depth and (m := _QUOTE.match(content)):
                 content = content[m.end():]
                 depth += 1
-            if depth == fence_depth:
+            exits_item = (fence_base and content.strip() and not content.startswith(" " * fence_base)
+                          and (not lines[index - 1].strip() or _ITEM.match(content) or _starts_block(content)))
+            if depth == fence_depth and not exits_item:
                 relative = content[fence_base:] if content.startswith(" " * fence_base) else content
                 if close.match(relative):
                     close = None
@@ -251,10 +297,11 @@ def _numbered_sections(lines: list[str]) -> list[str]:
             previous_plain, list_indent = False, None
         previous_quote = quote
         base = list_indent or 0
-        relative = body[base:] if body.startswith(" " * base) else body
+        prefix = base if body.startswith(" " * base) else 0
+        relative = body[prefix:]
         if m := _FENCE.match(relative):
             close = _fence_close(m[2])
-            fence_depth, fence_base = quote.count(">"), base
+            fence_depth, fence_base = quote.count(">"), prefix
             out.append(line)
             previous_plain = False
             continue
@@ -271,6 +318,12 @@ def _numbered_sections(lines: list[str]) -> list[str]:
             out.append(line)
             previous_plain = False
             continue
+        if references is not None and (definition := _DEFINITION.match(line)):
+            label = _reference_key(definition[1])
+            url = definition[2] if definition[2] is not None else definition[3]
+            if label and not label.startswith("^") and (url or definition[2] is not None):
+                references.setdefault(label, url)
+                continue
         item = _ITEM.match(body)
         number = int(item[2][:-1]) if item and item[2][0].isdigit() and item[4].strip() else None
         interrupts = number == 1 or last is not None and number == last + 1
@@ -281,6 +334,9 @@ def _numbered_sections(lines: list[str]) -> list[str]:
             last = number
         if is_item:
             list_indent = item.start(4)
+            if m := _FENCE.match(item[4]):
+                close = _fence_close(m[2])
+                fence_depth, fence_base = quote.count(">"), list_indent
         elif list_indent is not None and indent < list_indent and separated:
             list_indent = None
         previous_plain = not is_item and not _starts_block(body) and list_indent is None
@@ -309,7 +365,7 @@ def fenced(lines: list[str], i: int) -> tuple[int, str] | None:
 MAX_DEPTH = 16                     # quotes and lists nested deeper show as text: they never break the page
 
 
-def _blocks(lines: list[str], tight: bool = False, depth: int = 0) -> str:
+def _blocks(lines: list[str], references: dict[str, str], tight: bool = False, depth: int = 0) -> str:
     if depth >= MAX_DEPTH:
         return f"<p>{esc(' '.join(l.strip() for l in lines if l.strip()))}</p>"
     out: list[str] = []
@@ -329,7 +385,7 @@ def _blocks(lines: list[str], tight: bool = False, depth: int = 0) -> str:
             continue
         if (m := _HEAD.match(line)) and m[2] is not None:
             n = min(6, len(m[1]) + 1)                       # the page has its own h1
-            out.append(f"<h{n}>{inline(m[2])}</h{n}>")
+            out.append(f"<h{n}>{_inline(m[2], references=references)}</h{n}>")
             i += 1
             continue
         if _QUOTE.match(line):
@@ -337,7 +393,7 @@ def _blocks(lines: list[str], tight: bool = False, depth: int = 0) -> str:
             while i < len(lines) and _QUOTE.match(lines[i]):
                 body.append(_QUOTE.sub("", lines[i], count=1))
                 i += 1
-            out.append(f"<blockquote>{_blocks(body, depth=depth + 1)}</blockquote>")
+            out.append(f"<blockquote>{_blocks(body, references, depth=depth + 1)}</blockquote>")
             continue
         if "|" in line and i + 1 < len(lines) and _TABLE_SEP.match(lines[i + 1]) and "-" in lines[i + 1]:
             rows = [line]
@@ -346,10 +402,10 @@ def _blocks(lines: list[str], tight: bool = False, depth: int = 0) -> str:
             while i < len(lines) and "|" in lines[i] and lines[i].strip():
                 rows.append(lines[i])
                 i += 1
-            out.append(_table(rows, seps))
+            out.append(_table(rows, seps, references))
             continue
         if (m := _ITEM.match(line)) and m[4].strip():
-            i, rendered = _list(lines, i, depth)
+            i, rendered = _list(lines, i, depth, references)
             out.append(rendered)
             continue
         para = [line]
@@ -358,12 +414,14 @@ def _blocks(lines: list[str], tight: bool = False, depth: int = 0) -> str:
                 "|" in lines[i] and i + 1 < len(lines) and _TABLE_SEP.match(lines[i + 1])):
             para.append(lines[i])
             i += 1
-        if dotted := points(" ".join(l.strip() for l in para)):
+        if dotted := _points(" ".join(l.strip() for l in para), references):
             lead, items = dotted
-            out.append((inline(lead) if tight else f"<p>{inline(lead)}</p>") +
-                       "<ul>" + "".join(f"<li>{inline(x)}</li>" for x in items) + "</ul>")
+            lead = _inline(lead, references=references)
+            out.append((lead if tight else f"<p>{lead}</p>") + "<ul>" +
+                       "".join(f"<li>{_inline(item, references=references)}</li>" for item in items) + "</ul>")
             continue
-        out.append(_para(para) if tight else f"<p>{_para(para)}</p>")
+        rendered = _para(para, references)
+        out.append(rendered if tight else f"<p>{rendered}</p>")
     return "".join(out)
 
 
@@ -376,27 +434,27 @@ def _cells(row: str) -> list[str]:
     return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", row)]
 
 
-def _table(rows: list[str], seps: str) -> str:
+def _table(rows: list[str], seps: str, references: dict[str, str]) -> str:
     align = []
     for c in _cells(seps):
         align.append("c" if c.startswith(":") and c.endswith(":") else "r" if c.endswith(":") else
                      "l" if c.startswith(":") else "")
-    head = _cells(rows[0])
+    head = [_inline(cell, references=references) for cell in _cells(rows[0])]
     cls = lambda k: f' class="al-{align[k]}"' if k < len(align) and align[k] else ""
-    ths = "".join(f"<th{cls(k)}>{inline(x)}</th>" for k, x in enumerate(head))
-    labels = [html.unescape(re.sub(r"<[^>]*>", "", inline(x))) for x in head]
+    ths = "".join(f"<th{cls(k)}>{x}</th>" for k, x in enumerate(head))
+    labels = [html.unescape(re.sub(r"<[^>]*>", "", x)) for x in head]
     trs = []
     for r in rows[1:]:
         cells = _cells(r)
         cells += [""] * (len(head) - len(cells))
         trs.append("<tr>" + "".join(
-            f'<td data-label="{esc(labels[k]) if k < len(head) else ""}"{cls(k)}>{inline(v)}</td>'
+            f'<td data-label="{esc(labels[k]) if k < len(head) else ""}"{cls(k)}>{_inline(v, references=references)}</td>'
             for k, v in enumerate(cells[:max(len(head), 1)])) + "</tr>")
     return (f'<div class="tablewrap"><table class="md"><thead><tr>{ths}</tr></thead><tbody>{"".join(trs)}</tbody>'
             "</table></div>")
 
 
-def _list(lines: list[str], i: int, depth: int = 0) -> tuple[int, str]:
+def _list(lines: list[str], i: int, depth: int, references: dict[str, str]) -> tuple[int, str]:
     """One list from lines[i]: its items (each rendered as blocks of its own lines), until a line that is neither an
     item of the same kind at this indentation nor indented under one. (next line, html)"""
     first = _ITEM.match(lines[i])
@@ -455,5 +513,8 @@ def _list(lines: list[str], i: int, depth: int = 0) -> tuple[int, str]:
             box = f'<span class="task{" done" if done else ""}" aria-label="{"done" if done else "to do"}">' \
                   f'{"☑" if done else "☐"}</span> '
             body[0] = body[0][t.end():]
-        lis.append(f'<li{" class=" + chr(34) + "task-item" + chr(34) if box else ""}>{box}{_blocks(body, tight=not loose, depth=depth + 1)}</li>')
+        elif references and body and body[0].rstrip() in ("[ ]", "[x]", "[X]"):
+            body[0] = "\\" + body[0]
+        content = _blocks(body, references, tight=not loose, depth=depth + 1)
+        lis.append(f'<li{" class=" + chr(34) + "task-item" + chr(34) if box else ""}>{box}{content}</li>')
     return i, f"<{tag}{attr}>{''.join(lis)}</{tag}>"

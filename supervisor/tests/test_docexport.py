@@ -130,6 +130,24 @@ class DocxTest(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(docexport.docx(text, "t"))) as archive:
             return ET.fromstring(archive.read("word/document.xml")), ET.fromstring(archive.read("word/styles.xml"))
 
+    def test_reference_links_export_as_clickable_word_links(self):
+        source = "Read [the **reference**][r].\n\n[r]: https://example.org/?a=1&b=2 'Title'"
+        with zipfile.ZipFile(io.BytesIO(docexport.docx(source, "t"))) as archive:
+            document = ET.fromstring(archive.read("word/document.xml"))
+            rels = ET.fromstring(archive.read("word/_rels/document.xml.rels"))
+        link = document.find(".//w:hyperlink", NS)
+        self.assertIsNotNone(link)
+        self.assertEqual("".join(document.itertext()), "Read the reference.")
+        rel = next(rel for rel in rels if rel.get("Id") == link.get("{" + NS["r"] + "}id"))
+        self.assertEqual((rel.get("Target"), rel.get("TargetMode")), ("https://example.org/?a=1&b=2", "External"))
+
+    def test_yaml_front_matter_does_not_export_as_text_or_rules(self):
+        document, _ = self._document("---\ntitle: X\n---\n\n# Body")
+        self.assertEqual("".join(document.itertext()), "Body")
+        self.assertIsNone(document.find(".//w:pBdr", NS))
+        document, _ = self._document("---\n\nBody\n---")
+        self.assertEqual(len(document.findall(".//w:pBdr", NS)), 2)
+
     def _tables(self, text):
         document, _ = self._document(text)
         return [([int(col.get(W + "w")) for col in table.findall("w:tblGrid/w:gridCol", NS)], table)
