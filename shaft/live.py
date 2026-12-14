@@ -642,9 +642,8 @@ def run(cfg, state: State, client: Client) -> str:
             ws, focus = front(cfg, state, inbox, system)
     if cfg.WORKSPACE == "off":   # recall alone reads none of it, and may wait on the embedding service: over a
         ws, focus = front(cfg, state, inbox, system)   # gigabyte of parsed history is not kept for that
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": images.with_attached(   # images attached to my messages (PLAN-vision.md)
+    def task() -> str:   # my first message: what is cheap to read is read again when it is rebuilt (refresh)
+        return images.with_attached(   # images attached to my messages (PLAN-vision.md)
             prompts.live_instructions(cfg).format(operator=cfg.OPERATOR_NAME, steps=cfg.MAX_STEPS_LIVE, inbox=inbox_shown,
                                 briefing=prompts.briefing(state.root, cfg), handoff=handoff,
                                 slate=candidates)
@@ -655,8 +654,20 @@ def run(cfg, state: State, client: Client) -> str:
                 "noconfirm": "Declare confidence 0-100. No confirm step or base rate is shown."}[mode]
             + curiosity_text
             + x_probes.envelope(state.root, broker.envelope(), agent.time_left())
-            + focus, state.root, listed_in=inbox_whole(seen))},
-    ]
+            + focus, state.root, listed_in=inbox_whole(seen))
+
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": task()}]
+
+    def refresh() -> None:
+        """After a pause before my first model call (#200): a reply to the operator had the instance while I was still
+        preparing. What it may have changed and is cheap to read is read again, so I start with that conversation
+        in front of me: my context, my open promises among it, and the conversations not written up yet (opening),
+        my briefing and my budget. My inbox, candidate goals and workspace, the slow part, are kept as I
+        read them. Once I have answered, a pause changes nothing in what I was shown."""
+        if assistant_turns(messages):
+            return
+        messages[0] = {"role": "system", "content": opening(cfg, state, toolbox)}
+        messages[1] = {"role": "user", "content": task()}
 
     def max_steps() -> int:   # a shown base rate adds a step for the confirm turn, so it takes none from the work
         unlimited = cfg.MAX_STEPS_LIVE <= 0
@@ -668,6 +679,7 @@ def run(cfg, state: State, client: Client) -> str:
                             max_steps=max_steps, controls=controls,
                             expected=lambda: record["intent"]["predictions"] if record["intent"] else None,
                             focus=ws.broadcast if ws.mode != "off" else None, keep_turns=cfg.RESULTS_KEEP_TURNS,
+                            on_resume=refresh,
                             wrap_up="Stop working now and call finish_cycle with an honest report "
                                     "(criterion_met: partial or no if you did not get there).")
     except LLMError as e:

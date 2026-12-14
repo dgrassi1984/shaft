@@ -216,7 +216,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         wrap_up: str | None = None, ledger: bool = True,
         interjections: Callable[[], list[dict]] | None = None,
         expected: Callable[[], list[str] | None] | None = None,
-        focus: Callable[[], str] | None = None, keep_turns: int = 0) -> Outcome:
+        focus: Callable[[], str] | None = None, keep_turns: int = 0,
+        on_resume: Callable[[], None] | None = None) -> Outcome:
     """Run until the model answers without calling tools, a stopping control is called,
     or max_steps model turns have been used (max_steps <= 0: no limit — conversations, where
     the operator stops a reply with Ctrl-C). `max_steps` may be a callable, read at the top of each turn: a live
@@ -233,6 +234,10 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
     With `ledger`, each step's last tool result ends with the calls actually made so far in this run (from
     the tool log), so I check what I did against the log, not against my memory of my plan. It goes only to
     the model: the tool log, which the judge and metrics read, keeps the results as the tools returned them.
+
+    `on_resume` (live cycles): called after each pause, before the step's model call, so the caller may bring its
+    messages up to date with what the conversation changed (#200: a cycle still preparing when a reply came waits here,
+    at its first step, and rebuilds its opening prompt with that conversation in it).
 
     `interjections` (conversations): messages the operator sent while I am still replying. Each step starts by adding
     the new ones after my last tool result, so the next model call already has them (PLAN-interject.md).
@@ -275,6 +280,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         if pausing.requested():   # the operator opened a conversation: wait, then go on where I was
             pausing.activity(keep=True, phase="paused")
             pausing.wait_while_paused()
+            if on_resume:
+                on_resume()
         if interjections:   # before the mark: a step redone after a pause keeps them
             messages.extend(interjections())
         shrink(messages, keep_turns, toolbox.root)
@@ -320,6 +327,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             step -= 1
             pausing.activity(keep=True, phase="paused")
             pausing.wait_while_paused()
+            if on_resume:
+                on_resume()
             continue
         except Truncated:   # a cut-off answer: nothing of it is kept (llm.py)
             raise
