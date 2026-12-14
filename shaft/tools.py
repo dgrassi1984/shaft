@@ -181,6 +181,12 @@ STATE_CHANGING = frozenset({
 })
 
 
+# The built-ins that write my mind files: each runs under state.mind_lock, so replies of mine running at once write
+# them one at a time (a rewrite of facts.md beside a remember kept only one of the two).
+MIND_WRITES = frozenset({"write_file", "append_file", "remember", "retire_fact", "rewrite_facts", "write_digest",
+                         "update_self_model", "update_personality", "commit_to"})
+
+
 def completed(entries: list[dict], plugins: dict) -> list[str]:
     """At most eight successful state-changing calls, with bounded argument summaries from the log alone."""
     from . import surprises   # imported here: surprises reads episodes, which this module's callers write
@@ -329,6 +335,10 @@ class Toolbox:
     def _dispatch(self, name: str, args: dict) -> str:
         builtin = getattr(self, f"_t_{name}", None)
         if builtin and name in {t["function"]["name"] for t in self._builtins()}:
+            if name in MIND_WRITES:     # in line with my other replies' writes (state.mind_lock)
+                from .state import mind_lock
+                with mind_lock(self.root):
+                    return builtin(**args)
             return builtin(**args)
         if name in self.plugins:
             return self._run_plugin(name, args)

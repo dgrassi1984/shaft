@@ -5,6 +5,8 @@ replaced only through an explicit, validated edit (see selfedit.py).
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import re
 import os
@@ -82,11 +84,34 @@ class State:
         record = {"ts": when.isoformat(timespec="seconds"), **record}
         self.episodes_dir.mkdir(parents=True, exist_ok=True)
         path = self.episodes_dir / f"{when:%Y-%m-%d}.jsonl"
-        with path.open("a") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        data = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8", errors="replace")
+        # One write under the mind lock: two replies of mine run at once (their supervisor's run_lock shared), and a
+        # buffered write is free to send a long episode in pieces another's line could land between.
+        with mind_lock(self.root):
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            finally:
+                os.close(fd)
 
     def write_self_model(self, text: str) -> None:
         _atomic_write(self.self_md, text.strip() + "\n")
+
+
+@contextlib.contextmanager
+def mind_lock(root: Path):
+    """My mind files are written one writer at a time, across my processes: two of my replies run at once (2026-12-14),
+    and two rewrites of one file at once kept only the later one. Held only for the write itself."""
+    folder = Path(root) / ".tmp"
+    folder.mkdir(parents=True, exist_ok=True)
+    fd = os.open(folder / "mind-writes.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _atomic_write(path: Path, text: str) -> None:
