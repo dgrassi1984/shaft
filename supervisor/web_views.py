@@ -27,7 +27,7 @@ INSTANCE_TABS = [("chat", "Chat"), ("", "Summary"), ("config", "Config"), ("driv
                  ("judge", "Judge"), ("changes", "Changes"), ("benchmarks", "Benchmarks"),
                  ("transcripts", "Cycles"), ("journal", "Journal"), ("activity", "Activity")]
 BUSY_ICONS = {"in a cycle": "busy", "working": "busy", "sleeping": "sleep", "paused by you": "pause",
-              "in a conversation (waiting for you)": "clock"}
+              "in conversation": "clock"}
 
 
 def q(value: str) -> str:
@@ -317,8 +317,7 @@ def busy_note(name: str, state: str) -> str | None:
             "sleeping": f"If you write now, {name} wakes up to answer you, then goes back to sleep.",
             "in a cycle": f"If you write now, {name} pauses the cycle to answer you, then picks it back up.",
             # dashboard.instance_state: an open conversation and no run — nothing holds it, so it answers now
-            "in a conversation (waiting for you)": f"{name} is waiting for your next message and answers it "
-                                                   "right away."
+            "in conversation": f"If you write now, {name} continues the open conversation."
             }.get(state, f"If you write now, {name} answers as soon as it pauses or finishes what it is doing.")
 
 
@@ -2218,6 +2217,11 @@ def live_activity(chat: dict | None) -> Html:
                           now=True)
         if waiting:
             steps = join([h('<p class="waitline" data-k="waiting" role="status">{w}</p>', w=waiting), steps])
+        # Its working lines (api.INTERIM_NOTE: what it is about to check or do), in its own words above the steps;
+        # gone with the reply, whose steps keep them
+        if reply.get("said"):
+            steps = join([join(h('<p class="said" data-k="said{i}">{x}</p>', i=i, x=x)
+                               for i, x in enumerate(reply["said"])), steps])
         if not reply["answer"].strip():
             return join([steps, Html('<p class="typing" data-k="wait" aria-label="working"><span></span><span></span>'
                                      '<span></span></p>')])

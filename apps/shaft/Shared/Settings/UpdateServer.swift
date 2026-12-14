@@ -20,12 +20,21 @@ extension EnvironmentValues {
 /// step that waited for a conversation.
 struct UpdateServerRows: View {
     let updater: ServerUpdater
+    @State private var confirmingRestartNow: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             offer
             ForEach(updater.rows) { row in rowView(row) }
             outcome
+        }
+        .confirmationDialog("Restart all SHAFT services now?", isPresented: Binding(
+            get: { confirmingRestartNow != nil }, set: { if !$0 { confirmingRestartNow = nil } }
+        ), titleVisibility: .visible, presenting: confirmingRestartNow) { _ in
+            Button("Restart Now", role: .destructive) { updater.restartNow() }
+        } message: { who in
+            Text("This interrupts what is open (\(who)), a reply being written and the scheduler's runs. They end "
+                 + "unfinished. Then the update finishes.")
         }
     }
 
@@ -105,7 +114,14 @@ struct UpdateServerRows: View {
                 Text("The server is on \(updater.tag ?? "the new release"), but its API and web services restart only "
                      + "once no conversation is open (\(why.replacingOccurrences(of: "waiting: ", with: ""))).")
                     .foregroundStyle(Color.textSecondary)
-                Button("Retry") { updater.retryServices() }.foregroundStyle(Color.brand)
+                HStack(spacing: Design.Space.s16) {
+                    Button("Retry") { updater.retryServices() }.foregroundStyle(Color.brand)
+                    Button("Restart Now", role: .destructive) {
+                        confirmingRestartNow = why.replacingOccurrences(of: "waiting: ", with: "")
+                    }
+                    .foregroundStyle(Color.warning)
+                }
+                .buttonStyle(.borderless)
             case .done:
                 Text("Updated to \(updater.tag ?? "the new release").").foregroundStyle(Color.textSecondary)
             case .failed(let message):

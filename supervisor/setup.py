@@ -16,7 +16,7 @@ from . import core
 def access(name: str) -> dict:
     """{instance, folders: [{label, path}], folder, browser: {installed, run}, web_search, telegram, mail, calendar, drive, chat, meetings, meetings_unfiled,
     claude_notes, reminders, event_threads, event_threads_quiet, browser_tabs, screen, messengers, shortcuts, shortcuts_available,
-    shortcuts_problem, google_accounts}: meetings lists granted filed accounts
+    shortcuts_problem, google_accounts, mail_watch}: mail_watch the labels chosen for its mail watch; meetings lists granted filed accounts
     when present; claude_notes is whether its inbox takes notes from the operator's Claude sessions; shortcuts are the
     granted Shortcuts ({id, name, present}), shortcuts_available this Mac's ({id, name}) and shortcuts_problem why
     they could not be listed, or null; tailnet {hosts: [{host, port, keys}], not_live, problem, editable} (§18.6)."""
@@ -32,6 +32,8 @@ def access(name: str) -> dict:
             "telegram": bool(env.get(telegram.token_key(name))),
             "mail": [{"account": g["account"], "label": g["label"], "all": g["label"] == "*",   # "*": the whole mailbox
                       "draft": bool(g.get("draft"))} for g in a["mail"]],
+            # labels chosen for the mail watch (core.mail_watch): an account listed here is watched under these alone
+            "mail_watch": [{"account": w["account"], "label": w["label"]} for w in a.get("mail_watch", [])],
             "calendar": [{"account": g["account"], "calendar": g["calendar"], "name": g["name"],
                           "write": bool(g.get("write"))} for g in a["calendar"]],
             "drive": [{"account": g["account"], "reach": g["reach"]} for g in a["gdrive"]],
@@ -98,6 +100,10 @@ def _granted(a: dict) -> list[str]:
     lines += [(f"their whole Gmail mailbox ({g['account']})" if g["all"] else f"their Gmail label {g['label']} "
                f"({g['account']})") + (", where you may leave drafts for them to send" if g["draft"] else "")
               for g in a["mail"]]
+    for alias in sorted({w["account"] for w in a.get("mail_watch", [])}):
+        chosen = ", ".join(w["label"] for w in a.get("mail_watch", []) if w["account"] == alias)
+        lines.append(f"the mail watch on {alias} tells you only about new mail under {chosen} (they chose these; "
+                     "the rest of what you may read there you find with mail_search)")
     lines += [f"their calendar {g['name']} ({g['account']})" + (", which you may also write to" if g["write"] else "")
               for g in a["calendar"]]
     lines += [f"the Drive of {g['account']}: " + ("its own files and those shared with it" if g["reach"] == "all"

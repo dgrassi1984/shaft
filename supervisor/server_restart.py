@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import select
+import subprocess
 import sys
 import threading
 import time
@@ -43,6 +44,22 @@ def stale_services() -> list[str]:
     return [name for name in SERVICES if (version.service(name) or {}).get("stale")]
 
 
+def open_work() -> dict:
+    """What a forced restart would interrupt now: the instances' open conversations (`runner.open_conversations`, the
+    ones replying named apart) and the scheduler's runs (`panel.scheduled_runs`, killed with its process group)."""
+    from . import panel
+    conversations, replying = 0, []
+    for name in core.instance_names():
+        conversations += len(runner.open_conversations(name))
+        if runner.replying(name) or (runner.busy_with(name) or "").startswith("api"):
+            replying.append(name)
+    try:
+        cycles = panel.scheduled_runs()
+    except (OSError, subprocess.SubprocessError) as e:     # a count that cannot be read never blocks the restart
+        cycles = [f"unknown: the scheduler's runs could not be read ({type(e).__name__})"]
+    return {"conversations": conversations, "replying": replying, "cycles": cycles}
+
+
 def _check_no_reply() -> None:
     """Refuse while an instance is replying, or the API is still settling what a reply changed (that run dies with the
     API's process)."""
@@ -52,18 +69,33 @@ def _check_no_reply() -> None:
                                   "Try again when that reply finishes.")
 
 
-def _restart_services() -> None:
-    """Each service in turn, the next one only once the new process recorded itself: `done` means they all run."""
+def _restart_services(force: bool = False) -> None:
+    """Each service in turn, the next one only once the new process recorded itself: `done` means they all run.
+    `force`: the scheduler is restarted now (a pending drain withdrawn first), killing its runs, and the API even while
+    an instance is replying."""
     for name in RESTART_ORDER:
         if not autonomy.installed(name) or not autonomy.running(name):
             continue
-        if name == "scheduler":
+        if name == "scheduler" and force:
+            old = autonomy.launchd_pid(name)
+            withdrawn = autonomy.cancel_restart()   # no request is left for the new scheduler to drain for
+            drain = autonomy.drain_status() or {}
+            if not withdrawn and drain.get("state") == "drained" and drain.get("pid") == old:
+                deploy._new_process(name, old)      # it drained already and is relaunching itself: never kick it twice
+                continue
+            if drain.get("state") == "draining" and drain.get("pid") == old:
+                # The old scheduler is not left to tick again and say so: Settings must not show a drain still waiting.
+                autonomy._write_json(autonomy._drain_path(), {**drain, "state": "cancelled", "waiting": [],
+                                                              "ended": autonomy._now_iso()})
+            deploy._kickstart(name)
+            deploy._new_process(name, old)
+        elif name == "scheduler":
             if not deploy._drain_pending(version.service(name, stale=False)):
                 code, said = deploy._quiet(autonomy.restart, wait=False)
                 if code:
                     raise deploy.StepFailed(said or f"Scheduler restart exited {code}.")
         else:
-            if name == "api":
+            if name == "api" and not force:
                 # Again: a message in a conversation already open is not held by the barrier, and may have come while
                 # the web service was sending its answer.
                 _check_no_reply()
@@ -72,15 +104,24 @@ def _restart_services() -> None:
             deploy._new_process(name, old)
 
 
-def _run(accepted) -> None:
+def _run(accepted, force: bool = False) -> None:
     try:
         with deploy._one_at_a_time(), core.restart_barrier():
-            _check_no_reply()
-            rec = {"pid": os.getpid(), "state": "running", "at": time.time(), "error": None}
+            if force:
+                work = open_work()
+                cut = [f"{work['conversations']} open conversation{'s' * (work['conversations'] != 1)}"]
+                if work["replying"]:
+                    cut.append(f"replying: {', '.join(work['replying'])}")
+                if work["cycles"]:
+                    cut.append(f"runs: {', '.join(work['cycles'])}")
+                actions.log_forced("restart", ["restart", "--force"], "; ".join(cut))
+            else:
+                _check_no_reply()
+            rec = {"pid": os.getpid(), "state": "running", "at": time.time(), "error": None, "force": force}
             autonomy._write_json(_path(), rec)
             try:
                 accepted(rec["at"])
-                _restart_services()
+                _restart_services(force)
             except Exception as e:
                 autonomy._write_json(_path(), {**rec, "state": "failed", "error": str(e) or type(e).__name__})
                 raise
@@ -90,7 +131,7 @@ def _run(accepted) -> None:
         raise Refused("restarting", message) from None
 
 
-def command(as_json: bool, from_web: bool) -> int:
+def command(as_json: bool, from_web: bool, force: bool = False) -> int:
     if from_web:
         accepted = False
 
@@ -101,7 +142,7 @@ def command(as_json: bool, from_web: bool) -> int:
             sys.stdin.read(1)   # EOF after the HTTP response has been sent, or if the web process exits
 
         try:
-            _run(ready)
+            _run(ready, force)
         except Exception as e:
             if accepted:
                 print(str(e), file=sys.stderr)
@@ -112,7 +153,7 @@ def command(as_json: bool, from_web: bool) -> int:
         return 0
 
     def restart():
-        _run(lambda at: None)
+        _run(lambda at: None, force)
         print("Server services restarted.")
         return 0
 
@@ -126,9 +167,10 @@ def command(as_json: bool, from_web: bool) -> int:
         return 1
 
 
-def start() -> tuple[float, Callable[[], None]]:
+def start(force: bool = False) -> tuple[float, Callable[[], None]]:
     """Start the CLI in its own session. Return its start time and a callback to release it after the response."""
-    proc = actions._spawn_detached(["restart", "--json", "--from-web"], "app", handshake=True)
+    proc = actions._spawn_detached(["restart", "--json", "--from-web"] + (["--force"] if force else []), "app",
+                                   handshake=True)
     try:
         with proc.stdout:
             if not select.select([proc.stdout], [], [], START_TIMEOUT_S)[0]:

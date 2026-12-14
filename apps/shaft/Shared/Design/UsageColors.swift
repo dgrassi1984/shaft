@@ -18,6 +18,14 @@ enum UsageColors {
 
     static func color(_ slot: Int?) -> Color { slot.map { slots[$0] } ?? other }
 
+    static func color(for source: UsageSource) -> Color {
+        switch source {
+        case .conversation: .brand
+        case .autonomous: .codeString
+        case .unattributed: other
+        }
+    }
+
     static func level(_ level: UsageLevel) -> Color {
         switch level {
         case .normal: .accentColor

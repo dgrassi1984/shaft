@@ -14,7 +14,7 @@ sandboxed agent over JSON lines (`talk --json`); pipes and `--plain` get line mo
 - The banner's second line says which code is running: the supervisor's commit, the instance's code (and
   template changes not merged yet), and the running model server's commit and settings; flagged when it
   runs older code than is checked out (`shaft model on` restarts it). `shaft status` shows the same.
-- The instance is held only while it replies: an open chat waiting for you does not block the API or a
+- The instance is held only while it replies: a quiet open chat does not block the API or a
   journal write-up. A chat left with nothing typed for `SHAFT_IDLE_MINUTES` (30) closes itself.
 - Terminal and API replies get about `TALK_REPLY_CALLS` (6) tool calls or `TALK_REPLY_S` (90) seconds
   before the next model call must answer, offered only `queue_for_next_cycle`. Each knob accepts 0 to disable its budget.
@@ -242,11 +242,21 @@ Only the reply's last step is its `content`: text written before a tool call is 
 `reasoning_content` when the tool starts, so a step's text is held until the API knows which it was. Text of a model
 call cut off at its token limit is dropped when the call is asked again (`retry`), as the instance drops it. A `voice`
 request's stream is the same stream with extra chunks in between: each has an empty delta and a top-level
-`shaft_event`. Typed streams with `X-Shaft-Channel: web` also carry `status` events, including `started` once the reply holds the instance.
+`shaft_event`. Typed streams with `X-Shaft-Channel: web` also carry `status` events, including `started` once the reply holds the instance,
+and `said` events.
+
+**Working lines.** On a typed turn from the web UI or Telegram (`X-Shaft-Channel: web|telegram`), the system message
+the API adds tells the instance that its narration is shown while it works: before its tools run it writes one short
+sentence saying what it is about to check or do, as it does aloud in voice mode. Each one, confirmed as narration, comes
+as a `said` event (whole, the same text as its `reasoning_content` line, sent after that line and the tool's): the apps and the web chat show it
+above the running reply's status line (`reply.said`, docs/app-api.md §4.6) until the answer comes. On Telegram it is
+one quiet message in italics to the paired account, edited as lines come, deleted a few seconds after the reply ends; nothing more is sent to it once the reply ended. Other channels are told,
+as before, that only the last message reaches the operator.
 
 | `shaft_event.type` | Fields | Sent |
 |---|---|---|
 | `draft` | `text` | each piece of text the model writes, as it arrives, before the step is known to be the answer |
+| `said` | `text` | a step's whole text, once it went on to call a tool (narration): `voice` and typed `web` streams |
 | `step_end` | `answer` (bool) | after a step's drafts: `true` when that text is the answer (its whole text then comes as `content`), `false` when the step went on to call a tool (narration) or the model call was cut off at its token limit and asked again (that text is discarded) |
 | `status` | `phase`, `detail` | each status of the reply, the wait for a running cycle included |
 | `tool_start` | `name` | a tool call started |
@@ -502,7 +512,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Earlier chats, **Clear conversation**, its actions, notifications and
   Reload / update, and last, apart and in red, **Kill**. The icons are one drawn set in the text's colour (no emoji)
   and stay their size when the text size grows. When the instance is busy and not writing a reply, its state under
-  the name (with an icon: working, asleep, paused by you, waiting for you) opens a notice on hover, tap or keyboard
+  the name (with an icon: working, asleep, paused by you, in conversation) opens a notice on hover, tap or keyboard
   saying what a message does now. The open notice, history list, ⋯ menu and keyboard focus survive refreshes; your
   draft and documents stay in place.
   A failed refresh marks the header stale. Clear conversation sends the conversation shown by the header (Main or
@@ -961,8 +971,8 @@ set by `SHAFT_APP_API_FIXTURES`.
   `since` uses the flag's timestamp or modification time. The response's badge counts only visible instances.
   Native Settings lists paused instances with a Resume button.
 - **One chat model.** The JSON feed and the web page's feed are drawn from one function (`web_chat.build`), so the app
-  shows what the PWA shows: the same items with the same keys, the 80-message window, the reply running now, what is
-  queued, feedback waiting for your next message.
+  shows what the PWA shows: the same items with the same keys, the 80-message window, the reply running now,
+  queued messages, and feedback that will go with the next message.
 - **Live updates.** `GET /app/v1/chat/<name>?since=…&live=…&wait=25` holds the request until the chat changes (a
   long-poll, rather than the PWA's 1.5 s polling); while only the running reply moves it sends the reply alone. A held
   request for the current chat marks it on screen by default; only `watch=0` suppresses watching. Held polls refresh that mark

@@ -422,7 +422,8 @@ Sources: template `shaft/config.py`, [autonomy.py](../supervisor/autonomy.py).
 ### Mail, calendar, Google Chat, Signal, and WhatsApp watches
 
 `WATCH_MAIL`, `WATCH_CALENDAR`, `WATCH_GCHAT`, and `WATCH_MESSENGER` default to `off` when unset. They ask the
-supervisor's watch to report new mail under granted labels, changed events on granted calendars, and new messages on
+supervisor's watch to report new mail under granted labels (or, on an account where the operator chose some with
+`shaft mail <name> watch`, under those alone), changed events on granted calendars, and new messages on
 granted Google Chat accounts and in granted Signal and WhatsApp conversations.
 The web Config page offers them as a choice of `off`, `inbox` or `wake`, listed even when unset; the app API's settings
 carry the same choices (`watch_mail`, `watch_calendar`, `watch_gchat`, `watch_messenger`, `watch_meetings`), and the native apps show

@@ -27,30 +27,53 @@ struct ContactDetail: View {
 
     var body: some View {
         Group {
-            topicsSection
-
-            Section(contact.name) {
-                Text(contact.state.label)
+            Section {
+                HStack(spacing: Design.Space.s12) {
+                    ContactAvatar(name: contact.name, state: contact.state, size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: contact.name).font(.title3.weight(.semibold))
+                        HStack(spacing: Design.Space.s4) {
+                            Text(contact.state.label).foregroundStyle(contact.statusTint)
+                            Text(verbatim: "·").accessibilityHidden(true)
+                            Text(verbatim: contact.instance)
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(Color.textSecondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .accessibilityElement(children: .combine)
                 switch contact.state {
                 case .invited:
                     if let link = contact.invite, let url = URL(string: link) {
-                        Text(link).font(.footnote).textSelection(.enabled)
-                        ShareLink("Share…", item: url)
-                        Button("Copy") {
-                            Clipboard.copy(link)
-                            Announce.say(String(localized: "Invitation link copied."))
+                        Text(link).font(.footnote.monospaced()).foregroundStyle(Color.textSecondary)
+                            .lineLimit(3).textSelection(.enabled)
+                        HStack(spacing: Design.Space.s12) {
+                            ShareLink("Share…", item: url)
+                            Button("Copy Link") {
+                                Clipboard.copy(link)
+                                Announce.say(String(localized: "Invitation link copied."))
+                            }
                         }
-                        Text("Valid for 24 hours, for one person.").foregroundStyle(Color.textSecondary)
+                        .buttonStyle(.bordered)
+                        Text(invitationFooter).font(.footnote).foregroundStyle(Color.textSecondary)
                     }
                 case .compare, .waiting:
                     codeRows
                 case .ended:
                     Text(endMessage).foregroundStyle(Color.textSecondary)
+                    Button("Invite Again") {
+                        // A pairing that never completed has no messages to lose.
+                        if contact.lastAt == nil { Task { await run(.reinvite) } } else { confirmation = .reinvite }
+                    }
+                        .disabled(isDemo || store.response?.canInvite != true)
                 default:
                     EmptyView()
                 }
             }
             .listRowBackground(Color.elevated)
+
+            topicsSection
 
             TryContactQuestion(contact: contact, client: store.client)
 
@@ -112,7 +135,7 @@ struct ContactDetail: View {
         .alert(confirmation?.title ?? "", isPresented: Binding(get: { confirmation != nil },
             set: { if !$0 { confirmation = nil } }), presenting: confirmation) { action in
             Button("Cancel", role: .cancel) {}
-            Button(action.label, role: action == .unblock || action == .automatic ? nil : .destructive) {
+            Button(action.label, role: action == .unblock || action == .automatic || action == .reinvite ? nil : .destructive) {
                 Task { await run(action) }
             }
         } message: { action in
@@ -129,7 +152,7 @@ struct ContactDetail: View {
                     } label: {
                         VStack(alignment: .leading, spacing: Design.Space.s4) {
                             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s4) {
-                                Text(verbatim: topic.name)
+                                Text(verbatim: topic.name).foregroundStyle(Color.textPrimary)
                                 if topic.hasChangedDocuments { ContactDocumentChangedMark() }
                             }
                             Text(topic.contentsLabel).font(.subheadline).foregroundStyle(Color.textSecondary)
@@ -184,9 +207,9 @@ struct ContactDetail: View {
             .pickerStyle(.menu)
             .disabled(isDemo)
             if let limits {
-                Text("Incoming today: \(limits.incoming) of \(limits.perDay)")
-                Text("Outgoing today: \(limits.outgoing) of \(limits.perDay)")
-                Text("Automatic replies in a row: \(limits.auto) of \(limits.autoRun)")
+                LabeledContent("Received Today", value: "\(limits.incoming) of \(limits.perDay)")
+                LabeledContent("Sent Today", value: "\(limits.outgoing) of \(limits.perDay)")
+                LabeledContent("Automatic Replies in a Row", value: "\(limits.auto) of \(limits.autoRun)")
             } else if let limitsError {
                 Text(verbatim: limitsError).foregroundStyle(Color.warning)
             }
@@ -217,6 +240,13 @@ struct ContactDetail: View {
         }
     }
 
+    private var invitationFooter: LocalizedStringKey {
+        if let expires = contact.expiresAt {
+            return "For one person, until \(expires.formatted(date: .abbreviated, time: .shortened)). Send it, then compare the code you both see."
+        }
+        return "Valid for 24 hours, for one person."
+    }
+
     private var endMessage: LocalizedStringKey {
         switch contact.reason {
         case .expired: "The invitation expired."
@@ -231,8 +261,13 @@ struct ContactDetail: View {
     }
 
     private func run(_ action: Confirmation) async {
+        if action == .reinvite {
+            if let fresh = await store.reinvite(contact) { show(.contact(fresh.id)) }
+            return
+        }
         let answer = await store.apply { client in
             switch action {
+            case .reinvite: throw CancellationError()       // handled above, through ContactsStore.reinvite
             case .automatic: try await client.setContactLevel(contact.id, level: .topics)
             case .different: try await client.confirmContact(contact.id, same: false)
             case .block: try await client.blockContact(contact.id)
@@ -244,11 +279,12 @@ struct ContactDetail: View {
     }
 
     private enum Confirmation {
-        case different, block, unblock, remove, automatic
+        case different, block, unblock, remove, automatic, reinvite
 
         var title: LocalizedStringKey {
             switch self {
             case .automatic: "Allow Automatic Replies?"
+            case .reinvite: "Invite Again?"
             case .different: "Do the Codes Differ?"
             case .block: "Block This Contact?"
             case .unblock: "Unblock This Contact?"
@@ -259,6 +295,7 @@ struct ContactDetail: View {
         var label: LocalizedStringKey {
             switch self {
             case .automatic: "Allow Automatic Replies"
+            case .reinvite: "Invite Again"
             case .different: "End Contact"
             case .block: "Block"
             case .unblock: "Unblock"
@@ -271,6 +308,8 @@ struct ContactDetail: View {
             case .automatic:
                 "Replies go without your approval, drawn only from the topics that are on and this conversation. A hostile message can obtain anything in them. Daily message and reader spending limits apply, as does a limit on automatic replies in a row."
             case .different: "This ends the contact for both people. Someone may have been in the middle."
+            case .reinvite:
+                "This makes a new invitation with the same name, instance and topics, and removes the ended contact with its earlier messages."
             case .block: "This contact stays on your list. You can unblock it here."
             case .unblock: "This lets the contact connect again."
             case .remove: "This ends the connection and forgets the contact on this server."

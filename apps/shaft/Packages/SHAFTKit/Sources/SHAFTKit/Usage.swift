@@ -45,6 +45,7 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
         public var timedCalls: Int?
         /// Per model, busiest first, only when the period saw more than one (each without its own `models`).
         public var models: [ModelTotals]?
+        public var sources: [SourceTotals]?
 
         public var id: String { label }
     }
@@ -68,7 +69,26 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
         public var id: String { model }
     }
 
-    /// One day (`date`) or one hour (`hour`, "YYYY-MM-DDTHH") of the instance's calls, and the same per model.
+    public struct SourceTotals: Codable, Sendable, Equatable, Identifiable {
+        public var source: UsageSource
+        public var calls: Int
+        public var errors: Int
+        public var inputTokens: Int
+        public var cachedTokens: Int
+        public var outputTokens: Int
+        public var usd: Double
+        public var pricedCalls: Int
+        public var planCalls: Int
+        public var unpricedCalls: Int
+        public var apiEquivalentUsd: Double
+        public var apiEquivalentCalls: Int
+        public var seconds: Double?
+        public var timedCalls: Int?
+
+        public var id: UsageSource { source }
+    }
+
+    /// One day (`date`) or one hour (`hour`, "YYYY-MM-DDTHH") of the instance's calls, split by model and source.
     public struct Bucket: Codable, Sendable, Equatable, Identifiable {
         public var date: String?
         public var hour: String?
@@ -86,6 +106,7 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
         public var seconds: Double?
         public var timedCalls: Int?
         public var models: [ModelTotals]
+        public var sources: [SourceTotals]?
 
         public var id: String { hour ?? date ?? "" }
     }
@@ -131,6 +152,10 @@ public struct InstanceUsage: Codable, Sendable, Equatable {
         public var spentTodayUsd: Double?
         public var error: String?
     }
+}
+
+public enum UsageSource: String, Codable, CaseIterable, Sendable {
+    case conversation, autonomous, unattributed
 }
 
 public enum UsageWords {

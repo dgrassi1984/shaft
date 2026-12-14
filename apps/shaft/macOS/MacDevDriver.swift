@@ -12,6 +12,7 @@ import WebKit
 ///     activate                      bring the app to the front, and again before each capture
 ///     float                         keep the window above other apps' windows (shown, not in front)
 ///     open <instance>               show that chat
+///     question <instance> <cid> <key>  open that chat on that question, as a row of Waiting for you does
 ///     thread <n>                    show the n-th thread (from 1) of the instance shown, as a click on its row
 ///     endit                         End it in the chat's ⋯ → Close thread, confirmed
 ///     endrow <n>                    End it on the n-th thread's Close Thread in the sidebar, confirmed
@@ -196,6 +197,14 @@ enum MacDevDriver {
             window?.orderFrontRegardless()
         case "open":
             state.open(rest)
+        case "question":
+            // What a question's row in Waiting for you does (`question <instance> <cid> <key>`): the chat opens and
+            // scrolls to it; the chat is opened here as `open` does, so the window is not brought forward.
+            let parts = rest.split(separator: " ", maxSplits: 2).map(String.init)
+            guard parts.count == 3 else { return log("question <instance> <cid> <key>") }
+            let target = ChatTarget(instance: parts[0], cid: parts[1])
+            model.openQuestion = QuestionFocus(chat: target, key: parts[2])
+            state.open(ChatSelection(target.instance, target.ref))
         case "thread":
             guard state.place == .chat, let store = state.store, let name = state.selection?.instance,
                   let index = Int(rest), index > 0, let ids = store.threads(name)?.threads.map(\.id), ids.indices.contains(index - 1) else {
@@ -955,6 +964,7 @@ enum MacDevDriver {
             case "meetings": state.show(.meetings)
             case "reminders": state.show(.reminders)
             case "approvals": state.show(.approvals)
+            case "waiting": state.place = .waiting          // as the row does, without bringing the window forward
             case "contacts": state.place = .contacts
             default: if let chat = state.selection { state.open(chat) }
             }

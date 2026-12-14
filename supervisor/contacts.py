@@ -1,5 +1,6 @@
 """The operator's Contacts store and background mailbox work."""
 from contextlib import closing, contextmanager
+from copy import deepcopy
 import fcntl
 from functools import lru_cache
 import hashlib
@@ -412,6 +413,50 @@ def invite(data):
     return result
 
 
+def reinvite(ident, data):
+    """A new invitation for an ended contact, with its name, instance and topics. The ended contact is removed only once
+    the new link exists; until then a retry, here or in the background pass, finishes the same replacement."""
+    _require_ready()
+    with _store() as store:
+        old = _contact(store, ident)
+        if _view(old, _row_for(_snapshots(), old))["state"] != "ended":
+            raise Refused("Only an ended contact can be invited again.")
+        mailbox = _read(_dir() / "mailbox.json")
+        if not mailbox:
+            raise Refused("Configure a mailbox before making an invitation.")
+        name = _text(data.get("from", old.get("from", "")), "The introduction name", 60)
+        row = next((item for item in store["contacts"].values()
+                    if item.get("creating") and item.get("replaces") == ident), None)
+        if row is None:
+            row = _new_contact(_fields({"name": old["name"], "instance": old["instance"]}), "invited",
+                               mailbox["origin"])
+            _check_work(store, row)
+            row.update(topics=deepcopy(old.get("topics", [])), creating=True, replaces=ident, **{"from": name})
+            store["contacts"][row["id"]] = row
+    _create(row, PRESS_WAIT)
+    _retire_replaced(row["id"])
+    result = _result(row["id"])
+    if result:
+        _log(row["id"], result["state"])
+    return result
+
+
+def _retire_replaced(ident):
+    """Removes the ended contact a new invitation replaces, once that invitation is live with its link."""
+    with _store() as store:
+        replaced = store["contacts"].get(ident, {}).get("replaces")
+    if not replaced:
+        return
+    view = _result(ident)
+    if not view or view["state"] != "invited" or not view.get("invite"):
+        return
+    with _store() as store:
+        store["contacts"].get(ident, {}).pop("replaces", None)
+        old = store["contacts"].get(replaced)
+    if old and not old.get("removing"):
+        remove(replaced)
+
+
 def _create(contact, wait=0):
     mailbox = _read(_dir() / "mailbox.json")
     if not mailbox or mailbox["origin"] != contact["mailbox"]:
@@ -612,6 +657,7 @@ def _step(contact, now, *, read_messages=False):
             return
         if contact.get("creating"):
             _create(contact)
+            _retire_replaced(ident)
         elif contact.get("pending_link"):
             _accept(contact)
         elif row and row["state"] == "active":

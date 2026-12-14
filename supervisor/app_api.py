@@ -308,7 +308,7 @@ def _set_mailbox(req: Request) -> Response:
 
 # -- the chat list (§3) -----------------------------------------------------------------------------------------------
 def _instances(req: Request) -> Response:
-    from . import core, dashboard, messages, opconfig, web_chat, web_seen, web_views
+    from . import core, dashboard, messages, opconfig, waiting, web_chat, web_seen, web_views
     history = messages.history()
     names, paused_names = web._instance_lists(web._names())
     paused = []
@@ -344,10 +344,12 @@ def _instances(req: Request) -> Response:
                      "voice_mode": opconfig.voice_mode(core.instance_config(n))})
     from . import calendar_proposals, reminders
     side = order.sidebar(names)
+    waiting_items = waiting.items(names + paused_names, history=history)
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
                           "badge": sum(unread.values()), "pins": order.artifact_pins(side), "sidebar_pins": side,
                           "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)},
-                          "meetings": meetings.counts(), "approvals": calendar_proposals.counts()})
+                          "meetings": meetings.counts(), "approvals": calendar_proposals.counts(),
+                          "waiting": waiting.count_items(waiting_items)})
 
 
 def _etagged(req: Request, data: dict) -> Response:
@@ -357,6 +359,14 @@ def _etagged(req: Request, data: dict) -> Response:
         return Response(304, b"", {"ETag": tag, "Cache-Control": "no-store"})
     return Response(200, body, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
                                 "ETag": tag})
+
+
+def _waiting(req: Request) -> Response:
+    from . import waiting
+
+    names, paused_names = web._instance_lists(web._names())
+    items = waiting.items(names + paused_names)
+    return _etagged(req, {"items": items, **waiting.count_items(items)})
 
 
 def _heartbeat(req: Request) -> Response:
@@ -1578,6 +1588,8 @@ def _contact_action(req: Request, act: str, ident: str | None = None) -> Respons
             contacts.setup()
         elif act == "invite":
             result = contacts.invite(data)
+        elif act == "reinvite":
+            result = contacts.reinvite(ident, data)
         elif act == "open":
             invitation = contacts.open_invitation(data.get("link"))
         elif act == "accept":
@@ -1775,6 +1787,54 @@ def _approval_action(req: Request, pid: str, act: str) -> Response:
         raise Refusal(409, "refused", row["outcome"])
     log(f"{_who(req)}: operator {act} approval {pid}: {row['state']}")
     return _json(200, {"approval": calendar_proposals.view(row)})
+
+
+# -- calendar (§28) ---------------------------------------------------------------------------------------------------
+
+def _calendar_call(fn, *args, **kw):
+    from . import calendar_view, google
+    try:
+        return fn(*args, **kw)
+    except calendar_view.Invalid as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    except calendar_view.Gone as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except (google.AccountError, google.ApiError) as e:
+        raise Refusal(409, "refused", str(e), **fix_of(e)) from None
+    except OSError as e:                          # Google not reached (no network, a timeout): say so, not a 500
+        raise Refusal(409, "refused", f"Google Calendar could not be reached: {e}") from None
+
+
+def _calendar(req: Request, n: str) -> Response:
+    from . import calendar_view
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query)
+    start, end = query.get("from", [None])[0], query.get("to", [None])[0]
+    fresh = query.get("fresh", ["0"])[0] == "1"
+    return _json(200, _calendar_call(calendar_view.listing, n, start, end, fresh=fresh))
+
+
+def _calendar_event_args(data: dict) -> tuple[str, str, str]:
+    return tuple(data.get(k) if isinstance(data.get(k), str) else "" for k in ("account", "calendar_id", "event_id"))
+
+
+def _calendar_thread(req: Request, n: str) -> Response:
+    from . import calendar_view
+    data = _body(req)
+    prepare = data.get("prepare", False)
+    if not isinstance(prepare, bool):
+        raise Refusal(400, "bad_request", "prepare must be true or false.")
+    out = _calendar_call(calendar_view.open_thread, n, *_calendar_event_args(data), prepare)
+    log(f"{_who(req)}: calendar thread for {n}: {out['thread_id']} (opened {out['opened']}, prepare {prepare})")
+    return _json(200, out)
+
+
+def _calendar_mute(req: Request, n: str) -> Response:
+    from . import calendar_view
+    data = _body(req)
+    muted = data.get("muted")
+    if not isinstance(muted, bool):
+        raise Refusal(400, "bad_request", "muted must be true or false.")
+    return _json(200, _calendar_call(calendar_view.mute, n, *_calendar_event_args(data), muted))
 
 
 # -- reminders --------------------------------------------------------------------------------------------------------
@@ -2160,12 +2220,18 @@ def _server_restart(req: Request) -> Response:
     pid = os.getpid()
     if req.method == "GET":
         rec = server_restart.status()
-        return _json(200, {"pid": pid, **rec, "at": stamp(rec["at"]), "stale": server_restart.stale_services()})
+        answer = {"pid": pid, **rec, "at": stamp(rec["at"]), "stale": server_restart.stale_services()}
+        if req.query.get("open") == "1":   # only when asked (Restart Now's confirmation), never on the 1 s poll
+            answer["open"] = server_restart.open_work()
+        return _json(200, answer)
+    force = _body(req).get("force", False)
+    if not isinstance(force, bool):
+        raise Refusal(400, "bad_request", "force must be true or false.")
     who = _who(req)
-    log(f"{who}: operator requested a server restart")
+    log(f"{who}: operator requested a {'forced ' if force else ''}server restart")
     try:
         stale = server_restart.stale_services()
-        at, release = server_restart.start()
+        at, release = server_restart.start(force)
     except server_restart.Refused as e:
         raise Refusal(409, e.code, str(e)) from None
     except Exception as e:
@@ -2603,12 +2669,13 @@ def _setup_hello(req: Request, n: str) -> Response:
 
 # -- access (§18.6) ---------------------------------------------------------------------------------------------------
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
+                "mail_watch": {"alias", "what"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
                 "event_threads_quiet": set(), "location": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
-GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
+GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
 def _get_access(req: Request, n: str) -> Response:
@@ -2699,6 +2766,15 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
             raise Refusal(400, "bad_request", "the whole mailbox is all: true, not the label \"*\".")
         op = action + ("-draft" if data.get("writable") else "")
         return [[verb, n, op, alias, what]]
+    if grant == "mail_watch":   # grant: watch this label (one it reads); revoke: this label, or without what all of
+        # the account's chosen labels, so the watch covers every label it reads again
+        op = "watch" if action == "grant" else "unwatch"
+        if action == "grant" and "what" not in data:
+            raise Refusal(400, "bad_request", "mail_watch grant takes what (a label it reads).")
+        what = [_text(data, "what")] if "what" in data else []
+        if what == ["*"]:
+            raise Refusal(400, "bad_request", "the whole mailbox is not a label to watch: revoke without what instead.")
+        return [[verb, n, op, alias, *what]]
     if grant == "meetings":
         return [[verb, action, n, alias]]
     if grant in ("drive", "chat"):
@@ -3036,6 +3112,9 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/meetings", {"GET": _list_meetings, "POST": _create_meeting}),
     (r"/meetings/proposals", {"GET": _meeting_proposals, "POST": _decide_meeting_proposal}),
     (r"/meetings/upcoming", {"GET": _upcoming_meetings}),
+    (rf"/calendar/{N}", {"GET": _calendar}),
+    (rf"/calendar/{N}/thread", {"POST": _calendar_thread}),
+    (rf"/calendar/{N}/mute", {"POST": _calendar_mute}),
     (rf"/meetings/{MEETING_ID}", {"GET": _show_meeting, "POST": _update_meeting, "DELETE": _delete_meeting}),
     (rf"/meetings/{MEETING_ID}/audio", {"DELETE": _delete_meeting_audio}),
     (meetings.CHUNK_ROUTE, {"PUT": _meeting_chunk}),
@@ -3133,13 +3212,14 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages/(?P<mid>[0-9a-f]{16})/"
      r"(?P<act>approve|reject|draft|dismiss|pass)", {"POST": _contact_messages}),
     (r"/contacts/(?P<act>setup|invite|open|accept|stop)", {"POST": _contact_action}),
-    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>confirm|edit|block|unblock|remove)", {"POST": _contact_action}),
+    (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<act>confirm|edit|block|unblock|remove|reinvite)", {"POST": _contact_action}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics", {"POST": _contact_topic}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})", {"POST": _contact_topic}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})/(?P<op>share|remove)", {"POST": _contact_topic}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})/(?P<op>document)", {"GET": _contact_topic}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<op>try)", {"POST": _contact_topic}),
     (r"/approvals", {"GET": _approvals}),
+    (r"/waiting", {"GET": _waiting}),
     (r"/approvals/(?P<pid>[0-9a-f]{32})/(?P<act>approve|decline|overreach)", {"POST": _approval_action}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),

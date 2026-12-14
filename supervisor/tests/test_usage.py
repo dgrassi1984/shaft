@@ -347,3 +347,145 @@ class UsageTest(unittest.TestCase):
         body = str(web_config.usage_panel(broken))
         self.assertIn("Not in use", body)
         self.assertIn("could not be read", body)
+
+
+class SourceSplitTest(unittest.TestCase):
+    """Usage split between replies to the operator and the instance's own runs (Broker.usage_source)."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="shaft-usage-src-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = self.dir / "cloud_usage.jsonl"
+        usage._fold.clear()
+        self.addCleanup(usage._fold.clear)
+
+    def write(self, *rows):
+        with self.path.open("a") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+
+    def runs(self, *spans, name="ada"):
+        folder = self.dir / "served"
+        folder.mkdir(exist_ok=True)
+        with (folder / f"{name}.runs.jsonl").open("a") as f:
+            for start, end, kind in spans:
+                f.write(json.dumps({"run": start, "kind": kind, "event": "start", "ts": start}) + "\n")
+                if end:
+                    f.write(json.dumps({"run": start, "kind": kind, "event": "end", "ts": end}) + "\n")
+
+    def sources(self, label="today"):
+        rows, _ = usage.periods("ada", TODAY, self.path)
+        p = next(p for p in rows if p["label"] == label)
+        return {s["source"]: (s["calls"], s["input_tokens"]) for s in p["sources"]}
+
+    def test_rows_that_say_their_source_are_split_by_it(self):
+        self.write(row("2026-12-03T09:00:00", source="conversation"),
+                   row("2026-12-03T09:01:00", source="autonomous", input_tokens=3000),
+                   row("2026-12-03T09:02:00", source="autonomous"))
+        self.assertEqual(self.sources(), {"conversation": (1, 1000), "autonomous": (2, 4000)})
+
+    def test_rows_without_a_source_take_the_run_going_on_and_overlaps_are_not_guessed(self):
+        self.runs(("2026-12-03T08:00:00", "2026-12-03T08:10:00", "live"),
+                  ("2026-12-03T08:20:00", "2026-12-03T08:25:00", "api"),
+                  ("2026-12-03T08:24:00", "2026-12-03T08:30:00", "recover"),
+                  ("2026-12-03T10:00:00", None, "live"))           # still going: until now
+        self.write(row("2026-12-03T08:10:00"),                     # the end second is the run's
+                   row("2026-12-03T08:10:01"),                     # no run: unattributed
+                   row("2026-12-03T08:22:00"),                     # a reply to the operator
+                   row("2026-12-03T08:24:30"),                     # reply and write-up at once: unattributed
+                   row("2026-12-03T08:29:00"),
+                   row("2026-12-03T11:00:00"),
+                   row("2026-12-03T11:00:01", source="conversation"))   # what a row says wins
+        self.assertEqual(self.sources(), {"conversation": (2, 2000), "autonomous": (3, 3000),
+                                          "unattributed": (2, 2000)})
+
+    def test_run_record_damage_is_bounded_and_repaired(self):
+        """Review findings: a crashed broker's start with no end must not cover everything after it; an end whose
+        start was never written still knows its start (the run id); offsets are read as local wall time."""
+        folder = self.dir / "served"
+        folder.mkdir()
+        lines = [{"run": "2026-12-03T08:00:00", "kind": "api", "event": "start", "ts": "2026-12-03T08:00:00"},  # crashed
+                 {"run": "2026-12-03T09:00:00", "kind": "api", "event": "start", "ts": "2026-12-03T09:00:00"},
+                 {"run": "2026-12-03T09:00:00", "kind": "api", "event": "end", "ts": "2026-12-03T09:05:00"},
+                 {"run": "2026-12-03T10:00:00", "kind": "live", "event": "end", "ts": "2026-12-03T10:30:00"}]
+        offset = datetime(2026, 12, 3, 12, 0).astimezone()
+        lines += [{"run": offset.isoformat(), "kind": "live", "event": "start", "ts": offset.isoformat()},
+                  {"run": offset.isoformat(), "kind": "live", "event": "end",
+                   "ts": (offset + timedelta(seconds=2)).isoformat()}]
+        (folder / "ada.runs.jsonl").write_text("".join(json.dumps(l) + "\n" for l in lines))
+        self.write(row("2026-12-03T08:30:00"),        # inside the crashed run, before the next api start
+                   row("2026-12-03T09:30:00"),        # after both api runs: no run
+                   row("2026-12-03T10:10:00"),        # inside the run known only by its end
+                   row("2026-12-03T12:00:00"),        # the offset run's first second
+                   row("2026-12-03T12:00:03"))        # past its end
+        self.assertEqual(self.sources(), {"conversation": (1, 1000), "autonomous": (2, 2000),
+                                          "unattributed": (2, 2000)})
+
+    def test_a_scheduled_job_broker_is_the_instances_own_work(self):
+        from supervisor.broker import Broker
+        b = Broker.__new__(Broker)
+        b.talk_id, b.run_kind, b.model_allowed = None, None, False
+        self.assertEqual(b.usage_source(), "autonomous")
+
+    def test_an_instance_without_a_run_record_is_unattributed(self):
+        self.write(row("2026-12-03T09:00:00"))
+        self.assertEqual(self.sources(), {"unattributed": (1, 1000)})
+
+    def test_summary_buckets_and_rolling_windows_carry_the_split(self):
+        self.write(row("2026-12-03T00:01:00", source="conversation", usd=0.5),
+                   row("2026-12-03T00:02:00", source="autonomous", model="example"))
+        with mock.patch.object(usage.core, "SUP_DIR", self.dir), \
+                mock.patch("supervisor.cloudllm.daily_cap", return_value=8), \
+                mock.patch("supervisor.cloudllm.spent_today", return_value=0):
+            u = usage.summary("ada", {}, today=TODAY, now=datetime(2026, 12, 3, 0, 30))
+        for bucket in (u["daily"][-1], u["hourly"][-1], u["periods"][0]):
+            self.assertEqual([(s["source"], s["calls"], s["usd"]) for s in bucket["sources"]],
+                             [("conversation", 1, 0.5), ("autonomous", 1, 0.0)])
+            self.assertEqual(sum(s["input_tokens"] for s in bucket["sources"]), bucket["input_tokens"])
+        usage._fold.clear()      # the summary folded minutes from the real clock's cutoff
+        windows = usage.rolling(["ada"], datetime(2026, 12, 3, 0, 30), self.path)["ada"]["windows"]
+        self.assertEqual([(s["source"], s["input_tokens"]) for s in windows[0]["sources"]],
+                         [("conversation", 1000), ("autonomous", 1000)])
+
+    def test_record_writes_the_source_the_broker_set_or_the_channel_passed(self):
+        from supervisor import cloudllm
+        ledger = self.dir / "written.jsonl"
+        with mock.patch.object(cloudllm, "USAGE", ledger), mock.patch.object(cloudllm.ledger, "record_charge"):
+            cloudllm._record("ada", "example", 1, 1, 0.1, time.monotonic(), "stop", None)
+            token = cloudllm.usage_source.set("conversation")
+            try:
+                cloudllm._record("ada", "example", 1, 1, 0.1, time.monotonic(), "stop", None)
+            finally:
+                cloudllm.usage_source.reset(token)
+            cloudllm._record("ada", "example", 1, 1, 0.1, time.monotonic(), "stop", None, source="autonomous")
+        got = [json.loads(l).get("source") for l in ledger.read_text().splitlines()]
+        self.assertEqual(got, [None, "conversation", "autonomous"])
+
+
+class BrokerSourceTest(unittest.TestCase):
+    def test_usage_source_follows_the_run(self):
+        from supervisor.broker import Broker
+        b = Broker.__new__(Broker)
+        b.model_allowed = True
+        for talk_id, kind, expected in ((None, "talk", "conversation"), (None, "api", "conversation"),
+                                        ("web-1", "live", "conversation"), (None, "live", "autonomous"),
+                                        (None, "sleep", "autonomous"), (None, "recover", "autonomous"),
+                                        (None, None, None)):
+            b.talk_id, b.run_kind = talk_id, kind
+            self.assertEqual(b.usage_source(), expected, (talk_id, kind))
+
+
+class SourcePanelTest(unittest.TestCase):
+    def test_web_panel_draws_the_split_and_explains_unattributed(self):
+        from supervisor import web_config
+        p = {**usage._blank(), "input_tokens": 300, "output_tokens": 0, "calls": 3, "plan_calls": 3, "sources": [
+            {**usage._blank(), "source": "conversation", "input_tokens": 100, "calls": 1, "plan_calls": 1},
+            {**usage._blank(), "source": "autonomous", "input_tokens": 200, "calls": 2, "plan_calls": 2}]}
+        html = str(web_config._usage_sources(p))
+        self.assertIn("Conversations", html)
+        self.assertIn("Autonomous runs", html)
+        self.assertIn("usage-src-conversation", html)
+        self.assertNotIn("Not attributed", html)
+        p["sources"].append({**usage._blank(), "source": "unattributed", "input_tokens": 5, "calls": 1})
+        self.assertIn("Not attributed: calls from before", str(web_config._usage_sources(p)))
+        self.assertIn("No model usage", str(web_config._usage_sources({**usage._blank(), "sources": []})))

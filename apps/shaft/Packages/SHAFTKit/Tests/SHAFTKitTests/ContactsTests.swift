@@ -151,6 +151,16 @@ struct ContactsTests {
         #expect(request.json?["reply_to"] as? String == "m1")
     }
 
+    @Test func reinvitePostsToTheEndedContactWithOptionalIntroduction() async throws {
+        let server = StubServer { _ in .json(200, Self.example) }
+        _ = try await server.client.reinviteContact("c1")
+        _ = try await server.client.reinviteContact("c1", from: "Dana")
+        let requests = server.requests
+        #expect(requests.map(\.path) == ["/app/v1/contacts/c1/reinvite", "/app/v1/contacts/c1/reinvite"])
+        #expect(requests.map(\.method) == ["POST", "POST"])
+        #expect(requests.last?.json?["from"] as? String == "Dana")
+    }
+
     @Test func topicEditsOmitUntouchedFieldsAndSendFollow() async throws {
         let server = StubServer { _ in .json(200, Self.example) }
         let topic = ContactTopicInput(name: "Business plan", documents: [.init(path: "a/b.md")])

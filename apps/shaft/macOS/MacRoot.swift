@@ -263,6 +263,7 @@ struct MacChats: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
     @Environment(ContactsStore.self) private var contactsStore
+    @Environment(MeetingPrompter.self) private var meetingPrompts
     @State private var contactsVisit = 0
     @State private var presence = MacPresence()
     @State private var columns = NavigationSplitViewVisibility.automatic
@@ -279,7 +280,9 @@ struct MacChats: View {
                               if let chosen { state.open(chosen) }
                           }), settings: { openSettings() }, meetings: { state.show(.meetings) },
                           approvals: { state.show(.approvals) },
+                          waiting: { state.show(.waiting) },
                           contacts: { state.show(.contacts) },
+                          calendar: { state.show(.calendar) },
                           reminders: { state.show(.reminders) }, place: state.place,
                           recordingSince: recorder.recordingStarted,
                           meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { pin in
@@ -330,6 +333,7 @@ struct MacChats: View {
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .environment(state.shell)
             .environment(\.openApprovals, { state.show(.approvals) })
+            .environment(\.openWaiting, { state.show(.waiting) })
             // The chat long-polls and is marked seen while this window shows it (MacPresence: visible, not hidden,
             // minimized or fully covered, in front or beside another app's window): the scene's own phase says neither.
             .environment(\.scenePhase, presence.phase == .background ? .background : .active)
@@ -394,8 +398,19 @@ struct MacChats: View {
             ContactsScreen(instances: store, isDemo: session.isDemo)
                 .environment(contactsStore)
                 .id(contactsVisit)
+        case .calendar:
+            CalendarScreen(client: store.client, instance: state.selection?.instance,
+                           openThread: { state.open($0) }, openMeeting: { id in
+                               model.openMeeting = id
+                               state.show(.meetings)
+                           }, joinAndRecord: { url in
+                               try await meetingPrompts.joinAndRecord(url)
+                           }, recording: recorder.starting || recorder.isRecording)
+                .environment(store)
         case .approvals:
             ApprovalsScreen(client: store.client).environment(store)
+        case .waiting:
+            WaitingScreen(client: store.client).environment(store)
         case .reminders:
             RemindersScreen(client: store.client, focus: model.openReminder, openThread: { state.open($0) })
                 .environment(store)

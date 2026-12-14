@@ -2,14 +2,17 @@
   "instance": "wisp",
   "partial": false,
   "version": "c3e1b6dbc7f8d890",
-  "live": "cc72a715f5f61774",
+  "live": "c3898113b3279ad1",
   "reply": {
     "started": "2026-11-03T14:07:02+01:00",
     "activity": [
       "read_file notes/docs/ledger.md",
       "run report --month 2026-10"
     ],
-    "answer": "October's report is running; so far"
+    "answer": "October's report is running; so far",
+    "said": [
+      "I'll look at the ledger, then run October's report."
+    ]
   },
   "chat": {
     "id": "web-3f9a1c0d7e2b4a65",

@@ -1,7 +1,6 @@
 import Foundation
 
-/// What every count of the usage contract shares (a period, a model's totals, a day or an hour), and the figures the
-/// Usage pane derives from them, so the tiles, the chart and the by-model rows say the same thing.
+/// What every count of the usage contract shares, and the figures the Usage pane derives from them.
 public protocol UsageCounts {
     var calls: Int { get }
     var errors: Int { get }
@@ -19,7 +18,8 @@ public protocol UsageCounts {
 }
 
 extension InstanceUsage.Period: UsageCounts {}
-extension InstanceUsage.ModelTotals: UsageCounts {}
+extension InstanceUsage.ModelTotals: UsageCounts, SummableUsageCounts {}
+extension InstanceUsage.SourceTotals: UsageCounts, SummableUsageCounts {}
 extension InstanceUsage.Bucket: UsageCounts {}
 
 extension UsageCounts {
@@ -98,8 +98,12 @@ extension InstanceUsage {
 
     /// The chart's buckets for a range: 24 hours for today, the last 7 or 30 days otherwise; nil on an older server.
     public func buckets(_ range: UsageRange) -> [Bucket]? {
+        range == .today ? hourly : dailyBuckets(range)
+    }
+
+    private func dailyBuckets(_ range: UsageRange) -> [Bucket]? {
         switch range {
-        case .today: hourly
+        case .today: daily.map { Array($0.suffix(1)) }
         case .week: daily.map { Array($0.suffix(7)) }
         case .month: daily
         }
@@ -108,14 +112,8 @@ extension InstanceUsage {
     /// The range's totals per model, busiest first: summed from the days (today's day for Today), else the period's
     /// own list, else the whole period under the one model.
     public func byModel(_ range: UsageRange) -> [ModelTotals] {
-        let days: [Bucket]? = switch range {
-        case .today: daily.map { Array($0.suffix(1)) }
-        case .week: daily.map { Array($0.suffix(7)) }
-        case .month: daily
-        }
-        if let days {
-            var sums: [String: ModelTotals] = [:]
-            for day in days { for m in day.models { sums[m.model] = sums[m.model].map { $0 + m } ?? m } }
+        if let days = dailyBuckets(range) {
+            let sums = ModelTotals.sums(days.flatMap(\.models))
             return sums.values.sorted { $0.tokens != $1.tokens ? $0.tokens > $1.tokens : $0.model < $1.model }
         }
         guard let p = period(range) else { return [] }
@@ -127,20 +125,52 @@ extension InstanceUsage {
                             apiEquivalentUsd: p.apiEquivalentUsd, apiEquivalentCalls: p.apiEquivalentCalls,
                             seconds: p.seconds, timedCalls: p.timedCalls)]
     }
+
+    /// The range's totals per source, summed from its days when available.
+    public func bySource(_ range: UsageRange) -> [SourceTotals] {
+        guard let days = dailyBuckets(range) else { return period(range)?.sources ?? [] }
+        let sums = SourceTotals.sums(days.flatMap { $0.sources ?? [] })
+        return UsageSource.allCases.compactMap { sums[$0] }
+    }
 }
 
-extension InstanceUsage.ModelTotals {
-    static func + (a: Self, b: Self) -> Self {
-        func add(_ x: Double?, _ y: Double?) -> Double? { x == nil && y == nil ? nil : (x ?? 0) + (y ?? 0) }
-        func add(_ x: Int?, _ y: Int?) -> Int? { x == nil && y == nil ? nil : (x ?? 0) + (y ?? 0) }
-        return .init(model: a.model, calls: a.calls + b.calls, errors: a.errors + b.errors,
-                     inputTokens: a.inputTokens + b.inputTokens, cachedTokens: a.cachedTokens + b.cachedTokens,
-                     outputTokens: a.outputTokens + b.outputTokens, usd: a.usd + b.usd,
-                     pricedCalls: a.pricedCalls + b.pricedCalls, planCalls: a.planCalls + b.planCalls,
-                     unpricedCalls: a.unpricedCalls + b.unpricedCalls,
-                     apiEquivalentUsd: a.apiEquivalentUsd + b.apiEquivalentUsd,
-                     apiEquivalentCalls: a.apiEquivalentCalls + b.apiEquivalentCalls,
-                     seconds: add(a.seconds, b.seconds), timedCalls: add(a.timedCalls, b.timedCalls))
+private protocol SummableUsageCounts: UsageCounts, Identifiable {
+    var calls: Int { get set }
+    var errors: Int { get set }
+    var inputTokens: Int { get set }
+    var cachedTokens: Int { get set }
+    var outputTokens: Int { get set }
+    var usd: Double { get set }
+    var pricedCalls: Int { get set }
+    var planCalls: Int { get set }
+    var unpricedCalls: Int { get set }
+    var apiEquivalentUsd: Double { get set }
+    var apiEquivalentCalls: Int { get set }
+    var seconds: Double? { get set }
+    var timedCalls: Int? { get set }
+}
+
+extension SummableUsageCounts {
+    fileprivate static func sums(_ entries: [Self]) -> [ID: Self] {
+        Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { $0.adding($1) })
+    }
+
+    private func adding(_ entry: Self) -> Self {
+        var total = self
+        total.calls += entry.calls
+        total.errors += entry.errors
+        total.inputTokens += entry.inputTokens
+        total.cachedTokens += entry.cachedTokens
+        total.outputTokens += entry.outputTokens
+        total.usd += entry.usd
+        total.pricedCalls += entry.pricedCalls
+        total.planCalls += entry.planCalls
+        total.unpricedCalls += entry.unpricedCalls
+        total.apiEquivalentUsd += entry.apiEquivalentUsd
+        total.apiEquivalentCalls += entry.apiEquivalentCalls
+        if let seconds = entry.seconds { total.seconds = (total.seconds ?? 0) + seconds }
+        if let timedCalls = entry.timedCalls { total.timedCalls = (total.timedCalls ?? 0) + timedCalls }
+        return total
     }
 }
 

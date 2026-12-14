@@ -39,6 +39,9 @@ public enum ContactState: String, Codable, Sendable {
         self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
     }
 
+    /// Whether the operator can invite this contact again (an ended pairing or connection).
+    public var canInviteAgain: Bool { self == .ended }
+
     public var isPairing: Bool {
         switch self {
         case .invited, .joining, .compare, .waiting: true
@@ -127,6 +130,12 @@ extension APIClient {
 
     public func removeContact(_ id: String) async throws -> ContactsResponse {
         try await contactAction("\(id)/remove")
+    }
+
+    /// A new invitation for an ended contact, with its name, instance and topics; the ended one is removed (§25).
+    public func reinviteContact(_ id: String, from: String? = nil) async throws -> ContactsResponse {
+        if let from { return try await post("/app/v1/contacts/\(id)/reinvite", json: ["from": from]) }
+        return try await contactAction("\(id)/reinvite")
     }
 
     public func addContactTopic(_ id: String, topic: ContactTopicInput) async throws -> ContactsResponse {

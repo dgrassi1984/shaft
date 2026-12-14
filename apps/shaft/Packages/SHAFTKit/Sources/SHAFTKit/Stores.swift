@@ -20,6 +20,8 @@ public final class InstancesStore {
     public private(set) var approvals: ApprovalCounts?
     /// Meetings being transcribed and meetings to file (the sidebar's Meetings row); nil from a server before them.
     public private(set) var meetings: MeetingCounts?
+    /// What the instances wait on the operator for (the Waiting for you row); nil from a server before it.
+    public private(set) var waiting: WaitingCounts?
     /// An artifact or a document to show in its instance's chat (a pinned row's tap): the chat screen of that instance
     /// takes it.
     public var artifactRequest: SidebarPin?
@@ -129,6 +131,7 @@ public final class InstancesStore {
                 reminders = answer.reminders
                 approvals = answer.approvals
                 meetings = answer.meetings
+                waiting = answer.waiting
                 if pinsCurrent {
                     pins = answer.sidebarPins ?? answer.pins ?? []
                     pinsSupported = answer.sidebarPins != nil || answer.pins != nil

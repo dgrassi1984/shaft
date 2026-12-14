@@ -10,11 +10,12 @@ import sys
 from unittest import mock
 
 from supervisor import __main__ as cli
-from supervisor import actions, app_api, autonomy, core, deploy, runner, server_restart, version, web
+from supervisor import actions, app_api, autonomy, core, deploy, panel, runner, server_restart, version, web
 from supervisor.tests.test_app_api import AppTest, write_or_check_fixtures
 from supervisor.tests.test_web import HOST, ME
 
 ROUTE = "/app/v1/server/restart"
+NOTHING_OPEN = {"conversations": 0, "replying": [], "cycles": []}
 
 
 class ServerRestartTest(AppTest):
@@ -22,10 +23,14 @@ class ServerRestartTest(AppTest):
         super().setUp()
         pids = {"api": 10, "scheduler": os.getpid(), "telegram": 20, "web": 30}
         self.touched = []
+        self.forced = False
 
         def kickstart(name):
             self.touched.append(name)
-            self.assertTrue(autonomy.restart_request(), "the scheduler drain must be requested first")
+            if self.forced:
+                self.assertIsNone(autonomy.restart_request(), "a forced restart withdraws the drain request first")
+            else:
+                self.assertTrue(autonomy.restart_request(), "the scheduler drain must be requested first")
             pids[name] += 1
 
         def new_process(name, old):
@@ -43,6 +48,7 @@ class ServerRestartTest(AppTest):
             ("_kickstart", deploy, {"side_effect": kickstart}),
             ("_new_process", deploy, {"side_effect": new_process}),
             ("git", version, {"return_value": subprocess.CompletedProcess([], 0, stdout="")}),
+            ("scheduled_runs", panel, {"return_value": []}),
         ):
             p = mock.patch.object(obj, attr, **kwargs)
             p.start()
@@ -52,15 +58,15 @@ class ServerRestartTest(AppTest):
             "pid": os.getpid(), "commit": "abc1234", "settings": {"drain": True},
         }))
 
-    def cli(self):
+    def cli(self, *extra):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = cli.main(["restart", "--json"])
+            code = cli.main(["restart", "--json", *extra])
         return code, out.getvalue()
 
     def post_with_worker(self):
         """Run the command's refusal handshake in-process. These calls must refuse before service work."""
-        def start():
+        def start(force=False):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 self.assertEqual(cli.main(["restart", "--json", "--from-web"]), 1)
@@ -209,3 +215,87 @@ class ServerRestartTest(AppTest):
         self.assertIn(b"200 OK", headers)
         self.assertEqual(json.loads(body), {"pid": os.getpid(), "state": "running", "at": app_api.stamp(1796893200),
                                             "error": None, "stale": []})
+
+    # -- Restart now (force): the operator's choice to cut what is open instead of waiting for it --------------------
+
+    def test_force_restarts_through_a_reply_and_restarts_the_scheduler_now(self):
+        """The queued restart refuses during a reply and only drains the scheduler; forced, every service restarts now,
+        the scheduler first, and no drain request is left for the new scheduler."""
+        autonomy.request_restart(os.getpid(), within_s=600)       # a drain already queued is withdrawn, not waited on
+        self.forced = True
+        with runner.Reply("wisp", "api"), mock.patch.object(core, "instance_names", return_value=["wisp"]), \
+                mock.patch.object(actions, "log_forced") as forced:
+            self.assertEqual(self.cli("--force"), (0, '{"ok": true}\n'))
+        self.assertEqual(self.touched, ["scheduler", "api", "telegram", "web"])
+        self.assertIsNone(autonomy.restart_request())
+        self.assertEqual(self.get(ROUTE)["state"], "done")
+        forced.assert_called_once()
+        self.assertIn("replying: wisp", forced.call_args.args[2])
+
+    def test_force_on_a_reply_that_arrives_mid_restart_still_restarts_the_api(self):
+        self.forced = True
+        with mock.patch.object(runner, "replying", return_value=["api-1"]), \
+                mock.patch.object(core, "instance_names", return_value=["wisp"]), \
+                mock.patch.object(actions, "log_forced"):
+            self.assertEqual(self.cli("--force"), (0, '{"ok": true}\n'))
+        self.assertIn("api", self.touched)
+
+    def test_post_force_reaches_the_command_and_a_bad_force_is_refused(self):
+        with mock.patch.object(server_restart, "start", return_value=(1796893200, lambda: None)) as start:
+            self.assertEqual(self.api(ROUTE, "POST", {"force": True}).status, 200)
+            start.assert_called_once_with(True)
+            start.reset_mock()
+            self.assertEqual(self.api(ROUTE, "POST").status, 200)    # an empty body is the queued restart
+            start.assert_called_once_with(False)
+            start.reset_mock()
+            self.error(self.api(ROUTE, "POST", {"force": "yes"}), 400, "bad_request")
+            start.assert_not_called()
+
+    def test_spawned_command_carries_force(self):
+        def proc(*args, **kwargs):
+            return mock.Mock(stdout=io.StringIO('{"ok": true, "at": 1796893200}\n'))
+
+        with mock.patch.object(actions, "_spawn_detached", side_effect=proc) as spawn, \
+                mock.patch.object(server_restart.select, "select", side_effect=lambda r, w, x, t: (r, w, x)), \
+                mock.patch.object(server_restart.threading, "Thread"):
+            server_restart.start(True)
+            server_restart.start()
+        self.assertEqual([c.args[0] for c in spawn.call_args_list],
+                         [["restart", "--json", "--from-web", "--force"], ["restart", "--json", "--from-web"]])
+
+    def test_get_counts_what_a_forced_restart_would_interrupt(self):
+        """The apps' confirmation says how many conversations a Restart now cuts: the count comes from the GET."""
+        with mock.patch.object(core, "instance_names", return_value=["wisp", "kite"]), \
+                mock.patch.object(panel, "scheduled_runs", return_value=["kite (live since 13:50)"]), \
+                runner.Presence("wisp", "one"), runner.Presence("wisp", "two"), runner.Presence("kite", "three"), \
+                runner.Reply("wisp", "api"):
+            self.assertNotIn("open", self.get(ROUTE))                # the 1 s restart poll never counts
+            answer = self.get(ROUTE + "?open=1")
+        self.assertEqual(answer["open"], {"conversations": 3, "replying": ["wisp"], "cycles": ["kite (live since 13:50)"]})
+
+    def test_force_marks_a_waiting_drain_cancelled_so_settings_shows_no_stale_wait(self):
+        autonomy.request_restart(os.getpid(), within_s=600)
+        autonomy._write_json(autonomy._drain_path(), {"pid": os.getpid(), "at": 1, "state": "draining",
+                                                      "waiting": ["wisp (live)"]})
+        self.forced = True
+        with mock.patch.object(actions, "log_forced"):
+            self.assertEqual(self.cli("--force"), (0, '{"ok": true}\n'))
+        self.assertEqual(autonomy.drain_status()["state"], "cancelled")
+        self.assertIsNone(autonomy.draining_now())
+
+    def test_force_never_kicks_a_scheduler_that_already_drained_and_relaunches_itself(self):
+        """Codex review: drain_tick commits 'drained' and drops the request before relaunch(); a cancel then finds
+        nothing, and a second kickstart could kill the fresh scheduler."""
+        autonomy._write_json(autonomy._drain_path(), {"pid": os.getpid(), "at": 1, "state": "drained", "waiting": []})
+        self.forced = True
+        waited = []
+        with mock.patch.object(actions, "log_forced"), \
+                mock.patch.object(deploy, "_new_process", side_effect=lambda n, old: waited.append(n)):
+            self.assertEqual(self.cli("--force"), (0, '{"ok": true}\n'))
+        self.assertEqual(self.touched, ["api", "telegram", "web"])
+        self.assertEqual(waited[0], "scheduler")
+
+    def test_an_unreadable_run_list_never_blocks_the_count(self):
+        with mock.patch.object(panel, "scheduled_runs", side_effect=OSError("no pgrep")):
+            open_ = self.get(ROUTE + "?open=1")["open"]
+        self.assertTrue(open_["cycles"][0].startswith("unknown:"))

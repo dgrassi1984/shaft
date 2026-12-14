@@ -60,12 +60,15 @@ struct UsageTests {
     }
 
     /// A server with the charts: 30 days and 24 hours, several models, plan windows with their elapsed share.
-    private func dashboard() throws -> InstanceUsage {
+    private func dashboard(withSources: Bool = false) throws -> InstanceUsage {
         func counts(_ calls: Int, _ input: Int, _ cached: Int, _ out: Int, errors: Int = 0) -> String {
             #""calls":\#(calls),"errors":\#(errors),"input_tokens":\#(input),"cached_tokens":\#(cached),"output_tokens":\#(out),"usd":0.0,"priced_calls":0,"plan_calls":\#(calls),"unpriced_calls":0,"api_equivalent_usd":0.0,"api_equivalent_calls":0,"seconds":\#(Double(calls) * 5),"timed_calls":\#(calls)"#
         }
         func model(_ name: String, _ calls: Int, _ input: Int, errors: Int = 0) -> String {
             #"{"model":"\#(name)",\#(counts(calls, input, input / 2, 100, errors: errors))}"#
+        }
+        func source(_ name: String, _ calls: Int, _ input: Int, errors: Int = 0) -> String {
+            #"{"source":"\#(name)",\#(counts(calls, input, input / 2, 100, errors: errors))}"#
         }
         // Day 0..29: "big" every day (1000 tokens in), "mid" on the last 7 days only, "a", "b", "c" once each.
         var days: [String] = []
@@ -74,15 +77,24 @@ struct UsageTests {
             if d >= 23 { models.append(model("mid", 2, 1600, errors: 1)) }
             if d == 3 { models += [model("a", 1, 300), model("b", 1, 200), model("c", 1, 100)] }
             let date = String(format: "2026-11-%02d", d + 1)
-            days.append(#"{"date":"\#(date)",\#(counts(models.count, 0, 0, 0)),"models":[\#(models.joined(separator: ","))]}"#)
+            var sources = [source("autonomous", 1, 1000)]
+            if d >= 23 { sources.insert(source("conversation", 2, 1600, errors: 1), at: 0) }
+            if d == 3 { sources.append(source("unattributed", 3, 600)) }
+            let split = withSources ? #","sources":[\#(sources.joined(separator: ","))]"# : ""
+            days.append(#"{"date":"\#(date)",\#(counts(models.count, 0, 0, 0)),"models":[\#(models.joined(separator: ","))]\#(split)}"#)
         }
         let hours = (0..<24).map { h in
-            #"{"hour":"2026-11-30T\#(String(format: "%02d", h))",\#(counts(0, 0, 0, 0)),"models":[]}"#
+            let split = withSources ? #","sources":[\#(source("unattributed", 1, 100))]"# : ""
+            return #"{"hour":"2026-11-30T\#(String(format: "%02d", h))",\#(counts(0, 0, 0, 0)),"models":[]\#(split)}"#
         }
         var json = usageExample.replacing(#""unreadable_rows""#, with:
             #""daily":[\#(days.joined(separator: ","))],"hourly":[\#(hours.joined(separator: ","))],"unreadable_rows""#)
         json = json.replacing(#""resets_at":1796313794,"expired":false"#,
                               with: #""resets_at":1796313794,"expired":false,"elapsed_percent":20.5"#)
+        if withSources {
+            json = json.replacing(#""label":"today""#,
+                                  with: #""label":"today","sources":[\#(source("conversation", 1, 400))]"#)
+        }
         return try SHAFTJSON.decoder().decode(InstanceUsage.self, from: Data(json.utf8))
     }
 
@@ -117,6 +129,39 @@ struct UsageTests {
         #expect(usage.byModel(.today).map(\.model) == ["codex/gpt-6.2-sol"])
         #expect(usage.shownAllowances.map(\.provider) == ["Codex"])
         #expect(usage.modelOrder.first == "codex/gpt-6.2-sol")
+    }
+
+    @Test func decodesSourcesAndSumsTheSelectedDays() throws {
+        var usage = try dashboard(withSources: true)
+        #expect(usage.daily?.last?.sources?.map(\.source) == [.conversation, .autonomous])
+        #expect(usage.hourly?.last?.sources?.map(\.source) == [.unattributed])
+        let today = usage.bySource(.today)
+        let week = usage.bySource(.week)
+        let month = usage.bySource(.month)
+        #expect(today.map(\.source) == [.conversation, .autonomous])
+        #expect(today.map(\.tokens) == [1_700, 1_100])
+        #expect(week.map(\.source) == [.conversation, .autonomous])
+        #expect(week.map(\.tokens) == [11_900, 7_700])
+        #expect(month.map(\.source) == [.conversation, .autonomous, .unattributed])
+        #expect(month.map(\.tokens) == [11_900, 33_000, 700])
+        let conversations = try #require(week.first)
+        #expect(conversations.calls == 14 && conversations.errors == 7 && conversations.planCalls == 14)
+        #expect(conversations.cachedTokens == 5_600 && conversations.timedCalls == 14 && conversations.seconds == 70)
+
+        usage.daily = nil
+        let period = try #require(usage.period(.today)?.sources?.first)
+        #expect(period.source == .conversation && period.tokens == 500)
+        #expect(usage.bySource(.today) == [period])
+        #expect(usage.bySource(.week).isEmpty)
+    }
+
+    @Test func missingSourcesDecodeWithAndWithoutBuckets() throws {
+        let older = try SHAFTJSON.decoder().decode(InstanceUsage.self, from: Data(usageExample.utf8))
+        #expect(older.period(.today)?.sources == nil)
+        #expect(older.bySource(.today).isEmpty)
+        let charted = try dashboard()
+        #expect(charted.daily?.last?.sources == nil && charted.hourly?.last?.sources == nil)
+        #expect(charted.bySource(.today).isEmpty)
     }
 
     @Test func paceAndLevel() throws {

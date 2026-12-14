@@ -20,6 +20,29 @@ struct DemoTests {
         return feed
     }
 
+    @Test func demoCalendarKeepsThreadMuteAndProposalDecisions() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let listing = try await client.calendar(instance: "wisp")
+        #expect(listing.accounts == 1 && listing.events.contains(where: \.allDay))
+        let event = try #require(listing.events.first { $0.recurring })
+        let proposal = try #require(listing.proposals.first)
+        let thread = try await client.calendarThread(instance: "wisp", account: event.account, calendarID: event.calendarId,
+                                                     eventID: event.eventId, prepare: true)
+        #expect(thread.opened && thread.prepared)
+        let reopened = try await client.calendarThread(instance: "wisp", account: event.account, calendarID: event.calendarId,
+                                                       eventID: event.eventId, prepare: false)
+        #expect(reopened.threadId == thread.threadId && !reopened.opened)
+        _ = try await client.calendarMute(instance: "wisp", account: event.account, calendarID: event.calendarId,
+                                          eventID: event.eventId, muted: true)
+        #expect(try await client.approval(proposal.id, .decline).state == .declined)
+        let refreshed = try await client.calendar(instance: "wisp")
+        #expect(refreshed.events.first(where: \.recurring)?.threadId == thread.threadId)
+        #expect(refreshed.events.first(where: \.recurring)?.muted == true)
+        #expect(refreshed.proposals.isEmpty)
+    }
+
     @Test func demoDocumentFavoritesAreListedAfterEachToggle() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }

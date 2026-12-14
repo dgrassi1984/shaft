@@ -1001,7 +1001,8 @@ class LongPollTest(AppTest):
         self.assertEqual(status, 200)
         self.assertEqual(body, {"instance": "wisp", "partial": True, "version": first["version"],
                                 "live": body["live"], "reply": {"started": body["reply"]["started"],
-                                                                "activity": ["one", "two"], "answer": "so far"}})
+                                                                "activity": ["one", "two"], "answer": "so far",
+                                                                "said": []}})
         self.assertNotEqual(body["live"], first["live"])
 
     def test_since_without_live_and_a_wait_out_of_range_are_bad_requests(self):
@@ -2022,7 +2023,8 @@ class FixturesTest(AppTest):
         live = self.chat(turns, state="replying", mids=mids,
                          reply={"started": "2026-11-03T14:07:02", "activity": ["read_file notes/docs/ledger.md",
                                                                                  "run report --month 2026-10"],
-                                "answer": "October's report is running; so far"})
+                                "answer": "October's report is running; so far",
+                                "said": ["I'll look at the ledger, then run October's report."]})
         first = self.get(f"/app/v1/chat/wisp/{CID}")
         self.keep("live", first)
         live["reply"].update(activity=live["reply"]["activity"] + ["write notes/docs/october.md"],
@@ -2097,7 +2099,12 @@ class FixturesTest(AppTest):
         self.chat(turns + [turn("assistant", "2026-11-03T14:06:40", "Done.")], mids=mids,
                   saved_docs={"ledger.md": {"sha": "old", "text": "# Ledger\n\nRounded per account.\n",
                                             "ts": "2026-11-03T13:40:00", "added": ["Rounded per account."]}})
-        self.keep("instances", self.get("/app/v1/instances"))
+        from supervisor import questions
+        # The feed fixtures above show this question open. The sidebar fixture shows it after an answer.
+        with mock.patch.object(questions, "answers", return_value={
+            "20261103-140230-118204-from-wisp.md": {"answer": {"picked": [], "other": "Yes."}},
+        }):
+            self.keep("instances", self.get("/app/v1/instances"))
         # a thread pinned to the top (§3.1): the answer is the instance's threads, pinned first, the rest by last update
         self.keep("threads", self.get("/app/v1/threads/wisp/pin", method="POST", data={"id": CID, "pinned": True}))
         ledger = "# Ledger\n\nNet daily totals are rounded once, at the end.\n"

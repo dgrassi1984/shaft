@@ -313,7 +313,7 @@ class VisualStateTest(unittest.TestCase):
             rail = str(web_pages.rail(['example'], chats={'example': chat}))
             self.assertIn(f'class="{expected}"', rail)
         for state, glyph in [('sleeping', 'sleep'), ('paused by you', 'pause'),
-                             ('in a conversation (waiting for you)', 'clock')]:
+                             ('in conversation', 'clock')]:
             rail = str(web_pages.rail(['example'], snap={'instances': [{'name': 'example', 'state': state}]}))
             self.assertIn(str(web_pages.icon(glyph, 12 if glyph == 'clock' else 13)), rail)
 

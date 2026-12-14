@@ -223,6 +223,8 @@ shaft google login <alias> <address> [--client <name>] [--json]
 shaft google [migrate]
 shaft mail <name> grant|revoke <alias> <label>
 shaft mail <name> grant-draft|revoke-draft <alias> <label>
+shaft mail <name> watch <alias> <label>
+shaft mail <name> unwatch <alias> [<label>]
 shaft mail [name]
 shaft mail <name> off
 shaft calendar <name> grant|revoke <alias> primary|<title>|<id>
@@ -266,7 +268,10 @@ Drive read, and Google Chat read. With `--json` it opens no browser and prints `
 
 Mail grants select labels whose threads an instance may read; the label `*` is the whole mailbox. `grant-draft` also permits drafts, never sending.
 It checks that the label exists and the login includes `gmail.compose`. It adds read access if missing.
-`revoke-draft` keeps read access. A plain `grant` keeps existing draft access. `shaft mail <name> off` revokes all mail grants.
+`revoke-draft` keeps read access. A plain `grant` keeps existing draft access. `shaft mail <name> off` revokes all mail grants and the watch's chosen labels.
+`watch` limits the mail watch (`WATCH_MAIL`) on that account to the labels named this way, each one it can read (a
+granted label, or any label under the whole mailbox); `unwatch <alias> <label>` drops one, `unwatch <alias>` all, so
+every label it reads is watched again. The reads stay as granted.
 Calendar grants select readable calendars. `grant-write` also grants read access, while `revoke-write` retains
 read access. `shaft calendar <name> off` revokes calendar grants. `calendars <alias>` lists calendars for
 grant selection.

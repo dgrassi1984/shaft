@@ -653,6 +653,8 @@ struct DecodingTests {
         #expect(merged.live == partial.live)
         #expect(merged.version != full.version)
         #expect(merged.reply?.answer == "October's report is running; so far 214 accounts reconciled.")
+        // The working lines (§4.6) come with the running reply and move with `live`
+        #expect(merged.reply?.said == ["I'll look at the ledger, then run October's report."])
         #expect(merged.content == full.content)
         #expect(merged.content?.queued.first?.mid == "9d3e0f2a-6b1c-4a7d-8e5f-3c2b1a0d9e8f")
     }

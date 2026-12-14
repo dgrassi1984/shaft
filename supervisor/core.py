@@ -997,6 +997,40 @@ def set_mail_grants(name: str, grants: list[dict]) -> list[dict]:
     return result
 
 
+def mail_watch(name: str) -> list[dict]:
+    """The labels the mail watch (supervisor/watch.py) tells this instance about (`shaft mail <name> watch <alias>
+    <label>`): [{account, label}]. An account with none here is watched under every label it may read, as before; one
+    with some is watched under those alone, and only where its grants let it read them (a label granted, or the whole
+    mailbox): the list narrows the watch, never the reads, and never widens either."""
+    raw = _tool_settings(name).get("mail_watch")
+    return [{"account": g["account"], "label": g["label"]} for g in raw if isinstance(g, dict)
+            and isinstance(g.get("account"), str) and isinstance(g.get("label"), str)
+            and g["label"] and g["label"] != "*"] if isinstance(raw, list) else []
+
+
+def set_mail_watch(name: str, rows: list[dict]) -> list[dict]:
+    """One row per account/label, in the order given."""
+    return change_mail_watch(name, lambda _: rows)
+
+
+def change_mail_watch(name: str, change) -> list[dict]:
+    """`change(current rows) -> new rows`, read and written under the tools file's lock: two devices adding a label each
+    at once keep both."""
+    result: list[dict] = []
+
+    def edit(data: dict) -> None:
+        nonlocal result
+        current = [{"account": g["account"], "label": g["label"]} for g in data.get("mail_watch") or []
+                   if isinstance(g, dict) and isinstance(g.get("account"), str) and isinstance(g.get("label"), str)]
+        keep: dict[tuple[str, str], dict] = {}
+        for g in change(current):
+            keep.setdefault((g["account"], g["label"]), {"account": g["account"], "label": g["label"]})
+        result = list(keep.values())
+        data["mail_watch"] = result or None
+    _modify_tool_settings(name, edit)
+    return result
+
+
 # -- the operator's read-only Drive grants -----------------------------------------------------------------------
 def gdrive_grants(name: str) -> list[dict]:
     from . import google

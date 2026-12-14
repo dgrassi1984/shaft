@@ -59,6 +59,8 @@ Approving it returns an invented calendar response.
 `contact [name]` adds a business contact with a changed shared document, a draft, a held message and delivery history,
 and a family contact with a note.
 Asking for a draft uses a scripted reader.
+`contact-ended [name]` adds an expired invitation for Robin by default, with a Business plan topic.
+Invite and Reinvite use an in-process mailbox at https://mailbox.example. They need the Contacts encryption venv.
 
 `--slow-seen SECONDS` holds every "mark seen" answer that long, so leaving a chat at once cancels the request in flight.
 
@@ -71,13 +73,14 @@ import json
 import math
 import os
 import re
+import runpy
 import shutil
 import struct
 import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -94,6 +97,7 @@ GOOGLE_CALENDARS = [{"id": ME, "title": ME, "summary": ME, "primary": True, "acc
                      "access": "reader"}]
 
 MESSENGER_NAMES = {"signal": "Signal", "whatsapp": "WhatsApp"}
+CONTACTS_MAILBOX = "https://mailbox.example"
 MESSENGER_CHATS = {
     "signal": [{"id": "b00cb00c-0000-4000-8000-000000000001", "name": "Book club", "kind": "group", "last": "2026-12-03 14:30"},
                {"id": "1ee01ee0-0000-4000-8000-000000000002", "name": "Lee", "kind": "dm", "last": None}],
@@ -122,6 +126,47 @@ def _speech_tone(name, text, marker, gone):
         time.sleep(0.1)
 
 
+def _setup_contacts_mailbox() -> None:
+    from supervisor import contacts, contacts_link
+    from supervisor.contacts_wire import dump
+
+    # Load just the relay. The supervisor test package changes global paths and service defaults on import.
+    tests = ROOT / "supervisor" / "tests"
+    mailbox_class = runpy.run_path(str(tests / "contacts_relay.py"))["Mailbox"]
+    # Use the protocol test's signing key so fixture startup needs no crypto worker.
+    key = _read_json(tests / "contacts_vectors.json")["request"]
+
+    def crypto(op, **fields):
+        return contacts._link()._crypto(op, **fields)
+
+    mailbox = mailbox_class(crypto, key["public_key"])
+    mailbox.origin = CONTACTS_MAILBOX
+
+    class Client:
+        def __init__(self, host, port, *, timeout):
+            if host != "mailbox.example" or port not in (None, 443):
+                raise contacts_link.ContactsError("Unknown fixture mailbox")
+
+        def request(self, method, path, body, headers):
+            self.status, self.value = mailbox.dispatch(method, path, headers, body or b"")
+
+        def getresponse(self):
+            return self
+
+        def read(self, size):
+            return dump(self.value)[:size]
+
+        def close(self):
+            pass
+
+    # Only Contacts' own requests reach the fake mailbox: every other HTTPS client keeps the real http.client.
+    import http.client as real_http
+    scoped = SimpleNamespace(client=SimpleNamespace(HTTPSConnection=Client, HTTPConnection=real_http.HTTPConnection,
+                                                    HTTPException=real_http.HTTPException))
+    mock.patch.object(contacts_link, "http", scoped).start()
+    contacts.mailbox_set(CONTACTS_MAILBOX, key["seed"])
+
+
 def setup(base: Path, port: int):
     """Import the supervisor over `base` and patch what lies outside the web service. Returns the modules."""
     base = base.resolve()
@@ -140,7 +185,6 @@ def setup(base: Path, port: int):
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
     from supervisor import telegram as telegram_mod    # the real pairing state, on this folder (SUP_DIR above)
     from supervisor import contacts, contacts_messages, contacts_reader, redact
-    from supervisor.contacts_link import ContactsError, ContactsLink
     from supervisor import shortcuts as shortcuts_mod  # never this Mac's Shortcuts (the `shortcuts` CLI)
 
     # setup can be called again in the same test process after supervisor imports are cached: move SUP_DIR and every
@@ -336,6 +380,114 @@ def setup(base: Path, port: int):
             })
         return app_api._etagged(req, {"instances": rows})
 
+    calendar_lock = threading.Lock()
+    calendar_threads = {}
+    muted_series = set()
+
+    def calendar_events():
+        now = datetime.now().astimezone().replace(second=0, microsecond=0)
+        today = now.date()
+        rows = []
+
+        def event(event_id, title, start, end, **fields):
+            row = dict(key=f"{event_id}|", title=title, start=start.isoformat(), end=end.isoformat(),
+                       all_day=not isinstance(start, datetime), account="example", calendar_id=ME,
+                       calendar="Primary", color="#4285f4", event_id=event_id, location=None, people=[],
+                       response=None, join_url=None, recurring=False, muted=False, thread_id=None, meeting_id=None)
+            return {**row, **fields}
+
+        rows.append(event("retreat", "Team retreat", today, today + timedelta(days=2),
+                          calendar="Team", calendar_id=GOOGLE_CALENDARS[1]["id"], color="#34a853"))
+        rows.append(event("weekly", "Weekly sync", now + timedelta(hours=1), now + timedelta(hours=2),
+                          recurring=True, location="Room 2", people=["Ann", "Bob", "Casey", "Drew"],
+                          response="accepted"))
+        rows.append(event("join", "Planning call", now + timedelta(hours=3), now + timedelta(hours=4),
+                          join_url="https://example.com/meeting", response="maybe"))
+        rows.append(event("transcript", "Quarterly planning", now - timedelta(hours=1), now - timedelta(minutes=30)))
+        return sorted(rows, key=lambda row: row["start"])
+
+    def event_thread(req, n, event):
+        key = (n, event["event_id"])
+        cid = calendar_threads.get(key)
+        if cid and (chat := web_chat.load(cid)) and chat["state"] != "ended":
+            return cid, False
+        chat = web_chat.new_thread(n, app_api._login(req), title=event["title"])
+        calendar_threads[key] = chat["id"]
+        return chat["id"], True
+
+    def calendar_listing(req, n):
+        today = date.today()
+        try:
+            start = req.query.get("from", today.isoformat())
+            finish = req.query.get("to", (today + timedelta(days=13)).isoformat())
+            if not all(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day) for day in (start, finish)):
+                raise ValueError
+            first, last = date.fromisoformat(start), date.fromisoformat(finish)
+            if not 0 <= (last - first).days < 62:
+                raise ValueError
+        except ValueError:
+            raise app_api.Refusal(400, "bad_request", "Choose an inclusive date range of up to 62 days.") from None
+        from supervisor import meetings
+        with calendar_lock:
+            events = []
+            for event in calendar_events():
+                start_day = date.fromisoformat(event["start"][:10])
+                end_day = date.fromisoformat(event["end"][:10])
+                if start_day > last or (end_day <= first if event["all_day"] else end_day < first):
+                    continue
+                key = (n, event["event_id"])
+                event["muted"] = key in muted_series
+                if event["recurring"] and not event["muted"]:
+                    event["thread_id"], _ = event_thread(req, n, event)
+                elif cid := calendar_threads.get(key):
+                    chat = web_chat.load(cid)
+                    if chat and chat["state"] != "ended":
+                        event["thread_id"] = cid
+                if event["event_id"] == "transcript":
+                    ready = [row for row in meetings.list_meetings() if row["state"] == "ready"]
+                    if not ready:
+                        _act_meeting(base, ["ready", event["title"]])
+                        ready = [row for row in meetings.list_meetings() if row["state"] == "ready"]
+                    event["meeting_id"] = ready[0]["id"]
+                events.append(event)
+
+        proposals = []
+        pending, _ = calendar_proposals.review_rows(calendar_proposals.listing())
+        for row in pending:
+            after = {**row["before"], **row["request"]["body"]}
+            start, end = after.get("start", {}), after.get("end", {})
+            starts = start.get("dateTime") or start.get("date")
+            ends = end.get("dateTime") or end.get("date")
+            if starts and ends and first <= date.fromisoformat(starts[:10]) <= last:
+                approval = calendar_proposals.view(row)
+                proposals.append({**{key: approval[key] for key in ("id", "instance", "headline", "title", "calendar")},
+                                  "start": starts, "end": ends, "all_day": "date" in start})
+        return app_api._json(200, {"from": first.isoformat(), "to": last.isoformat(), "accounts": 1,
+                                   "events": events, "proposals": proposals, "problems": []})
+
+    def calendar_action(req, n, action):
+        body = app_api._body(req)
+        event = next((row for row in calendar_events()
+                      if all(row[field] == body.get(field) for field in ("account", "calendar_id", "event_id"))), None)
+        if event is None:
+            raise app_api.Refusal(404, "not_found", "Calendar event not found.")
+        flag = "prepare" if action == "thread" else "muted"
+        if not isinstance(body.get(flag), bool):
+            raise app_api.Refusal(400, "bad_request", f"{flag} must be a boolean.")
+        with calendar_lock:
+            if action == "thread":
+                cid, opened = event_thread(req, n, event)
+                return app_api._json(200, {"thread_id": cid, "title": event["title"], "opened": opened,
+                                           "prepared": body["prepare"]})
+            if not event["recurring"]:
+                raise app_api.Refusal(409, "refused", "Only recurring events can be muted.")
+            key = (n, event["event_id"])
+            if body["muted"]:
+                muted_series.add(key)
+            else:
+                muted_series.discard(key)
+            return app_api._json(200, {"muted": body["muted"]})
+
     # Keep the real dispatcher's device and verb checks for the faked actions.
     fixture_routes = {
         r"/messengers/(?P<app>signal|whatsapp)/chats": {"GET": messenger_chats},
@@ -344,7 +496,12 @@ def setup(base: Path, port: int):
     }
     routes = [(pattern, fixture_routes.get(pattern, methods))
               for pattern, methods in app_api.ROUTES if pattern != r"/heartbeat"]
-    routes.append((r"/heartbeat", {"GET": heartbeat}))
+    routes = [
+        (rf"/calendar/{app_api.N}", {"GET": calendar_listing}),
+        (rf"/calendar/{app_api.N}/(?P<action>thread|mute)", {"POST": calendar_action}),
+        (r"/heartbeat", {"GET": heartbeat}),
+        *routes,
+    ]
 
     def run_json(args, timeout=60, who="top", input=None):
         # The setup verbs (docs/app-api.md §18), faked over this folder: never the real subprocess runner, which would
@@ -560,6 +717,12 @@ def setup(base: Path, port: int):
             return True, f"{name}: {tool} {args[2]}"
         if verb == "messenger" and len(args) == 5:
             return messenger_grant(*args[1:])
+        if verb == "mail" and args[2:] == ["off"] and args[1] in names():   # every grant and the watch's choice
+            core.set_mail_grants(args[1], [])
+            core.set_mail_watch(args[1], [])
+            return True, f"{args[1]} may read: no mail"
+        if verb == "mail" and len(args) >= 4 and args[2] in ("watch", "unwatch"):
+            return mail_watch_choice(args)
         if verb in ("mail", "calendar", "gdrive", "gchat") and len(args) >= 4 and args[2].startswith(("grant", "revoke")):
             return google_grant(args)
         if args[:2] == ["telegram", "token"] and len(args) == 3:
@@ -660,6 +823,25 @@ def setup(base: Path, port: int):
         core.set_gchat_grants(name, [g for g in core.gchat_grants(name) if g["account"] != alias] + [{"account": alias}])
         return True, f"{name}: Chat {alias}"
 
+    def mail_watch_choice(args):
+        # `mail <n> watch|unwatch <alias> [<label>]` as the CLI decides it: a label it reads, on the real setter
+        name, op, alias = args[1:4]
+        what = args[4] if len(args) > 4 else ""
+        if name not in names():
+            return False, f"no instance named {name!r}"
+        watched = core.mail_watch(name)
+        if op == "unwatch":
+            if what and {"account": alias, "label": what} not in watched:
+                return False, f"{name} does not watch {alias}/{what} by choice"
+            core.set_mail_watch(name, [w for w in watched if w["account"] != alias
+                                       or (what and w["label"] != what)])
+            return True, f"{name}: mail unwatch {alias}/{what or '(every label)'}"
+        held = {g["label"] for g in core.mail_grants(name) if g["account"] == alias}
+        if what == "*" or (what not in held and "*" not in held) or what not in GOOGLE_LABELS:
+            return False, f"{name} cannot read {alias}/{what}: grant it (or the whole mailbox) first"
+        core.set_mail_watch(name, watched + [{"account": alias, "label": what}])
+        return True, f"{name}: mail watch {alias}/{what}"
+
     def google_revoke(verb, name, op, alias, what):
         if verb == "mail":
             grants = core.mail_grants(name)
@@ -743,8 +925,6 @@ def setup(base: Path, port: int):
 
     for p in (mock.patch.object(dashboard, "_scheduler_running", return_value=True),
               mock.patch.object(contacts, "ready", return_value=True),
-              mock.patch.object(ContactsLink, "_request", side_effect=ContactsError("No mailbox in the fixture")),
-              mock.patch.object(ContactsLink, "_crypto", side_effect=ContactsError("No encryption in the fixture")),
               mock.patch.object(redact, "instance_values", return_value={}),
               mock.patch.object(contacts_reader.modelcall, "ask", side_effect=ask),
               mock.patch.object(core, "secrets_env", return_value={}),
@@ -808,6 +988,7 @@ def setup(base: Path, port: int):
               mock.patch.dict(sys.modules, {"supervisor.apns": apns}),
               mock.patch.object(supervisor, "apns", apns, create=True)):
         p.start()
+    _setup_contacts_mailbox()
     from supervisor import voices
     if "macos" not in voices.available():
         voices.report("macos", [
@@ -1071,6 +1252,7 @@ class _VoiceAPI:
             yield event("draft", text=narration)
             yield event("step_end", answer=False)
             yield chunk({"reasoning_content": narration + "\n"})
+            yield event("said", text=narration)                 # as the API: the working line, whole
             for i, name in enumerate(("read_file", "web_search")):
                 if i and self.closed.wait(0.3):
                     return
@@ -1112,17 +1294,22 @@ def _run(web_chat, relay) -> None:
     slow = "slow" in ask.lower()
     steps = ["read_file notes/docs/ledger.md", "run tests: 412 passed", "write notes/docs/ledger.md",
              "check the October totals"]
+    # Its working lines (api.INTERIM_NOTE), by the step they come before: what it says it is about to do
+    lines = {0: "I'll read the ledger first, then run the tests.", 2: "Tests pass; now I'm updating the ledger."}
     answer = WIDE if "wide" in ask.lower() else ANSWER.format(ask=(ask.splitlines() or ["your message"])[-1][:60])
     for c in chat["reply"].get("comment_ids", []):      # it answers the comments it was sent, as an instance does
         answer += f"\n\n### {c}\nDone: I reworded that passage."
     words = answer.split(" ")
-    activity, said = [], ""
+    activity, said, working = [], "", []
     heard = chat["reply"].get("interjections", 0)
     ticks = 60 if slow else 10
     for i in range(ticks):
         time.sleep(1.0)
         if relay.stopped:
             break
+        if i in lines:
+            working.append(lines[i])
+            activity.append(lines[i])
         if i < len(steps):
             activity.append(steps[i])
         if i >= 3:
@@ -1131,7 +1318,7 @@ def _run(web_chat, relay) -> None:
             chat = web_chat.load(cid)
             if not chat or chat.get("state") != "replying":   # gone (deleted, or its test's folder removed) or done
                 return
-            chat["reply"].update(activity=activity, answer=said)
+            chat["reply"].update(activity=activity, answer=said, said=working)
             heard = chat["reply"].get("interjections", 0)
             web_chat.save(chat)
     error = None if relay.stopped or "fail" not in ask.lower() else "CloudError: OpenRouter HTTP 502 (tools_ran=false)"
@@ -1377,20 +1564,22 @@ def seed(base: Path, web, web_chat, messages) -> None:
         "ada": {"state": "sleeping", "since": "until 18:30", "model": "qwen3.6-35b"}}, indent=1))
     # The Usage pane (usage.py): tundra on the cloud model, earlier on a Codex plan; ada's calls on the
     # Codex plan, and the plan's 5-hour and weekly windows as the runner saves them. Instances start on the cloud model.
+    # Rows say whom they served (Broker.usage_source); a few of ada's older ones say nothing (unattributed).
     from supervisor import cloudllm
     cloud = cloudllm.CLOUD_MODELS[0]
     with (base / "sup" / "cloud_usage.jsonl").open("a") as f:
-        for name, model, minutes, tokens_in, cached, out, usd in (
-                ("tundra", cloud, 30, 48_000, 40_000, 900, 0.0123), ("tundra", cloud, 90, 52_000, 44_000, 1_200, 0.0141),
-                ("tundra", cloud, 3 * 1440, 61_000, 50_000, 2_000, 0.0188),
-                ("tundra", "codex/gpt-6.2-sol", 9 * 1440, 70_000, 60_000, 400, None),
-                ("ada", "codex/gpt-6.2-sol", 20, 97_235, 48_384, 225, None),
-                ("ada", "codex/gpt-6.2-sol", 21, 0, 0, 0, None),               # a turn's parallel tool call
-                ("ada", "codex/gpt-6.2-sol", 2 * 1440, 54_057, 51_456, 257, None)):
+        for name, model, minutes, tokens_in, cached, out, usd, source in (
+                ("tundra", cloud, 30, 48_000, 40_000, 900, 0.0123, "conversation"),
+                ("tundra", cloud, 90, 52_000, 44_000, 1_200, 0.0141, "autonomous"),
+                ("tundra", cloud, 3 * 1440, 61_000, 50_000, 2_000, 0.0188, "autonomous"),
+                ("tundra", "codex/gpt-6.2-sol", 9 * 1440, 70_000, 60_000, 400, None, "conversation"),
+                ("ada", "codex/gpt-6.2-sol", 20, 97_235, 48_384, 225, None, "conversation"),
+                ("ada", "codex/gpt-6.2-sol", 21, 0, 0, 0, None, "conversation"),   # a turn's parallel tool call
+                ("ada", "codex/gpt-6.2-sol", 2 * 1440, 54_057, 51_456, 257, None, "autonomous")):
             f.write(json.dumps({"ts": ts(minutes), "instance": name, "model": model, "input_tokens": tokens_in,
                                 "output_tokens": out, "cached_input_tokens": cached, "usd": usd,
                                 "unpriced": usd is None, "seconds": 5.0, "stop_reason": "tool_calls",
-                                "error": None}) + "\n")
+                                "error": None, "source": source}) + "\n")
         # Thirty days of a busier history for ada, so the Usage pane's charts have a shape: a plan model most days,
         # a cheap cloud model on some, a third now and then, a few failures, quiet weekends.
         import random
@@ -1406,7 +1595,9 @@ def seed(base: Path, web, web_chat, messages) -> None:
                                     "usd": None if model.startswith("codex/") else round(prompt * 2e-7, 6),
                                     "unpriced": model.startswith("codex/"), "seconds": round(rng.uniform(2, 40), 1),
                                     "stop_reason": "tool_calls",
-                                    "error": "timeout" if rng.random() < 0.06 else None}) + "\n")
+                                    "error": "timeout" if rng.random() < 0.06 else None,
+                                    **({} if day > 25 else {"source": "conversation" if k % 3 == 0 else "autonomous"})})
+                        + "\n")
         for hour in range(1, 20, 2):
             f.write(json.dumps({"ts": ts(hour * 60 + 5), "instance": "ada", "model": "codex/gpt-6.2-sol",
                                 "input_tokens": 60_000 + hour * 1_000, "output_tokens": 400,
@@ -1560,6 +1751,8 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
               + (f"every scope but {', '.join(sorted(lacks))}" if lacks else "every scope") + ", a fake token)")
     elif what == "contact":
         _act_contact(base, " ".join(args) or "Morgan")
+    elif what == "contact-ended":
+        _act_contact_ended(" ".join(args) or "Robin")
     elif what == "meeting":                            # Listen finishing a meeting (or failing it), or a speaker proposal
         _act_meeting(base, args)
     elif what == "reminder":                           # an instance's reminder falling due now, notifying the operator
@@ -1579,7 +1772,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         print(f"approval {row['id']} is pending")
     else:
         raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, card, long, rich, "
-                         "meeting, reminder, approval, contact")
+                         "meeting, reminder, approval, contact, contact-ended")
 
 
 def _act_contact(base: Path, name: str) -> None:
@@ -1587,7 +1780,7 @@ def _act_contact(base: Path, name: str) -> None:
     from supervisor.contacts_wire import dump
 
     def connected(label, instance):
-        mailbox = "https://mailbox.example"
+        mailbox = CONTACTS_MAILBOX
         fields = contacts._fields({"name": label, "instance": instance})
         contact = contacts._new_contact({**fields, "topics": []}, "invited", mailbox)
         ident = contact["id"]
@@ -1631,6 +1824,23 @@ def _act_contact(base: Path, name: str) -> None:
                 db.execute("UPDATE messages SET state=?, why=? WHERE contact=? AND send_key=?",
                            (state, contacts_messages.FAILED if state == "failed" else None, ident, state))
     print(f"contact {ident}: {name}\ncontact {family}: {family_name}")
+
+
+def _act_contact_ended(name: str) -> None:
+    from supervisor import contacts, contacts_topics
+    from supervisor.contacts_wire import dump
+
+    fields = contacts._fields({"name": name, "instance": "tundra"})
+    topics = contacts_topics.initial("tundra", [{"name": "Business plan", "note": "The launch is planned for spring."}])
+    contact = contacts._new_contact({**fields, "topics": topics, "from": ""}, "invited", CONTACTS_MAILBOX)
+    ident = contact["id"]
+    with contacts._store() as data:
+        # A local expiry is enough to show the invitation as ended. The act has no remote channel to retire.
+        with contacts._link()._db() as link, link:
+            link.execute("INSERT INTO channels (handle, origin, side, state, pairing) VALUES (?, ?, 'a', 'pairing', ?)",
+                         (ident, CONTACTS_MAILBOX, dump({"expires": int(time.time()) - 3600})))
+        data["contacts"][ident] = contact
+    print(f"contact {ident}: {name}")
 
 
 def _act_meeting(base: Path, args: list[str]) -> None:

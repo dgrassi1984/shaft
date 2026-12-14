@@ -671,7 +671,7 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
                     raise ValueError("That feedback was already delivered.")
                 chat = web_chat.load(target["chat"]) if target["kind"] == "chat" else None
                 if chat and any(p["id"] == item["id"] for p in web_chat.pending_feedback(chat)):
-                    raise ValueError("That feedback is already waiting for your next message.")
+                    raise ValueError("That feedback is already queued for your next message.")
                 reason = form.get("reason", item["reason"])[:2000]
                 if reason != item["reason"]:
                     item = feedback.rate(name, login, target, item["thumb"], reason, reply["ts"], text)

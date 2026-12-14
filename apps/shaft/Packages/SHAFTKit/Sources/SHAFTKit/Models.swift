@@ -43,6 +43,8 @@ public struct InstancesResponse: Codable, Sendable, Equatable {
     public var approvals: ApprovalCounts? = nil
     /// The sidebar's Meetings marks; nil from a server before them.
     public var meetings: MeetingCounts? = nil
+    /// The Waiting for you row's counts; nil from a server before it.
+    public var waiting: WaitingCounts? = nil
 }
 
 /// An artifact (§10.9) or a document (§10.5.2) pinned to the sidebar: one list for every device, as the server keeps
@@ -515,6 +517,9 @@ public struct Reply: Codable, Sendable, Equatable {
     public var started: Date
     public var activity: [String]
     public var answer: String
+    /// What the instance said it is about to check or do, before its tools run, oldest first: shown while it works and
+    /// gone with the reply (its steps keep them). Nil from a server before working lines.
+    public var said: [String]? = nil
     var streamId: String? = nil
     var watchMids: [String]? = nil
 }

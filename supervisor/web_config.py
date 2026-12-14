@@ -195,6 +195,10 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if op == "off":
             return _ran([verb, name, "off"])
         alias, what = form.get("alias", "").strip(), form.get("what", "").strip()
+        if verb == "mail" and op in ("watch", "unwatch"):   # the labels its mail watch tells it about (core.mail_watch)
+            if not alias or (op == "watch" and not what) or what == "*" or form.get("all"):
+                raise Refused("mail watch needs an account and a label it reads (unwatch without one: every label)")
+            return _ran([verb, name, op, alias, *([what] if what else [])])
         if verb == "mail":   # the whole mailbox is the ticked box (all=1), the reserved label "*" (supervisor/mail.ALL)
             if form.get("all", "") not in ("", "1") or what == "*":
                 raise Refused("mail: the whole mailbox is the ticked box, not a label")
@@ -529,6 +533,33 @@ def _usage_breakdown(p: dict, buckets: list[dict], slots: dict) -> Html:
         Html('<p class="dim">No model usage in this period.</p>'))
 
 
+SOURCE_NAMES = {"conversation": ("Conversations", "usage-src-conversation"),
+                "autonomous": ("Autonomous runs", "usage-src-autonomous"),
+                "unattributed": ("Not attributed", "usage-other")}
+
+
+def _usage_sources(p: dict) -> Html:
+    """The period split by whom the calls served (usage.py: sources), drawn as the by-model rows are."""
+    sources = p.get("sources") or []
+    total = _usage_tokens(p)
+    parts = []
+    for s in sources:
+        name, color = SOURCE_NAMES[s["source"]]
+        count = _usage_tokens(s)
+        parts.append(h('<li><div class="usage-model-name"><svg width="10" height="10" aria-hidden="true">'
+                       '<rect class="{c}" width="10" height="10" rx="2"/></svg><b>{name}</b></div>'
+                       '{bar}<span class="dim">{calls} calls · {tokens} tokens · {cache} · {cost}</span></li>',
+                       c=color, name=name, bar=_usage_bar(100 * count / total if total else 0, color),
+                       calls=f"{s['calls']:,}", tokens=usage.tokens(count),
+                       cache=f"{_pct(_usage_cache(s))} cached", cost=usage.cost(s)))
+    if not parts:
+        return Html('<p class="dim">No model usage in this period.</p>')
+    note = (Html('<p class="dim usage-source-note">Not attributed: calls from before SHAFT recorded whom they served, '
+                 'made when no run was recorded or while a conversation and a run overlapped.</p>')
+            if any(s["source"] == "unattributed" for s in sources) else Html(""))
+    return h('<ul class="usage-models">{rows}</ul>{note}', rows=join(parts), note=note)
+
+
 def _nice_ceiling(top: float) -> int:
     """The axis top: the smallest of 2, 4, 5, 10 × 10^k at or over `top`, so its half is a round label too."""
     if top <= 2:
@@ -652,7 +683,7 @@ def usage_panel(u: dict) -> Html:
     uid = f"usage-{_secrets.token_hex(6)}"
     period_inputs, period_labels = _usage_radios(uid, "period", _USAGE_PERIODS, "week")
     metric_inputs, metric_labels = _usage_radios(uid, "metric", _USAGE_METRICS, "tokens")
-    kpis, charts, breakdowns = [], [], []
+    kpis, charts, breakdowns, by_source = [], [], [], []
     for (period, label), p, series in zip(_USAGE_PERIODS, u["periods"], (u["hourly"], daily[-7:], daily)):
         kpis.append(h('<dl class="usage-kpis usage-show-{p}">{tiles}</dl>', p=period, tiles=_usage_kpis(p)))
         charts.append(h('<div class="usage-charts usage-show-{p}">{charts}</div>', p=period, charts=join(
@@ -661,6 +692,8 @@ def usage_panel(u: dict) -> Html:
             for metric, title in _USAGE_METRICS)))
         breakdowns.append(h('<div class="usage-breakdown usage-show-{p}">{rows}</div>', p=period,
                             rows=_usage_breakdown(p, daily[-p["days"]:], slots)))
+        by_source.append(h('<div class="usage-breakdown usage-show-{p}">{rows}</div>', p=period,
+                           rows=_usage_sources(p)))
     unreadable = (h('<p class="warn">Unreadable ledger rows omitted: {n}.</p>', n=f"{u['unreadable_rows']:,}")
                   if u.get("unreadable_rows") else Html(""))
     return h('<div class="usage-panel"><p class="dim">Model now: <b>{model}</b></p>'
@@ -668,11 +701,11 @@ def usage_panel(u: dict) -> Html:
              '<div class="usage-dashboard">{period_inputs}<header class="usage-heading"><h3>Usage</h3>'
              '<div class="usage-tabs" role="group" aria-label="Period">{period_labels}</div></header>{kpis}'
              '{metric_inputs}<div class="usage-chart-card"><div class="usage-tabs" role="group" aria-label="Metric">'
-             '{metric_labels}</div>{charts}</div><h3>By model</h3>{breakdowns}</div>'
+             '{metric_labels}</div>{charts}</div><h3>By source</h3>{by_source}<h3>By model</h3>{breakdowns}</div>'
              '<footer class="usage-notes">{unreadable}<p class="dim">This instance’s own calls through the broker.'
              '</p></footer></div>', model=u.get("model") or "not set", plans=plans, period_inputs=period_inputs, period_labels=period_labels,
              metric_inputs=metric_inputs, metric_labels=metric_labels, kpis=join(kpis), charts=join(charts),
-             breakdowns=join(breakdowns), unreadable=unreadable)
+             breakdowns=join(breakdowns), by_source=join(by_source), unreadable=unreadable)
 
 
 _GOOGLE_GRANTS = {"mail": "Mail", "calendar": "Calendar", "gdrive": "Drive",
@@ -753,11 +786,35 @@ def _scoped_access(n: str, kind: str, items: list[dict], account_field: Html) ->
     return _grant_list(rows) + grant
 
 
+def _mail_watch_access(n: str, alias: str, a: dict, account_field: Html) -> Html:
+    """The labels the mail watch tells it about on this account: every label it reads, or those chosen here."""
+    chosen = [w["label"] for w in a.get("mail_watch", []) if w["account"] == alias]
+    rows = [h('<li>{label} {b}</li>', label=label,
+              b=button("mail", "Stop watching", f"Stop telling {n} about new mail under {alias}/{label}?" + (
+                  f" It is the last one chosen: {n} will be told about every label it reads on {alias} again."
+                  if len(chosen) == 1 else ""),
+                       {"name": n, "op": "unwatch", "alias": alias, "what": label}, cls="small")) for label in chosen]
+    every = button("mail", "Watch every label", f"Tell {n} about new mail under every label it reads on {alias}?",
+                   {"name": n, "op": "unwatch", "alias": alias}, cls="small") if chosen else Html("")
+    add = h('<form class="act" data-post="/action/mail"{a}><input type="hidden" name="name" value="{n}">'
+            '<input type="hidden" name="op" value="watch">{account}<input name="what" placeholder="label" '
+            'aria-label="label to watch" required><button type="submit" class="small">Watch</button></form>',
+            n=n, account=account_field, a=post_attrs("Access", actions.RUN_NOW_S))
+    said = (h('<p class="dim">Watch (WATCH_MAIL): new mail under these labels only.</p>') if chosen else
+            h('<p class="dim">Watch (WATCH_MAIL): new mail under every label it reads. Name labels to watch only '
+              'those.</p>'))
+    return join([said, _grant_list(rows) if chosen else Html(""), every, add])
+
+
 def _google_grant_block(n: str, a: dict, kind: str, alias: str) -> Html:
     items = _account_grants(alias, a, kind)
     account_field = h('<input type="hidden" name="alias" value="{alias}">', alias=alias)
     block_id, title = f"access-{kind}-{alias}", _GOOGLE_GRANTS[kind]
-    if kind in ("mail", "calendar"):
+    if kind == "mail":
+        return _grant_block(block_id, title, _scoped_access(n, kind, items, account_field)
+                            + _mail_watch_access(n, alias, a, account_field) if items else
+                            _scoped_access(n, kind, items, account_field))
+    if kind == "calendar":
         return _grant_block(block_id, title, _scoped_access(n, kind, items, account_field))
     if kind == "gdrive":
         rows = [h('<li>{alias} ({reach}) {b}</li>', alias=g["account"], reach=g["reach"],
@@ -1124,7 +1181,7 @@ def access(name: str) -> dict:
     from . import battery, cloudllm, google, jobs
     from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
-                       mail_grants, read_secrets, meetings_grants, shared_folders)
+                       mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders)
     from . import channel, tailnet
     cap = cloudllm.daily_cap(name)
     now, why = channel.route(name)
@@ -1134,7 +1191,7 @@ def access(name: str) -> dict:
             "cloud_cap_own": cap != cloudllm.DAILY_USD, "spent_today": cloudllm.spent_today(name),
             "jobs_off": jobs.jobs_off(name), "jobs_text": jobs.describe(name),
             "shared": [{"label": label, "path": str(p)} for label, p in shared_folders(name).items()],
-            "mail": mail_grants(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
+            "mail": mail_grants(name), "mail_watch": mail_watch(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),

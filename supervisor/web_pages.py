@@ -283,7 +283,7 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
         instance_state = live.get(n, {}).get("state", "idle")
         cls = state_class(instance_state)
         mark = icon("sleep", 13) if cls == "sleep" else icon("pause", 13) if cls == "paused" else Html("")
-        if instance_state == "in a conversation (waiting for you)":
+        if instance_state == "in conversation":
             cls, mark = "waiting", icon("clock", 12)
         dot = (reply_dot if state else
                h('<span class="dot st-{cls}" title="{state}" aria-hidden="true">{mark}</span>',
@@ -398,6 +398,7 @@ def _heartbeat_plan(plan: dict, now: float) -> tuple[Html, str]:
 
 
 def heartbeat_rows(rows: list[dict]) -> Html:
+    from . import heartbeat
     from .heartbeat import tokens
     today = datetime.now().date()
     now = time.time()
@@ -433,6 +434,8 @@ def heartbeat_rows(rows: list[dict]) -> Html:
         cached = (h('<p class="dim">Read includes cached tokens ({percent}% in 24 h).</p>',
                     percent=round(100 * daily["cached_tokens"] / daily["input_tokens"]))
                   if daily["input_tokens"] else "")
+        split = heartbeat.source_line(daily)
+        cached = join((cached, h('<p class="dim heartbeat-sources">{line}</p>', line=split) if split else ""))
         plan = ""
         if row.get("plan"):
             plan, plan_label = _heartbeat_plan(row["plan"], now)

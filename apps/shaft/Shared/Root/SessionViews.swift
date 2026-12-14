@@ -398,7 +398,10 @@ struct InstancesList: View {
     var settings: () -> Void
     var meetings: (() -> Void)? = nil
     var approvals: (() -> Void)? = nil
+    /// Open Waiting for you; the row shows when the server lists what the instances wait on the operator for.
+    var waiting: (() -> Void)? = nil
     var contacts: (() -> Void)? = nil
+    var calendar: (() -> Void)? = nil
     /// Open Reminders; the row shows only when an instance may set reminders or one is active.
     var reminders: (() -> Void)? = nil
     /// What the detail pane shows: a chat, Meetings or Reminders. Meetings and Reminders are destinations as a chat
@@ -429,6 +432,13 @@ struct InstancesList: View {
 
     var body: some View {
         List(selection: $selection) {
+            if let waiting, store.waiting != nil {
+                WaitingRow(counts: store.waiting, open: waiting)
+                    .listRowInsets(SidebarMetrics.rowInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowFill(selected: place == .waiting))
+                    .accessibilityAddTraits(place == .waiting ? .isSelected : [])
+            }
             if let approvals, place == .approvals || (store.approvals?.pending ?? 0) > 0 {
                 ApprovalsRow(pending: store.approvals?.pending ?? 0, open: approvals)
                     .listRowInsets(SidebarMetrics.rowInsets)
@@ -442,6 +452,13 @@ struct InstancesList: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .contacts))
                     .accessibilityAddTraits(place == .contacts ? .isSelected : [])
+            }
+            if let calendar {
+                CalendarRow(open: calendar)
+                    .listRowInsets(SidebarMetrics.rowInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowFill(selected: place == .calendar))
+                    .accessibilityAddTraits(place == .calendar ? .isSelected : [])
             }
             if let reminders, let counts = store.reminders, counts.shown {
                 RemindersRow(counts: counts, open: reminders)

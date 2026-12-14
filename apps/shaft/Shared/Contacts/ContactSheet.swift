@@ -43,7 +43,15 @@ struct ContactSheet: View {
                 }
             }
         }
-        .sheetFrame(minWidth: 360, minHeight: 380)
+        .sheetFrame(minWidth: isDetail ? 480 : 360, minHeight: isDetail ? 600 : 380)
+    }
+
+    /// A contact's details hold its pairing, topics, replies and settings: room for them on the Mac.
+    private var isDetail: Bool {
+        if case .invite = route { return false }
+        if case .paste = route { return false }
+        if case .accept = route { return false }
+        return true
     }
 
     private var dismissLabel: LocalizedStringKey {

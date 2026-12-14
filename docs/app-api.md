@@ -218,6 +218,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `sidebar_pins` | list | artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first: `{"kind": "artifact", "instance", "slug", "title", "version"}` or `{"kind": "document", "instance", "path", "title"}` (`title`: the file name); only those of listed instances that exist now (absent from a server before document pins: read `pins` then) |
   | `pins` | list | the artifacts of `sidebar_pins` alone, `{"instance", "slug", "title", "version"}`, for apps before document pins (absent from a server before pins) |
   | `approvals` | object | `{pending, by_instance}`. Counts proposals awaiting a decision before expiry. `by_instance` maps instance names to nonzero pending counts. Reading the counts does not lock or change the approval journal. |
+  | `waiting` | object | `{count, by_instance}` from [Waiting for you](#241-waiting-for-you), including individually paused instances. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
 
@@ -226,7 +227,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | Field | Type | |
   |---|---|---|
   | `name` | str | |
-  | `state` | str | what it is doing, as the web header says it: `"idle"`, `"in a cycle"`, `"sleeping"`, `"paused by you"`, `"in a conversation (waiting for you)"`, … `"?"` when unknown |
+  | `state` | str | what it is doing, as the web header says it: `"idle"`, `"in a cycle"`, `"sleeping"`, `"paused by you"`, `"in conversation"`, … `"?"` when unknown |
   | `since` | str | display text for how long (`dashboard.instance_state`), `""` when none |
   | `busy_note` | str or null | what a message does now, when it is busy and not replying ("If you write now, example pauses the cycle to answer you, then picks it back up."); null when idle or replying |
   | `model` | str | its model, as the header's facts show it |
@@ -273,7 +274,7 @@ Each row contains these fields:
 | `last_cycle` | End of the newest live cycle, as a timestamp (§1.6), or null |
 | `cycles_24h` | Number of live cycles that ended in the last 24 hours |
 | `interval_s` | Median gap in seconds between consecutive starts of those cycles, rounded to the nearest second. Uses the end timestamp when the start is unavailable. Null with fewer than two cycles. |
-| `windows` | Three rows with `hours` of 1, 24 and 168 and integer `input_tokens`, `cached_tokens` and `output_tokens`. The windows roll at local minute precision. Input counts the whole prompt, including cached tokens. |
+| `windows` | Three rows with `hours` of 1, 24 and 168 and integer `input_tokens`, `cached_tokens` and `output_tokens`. The windows roll at local minute precision. Input counts the whole prompt, including cached tokens. Each row also has `sources`: the same three counts per source (`conversation`, `autonomous`, `unattributed`, in that order, as in §15.3), leaving out a source with nothing. |
 | `hourly` | 24 rows with `hour` (`YYYY-MM-DDTHH`, local time), `input_tokens` and `output_tokens`. Oldest first, ending at the current local hour. |
 | `plan` | The latest allowance for the instance's Codex or Claude Code model plan, or null. |
 
@@ -486,9 +487,9 @@ app shows "Chat with <n>".
 ### 4.3 Revisions
 
 - `version` hashes (SHA-256, first 16 hex) the canonical JSON (sorted keys) of the whole feed model without
-  `reply.activity` and `reply.answer`, over every turn whatever the window. It moves with anything the feed shows: a
+  `reply.activity`, `reply.answer` and `reply.said`, over every turn whatever the window. It moves with anything the feed shows: a
   turn, a sent or Next-cycle message (and its `read`), a rating, a queued message, the reply starting or ending.
-- `live` hashes `reply.activity` and `reply.answer`; `""` when no reply runs.
+- `live` hashes `reply.activity`, `reply.answer` and `reply.said`; `""` when no reply runs.
 - The HTML's ETags cannot stand in for either: they hash rendered bytes and leave the activity to
   `/fragment/chat/<n>/live`.
 
@@ -635,6 +636,7 @@ the last one (what came before is `earlier`).
 | `started` | timestamp | version | "replying since 14:05", and the clock |
 | `activity` | list of str | live | what it has done so far, oldest first; the last line is what it is doing now |
 | `answer` | str | live | the answer so far, Markdown, as it streams; `""` before the first word (show the typing dots) |
+| `said` | list of str | live | its working lines, oldest first, at most 20: what it said it is about to check or do before its tools ran, in its own words. Shown above the status line while it runs; the finished reply keeps them among its `activity` |
 
 The reply's Stop is `POST /app/v1/chat/<n>/stop` (§7.2), offered when `can_stop`. When the reply ends, the answer
 becomes an `assistant` item and `version` moves. For Watch turns, the running reply can include
@@ -1132,7 +1134,7 @@ See [Reply feedback](web-and-api.md#reply-feedback).
   new reason), null after `clear`. For a cycle target the answer also has `rating`: its rating as it now stands (§16.2),
   null after `clear`. A chat's or a message's comes with the feed.
 - **Errors:** `400 bad_request`; `409 refused` ("That rating is no longer current for this instance.", "That feedback
-  was already delivered.", "That feedback is already waiting for your next message.", "Only an assistant reply can be
+  was already delivered.", "That feedback is already queued for your next message.", "Only an assistant reply can be
   rated.", "That cycle does not belong to this instance.").
 
 ```json
@@ -1733,20 +1735,33 @@ the app confirms an actual restart by polling for a changed PID. A tracked `drai
 Only `api` and `scheduler` have individual restart routes. Other service names, including `web`, `telegram`, `model` and
 `embed`, give `404 not_found`. Only the scheduler has a cancel route. Restart and cancel bodies may be empty.
 
-`GET /server/restart` returns `{"pid": int, "state": str, "at": str or null, "error": str or null, "stale": [str]}`.
+`GET /server/restart` returns `{"pid": int, "state": str, "at": str or null, "error": str or null, "stale": [str]}`,
+and with `?open=1` also `"open": {"conversations": int, "replying": [str], "cycles": [str]}`.
 `pid` is the web process answering the request. `state` is `idle` before the first restart, `running`, `done`, or
 `failed`. `at` is the accepted restart's start time (§1.6), or null when idle. `error` gives the reason when the
 restart failed and is null otherwise. `stale` lists the running services among `api`, `telegram`, `scheduler`, and
-`web` whose code changed on disk since they started (`version.service`).
+`web` whose code changed on disk since they started (`version.service`). `open` is what a forced restart would
+interrupt now (`server_restart.open_work`): the instances' open conversations counted (`runner.open_conversations`),
+the instances replying, and the scheduler's runs as the scheduler guard sees them (`panel.scheduled_runs`: cycles,
+sleeps, batteries, trial workers; one that cannot be read is named `unknown: …`). Anything else the scheduler runs ends
+too. A server that answers `?open=1` without `open` has no force.
 
-`POST /server/restart` accepts an empty body and starts `shaft restart --json` in its own session. The response has
-the same fields as GET, with state `running`. The command requests a scheduler drain and restarts the running API,
-Telegram, and web services in that order. The app polls GET until the state is `done` and the PID differs from the
-POST's PID, or until it reads `failed`. A restart process that died before recording an outcome reads as `failed`.
+`POST /server/restart` accepts an empty body, or `{"force": bool}`, and starts `shaft restart --json` (`--force` when
+forced) in its own session. The response has the same fields as GET but `open`, with state `running`. The command
+requests a scheduler drain and restarts the running API, Telegram, and web services in that order. The app polls GET
+until the state is `done` and the PID differs from the POST's PID, or until it reads `failed`. A restart process that
+died before recording an outcome reads as `failed`.
 
 The POST returns `409 busy` while an instance is replying and names the instance in the message. An open conversation
 between replies can stay open. It returns `409 restarting` while a server restart or deploy holds the shared lock,
-and `409 refused` for other refusals. There is no force option.
+and `409 refused` for other refusals.
+
+Forced (the apps' Restart Now, asked first with `open` counted), nothing is waited for: a pending scheduler drain is
+withdrawn (its record marked `cancelled`) and the scheduler restarted at once with `launchctl kickstart -k` (its runs
+end unfinished, as a forced scheduler restart does; one that already drained and is relaunching itself is only waited
+for), then the API even while an instance is replying, then Telegram and web. The restart barrier
+still holds new conversations until the services are replaced, `409 restarting` still applies, and the log names what
+was cut (`actions.log_forced`). A non-boolean `force` is `400 bad_request`.
 
 ### 15.3 Usage
 
@@ -1756,9 +1771,9 @@ It is read-only and is not a setting: the Model pane reads it when it opens.
 | Field | Value |
 |---|---|
 | `instance`, `model` | str: the instance and its `LLM_MODEL` now |
-| `periods` | list, in this order: `today`, `7 days`, `30 days` (each counting today). Each has `label`, `days`, `since` (a date, `YYYY-MM-DD`), `calls`, `errors`, `input_tokens`, `cached_tokens`, `output_tokens`, `usd`, `priced_calls`, `plan_calls` (on a subscription plan: no charge per call), `unpriced_calls` (no price at all, e.g. self-hosted), `api_equivalent_usd`, `api_equivalent_calls`, `seconds`, `timed_calls`, and `models`: the same counts per model, busiest first, only when the period saw more than one model (else `[]`) |
-| `daily` | 30 entries, oldest first, ending on today's local date. Each has `date` (`YYYY-MM-DD`), the same counts as a period, and `models` with every model that has a row in the bucket. Empty buckets have zero counts and `models: []`. |
-| `hourly` | 24 entries, oldest first, ending at the current local hour. Same counts and models as `daily`, with `hour` (`YYYY-MM-DDTHH`) in place of `date`. |
+| `periods` | list, in this order: `today`, `7 days`, `30 days` (each counting today). Each has `label`, `days`, `since` (a date, `YYYY-MM-DD`), `calls`, `errors`, `input_tokens`, `cached_tokens`, `output_tokens`, `usd`, `priced_calls`, `plan_calls` (on a subscription plan: no charge per call), `unpriced_calls` (no price at all, e.g. self-hosted), `api_equivalent_usd`, `api_equivalent_calls`, `seconds`, `timed_calls`, and `models`: the same counts per model, busiest first, only when the period saw more than one model (else `[]`), and `sources`: the same counts per source, below |
+| `daily` | 30 entries, oldest first, ending on today's local date. Each has `date` (`YYYY-MM-DD`), the same counts as a period, `models` with every model that has a row in the bucket, and `sources`. Empty buckets have zero counts, `models: []` and `sources: []`. |
+| `hourly` | 24 entries, oldest first, ending at the current local hour. Same counts, models and sources as `daily`, with `hour` (`YYYY-MM-DDTHH`) in place of `date`. |
 | `allowance` | null when the provider reports nothing (the Claude API, self-hosted and local models); else an object, below |
 | `allowances` | list: `allowance` first when there is one (with `backend` and `in_use: true`), then every other offered plan that reports an allowance (Codex, Claude Code), each with `backend` and `in_use: false`, so the operator can weigh a switch of backend |
 | `cap` | `{"daily_usd": float, "spent_today_usd": float}`, the instance's daily cloud cap; when the ledger cannot be read, `spent_today_usd` is null and `error` says why |
@@ -1773,6 +1788,12 @@ and Antigravity plans' `api_equivalent_usd` is what the same tokens would cost o
 Models are ordered by input plus output tokens. `seconds` sums model time for counted calls with a numeric
 ledger duration, rounded to three decimal places. `timed_calls` counts those calls. Divide `seconds` by
 `timed_calls` for average latency when `timed_calls` is nonzero.
+
+`sources` splits the counts by whom the calls served, always in this order and leaving out a source with nothing:
+`conversation` (replies to the operator: app and web chat, voice, a terminal talk), `autonomous` (the instance's own
+runs: cycles, sleep, write-ups) and `unattributed`. The broker writes the source on every row. A row from before rows
+carried it takes the kind of the instance's run going on at its time (`served/<n>.runs.jsonl`); a row that no run
+covers, or that a conversation and an autonomous run covered at once, is `unattributed`.
 
 `allowance.kind` is `plan` or `credit`, with `provider` (a label). A plan has `windows`, shortest first, each
 `{"name": "5 hours" | "week" | …, "window_mins": int or null, "used_percent": number, "resets_at": epoch seconds or
@@ -2182,6 +2203,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `web_search` | bool | `SCRAPEBADGER_API_KEY` is set |
 | `telegram` | bool | it has a Telegram bot |
 | `mail` | [{`account`, `label`, `all`: bool, `draft`: bool}] | Gmail labels; `all`: the whole mailbox (its `label` is `*`); `draft`: it may leave drafts there |
+| `mail_watch` | [{`account`, `label`}] | labels chosen for the mail watch (`WATCH_MAIL`): an account listed is watched under these alone, one not listed under every label it reads |
 | `calendar` | [{`account`, `calendar`, `name`, `write`: bool}] | calendars by id, with their title when granted |
 | `drive` | [{`account`, `reach`}] | `reach` `own` or `all` |
 | `chat` | [{`account`}] | Google Chat accounts |
@@ -2209,6 +2231,7 @@ object:
 | `folder` | `what` (grant: a path; revoke: a path or a label, optional) | `share <n> <what>` adds one; revoke: `share <n> off <what>` removes that one, without `what` every one |
 | `browser` | | `browser install` (only when none is installed, held up to 15 minutes), then `tools <n> on run` when `run` is off. Revoke is `409 refused`: the browser is shared, and switching `run` off would also stop the instance running its own code |
 | `mail` | `alias`, `what` (label) or `all` (`true`: the whole mailbox), `writable` | `mail <n> grant|revoke <alias> <what>` (`all`: the label `*`); `writable`: `grant-draft`/`revoke-draft` (revoking the draft keeps the read) |
+| `mail_watch` | `alias`, `what` (a label it reads; revoke: optional) | `mail <n> watch <alias> <what>` for grant, `mail <n> unwatch <alias> [<what>]` for revoke (without `what`: every label it reads is watched again); `what: "*"` or a grant without `what`: `400 bad_request`; a label it cannot read: `409 refused` |
 | `calendar` | `alias`, `what` (`primary`, a title or an id), `writable` | `calendar <n> grant|revoke <alias> <what>`; a writable grant first resolves `what` to the calendar's id once (`calendar.grant_id`; unresolvable: `409 refused`, nothing granted), then runs `grant` and `grant-write` with that id, so a concurrent grant on the same account never receives this request's write; `writable` revoke: `revoke-write` |
 | `drive` | `alias`, `all` | `gdrive <n> grant <alias> [--all]` / `revoke <alias>` |
 | `chat` | `alias` | `gchat <n> grant|revoke <alias>` |
@@ -2230,6 +2253,8 @@ if the path is no longer in the grants. Use the label as `shared/<label>/`.
 
 For mail, send `what` for one label or `all: true` for the whole mailbox. The whole-mailbox row returns
 `label: "*"` and `all: true`. Sending `what: "*"` or combining `what` with `all: true` returns `400 bad_request`.
+`mail_watch` lists `{account, label}` the operator chose for the mail watch: an account with rows there is watched under
+those labels alone (each while the instance can read it), one without under every label it reads.
 
 `alias` is a Google account alias (`[a-z][a-z0-9-]{0,30}`); `all` and `writable` are booleans. A field another grant
 takes, or a missing one: `400 bad_request`. Web search and Telegram have no grant here: their key and token go
@@ -2633,6 +2658,36 @@ Send `{}` with action `approve`, `decline`, or `overreach`. Returns `200 {approv
 including state `failed` if submission to Google fails. An already decided or expired proposal returns
 `409 refused`. An unknown ID returns `404 not_found`. The app displays the error message from the response.
 
+### 24.1 Waiting for you
+
+#### `GET /app/v1/waiting`
+
+Returns an ETagged `{items, count, by_instance}` object. It includes listed and individually paused
+instances, plus due reminders that have no instance. Items appear in this order.
+
+1. Pending calendar approvals before expiry.
+2. Unread questions with no recorded answer.
+3. Active reminders at or past their fire time.
+4. Contacts with messages waiting, using the same waiting count as §25.
+
+Within each kind, items appear oldest first, with unknown times last. `count` is the number of items.
+`by_instance` maps instance names to their nonzero counts. A reminder without an instance contributes only
+to `count`.
+
+| Item field | Type | Meaning |
+|---|---|---|
+| `kind` | str | `approval`, `question`, `reminder`, or `contact` |
+| `id` | str | Unique within the kind. A question uses its feed key. |
+| `instance` | str or null | The associated instance, if any. |
+| `title` | str | One line, up to 120 characters plus an ellipsis when cut. |
+| `detail` | str or null | The proposed event time, the reminder body's first line, or the number of messages waiting for a contact, when available. |
+| `at` | timestamp or null | When the item started waiting, or the contact's latest message time. |
+| `until` | timestamp or null | The approval expiry, if any. |
+| `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. |
+| `key` | str or null | The feed item key for a question. |
+
+Timestamps use §1.6.
+
 ## 25. Contacts
 
 A contact links one instance of this operator with one instance of another operator, on another Mac, through an
@@ -2687,6 +2742,7 @@ with a sentence to show; a mailbox that cannot be reached is `502 mailbox`.
 | `<id>/edit` | `{name?, instance?, level?}` | changing the instance removes all documents and their shared copies and switches off each topic that had documents |
 | `<id>/block`, `<id>/unblock` | none | only an active contact can be blocked |
 | `<id>/remove` | none | ends the channel on the mailbox and forgets the contact; an unreachable mailbox is retried in the background |
+| `<id>/reinvite` | `{from?}` | invites an ended contact again with the same name, instance and topics, including shared copies and topic switches. `from` is at most 60 characters and defaults to the old introduction. Returns the new `approve` row and removes the old contact after the invitation exists. |
 
 While a contact is `invited`, `joining`, `compare` or `waiting`, the app reads `GET /contacts` every 3 seconds with its
 screen open. Such a read makes the server look at the mailbox in the background, at most every 3 seconds per contact.
@@ -2834,6 +2890,39 @@ of that window, SHAFT and the never apps left out). `never` lists bundle ids the
 the answer's `bundle` against it again. Errors are `no-permission`, `locked`, `never`, `no-window` and `failed`. The
 request goes to the Mac the operator used last, as each Mac said on its latest work call (`now − idle` when the call
 arrived; a call waits up to 25 seconds, so after a switch between two Macs the first look can still go to the other).
+
+## 28. Calendar
+
+The apps' Calendar section: the operator's own Google calendars as one agenda, each event tied to a thread of the
+instance selected in the sidebar (`supervisor/calendar_view.py`). Every calendar of every signed-in account that
+Google Calendar shows the operator (selected in its list) is read, the primary one always; no calendar grant is needed,
+since the operator is reading their own calendar. An instance learns of an event only when the operator opens or
+prepares its thread here.
+
+| Route under `/app/v1` | Request | Response |
+|---|---|---|
+| `GET /calendar/<n>` | Query `from`, `to` (dates, `to` included; default today and the 13 days after; at most 62 days) and `fresh=1` to skip the one-minute cache. | `{from, to, accounts, events, proposals, problems}` |
+| `POST /calendar/<n>/thread` | `{account, calendar_id, event_id, prepare}` | `{thread_id, title, opened, prepared}` |
+| `POST /calendar/<n>/mute` | `{account, calendar_id, event_id, muted}` | `{muted}` |
+
+`events` are by start, one per event `key` (the event threads' key, §20.7: one invitation on two calendars or two
+accounts is listed once). Each has `key`, `title`, `start` and `end` (an ISO date-time in the server's zone, or for an
+all-day event (`all_day: true`) a date, the end excluded as Google gives it), `account`, `calendar_id`, `calendar` (its
+title), `color` (the calendar's, or null), `event_id`, `location` (or null), `people` (the others invited, at most 20),
+`response` (`accepted`, `declined`, `maybe`, `not answered`, or null when the operator is not invited), `join_url`
+(as in §20.7), `recurring`, `muted` (its series opens no event thread for this instance), `thread_id` (this
+instance's open thread for the event, or null: a quiet thread nobody wrote in counts as none) and `meeting_id` (the
+latest recording Listen tied to the event, or null). `proposals` are the instances' pending calendar changes whose new
+start falls in the window (`id`, `instance`, `headline`, `title`, `start`, `end`, `all_day`, `calendar`), decided with
+§24. `problems` lists `{account, message, fix?}` for each account or calendar that could not be read; the rest is still
+listed. `accounts` is the number of signed-in Google accounts (0: nothing to show until one signs in).
+
+`thread` returns the event's open thread of instance `n`, or opens one and records it in the instance's event-thread
+state as the pass does (so the pass never opens a second one), with a note giving the instance the event and asking
+nothing. `prepare: true` asks the instance to prepare a brief in that thread now. A calendar the instance is not
+granted is described in the note itself, since the instance cannot read it. `mute` applies to a recurring event's
+series only (a single event is `400 bad_request`); the threads already open stay. An event or calendar no longer
+there is `404 not_found`; an account that cannot be read is `409 refused` with its `fix`.
 
 ## Appendix A. Implementation notes
 

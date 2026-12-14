@@ -1322,11 +1322,13 @@ class Broker:
                 if self.path != "/tools/record":
                     broker.begun = True
                 broker._observe_ledger()   # before serving: a row written by the step that led here is copied (#21)
-                from . import ledger
+                from . import cloudllm, ledger
                 token = ledger.charges.set(broker._project_charges)
+                source = cloudllm.usage_source.set(broker.usage_source())
                 try:
                     return self._post()
                 finally:
+                    cloudllm.usage_source.reset(source)
                     ledger.charges.reset(token)
 
             def _post(self):
@@ -1394,7 +1396,8 @@ class Broker:
                                     if broker.channel is None:
                                         broker.channel = planchannel.channel_for(original, broker.name, broker.usage_name, broker._log)
                                         # A reply to the operator (app/web chat or a terminal talk) may use the weekly reserve; nothing else may.
-                                        broker.channel.replies_to_operator = bool(broker.talk_id) or broker.run_kind in ("talk", "api")
+                                        broker.channel.source = broker.usage_source()
+                                        broker.channel.replies_to_operator = broker.channel.source == "conversation"
                                     channel = broker.channel   # this request's, whatever a concurrent retry does
                                 if body.get("stream"):
                                     def channel_lines(channel=channel):
@@ -1811,6 +1814,15 @@ class Broker:
         except Exception as e:
             self._quiet_log(f"{self.name}: arguments of {tool} not fingerprinted: {type(e).__name__}: {e}")
             return None
+
+    def usage_source(self) -> str | None:
+        """Whom this run's model calls serve, as its cloud_usage rows say it (usage.py splits the Usage pane by it):
+        "conversation" for a reply to the operator (app/web chat, voice, a terminal talk), "autonomous" for the
+        instance's own runs (cycles, sleep, write-ups, a scheduled job's `decide`); None for a broker that is no run
+        of the instance's."""
+        if self.talk_id or self.run_kind in ("talk", "api"):
+            return "conversation"
+        return "autonomous" if self.run_kind or not self.model_allowed else None
 
     def _keeps_record(self) -> bool:
         """The served record (served.py) is the instance's real runs only: never a trial replay's."""

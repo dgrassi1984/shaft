@@ -156,6 +156,8 @@ class BrokerTest(Case):
                 self.b.channel, self.b.talk_id, self.b.run_kind = None, talk_id, kind
                 self.call()
                 self.assertIs(self.channel.replies_to_operator, expected)
+                # The same test says whom its usage rows served (the Usage pane's conversation/autonomous split).
+                self.assertEqual(self.channel.source, "conversation" if expected else "autonomous")
 
     def test_lazy_one_channel_success_and_close_before_shutdown(self):
         self.assertIsNone(self.b.channel)

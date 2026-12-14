@@ -635,6 +635,81 @@ def _planned(name: str, detail: str) -> None:
             log(f"telegram: could not announce {name}'s reply plan: {e}")
 
 
+class Interim:
+    """The lines an instance writes before its tools run (api.INTERIM_NOTE), shown while it works: one quiet message
+    (no notification), in italics, edited as each line comes, and deleted once the reply ended, CLOSE_AFTER_S later so
+    the answer — a message of its own, sent by the bot's worker — is there first. The Bot API calls run on a thread
+    of their own, in order: the API's reply never waits on Telegram, and a failed call only costs these lines.
+    Closed, it sends and edits nothing more (lines still queued are dropped: never a working line after the answer).
+    It writes only to the account paired when it began, and only while that account is still the paired one."""
+    CLOSE_AFTER_S = 3.0
+    DELETE_TRIES = 3               # a delete Telegram failed is tried again, RETRY_S apart
+    RETRY_S = 2.0
+    KEEP = 4                       # the newest lines shown, each cut at LINE characters
+    LINE = 300
+
+    def __init__(self, name: str):
+        import queue
+        self.name, self.lines, self.mid, self.closed = name, [], None, threading.Event()
+        try:
+            self.owner, self.token = paired_id(), tokens().get(name)
+        except (OSError, ValueError) as e:
+            log(f"telegram: {name}'s working lines not shown: {e}")
+            self.owner, self.token = None, None
+        self.todo: queue.Queue = queue.Queue()
+        threading.Thread(target=self._work, daemon=True, name=f"telegram-interim-{name}").start()
+
+    def add(self, line: str) -> None:
+        if not self.closed.is_set():
+            self.todo.put(("add", " ".join(line.split())[:self.LINE]))
+
+    def close(self) -> None:
+        self.closed.set()
+        self.todo.put(("close", ""))
+
+    def _still_paired(self) -> bool:
+        try:
+            return paired_id() == self.owner
+        except (OSError, ValueError):
+            return False
+
+    def _work(self) -> None:
+        while True:
+            op, line = self.todo.get()
+            if op == "close":
+                return self._delete()
+            if self.owner is None or not self.token or self.closed.is_set() or not self._still_paired():
+                continue
+            self.lines = [*self.lines, line][-self.KEEP:]
+            text = "\n".join(f"<i>{html.escape(x, quote=False)}</i>" for x in self.lines)
+            try:
+                if self.mid is None:
+                    self.mid = call(self.token, "sendMessage", chat_id=self.owner, text=text, parse_mode="HTML",
+                                    disable_notification=True,
+                                    link_preview_options={"is_disabled": True})["message_id"]
+                else:
+                    call(self.token, "editMessageText", chat_id=self.owner, message_id=self.mid, text=text,
+                         parse_mode="HTML", link_preview_options={"is_disabled": True})
+            except (TelegramError, KeyError, TypeError) as e:
+                log(f"telegram: {self.name}'s working line not shown: {e}")
+
+    def _delete(self) -> None:
+        if self.mid is None:
+            return
+        time.sleep(self.CLOSE_AFTER_S)
+        for attempt in range(self.DELETE_TRIES):
+            try:
+                call(self.token, "deleteMessage", chat_id=self.owner, message_id=self.mid)
+                return
+            except TelegramError as e:
+                if "not found" in str(e).lower():          # gone already (the operator deleted it)
+                    return
+                if attempt == self.DELETE_TRIES - 1 or (e.code is not None and e.code < 500 and e.code != 429):
+                    log(f"telegram: {self.name}'s working lines left in the chat: {e}")
+                    return
+                time.sleep(self.RETRY_S)
+
+
 def ask_api(name: str, history: list[dict], request_id: str = "") -> tuple[str, int, bool]:
     """One reply through SHAFT's own API: a sandboxed run, pausing a running cycle only while it replies.
     Returns the reply, how many messages sent to it meanwhile (interject_api) it heard, oldest first, and whether it

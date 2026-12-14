@@ -230,7 +230,12 @@ git), and downloads stay in `mail/`, after a revoke.
 
 **Watch for new mail.** An instance may ask the supervisor to tell it when new mail arrives under its
 granted labels, instead of polling with a scheduled plugin: `WATCH_MAIL` in its own `config.env` — `off` (default),
-`inbox` or `wake` — which it can set with `set_config`. The scheduler's watch ([watch.py](../supervisor/watch.py))
+`inbox` or `wake` — which it can set with `set_config`. The operator may narrow it per account to chosen labels among
+those the instance reads (`shaft mail <name> watch <alias> <label>`, or the Watch list under Mail on Access in the apps
+and on the web), say the whole mailbox read and two labels watched; `unwatch <alias>` watches every label it reads
+again. The choice is the operator's, kept in `.supervisor/tools/<name>.json` beside the grants: it narrows the watch,
+never the reads, and a chosen label the grants no longer cover is not watched (nor is the account watched under its
+grants instead). The scheduler's watch ([watch.py](../supervisor/watch.py))
 reads Gmail's history from a stored history ID, filtered by the granted label's ID, every `SHAFT_WATCH_EVERY_S`
 seconds (default 60). The supervisor polls incrementally; a granted label may need several
 history pages per pass, plus label lookups and thread visibility checks. Every thread the
@@ -385,6 +390,14 @@ instance is told in the thread; a cancelled or declined one is marked cancelled,
 closed is not opened again for that event. When Listen names a meeting recording after the event (see
 [meetings](meetings.md)) and the instance may read that meeting, the instance is asked in the same thread, once the
 transcript is ready, for what was decided and who owes what.
+
+The apps' **Calendar** section shows every calendar your signed-in Google accounts show you, as one agenda, and ties
+each event to the selected instance: **Go to thread** opens its event thread; **Open thread** opens one (recorded like
+the pass's, so the event never gets two, kept in step while the event is on for you even with nobody else invited);
+**Prepare now** asks the instance for the brief at once; **Mute series** stops new threads for a recurring series. An
+event on a calendar not granted to the instance reaches it only through the note in that thread (title, time, people,
+place, link). The section also links an event's recording and shows the instances' pending calendar changes to
+approve ([app API §28](app-api.md#28-calendar)).
 
 The instance reads nothing more than its calendar grant already shows it, and its other tools as granted. State:
 `.supervisor/event-threads/<name>.json`. Source: [event threads](../supervisor/event_threads.py).
@@ -897,7 +910,9 @@ The paired app can link an operator's instance with an instance on another SHAFT
 or install Contacts encryption in the app. To make invitations, configure your mailbox with
 `shaft contacts mailbox set <origin>` and supply the admin key on standard input. An operator can accept an invitation
 without running a mailbox. The introduction name comes from the invitation. Compare the six-digit code by voice
-before both operators confirm. The mailbox sees connection times and network addresses. See the
+before both operators confirm. An invitation lasts a day; one that expired, or a contact that ended, can be invited
+again from its row with **Invite Again**: a new link with the same name, instance and topics, and the ended contact is
+removed with its earlier messages. The mailbox sees connection times and network addresses. See the
 [mailbox protocol](../relay/PROTOCOL.md).
 
 The tool-free Contacts reader and its provider see the enabled topics' notes and shared document copies, plus up to

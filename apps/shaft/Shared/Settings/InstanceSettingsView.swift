@@ -63,11 +63,16 @@ enum InstanceSettingsPane: String, CaseIterable, Identifiable {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var instanceAccessOnly = false
+}
+
 struct InstanceSettingsView: View {
     let store: InstanceSettingsStore
     let services: ServicesStore
     @Environment(InstancesStore.self) private var instances
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.instanceAccessOnly) private var accessOnly
     @State private var confirmingPause = false
     @State private var pausing = false
     @State private var access: AccessResponse?
@@ -101,7 +106,11 @@ struct InstanceSettingsView: View {
                     }
                 }
             } else if let settings = store.settings {
-                panes(settings)
+                if accessOnly {
+                    stack { detail(.access, settings) }
+                } else {
+                    panes(settings)
+                }
             } else {
                 stack { ProgressView("Loading settings…") }
             }
@@ -137,7 +146,7 @@ struct InstanceSettingsView: View {
         NavigationStack {
             content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .navigationTitle(store.instance)
+                .navigationTitle(accessOnly ? "\(store.instance) · Access" : store.instance)
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
@@ -998,6 +1007,7 @@ private struct GoogleAccountAccess: View {
     let setGrants: ([AccessGrant]) -> Void
 
     @State private var choosingLabels = false
+    @State private var choosingWatchLabels = false
     @State private var draftsWithoutMail = false
     @State private var labels: [String]?
     @State private var labelsError: String?
@@ -1055,6 +1065,8 @@ private struct GoogleAccountAccess: View {
     @ViewBuilder
     private var mailRows: some View {
         let showsLabels = mailMode == .labels
+        let showsMail = mailMode != .off
+        let readLabels = access.mail.filter { $0.account == alias && !$0.isWholeMailbox }.map(\.label)
         Picker(selection: Binding(get: { mailMode }, set: chooseMailMode)) {
             Text("Off").tag(AccessChanges.MailMode.off)
             Text("Chosen labels").tag(AccessChanges.MailMode.labels)
@@ -1070,15 +1082,14 @@ private struct GoogleAccountAccess: View {
         } message: {
             Text("\(instance) will read every email of \(account.address) except drafts, spam and trash.")
         }
-        .task(id: showsLabels) {
-            if showsLabels, labels == nil { await loadLabels() }
+        .task(id: showsMail) {
+            if showsMail, labels == nil { await loadLabels() }
         }
         if showsLabels {
-            let held = access.mail.filter { $0.account == alias && !$0.isWholeMailbox }.map(\.label)
             let available = labels ?? []
-            ForEach(available + held.filter { !available.contains($0) }, id: \.self) { label in
+            ForEach(available + readLabels.filter { !available.contains($0) }, id: \.self) { label in
                 Toggle(label, isOn: Binding(
-                    get: { held.contains(label) },
+                    get: { readLabels.contains(label) },
                     set: { on in
                         choosingLabels = true
                         draftsWithoutMail = draftsOn
@@ -1088,14 +1099,9 @@ private struct GoogleAccountAccess: View {
                 ))
                 .padding(.leading, Design.Space.s24)   // under Mail: its labels, not rows of their own
             }
-            if let labelsError {
-                Text(labelsError).foregroundStyle(Color.warning)
-                Button("Try again") { Task { await loadLabels() } }
-            } else if labels == nil {
-                ProgressView("Loading labels…")
-            }
+            labelsStatus
         }
-        if mailMode != .off {
+        if showsMail {
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 Toggle(isOn: Binding(
                     get: { draftsOn },
@@ -1106,6 +1112,53 @@ private struct GoogleAccountAccess: View {
                 )) { Label("Drafts", systemImage: "square.and.pencil") }
                 footer("It may leave drafts for you to send; it never sends.")
             }
+            mailWatchRows(candidates: mailMode == .all ? labels ?? [] : readLabels)
+        }
+    }
+
+    @ViewBuilder
+    private func mailWatchRows(candidates: [String]) -> some View {
+        let held = (access.mailWatch ?? []).filter { $0.account == alias }.map(\.label)
+        let showsChosen = choosingWatchLabels || !held.isEmpty
+        Group {
+            Picker("Watch", selection: Binding(
+                get: { showsChosen },
+                set: { chosen in
+                    choosingWatchLabels = chosen
+                    if !chosen { setGrants([.mailWatch(alias: alias, action: "revoke")]) }
+                }
+            )) {
+                Text("Every label it reads").tag(false)
+                Text("Chosen labels").tag(true)
+            }
+            if showsChosen {
+                ForEach(candidates + held.filter { !candidates.contains($0) }, id: \.self) { label in
+                    Toggle(label, isOn: Binding(
+                        get: { held.contains(label) },
+                        set: { on in
+                            if !on { choosingWatchLabels = false }
+                            setGrants([.mailWatch(alias: alias, label: label, action: on ? "grant" : "revoke")])
+                        }
+                    ))
+                }
+                if held.isEmpty {
+                    Text("Until you pick one, it is told about every label it reads.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if mailMode == .all { labelsStatus }
+            }
+            footer("Which new mail it is told about, when its mail watch is on (Watches). It still reads all the mail allowed above.")
+        }
+        .padding(.leading, Design.Space.s24)
+    }
+
+    @ViewBuilder
+    private var labelsStatus: some View {
+        if let labelsError {
+            Text(labelsError).foregroundStyle(Color.warning)
+            Button("Try again") { Task { await loadLabels() } }
+        } else if labels == nil {
+            ProgressView("Loading labels…")
         }
     }
 
@@ -1114,6 +1167,7 @@ private struct GoogleAccountAccess: View {
         if mode == .all {
             confirmingMailbox = true
         } else {
+            if mode == .off { choosingWatchLabels = false }
             draftsWithoutMail = mode == .labels && draftsOn
             choosingLabels = mode == .labels
             setGrants(AccessChanges.mailMode(alias: alias, to: mode, current: access))
