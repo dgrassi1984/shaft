@@ -35,6 +35,17 @@ final class MacState {
         return screen
     }
 
+    /// An artifact in the instance's chat on screen when it is that instance's and open, else in its Main.
+    func openArtifact(_ pin: SidebarPin, store: InstancesStore) {
+        path.removeAll()
+        if place == .chat, let shown = selection, shown.instance == pin.instance, !store.resolve(shown).isEarlier {
+            // the chat on screen is that instance's and open: it shows the artifact
+        } else {
+            open(ChatSelection(pin.instance))
+        }
+        store.artifactRequest = pin
+    }
+
     func open(_ name: String) {
         open(ChatSelection(name))
     }
@@ -285,17 +296,7 @@ struct MacChats: View {
                           calendar: { state.show(.calendar) },
                           reminders: { state.show(.reminders) }, place: state.place,
                           recordingSince: recorder.recordingStarted,
-                          meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { pin in
-                              // The instance's chat on screen when it is that instance's, else its Main
-                              state.path.removeAll()
-                              if state.place == .chat, let shown = state.selection, shown.instance == pin.instance,
-                                 !store.resolve(shown).isEarlier {
-                                  // the chat on screen is that instance's and open: it shows the artifact
-                              } else {
-                                  state.open(ChatSelection(pin.instance))
-                              }
-                              store.artifactRequest = pin
-                          }, sidebarVisible: columns != .detailOnly)
+                          meetingsWindow: { state.openMeetingsWindow() }, openArtifact: { state.openArtifact($0, store: store) }, sidebarVisible: columns != .detailOnly)
                 .scrollContentBackground(.hidden)
                 .background(Color.elevated.ignoresSafeArea())
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }

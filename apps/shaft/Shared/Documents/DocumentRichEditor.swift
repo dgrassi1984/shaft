@@ -61,6 +61,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     var onThreads: (([String]) -> Void)?
     /// ✓ or ✗ on a suggestion in the text: its id (`pid:n`) and whether it is accepted.
     var onDecide: ((String, Bool) -> Void)?
+    /// A link clicked in the page while it is read, not edited, with its address as written in the document (`href`,
+    /// never resolved against the bundled page): another document or an artifact opens in the app (`ChatLink`).
+    var onLink: ((String) -> Void)?
 
     fileprivate weak var webView: WKWebView?
     private var markdown: String
@@ -177,6 +180,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         let ids = body["ids"] as? [String] ?? []
         let id = body["id"] as? String
         let action = body["action"] as? String
+        let href = body["href"] as? String
         let anchor = body["anchor"] as? [String: Any]
         let selected = anchor.flatMap { a -> (String, String, String)? in
             guard let exact = a["exact"] as? String, !exact.isEmpty else { return nil }
@@ -195,6 +199,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         MainActor.assumeIsolated {
             switch type {
             case "ready": pageReady()
+            case "link": if let href { onLink?(href) }
             case "loaded":
                 loaded = true
                 lossless = flag
@@ -240,6 +245,8 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
     private func make() -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(WeakHandler(bridge), name: "shaftEditor")
+        configuration.userContentController.addUserScript(WKUserScript(source: Self.links, injectionTime: .atDocumentStart,
+                                                                       forMainFrameOnly: true))
         configuration.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = NavigationGuard.shared
@@ -260,6 +267,22 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
         }
         return view
     }
+
+    /// A link the reader clicks is handed to the app as written: the page is a bundled file, so a relative address
+    /// (`notes/docs/a.md`, `../b.md`, `/i/<instance>/artifacts?a=…`) would resolve inside the app bundle and open
+    /// nothing. Web, mail and phone links stay with the navigation guard; a link in text being edited only places the
+    /// caret.
+    private static let links = """
+    document.addEventListener('click', event => {
+      const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (!link || link.closest('[contenteditable="true"]')) return;
+      const href = link.getAttribute('href') || '';
+      if (/^(https?|mailto|tel):/i.test(href) || href.startsWith('#')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      window.webkit.messageHandlers.shaftEditor.postMessage({ type: 'link', href });
+    }, true);
+    """
 
     #if os(macOS)
     func makeNSView(context: Context) -> WKWebView { make() }
@@ -287,7 +310,7 @@ private final class NavigationGuard: NSObject, WKNavigationDelegate, WKUIDelegat
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .cancel }
         if url.isFileURL { return .allow }
-        if action.navigationType == .linkActivated, ["http", "https", "mailto"].contains(url.scheme ?? "") {
+        if action.navigationType == .linkActivated, ChatLink.opensOutside(url) {
             #if os(macOS)
             NSWorkspace.shared.open(url)
             #else
@@ -346,6 +369,8 @@ struct DocumentSurface: View {
     var editMarkdown: (String) -> Void
     var comment: (CommentAnchor) -> Void
     var opened: ([String]) -> Void
+    /// Another document or an artifact a link in the page names (`ChatLink.document`).
+    var openDocument: (String) -> Void = { _ in }
     @Environment(DocumentsStore.self) private var docs
     @AppStorage(DocumentZoom.storageKey) private var zoom = 1.0
     @State private var sha: String
@@ -358,7 +383,7 @@ struct DocumentSurface: View {
 
     init(path: String, doc: DocumentDetail, mode: Binding<DocumentMode>, archived: Bool, bridge: EditorBridge,
          editMarkdown: @escaping (String) -> Void, comment: @escaping (CommentAnchor) -> Void,
-         opened: @escaping ([String]) -> Void) {
+         opened: @escaping ([String]) -> Void, openDocument: @escaping (String) -> Void = { _ in }) {
         self.path = path
         self.doc = doc
         _mode = mode
@@ -367,6 +392,7 @@ struct DocumentSurface: View {
         self.editMarkdown = editMarkdown
         self.comment = comment
         self.opened = opened
+        self.openDocument = openDocument
         _sha = State(initialValue: doc.sha)
     }
 
@@ -411,6 +437,13 @@ struct DocumentSurface: View {
                 bridge.onShortcutSave = { if mode == .edit { save(over: sha) } }
                 bridge.onThreads = opened
                 bridge.onDecide = { id, accept in decide(id, accept: accept) }
+                bridge.onLink = { [path, instance = docs.instance] href in
+                    if let url = URL(string: href)
+                        ?? href.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:)),
+                       let target = ChatLink.document(url, instance: instance, from: path) {
+                        openDocument(target)
+                    }
+                }
             }
             .confirmationDialog("Drop your changes to \(path)?", isPresented: Binding(
                 get: { leaving != nil }, set: { if !$0 { leaving = nil } }), titleVisibility: .visible) {
