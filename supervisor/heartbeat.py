@@ -80,6 +80,18 @@ def summary(names: list[str], now: datetime | None = None) -> dict:
     return {"instances": [{"name": n, **recent_cycles(n, now), **totals[n], "plan": _plan(n, plans)} for n in names]}
 
 
+SOURCE_WORDS = {"conversation": "in conversations", "autonomous": "autonomous", "unattributed": "not attributed"}
+
+
+def source_line(window: dict) -> str:
+    """"24 h: 11M in conversations · 115M autonomous": a rolling window's tokens (read + written) by whom they
+    served; "" when the server sent no split or the window is empty."""
+    parts = [f"{tokens(s['input_tokens'] + s['output_tokens'])} {SOURCE_WORDS[s['source']]}"
+             for s in window.get("sources") or [] if s["input_tokens"] + s["output_tokens"]]
+    span = {1: "1 h", 24: "24 h", 168: "7 days"}.get(window["hours"], f"{window['hours']} h")
+    return f"{span}: " + " · ".join(parts) if parts else ""
+
+
 def tokens(n: int, *, decimal_below: int = 10) -> str:
     if n < 1000:
         return str(n)

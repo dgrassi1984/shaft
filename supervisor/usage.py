@@ -19,9 +19,16 @@ last report (planchannel.save_rate), so a plan no instance used lately shows its
 key reports its credit limit and what it has used (cached a few minutes). The other providers report none.
 `allowance` is the instance's own provider; `allowances` adds every other offered plan that reports one, so the
 operator can weigh a switch of backend.
+
+Source: every count is also split by whom the calls served (`sources`): "conversation" (replies to the operator: app
+and web chat, voice, a terminal talk) or "autonomous" (the instance's own runs: cycles, sleep, write-ups). The broker
+writes it on each row (Broker.usage_source). A row without it (written before rows carried it) takes the kind of the
+instance's run that was going on at its time (served/<name>.runs.jsonl); a row no run covers, or covered by a
+conversation and an autonomous run at once, is "unattributed" — never guessed.
 """
 from __future__ import annotations
 
+import bisect
 import http.client
 import json
 import math
@@ -30,8 +37,9 @@ import threading
 import time
 import urllib.request
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
-from . import core, planchannel
+from . import core, planchannel, served
 from .jsonl import jsonl_lines
 
 LEDGER = "cloud_usage.jsonl"       # in core.SUP_DIR, read when asked (tests point SUP_DIR elsewhere)
@@ -40,6 +48,8 @@ COUNTS = ("calls", "errors", "input_tokens", "cached_tokens", "output_tokens", "
           "unpriced_calls", "api_equivalent_usd", "api_equivalent_calls", "seconds", "timed_calls")
 TOKEN_COUNTS = ("input_tokens", "cached_tokens", "output_tokens")
 WINDOW_NAMES = {300: "5 hours", 1440: "day", 10080: "week"}
+SOURCES = ("conversation", "autonomous", "unattributed")
+CONVERSATION_KINDS = ("talk", "api")    # run kinds that reply to the operator (Broker.usage_source)
 KEY_API = "https://openrouter.ai/api/v1/key"
 KEY_TTL_S = 300
 
@@ -88,17 +98,101 @@ def _blank() -> dict:
     return {k: 0 for k in COUNTS} | {"usd": 0.0, "api_equivalent_usd": 0.0, "seconds": 0.0}
 
 
-def _book(buckets: dict | None, minutes: dict, cutoff: str, r: dict) -> bool:
+def _local(ts) -> str:
+    """A run record's time as the ledger writes its own: local wall time to the second, no offset."""
+    at = datetime.fromisoformat(ts)
+    return (at.astimezone().replace(tzinfo=None) if at.tzinfo else at).isoformat(timespec="seconds")
+
+
+class _Runs:
+    """Which kind of run each instance had going at a time, from its served run record, read once per fold and only
+    when a row does not say its source."""
+
+    def __init__(self, base=None):
+        self.base, self.timelines = base, {}
+
+    def source(self, who: str, ts: str) -> str:
+        if who not in self.timelines:
+            self.timelines[who] = self._timeline(who)
+        points, kinds = self.timelines[who]
+        i = bisect.bisect_right(points, ts) - 1
+        return kinds[i] if i >= 0 else "unattributed"
+
+    def _timeline(self, who: str) -> tuple[list[str], list[str]]:
+        """Sorted change points and the source from each one on: [start, end] of every run, both seconds included."""
+        path = served._dir(self.base) / f"{who}.runs.jsonl"
+        opened, spans = {}, []
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:          # no record (an instance from before it, or a name that is no instance): nothing known
+            return [], []
+        for line in jsonl_lines(text):
+            try:
+                r = json.loads(line)
+                key, at = (r["run"], r["kind"]), _local(r["ts"])
+            except (ValueError, KeyError, TypeError, OverflowError):
+                continue
+            if r.get("event") == "start":
+                kind = key[1]
+                # A start with no end before the next start of its kind ended unrecorded (a crashed broker): it is
+                # known to have lasted only until then, never "until now".
+                for other in [k for k in opened if k[1] == kind and k != key]:
+                    for start in opened.pop(other):
+                        spans.append((start, at, kind))
+                opened.setdefault(key, []).append(at)
+            elif r.get("event") == "end":
+                if opened.get(key):
+                    spans.append((opened[key].pop(0), at, key[1]))
+                    if not opened[key]:
+                        del opened[key]
+                else:                    # its start was never written: the run's own id is when it began
+                    try:
+                        start = _local(key[0])
+                    except (ValueError, TypeError, OverflowError):
+                        continue
+                    if start <= at:
+                        spans.append((start, at, key[1]))
+        spans += [(start, "9999", kind) for (_, kind), starts in opened.items() for start in starts]   # still going
+        edges = []
+        for start, end, kind in spans:
+            after = end if end == "9999" else (datetime.fromisoformat(end) + timedelta(seconds=1)).isoformat()
+            edges += [(start, 1, kind in CONVERSATION_KINDS), (after, -1, kind in CONVERSATION_KINDS)]
+        edges.sort()
+        points, kinds, talking, own = [], [], 0, 0
+        for at, step, talk in edges:
+            if talk:
+                talking += step
+            else:
+                own += step
+            source = ("unattributed" if talking and own else "conversation" if talking else "autonomous" if own
+                      else "unattributed")
+            if points and points[-1] == at:
+                kinds[-1] = source
+            else:
+                points.append(at)
+                kinds.append(source)
+        return points, kinds
+
+
+def _source(r: dict, who: str, ts: str, runs: _Runs | None) -> str:
+    said = r.get("source")
+    if said in ("conversation", "autonomous"):
+        return said
+    return runs.source(who, ts[:19]) if runs is not None else "unattributed"
+
+
+def _book(buckets: dict | None, minutes: dict, cutoff: str, r: dict, runs: _Runs | None = None) -> bool:
     ts, who, model = r.get("ts"), r.get("instance"), r.get("model")
     if not (isinstance(ts, str) and isinstance(who, str) and isinstance(model, str)):
         return False
     prompt, cached = _prompt(r)
     out = r.get("output_tokens") if isinstance(r.get("output_tokens"), int) else 0
+    source = _source(r, who, ts, runs)
     if buckets is not None:
-        _add(buckets.setdefault((who, ts[:13], model), _blank()), r, prompt, cached, out)
+        _add(buckets.setdefault((who, ts[:13], model, source), _blank()), r, prompt, cached, out)
     minute = ts[:16]
     if len(minute) == 16 and minute >= cutoff and (prompt or cached or out):
-        counts = minutes.setdefault((who, minute), [0, 0, 0])
+        counts = minutes.setdefault((who, minute, source), [0, 0, 0])
         counts[0] += prompt
         counts[1] += cached
         counts[2] += out
@@ -106,7 +200,7 @@ def _book(buckets: dict | None, minutes: dict, cutoff: str, r: dict) -> bool:
 
 
 def buckets(path=None) -> tuple[dict, int]:
-    """{(instance, hour, model): totals} over the whole ledger, and how many lines could not be read. Only what was
+    """{(instance, hour, model, source): totals} over the whole ledger, and how many lines could not be read. Only what was
     appended since the last call is read; a replaced or shrunk file (`shaft delete` rewrites it) is read again."""
     hourly, _, bad = _read_fold(path, datetime.now(), hourly=True)
     return hourly, bad
@@ -132,6 +226,7 @@ def _read_fold(path, now: datetime, *, hourly: bool) -> tuple[dict, dict, int]:
             if cutoff > c["cutoff"]:
                 c["minutes"] = {k: v for k, v in c["minutes"].items() if k[1] >= cutoff}
                 c["cutoff"] = cutoff
+            runs = _Runs(Path(path).parent)    # the served record sits beside the ledger, in the supervisor folder
             f.seek(c["offset"])
             data = f.read(max(st.st_size - c["offset"], 0))
             done = data.rfind(b"\n") + 1               # whole lines: the rest is a line still being written
@@ -141,7 +236,7 @@ def _read_fold(path, now: datetime, *, hourly: bool) -> tuple[dict, dict, int]:
                 except ValueError:
                     c["bad"] += 1
                     continue
-                if not isinstance(row, dict) or not _book(c["buckets"], c["minutes"], c["cutoff"], row):
+                if not isinstance(row, dict) or not _book(c["buckets"], c["minutes"], c["cutoff"], row, runs):
                     c["bad"] += 1
             c.update(offset=c["offset"] + done, size=st.st_size, mtime=st.st_mtime_ns)
             _fold[key] = c
@@ -153,7 +248,7 @@ def _read_fold(path, now: datetime, *, hourly: bool) -> tuple[dict, dict, int]:
                 except ValueError:
                     continue
                 if isinstance(row, dict):
-                    _book(out, recent, cutoff, row)
+                    _book(out, recent, cutoff, row, runs)
             return out if out is not None else {}, recent, c["bad"]
 
 
@@ -164,21 +259,24 @@ def rolling(names: list[str], now: datetime, path=None) -> dict:
     windows = {h: (now - timedelta(hours=h)).isoformat(timespec="minutes") for h in (1, 24, 168)}
     hour_labels = [(now - timedelta(hours=i)).isoformat(timespec="hours") for i in range(23, -1, -1)]
     totals = {n: {h: dict.fromkeys(TOKEN_COUNTS, 0) for h in windows} for n in names}
+    split = {n: {h: {} for h in windows} for n in names}
     hourly = {n: {h: {"input_tokens": 0, "output_tokens": 0} for h in hour_labels} for n in names}
-    for (name, minute), (prompt, cached, out) in minutes.items():
+    for (name, minute, source), (prompt, cached, out) in minutes.items():
         if name not in totals or minute > end:
             continue
         for hours, start in windows.items():
             if minute >= start:
-                counts = totals[name][hours]
-                counts["input_tokens"] += prompt
-                counts["cached_tokens"] += cached
-                counts["output_tokens"] += out
+                for counts in (totals[name][hours], split[name][hours].setdefault(source, dict.fromkeys(TOKEN_COUNTS, 0))):
+                    counts["input_tokens"] += prompt
+                    counts["cached_tokens"] += cached
+                    counts["output_tokens"] += out
         if minute[:13] in hourly[name]:
             counts = hourly[name][minute[:13]]
             counts["input_tokens"] += prompt
             counts["output_tokens"] += out
-    return {n: {"windows": [{"hours": h, **counts} for h, counts in totals[n].items()],
+    return {n: {"windows": [{"hours": h, **counts,
+                             "sources": [{"source": s, **split[n][h][s]} for s in SOURCES if s in split[n][h]]}
+                            for h, counts in totals[n].items()],
                 "hourly": [{"hour": h, **counts} for h, counts in hourly[n].items()]} for n in names}
 
 
@@ -197,9 +295,9 @@ def _merge(total: dict, counts: dict) -> None:
 
 def _daily(folded: dict, instance: str, today: date) -> dict:
     days = {(today - timedelta(days=i)).isoformat(): {} for i in range(29, -1, -1)}
-    for (who, hour, model), counts in folded.items():
+    for (who, hour, model, source), counts in folded.items():
         if who == instance and hour[:10] in days:
-            _merge(days[hour[:10]].setdefault(model, _blank()), counts)
+            _merge(days[hour[:10]].setdefault((model, source), _blank()), counts)
     return days
 
 
@@ -209,21 +307,25 @@ def _periods(daily: dict) -> list[dict]:
         dates = list(daily)[-days:]
         models = {}
         for day in dates:
-            for model, counts in daily[day].items():
-                _merge(models.setdefault(model, _blank()), counts)
+            for key, counts in daily[day].items():
+                _merge(models.setdefault(key, _blank()), counts)
         total = _bucket_total(models)
-        if len(models) == 1:
+        if len(total["models"]) == 1:
             total["models"] = []
         out.append({"label": label, "days": days, "since": dates[0], **total})
     return out
 
 
-def _bucket_total(models: dict) -> dict:
-    total = _blank()
-    for counts in models.values():
+def _bucket_total(cells: dict) -> dict:
+    """Totals of {(model, source): counts}, per model (busiest first) and per source (in SOURCES order)."""
+    total, models, sources = _blank(), {}, {}
+    for (model, source), counts in cells.items():
         _merge(total, counts)
+        _merge(models.setdefault(model, _blank()), counts)
+        _merge(sources.setdefault(source, _blank()), counts)
     order = sorted(models, key=lambda m: (-(models[m]["input_tokens"] + models[m]["output_tokens"]), m))
-    return {**_rounded(total), "models": [{"model": model, **_rounded(models[model])} for model in order]}
+    return {**_rounded(total), "models": [{"model": model, **_rounded(models[model])} for model in order],
+            "sources": [{"source": s, **_rounded(sources[s])} for s in SOURCES if s in sources]}
 
 
 def _rounded(t: dict) -> dict:
@@ -364,9 +466,9 @@ def summary(instance: str, cfg: dict | None = None, today: date | None = None, n
     # Ledger timestamps use local wall time, so each hour label appears once even across a clock change.
     wall = now.replace(tzinfo=None)
     hourly = {(wall - timedelta(hours=i)).isoformat(timespec="hours"): {} for i in range(23, -1, -1)}
-    for (who, hour, name), counts in folded.items():
+    for (who, hour, name, source), counts in folded.items():
         if who == instance and hour in hourly:
-            hourly[hour][name] = counts
+            hourly[hour][(name, source)] = counts
     cap = {"daily_usd": cloudllm.daily_cap(instance), "spent_today_usd": None}
     try:
         cap["spent_today_usd"] = round(cloudllm.spent_today(instance), 6)

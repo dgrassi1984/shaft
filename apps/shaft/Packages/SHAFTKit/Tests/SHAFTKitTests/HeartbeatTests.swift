@@ -36,6 +36,8 @@ struct HeartbeatTests {
         #expect(active.window(24)?.cachedTokens == 81_900_000)
         #expect(active.window(24)?.cachedPercent == 90)
         #expect(active.window(24)?.outputTokens == 276_000)
+        #expect(active.window(24)?.sources.isEmpty == true)
+        #expect(active.dailySourceLine == nil)
         #expect(active.hourly.first?.hour == "2026-12-11T14")
         #expect(active.hourly.first?.inputTokens == 12_500_000)
         #expect(active.hourly.first?.outputTokens == 6200)
@@ -44,6 +46,27 @@ struct HeartbeatTests {
         #expect(quiet.windows.isEmpty && quiet.hourly.isEmpty)
         #expect(active.plan == nil && quiet.plan == nil)
         #expect(try rows("{}").isEmpty)
+    }
+
+    @Test func decodesWindowSourcesAndFormatsOnlyTheDailySplit() throws {
+        let unattributed = #",{"source":"unattributed","input_tokens":8000000,"cached_tokens":6000000,"output_tokens":1000000}"#
+        let wire = """
+            {"instances":[{"name":"example","windows":[
+                {"hours":1,"sources":[{"source":"autonomous","input_tokens":10,"cached_tokens":0,"output_tokens":5}]},
+                {"hours":24,"sources":[
+                    {"source":"conversation","input_tokens":10000000,"cached_tokens":8000000,"output_tokens":1000000},
+                    {"source":"autonomous","input_tokens":112000000,"cached_tokens":90000000,"output_tokens":3000000}\(unattributed)
+                ]},
+                {"hours":168,"sources":[]}
+            ]}]}
+            """
+        let sample = try #require(try rows(wire).first)
+        #expect(sample.window(1)?.sources.first?.source == .autonomous)
+        #expect(sample.window(24)?.sources.first?.cachedTokens == 8_000_000)
+        #expect(sample.window(168)?.sources.isEmpty == true)
+        #expect(sample.dailySourceLine == "24 h: 11M in conversations · 115M autonomous · 9M not attributed")
+        let withoutUnattributed = wire.replacingOccurrences(of: unattributed, with: "")
+        #expect(try rows(withoutUnattributed).first?.dailySourceLine == "24 h: 11M in conversations · 115M autonomous")
     }
 
     @Test func decodesPlanAndCalculatesRemainingPercent() throws {

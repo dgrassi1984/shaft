@@ -415,7 +415,7 @@ class Channel(planchannel.Channel):
                              time.monotonic(), 'late_usage', None,
                              cache={'cached_input_tokens': deltas['cached'], 'cache_write_tokens': deltas['cache_write'],
                                     'reasoning_tokens': deltas.get('reasoning', 0),
-                                    'api_equivalent_usd': round(deltas.get('cost', 0), 6)})
+                                    'api_equivalent_usd': round(deltas.get('cost', 0), 6)}, source=self.source)
             return
         for key, delta in deltas.items():
             self._add(key, delta)

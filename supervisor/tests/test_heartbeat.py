@@ -37,7 +37,8 @@ class RollingUsageTest(unittest.TestCase):
         self.path.write_text("\n".join(rows) + "\n")
         got = self.rolling()
         self.assertEqual(got["windows"], [
-            {"hours": h, "input_tokens": i, "cached_tokens": c, "output_tokens": o}
+            {"hours": h, "input_tokens": i, "cached_tokens": c, "output_tokens": o,
+             "sources": [{"source": "unattributed", "input_tokens": i, "cached_tokens": c, "output_tokens": o}]}
             for h, i, c, o in [(1, 21, 8, 6), (24, 41, 14, 10), (168, 61, 20, 14)]])
         self.assertEqual(len(got["hourly"]), 24)
         self.assertEqual(got["hourly"][0], {"hour": "2026-12-10T15", "input_tokens": 0, "output_tokens": 0})
@@ -184,7 +185,7 @@ class AppHeartbeatTest(test_app_api.AppTest):
                 row, = data["instances"]
                 self.assertEqual(row["name"], "tundra")
                 self.assertEqual((row["last_cycle"], row["cycles_24h"], row["interval_s"]), (None, 0, None))
-                self.assertEqual(row["windows"], [{"hours": h, **dict.fromkeys(usage.TOKEN_COUNTS, 0)}
+                self.assertEqual(row["windows"], [{"hours": h, **dict.fromkeys(usage.TOKEN_COUNTS, 0), "sources": []}
                                                   for h in (1, 24, 168)])
                 self.assertEqual(len(row["hourly"]), 24)
                 self.assertEqual(set(data), {"instances"})
@@ -308,3 +309,16 @@ assert.equal(focus, 2);
         result = subprocess.run([NODE, "-e", script, str(source)], capture_output=True, text=True,
                                 timeout=NODE_TIMEOUT_S)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class SourceLineTest(unittest.TestCase):
+    """The popover's split of a rolling window between conversations and autonomous runs."""
+
+    def test_words_and_empty(self):
+        w = {"hours": 24, "input_tokens": 0, "output_tokens": 0, "sources": [
+            {"source": "conversation", "input_tokens": 10_900_000, "cached_tokens": 0, "output_tokens": 100_000},
+            {"source": "autonomous", "input_tokens": 114_000_000, "cached_tokens": 0, "output_tokens": 800_000},
+            {"source": "unattributed", "input_tokens": 9_000_000, "cached_tokens": 0, "output_tokens": 0}]}
+        self.assertEqual(heartbeat.source_line(w), "24 h: 11M in conversations · 115M autonomous · 9M not attributed")
+        self.assertEqual(heartbeat.source_line({"hours": 24, "sources": []}), "")
+        self.assertEqual(heartbeat.source_line({"hours": 24}), "")      # an older ledger fold: no split

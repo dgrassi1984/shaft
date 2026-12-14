@@ -308,7 +308,7 @@ class Channel(claudecli.Channel):
             cache['api_equivalent_usd'] = round(cost, 6)
         if step.recorded:
             cloudllm._record(self.usage_name, step.model, values['input'], values['output'], None,
-                            time.monotonic(), 'late_usage', None, cache=cache)
+                            time.monotonic(), 'late_usage', None, cache=cache, source=self.source)
         else:
             for key, value in values.items():
                 self._add(key, value)

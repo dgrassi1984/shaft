@@ -398,6 +398,7 @@ def _heartbeat_plan(plan: dict, now: float) -> tuple[Html, str]:
 
 
 def heartbeat_rows(rows: list[dict]) -> Html:
+    from . import heartbeat
     from .heartbeat import tokens
     today = datetime.now().date()
     now = time.time()
@@ -433,6 +434,8 @@ def heartbeat_rows(rows: list[dict]) -> Html:
         cached = (h('<p class="dim">Read includes cached tokens ({percent}% in 24 h).</p>',
                     percent=round(100 * daily["cached_tokens"] / daily["input_tokens"]))
                   if daily["input_tokens"] else "")
+        split = heartbeat.source_line(daily)
+        cached = join((cached, h('<p class="dim heartbeat-sources">{line}</p>', line=split) if split else ""))
         plan = ""
         if row.get("plan"):
             plan, plan_label = _heartbeat_plan(row["plan"], now)

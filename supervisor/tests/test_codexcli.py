@@ -520,7 +520,7 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(len(self.requests("turn/start")), 1)
         self.assertEqual(self.record.call_count, 2)
         self.assertEqual(self.record.call_args_list[0].args[:5], ("usage-label", "codex/gpt-6-astra", 10, 2, None))
-        self.assertEqual(self.record.call_args_list[0].kwargs, {"cache": {"cached_input_tokens": 3}})
+        self.assertEqual(self.record.call_args_list[0].kwargs, {"cache": {"cached_input_tokens": 3}, "source": None})
 
     def test_results_reversed_are_delivered_in_pending_order(self):
         self.use([[{"call": 1}, {"call": 2}], [{"text": "done"}]])
@@ -982,7 +982,7 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(reply["usage"], {"prompt_tokens": 30, "completion_tokens": 4})
         self.channel.complete(body())
         self.assertEqual(self.record.call_count, 1)
-        self.assertEqual(self.record.call_args.kwargs, {"cache": {"cached_input_tokens": 6}})
+        self.assertEqual(self.record.call_args.kwargs, {"cache": {"cached_input_tokens": 6}, "source": None})
         self.assertEqual(self.channel.stats["tokens"], 34)
         self.assertTrue(all("answer" not in s for s in self.logs))
 
