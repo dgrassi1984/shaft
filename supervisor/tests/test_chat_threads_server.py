@@ -269,6 +269,26 @@ class ServerThreadsTest(unittest.TestCase):
         got, _, _ = runner._launch("example", self.root, "api", ["answer"], None, {}, talk_id="talk-a")
         self.assertIs(got, b)
 
+    def test_a_reply_beside_another_launches_with_a_sandbox_profile_of_its_own(self):
+        """Review of the parallel replies (Grok, 2026-12-14): every launch wrote the instance's one profile, which
+        sandbox-exec reads at exec, so a second reply's launch gave the first its own broker's ports."""
+        b = mock.Mock()
+        for target, attr, value in ((runner, "Broker", b), (runner, "SUP_DIR", self.root), (runner, "rebuild_env", None),
+                                    (runner, "open_conversations", [])):
+            self.patch(target, attr, return_value=value) if attr != "SUP_DIR" else self.patch(target, attr, value)
+        self.patch(runner, "instance_config", return_value={})
+        self.patch(runner.localmodel, "is_service", return_value=False)
+        self.patch(runner, "secrets_env", return_value={})
+        self.patch("supervisor.autonomy", "describe_schedule", return_value="")
+        self.patch(runner.protected, "make", return_value=self.root / "protected")
+        command = self.patch(runner, "agent_command", return_value=([], {}))
+        runner._launch("example", self.root, "live", ["live"], None, {})
+        runner._launch("example", self.root, "api", ["answer"], None, {}, talk_id="t", shared=True)
+        plain, own = (call.args[3] for call in command.call_args_list)
+        self.assertEqual(plain, self.root / "example.sb")
+        self.assertNotEqual(own, plain)
+        self.assertTrue(own.name.startswith("example-reply-"))
+
     def test_run_agent_and_run_forward_talk_to_launch(self):
         self.patch(runner, "PROJECT", self.root)
         (self.root / ".git").mkdir()

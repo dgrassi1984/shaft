@@ -51,6 +51,52 @@ class Busy(Exception):
 
 _run_lock_guard = threading.RLock()
 _run_locks: dict[str, str] = {}   # locks held by this process, including its broker threads
+# The API's replies to different threads of one instance run at once (2026-12-14: a question waited 37 minutes in a
+# day for answers in other threads). They share one hold of the run lock, taken by the first and given up by the last
+# (run_lock, shared=True); an autonomous run, a terminal talk or a voice turn still holds it alone. By instance:
+# {"f": the locked file (None while the first reply is still taking it), "n": replies holding it}.
+_shared: dict[str, dict] = {}
+_shared_changed = threading.Condition(_run_lock_guard)
+# Each instance's start and settle of a run, one at a time in this process: two replies running at once never
+# reconcile, snapshot, gate or commit together (their memory writes are in line in the agent: tools.mind_writes).
+_settling: dict[str, threading.Lock] = {}
+# Replies of an instance started and not settled yet, and the config lines the ones that settled while others still
+# ran left for the last to gate (_settle defer_code). Both under settling(name).
+_unsettled: dict[str, int] = {}
+_deferred_config: dict[str, list[dict]] = {}
+
+
+_last_launch: dict[str, str] = {}   # by instance: the second its last run launched in (_distinct_second)
+
+
+def _distinct_second(name: str) -> None:
+    """Wait, under settling(name), until this run's launch is in a second of its own: a broker run is named by the
+    second it started in (served.Record, usage), and two replies started in one second were one run, closed by the
+    first to end."""
+    while (now := f"{datetime.now():%Y-%m-%dT%H:%M:%S}") == _last_launch.get(name):
+        time.sleep(0.05)
+    _last_launch[name] = now
+
+
+def _settled_reply(name: str, held) -> None:
+    """A shared reply is no longer one of the instance's unsettled replies (its settle, or its end without one)."""
+    if getattr(held, "unsettled", False):
+        held.unsettled = False
+        if (left := _unsettled.get(name, 0) - 1) > 0:
+            _unsettled[name] = left
+        else:
+            _unsettled.pop(name, None)
+
+
+def settling(name: str) -> threading.Lock:
+    with _run_lock_guard:
+        return _settling.setdefault(name, threading.Lock())
+
+
+def sharing(name: str) -> int:
+    """How many of this process's replies hold the instance together now (run_lock shared=True); 0: none."""
+    with _run_lock_guard:
+        return _shared[name]["n"] if name in _shared and _shared[name].get("f") else 0
 
 
 _replies_here: dict[str, int] = {}   # replies to the operator this process has registered (Reply), by instance
@@ -78,11 +124,73 @@ def _measuring_elsewhere(name: str) -> bool:
 
 
 @contextmanager
-def run_lock(name: str, wait: bool, kind: str = ""):
+def run_lock(name: str, wait: bool, kind: str = "", shared: bool = False, join_if=None):
     """One run per instance at a time (a conversation and an autonomous cycle never overlap). While a measurement has
     lent the instance to a reply, only a process with a reply registered for it may take it: a wake, sleep, update or
     backfill slipping into that gap would judge the same cycle twice or rewrite the judgments under it (Codex review,
-    2026-12-02); it waits as for a busy instance, or is told Busy."""
+    2026-12-02); it waits as for a busy instance, or is told Busy.
+
+    `shared` (the API's replies): replies of this process hold it together, the first taking it and the last giving it
+    up. One joins a hold already taken only while `join_if()` says so (no code left unsettled by the replies running:
+    its start would settle their edits as an interrupted run's); else it waits for them to end."""
+    if not shared:
+        with _plain_run_lock(name, wait, kind):
+            yield
+        return
+    while True:
+        with _shared_changed:
+            group = _shared.get(name)
+            if group is None:
+                group = _shared[name] = {"f": None, "n": 0}
+                break
+            held = group["f"] is not None
+        # join_if reads the code (a snapshot): never under the guard every presence and lock of this process takes
+        if held and (join_if is None or join_if()):
+            with _shared_changed:
+                if _shared.get(name) is group and group["f"] is not None:
+                    group["n"] += 1
+                    break
+                continue
+        if not wait:
+            raise Busy(name)
+        with _shared_changed:
+            if _shared.get(name) is group:
+                _shared_changed.wait(0.5)
+    if group["f"] is None:              # the first: take the file lock for all of them
+        try:
+            f = _take_run_lock(name, wait, kind)
+        except BaseException:
+            with _shared_changed:
+                _shared.pop(name, None)
+                _shared_changed.notify_all()
+            raise
+        with _shared_changed:
+            group.update(f=f, n=1)
+            _shared_changed.notify_all()
+    try:
+        yield
+    finally:
+        with _shared_changed:
+            group["n"] -= 1
+            last = group["n"] == 0
+            if last:
+                _shared.pop(name, None)
+        if last:
+            _give_run_lock(name, group["f"])
+            with _shared_changed:
+                _shared_changed.notify_all()
+
+
+@contextmanager
+def _plain_run_lock(name: str, wait: bool, kind: str = ""):
+    f = _take_run_lock(name, wait, kind)
+    try:
+        yield
+    finally:
+        _give_run_lock(name, f)
+
+
+def _take_run_lock(name: str, wait: bool, kind: str = ""):
     locks = SUP_DIR / "locks"
     locks.mkdir(parents=True, exist_ok=True)
     while True:
@@ -106,15 +214,20 @@ def run_lock(name: str, wait: bool, kind: str = ""):
         f.flush()
         with _run_lock_guard:
             _run_locks[name] = kind
-        yield
-    finally:
-        with _run_lock_guard:
-            _run_locks.pop(name, None)
-            f.seek(0)
-            f.truncate()   # no holder: the trial worker reads this line instead of trying the lock (trial.py)
-            f.flush()
-            fcntl.flock(f, fcntl.LOCK_UN)
-            f.close()
+    except BaseException:
+        _give_run_lock(name, f)
+        raise
+    return f
+
+
+def _give_run_lock(name: str, f) -> None:
+    with _run_lock_guard:
+        _run_locks.pop(name, None)
+        f.seek(0)
+        f.truncate()   # no holder: the trial worker reads this line instead of trying the lock (trial.py)
+        f.flush()
+        fcntl.flock(f, fcntl.LOCK_UN)
+        f.close()
 
 
 def busy_with(name: str) -> str | None:
@@ -443,16 +556,17 @@ def _run_sleep(name: str, root: Path, run) -> int:
 
 
 def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wait_lock: bool = True,
-              output: list[str] | None = None, driver=None, talk_id: str | None = None) -> int:
+              output: list[str] | None = None, driver=None, talk_id: str | None = None, shared: bool = False) -> int:
     """Run the instance, retrying a sleep once if it stops for repeating.
     If `output` is given, the agent's stdout is captured into it.
     If `driver` is given, the agent runs in its own process group with pipes on stdin/stdout/stderr
-    and driver(proc) talks to it; it returns when the run ends."""
+    and driver(proc) talks to it; it returns when the run ends. `shared`: the API's reply, which may run beside its
+    replies to other threads (run_lock)."""
     if not (PROJECT / ".git").exists():
         print(f"{PROJECT} is not a git repository; the supervisor needs one to record changes.", file=sys.stderr)
         return 2
     root = instance_root(name)
-    held = _Held(name, kind)
+    held = _Held(name, kind, shared=shared)
     held.acquire(wait_lock)
     try:
         run = partial(_run_begun, name, held, partial(_run, name, root, kind, agent_args, interactive, output, driver,
@@ -461,6 +575,9 @@ def run_agent(name: str, kind: str, agent_args: list[str], interactive: bool, wa
     except RunRefused as e:
         return _refused(name, e)
     finally:
+        if getattr(held, "unsettled", False):   # ended before its settle: the others no longer wait for it
+            with settling(name):
+                _settled_reply(name, held)
         held.release()
         if kind == "live":
             _second_judge_later()
@@ -541,12 +658,14 @@ MEASURING = "measure"   # the holder's kind while the supervisor measures a fini
 class _Held:
     """The instance's run lock as a handle a pausable run can give up during a conversation and take back."""
 
-    def __init__(self, name: str, kind: str):
-        self.name, self.kind, self.stack = name, kind, None
+    def __init__(self, name: str, kind: str, shared: bool = False):
+        self.name, self.kind, self.stack, self.shared = name, kind, None, shared
+        self.unsettled = False      # a shared reply started and not settled yet (_unsettled)
 
     def acquire(self, wait: bool) -> None:
         stack = ExitStack()
-        stack.enter_context(run_lock(self.name, wait=wait, kind=self.kind))
+        stack.enter_context(run_lock(self.name, wait=wait, kind=self.kind, shared=self.shared,
+                                     join_if=lambda: _code_clean(self.name, instance_root(self.name))))
         self.stack = stack
 
     def relabel(self, kind: str) -> None:
@@ -658,14 +777,21 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         "the reply before its first model call" if preparing else
         f"{name}: {kind} paused — a reply to the operator needs the instance")
     from . import ledger_mirror
-    try:      # from its own commit on, until it ends: its episode, its promises' source, is not written yet (#21)
-        hold = ledger_mirror.holding(name)
-        hold.__enter__()
-    except OSError as e:
-        hold = None
-        log(f"{name}: commitments copy not held for the pause: {e}")
+    with core.timed_phases(f"{name}: settling the paused {kind} before the reply"):
+        try:      # from its own commit on, until it ends: its episode, its promises' source, is not written yet (#21)
+            with core.timed_phase("ledger hold"):
+                hold = ledger_mirror.holding(name)
+                hold.__enter__()
+        except OSError as e:
+            hold = None
+            log(f"{name}: commitments copy not held for the pause: {e}")
+        try:
+            _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:])
+        except BaseException:
+            if hold is not None:
+                hold.__exit__(None, None, None)
+            raise
     try:
-        _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:])
         held.release()
         while replying(name):
             time.sleep(1)
@@ -852,7 +978,27 @@ def _in_progress(root: Path) -> str | None:
     return next((n for n, p in zip(IN_PROGRESS, paths) if os.path.lexists(p)), None)
 
 
-def _reconcile(name: str, root: Path) -> dict:
+def _code_clean(name: str, root: Path) -> bool:
+    """Whether the instance's code is its approved code now: nothing a running reply wrote is waiting to be settled.
+    Only then does another reply join the ones running (run_lock shared): its start (_reconcile) would settle their
+    edits as an interrupted run's, and put them back under them if the tests failed. Read-only; unsure is no."""
+    from . import baseline, gate_held
+    try:
+        if _in_progress(root):
+            return False
+        now = gate.snapshot(root)
+        if gate.refused(now):
+            return False
+        restore = baseline.unapproved(name, root, now)
+        if restore is None:
+            restore = _uncommitted_code(root)
+        held = gate_held.held_on_code(name, now)
+        return not any(p not in held for p in restore)
+    except Exception:
+        return False
+
+
+def _reconcile(name: str, root: Path, settle: bool = True) -> dict:
     """Settle code an earlier run left unsettled, before a new run takes its baseline: a run that died before
     _settle (the supervisor killed, the Mac shut down, an exception) left its edits on disk, and the next run's
     snapshot took them as its starting point, so they were never gated (B8, review of 2026-10-24). Whatever code
@@ -897,6 +1043,11 @@ def _reconcile(name: str, root: Path) -> dict:
     touched = gate.changed(base, now)
     if not touched:
         return now
+    if not settle:
+        # Another reply of the instance is running (run_lock shared): what differs may be its edit in progress. It is
+        # neither gated nor put back under it: this run starts from the approved code, and the last reply to settle
+        # gates the whole difference (_settle defer_code).
+        return base
     log(f"{name}: code is not the approved code before a run (an earlier run ended unsettled): gating {touched}")
     journal_note(root, "Supervisor: unchecked code from an earlier run",
                  "When this run started, my code was not the code the supervisor last approved, in "
@@ -919,9 +1070,11 @@ def _refused(name: str, e: RunRefused) -> int:
 
 
 def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int | None, approved: dict | None = None,
-            talk_id: str | None = None):
+            talk_id: str | None = None, shared: bool = False):
     """Start the broker and launch from _reconcile's approved bytes (#86), keeping root as cwd and mind.
-    Return (broker, command, environment); the caller removes SHAFT_CODE_ROOT after the agent ends."""
+    Return (broker, command, environment); the caller removes SHAFT_CODE_ROOT after the agent ends. `shared`: a reply
+    that may run beside another (run_lock shared) gets a sandbox profile of its own: sandbox-exec reads it at exec,
+    and the other's launch rewrote the instance's one profile with its own broker's ports."""
     if localmodel.is_service(instance_config(name).get("LLM_BASE_URL", "")):
         localmodel.ensure(f"{name}'s {kind}")   # it runs only while used (localmodel.py)
     broker = Broker(name, PROJECT, secrets_env(), SUP_DIR / "broker.log", max_calls=BROKER_MAX_CALLS)
@@ -945,7 +1098,8 @@ def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int
         except (OSError, TreeTooBig, ValueError) as e:
             raise RunRefused(f"could not protect its approved code: {e}") from None
         extra["SHAFT_CODE_ROOT"] = str(tree)
-        cmd, env = agent_command(root, broker, agent_args, SUP_DIR / f"{name}.sb", LLM_PORTS, extra)
+        profile = SUP_DIR / (f"{name}-reply-{threading.get_ident()}.sb" if shared else f"{name}.sb")
+        cmd, env = agent_command(root, broker, agent_args, profile, LLM_PORTS, extra)
     except BaseException:
         try:
             broker.stop()
@@ -1270,15 +1424,26 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     if kind == "sleep":
         from . import metrics
         metrics.stats_before_sleep(name)
-    _clean_tmp(root)
-    run = {"before": _snapshot(root, _reconcile(name, root)), "seen": 0, "cseen": 0}
+    shared = held is not None and held.shared
+    with settling(name):     # never beside another reply's start, launch or settle (run_lock shared)
+        others = shared and _unsettled.get(name, 0) > 0
+        if not others:
+            _clean_tmp(root)
+        run = {"before": _snapshot(root, _reconcile(name, root, **({"settle": False} if others else {}))),
+               "seen": 0, "cseen": 0}
+        if shared:
+            _unsettled[name] = _unsettled.get(name, 0) + 1
+            held.unsettled = True
     # A terminal talk is a whole conversation and has no budget. A driven reply (kind "api": one turn of a chat) does:
     # it holds the instance's run lock, and one that never ended held it from 13:12 to 22:27 (2026-11-24, #102), so
     # every wake of the instance, the due promises' among them, was skipped for nine hours.
     budget = (CYCLE_TIMEOUT_S if driver and kind == "api" else None) if interactive else (
         SLEEP_TIMEOUT_S if kind == "sleep" else CYCLE_TIMEOUT_S)
     via_broker = _asks_broker(root)
-    broker, cmd, env = _launch(name, root, kind, agent_args, budget, run["before"].get("code"), talk_id=talk_id)
+    with settling(name):     # one launch at a time: its staged files, and a broker run id (its start second) of its own
+        _distinct_second(name)
+        broker, cmd, env = _launch(name, root, kind, agent_args, budget, run["before"].get("code"), talk_id=talk_id,
+                                   **({"shared": True} if shared else {}))
     run["deadline"] = float(env["SHAFT_DEADLINE"]) if env.get("SHAFT_DEADLINE") else None
     # In a conversation Ctrl-C belongs to the agent (it ends the talk and writes its journal
     # entry). If the supervisor took it too, subprocess.run would kill the agent mid-entry.
@@ -1392,7 +1557,24 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         why = "".join(err_tail).strip()[-1200:] or "(it printed nothing)"
         journal_note(root, f"Supervisor: {kind} failed", f"My {kind} run ended with an error (exit {code}), so it "
                      f"did not complete. What it printed last:\n\n```\n{why}\n```")
-    settled = _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:])
+    with settling(name), core.timed_phases(f"{name}: settling its {kind}"):
+        writes, defer, carried = list(broker.config_writes[run["cseen"]:]), False, []
+        if shared:
+            defer = _unsettled.get(name, 0) > 1     # another reply still runs: the code is the last one's to check
+            if defer:
+                _deferred_config.setdefault(name, []).extend(writes)
+                writes = []
+            else:
+                carried = _deferred_config.pop(name, [])
+                writes = carried + writes
+            _settled_reply(name, held)
+        try:
+            settled = _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], writes,
+                              defer_code=defer)
+        except BaseException:
+            if carried:      # not gated: kept for the next reply's settle rather than lost
+                _deferred_config.setdefault(name, [])[:0] = carried
+            raise
     if deck_before is not None:
         web_chat._artifacts_made(name, deck_before)
     if kind == "live":
@@ -1443,7 +1625,7 @@ def _tell_broken(name: str, broker: Broker) -> None:
 
 def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict],
             config_writes: list[dict] = (), rejected_to: Path | None = None, regating: dict | None = None,
-            outcome: dict | None = None) -> bool:
+            outcome: dict | None = None, defer_code: bool = False) -> bool:
     """Everything enforced after the instance acted: append-only journal, core-personality pace, the
     test gate on code and on the config.env lines it set (revert on failure), the commit, probation and
     the personality check. Returns False if the commit failed.
@@ -1452,14 +1634,22 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
     change is also held (gate_held) and re-gated once the baseline is green (regate_held). `regating`: the held change
     this settle gates again — a red baseline then counts one more try instead of holding it twice. `outcome`, when
     given: filled with how the gate ended ({"result": kept / candidate-failed / held / dropped / baseline-failed,
-    "why", "failing", "mine"}); left empty when there was nothing to gate. Every gate is a row of record(kind="gate")."""
-    for note in (enforce_journal(root, before["journal"]), enforce_core(name, root, before["core"])):
+    "why", "failing", "mine"}); left empty when there was nothing to gate. Every gate is a row of record(kind="gate").
+    `defer_code`: another reply of the instance is still running beside this one (run_lock shared): the code, the
+    journal, the core personality and config.env, which it may be changing now, are left as they are, unrecorded and
+    uncommitted outside the mind, for the last reply's settle to check whole — gating or putting back a file under a
+    running reply would undo its work as it does it."""
+    with core.timed_phase("journal and core"):
+        notes = ((None, None) if defer_code else
+                 (enforce_journal(root, before["journal"]), enforce_core(name, root, before["core"])))
+    for note in notes:
         if note:
             log(f"{name}: {note}")
             journal_note(root, "Supervisor", note)
 
     try:
-        after = gate.snapshot(root) if before["code"] is not None else None
+        with core.timed_phase("code snapshot"):
+            after = gate.snapshot(root) if before["code"] is not None else None
         too_big = None if after is not None else "it was already too big when the run began"
     except TreeTooBig as e:
         after, too_big = None, str(e)
@@ -1469,7 +1659,12 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
     configured = sorted({w["key"] for w in config_writes}) if after is not None else []
     kept: list[str] = []
     approved = after          # what the gate judged: the next run's approved code; None: no record (a failed gate)
-    if too_big:
+    if defer_code:
+        approved = None       # unrecorded: the last reply's settle compares the code from its own start
+        if touched or configured or too_big:
+            log(f"{name}: {kind}'s code changes ({', '.join(touched + configured) or too_big}) left to the reply still "
+                "running beside it, which checks them when it ends")
+    elif too_big:
         approved = None
         if rejected_to:       # code not a run's own, which cannot be copied aside: left as it is, not put back
             raise RunRefused(f"its code is too big to check ({too_big}); nothing was put back")
@@ -1486,7 +1681,8 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                 config = safe_read_bytes(root, "config.env", b"")
                 copies = SUP_DIR / "protected" / name
                 with protected.copy(after, copies, name, config, instance=root) as tree:
-                    ok, test_log = gate.run_tests(tree, HOME, env_root=root, data_root=root)
+                    with core.timed_phase("gate"):
+                        ok, test_log = gate.run_tests(tree, HOME, env_root=root, data_root=root)
             except Exception as e:   # a failed copy is a failed gate, never an unchecked change kept
                 # The copy is the supervisor's machinery (a protected-copy regression reverted tundra's changes):
                 # the baseline's, unless the change itself made it impossible (too big, an entry never copied).
@@ -1596,8 +1792,9 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                              + (f" A copy of what I wrote could not be kept ({not_mine})." if not_mine else "")
                              + ("\n\nFailing tests:\n" + "\n".join(f"- {n}" for n in names) if names else "")
                              + "\n\nLast lines of the test output:\n\n```\n" + test_log[-1500:] + "\n```")
-    _commit_outside_config(name, root, list(config_writes) if "config.env" in kept else [])
-    _commit_outside_drive(name, root)
+    if not defer_code:   # deferred: its config lines are the last settle's to gate, never the operator's
+        _commit_outside_config(name, root, list(config_writes) if "config.env" in kept else [])
+        _commit_outside_drive(name, root)
     applied = [h for h in handoffs if h.get("applied")]
     note = "\n".join(f"Delegated to {h['model']} at the instance's request (${h['usd']:.2f}): {h['summary'][:300]} "
                      f"[{', '.join(h['files'])}]" for h in applied)
@@ -1608,8 +1805,10 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
         (SUP_DIR / "code_changes").mkdir(parents=True, exist_ok=True)
         with (SUP_DIR / "code_changes" / f"{name}.jsonl").open("a") as f:
             f.write(json.dumps(record) + "\n")
-    _scrub_mind(name, root, before)
-    committed = commit_state(name, kind, kept, note=note, gated=after)
+    with core.timed_phase("secret scrub"):
+        _scrub_mind(name, root, before)
+    with core.timed_phase("commit"):
+        committed = commit_state(name, kind, kept, note=note, gated=after)
     _check_kept(name, root, after, kept)
     if approved is not None:
         # #243: a change held on the code is never approved by a settle that did not gate and commit it (a run that
@@ -1624,8 +1823,9 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
     if kept:
         head = git_wt(root, "rev-parse", "HEAD").stdout.strip()
         from . import trial
-        tried = trial.match(name, root, kept, before["code"])
-        metrics.start_probation(name, head, kept, trial=tried)
+        with core.timed_phase("probation"):
+            tried = trial.match(name, root, kept, before["code"])
+            metrics.start_probation(name, head, kept, trial=tried)
         if tried:
             log(f"{name}: kept change is trial {tried['id']}'s ({tried['verdict']})")
             if tried["verdict"] == "worse":
@@ -1636,8 +1836,9 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
     pers = _personality(root)
     if pers and pers != before["personality"] and judge_ok():
         try:
-            metrics.check_personality(name)
-            metrics.write_stats(name)
+            with core.timed_phase("personality check"):
+                metrics.check_personality(name)
+                metrics.write_stats(name)
         except Exception as e:   # measurement never breaks a run
             log(f"{name}: personality check failed: {type(e).__name__}: {e}")
     return True

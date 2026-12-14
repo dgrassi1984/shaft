@@ -1276,6 +1276,15 @@ class _VoiceAPI:
         yield b"data: [DONE]\n\n"
 
 
+# Where a reply's time went (api.Timing), as the real API sends it in its last chunk: the seeded answer and every
+# scripted typed reply carry it, so "⏱" shows under them.
+TIMING = {"total_s": 119.0, "waited_s": 44.0, "waited": [{"for": "another thread «Mail»", "s": 44.0}],
+          "startup_s": 1.0, "prompt_s": 8.0, "memory_s": 2.0, "model_s": 46.0, "model_calls": 9, "first_token_s": 3.2,
+          "first_token_median_s": 1.1, "tools_s": 13.0,
+          "tools": [{"name": "commit_to", "s": 5.0, "n": 1}, {"name": "run", "s": 4.0, "n": 4}], "finish_s": 3.0,
+          "other_s": 2.0}
+
+
 def _start(web_chat, cid: str) -> None:
     relay = web_chat.Relay(cid)
     web_chat._relays[cid] = web_chat._streams[cid] = relay
@@ -1324,7 +1333,8 @@ def _run(web_chat, relay) -> None:
     error = None if relay.stopped or "fail" not in ask.lower() else "CloudError: OpenRouter HTTP 502 (tools_ran=false)"
     final = "" if error else (said if relay.stopped else answer)
     with web_chat._inst_lock(chat["instance"]):
-        web_chat._finish(relay, final, activity, error, heard, status=502 if error else 200, tools=False)
+        web_chat._finish(relay, final, activity, error, heard, status=502 if error else 200, tools=False,
+                         timing=None if error else TIMING)
 
 
 # -- the seed -----------------------------------------------------------------------------------------------------------
@@ -1469,7 +1479,7 @@ def seed(base: Path, web, web_chat, messages) -> None:
         {"role": "user", "ts": ts(60 * 24), "content": "Morning: is the nightly job green?",
          "shown": "Morning: is the nightly job green?", "mid": "seed-0"},
         {"role": "assistant", "ts": ts(60 * 23.9), "content": "Yes — all **412** tests pass.",
-         "activity": ["run tests: 412 passed"]},
+         "activity": ["run tests: 412 passed"], "timing": {**TIMING, "web_s": 121.0}},
         {"role": "user", "ts": ts(30), "content": "x",
          "shown": "> Ship the ledger fix today?\n\nYes, once the tests pass. This is the failing run:",
          "mid": "seed-1", "attachments": [{"name": "ci-run.png", "path": "instances/tundra/attachments/ci-run.png",

@@ -528,6 +528,7 @@ Native apps normalize this only for drawing; Copy and Reply keep the source.
 | `ts` | timestamp | |
 | `content` | str | the answer, Markdown (GFM). `""` with no answer: with `failure` null the app shows "(no answer)" |
 | `activity` | list of str | what it did during the reply ("what it did (n)"), oldest first, at most 200 |
+| `timing` | object | where the reply's time went, when the API measured it (absent on older answers): `whole` ("2m 01s", from the send to the saved answer) and `lines`, its phases longest first ("1m 10s model, 9 calls, first token 3.2s"), shown as they are under "⏱ <whole>", collapsed; also the numbers they come from (`total_s`, `waited_s`, `waited`, `startup_s`, `prompt_s`, `memory_s`, `model_s`, `model_calls`, `first_token_s`, `first_token_median_s`, `tools_s`, `tools`, `finish_s`, `other_s`, `web_s`) |
 | `incomplete` | bool | a partial answer that then failed (content and a failure both) |
 | `failure` | object or null | why it failed and how to recover (below); null for a reply that ended normally |
 | `docs` | list | documents it created or changed: `{path, created}` (`created` false: changed). In an archived chat a card opens the current document ("Open in the current chat to edit or comment") |
