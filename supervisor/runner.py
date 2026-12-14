@@ -599,6 +599,14 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
+def _acked_at(ack: Path) -> float | None:
+    """When the run acknowledged its pause, on the monotonic clock; None if it has not."""
+    try:
+        return time.monotonic() - max(0.0, time.time() - ack.stat().st_mtime)
+    except OSError:
+        return None
+
+
 PAUSE_ACK_S = 300   # how long a paused run's current tool may take to finish before the pause is given up
 
 
@@ -659,17 +667,16 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
     try:
         _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:])
         held.release()
-        waited_from = None if preparing else t0   # a preparing run waits only from its acknowledgement on
         while replying(name):
-            if waited_from is None and ack.exists():
-                waited_from = time.monotonic()
             time.sleep(1)
         held.acquire(wait=True)
-        if waited_from is None and ack.exists():
-            waited_from = time.monotonic()
+        # a preparing run waits only from its acknowledgement on, as the agent wrote it, not as late as it was seen
+        waited_from = _acked_at(ack) if preparing else t0
     finally:
         if hold is not None:
             hold.__exit__(None, None, None)
+    if preparing and core.paused(name):   # the operator paused the instance meanwhile: it does not start (#200)
+        raise _NotBegun
     # The conversation's changes are not mine.
     approved = _reconcile(name, root)
     run["before"] = _snapshot(root, approved)

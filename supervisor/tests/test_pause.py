@@ -346,6 +346,28 @@ class LivelyChatTest(unittest.TestCase):
     instance, and waits for the reply at its first step only."""
 
     def test_several_replies_during_preparation_neither_wait_nor_start_the_cycle_over(self):
+        out, asked, root = self.lively_chat()
+        self.assertFalse(out["alive"])
+        self.assertEqual(out["code"], 0)
+        self.assertTrue(all(s < 5 for s in out["free_after"]), out["free_after"])   # each reply had it at once
+        self.assertEqual((out["starts"], out["launches"]), (1, 1))   # bug #200: 3 starts, the preparation thrown away
+        self.assertTrue(out["acked"])
+        self.assertEqual(out["asked_during_reply"], 0)               # no model call while the reply had the instance
+        self.assertEqual(len(asked), 1)                              # then its first model call
+        self.assertEqual(asked[0]["messages"][0]["content"],          # with the latest conversation in its prompt
+                         "the operator's message 3 and my reply")
+        self.assertFalse(out["yielded"])                              # and it was not asked to wrap up
+        self.assertEqual(list((root / ".tmp").glob("pause-*")), [])
+
+    def test_a_cycle_the_operator_paused_during_a_reply_does_not_start(self):
+        """Codex review of #200: the lend took the instance back and let the cycle go on though the operator had
+        paused it meanwhile; started over, it never came back (StillPreparingTest)."""
+        out, asked, _ = self.lively_chat(pause_on=2)
+        self.assertFalse(out["alive"])
+        self.assertEqual(out["code"], 130)
+        self.assertEqual(asked, [])
+
+    def lively_chat(self, pause_on: int = 0):
         from supervisor import runner
         project = Path(tempfile.mkdtemp(prefix="shaft-proj-")).resolve()
         self.addCleanup(shutil.rmtree, project, True)
@@ -386,7 +408,6 @@ class LivelyChatTest(unittest.TestCase):
                     while runner.is_busy("shaft") and time.monotonic() - t0 < 10:
                         time.sleep(0.1)
                     out["free_after"].append(time.monotonic() - t0)
-                    (root / "conversation.txt").write_text(f"the operator's message {i} and my reply")
                     if i == 3:                         # the preparation ends during the last reply: it waits for it
                         (root / "prepared").write_text("")
                         for _ in range(100):
@@ -396,22 +417,49 @@ class LivelyChatTest(unittest.TestCase):
                         out["acked"] = bool(list((root / ".tmp").glob("paused-*")))
                         time.sleep(0.5)
                         out["asked_during_reply"] = len(asked)
+                    # said after the cycle read its prompt the last time: only a refresh puts message 3 in it
+                    (root / "conversation.txt").write_text(f"the operator's message {i} and my reply")
+                    if i == pause_on:                  # `shaft pause` during this reply
+                        (sup / "paused-shaft").write_text("now")
+                if i == pause_on:
+                    break
                 time.sleep(0.5)
             t.join(timeout=30)
             out["alive"] = t.is_alive()
             out["yielded"] = yielded.called
             out["starts"] = len(starts.read_text().splitlines())
-        self.assertFalse(out["alive"])
-        self.assertEqual(out["code"], 0)
-        self.assertTrue(all(s < 5 for s in out["free_after"]), out["free_after"])   # each reply had it at once
-        self.assertEqual((out["starts"], out["launches"]), (1, 1))   # bug #200: 3 starts, the preparation thrown away
-        self.assertTrue(out["acked"])
-        self.assertEqual(out["asked_during_reply"], 0)               # no model call while the reply had the instance
-        self.assertEqual(len(asked), 1)                              # then its first model call
-        self.assertEqual(asked[0]["messages"][0]["content"],          # with the latest conversation in its prompt
-                         "the operator's message 3 and my reply")
-        self.assertFalse(out["yielded"])                              # and it was not asked to wrap up
-        self.assertEqual(list((root / ".tmp").glob("pause-*")), [])
+        return out, asked, root
+
+    def test_a_pause_that_comes_before_the_model_call_is_armed_cuts_it_before_it_is_sent(self):
+        """Codex review of #200: SIGUSR1 between the step's pause check and the call only noted the pause, and the
+        first model call went out, and its tools ran, while the reply had the instance."""
+        from shaft import pausing
+        root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        old = signal.getsignal(signal.SIGUSR1)
+        self.addCleanup(signal.signal, signal.SIGUSR1, old)
+        self.addCleanup(pausing._state.update, {"installed": False, "requested": False, "in_call": False})
+        sent = []
+        with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(root)}):
+            pausing.install(refreshes=True)
+            pausing._state["requested"] = True
+            with self.assertRaises(pausing.Paused):
+                with pausing.interruptible():
+                    sent.append("request")
+            pausing._state["requested"] = False
+            with pausing.interruptible():
+                sent.append("request")
+        self.assertEqual(sent, ["request"])
+
+    def test_the_wait_counts_from_the_acknowledgement_as_written(self):
+        from supervisor import runner
+        root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        ack = root / "paused-1"
+        self.assertIsNone(runner._acked_at(ack))
+        ack.write_text("1")
+        os.utime(ack, (time.time() - 30, time.time() - 30))   # acknowledged half a minute before it was seen
+        self.assertAlmostEqual(time.monotonic() - runner._acked_at(ack), 30, delta=2)
 
     def test_a_run_of_older_code_still_preparing_is_started_over(self):
         """Code that only says it is pausable does not refresh its prompt: it would start on a prompt without the
