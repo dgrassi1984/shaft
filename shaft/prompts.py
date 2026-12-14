@@ -476,6 +476,15 @@ VOICE_NOTE = ("\n\nThe operator is talking to you by voice and hears silence unt
               "In voice he also hears that opening sentence. Make the final answer stand on its own and leave out "
               "the opening sentence. Use short spoken sentences and ask at most one question at a time. Keep tables, "
               "code and long material for a document, and say that you made it. Use your tools as you normally would.")
+# The Mac's Co-work mode (PLAN-cowork): the operator works and speaks to me by name, often while doing something else.
+# The supervisor reads the tag and strips it: done shows one line, voice is spoken, note waits to be read. No line here
+# against tools or documents (some models obey such lines literally).
+COWORK_NOTE = ("\n\nThe operator is working at his Mac and spoke this to you by name, in Co-work: he may be busy or "
+               "talking with others, and he hears you only when you choose to speak. Begin your final answer with exactly "
+               "one tag. [done] then one short line, when you did what he asked and nothing more needs saying. [voice] "
+               "then one or two short spoken sentences, in the language he spoke, when he asked something he wants to hear "
+               "now. [note] then the full answer, when it is long or has tables, links or details he will read later. Use "
+               "your tools as you normally would, and look at his screen when he points at it.")
 
 # The operator's location (supervisor/location.py), when he lets me see it: the supervisor writes the sentence.
 LOCATION = "{operator}'s location, as his iPhone and Mac share it: {text}"
