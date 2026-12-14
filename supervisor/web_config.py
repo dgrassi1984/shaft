@@ -16,14 +16,14 @@ import math
 import secrets as _secrets
 from datetime import datetime
 
-from . import actions, tabs, usage
+from . import actions, screen, tabs, usage
 from .core import SUP_DIR
 from .web_actions import Refused, button, post_attrs
 from .web_pages import Html, h, join
 
 WHO = "web"
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat", "messenger",
-         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location", "tabs",
+         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location", "tabs", "screen",
          "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
 
@@ -140,6 +140,16 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         elif not ((op in ("on", "off") and not value) or (op == "alone" and value in ("on", "off"))):
             raise Refused("Use on, off, alone on|off, never <host> or allow <host>.")
         return _ran(["tabs", name, op, *([value] if value else [])])
+    if verb == "screen":
+        op, value = form.get("op"), form.get("value", "")
+        if op in ("never", "allow"):
+            try:
+                value = screen.bundle_id(value)
+            except screen.Refused as e:
+                raise Refused(str(e)) from None
+        elif not ((op in ("on", "off") and not value) or (op == "alone" and value in ("on", "off"))):
+            raise Refused("Use on, off, alone on|off, never <bundle id> or allow <bundle id>.")
+        return _ran(["screen", name, op, *([value] if value else [])])
     if verb == "location":
         if form.get("op") not in ("on", "off"):
             raise Refused("location on or off?")
@@ -939,6 +949,7 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
         "event-threads": ("Event threads", event_access),
         "location": ("Your location", location_access),
         "tabs": ("Your open browser tabs (shaft tabs)", _browser_tabs_access(n, a.get("browser_tabs", {}))),
+        "screen": ("Your Mac's screen (shaft screen)", _screen_access(n, a.get("screen", {}))),
         "meetings": ("Meetings without an account", unfiled),
         "claude-notes": ("Notes from your Claude sessions", claude_access),
     }
@@ -1010,6 +1021,31 @@ def _browser_tabs_access(n: str, grant: dict) -> Html:
           '<input type="hidden" name="op" value="never"><input name="value" aria-label="Host to block" '
           'placeholder="example.com" required><button type="submit" class="small">Block host and subdomains</button></form>',
           a=post_attrs("Access", actions.RUN_NOW_S), n=n),
+    ])
+
+
+def _screen_access(n: str, grant: dict) -> Html:
+    on, alone = grant.get("on", False), grant.get("alone", False)
+    linked = ", ".join(row["device"] + ("" if row.get("permission") else " (Screen Recording off)")
+                       for row in grant.get("linked", []))
+    items = [h("<li>{app} {b}</li>", app=app, b=button("screen", "Allow", f"Let {n} see {app} again?",
+               {"name": n, "op": "allow", "value": app}, cls="small")) for app in grant.get("never", [])]
+    return join([
+        h('<p>Access is <b>{state}</b>. {linked}</p>',
+          state="off" if not on else "on, including while working alone" if alone else "on, in conversations",
+          linked=f"Connected Macs: {linked}." if linked else screen.OFFLINE),
+        h('<p>When you ask, {n} sees the window in front or the whole screen of your Mac, whatever it shows. The image '
+          'reaches the model provider and can include text written by others.</p>', n=n),
+        button("screen", "Turn off" if on else "Turn on", "" if on else f"Let {n} look at your screen when you ask?",
+               {"name": n, "op": "off" if on else "on"}, cls="small"),
+        button("screen", "Require a conversation" if alone else "Allow while working alone",
+               "" if alone else f"Let {n} look at your screen while working alone?",
+               {"name": n, "op": "alone", "value": "off" if alone else "on"}, cls="small"),
+        _grant_list(items),
+        h('<form class="act" data-post="/action/screen"{a}><input type="hidden" name="name" value="{n}">'
+          '<input type="hidden" name="op" value="never"><input name="value" aria-label="App to never capture" '
+          'placeholder="com.example.app" required><button type="submit" class="small">Never capture this app</button>'
+          '</form>', a=post_attrs("Access", actions.RUN_NOW_S), n=n),
     ])
 
 
@@ -1099,7 +1135,7 @@ def access(name: str) -> dict:
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),
-            "location": location_enabled(name), "browser_tabs": tabs.access(name), **_shortcuts(name), "messengers": _messengers(name),
+            "location": location_enabled(name), "browser_tabs": tabs.access(name), "screen": screen.access(name), **_shortcuts(name), "messengers": _messengers(name),
             "tailnet": tailnet.access(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},

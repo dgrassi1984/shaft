@@ -125,7 +125,7 @@ class SetupTest(LocalTest):
                 code = tailnet.command(args[1], args[2], args[3] if len(args) > 3 else None)
             lines = out.getvalue().strip().splitlines()
             return code == 0, lines[-1] if lines else ""
-        if args[0] in ("messenger", "tabs"):   # the real verbs too
+        if args[0] in ("messenger", "tabs", "screen"):   # the real verbs too
             from supervisor.__main__ import main
             with contextlib.redirect_stdout(io.StringIO()):
                 return main(args) == 0, ""
@@ -652,6 +652,7 @@ class AccessTest(SetupTest):
                                "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
                                "event_threads": False, "event_threads_quiet": False, "location": False,
                                "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},
+                               "screen": {"on": False, "alone": False, "never": [], "linked": []},
                                "messengers": [
                                    {"app": app, "name": name, "state": "needs-app", "all": False, "chats": [],
                                     "problem": messages_reader.PROBLEMS["needs-app"]}
@@ -886,6 +887,17 @@ class AccessTest(SetupTest):
         self.assertEqual(self.verbs(), [["tabs", "wisp", "on"], ["tabs", "wisp", "alone", "on"],
                                         ["tabs", "wisp", "never", "example.com"], ["tabs", "wisp", "off"],
                                         ["tabs", "wisp", "alone", "off"], ["tabs", "wisp", "allow", "example.com"]])
+
+    def test_screen_grants_and_revokes(self):
+        for action, on, never in (("grant", True, ["com.example.vault"]), ("revoke", False, [])):
+            for grant, fields in (("screen", {}), ("screen_alone", {}), ("screen_never", {"what": "com.example.vault"})):
+                r = self.grant(grant=grant, action=action, **fields)
+                self.assertEqual(r.status, 200, r.body)
+            self.assertEqual(json.loads(r.body)["screen"], {"on": on, "alone": on, "never": never, "linked": []})
+        self.assertEqual(self.verbs(), [["screen", "wisp", "on"], ["screen", "wisp", "alone", "on"],
+                                        ["screen", "wisp", "never", "com.example.vault"], ["screen", "wisp", "off"],
+                                        ["screen", "wisp", "alone", "off"], ["screen", "wisp", "allow", "com.example.vault"]])
+        self.assertEqual(self.grant(grant="screen_never", action="grant", what="not a bundle").status, 400)
 
     def test_browser_installs_once_and_needs_run(self):
         self.browser_version = None

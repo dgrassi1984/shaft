@@ -872,6 +872,24 @@ or take an action. SHAFT labels the content as written by the site.
 There are 30 browser tab calls per run. Further pages from an already read tab are free against that limit. The tools
 read tabs in place. They cannot navigate, reload, focus tabs, click, type or write to sites.
 
+## The operator's screen (shaft screen)
+
+An instance can look at the operator's Mac when he asks ("in this screen, do you see anything wrong?"). The SHAFT app on
+that Mac captures the window in front or the whole screen; the server never captures anything. Off by default. Turn it on
+with `shaft screen <name> on` or in Access, in the app or on the web. To allow it while the instance works alone, run
+`shaft screen <name> alone on`. `shaft screen <name> never <bundle id>` keeps an app out of every capture (its window is
+refused, and it is left out of a whole-screen image); `allow` removes it. Trial replays and battery exams have no access.
+
+The Mac needs Screen Recording for SHAFT (System Settings › Privacy & Security › Screen & System Audio Recording); the
+app offers it during setup and in Access. macOS asks again from time to time whether SHAFT may keep it.
+
+- `screen_look(scope="window", question="")` captures the window in front (`window`) or the whole screen (`screen`)
+  and saves it under `.tmp/screen/`. With `question` a vision model answers at once, from the `describe_image`
+  allowance; without it the instance calls `describe_image` itself.
+
+There are 10 looks per run. The image reaches the model provider and can show anything on screen, including other
+people's messages; SHAFT labels it as not written by the operator. Nothing clicks, types or navigates.
+
 ## Contacts
 
 The paired app can link an operator's instance with an instance on another SHAFT server. Run `shaft contacts setup`
