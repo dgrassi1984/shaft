@@ -45,6 +45,7 @@ struct DocumentDetailView: View {
     @State private var outerWidth: CGFloat = 0
     @State private var focusedThread: String?
     @State private var revealing: DocumentReveal?
+    @State private var exporter = DocumentExporter()
     #if os(macOS)
     @State private var pageWidth: CGFloat = 0
     @Environment(\.openWindow) private var openWindow
@@ -258,6 +259,7 @@ struct DocumentDetailView: View {
                 DocumentStatus(text: said, color: Color.textSecondary)
             }
         }
+        .documentExporter(exporter, docs: docs, saver: saver)
         .onChange(of: docs.said) { _, new in said = new }
         .task(id: said) {
             // A write's answer shows for a moment: left up it hid the page, and any failure after it.
@@ -334,6 +336,15 @@ struct DocumentDetailView: View {
                 }
             }
             Button { saver.download(path, from: docs) } label: { Label("Download…", systemImage: "arrow.down.doc") }
+            if doc != nil {
+                Button { exporter.word(path, docs: docs, saver: saver) } label: {
+                    Label("Download as Word…", systemImage: "doc.richtext")
+                }
+                Button { exporter.google(path, docs: docs, saver: saver) } label: {
+                    Label("Export to Google Docs…", systemImage: "square.and.arrow.up")
+                }
+                .disabled(exporter.busy != nil)
+            }
             if !actions.archived && doc != nil {
                 Divider()
                 Button(role: .destructive) { deleting = true } label: { Label("Delete…", systemImage: "trash") }

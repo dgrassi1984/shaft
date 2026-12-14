@@ -91,6 +91,18 @@ public final class DocumentsStore: CommentWriting {
         try await client.rawDoc(instance, path: path)
     }
 
+    public func downloadWord(_ path: String) async throws -> DownloadedFile {
+        try await client.wordDoc(instance, path: path)
+    }
+
+    public func googleAccounts() async throws -> [DeckGoogleAccount] {
+        try await client.docGoogleAccounts(instance)
+    }
+
+    public func exportToGoogle(path: String, account: String) async throws -> URL {
+        try await client.exportDocToGoogle(instance, path: path, account: account)
+    }
+
     // MARK: Writing (§10.4, §10.5)
 
     /// Save `text` over the version read (`sha`), or create a document with `sha` `"none"`. A stale save comes back
