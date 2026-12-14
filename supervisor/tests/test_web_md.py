@@ -319,6 +319,14 @@ class MarkdownHeadingScaleTest(unittest.TestCase):
 
 
 
+class MarkdownTableLayoutTest(unittest.TestCase):
+    def test_cells_preserve_word_width_for_table_layout(self):
+        """Table cells inherited overflow-wrap:anywhere; short columns broke letter by letter."""
+        css = (Path(__file__).parents[1] / "web_static" / "web.css").read_text()
+        bodies = _css_rule_bodies(css, ".md table td")
+        self.assertRegex("\n".join(bodies), r"(?:^|;)\s*overflow-wrap\s*:\s*break-word\s*(?:;|$)")
+
+
 class PlaceholdersInLinksTest(unittest.TestCase):
     """W16 (review 2026-10-24): _LINK's destination did not exclude the placeholders a code span or an autolink leaves,
     so their HTML was expanded inside href="…" and broke out of the attribute (the CSP stopped any script)."""

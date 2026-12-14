@@ -1,6 +1,7 @@
 """Drive the shipped delegated controls in Node; no browser or production instance is needed."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import unittest
 
@@ -8,6 +9,22 @@ from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 
 JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
+
+
+class DocumentEditorCssTest(unittest.TestCase):
+    def test_table_cells_preserve_word_width_and_wide_tables_scroll(self):
+        """Table cells inherited overflow-wrap:anywhere; short columns broke letter by letter."""
+        source = JS.parents[2] / "apps" / "shaft" / "Editor" / "src" / "editor.css"
+        bundle = JS.parent / "editor" / "doc-editor.css"
+        for path in (source, bundle):
+            with self.subTest(path=path.name):
+                css = path.read_text()
+                self.assertIsNotNone(re.search(r"\.shaft-editor \.ProseMirror :is\(th,\s*td\)\s*\{[^{}]*"
+                                               r"\boverflow-wrap\s*:\s*break-word\s*[;}]", css),
+                                     "Expected overflow-wrap: break-word on editor table cells")
+                self.assertIsNotNone(re.search(r"\.shaft-editor \.ProseMirror table\s*\{[^{}]*"
+                                               r"\boverflow-x\s*:\s*auto\s*[;}]", css),
+                                     "Expected overflow-x: auto on editor tables")
 
 
 @requires_node

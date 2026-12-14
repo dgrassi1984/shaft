@@ -603,6 +603,10 @@ form.clearbtn { display: inline; margin: 0; }
    it was given the desktop's three columns). */
 /* Long words, links and file names wrap instead of widening the chat. */
 .turn, .md, .doclist a, .doctitle b, .doccard, .chip span, .feed .wrap { overflow-wrap: anywhere; min-width: 0; }
+/* overflow-wrap: anywhere lets min-content sizing collapse a column to one letter. */
+@media not ((max-width: 720px) or ((pointer: coarse) and (max-height: 520px))) {
+  .md table td, .md table th, table.md td, table.md th { overflow-wrap: break-word; word-break: normal; min-width: 4em; }
+}
 .doctitle b { flex: 1 1 auto; }
 @media (hover: none) {
   /* No hover on a phone: what showed on hover is always there. */
