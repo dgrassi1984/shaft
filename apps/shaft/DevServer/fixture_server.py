@@ -1138,8 +1138,8 @@ class _VoiceAPI:
             narration = "I will check the garden notes."
             yield event("draft", text=narration)
             yield event("step_end", answer=False)
-            yield event("said", text=narration)                 # as the API: the working line, whole
             yield chunk({"reasoning_content": narration + "\n"})
+            yield event("said", text=narration)                 # as the API: the working line, whole
             for i, name in enumerate(("read_file", "web_search")):
                 if i and self.closed.wait(0.3):
                     return

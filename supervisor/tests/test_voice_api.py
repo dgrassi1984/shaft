@@ -38,14 +38,14 @@ def event(**e):
 
 
 STARTED = event(type="status", phase="started", detail="")
-SAID = event(type="said", text="Let me check the weather.")      # the working line, whole, before its reasoning line
+SAID = event(type="said", text="Let me check the weather.")      # the working line, whole, after its activity lines
 TYPED_STATUS = [TYPED[0], STARTED, TYPED[1], event(type="status", phase="waiting for the model", detail=""),
-                SAID, *TYPED[2:6], event(type="status", phase="waiting for the model", detail=""), *TYPED[6:]]
+                TYPED[2], TYPED[3], SAID, *TYPED[4:6], event(type="status", phase="waiting for the model", detail=""), *TYPED[6:]]
 
 VOICE = [TYPED[0], STARTED, TYPED[1], event(type="status", phase="waiting for the model", detail=""),
          event(type="draft", text="Let me check "), event(type="draft", text="the weather."),
-         event(type="step_end", answer=False), SAID,
-         TYPED[2], TYPED[3], event(type="tool_start", name="get_weather"),
+         event(type="step_end", answer=False),
+         TYPED[2], TYPED[3], SAID, event(type="tool_start", name="get_weather"),
          TYPED[4], event(type="tool_end", name="get_weather", ok=True),
          TYPED[5], event(type="status", phase="waiting for the model", detail=""),
          event(type="draft", text="It is "), event(type="draft", text="sunny."),

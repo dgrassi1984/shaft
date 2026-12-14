@@ -248,9 +248,9 @@ and `said` events.
 **Working lines.** On a typed turn from the web UI or Telegram (`X-Shaft-Channel: web|telegram`), the system message
 the API adds tells the instance that its narration is shown while it works: before its tools run it writes one short
 sentence saying what it is about to check or do, as it does aloud in voice mode. Each one, confirmed as narration, comes
-as a `said` event (whole, the same text as the `reasoning_content` line after it): the apps and the web chat show it
+as a `said` event (whole, the same text as its `reasoning_content` line, sent after that line and the tool's): the apps and the web chat show it
 above the running reply's status line (`reply.said`, docs/app-api.md §4.6) until the answer comes. On Telegram it is
-one quiet message in italics, edited as lines come, deleted a few seconds after the reply ends. Other channels are told,
+one quiet message in italics to the paired account, edited as lines come, deleted a few seconds after the reply ends; nothing more is sent to it once the reply ended. Other channels are told,
 as before, that only the last message reaches the operator.
 
 | `shaft_event.type` | Fields | Sent |

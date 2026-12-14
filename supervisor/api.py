@@ -958,6 +958,7 @@ class Handler(BaseHTTPRequestHandler):
         tools_ran = False
         spoken = stream and voice
         interim = None                                   # Telegram's working lines (telegram.Interim), once one came
+        working = ""                                     # a working line not yet sent as its `said` event
 
         def event(**shaft_event) -> None:
             """A voice reply's own event, in a chunk of its own with an empty delta: OpenAI clients see nothing new. A
@@ -1015,7 +1016,7 @@ class Handler(BaseHTTPRequestHandler):
                     step = []
                     if said:
                         notes.append(f"{said}\n")
-                        event(type="said", text=said)
+                        working = said               # its `said` event goes after the tool's own line, below
                         if channel == "telegram" and not voice:
                             from . import telegram
                             interim = interim or telegram.Interim(model)
@@ -1041,6 +1042,9 @@ class Handler(BaseHTTPRequestHandler):
                 if t == "status":
                     event(type="status", phase=ev.get("phase", ""), detail=ev.get("detail") or "")
                 elif t == "tool_start":
+                    if working:                      # after both its activity lines: the relay saves all three at once
+                        event(type="said", text=working)
+                        working = ""
                     event(type="tool_start", name=ev["name"])
                 elif t == "tool_end":
                     event(type="tool_end", name=ev["name"], ok=bool(ev["ok"]))
