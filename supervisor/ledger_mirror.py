@@ -131,7 +131,7 @@ def _checked_batch(name: str, new: list[dict], strict: set[int] = frozenset()) -
         return {}
     rows = [{**new[i], "sourced": True} if i in strict and new[i].get("made_to") == "operator" else new[i]
             for i in made]
-    checked = commitments._source_rows(rows, commitments._episodes(name),
+    checked = commitments._source_rows(rows, commitments.source_episodes(name, rows),
                                        lambda file: bool(commitments.operator_message(name, file)), name,
                                        commitments._received(name))
     return dict(zip(made, checked))

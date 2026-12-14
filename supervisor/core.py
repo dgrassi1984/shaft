@@ -500,6 +500,46 @@ def describe_knobs() -> str:
             f"python={PYTHON}")
 
 
+_PHASES = __import__("threading").local()   # the phases being timed on this thread (timed_phases), or none
+SLOW_PHASES_S = 5.0                          # a step at least this long logs where its time went
+
+
+@contextlib.contextmanager
+def timed_phase(label: str):
+    """Time one phase of the step timed_phases is timing on this thread; nothing when none is."""
+    import time
+    t0 = time.monotonic()
+    try:
+        yield
+    finally:
+        rec = getattr(_PHASES, "rec", None)
+        if rec is not None:
+            rec.append((label, time.monotonic() - t0))
+
+
+@contextlib.contextmanager
+def timed_phases(what: str):
+    """Time a step and, when it took SLOW_PHASES_S or more, log its phases ('thelos: settling the paused live took
+    521s: ledger copy 503s, mind commit 9s, …'): a settle once held an operator's reply for nine minutes and nothing
+    said where (2026-12-14). Phases nest; each is listed once, longest first."""
+    import time
+    outer, _PHASES.rec = getattr(_PHASES, "rec", None), []
+    t0 = time.monotonic()
+    try:
+        yield
+    finally:
+        rec, _PHASES.rec = _PHASES.rec, outer
+        took = time.monotonic() - t0
+        if outer is not None:
+            outer.extend(rec)
+        if took >= SLOW_PHASES_S:
+            parts = ", ".join(f"{label} {s:.0f}s" for label, s in sorted(rec, key=lambda p: -p[1]) if s >= 0.5)
+            try:
+                log(f"{what} took {took:.0f}s: {parts or 'no phase over half a second'}")
+            except OSError:
+                pass
+
+
 def log(msg: str) -> None:
     SUP_DIR.mkdir(exist_ok=True)
     with (SUP_DIR / "supervisor.log").open("a") as f:
@@ -2116,10 +2156,12 @@ def commit_state(name: str, kind: str, kept_code: list[str], root: Path | None =
             msg += "\n\nCode changes made by the instance (tests passed):\n" + "\n".join(f"- {p}" for p in kept_code)
         if note:
             msg += "\n\n" + note
-        minded = mind.commit(name, msg, root, project)
+        with timed_phase("mind commit"):
+            minded = mind.commit(name, msg, root, project)
         try:      # the supervisor's own copy of the commitments ledger
             from . import ledger_mirror
-            ledger_mirror.sync(name, root, project)
+            with timed_phase("ledger copy"):
+                ledger_mirror.sync(name, root, project)
         except Exception as e:
             try:
                 log(f"{name}: ledger copy not updated: {type(e).__name__}: {e}")

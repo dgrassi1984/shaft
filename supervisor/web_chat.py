@@ -729,6 +729,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
         items.append({"key": f"a{k}", "type": "assistant", "k": k, "ts": t["ts"], "content": t.get("content") or "",
                       **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
                       "activity": list(t.get("activity") or []), "incomplete": bool(t.get("content") and t.get("note")),
+                      **({"timing": _timing_item(t["timing"])} if isinstance(t.get("timing"), dict) else {}),
                       "failure": failure(name, t, archived or _turn_cleared(chat, k), k, turns[k - 1] if k else None),
                       "docs": [{"path": d["path"], "created": bool(d.get("created"))} for d in t.get("docs") or []],
                       "artifacts": [{"slug": a["slug"], "title": a.get("title") or a["slug"], "created": bool(a.get("created"))}
@@ -1474,6 +1475,7 @@ def _run(relay: Relay) -> None:
     cid = relay.cid
     answer, activity, error, heard, last_save = "", [], None, None, 0.0   # heard: None until the API says
     status, posted, exc, tools = None, False, None, None
+    timing = None                                   # where the reply's time went, as the API measured it (Timing)
     complete = False
     with _lock(cid):
         chat = load(cid)
@@ -1520,6 +1522,8 @@ def _run(relay: Relay) -> None:
                     tools = failure.get("tools_ran")
                 if "interjections_heard" in ev:
                     heard = int(ev["interjections_heard"])
+                if isinstance(ev.get("timing"), dict):
+                    timing = ev["timing"]
                 se = ev.get("shaft_event")
                 if isinstance(se, dict) and se.get("type") == "status":
                     phase = se.get("phase", "")
@@ -1565,7 +1569,8 @@ def _run(relay: Relay) -> None:
             answer = ""
     # A comment send must mark its post sent before even a very fast reply is attached.
     with _inst_lock(chat["instance"]):
-        docs_to_sync = _finish(relay, answer, activity, error, heard, status=status, posted=posted, exc=exc, tools=tools)
+        docs_to_sync = _finish(relay, answer, activity, error, heard, status=status, posted=posted, exc=exc, tools=tools,
+                               timing=timing)
     # _finish ends the stream once the answer is saved; a reply it had nothing to save for (a chat cleared, or taken
     # over by a newer relay meanwhile) ends it here
     relay.close_stream(answer.strip(), "stopped by you" if relay.stopped else f"error: {error}" if error else None)
@@ -1595,9 +1600,52 @@ def _retry_request(turns: list[dict], reply: dict | None, upto: int) -> tuple[st
     return request, original, idx
 
 
+def span(s) -> str:
+    s = round(float(s or 0))
+    return f"{s // 60}m {s % 60:02d}s" if s >= 60 else f"{s}s"
+
+
+def timing_lines(t: dict) -> list[str]:
+    """The lines of a reply's time breakdown (api.Timing, _spent), longest phase first, phases under half a
+    second left out; the web chat and the apps show these lines as they are (docs/app-api.md §4.6)."""
+    waited = ", ".join(f"{w['for']} {span(w['s'])}" for w in t.get("waited") or [])
+    tools = ", ".join(f"{x['name']} {span(x['s'])}" + (f" ×{x['n']}" if x.get("n", 1) > 1 else "")
+                      for x in (t.get("tools") or [])[:5])
+    first = t.get("first_token_s")
+    phases = [("waited" + (f" ({waited})" if waited else ""), t.get("waited_s")),
+              ("start-up", t.get("startup_s")), ("its context", t.get("prompt_s")),
+              ("memory recall", t.get("memory_s")),
+              (f"model, {t.get('model_calls', 0)} calls" + (f", first token {first:g}s" if first is not None else ""),
+               t.get("model_s")),
+              ("tools" + (f" ({tools})" if tools else ""), t.get("tools_s")),
+              ("saving and commit", t.get("finish_s")), ("between steps", t.get("other_s")),
+              ("before it reached the instance", (t["web_s"] - t.get("total_s", 0)) if "web_s" in t else 0)]
+    return [f"{span(v)} {label}" for label, v in sorted(phases, key=lambda p: -(p[1] or 0)) if (v or 0) >= 0.5]
+
+
+def _timing_item(t: dict) -> dict:
+    """A kept breakdown as the feed carries it: its numbers, the whole time as shown ("2m 01s") and its lines."""
+    try:
+        return {**t, "whole": span(t.get("web_s", t.get("total_s"))), "lines": timing_lines(t)}
+    except (TypeError, ValueError, KeyError):
+        return {}
+
+
+def _spent(timing: dict | None, started: str | None) -> dict | None:
+    """The API's breakdown of a reply (api.Timing) with `web_s`, the whole time from the send to the saved answer as
+    the operator lived it (the API's own clock starts once it has the request). None without a breakdown."""
+    if not isinstance(timing, dict):
+        return None
+    try:
+        web = (datetime.now() - datetime.fromisoformat(started)).total_seconds() if started else None
+    except (TypeError, ValueError):
+        web = None
+    return {**timing, **({"web_s": round(max(0.0, web), 1)} if web is not None else {})}
+
+
 def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard: int | None, *,
             status: int | None = None, posted: bool = True, exc: BaseException | None = None,
-            tools: bool | None = None) -> list[str]:
+            tools: bool | None = None, timing: dict | None = None) -> list[str]:
     docs_to_sync = []
     cid = relay.cid
     with _lock(cid):
@@ -1640,8 +1688,10 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         previous = max((i for i, t in enumerate(chat["turns"]) if t["role"] == "assistant"), default=-1)
         relay.answered_operator = not note and any(t["role"] == "user" and not t.get("hidden") and not t.get("retried")
                                                    for t in chat["turns"][previous + 1:])
+        spent = _spent(timing, reply.get("started"))
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(),
                               "activity": activity[-200:], "note": note, **cause,
+                              **({"timing": spent} if spent else {}),
                               **({"docs": made} if made else {}), **({"artifacts": built} if built else {}),
                               **({"attachments": seen} if seen else {})})
         chat["state"], chat["reply"] = "idle", None

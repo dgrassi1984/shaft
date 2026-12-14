@@ -658,14 +658,21 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         "the reply before its first model call" if preparing else
         f"{name}: {kind} paused — a reply to the operator needs the instance")
     from . import ledger_mirror
-    try:      # from its own commit on, until it ends: its episode, its promises' source, is not written yet (#21)
-        hold = ledger_mirror.holding(name)
-        hold.__enter__()
-    except OSError as e:
-        hold = None
-        log(f"{name}: commitments copy not held for the pause: {e}")
+    with core.timed_phases(f"{name}: settling the paused {kind} before the reply"):
+        try:      # from its own commit on, until it ends: its episode, its promises' source, is not written yet (#21)
+            with core.timed_phase("ledger hold"):
+                hold = ledger_mirror.holding(name)
+                hold.__enter__()
+        except OSError as e:
+            hold = None
+            log(f"{name}: commitments copy not held for the pause: {e}")
+        try:
+            _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:])
+        except BaseException:
+            if hold is not None:
+                hold.__exit__(None, None, None)
+            raise
     try:
-        _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:])
         held.release()
         while replying(name):
             time.sleep(1)
@@ -1392,7 +1399,9 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         why = "".join(err_tail).strip()[-1200:] or "(it printed nothing)"
         journal_note(root, f"Supervisor: {kind} failed", f"My {kind} run ended with an error (exit {code}), so it "
                      f"did not complete. What it printed last:\n\n```\n{why}\n```")
-    settled = _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:])
+    with core.timed_phases(f"{name}: settling its {kind}"):
+        settled = _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:],
+                          broker.config_writes[run["cseen"]:])
     if deck_before is not None:
         web_chat._artifacts_made(name, deck_before)
     if kind == "live":
@@ -1453,13 +1462,16 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
     this settle gates again — a red baseline then counts one more try instead of holding it twice. `outcome`, when
     given: filled with how the gate ended ({"result": kept / candidate-failed / held / dropped / baseline-failed,
     "why", "failing", "mine"}); left empty when there was nothing to gate. Every gate is a row of record(kind="gate")."""
-    for note in (enforce_journal(root, before["journal"]), enforce_core(name, root, before["core"])):
+    with core.timed_phase("journal and core"):
+        notes = (enforce_journal(root, before["journal"]), enforce_core(name, root, before["core"]))
+    for note in notes:
         if note:
             log(f"{name}: {note}")
             journal_note(root, "Supervisor", note)
 
     try:
-        after = gate.snapshot(root) if before["code"] is not None else None
+        with core.timed_phase("code snapshot"):
+            after = gate.snapshot(root) if before["code"] is not None else None
         too_big = None if after is not None else "it was already too big when the run began"
     except TreeTooBig as e:
         after, too_big = None, str(e)
@@ -1486,7 +1498,8 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                 config = safe_read_bytes(root, "config.env", b"")
                 copies = SUP_DIR / "protected" / name
                 with protected.copy(after, copies, name, config, instance=root) as tree:
-                    ok, test_log = gate.run_tests(tree, HOME, env_root=root, data_root=root)
+                    with core.timed_phase("gate"):
+                        ok, test_log = gate.run_tests(tree, HOME, env_root=root, data_root=root)
             except Exception as e:   # a failed copy is a failed gate, never an unchecked change kept
                 # The copy is the supervisor's machinery (a protected-copy regression reverted tundra's changes):
                 # the baseline's, unless the change itself made it impossible (too big, an entry never copied).
@@ -1608,8 +1621,10 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
         (SUP_DIR / "code_changes").mkdir(parents=True, exist_ok=True)
         with (SUP_DIR / "code_changes" / f"{name}.jsonl").open("a") as f:
             f.write(json.dumps(record) + "\n")
-    _scrub_mind(name, root, before)
-    committed = commit_state(name, kind, kept, note=note, gated=after)
+    with core.timed_phase("secret scrub"):
+        _scrub_mind(name, root, before)
+    with core.timed_phase("commit"):
+        committed = commit_state(name, kind, kept, note=note, gated=after)
     _check_kept(name, root, after, kept)
     if approved is not None:
         # #243: a change held on the code is never approved by a settle that did not gate and commit it (a run that
@@ -1624,8 +1639,9 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
     if kept:
         head = git_wt(root, "rev-parse", "HEAD").stdout.strip()
         from . import trial
-        tried = trial.match(name, root, kept, before["code"])
-        metrics.start_probation(name, head, kept, trial=tried)
+        with core.timed_phase("probation"):
+            tried = trial.match(name, root, kept, before["code"])
+            metrics.start_probation(name, head, kept, trial=tried)
         if tried:
             log(f"{name}: kept change is trial {tried['id']}'s ({tried['verdict']})")
             if tried["verdict"] == "worse":
@@ -1636,8 +1652,9 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
     pers = _personality(root)
     if pers and pers != before["personality"] and judge_ok():
         try:
-            metrics.check_personality(name)
-            metrics.write_stats(name)
+            with core.timed_phase("personality check"):
+                metrics.check_personality(name)
+                metrics.write_stats(name)
         except Exception as e:   # measurement never breaks a run
             log(f"{name}: personality check failed: {type(e).__name__}: {e}")
     return True

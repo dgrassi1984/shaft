@@ -236,6 +236,7 @@ struct AssistantItemView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
     @State private var steps = false
+    @State private var timed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.inTurn) {
@@ -284,12 +285,17 @@ struct AssistantItemView: View {
             AnswerFooter(id: screen.readAloudID(answer.key), ts: answer.ts, source: answer.content,
                          rating: answer.rating, k: answer.k, file: nil,
                          keepActions: answer.last, hovering: hovering, steps: answer.activity.count, stepsOpen: $steps,
+                         timing: answer.timing, timingOpen: $timed,
                          rateable: !answer.content.isEmpty && answer.failure == nil)
+            if timed, let timing = answer.timing, !timing.lines.isEmpty {
+                ActivityList(activity: timing.lines).transition(.opacity)
+            }
             if steps && !answer.activity.isEmpty {
                 ActivityList(activity: answer.activity).transition(.opacity)
             }
         }
         .motion(Design.Motion.spring, value: steps, reduce: reduceMotion)
+        .motion(Design.Motion.spring, value: timed, reduce: reduceMotion)
         .frame(maxWidth: .infinity, alignment: .leading)
         #if os(macOS)
         .onHover { hovering = $0 }
@@ -316,6 +322,9 @@ struct AnswerFooter: View {
     /// How many steps the answer took, and their list being open below this row.
     var steps = 0
     var stepsOpen: Binding<Bool> = .constant(false)
+    /// Where the reply's time went ("⏱ 2m 01s"), and its lines being open below this row.
+    var timing: ReplyTiming? = nil
+    var timingOpen: Binding<Bool> = .constant(false)
     /// A question not answered yet: Reply stands out in `accent`, at the end of the row.
     var asksReply = false
     /// A turn with no answer text, a failure and nothing else, has nothing to rate.
@@ -332,6 +341,9 @@ struct AnswerFooter: View {
                     .accessibilityLabel(Stamp.full(ts))
                 if steps > 0 {
                     StepsPill(count: steps, open: stepsOpen).padding(.trailing, Design.Space.s4)
+                }
+                if let timing, !timing.lines.isEmpty {
+                    TimingPill(whole: timing.whole, open: timingOpen).padding(.trailing, Design.Space.s4)
                 }
                 #if os(iOS)
                 if keepActions && !source.isEmpty {
@@ -478,6 +490,31 @@ struct StepsPill: View {
         .accessibilityLabel("What it did, \(count) steps")
         .accessibilityValue(open ? "Shown" : "Hidden")
         .accessibilityHint(open ? "Hides every step" : "Shows every step")
+    }
+}
+
+/// "⏱ 2m 01s" beside an answer's time: opens where the reply's time went below the row.
+struct TimingPill: View {
+    let whole: String
+    @Binding var open: Bool
+
+    var body: some View {
+        Button { open.toggle() } label: {
+            HStack(spacing: Design.Space.s4) {
+                Image(systemName: "stopwatch").accessibilityHidden(true)
+                Text(whole)
+            }
+            .font(Design.Text.pill)
+            .foregroundStyle(Color.textTertiary)
+            .padding(.horizontal, Design.Space.s8)
+            .padding(.vertical, Design.Space.s4)
+            .pill()
+            .quietHitArea()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reply time, \(whole)")
+        .accessibilityValue(open ? "Shown" : "Hidden")
+        .accessibilityHint(open ? "Hides where the time went" : "Shows where the time went")
     }
 }
 

@@ -96,8 +96,13 @@ class VoiceApiTest(unittest.TestCase):
 
     def test_only_the_web_chats_typed_stream_carries_status_events(self):
         """Threads: the web chat learns from status events that its reply waits for another thread and when it starts
-        (its document snapshot is taken again then). Other typed clients keep the stream captured before voice."""
-        self.assertEqual(self.chat(channel="web"), TYPED_STATUS)
+        (its document snapshot is taken again then), and from the last chunk where the reply's time went (Timing).
+        Other typed clients keep the stream captured before voice."""
+        web = self.chat(channel="web")
+        timing = web[-2][2].pop("timing")
+        self.assertEqual(timing["model_calls"], 0)       # WEATHER reports no usage; the breakdown is there all the same
+        self.assertEqual([t["name"] for t in timing["tools"]], ["get_weather"])
+        self.assertEqual(web, TYPED_STATUS)
         self.assertEqual(self.chat(channel="telegram"), TYPED)
 
     def test_a_voice_request_streams_drafts_and_step_ends_around_the_typed_stream(self):

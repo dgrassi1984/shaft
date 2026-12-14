@@ -670,10 +670,12 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     public var opened: [CommentRef]
     public var rating: Rating?
     public var last: Bool
+    /// Where the reply's time went (§4.6), shown under "⏱ <whole>" (none before 0.158, nor on older answers).
+    public var timing: ReplyTiming?
 
     private enum CodingKeys: String, CodingKey {
         case key, k, ts, content, activity, incomplete, failure, docs, artifacts, attachments, answered, opened, rating,
-             last, watchMids
+             last, watchMids, timing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -693,7 +695,15 @@ public struct AssistantItem: Codable, Sendable, Equatable {
         opened = try c.decode([CommentRef].self, forKey: .opened)
         rating = try c.decodeIfPresent(Rating.self, forKey: .rating)
         last = try c.decode(Bool.self, forKey: .last)
+        timing = try? c.decodeIfPresent(ReplyTiming.self, forKey: .timing)
     }
+}
+
+/// Where one reply's time went (§4.6): the whole time as shown, and its phases' lines, longest first, as the server
+/// wrote them. The numbers behind them stay on the server's side.
+public struct ReplyTiming: Codable, Sendable, Equatable {
+    public var whole: String
+    public var lines: [String]
 }
 
 /// A try that failed and was sent again by Retry (key `a<k>`).

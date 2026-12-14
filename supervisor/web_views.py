@@ -2375,11 +2375,19 @@ def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None
                   _comment_chips(it["opened"], "opened", current)])
     seen = _seen_attrs(name, seen or cid, "seen-reply", it["ts"]) if not archived else Html("")
     return h('<div class="turn it" data-k="{key}" data-raw="{raw}"{seen}{last}><div class="who">{n} '
-             '<span class="dim">{ts}</span>{mark}</div>{act}{body}{cards}{recovery}{copy}</div>',
+             '<span class="dim">{ts}</span>{mark}</div>{act}{spent}{body}{cards}{recovery}{copy}</div>',
              key=it["key"], raw=it["content"], n=name, ts=_turn_time(it["ts"]), seen=seen,
              last=Html(" data-last") if it["last"] else "",
-             mark=mark, copy=controls, act=_activity(it["activity"], f"t{k}"),
+             mark=mark, copy=controls, act=_activity(it["activity"], f"t{k}"), spent=_timing(it.get("timing"), f"w{k}"),
              body=body, cards=cards, recovery=_reply_failure(it["failure"]))
+
+
+def _timing(t: dict | None, key: str) -> Html:
+    """Where a reply's time went, collapsed under one line: its whole time."""
+    if not isinstance(t, dict) or not t.get("lines"):
+        return Html("")
+    return h('<details class="activity timing" data-key="{k}"><summary>⏱ {w}</summary><div>{l}</div></details>',
+             k=key, w=t.get("whole", ""), l=join(h("<p>{x}</p>", x=x) for x in t["lines"]))
 
 
 def feed_html(model: dict, from_feed: bool = False) -> Html:

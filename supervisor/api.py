@@ -180,6 +180,90 @@ class Waits:
         return f"{model}: reply{where} {outcome or 'started'} after waiting {total:.0f}s: {shown}"
 
 
+REPLY_TIMINGS = "reply_timings.jsonl"   # one row per finished reply: where its time went (Timing)
+
+
+class Timing:
+    """Where one reply's time went, from the agent's own events as the API receives them (2026-12-14: a reply took
+    two minutes at the median and nobody could say whether the model, a tool or a queue held it). Phases, in order:
+    waited (Waits: another thread, a cycle pausing, a measurement), start-up (the run lock, the code check, the
+    launch), prompt (launch to the agent's `ready`: its standing context), memory (`ready` to its first model call:
+    recall and corrections), model (each call's own seconds, with the time to its first token), tools (tool_start to
+    tool_end, by name), finish (the answer to the end: its episode, the supervisor's checks and commit) and other (what
+    none of those hold: the agent's steps between calls)."""
+
+    def __init__(self, waits: Waits):
+        self.waits = waits
+        self.launched = self.ready = self.asked = self.answered = None
+        self.calls: list[tuple[float, float | None]] = []   # (seconds, first_token_s) of each model call
+        self.tools: dict[str, list[float]] = {}              # name -> seconds of each run
+        self.running: dict[str, list[float]] = {}            # name -> start times of runs not ended yet
+
+    def event(self, ev: dict, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        t = ev.get("type")
+        if t == "status" and ev.get("phase") == "started" and self.launched is None:
+            self.launched = now
+        elif t == "ready" and self.ready is None:
+            self.ready = now
+        elif t == "status" and ev.get("phase") == "waiting for the model" and self.asked is None:
+            self.asked = now
+        elif t == "usage":
+            try:
+                seconds = max(0.0, float(ev.get("seconds") or 0))
+                first = ev.get("first_token_s")
+                self.calls.append((seconds, float(first) if first is not None else None))
+            except (TypeError, ValueError):
+                pass
+        elif t == "tool_start":
+            self.running.setdefault(str(ev.get("name")), []).append(now)
+        elif t == "tool_end":
+            starts = self.running.get(str(ev.get("name")))
+            if starts:
+                self.tools.setdefault(str(ev.get("name")), []).append(now - starts.pop(0))
+        elif t == "turn_end" and self.answered is None:
+            self.answered = now
+
+    def summary(self, now: float | None = None) -> dict:
+        """The breakdown, in seconds (one decimal); phases the reply never reached are 0."""
+        now = time.monotonic() if now is None else now
+        r = lambda s: round(max(0.0, s), 1)   # noqa: E731
+        waited = [[label, s] for label, s in self.waits.parts if label != "start-up"]
+        startup = sum(s for label, s in self.waits.parts if label == "start-up")
+        launched = self.launched if self.launched is not None else now
+        prompt = (self.ready - launched) if self.ready is not None else 0.0
+        memory = (self.asked - self.ready) if self.ready is not None and self.asked is not None else 0.0
+        model = sum(s for s, _ in self.calls)
+        tools = sum(sum(v) for v in self.tools.values())
+        finish = (now - self.answered) if self.answered is not None else 0.0
+        total = now - self.waits.t0
+        firsts = sorted(f for _, f in self.calls if f is not None)
+        out = {"total_s": r(total), "waited_s": r(sum(s for _, s in waited)),
+               "waited": [{"for": label, "s": r(s)} for label, s in waited if s >= 0.5],
+               "startup_s": r(startup), "prompt_s": r(prompt), "memory_s": r(memory),
+               "model_s": r(model), "model_calls": len(self.calls),
+               "first_token_s": r(self.calls[0][1]) if self.calls and self.calls[0][1] is not None else None,
+               "first_token_median_s": r(firsts[len(firsts) // 2]) if firsts else None,
+               "tools_s": r(tools),
+               "tools": sorted(({"name": n, "s": r(sum(v)), "n": len(v)} for n, v in self.tools.items()),
+                               key=lambda t: -t["s"]),
+               "finish_s": r(finish)}
+        known = sum(out[k] for k in ("waited_s", "startup_s", "prompt_s", "memory_s", "model_s", "tools_s",
+                                     "finish_s"))
+        out["other_s"] = r(out["total_s"] - known)
+        return out
+
+    @staticmethod
+    def line(model: str, title: str, s: dict) -> str:
+        where = f" «{title}»" if title else ""
+        slow = ", ".join(f"{t['name']} {t['s']:.0f}s" for t in s["tools"][:3] if t["s"] >= 1)
+        return (f"{model}: reply{where} took {s['total_s']:.0f}s: waited {s['waited_s']:.0f}s, start-up "
+                f"{s['startup_s']:.0f}s, prompt {s['prompt_s']:.0f}s, memory {s['memory_s']:.0f}s, model "
+                f"{s['model_s']:.0f}s in {s['model_calls']} calls (first token {s['first_token_s']}s), tools "
+                f"{s['tools_s']:.0f}s{f' ({slow})' if slow else ''}, finish {s['finish_s']:.0f}s, other "
+                f"{s['other_s']:.0f}s")
+
+
 class Conversations:
     """Maps a client conversation to an instance talk id; writes it up after it goes idle."""
 
@@ -801,6 +885,21 @@ class Handler(BaseHTTPRequestHandler):
         stops.clear()                             # over: a late Stop must not reach the next turn
         return code, (session.stderr_tail() if code is not None else None)
 
+    @staticmethod
+    def _timed(model: str, title: str, talk_id: str, channel: str, timing: Timing, answered: bool) -> dict | None:
+        """Log where a finished reply's time went (supervisor.log and REPLY_TIMINGS) and return the breakdown; never
+        costs the reply: a breakdown that cannot be made or written is None."""
+        try:
+            spent = timing.summary()
+            log(Timing.line(model, title, spent))
+            row = {"ts": datetime.now().isoformat(timespec="seconds"), "instance": model, "talk_id": talk_id,
+                   "channel": channel, "title": title[:120], "answered": answered, **spent}
+            with (SUP_DIR / REPLY_TIMINGS).open("a") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            return spent
+        except Exception:
+            return None
+
     def _chat(self, model: str, messages: list[dict], stream: bool, app: str, cid: str | None = None,
               channel: str = "api", rid: str | None = None, voice: bool = False) -> None:
         events: queue.Queue = queue.Queue()
@@ -829,6 +928,7 @@ class Handler(BaseHTTPRequestHandler):
         request = self._request(messages, talk_id, app, voice)
 
         waits = Waits()
+        timing = Timing(waits)
         logged_wait = []
 
         def log_wait(outcome: str = "") -> None:
@@ -976,6 +1076,7 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 idle = 0
                 t = ev["type"]
+                timing.event(ev)
                 if t == "status" and ev.get("phase") == "planned" and channel == "telegram":
                     from . import telegram
                     telegram._planned(model, ev.get("detail", ""))
@@ -1033,11 +1134,14 @@ class Handler(BaseHTTPRequestHandler):
                 content = [f"(no answer: the reply stopped after {ended.get('steps')} steps — {ended['ended_by']})"]
                 if stream:
                     self.wfile.write(_chunk(cid, model, {"content": content[0]}))
+            spent = self._timed(model, title, talk_id, channel, timing, answered=bool(content) and not error)
             if stream:
                 if error and not content:
                     self.wfile.write(_chunk(cid, model, {"content": f"[error: {error}]"}))
+                # the breakdown goes to the web chat only: every other client's stream stays as it was
                 self.wfile.write(_chunk(cid, model, {}, "stop", interjections_heard=heard,
-                                        **({"reply_error": {"message": error, "tools_ran": tools_ran}} if error else {})))
+                                        **({"reply_error": {"message": error, "tools_ran": tools_ran}} if error else {}),
+                                        **({"timing": spent} if spent and channel == "web" else {})))
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             elif error and not content:
