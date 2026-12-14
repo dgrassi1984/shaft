@@ -12,6 +12,96 @@ JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 
 @requires_node
 class DocumentControlsJsTest(unittest.TestCase):
+    def test_popout_text_zoom_survives_reload_and_polling(self):
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+const storage = new Map();
+function boot(popout = true) {
+  const handlers = {}, style = new Map();
+  const panel = { id: "docs", isConnected: true, dataset: { poll: "/fragment/docs/wisp?doc=p.md" },
+    style: { setProperty: (k, v) => style.set(k, String(v)) },
+    classList: { contains: () => false, remove() {} }, closest: () => null, removeAttribute() {},
+    querySelector: () => null, querySelectorAll: q => q === "[data-doc-zoom]" ? buttons : [],
+    dispatchEvent(ev) { for (const fn of handlers[ev.type]) fn({ ...ev, target: this }); },
+    set innerHTML(html) { assert.equal(html, "refreshed"); buttons = makeButtons(); } };
+  if (popout) panel.dataset.docPopout = "from";
+  const makeButtons = () => popout ? ["-1", "0", "1"].map(step => ({ dataset: { docZoom: step },
+    closest: q => q === "[data-doc-popout]" ? panel : null, disabled: false,
+    textContent: step === "0" ? "100%" : "" })) : [];
+  let buttons = makeButtons();
+  const document = { readyState: "loading", visibilityState: "visible", body: { appendChild() {}, scrollHeight: 100 },
+    addEventListener(k, fn) { (handlers[k] ||= []).push(fn); },
+    querySelector: () => null, querySelectorAll: q => q === "[data-poll]" ? [panel] : [],
+    getElementById: id => id === "docs" ? panel : null, createElement: () => ({ setAttribute() {} }) };
+  vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), {
+    document, navigator: { onLine: true }, window: { addEventListener() {}, innerHeight: 800, scrollY: 0 },
+    location: { href: "https://shaft.test/i/wisp/" + (popout ? "doc?path=p.md" : "chat?doc=p.md") }, URL,
+    localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+    setInterval() {}, setTimeout() {}, clearTimeout() {}, AbortController,
+    CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
+    fetch: async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => "refreshed" })
+  });
+  for (const fn of handlers.DOMContentLoaded) fn();
+  return {
+    async click(step) {
+      const button = buttons.find(b => b.dataset.docZoom === String(step));
+      for (const fn of handlers.click)
+        await fn({ target: { closest: q => q === "[data-doc-zoom]" ? button : null }, preventDefault() {} });
+    },
+    key(key, modifier) {
+      const event = { key, [modifier]: true, target: { tagName: "TEXTAREA", closest: () => null },
+        preventDefault() { this.defaultPrevented = true; } };
+      for (const fn of handlers.keydown) fn(event);
+      return !!event.defaultPrevented;
+    },
+    check(percent) {
+      assert.equal(style.get("--doc-zoom"), String(percent / 100));
+      assert.equal(buttons[1].textContent, `${percent}%`);
+      assert.equal(buttons[0].disabled, percent === 75);
+      assert.equal(buttons[2].disabled, percent === 200);
+    },
+    async refresh() {
+      const old = buttons;
+      await panel._tick();
+      assert.notEqual(buttons, old);
+    }
+  };
+}
+(async () => {
+  const page = boot();
+  page.check(100);
+  for (const percent of [115, 130, 150, 175, 200]) { await page.click(1); page.check(percent); }
+  assert.equal(page.key("+", "metaKey"), true);
+  page.check(200);
+  for (const percent of [175, 150, 130, 115, 100, 85, 75]) { await page.click(-1); page.check(percent); }
+  assert.equal(page.key("-", "ctrlKey"), true);
+  page.check(75);
+  assert.equal(storage.get("shaft.docZoom"), "75");
+
+  await page.refresh();
+  page.check(75);
+  const reloaded = boot();
+  reloaded.check(75);
+  assert.equal(reloaded.key("=", "ctrlKey"), true);
+  reloaded.check(85);
+  assert.equal(reloaded.key("+", "metaKey"), true);
+  reloaded.check(100);
+  assert.equal(reloaded.key("-", "ctrlKey"), true);
+  reloaded.check(85);
+  assert.equal(reloaded.key("0", "metaKey"), true);
+  reloaded.check(100);
+  await reloaded.click(1);
+  await reloaded.click(0);
+  reloaded.check(100);
+  assert.equal(storage.get("shaft.docZoom"), "100");
+  assert.equal(boot(false).key("=", "ctrlKey"), false);
+  assert.equal(storage.get("shaft.docZoom"), "100");
+})().catch(e => { console.error(e); process.exitCode = 1; });
+"""
+        result = subprocess.run([NODE, "-e", script, str(JS)], text=True,
+                                capture_output=True, timeout=NODE_TIMEOUT_S)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_issue_15_archive_cards_use_normal_navigation(self):
         """Reverting #15 intercepts archive cards and opens a live document inside the archive."""
         from supervisor.web_views import chat_feed

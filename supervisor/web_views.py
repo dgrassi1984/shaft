@@ -1789,7 +1789,7 @@ def _doc_url(name: str, path: str, cid: str, popout: bool) -> str:
     return f"/i/{q(name)}/chat?doc={q(path)}" + (f"&id={q(cid)}" if cid else "")
 
 
-def _document_history(name: str, path: str, url: str, history: dict) -> Html:
+def _document_history(name: str, path: str, url: str, history: dict, zoom: Html) -> Html:
     from . import actions
     from .web_actions import post_attrs
 
@@ -1826,15 +1826,24 @@ def _document_history(name: str, path: str, url: str, history: dict) -> Html:
               u=url, id=row["id"], label=label(row, i == 0)) for i, row in enumerate(history["versions"])))
         if not history["versions"]:
             body = Html('<p class="dim">No versions are available.</p>')
-    return h('<section class="docview doc-history"{hold}><div class="doctitle"><b>{p}</b>{back}</div>'
+    return h('<section class="docview doc-history"{hold}><div class="doctitle"><b>{p}</b>{zoom}{back}</div>'
              '<h2 tabindex="-1">History</h2>{body}</section>',
-             hold=Html(' data-doc-version="1"') if selected else "", p=path, back=back, body=body)
+             hold=Html(' data-doc-version="1"') if selected else "", p=path, zoom=zoom, back=back, body=body)
 
 
 def _archived_docs_notice(name: str, path: str, folder: str = "") -> Html:
     return h('<p>Current files — not as they were in this chat</p><p><a href="/i/{n}/chat{query}">'
              'Open in the current chat to edit or comment</a></p>', n=q(name),
              query=f"?doc={q(path)}" if path else f"?dir={q(folder)}" if folder else "")
+
+
+_DOC_ZOOM = Html('<div class="doczoom">'
+                 '<button type="button" class="small" data-doc-zoom="-1" data-focus="doc-zoom-out" '
+                 'title="Smaller text" aria-label="Smaller text">A−</button>'
+                 '<button type="button" class="small" data-doc-zoom="0" data-focus="doc-zoom-reset" '
+                 'title="Actual size" aria-label="Actual size">100%</button>'
+                 '<button type="button" class="small" data-doc-zoom="1" data-focus="doc-zoom-in" '
+                 'title="Larger text" aria-label="Larger text">A+</button></div>')
 
 
 def _document_view(name: str, open_path: str, text: str | None, sha: str, problem: str = "", *,
@@ -1859,12 +1868,13 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
         return join([notice, h('<p class="dim">{p} is not there (any more).</p>', p=open_path)])
     copy = h('<button type="button" class="copy small icon" data-copy-doc title="Copy the document’s Markdown" '
              'aria-label="Copy the document">{icon}</button>', icon=ICONS["copy"])
+    zoom = _DOC_ZOOM if popout else Html("")
     if archived:
-        return join([notice, h('<div class="docview" data-read-only="1"><div class="doctitle"><b>{p}</b>{copy}{d}</div>'
+        return join([notice, h('<div class="docview" data-read-only="1"><div class="doctitle"><b>{p}</b>{zoom}{copy}{d}</div>'
                                '<div class="docmd">{md}</div><textarea class="raw" hidden readonly>\n{raw}</textarea></div>',
-                               p=open_path, copy=copy, d=download, md=markdown(text), raw=text)])
+                               p=open_path, zoom=zoom, copy=copy, d=download, md=markdown(text), raw=text)])
     if history is not None:
-        return _document_history(name, open_path, _doc_url(name, open_path, chat_id, popout), history)
+        return _document_history(name, open_path, _doc_url(name, open_path, chat_id, popout), history, zoom)
     if saved:
         saved = {**saved, "name": name, "path": open_path}
     commenting = threads is not None or counts is not None
@@ -1880,7 +1890,7 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
              '<button type="button" class="small icon" data-edit-doc data-focus="doc-edit" title="Edit the document" '
              'aria-label="Edit the document">{edit}</button>{cbtn}'
              '<a class="small icon" href="{history_url}" data-doc-history="list" title="History" aria-label="History">{hist}</a>'
-             '{copy}'
+             '{zoom}{copy}'
              '{download}<form class="docdelete" data-post="/docs/{n}/delete" data-after="doc-deleted" '
              'data-confirm="Delete {p}?"{a}><input type="hidden" name="path" value="{p}">'
              '<input type="hidden" name="sha" value="{s}"><button type="submit" class="small icon" '
@@ -1895,7 +1905,8 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
              '<button type="submit">Save</button><button type="button" data-cancel-edit>Cancel</button>'
              '<span class="dim">{n} hears of your change: with your next message, or now if it is replying</span>'
              '</div><div class="bad wrap" data-refusal></div></form></div>',
-             p=open_path, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=ICONS["edit"], copy=copy, hist=icon("history", 16),
+             p=open_path, s=sha, n=q(name), tattr=tattr, cbtn=cbtn, tlist=tlist, edit=ICONS["edit"], zoom=zoom, copy=copy,
+             hist=icon("history", 16),
              delete=ICONS["delete"], history_url=_doc_url(name, open_path, chat_id, popout) + "&history=list",
              over=_overwritten(saved, sha, text), a=post_attrs("Documents", actions.RUN_NOW_S), download=download,
              md=markdown(text) if text.strip() else Html('<p class="dim">(empty)</p>'), raw=text)

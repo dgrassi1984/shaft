@@ -128,6 +128,7 @@ class FilesTest(WebTest):
                 with self.subTest(archived=archived, path=path, text=text):
                     cid = "web-old" if archived else ""
                     panel = web_views.docs_panel("wisp", [], path, text, "abc", set(), archived=archived, chat_id=cid)
+                    self.assertNotIn("data-doc-zoom", panel)
                     if text is not None:
                         self.assertIn(f'href="/i/wisp/doc?path=folder%2Fa%20b.md&amp;cid={cid or "from"}"', panel)
                         self.assertIn('>Pop out</a>', panel)
@@ -148,6 +149,9 @@ class FilesTest(WebTest):
         for control in (b'data-copy-doc', b'data-edit-doc', b'data-comment-doc', b'data-doc-history',
                         b'data-post="/docs/wisp/delete"', b'data-post="/docs/wisp/save"'):
             self.assertIn(control, page.body)
+        zoom_controls = re.findall(rb'data-doc-zoom="([^"]+)"[^>]* title="([^"]+)" aria-label="\2">([^<]+)', page.body)
+        self.assertEqual(zoom_controls, [(b"-1", b"Smaller text", "A−".encode()),
+                                         (b"0", b"Actual size", b"100%"), (b"1", b"Larger text", b"A+")])
         [download] = re.findall(rb'href="([^"]+)" title="Download"', page.body)
         self.assertEqual(download, b"/i/wisp/file?path=notes%2Fdocs%2Ffolder%2Fa%20b.md")
         self.assertEqual(self.req(download.decode(), cookie=self.cookie).body, b"\n**Current**\n")
@@ -161,6 +165,7 @@ class FilesTest(WebTest):
         self.assertEqual(fragment.status, 200, fragment.body)
         self.assertTrue(fragment.body.startswith(b'<div class="docview" data-doc='), fragment.body)
         self.assertIn(b"<b>Updated</b>", fragment.body)
+        self.assertEqual(fragment.body.count(b"data-doc-zoom"), 3)
         self.assertNotIn(b"data-poll", fragment.body)
         doc.unlink()
         for response in (self.req(url, cookie=self.cookie), self.get("doc", "folder/a b.md")):
@@ -248,6 +253,7 @@ class FilesTest(WebTest):
         web_chat.save(chat)
         archived = self.get("doc", "plan.md", suffix + "&history=list")
         self.assertIn(b'data-read-only="1"', archived.body)
+        self.assertEqual(archived.body.count(b"data-doc-zoom"), 3)
         for control in (b'data-edit-doc', b'data-comment-doc', b'data-doc-history', b'data-post='):
             self.assertNotIn(control, archived.body)
         self.assertEqual(self.get("doc", "plan.md", "&cid=web-missing").status, 404)

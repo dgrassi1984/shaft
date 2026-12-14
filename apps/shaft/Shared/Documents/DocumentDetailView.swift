@@ -111,6 +111,7 @@ struct DocumentDetailView: View {
                 .padding(.vertical, Design.Space.s16)
             }
             .readingTextSize()
+            .modifier(DocumentZoomed(on: popout))
             #if os(macOS)
             .background(Color.canvas.ignoresSafeArea())          // under the toolbar too: no seam at its foot
             #else
@@ -249,6 +250,7 @@ struct DocumentDetailView: View {
 
     @ViewBuilder
     private var toolbarActions: some View {
+        if popout && doc != nil { DocumentZoomControls() }
         if canEdit {
             Button { editing = true } label: { Image(systemName: "pencil") }
                 .accessibilityLabel("Edit")
@@ -695,11 +697,12 @@ extension View {
 
 private struct ReadingColumn: ViewModifier {
     @State private var width: CGFloat = 0
+    @Environment(\.documentZoom) private var zoom
     private var style = ReadingStyle()
 
     func body(content: Content) -> some View {
         content
-            .frame(maxWidth: style.measure, alignment: .leading)
+            .frame(maxWidth: style.measure * zoom, alignment: .leading)     // a zoomed page keeps its words to a line
             .padding(.horizontal, width > 0 && width < 400 ? Design.Space.s16 : Design.Space.gutter)
             .frame(maxWidth: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }

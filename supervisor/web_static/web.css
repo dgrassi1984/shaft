@@ -195,7 +195,7 @@ nav .unpair button { font-size: .8rem; color: var(--dim); width: 100%; }
 .b { font-weight: 600; }
 .u { text-decoration: underline; }
 .wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
-pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; margin: .3rem 0;
+pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: calc(.8rem * var(--doc-zoom, 1)); margin: .3rem 0;
       overflow-x: auto; max-width: 100%; }
 pre.wrap { white-space: pre-wrap; }
 .experiments { display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; }
@@ -220,7 +220,7 @@ pre.wrap { white-space: pre-wrap; }
 .pager { margin: .8rem 0; }
 
 .tablewrap { overflow-x: auto; }
-table { border-collapse: collapse; width: 100%; font-size: .86rem; }
+table { border-collapse: collapse; width: 100%; font-size: calc(.86rem * var(--doc-zoom, 1)); }
 th { text-align: left; color: var(--dim); font-weight: 600; border-bottom: 1px solid var(--line); padding: .25rem .5rem; }
 td { border-bottom: 1px solid var(--line); padding: .25rem .5rem; vertical-align: top; overflow-wrap: anywhere; }
 tr.unread td { font-weight: 600; }
@@ -235,11 +235,11 @@ td:empty::before { content: ""; }
 .md h2, .md h3, .md h4, .md h5, .md h6 {
   margin: 1.5em 0 .5em; color: var(--text); font-weight: 700; line-height: 1.25;
 }
-.md h2 { font-size: 2rem; }
-.md h3 { font-size: 1.6rem; }
-.md h4 { font-size: 1.3rem; }
-.md h5 { font-size: 1.15rem; }
-.md h6 { font-size: 1rem; }
+.md h2 { font-size: calc(2rem * var(--doc-zoom, 1)); }
+.md h3 { font-size: calc(1.6rem * var(--doc-zoom, 1)); }
+.md h4 { font-size: calc(1.3rem * var(--doc-zoom, 1)); }
+.md h5 { font-size: calc(1.15rem * var(--doc-zoom, 1)); }
+.md h6 { font-size: calc(1rem * var(--doc-zoom, 1)); }
 /* In a chat answer and a journal entry, a scale like iOS's (Title 2 / Title 3 / Headline at a 17 px body): a document's
    2rem title (#59) was 34 px in a reply, larger than the screen's own title. Documents keep #59's. */
 .turn .md h2, .entry .md h2 { font-size: 1.4rem; }
@@ -522,6 +522,12 @@ aside.docs { min-height: 0; overflow-y: auto; background: var(--panel); border: 
 .docview { border-top: 1px solid var(--line); padding-top: .4rem; }
 .docpopout { max-width: 75ch; margin-inline: auto; }
 .docpopout .docview { border-top: 0; }
+.doczoom { display: inline-flex; gap: .25rem; }
+.doczoom [data-doc-zoom="0"] { min-width: 3.75rem; font-variant-numeric: tabular-nums; }
+/* rem sizes need the same multiplier as the body text to keep their proportions. */
+.docpopout :is(.docmd, .threads, .suggestion-count) { font-size: calc(1rem * var(--doc-zoom, 1)); }
+.docpopout :is(.threads, .suggestion-count) :is(button.small, .laterchip) {
+  font-size: calc(.78rem * var(--doc-zoom, 1)); }
 .docversions { list-style: none; padding: 0; }
 .docversions li a { display: block; padding: .5rem 0; border-top: 1px solid var(--line); }
 .doc-history summary { cursor: pointer; margin-block: .4rem; }
@@ -539,7 +545,8 @@ aside.docs { min-height: 0; overflow-y: auto; background: var(--panel); border: 
 .doccards { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .4rem; }
 .doccard { font-size: .85rem; border: 1px solid var(--line); border-radius: 6px; padding: .2rem .5rem; background: var(--bg); }
 form.docedit { display: grid; gap: .4rem; }
-form.docedit textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem; min-height: 14rem;
+form.docedit textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                        font-size: calc(.82rem * var(--doc-zoom, 1)); min-height: 14rem;
                         width: 100%; resize: vertical; }
 .docview.editing .doctitle [data-edit-doc] { display: none; }
 .newdoc { margin-left: auto; font-size: .82rem; }
@@ -569,7 +576,7 @@ form.docedit textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monosp
                                   overflow-x: auto; }
 .md pre.code code, .turn.me pre.code code { background: none; padding: 0; }
 .md pre.code[data-lang]::before, .turn.me pre.code[data-lang]::before { content: attr(data-lang); display: block;
-                                  font-size: .7rem; color: var(--dim); margin-bottom: .2rem; }
+                                  font-size: calc(.7rem * var(--doc-zoom, 1)); color: var(--dim); margin-bottom: .2rem; }
 .md th.al-r, .md td.al-r { text-align: right; }
 .md th.al-c, .md td.al-c { text-align: center; }
 .md blockquote { margin: .4rem 0; }
@@ -718,6 +725,7 @@ textarea, input, select { border-color: var(--field); }        /* ≥3:1 on the 
   /* The phone's text size (Settings → Display → Text Size) sets the page's (Dynamic Type); fields never under 16 px. */
   @supports (font: -apple-system-body) { html { font: -apple-system-body; } }
   input, select, textarea, form.composer textarea, form.docedit textarea, .newdoc input, form.drive textarea { font-size: max(16px, 1rem); }
+  .docpopout form.docedit textarea { font-size: calc(max(16px, 1rem) * var(--doc-zoom, 1)); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
@@ -725,7 +733,7 @@ textarea, input, select { border-color: var(--field); }        /* ≥3:1 on the 
 
 /* comments: the threads list and the chips (web_views.threads_list, chat_feed) */
 details.threads { margin: .4rem 0; border-top: 1px solid var(--line); padding-top: .3rem; }
-details.threads > summary { cursor: pointer; font-size: .85rem; }
+details.threads > summary { cursor: pointer; font-size: calc(.85rem * var(--doc-zoom, 1)); }
 article.thread { padding: .35rem .4rem .35rem .55rem; margin: .35rem 0; border-left: 3px solid var(--line); }
 article.thread.active { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
 article.thread.detached q, article.thread.ambiguous q { color: var(--dim); }
@@ -742,7 +750,7 @@ details.threads .deck-thread-quote { display: block; max-width: 100%; margin: .2
 .post .who { margin-bottom: .1rem; }
 .post p { margin: 0; }
 .post.unsent { outline: 1px dashed var(--line); border-radius: 6px; padding: .15rem .3rem; }
-.post .who { font-size: .78rem; font-weight: 600; }
+.post .who { font-size: calc(.78rem * var(--doc-zoom, 1)); font-weight: 600; }
 details.threads form.act { display: inline; margin: 0; }
 .ccount { color: var(--dim); font-size: .78rem; }
 .commentchip { font-size: .78rem; margin-left: .3rem; }

@@ -4355,9 +4355,45 @@
     const rail = document.querySelector("nav .rail");
     if (rail) markRail(rail);
   }
+
+  const docZoomSteps = [75, 85, 100, 115, 130, 150, 175, 200];
+  const docZoomKey = "shaft.docZoom", actualDocZoom = docZoomSteps.indexOf(100);
+  let docZoom = actualDocZoom;
+  function applyDocZoom(panel) {
+    if (!panel?.dataset.docPopout) return;
+    const buttons = panel.querySelectorAll("[data-doc-zoom]");
+    if (!buttons.length) return;
+    panel.style.setProperty("--doc-zoom", docZoomSteps[docZoom] / 100);
+    for (const button of buttons) {
+      const step = Number(button.dataset.docZoom);
+      if (step === 0) button.textContent = `${docZoomSteps[docZoom]}%`;
+      else button.disabled = step < 0 ? docZoom === 0 : docZoom === docZoomSteps.length - 1;
+    }
+  }
+  function changeDocZoom(panel, step) {
+    docZoom = step === 0 ? actualDocZoom : Math.max(0, Math.min(docZoom + step, docZoomSteps.length - 1));
+    store(docZoomKey, String(docZoomSteps[docZoom]));
+    applyDocZoom(panel);
+  }
+  document.addEventListener("click", (ev) => {
+    const button = ev.target.closest?.("[data-doc-zoom]");
+    if (button && !button.disabled)
+      changeDocZoom(button.closest("[data-doc-popout]"), Number(button.dataset.docZoom));
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+    const panel = document.getElementById("docs");
+    if (!panel?.dataset.docPopout) return;
+    const step = {"+": 1, "=": 1, "-": -1, "0": 0}[ev.key];
+    if (typeof step !== "number") return;
+    ev.preventDefault();                         // the focused editor and dialogs share the pop-out's text zoom
+    changeDocZoom(panel, step);
+  }, true);
+
   document.addEventListener("shaft:swapped", (ev) => {   // keep the requested document panel and editor in step
     if (ev.target.id === "docs") {
       syncSheets();
+      applyDocZoom(ev.target);                    // polling replaces the toolbar, so sync its new buttons before restoring drafts
       ev.target.querySelectorAll(".docview").forEach(restoreDocDraft);
       if (ev.target._docHistoryFocus) {
         ev.target.querySelector(ev.target._docHistoryFocus)?.focus();
@@ -4488,7 +4524,14 @@
       }
     } catch (e) { /* storage refused: the page still works */ }
     const docsPanel = document.getElementById("docs");
-    if (docsPanel) docsPanel.dataset.shown = docsPanel.dataset.poll;
+    if (docsPanel) {
+      docsPanel.dataset.shown = docsPanel.dataset.poll;
+      if (docsPanel.dataset.docPopout) {
+        const savedZoom = docZoomSteps.indexOf(Number(stored(docZoomKey)));
+        if (savedZoom >= 0) docZoom = savedZoom;
+        applyDocZoom(docsPanel);
+      }
+    }
     const grid = document.querySelector(".chatgrid");
     if (grid) {
       document.body.classList.add("chatapp");

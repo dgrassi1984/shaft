@@ -41,6 +41,7 @@ struct MessageTextView: NSViewRepresentable {
     private var style = ReadingStyle()
     @Environment(\.messageMenu) private var menu
     @Environment(\.quoteSource) private var quoteSource
+    @Environment(\.documentZoom) private var zoom
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
 
     func makeNSView(context: Context) -> MessageNSView {
@@ -55,12 +56,12 @@ struct MessageTextView: NSViewRepresentable {
         context.coordinator.menu = menu
         context.coordinator.quoteSource = quoteSource
         context.coordinator.document = document
-        context.coordinator.show(source, markdown: markdown, scale: style.size.scale,
+        context.coordinator.show(source, markdown: markdown, scale: style.size.scale * zoom,
                                  design: style.font.design.systemDesign)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageNSView, context: Context) -> CGSize? {
-        nsView.size(for: proposal, hugging: !markdown, limit: style.measure)
+        nsView.size(for: proposal, hugging: !markdown, limit: style.measure * zoom)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(screen: screen) }
