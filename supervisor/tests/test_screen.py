@@ -121,6 +121,36 @@ class ScreenTest(WebTest):
             screen.look("desk", [])
         self.assertEqual({p.name for p in self.spool.iterdir() if not p.name.startswith("host-")}, {".lock"})
 
+    def test_a_capture_bigger_than_a_megabyte_passes_the_http_entry(self):
+        """Review 2026-12-14: the web server cut every body at 1 MB but the browser's, so a real capture timed out."""
+        import http.client
+        from http.server import ThreadingHTTPServer
+        from supervisor.tests.test_web import HOST, ME
+        server = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def post(tail, body, length=None):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=10)
+            try:
+                headers = {"Host": HOST, "Tailscale-User-Login": ME, "Content-Length": str(length or len(body)),
+                           **self.auth}
+                conn.request("POST", "/app/v1/screen" + tail, body=body, headers=headers)
+                return conn.getresponse().status
+            finally:
+                conn.close()
+
+        self.link()
+        pending = self.pool.submit(screen.look, "screen", [], 10)
+        request = self.work(wait=5, idle=0)
+        big = b"\xff\xd8\xff" + bytes(1_500_000)
+        body = json.dumps({"host": MAC, "id": request["id"], "ok": True,
+                           "result": shot(jpeg=base64.b64encode(big).decode())}).encode()
+        self.assertEqual(post("/answer", body), 200)
+        self.assertEqual(len(pending.result()["jpeg"]), len(big))
+        self.assertEqual(post("/link", None, 1_000_001), 413)   # only answers carry images
+
     def test_no_mac_and_a_mac_that_never_answers(self):
         with self.assertRaisesRegex(screen.Refused, "No SHAFT app"):
             screen.look("window", [])
@@ -180,6 +210,7 @@ class ScreenTest(WebTest):
             path = out.split("Saved ")[1].split(". ")[0]
             self.assertTrue(path.startswith(".tmp/screen/"))
             self.assertEqual((self.root / path).read_bytes(), JPEG)
+            self.assertEqual((screen.captures("example") / path.rsplit("/", 1)[1]).read_bytes(), JPEG)   # the shown copy
             self.assertIn(f'describe_image(path="{path}")', out)
             with mock.patch.object(Broker, "_describe", return_value="Cell C12 does not add up.") as describe, \
                     mock.patch("supervisor.vision.prepare_bytes", return_value=("image/jpeg", JPEG)):
@@ -188,7 +219,14 @@ class ScreenTest(WebTest):
             self.assertEqual(describe.call_args.args[2], "anything wrong?")
             self.assertEqual(broker.counts["describe_image"], 1)
             self.assertEqual(broker.call("screen_look", {"scope": "desk"})["error"], "Use scope window or screen.")
-            for _ in range(7):
+            look.side_effect = lambda *a: (core.set_screen("example", "off"), row)[1]   # switched off while asking
+            self.assertEqual(broker.call("screen_look", {})["error"], screen.OFF)
+            core.set_screen("example", "on")
+            look.side_effect = lambda *a: (core.set_screen("example", "never", "x"), row)[1]   # app blocked meanwhile
+            self.assertIn("blocked the app", broker.call("screen_look", {})["error"])
+            core.set_screen("example", "allow", "x")
+            look.side_effect = None
+            for _ in range(5):
                 self.assertTrue(broker.call("screen_look", {})["ok"])
             self.assertIn("at most 10", broker.call("screen_look", {})["error"])
         lines = broker.log_path.read_text()
@@ -243,26 +281,39 @@ class ScreenTest(WebTest):
 class ScreenInAnswerTest(WebTest):
     """The answer shows what it looked at: the captures a reply took become its attachments."""
 
+    def setUp(self):
+        super().setUp()
+        (self.sup / "work").mkdir()
+
     def test_captures_taken_during_a_reply_are_the_answers_attachments(self):
         from supervisor import web as web_module, web_chat
-        inst = self.sup / "test-instances"
-        folder = inst / "example" / ".tmp" / "screen"
-        folder.mkdir(parents=True)
-        (folder / ("a" * 32 + ".jpg")).write_bytes(JPEG)
-        with mock.patch.object(core, "INSTANCES", inst):
-            before = web_chat._screens_now("example")
-            (folder / ("b" * 32 + ".jpg")).write_bytes(JPEG)
-            (folder / "notes.txt").write_text("not a capture")
-            made = web_chat._screens_made("example", before)
-            self.assertEqual([a["path"] for a in made], ["instances/example/.tmp/screen/" + "b" * 32 + ".jpg"])
-            self.assertTrue(made[0]["name"].startswith("screen-") and made[0]["bytes"] == len(JPEG))
-            self.assertEqual(web_chat._screens_made("example", None), [])   # a reply begun before this: nothing claimed
-            self.assertEqual(web_module.attachment_path(made[0]), (folder / ("b" * 32 + ".jpg")).resolve())
-            chat = {"id": "web-" + "c" * 8, "instance": "example", "turns": [
-                {"role": "user", "content": "anything wrong here?", "ts": "2026-12-14T13:00:00"},
-                {"role": "assistant", "content": "C12 is off.", "ts": "2026-12-14T13:00:09", "attachments": made},
-                {"role": "assistant", "content": "plain", "ts": "2026-12-14T13:01:00"}]}
-            items = web_chat._turn_items("example", chat, False, {}, set())
+        folder = screen.captures("example")
+        screen.keep("example", "a" * 32 + ".jpg", JPEG)
+        before = web_chat._screens_now("example")
+        screen.keep("example", "b" * 32 + ".jpg", JPEG)
+        (folder / "notes.txt").write_text("not a capture")
+        made = web_chat._screens_made("example", before)
+        self.assertEqual([a["path"] for a in made], [".supervisor/screen-captures/example/" + "b" * 32 + ".jpg"])
+        self.assertTrue(made[0]["name"].startswith("screen-") and made[0]["bytes"] == len(JPEG))
+        self.assertEqual(web_chat._screens_made("example", None), [])   # a reply begun before this: nothing claimed
+        self.assertEqual(web_module.attachment_path(made[0]), (folder / ("b" * 32 + ".jpg")).resolve())
+        self.assertIsNone(web_module.attachment_path({"path": ".supervisor/screen-captures/../web/x"}))
+        self.assertEqual(oct(folder.stat().st_mode & 0o777), oct(0o700))
+        chat = {"id": "web-" + "c" * 8, "instance": "example", "turns": [
+            {"role": "user", "content": "anything wrong here?", "ts": "2026-12-14T13:00:00"},
+            {"role": "assistant", "content": "C12 is off.", "ts": "2026-12-14T13:00:09", "attachments": made},
+            {"role": "assistant", "content": "plain", "ts": "2026-12-14T13:01:00"}]}
+        items = web_chat._turn_items("example", chat, False, {}, set())
         self.assertEqual(items[1]["attachments"][0]["path"], f"chat/{chat['id']}/1/0")
         self.assertTrue(items[1]["attachments"][0]["image"])
         self.assertNotIn("attachments", items[2])
+        self.assertEqual(web_module._chat_file.__name__, "_chat_file")
+
+    def test_an_instance_cannot_forge_what_it_looked_at(self):
+        """A jpg the instance writes in its own .tmp/screen/ is not a capture: only the supervisor's copy is shown."""
+        from supervisor import web_chat
+        before = web_chat._screens_now("example")
+        forged = self.sup / "work" / ".tmp" / "screen"
+        forged.mkdir(parents=True)
+        (forged / ("f" * 32 + ".jpg")).write_bytes(JPEG)
+        self.assertEqual(web_chat._screens_made("example", before), [])

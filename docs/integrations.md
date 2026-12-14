@@ -884,7 +884,8 @@ The Mac needs Screen Recording for SHAFT (System Settings › Privacy & Security
 app offers it during setup and in Access. macOS asks again from time to time whether SHAFT may keep it.
 
 - `screen_look(scope="window", question="")` captures the window in front (`window`) or the whole screen (`screen`)
-  and saves it under `.tmp/screen/`. With `question` a vision model answers at once, from the `describe_image`
+  and saves it under `.tmp/screen/`. The supervisor keeps its own copy under `.supervisor/screen-captures/`, and the
+  answer shows that copy under the reply, so what the operator sees there is what the Mac sent. With `question` a vision model answers at once, from the `describe_image`
   allowance; without it the instance calls `describe_image` itself.
 
 There are 10 looks per run. The image reaches the model provider and can show anything on screen, including other

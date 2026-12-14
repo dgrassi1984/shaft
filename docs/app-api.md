@@ -2776,7 +2776,8 @@ on an unlinked host and 120-second sweep.
 `scope` is `window` (the front app's front window; the app before SHAFT when SHAFT is in front) or `screen` (the display
 of that window, SHAFT and the never apps left out). `never` lists bundle ids the app must not capture; the server checks
 the answer's `bundle` against it again. Errors are `no-permission`, `locked`, `never`, `no-window` and `failed`. The
-request goes to the Mac the operator used last (smallest `idle` on its latest work call).
+request goes to the Mac the operator used last, as each Mac said on its latest work call (`now − idle` when the call
+arrived; a call waits up to 25 seconds, so after a switch between two Macs the first look can still go to the other).
 
 ## Appendix A. Implementation notes
 

@@ -37,6 +37,22 @@ Conflict = hostspool.Conflict
 _SPOOL = hostspool.Spool("screen", "Mac", GONE)
 
 
+def captures(name: str):
+    """Where the supervisor keeps what an instance looked at, out of the instance's reach: the answer shows these, so
+    an instance can neither forge a capture nor swap one afterwards."""
+    return core.SUP_DIR / "screen-captures" / name
+
+
+def keep(name: str, file: str, jpeg: bytes) -> None:
+    """Keep a capture an instance took (broker screen_look), for the answer that took it to show."""
+    import os
+    folder = captures(name)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(folder / file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as out:
+        out.write(jpeg)
+
+
 def bundle_id(value: str) -> str:
     """An app's bundle id as the never list keeps it."""
     value = value.strip() if isinstance(value, str) else ""

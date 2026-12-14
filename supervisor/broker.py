@@ -4276,8 +4276,15 @@ class Broker:
         if scope not in screen.SCOPES:
             raise screen.Refused("Use scope window or screen.")
         row = screen.look(scope, screen_settings(self.name)["never"])
-        path = f".tmp/screen/{secrets.token_hex(16)}.jpg"
+        # The operator may have switched it off, or blocked the app, while the Mac was being asked: his choice now wins.
+        if problem := self._screen_problem():
+            raise screen.Refused(problem)
+        if row["bundle"] in screen_settings(self.name)["never"]:
+            raise screen.Refused(screen._ERRORS["never"])
+        name = f"{secrets.token_hex(16)}.jpg"
+        path = f".tmp/screen/{name}"
         safe_write_bytes(self._root(), path, row["jpeg"], exclusive=True)
+        screen.keep(self.name, name, row["jpeg"])
         quote = self._browser_quote
         seen = (f"Looked at the {'window in front' if row['scope'] == 'window' else 'whole screen'} of "
                 f"{quote(row['device'] or 'his Mac')}: {quote(row['app'] or 'an app')}"

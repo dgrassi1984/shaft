@@ -92,9 +92,9 @@ def _artifacts_now(name: str) -> dict[str, str] | None:
 
 
 def _screens_now(name: str) -> list[str]:
-    """The screen captures (broker screen_look) in the instance's .tmp/screen/: a reply shows the ones it took."""
-    from .core import INSTANCES
-    folder = INSTANCES / name / ".tmp" / "screen"
+    """The screen captures the broker kept for this instance (screen.keep): a reply shows the ones it took."""
+    from . import screen
+    folder = screen.captures(name)
     try:
         return sorted(p.name for p in folder.iterdir() if p.suffix == ".jpg" and not p.is_symlink() and p.is_file())
     except OSError:
@@ -106,15 +106,15 @@ def _screens_made(name: str, before: list[str] | None) -> list[dict]:
     the reply recorded no `before` (begun before this was deployed)."""
     if before is None:
         return []
-    from .core import INSTANCES
+    from . import screen
     out = []
     for n in sorted(set(_screens_now(name)) - set(before)):
-        path = INSTANCES / name / ".tmp" / "screen" / n
+        path = screen.captures(name) / n
         try:
             size, at = path.stat().st_size, datetime.fromtimestamp(path.stat().st_mtime)
         except OSError:
             continue
-        out.append({"name": f"screen-{at:%H%M%S}.jpg", "path": f"instances/{name}/.tmp/screen/{n}", "bytes": size})
+        out.append({"name": f"screen-{at:%H%M%S}.jpg", "path": f".supervisor/screen-captures/{name}/{n}", "bytes": size})
     return out
 
 
