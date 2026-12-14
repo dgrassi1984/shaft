@@ -149,12 +149,24 @@ final class MeetingPrompter {
     /// records nothing: the panel says so.
     func joinAndRecord(_ url: URL) {
         guard !recorder.starting, !recorder.isRecording, problem == nil else { return }   // a second click
-        guard NSWorkspace.shared.open(url) else {
-            problem = "Could not open the meeting link."
-            panel.present()
-            return
+        Task {
+            do {
+                try await joinAndRecord(url)
+            } catch {
+                problem = error.localizedDescription
+                panel.present()
+            }
         }
-        record()
+    }
+
+    /// Calendar reports a failed join or recording in its own alert.
+    func joinAndRecord(_ url: URL) async throws {
+        guard !recorder.starting, !recorder.isRecording else {
+            throw CalendarActionError.recording("A meeting recording is already in progress.")
+        }
+        guard NSWorkspace.shared.open(url) else { throw CalendarActionError.joinLink }
+        answered()
+        try await startRecording()
     }
 
     /// The panel's Record: an online recording, as Record Online Meeting (⇧⌘R). The panel stays until it started,
@@ -163,14 +175,22 @@ final class MeetingPrompter {
         guard !recorder.starting, !recorder.isRecording else { return }   // a second click while the first starts
         answered()
         Task {
-            await recorder.start(online: true)
-            if recorder.isRecording {
-                hide()
-            } else {
-                if case .failed(let message) = recorder.phase { problem = message } else { problem = "Could not start recording." }
+            do {
+                try await startRecording()
+            } catch {
+                problem = error.localizedDescription
                 panel.present()
             }
         }
+    }
+
+    private func startRecording() async throws {
+        await recorder.start(online: true)
+        guard recorder.isRecording else {
+            if case .failed(let message) = recorder.phase { throw CalendarActionError.recording(message) }
+            throw CalendarActionError.recording("Could not start recording.")
+        }
+        hide()
     }
 
     /// Not Now, or OK after a problem.

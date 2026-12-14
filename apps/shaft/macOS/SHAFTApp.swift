@@ -35,6 +35,7 @@ struct SHAFTApp: App {
         Window("SHAFT", id: MacRoot.windowID) {
             MacRoot(model: delegate.model, state: delegate.state, setup: delegate.setup, recorder: delegate.meetings)
                 .environment(\.appUpdates, delegate.updates)
+                .environment(delegate.meetingPrompts)
                 .environment(delegate.locationSharing)
                 // Pairing, unpairing or another server: sharing follows the session (iOS does the same).
                 .onChange(of: (delegate.model.session?.store?.client).map(ObjectIdentifier.init), initial: true) {

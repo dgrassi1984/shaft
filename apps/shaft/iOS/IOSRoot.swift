@@ -62,6 +62,7 @@ struct ChatsLayout: View {
     @State private var path: [ArchivedRoute] = []
     @State private var switching = false
     @State private var placeAfterSwitcher: SidebarPlace?
+    @Environment(\.openURL) private var openURL
     @State private var contactsVisit = 0
     /// A pinned artifact tapped in the switcher: asked for once the switcher has gone, so its sheet can show.
     @State private var artifactAfterSwitcher: SidebarPin?
@@ -146,6 +147,7 @@ struct ChatsLayout: View {
                 .navigationDestination(isPresented: shows(.approvals)) { approvalsScreen }
                 .navigationDestination(isPresented: shows(.waiting)) { waitingScreen }
                 .navigationDestination(isPresented: shows(.contacts)) { contactsScreen }
+                .navigationDestination(isPresented: shows(.calendar)) { calendarScreen }
                 .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
         }
         .environment(\.openConversationSwitcher, { switching = true })
@@ -178,6 +180,9 @@ struct ChatsLayout: View {
                 }, contacts: {
                     placeAfterSwitcher = .contacts
                     switching = false
+                }, calendar: {
+                    placeAfterSwitcher = .calendar
+                    switching = false
                 }, reminders: {
                     placeAfterSwitcher = .reminders
                     switching = false
@@ -209,6 +214,7 @@ struct ChatsLayout: View {
                           approvals: { show(.approvals) },
                           waiting: { show(.waiting) },
                           contacts: { show(.contacts) },
+                          calendar: { show(.calendar) },
                           reminders: { show(.reminders) },
                           place: place,
                           recordingSince: recorder.started,
@@ -315,12 +321,39 @@ struct ChatsLayout: View {
         case .approvals: approvalsScreen
         case .contacts: contactsScreen
         case .waiting: waitingScreen
+        case .calendar: calendarScreen
         }
     }
 
     private func meetingsScreen(_ layout: MeetingsLayout) -> some View {
         IOSMeetingsScreen(client: store.client, recorder: recorder, model: model, layout: layout)
             .id(ObjectIdentifier(store.client))
+    }
+
+    private var calendarScreen: some View {
+        CalendarScreen(client: store.client, instance: selection?.instance, openThread: { open($0) },
+                       openMeeting: { id in
+                           model.openMeeting = id
+                           show(.meetings)
+                       }, joinAndRecord: { url in
+                           guard !recorder.starting, recorder.started == nil else {
+                               throw CalendarActionError.recording("A meeting recording is already in progress.")
+                           }
+                           // Start the microphone while SHAFT is still in the foreground.
+                           await recorder.start()
+                           guard recorder.started != nil else {
+                               throw CalendarActionError.recording(recorder.problem ?? "Could not start recording.")
+                           }
+                           let opened = await withCheckedContinuation { continuation in
+                               openURL(url) { continuation.resume(returning: $0) }
+                           }
+                           if !opened {
+                               recorder.stop()
+                               throw CalendarActionError.joinLink
+                           }
+                       }, recording: recorder.starting || recorder.started != nil)
+            .environment(store)
+            .modifier(RecordingInset(recorder: recorder, place: $place))
     }
 
     private var contactsScreen: some View {
