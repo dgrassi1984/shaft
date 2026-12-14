@@ -62,6 +62,28 @@ class DocPinsTest(test_app_api.AppTest):
         self.assertEqual(json.loads((self.sup / "web" / "artifact-pins.json").read_text())["ids"],
                          ["wisp/board", "wisp/doc:reports/october.md"])
 
+    def test_a_path_is_never_stripped_twice_so_unpin_reaches_the_document_pinned(self):
+        """Review 2026-12-14: a document at notes/docs/notes/docs/plan.md is listed as "notes/docs/plan.md"; its pin
+        stripped "notes/docs/" again and named the root plan.md, so the rail's Unpin left it pinned."""
+        nested = self.inst / "wisp" / "notes" / "docs" / "notes" / "docs" / "plan.md"
+        nested.parent.mkdir(parents=True)
+        nested.write_text("# nested\n")
+        self.assertIn("notes/docs/plan.md", [d["path"] for d in self.get("/app/v1/docs/wisp")["docs"]])
+        self.assertEqual(self.pin("notes/docs/plan.md").status, 200)
+        self.assertEqual(order.pinned_docs("wisp"), {"notes/docs/plan.md"})
+        self.assertEqual(self.web_post("/docs/wisp/pin", b"path=notes%2Fdocs%2Fplan.md&pinned=0").status, 200)
+        self.assertEqual(order.pinned_docs("wisp"), set())
+
+    def test_an_unreadable_pinned_document_never_takes_the_sidebar_down(self):
+        self.assertEqual(self.pin("reports/october.md").status, 200)
+        self.assertEqual(self.pin("plan.md").status, 200)
+        reports = self.inst / "wisp" / "notes" / "docs" / "reports"
+        reports.chmod(0)
+        self.addCleanup(reports.chmod, 0o755)
+        listed = self.get("/app/v1/instances")["sidebar_pins"]
+        self.assertEqual([p["path"] for p in listed], ["plan.md"])
+        self.assertEqual(self.req("/fragment/rail", cookie=self.cookie).status, 200)
+
     def test_a_pin_needs_a_real_document_and_a_boolean(self):
         self.assertEqual(self.pin("nope.md").status, 404)
         self.assertEqual(self.pin("../x.md").status, 409)

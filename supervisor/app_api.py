@@ -1191,11 +1191,14 @@ def _doc_pin(req: Request, n: str) -> Response:
     if type(on) is not bool:
         raise Refusal(400, "bad_request", "pinned is true or false.")
     try:
-        order.set_doc_pin(n, _doc_path(_str(data, "path", "")), on)
+        path = _str(data, "path", "")
+        if not path:
+            raise Refusal(400, "bad_request", "Name the document: path, inside notes/docs/.")
+        order.set_doc_pin(n, path, on)                  # as listed (§10.1): inside notes/docs/ already
     except order.Missing as e:
         raise Refusal(404, "not_found", str(e)) from None
     except order.Refused as e:
-        raise Refusal(400, "bad_request", str(e)) from None
+        raise Refusal(409, "refused", str(e)) from None
     return _pins_now()
 
 

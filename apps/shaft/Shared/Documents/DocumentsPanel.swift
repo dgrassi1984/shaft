@@ -11,6 +11,8 @@ struct DocumentsPanel: View {
     }
 
     @Environment(ChatScreenModel.self) private var screen
+    /// The sidebar's pins (Pin to Sidebar on a document), handed on to the pushed pages as the others are.
+    @Environment(InstancesStore.self) private var instances
     /// The panel's own file preview: as a sheet over the chat, the chat's could not present over it.
     @State private var preview = FilePreview()
     /// Download on a row or a document's page: the bytes saved where the operator picks.
@@ -48,6 +50,7 @@ struct DocumentsPanel: View {
                     .environment(screen)
                     .environment(preview)
                     .environment(saver)
+                    .environment(instances)
                 }
         }
         .environment(docs)

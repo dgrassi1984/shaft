@@ -272,7 +272,9 @@ def _doc_pin_id(name: str, path: str) -> str:
     if not core.NAME_RE.fullmatch(name):
         raise Refused("invalid instance name")
     try:
-        return f"{name}/{DOC}{docs._rel(path)}"
+        # `path` is inside notes/docs/ already: checked as such, never stripped of a leading "notes/docs/" (a document
+        # at notes/docs/notes/docs/x.md is "notes/docs/x.md", and stripping it again named another document)
+        return f"{name}/{DOC}{docs._rel(f'{docs.DIR}/{path}')}"
     except docs.Refused as e:
         raise Refused(str(e)) from None
 
@@ -281,7 +283,7 @@ def _doc_there(name: str, path: str) -> bool:
     from . import docs
     try:
         return docs._path(name, path).is_file()
-    except docs.Refused:
+    except (docs.Refused, OSError):             # one unreadable document never takes the sidebar down
         return False
 
 
