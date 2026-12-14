@@ -717,3 +717,21 @@ class CoworkTest(VoiceTest):
         self.assertEqual(web_chat.delivery("  [NOTE]\nLong answer"), ("note", "Long answer"))
         self.assertEqual(web_chat.delivery("No tag at all."), ("note", "No tag at all."))   # never spoken by mistake
         self.assertEqual(web_chat.delivery("Text [voice] later"), ("note", "Text [voice] later"))
+        self.assertEqual(web_chat.delivery("[voice]  "), ("done", ""))   # a bare tag: nothing to speak
+
+    def test_queued_requests_keep_their_ids_when_combined(self):
+        """Review 2026-12-14: a Co-work request queued behind a reply lost its id when the queue became one turn, so
+        the Mac never learned it was answered and kept it queued for ever."""
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        hold = threading.Event()
+        self.fake.script = [hold, chunk({"content": "[done] One."}), chunk({}, "stop"), DONE]
+        self.sent(self.send(text="first", mid="q-1", voice="1", cid=cid))
+        self.wait_for(lambda: web_chat.load(cid)["state"] == "replying", what="the first reply")
+        for mid in ("q-2", "q-3"):
+            r = self.send(text=mid, mid=mid, voice="1", cid=cid, mode="queue")
+            self.assertEqual(r.status, 200, r.body)
+        self.fake.script = [chunk({"content": "[note] Both."}), chunk({}, "stop"), DONE]
+        hold.set()
+        self.wait_for(lambda: len(web_chat.load(cid)["turns"]) >= 4 and not web_chat.replying(cid), 10, "both replies")
+        users = [i for i in self.get(f"/app/v1/chat/wisp/{cid}")["items"] if i["type"] == "user"]
+        self.assertEqual(users[-1].get("mids"), ["q-2", "q-3"])

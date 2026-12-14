@@ -719,6 +719,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                           **({"looking": t["looking"]} if t.get("looking") else {}),
                           **({"after": t["after"]} if "after" in t and _watch_mids([t]) else {}),
                           **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
+                          **({"mids": t["mids"]} if t.get("mids") else {}),
                           "interjected": bool(t.get("interjected")),
                           "via": "voice" if t.get("via") == "voice" else None,
                           "attachments": _attachments(t.get("attachments"), f"chat/{chat['id']}/{k}"),
@@ -754,7 +755,7 @@ def reply_of(chat: dict | None) -> dict | None:
     watch = ({"stream_id": relay.id, "watch_mids": relay.watch_mids}
              if relay and relay.watch_mids and relay.ended is None else {})
     answer = r.get("answer") or ""
-    if chat.get("cowork"):                         # its delivery tag is for the Mac app, not to be read
+    if chat.get("cowork") and spoken(chat):        # its delivery tag is for the Mac app, not to be read
         answer = delivery(answer)[1] if COWORK_TAG.match(answer) else answer
     return {"started": r.get("started") or "", "activity": list(r.get("activity") or []), "answer": answer, **watch}
 
@@ -910,6 +911,7 @@ def new_thread(name: str, login: str, title: str = "") -> dict:
 
 # Co-work (the Mac's always-listening mode): what the operator says to the instance by name lands in one thread a day.
 # Its answers begin with a delivery tag (template prompts.COWORK_NOTE), stripped here and kept as the turn's `delivery`.
+_cowork_lock = threading.Lock()
 COWORK_TAG = re.compile(r"\A\s*\[(done|voice|note)\]\s*", re.IGNORECASE)
 
 
@@ -917,19 +919,22 @@ def cowork_thread(name: str, login: str, today: date | None = None) -> dict:
     """Today's Co-work thread of the instance, made on the first request of the day (open and flagged `cowork` with
     the day); the same thread for the rest of the day, also after the app restarts."""
     day = (today or date.today()).isoformat()
-    with _inst_lock(name):
+    with _cowork_lock:                             # two first requests of the day make one thread, not two
         found = next((c for c in _all_chats(name) if c.get("cowork") == day and c.get("state") != "ended"), None)
-    if found:
-        return found
-    title = f"Co-work {date.fromisoformat(day).day} {date.fromisoformat(day):%b}"
-    return _new_thread(name, login, title, before_save=None, extra={"cowork": day})
+        if found:
+            return found
+        title = f"Co-work {date.fromisoformat(day).day} {date.fromisoformat(day):%b}"
+        return _new_thread(name, login, title, extra={"cowork": day})
 
 
 def delivery(answer: str) -> tuple[str, str]:
     """(how the answer is delivered, the answer without its tag) for a Co-work reply: done, voice or note. No tag:
     note, so nothing is ever spoken by mistake."""
     m = COWORK_TAG.match(answer or "")
-    return (m[1].lower(), answer[m.end():]) if m else ("note", answer or "")
+    if not m:
+        return "note", answer or ""
+    body = answer[m.end():]
+    return (m[1].lower() if body.strip() else "done"), body   # a bare tag has nothing to say or show
 
 
 def _new_thread(name: str, login: str, title: str, before_save=None, extra: dict | None = None) -> dict:
@@ -1093,6 +1098,8 @@ def _flush_queue(chat: dict) -> bool:
         turn["looking"] = looking[0] if len(looking) == 1 else looking
     if mids := _watch_mids(queued):
         turn["watch_mids"] = mids
+    if len(queued) > 1 and (sent := [t["mid"] for t in queued if t.get("mid")]):
+        turn["mids"] = sent                        # each message it combines: a client finds its own (Co-work's queue)
     if queued[-1].get("via") == "voice":           # the reply is heard as the latest message was said
         turn["via"] = "voice"
     _take_feedback(chat, turn)
@@ -1671,7 +1678,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         relay.answered_operator = not note and any(t["role"] == "user" and not t.get("hidden") and not t.get("retried")
                                                    for t in chat["turns"][previous + 1:])
         how = None
-        if chat.get("cowork") and not note:
+        if chat.get("cowork") and spoken(chat) and not note:   # a typed message there gets an ordinary answer
             how, answer = delivery(answer)
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), **({"delivery": how} if how else {}),
                               "activity": activity[-200:], "note": note, **cause,
