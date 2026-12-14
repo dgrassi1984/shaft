@@ -65,6 +65,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import core
 from .core import (jsonl_lines, API_TALKS as TALKS, IDLE_MINUTES, SUP_DIR, UnsafePath, instance_names, instance_root, knob, log,
                    paused, port, safe_write, secrets_env, set_secret_env, unlink_beneath, whole)
+from . import runner
 from .runner import (MEASURING, PAUSABLE, REFUSED, Reply, Warm, busy_with, request_yield, run_agent, spawn_recover,
                      stop_runs_on_signal)
 
@@ -116,38 +117,69 @@ def web_thread_of_talk(model: str, talk_id: str) -> str | None:
                  if row.get("talk_id") == talk_id and row.get("model") == model and not row.get("written")), None)
 
 
-class ReplyQueue:
-    """Tickets keep API replies in arrival order; terminal conversations use the run lock alone."""
+PARALLEL_REPLIES, _ = knob(
+    "SHAFT_PARALLEL_REPLIES", "2", whole, "replies one instance writes at once, each in its own thread (a conversation "
+    "or a chat thread); replies in the same thread always wait for each other. 1: one reply at a time, as before",
+    group="Runs and conversations", services=("api",))
 
-    def __init__(self):
+
+class ReplyQueue:
+    """Tickets keep API replies in arrival order within a thread (one conversation: its talk id); replies to different
+    threads run at once, up to PARALLEL_REPLIES an instance (2026-12-14: a question waited 37 minutes in a day for
+    answers in other threads). Terminal conversations use the run lock alone."""
+
+    def __init__(self, parallel: int | None = None):
         self.changed = threading.Condition()
         self.queues = {}
+        self.running: dict[str, list] = {}       # model -> tickets past wait() and not left yet
+        self.parallel = parallel
 
-    def join(self, model: str, title: str):
-        ticket = (object(), title)
+    def join(self, model: str, title: str, thread: str | None = None):
+        ticket = (object(), title, thread)
         with self.changed:
             self.queues.setdefault(model, []).append(ticket)
         return ticket
 
+    def _ahead(self, model, ticket):
+        """The ticket this one waits for, or None when it may go: an earlier one of its thread, else the first running
+        one when as many run as may (an earlier ticket of another thread waiting for its own thread never holds it)."""
+        queue, running = self.queues[model], self.running.get(model, [])
+        mine = queue.index(ticket)
+        earlier = queue[:mine]
+        if ticket[2] is None:                     # a reply that names no thread waits for every earlier one
+            return earlier[0] if earlier else None
+        same = [t for t in earlier if t[2] == ticket[2] or t[2] is None]
+        if same:
+            return same[0]
+        limit = max(1, self.parallel if self.parallel is not None else PARALLEL_REPLIES)
+        return running[0] if len(running) >= limit else None
+
     def wait(self, model, ticket, cancelled, status):
         with self.changed:
             previous = None
-            while self.queues[model][0] is not ticket:
+            while (ahead := self._ahead(model, ticket)) is not None:
                 if cancelled.is_set():
                     return False
-                title = self.queues[model][0][1]
+                title = ahead[1]
                 phase = f"waiting: answering in «{title}»" if title else f"waiting: {model} is in another conversation"
                 if phase != previous:
                     status({"type": "status", "phase": phase})
                     previous = phase
                 self.changed.wait(0.1)
-            return not cancelled.is_set()
+            if cancelled.is_set():
+                return False
+            self.running.setdefault(model, []).append(ticket)
+            return True
 
     def leave(self, model, ticket):
         with self.changed:
             self.queues[model].remove(ticket)
             if not self.queues[model]:
                 del self.queues[model]
+            if ticket in self.running.get(model, []):
+                self.running[model].remove(ticket)
+                if not self.running[model]:
+                    del self.running[model]
             self.changed.notify_all()
 
 
@@ -964,7 +996,8 @@ class Handler(BaseHTTPRequestHandler):
         answered = threading.Event()
         errored = threading.Event()
 
-        ticket = self.reply_queue.join(model, title)
+        # a warm voice turn holds the instance alone (its session's lock): it never runs beside another reply
+        ticket = self.reply_queue.join(model, title, None if warm else talk_id)
 
         def work():
             reply = Reply(model, "api")      # a running cycle of this instance pauses for this reply, then resumes
@@ -980,7 +1013,9 @@ class Handler(BaseHTTPRequestHandler):
                 waits.mark(None)
                 b = busy_with(model)
                 # This talk's warm-up never joins the reply queue. Warm.reply waits for it on the session lock.
-                if b and not (warm and b.startswith(f"api-warm:{talk_id} ")):
+                # Replies to other threads holding it together (run_lock shared) are joined, not waited for.
+                if b and not (warm and b.startswith(f"api-warm:{talk_id} ")) and not (
+                        not warm and b.startswith("api ") and runner.sharing(model)):
                     if not b.startswith(("talk", "api", MEASURING, *PAUSABLE)):
                         request_yield([model])          # anything else: ask it to wrap up
                     what = ("warming a voice session" if b.startswith("api-warm:") else
@@ -1003,7 +1038,8 @@ class Handler(BaseHTTPRequestHandler):
                     code, err = self._warm_turn(model, talk_id, request, live, events, answered, errored, stops,
                                                 cancelled, started=log_wait)
                 else:
-                    code = run_agent(model, "api", ["answer"], interactive=True, driver=driver, talk_id=talk_id)
+                    code = run_agent(model, "api", ["answer"], interactive=True, driver=driver, talk_id=talk_id,
+                                     shared=True)
                     err = None
                 if code == REFUSED:
                     events.put({"type": "error", "message": f"the supervisor refused to start {model}'s run: its "

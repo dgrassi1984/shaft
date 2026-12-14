@@ -33,6 +33,14 @@ TYPED = [[{"role": "assistant", "content": ""}, None, {}],
          "[DONE]"]
 
 
+def untimed(stream: list) -> list:
+    """The web chat's stream without the reply's time breakdown (api.Timing) its last chunk carries, which must be
+    there: its numbers are this run's own."""
+    last = stream[-2][2]
+    assert isinstance(last.pop("timing", None), dict), "the web chat's last chunk carries no timing"
+    return stream
+
+
 def event(**e):
     return [{}, None, {"shaft_event": e}]
 

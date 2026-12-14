@@ -519,7 +519,7 @@ def timed_phase(label: str):
 
 @contextlib.contextmanager
 def timed_phases(what: str):
-    """Time a step and, when it took SLOW_PHASES_S or more, log its phases ('thelos: settling the paused live took
+    """Time a step and, when it took SLOW_PHASES_S or more, log its phases ('ember: settling the paused live took
     521s: ledger copy 503s, mind commit 9s, …'): a settle once held an operator's reply for nine minutes and nothing
     said where (2026-12-14). Phases nest; each is listed once, longest first."""
     import time

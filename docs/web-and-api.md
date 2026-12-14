@@ -95,14 +95,31 @@ update; `POST /instances/move` accepts `name` and
 unknown anchor; a self-anchor does nothing; an unknown instance returns 409. A move returns a small HTML paragraph
 with `data-rev` and `data-ids`.
 
-`supervisor.api.ReplyQueue` gives API replies for each instance first-come tickets. A reply in another thread
-waits instead of interjecting. Cycles still pause for replies; terminal conversations use the run lock outside this
-queue. A waiting stream names the API thread ahead of it as `waiting: answering in «<title>»`. Each reply logs, once,
+`supervisor.api.ReplyQueue` gives API replies for each instance first-come tickets within a thread (one conversation,
+its talk id): a reply waits for the earlier ones of its thread. Replies to different threads run at once, up to
+`SHAFT_PARALLEL_REPLIES` an instance (2; 1 is one reply at a time). They hold the run lock together (`runner.run_lock`
+`shared`: the first takes it, the last gives it up), so a cycle, a terminal talk or a voice turn still waits for all of
+them. Their starts and settles run one at a time (`runner.settling`); a reply joins the running ones only while the
+code is its approved code (`runner._code_clean`), and one that settles while another still runs leaves the code and
+the core personality to the last to settle (`_settle` `defer_code`), which gates them whole. In the agent, the tools
+that write the mind and each episode take `.tmp/mind-writes.lock` (`state.mind_lock`). A voice turn holds the
+instance alone. Cycles still pause for replies; terminal conversations use the run lock outside this queue. A waiting
+stream names the API thread ahead of it as `waiting: answering in «<title>»`. Each reply logs, once,
 what it waited for and how long (`supervisor.api.Waits`, in `supervisor.log`): the reply ahead of it, the run holding
 the instance (a cycle pausing, a `measure`, another run) and the start-up, for example
 `ember: reply «Budget» started after waiting 95s: another thread «Mail» 40s, measure since 14:02 50s, start-up 5s`.
 The web relay stores this phase in `reply.waiting`. The `started` status clears it and resets the document snapshot,
 so documents written while waiting do not become this reply's cards.
+
+When a reply ends, the API logs where all its time went (`supervisor.api.Timing`, measured from the agent's own
+events): waited, start-up, its context (launch to `ready`), memory recall (`ready` to its first model call), the model
+(each call's seconds and time to first token), the tools by name, saving and commit (the answer to the end) and the
+rest, for example `ember: reply «Budget» took 121s: waited 44s, start-up 1s, prompt 8s, memory 2s, model 46s in 9 calls
+(first token 3.2s), tools 13s (commit_to 5s), finish 3s, other 4s`. Each row also goes to
+`.supervisor/reply_timings.jsonl`, and the web chat's stream gets it in its last chunk (`timing`): the chat keeps it on
+the answer, with `web_s` from the send, and shows it under the answer as `⏱ 2m 01s`, collapsed (the apps:
+[app API](app-api.md) §4.6). A settle that takes 5 s or more logs its phases (`core.timed_phases`), so a slow one
+names its step.
 
 The web client sends the UTF-8 percent-encoded title in `X-Shaft-Thread-Title`. The API stores the decoded title beside
 the talk id and returns `X-Shaft-Talk` on completions. A non-streamed answer also carries `talk_id`, so an idempotent

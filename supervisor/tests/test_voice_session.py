@@ -472,7 +472,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         content, the typed chunks around them)."""
         (self.root / ".tmp" / "script.json").write_text(json.dumps(voice_api.WEATHER))
         got = self.turn([{"role": "user", "content": "weather in Rome?"}])
-        self.assertEqual(got, voice_api.VOICE)
+        self.assertEqual(voice_api.untimed(got), voice_api.VOICE)
         self.assertEqual(len(self.launched), 1)
 
     def test_a_typed_turn_in_a_voice_conversation_runs_as_before(self):
@@ -484,7 +484,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
             typed = self.turn([{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"},
                                {"role": "user", "content": "weather in Rome?"}], voice=False)
         # the stream captured before voice, with the status events only the web chat's typed stream gets (threads)
-        self.assertEqual(typed, voice_api.TYPED_STATUS)
+        self.assertEqual(voice_api.untimed(typed), voice_api.TYPED_STATUS)
         self.assertEqual(base.fake_run_agent.args, ["answer"])   # in a process of its own
         self.assertNotIn("voice", base.fake_run_agent.request)
         spoken = self.content(self.turn([{"role": "user", "content": "back to voice"}]))
@@ -526,7 +526,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.assertEqual(api.Handler.voice.sessions, {})
         with mock.patch.object(base, "EVENTS", voice_api.WEATHER):
             got = self.turn([{"role": "user", "content": "still there?"}])
-        self.assertEqual(got, voice_api.VOICE)                   # a spoken turn, answered in its own process
+        self.assertEqual(voice_api.untimed(got), voice_api.VOICE)                   # a spoken turn, answered in its own process
         self.assertEqual(base.fake_run_agent.args, ["answer"])
         self.assertEqual(api.Handler.voice.sessions, {})
 

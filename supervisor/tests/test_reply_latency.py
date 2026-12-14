@@ -4,7 +4,10 @@ the model or a tool held them.
   the web chat in the stream's last chunk, stored on the answer and shown under it.
 - A settle that holds a reply logs its phases (core.timed_phases): one held a reply for nine minutes, unexplained.
 - The promise source check reads only the episode days it needs: it read all 415 MB, 17 s on a loaded Mac, inside the
-  settle a paused cycle runs before the reply; its verdicts are the same."""
+  settle a paused cycle runs before the reply; its verdicts are the same.
+- Replies to different threads run at once (37 minutes of a day were one thread waiting for another): the reply queue
+  keeps each thread in order, the run lock is held together, starts and settles stay in line, the code is checked
+  whole by the last reply to settle, and the agent's mind writes stay in line."""
 from __future__ import annotations
 
 import json
@@ -16,8 +19,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
+import sys
+
 from supervisor import api, web_chat
 from supervisor.tests import test_api as ta
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "template"))   # the agent's code: shaft.*
 
 TIMED_EVENTS = [{"type": "ready", "name": "wisp"}, {"type": "status", "phase": "waiting for the model"},
                 {"type": "usage", "seconds": 4.0, "first_token_s": 1.5},
@@ -232,6 +239,130 @@ class SourceEpisodesTest(unittest.TestCase):
         with mock.patch.object(metrics, "_episode_file_records", lambda root, f, **k: read.append(f) or real(root, f)):
             self.c.source_episodes("wisp", [{"event": "made", "at": "2026-12-11T02:00:00", "source": "cycle"}])
         self.assertEqual(read, ["2026-12-11.jsonl"])
+
+
+class ParallelQueueTest(unittest.TestCase):
+    def go(self, q, ticket):
+        return q._ahead("wisp", ticket) is None
+
+    def test_threads_run_at_once_a_thread_keeps_its_order_and_the_limit_holds(self):
+        q = api.ReplyQueue(parallel=2)
+        never = mock.Mock(is_set=lambda: False)
+        a1, b1, a2, c1 = (q.join("wisp", t, k) for t, k in (("A", "ta"), ("B", "tb"), ("A", "ta"), ("C", "tc")))
+        self.assertTrue(q.wait("wisp", a1, never, lambda e: None))
+        self.assertTrue(self.go(q, b1))                       # another thread: at once
+        self.assertTrue(q.wait("wisp", b1, never, lambda e: None))
+        self.assertFalse(self.go(q, a2))                      # its own thread's earlier reply runs: it waits
+        self.assertIs(q._ahead("wisp", a2), a1)
+        self.assertIs(q._ahead("wisp", c1), a1)               # two run: the third thread waits for a place
+        q.leave("wisp", a1)
+        self.assertTrue(self.go(q, a2))
+        self.assertTrue(q.wait("wisp", a2, never, lambda e: None))
+        self.assertFalse(self.go(q, c1))
+        q.leave("wisp", b1)
+        self.assertTrue(self.go(q, c1))
+
+    def test_one_at_a_time_as_before_with_a_limit_of_one_and_for_a_reply_naming_no_thread(self):
+        q = api.ReplyQueue(parallel=1)
+        never = mock.Mock(is_set=lambda: False)
+        a, b = q.join("wisp", "A", "ta"), q.join("wisp", "B", "tb")
+        self.assertTrue(q.wait("wisp", a, never, lambda e: None))
+        self.assertFalse(self.go(q, b))
+        q = api.ReplyQueue(parallel=2)
+        a, warm, b = q.join("wisp", "A", "ta"), q.join("wisp", "voice", None), q.join("wisp", "B", "tb")
+        self.assertTrue(q.wait("wisp", a, never, lambda e: None))
+        self.assertIs(q._ahead("wisp", warm), a)              # a voice turn holds the instance alone
+        self.assertIs(q._ahead("wisp", b), warm)              # and nobody passes it
+
+
+class SharedRunLockTest(unittest.TestCase):
+    def setUp(self):
+        from supervisor import runner
+        self.runner = runner
+        sup = Path(tempfile.mkdtemp(prefix="shaft-lock-")).resolve()
+        self.addCleanup(shutil.rmtree, sup, True)
+        p = mock.patch.object(runner, "SUP_DIR", sup)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_replies_hold_it_together_and_a_cycle_waits_for_the_last(self):
+        runner = self.runner
+        first = runner.run_lock("wisp", wait=True, kind="api", shared=True)
+        first.__enter__()
+        second = runner.run_lock("wisp", wait=True, kind="api", shared=True, join_if=lambda: True)
+        second.__enter__()
+        self.assertEqual(runner.sharing("wisp"), 2)
+        self.assertTrue(runner.busy_with("wisp").startswith("api since"))
+        with self.assertRaises(runner.Busy):
+            with runner.run_lock("wisp", wait=False, kind="live"):
+                pass
+        first.__exit__(None, None, None)                      # the first ends: the second still holds it
+        self.assertEqual(runner.sharing("wisp"), 1)
+        with self.assertRaises(runner.Busy):
+            with runner.run_lock("wisp", wait=False, kind="live"):
+                pass
+        second.__exit__(None, None, None)
+        self.assertEqual(runner.sharing("wisp"), 0)
+        with runner.run_lock("wisp", wait=False, kind="live"):
+            self.assertTrue(runner.busy_with("wisp").startswith("live"))
+
+    def test_with_code_left_unsettled_a_reply_waits_for_the_running_ones(self):
+        runner = self.runner
+        first = runner.run_lock("wisp", wait=True, kind="api", shared=True)
+        first.__enter__()
+        with self.assertRaises(runner.Busy):
+            with runner.run_lock("wisp", wait=False, kind="api", shared=True, join_if=lambda: False):
+                pass
+        first.__exit__(None, None, None)
+        with runner.run_lock("wisp", wait=False, kind="api", shared=True, join_if=lambda: False):
+            self.assertEqual(runner.sharing("wisp"), 1)        # nobody running: it takes the lock itself
+
+
+class DeferredCodeTest(unittest.TestCase):
+    """A reply settling while another still runs leaves the code to the last one: never gated, put back nor recorded
+    under a running reply; the last one gates it whole."""
+
+    def test_the_code_waits_for_the_last_settle(self):
+        from supervisor import gate, runner
+        from supervisor.tests.test_protected_snapshot import ProtectedSnapshotTest, git
+        case = ProtectedSnapshotTest("test_swapped_working_code_is_neither_tested_nor_committed")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        root = case.root
+        before = runner._snapshot(root)
+        plugin = root / "plugins/text_stats/main.py"
+        plugin.write_text("def run(**args):\n    return 'written by a reply'\n")
+        with case.settings(), mock.patch.object(gate, "run_tests", return_value=(True, "ok")) as tests:
+            self.assertTrue(runner._settle("kiln", root, "api", before, [], defer_code=True))
+            tests.assert_not_called()
+            self.assertEqual(plugin.read_text(), "def run(**args):\n    return 'written by a reply'\n")
+            self.assertNotIn("written by a reply", git(root, "show", "HEAD:plugins/text_stats/main.py"))
+            self.assertTrue(runner._settle("kiln", root, "api", before, []))
+            tests.assert_called_once()
+        self.assertIn("written by a reply", git(root, "show", "HEAD:plugins/text_stats/main.py"))
+
+
+class MindWritesTest(unittest.TestCase):
+    def test_two_processes_appending_long_episodes_never_interleave(self):
+        """A guard: each episode goes out as one write under the mind lock, whatever the buffering does."""
+        import subprocess
+        root = Path(tempfile.mkdtemp(prefix="shaft-mind-")).resolve()
+        self.addCleanup(shutil.rmtree, root, True)
+        template = Path(__file__).resolve().parents[2] / "template"
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from shaft.state import State\n"
+                "s = State(sys.argv[2])\n"
+                "for i in range(40): s.append_episode({'kind': 'talk', 'who': sys.argv[3], 'content': 'x' * 200000})\n")
+        procs = [subprocess.Popen([sys.executable, "-c", code, str(template), str(root), w]) for w in "ab"]
+        for p in procs:
+            self.assertEqual(p.wait(timeout=120), 0)
+        lines = [json.loads(l) for f in (root / "memory/episodes").glob("*.jsonl") for l in f.read_text().splitlines()]
+        self.assertEqual(sorted(r["who"] for r in lines), ["a"] * 40 + ["b"] * 40)
+
+    def test_the_writing_tools_take_the_mind_lock(self):
+        from shaft import tools
+        self.assertIn("rewrite_facts", tools.MIND_WRITES)
+        self.assertIn("commit_to", tools.MIND_WRITES)
+        self.assertNotIn("read_file", tools.MIND_WRITES)
 
 
 if __name__ == "__main__":
