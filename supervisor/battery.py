@@ -3,8 +3,8 @@
 Why: an instance chooses its own goals and success criteria, so its judged success rate saturates (wisp
 reached 95% on small goals). The battery is a fixed yardstick — the same held-out items, run after run —
 graded effectiveness first, and compared with a *control*: a fresh copy of the template on the same model
-with an empty mind. Improvement means the instance's scores rise relative to the control's, within one
-era (item set × model × judge model); comparisons across eras are never made.
+with an empty mind. The score summary covers one era (item set × model × judge model).
+Learning progress tracks paired advantage within the current item version.
 
 Four categories:
   coding    task + hidden tests run by the supervisor (headline: share of hidden tests passed) + judge
@@ -958,11 +958,13 @@ def _per_item(rows: list[dict], cat: str, arm: str) -> dict[str, list[float]]:
 
 
 def report(name: str) -> str:
+    from . import learning_progress
+    from .perturbation import scores
+
     rows = results(name)
     if not rows:
-        return f"{name}: no battery results yet"
-    lines = [f"# Battery — {name}"] + stats_lines(name)
-    from .perturbation import scores
+        return "\n".join([f"{name}: no battery results yet", ""] + learning_progress.stats_lines(name)).rstrip()
+    lines = [f"# Battery — {name}"] + stats_lines(name) + learning_progress.stats_lines(name)
     probes = [p for r in rows if r.get("category") == "perturbation" and r.get("status") == "scored"
               and r.get("probe_protocol") == "temperature-v1" and r.get("base_temperature") == localmodel.TEMP
               and _same_era(r, era(name)) for p in r["probes"]]

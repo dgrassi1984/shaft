@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import autonomy, battery, judge, metrics
+from supervisor import autonomy, battery, judge, learning_progress, metrics
 from supervisor.tests.mindfix import IGNORE_MIND
 
 
@@ -889,7 +889,8 @@ class BatteryEndToEndTest(unittest.TestCase):
         after = tree(self.root)
         self.assertIn("self/stats.md", after)                                     # the supervisor's own write
         self.assertIn("self/calibration.json", after)                             # ... and the base rates beside it
-        own = ("self/stats.md", "self/calibration.json", "shaft-docs")
+        self.assertIn(learning_progress.FILE, after)
+        own = ("self/stats.md", "self/calibration.json", learning_progress.FILE, "shaft-docs")
         self.assertEqual({k: v for k, v in after.items() if k not in own
                           and not k.startswith(("shaft-docs/", ".tmp"))}, before)   # nothing kept
         self.assertFalse((self.root / ".tmp" / "battery").exists())
@@ -901,6 +902,7 @@ class BatteryEndToEndTest(unittest.TestCase):
         stats = (self.root / "self" / "stats.md").read_text()
         self.assertIn("coding: **10.0**", stats)
         self.assertIn("control 0.0", stats)
+        self.assertIn("### Learning progress", stats)
         self.assertEqual(len(list((self.sup / "evals").glob("battery-e-*.json"))), 1)
 
     def test_a_draining_scheduler_s_battery_ends_after_its_running_arm_not_in_it(self):

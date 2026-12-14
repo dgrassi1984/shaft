@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "template"))
 # No skip on a missing module: a template without the list must fail here, not pass by skipping. Merge the template
 # branch with (or before) this file.
-from shaft import clock, improvements, live, prompts, slate, sleep   # noqa: E402
+from shaft import clock, improvements, learning_progress, live, prompts, slate, sleep   # noqa: E402
 from shaft.llm import Reply   # noqa: E402
 
 from supervisor.tests.test_autonomy_gaps_template import InstanceFixture   # noqa: E402
@@ -56,6 +56,16 @@ class ImprovementListTest(Fixture, unittest.TestCase):
         self.assertIn("at most 2 items per sleep", results[2])
         self.assertEqual(len(improvements.open_items(self.root)), 2)
 
+    def test_optional_region_is_kept_and_invalid_region_is_ignored(self):
+        parameters = improvements.PLAN["function"]["parameters"]
+        self.assertNotIn("region", parameters["required"])
+        self.assertEqual(parameters["properties"]["region"]["enum"], ["coding", "research"])
+        for n, args in enumerate(({}, {"region": "coding"}, {"region": ["recall"]})):
+            self.assertIn("added", improvements.add(self.root, {**ITEM, **args, "action": f"{ITEM['action']} {n}"},
+                                                    NOW, "cycle"))
+        self.assertEqual([it["region"] for it in improvements.fold(self.root).values()], [None, "coding", None])
+        self.assertIn("i1103-1000-2 [test, coding, added", improvements.block(self.root))
+
     def test_idle_slate_offers_the_backlog_first(self):
         """#15 acceptance: an empty inbox, nothing due and a non-empty list — the slate leads with its items, ranked
         above the re-check of an unchanged matter (the last cycle's next action)."""
@@ -70,6 +80,53 @@ class ImprovementListTest(Fixture, unittest.TestCase):
         self.assertIn("origin_ref improvement:i1103-1005-1] tool: build a plugin", rows[0])   # newest first
         self.assertIn("idle time", text)
         self.assertIn("sends the operator nothing unless something is due", text)
+
+    def _progress(self, **regions):
+        not_ready = {"nights": 19, "ready": False, "signal": "none", "slope_per_week": None, "p": None}
+        return {"question": "paired-advantage-v1", "version": "v1", "min_nights": 20,
+                "regions": {"coding": not_ready, "research": not_ready, **regions}}
+
+    def _region_items(self):
+        for n, region in enumerate(("coding", "research", None, None)):
+            improvements.add(self.root, {**ITEM, "action": f"{ITEM['action']} {n}", "region": region},
+                             NOW.replace(minute=n), "cycle")
+
+    def test_idle_ranks_ready_regions_by_absolute_slope_before_applying_the_limit(self):
+        self._region_items()
+        ready = {"nights": 20, "ready": True, "signal": "learning", "slope_per_week": 0.42, "p": 0.01}
+        progress = self._progress(coding=ready, research={**ready, "signal": "forgetting", "slope_per_week": -0.5})
+        (self.root / learning_progress.FILE).write_text(json.dumps(progress))
+        rows, errors = slate.candidates(self.root, [], NOW)
+        self.assertEqual(errors, [])
+        self.assertEqual([r[1].split(":")[-1] for r in rows], ["i1103-1001-1", "i1103-1000-1", "i1103-1003-1"])
+        self.assertIn("(coding: +0.42/week over 20 battery nights, p = 0.01)", rows[1][2])
+        self.assertIn("(research: -0.50/week over 20 battery nights, p = 0.01)", slate.text(self.root, [], NOW))
+        message = [("20261103-090000-000000-from-operator.md", "From: operator\n\nCheck the orchard")]
+        busy, errors = slate.candidates(self.root, message, NOW)
+        self.assertEqual(errors, [])
+        self.assertEqual(busy[0][0], "inbox")
+        self.assertTrue(busy[1][1].endswith("i1103-1003-1"))
+        self.assertNotIn("battery nights", str(busy))
+
+    def test_not_ready_and_linked_progress_preserve_idle_order(self):
+        self._region_items()
+        expected, _ = slate.candidates(self.root, [], NOW)
+        path = self.root / learning_progress.FILE
+        path.write_text(json.dumps(self._progress()))
+        self.assertEqual(slate.candidates(self.root, [], NOW), (expected, []))
+        invalid = self._progress(coding={"nights": 20, "ready": True, "signal": "learning",
+                                         "slope_per_week": "0.42", "p": 0.01})
+        path.write_text(json.dumps(invalid))
+        rows, errors = slate.candidates(self.root, [], NOW)
+        self.assertEqual(rows, expected)
+        self.assertIn("invalid region data", errors[0])
+        target = self.root / "progress.json"
+        path.rename(target)
+        path.symlink_to(target)
+        rows, errors = slate.candidates(self.root, [], NOW)
+        self.assertEqual(rows, expected)
+        self.assertIn("a link", errors[0])
+        self.assertIn("(not read: learning progress:", slate.text(self.root, [], NOW))
 
     def test_with_an_operator_message_the_inbox_leads_and_the_list_follows(self):
         (self.root / "inbox" / "20261103-090000-000000-from-operator.md").write_text(
