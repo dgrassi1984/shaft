@@ -1,8 +1,8 @@
 import Foundation
 import Observation
 
-/// An instance's documents and their comment threads (§10): the documents sheet reads this. Every write reads the open
-/// document again afterwards (§10.6), so the threads and the sha on screen are the server's.
+/// An instance's documents and their comment threads (§10): the documents sheet reads this. Content and comment writes
+/// read the open document again, so the threads and the sha on screen are the server's.
 @MainActor
 @Observable
 public final class DocumentsStore: CommentWriting {
@@ -36,6 +36,8 @@ public final class DocumentsStore: CommentWriting {
     public private(set) var error: APIError?
 
     @ObservationIgnored private let client: APIClient
+    @ObservationIgnored private var pendingFavorites: [String: Bool] = [:]
+    @ObservationIgnored private var favoriteRevision = 0
 
     public init(client: APIClient, instance: String, cid: String? = nil) {
         self.client = client
@@ -51,7 +53,7 @@ public final class DocumentsStore: CommentWriting {
     // MARK: Reading
 
     public func refresh() async {
-        await run { [self] in list = try await client.docs(instance, cid: cid) }
+        await run { [self] in try await readList() }
     }
 
     /// Open a document (§10.2). A document over the size limit answers `409 too_big`: `error` says so and the sheet
@@ -134,6 +136,37 @@ public final class DocumentsStore: CommentWriting {
             await refreshList()
         }
         return ok
+    }
+
+    /// Show the star while the server writes it. A refusal restores just this row's star.
+    @discardableResult
+    public func setFavorite(path: String, on: Bool) async -> APIError? {
+        guard pendingFavorites[path] == nil,
+              let entry = list?.docs.first(where: { $0.path == path }), entry.favoriteSupported,
+              entry.favorite != on else { return nil }
+        pendingFavorites[path] = on
+        updateFavorite(path: path, on: on)
+        defer {
+            pendingFavorites[path] = nil
+            favoriteRevision += 1
+        }
+        do {
+            let answer = try await client.setDocFavorite(instance, path: path, favorite: on)
+            updateFavorite(path: path, on: answer.favorite)
+            return nil
+        } catch {
+            updateFavorite(path: path, on: entry.favorite)
+            let failure = APIError.from(error)
+            if let failure { self.error = failure }
+            return failure
+        }
+    }
+
+    private func updateFavorite(path: String, on: Bool) {
+        if let index = list?.docs.firstIndex(where: { $0.path == path && $0.favoriteSupported }),
+           list?.docs[index].favorite != on {
+            list?.docs[index].favorite = on
+        }
     }
 
     // MARK: Versions and suggestions (§10.7, §10.8)
@@ -237,7 +270,20 @@ public final class DocumentsStore: CommentWriting {
     }
 
     public func refreshList() async {
-        if let list = try? await client.docs(instance, cid: cid), list != self.list { self.list = list }
+        try? await readList()
+    }
+
+    private func readList() async throws {
+        let revision = favoriteRevision
+        var result = try await client.docs(instance, cid: cid)
+        // A read already in flight may predate a completed write. Polling reads again on its next pass.
+        guard revision == favoriteRevision else { return }
+        for index in result.docs.indices where result.docs[index].favoriteSupported {
+            if let on = pendingFavorites[result.docs[index].path] {
+                result.docs[index].favorite = on
+            }
+        }
+        if result != list { list = result }
     }
 
     /// Read the list and the open document again without a spinner or an error on a failure: the panel follows the
@@ -313,23 +359,32 @@ public enum DocsTree {
                 here.append(doc)
             }
         }
-        func ordered<T>(_ items: [T], name: (T) -> String, size: (T) -> Int, date: (T) -> Date?) -> [T] {
-            items.sorted { a, b in
-                switch sort {
-                case .name:
-                    let order = name(a).localizedStandardCompare(name(b))
-                    return ascending ? order == .orderedAscending : order == .orderedDescending
-                case .size:
-                    return ascending ? size(a) < size(b) : size(a) > size(b)
-                case .modified:
-                    let (x, y) = (date(a) ?? .distantPast, date(b) ?? .distantPast)
-                    return ascending ? x < y : x > y
-                }
+        return Level(folders: ordered(Array(folders.values), sort: sort, ascending: ascending,
+                                      name: \.name, size: \.bytes, date: \.latest),
+                     docs: ordered(here, sort: sort, ascending: ascending,
+                                   name: { ($0.path as NSString).lastPathComponent }, size: \.bytes, date: { $0.mtime }))
+    }
+
+    /// Favorites live in a flat list, so Name sorts by the same full path the row shows.
+    public static func favorites(_ docs: [DocEntry], sort: Sort = .modified, ascending: Bool = false) -> Level {
+        Level(folders: [], docs: ordered(docs.filter(\.favorite), sort: sort, ascending: ascending,
+                                         name: \.path, size: \.bytes, date: { $0.mtime }))
+    }
+
+    private static func ordered<T>(_ items: [T], sort: Sort, ascending: Bool, name: (T) -> String,
+                                   size: (T) -> Int, date: (T) -> Date?) -> [T] {
+        items.sorted { a, b in
+            switch sort {
+            case .name:
+                let order = name(a).localizedStandardCompare(name(b))
+                return ascending ? order == .orderedAscending : order == .orderedDescending
+            case .size:
+                return ascending ? size(a) < size(b) : size(a) > size(b)
+            case .modified:
+                let (x, y) = (date(a) ?? .distantPast, date(b) ?? .distantPast)
+                return ascending ? x < y : x > y
             }
         }
-        return Level(folders: ordered(Array(folders.values), name: \.name, size: \.bytes, date: \.latest),
-                     docs: ordered(here, name: { ($0.path as NSString).lastPathComponent }, size: \.bytes,
-                                   date: { $0.mtime }))
     }
 
     /// A size as the web shows it: `812 B`, `1.5 KB`, `2.3 MB`.

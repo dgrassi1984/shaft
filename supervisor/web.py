@@ -912,6 +912,10 @@ def _post(req: Request, dev: str) -> Response:
         if m[1] not in _names():
             return _not_found(req.path)
         return _delete_doc(m[1], (req.headers.get("tailscale-user-login") or "").lower(), req.form())
+    if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/favorite", req.path):
+        if m[1] not in _names():
+            return _not_found(req.path)
+        return _favorite_doc(m[1], req.form())
     if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/comment(?:/(edit|delete|send|state))?", req.path):
         if m[1] not in _names():
             return _not_found(req.path)
@@ -1437,6 +1441,20 @@ def _delete_doc(name: str, login: str, form: dict) -> Response:
     return _html(200, web_pages.h("<p>{t}</p>", t=said))
 
 
+def _favorite_doc(name: str, form: dict) -> Response:
+    from . import doc_favorites, docs
+    value = form.get("favorite")
+    if value not in ("1", "0"):
+        return _html(400, Html("<p>Favorite must be 1 or 0.</p>"))
+    try:
+        starred = doc_favorites.set_favorite(name, form.get("path", ""), value == "1")
+    except doc_favorites.Missing as e:
+        return _html(404, web_pages.h("<p>{t}</p>", t=str(e)))
+    except docs.Refused as e:
+        return _html(409, web_pages.h("<p>refused: {e}</p>", e=str(e)))
+    return _html(200, Html("<p>Added to favorites.</p>" if starred else "<p>Removed from favorites.</p>"))
+
+
 def comment_action(name: str, login: str, action: str | None, form: dict) -> tuple[str, str]:
     """A document comment: a new thread or a reply (`action` None), or edit, delete, send
     or state. (what to say, the thread's id); doc_comments.Refused or web_chat.Refused, in words."""
@@ -1498,17 +1516,18 @@ def _comment(name: str, login: str, action: str | None, form: dict) -> Response:
 
 
 def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listing_only: bool = False,
-                archived: bool = False, att: str = "", folder: str = "", sort: str = "", history: str = ""):
+                archived: bool = False, att: str = "", folder: str = "", sort: str = "", history: str = "",
+                *, favorites_only: bool = False):
     """(the open document, the panel): the one asked for, else the last this chat changed (what it is writing shows as it
     writes it), else the list; listing_only (← Documents, ?list=1): the list, whatever this chat changed. With its
     comment threads, which are in the fragment so a comment alone changes its ETag.
     att (?att=<message file>/<index>): a text file the instance sent you instead, read-only (_attachment_preview).
     folder (?dir=, a subfolder of notes/docs/): the list shows that folder; asking for one is asking for the list."""
-    from . import doc_comments, docs, web_chat, web_views as v
+    from . import doc_comments, doc_favorites, docs, web_chat, web_views as v
     if att:
         return "", v.attachment_panel(name, *_attachment_preview(name, att))
     marked = v.in_chat(chat)
-    problem, listing_only = "", listing_only or bool(folder)
+    problem, listing_only = "", listing_only or bool(folder) or favorites_only
     try:
         folder = docs.folder(folder)
     except docs.Refused as e:                     # a hand-made ?dir=: the top folder, saying why
@@ -1536,7 +1555,8 @@ def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listin
     versions = _document_versions(name, doc, text, sha, history) if not archived else None
     return doc, v.docs_panel(name, listing, doc, text, sha, marked, problem,
                              ((chat or {}).get("saved_docs") or {}).get(doc), threads=threads, counts=counts,
-                             thread=thread, archived=archived, folder=folder, sort=sort,
+                             thread=thread, archived=archived, folder=folder, sort=sort, favorites_only=favorites_only,
+                             starred=set(doc_favorites.favorites(name)) if not doc else None,
                              chat_id=(chat or {}).get("id", "") if not web_chat.is_from(chat) else "", history=versions)
 
 
@@ -1621,7 +1641,8 @@ def _drawer_panel(name: str, chat: dict | None, qs: dict, sort: str, archived: b
     if "art" not in qs:
         doc, panel = _docs_panel(name, chat, qs.get("doc", ""), qs.get("thread", ""),
                                  listing_only=qs.get("list") == "1", archived=archived,
-                                 att=qs.get("att", ""), folder=qs.get("dir", ""), sort=sort, history=qs.get("history", ""))
+                                 att=qs.get("att", ""), folder=qs.get("dir", ""), sort=sort, history=qs.get("history", ""),
+                                 favorites_only=qs.get("fav") == "1")
         return doc, v.join([v.drawer_switch(name, listing, False), panel])
     chosen = (listing[0]["slug"] if listing else "") if qs["art"] == "-" else qs["art"]
     if chosen and not artifacts.SLUG.fullmatch(chosen):
@@ -1821,6 +1842,7 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
                                       att=qs.get("att", ""), folder=qs.get("dir", ""),
                                       art=qs.get("art"), thread=qs.get("thread", ""), history=qs.get("history", ""),
                                       sort=v.doc_sort(qs["sort"]) if qs.get("sort") else "",
+                                      favorites_only=qs.get("fav") == "1",
                                       listing_only=qs.get("list") == "1" and not qs.get("doc")),
                      {"Set-Cookie": f"{LAST_CHAT}={name}; Path=/; Max-Age={COOKIE_DAYS * 86400}; Secure; SameSite=Strict"})
     if tab == "chat":
@@ -1836,6 +1858,7 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
                                       panel=panel, doc=doc, att=qs.get("att", ""), folder=qs.get("dir", ""),
                                       art=qs.get("art"), thread=qs.get("thread", ""), history=qs.get("history", ""),
                                       sort=v.doc_sort(qs["sort"]) if qs.get("sort") else "",
+                                      favorites_only=qs.get("fav") == "1",
                                       listing_only=qs.get("list") == "1" and not qs.get("doc"),
                                       whole=qs.get("all") == "1",
                                       later="" if read_only else _next_cycle(name)),
