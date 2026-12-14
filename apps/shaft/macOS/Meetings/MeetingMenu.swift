@@ -73,6 +73,8 @@ struct MeetingMenuLabel: View {
     let recorder: MeetingRecorder
     /// Co-work is listening: an ear beside the icon (a recording's dot and time take its place).
     var coworkListening = false
+    /// A Co-work confirmation shown for a moment: the ear fills when the name is heard, a check when a request is sent.
+    var coworkFlash: CoworkCue? = nil
 
     var body: some View {
         if recorder.isRecording {
@@ -87,7 +89,8 @@ struct MeetingMenuLabel: View {
                 .accessibilityLabel("SHAFT is recording a meeting")
         } else if coworkListening {
             Label {
-                Text(Image(systemName: "ear"))
+                Text(Image(systemName: coworkFlash == .sent ? "checkmark.circle.fill"
+                                       : coworkFlash == .heard ? "ear.fill" : "ear"))
             } icon: {
                 Image(systemName: "waveform.circle")
             }

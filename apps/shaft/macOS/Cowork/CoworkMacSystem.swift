@@ -17,7 +17,14 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     init(isRecording: @escaping () -> Bool) { self.isRecording = isRecording }
 
     var recordingMeeting: Bool { isRecording() }
-    var microphoneUser: String? { MeetingCallDetector.otherMicrophoneUser() }
+    var microphoneUser: String? {
+        #if DEBUG
+        // A dev run fed recorded files never opens the microphone: another app using it (the operator's own SHAFT
+        // in Co-work, his dictation) does not concern it.
+        if ProcessInfo.processInfo.environment["SHAFT_DEV_VOICE_FILES"]?.isEmpty == false { return nil }
+        #endif
+        return MeetingCallDetector.otherMicrophoneUser()
+    }
 
     var screenLocked: Bool {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
@@ -27,6 +34,22 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     func makeDictation(language: VoiceLanguage) async throws -> (any TranscriptSource, VoiceAudioGraph) {
         try await VoiceSetup.makeDictation(language: language)
     }
+
+    private lazy var hud = CoworkHUD()
+    private var ackSound: NSSound?
+
+    func acknowledge(_ cue: CoworkCue, instance: String, text: String) {
+        if !silent, let sound = NSSound(named: cue == .heard ? "Pop" : "Bottle")?.copy() as? NSSound {
+            sound.volume = 0.6
+            ackSound = sound                    // kept until it has played
+            sound.play()
+        }
+        cues.append(cue)
+        if !silent { hud.show(cue, instance: instance, text: text) }   // a silent dev run shows nothing on screen
+    }
+
+    /// The confirmations given so far (a dev run's driver reads them: `cowork state`).
+    private(set) var cues: [CoworkCue] = []
 
     func playDone(onFinish: @escaping @MainActor () -> Void) {
         guard !silent, let sound = NSSound(named: "Tink")?.copy() as? NSSound else { onFinish(); return }

@@ -69,6 +69,8 @@ struct CoworkSettingsPane: View {
     let store: InstancesStore
     @Environment(AppModel.self) private var model
 
+    private var name: String { VoiceSetup.spokenName(session.instance.isEmpty ? "your instance" : session.instance) }
+
     var body: some View {
         Group {
             Section {
@@ -87,6 +89,13 @@ struct CoworkSettingsPane: View {
                 Picker("Mode", selection: $session.mode) {
                     ForEach(CoworkSession.Mode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
+                // What each mode does, in place: "in Manual do I have to hold the key?" (Daniele, 2026-12-14). No.
+                Text(session.mode == .auto
+                     ? "Say \(name) and speak: the request is sent when you pause."
+                     : session.mode == .manual
+                     ? "Say \(name) and speak as long as you like, pauses included: the request is sent when you press \(CoworkHotKeys.sendShortcut) or say \"\(name), go\" (\"\(name), vai\")."
+                     : "The microphone stays off. Hold \(CoworkHotKeys.holdShortcut), wait for the sound, speak, and let go: what you said is sent, no name needed.")
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
                 Toggle("Voice Replies", isOn: $session.voiceReplies)
                 NotificationPermissionRow(model: model)
             } header: {
@@ -95,11 +104,16 @@ struct CoworkSettingsPane: View {
                 Text("While it is on, SHAFT listens on this Mac and sends only what you say to \(VoiceSetup.spokenName(session.instance.isEmpty ? "your instance" : session.instance)) by name, right after a spoken reply, or while you hold the shortcut. Everything else stays on this Mac and is never saved. It pauses whenever another app uses the microphone, a meeting is recorded or the screen is locked.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
             }
-            Section("Shortcuts") {
+            Section {
                 LabeledContent("Toggle Co-work", value: CoworkHotKeys.toggleShortcut)
                 LabeledContent("Hold to Talk", value: CoworkHotKeys.holdShortcut)
                 LabeledContent("Send Now in Manual Mode", value: CoworkHotKeys.sendShortcut)
                 LabeledContent("Clear Manual Request in SHAFT", value: "Esc")
+            } header: {
+                Text("Shortcuts")
+            } footer: {
+                Text("Hold to Talk works in both modes and never needs the name: what you say while you hold it is sent when you let go. A short sound and a note at the top of the screen confirm when \(name) hears its name and when your request is sent.")
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
             }
         }
         .settingsForm()

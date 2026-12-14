@@ -715,8 +715,16 @@ class CoworkTest(VoiceTest):
     def test_delivery_tags(self):
         self.assertEqual(web_chat.delivery("[done] Saved the reminder."), ("done", "Saved the reminder."))
         self.assertEqual(web_chat.delivery("  [NOTE]\nLong answer"), ("note", "Long answer"))
-        self.assertEqual(web_chat.delivery("No tag at all."), ("note", "No tag at all."))   # never spoken by mistake
-        self.assertEqual(web_chat.delivery("Text [voice] later"), ("note", "Text [voice] later"))
+        # No tag (seen live 2026-12-14: never answered aloud): short plain speech is said, anything longer is a note.
+        self.assertEqual(web_chat.delivery("Sì, Daniele, fatto."), ("voice", "Sì, Daniele, fatto."))
+        self.assertEqual(web_chat.delivery("Text [voice] later"), ("voice", "Text [voice] later"))
+        long = "Una frase. " * 40
+        self.assertEqual(web_chat.delivery(long)[0], "note")
+        for shaped in ("- one\n- two", "| a | b |\n|---|---|", "See [the doc](x.md).", "```\ncode\n```"):
+            self.assertEqual(web_chat.delivery(shaped)[0], "note", shaped)
+        self.assertEqual(web_chat.delivery("[voce] Ecco."), ("voice", "Ecco."))   # Italian tags
+        self.assertEqual(web_chat.delivery("**[nota]** Lungo."), ("note", "Lungo."))
+        self.assertEqual(web_chat.delivery("[Fatto] Salvato."), ("done", "Salvato."))
         self.assertEqual(web_chat.delivery("[voice]  "), ("done", ""))   # a bare tag: nothing to speak
 
     def test_queued_requests_keep_their_ids_when_combined(self):
