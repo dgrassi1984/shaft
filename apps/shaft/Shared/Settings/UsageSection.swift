@@ -8,8 +8,8 @@ import UIKit
 #endif
 
 /// The instance's Usage pane (`GET /app/v1/usage/<n>`): the plans' allowance with their pace, then what the
-/// instance's model consumed over a chosen range — tiles, a chart over time, and the same per model. The web's Access
-/// page draws the same hierarchy (web_config.usage_panel); the rules both follow are in docs/app-api.md §15.3.
+/// instance's model consumed over a chosen range — tiles, a chart over time, and the same by source and by model. The
+/// web's Access page draws the same hierarchy (web_config.usage_panel); the rules both follow are in docs/app-api.md §15.3.
 struct UsagePane: View {
     let store: InstanceSettingsStore
     @AppStorage("usage.range") private var rangeRaw = UsageRange.week.rawValue
@@ -99,12 +99,32 @@ struct UsagePane: View {
             }
             .listRowBackground(Color.elevated)
         }
+        let sources = usage.bySource(range)
+        if !sources.isEmpty {
+            Section {
+                let total = max(sources.map(\.tokens).reduce(0, +), 1)
+                ForEach(sources) { source in
+                    UsageBreakdownRow(name: sourceName(source.source), totals: source,
+                                      share: Double(source.tokens) / Double(total),
+                                      color: UsageColors.color(for: source.source))
+                }
+            } header: {
+                Text("By source")
+            } footer: {
+                if sources.contains(where: { $0.source == .unattributed }) {
+                    Text("Not attributed: calls from before SHAFT recorded who they served, made while a conversation and a run overlapped.")
+                        .font(.footnote).foregroundStyle(Color.textSecondary)
+                }
+            }
+            .listRowBackground(Color.elevated)
+        }
         let models = usage.byModel(range)
         if !models.isEmpty {
             Section {
                 let total = max(models.map(\.tokens).reduce(0, +), 1)
                 ForEach(models) { m in
-                    ModelRow(totals: m, share: Double(m.tokens) / Double(total), slot: usage.slot(of: m.model))
+                    UsageBreakdownRow(name: m.model, totals: m, share: Double(m.tokens) / Double(total),
+                                      color: UsageColors.color(usage.slot(of: m.model)))
                 }
                 if usage.unreadableRows > 0 {
                     Text("\(usage.unreadableRows) ledger lines could not be read and are not counted.")
@@ -114,6 +134,14 @@ struct UsagePane: View {
                 Text("By model")
             }
             .listRowBackground(Color.elevated)
+        }
+    }
+
+    private func sourceName(_ source: UsageSource) -> String {
+        switch source {
+        case .conversation: "Conversations"
+        case .autonomous: "Autonomous runs"
+        case .unattributed: "Not attributed"
         }
     }
 }
@@ -564,18 +592,19 @@ private struct Callout: View {
     }
 }
 
-// MARK: - By model
+// MARK: - Usage breakdown
 
-private struct ModelRow: View {
-    let totals: InstanceUsage.ModelTotals
+private struct UsageBreakdownRow: View {
+    let name: String
+    let totals: any UsageCounts
     let share: Double
-    let slot: Int?
+    let color: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
             HStack(spacing: Design.Space.s8) {
-                RoundedRectangle(cornerRadius: Design.Radius.swatch).fill(UsageColors.color(slot)).frame(width: 12, height: 12)
-                Text(totals.model).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                RoundedRectangle(cornerRadius: Design.Radius.swatch).fill(color).frame(width: 12, height: 12)
+                Text(name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 Text(UsageDashboard.percent(share * 100)).font(.subheadline.monospacedDigit())
                     .foregroundStyle(Color.textSecondary)
@@ -583,7 +612,7 @@ private struct ModelRow: View {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.hairline)
-                    Capsule().fill(UsageColors.color(slot)).frame(width: max(geo.size.width * share, share > 0 ? 4 : 0))
+                    Capsule().fill(color).frame(width: max(geo.size.width * share, share > 0 ? 4 : 0))
                 }
             }
             .frame(height: 4)
@@ -603,7 +632,9 @@ private struct ModelRow: View {
                      "\(UsageWords.tokens(totals.tokens)) tokens",
                      "\(UsageDashboard.percent(totals.cacheHitPercent)) cached"]
         if let avg = totals.averageSeconds { parts.append("avg \(UsageDashboard.seconds(avg))") }
-        parts.append(totals.cost)
+        parts.append(UsageWords.cost(usd: totals.usd, priced: totals.pricedCalls, plan: totals.planCalls,
+                                     unpriced: totals.unpricedCalls, equivalent: totals.apiEquivalentUsd,
+                                     equivalentCalls: totals.apiEquivalentCalls))
         return parts.joined(separator: " · ")
     }
 }

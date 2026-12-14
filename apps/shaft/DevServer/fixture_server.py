@@ -1377,20 +1377,22 @@ def seed(base: Path, web, web_chat, messages) -> None:
         "ada": {"state": "sleeping", "since": "until 18:30", "model": "qwen3.6-35b"}}, indent=1))
     # The Usage pane (usage.py): tundra on the cloud model, earlier on a Codex plan; ada's calls on the
     # Codex plan, and the plan's 5-hour and weekly windows as the runner saves them. Instances start on the cloud model.
+    # Rows say whom they served (Broker.usage_source); a few of ada's older ones say nothing (unattributed).
     from supervisor import cloudllm
     cloud = cloudllm.CLOUD_MODELS[0]
     with (base / "sup" / "cloud_usage.jsonl").open("a") as f:
-        for name, model, minutes, tokens_in, cached, out, usd in (
-                ("tundra", cloud, 30, 48_000, 40_000, 900, 0.0123), ("tundra", cloud, 90, 52_000, 44_000, 1_200, 0.0141),
-                ("tundra", cloud, 3 * 1440, 61_000, 50_000, 2_000, 0.0188),
-                ("tundra", "codex/gpt-6.2-sol", 9 * 1440, 70_000, 60_000, 400, None),
-                ("ada", "codex/gpt-6.2-sol", 20, 97_235, 48_384, 225, None),
-                ("ada", "codex/gpt-6.2-sol", 21, 0, 0, 0, None),               # a turn's parallel tool call
-                ("ada", "codex/gpt-6.2-sol", 2 * 1440, 54_057, 51_456, 257, None)):
+        for name, model, minutes, tokens_in, cached, out, usd, source in (
+                ("tundra", cloud, 30, 48_000, 40_000, 900, 0.0123, "conversation"),
+                ("tundra", cloud, 90, 52_000, 44_000, 1_200, 0.0141, "autonomous"),
+                ("tundra", cloud, 3 * 1440, 61_000, 50_000, 2_000, 0.0188, "autonomous"),
+                ("tundra", "codex/gpt-6.2-sol", 9 * 1440, 70_000, 60_000, 400, None, "conversation"),
+                ("ada", "codex/gpt-6.2-sol", 20, 97_235, 48_384, 225, None, "conversation"),
+                ("ada", "codex/gpt-6.2-sol", 21, 0, 0, 0, None, "conversation"),   # a turn's parallel tool call
+                ("ada", "codex/gpt-6.2-sol", 2 * 1440, 54_057, 51_456, 257, None, "autonomous")):
             f.write(json.dumps({"ts": ts(minutes), "instance": name, "model": model, "input_tokens": tokens_in,
                                 "output_tokens": out, "cached_input_tokens": cached, "usd": usd,
                                 "unpriced": usd is None, "seconds": 5.0, "stop_reason": "tool_calls",
-                                "error": None}) + "\n")
+                                "error": None, "source": source}) + "\n")
         # Thirty days of a busier history for ada, so the Usage pane's charts have a shape: a plan model most days,
         # a cheap cloud model on some, a third now and then, a few failures, quiet weekends.
         import random
@@ -1406,7 +1408,9 @@ def seed(base: Path, web, web_chat, messages) -> None:
                                     "usd": None if model.startswith("codex/") else round(prompt * 2e-7, 6),
                                     "unpriced": model.startswith("codex/"), "seconds": round(rng.uniform(2, 40), 1),
                                     "stop_reason": "tool_calls",
-                                    "error": "timeout" if rng.random() < 0.06 else None}) + "\n")
+                                    "error": "timeout" if rng.random() < 0.06 else None,
+                                    **({} if day > 25 else {"source": "conversation" if k % 3 == 0 else "autonomous"})})
+                        + "\n")
         for hour in range(1, 20, 2):
             f.write(json.dumps({"ts": ts(hour * 60 + 5), "instance": "ada", "model": "codex/gpt-6.2-sol",
                                 "input_tokens": 60_000 + hour * 1_000, "output_tokens": 400,

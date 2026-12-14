@@ -209,6 +209,9 @@ private struct HeartbeatDetail: View {
             if let share = sample.window(24)?.cachedPercent {
                 Text("Read includes cached tokens (\(share)% in 24 h).").foregroundStyle(Color.textSecondary)
             }
+            if let line = sample.dailySourceLine {
+                Text(verbatim: line).foregroundStyle(Color.textSecondary)
+            }
             if let plan = sample.plan, !plan.windows.isEmpty {
                 Divider()
                 TimelineView(.everyMinute) { clock in

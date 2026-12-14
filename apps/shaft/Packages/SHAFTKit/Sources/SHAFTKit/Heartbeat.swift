@@ -15,11 +15,19 @@ public struct HeartbeatResponse: Decodable, Sendable {
 }
 
 public struct InstanceHeartbeat: Decodable, Equatable, Sendable, Identifiable {
+    public struct SourceTokens: Decodable, Equatable, Sendable {
+        public let source: UsageSource
+        public let inputTokens: Int
+        public let cachedTokens: Int
+        public let outputTokens: Int
+    }
+
     public struct Window: Decodable, Equatable, Sendable {
         public let hours: Int
         public let inputTokens: Int
         public let cachedTokens: Int
         public let outputTokens: Int
+        public let sources: [SourceTokens]
 
         public var cachedPercent: Int? {
             guard inputTokens > 0 else { return nil }
@@ -27,7 +35,7 @@ public struct InstanceHeartbeat: Decodable, Equatable, Sendable, Identifiable {
             return Int((100 * Double(cached) / Double(inputTokens)).rounded())
         }
 
-        private enum CodingKeys: String, CodingKey { case hours, inputTokens, cachedTokens, outputTokens }
+        private enum CodingKeys: String, CodingKey { case hours, inputTokens, cachedTokens, outputTokens, sources }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -35,6 +43,7 @@ public struct InstanceHeartbeat: Decodable, Equatable, Sendable, Identifiable {
             inputTokens = try c.decodeIfPresent(Int.self, forKey: .inputTokens) ?? 0
             cachedTokens = try c.decodeIfPresent(Int.self, forKey: .cachedTokens) ?? 0
             outputTokens = try c.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
+            sources = try c.decodeIfPresent([SourceTokens].self, forKey: .sources) ?? []
         }
     }
 
@@ -112,6 +121,19 @@ public struct InstanceHeartbeat: Decodable, Equatable, Sendable, Identifiable {
     public func window(_ hours: Int) -> Window? { windows.first { $0.hours == hours } }
 
     public static func tokenText(_ count: Int) -> String { UsageWords.tokens(count, compact: true) }
+
+    public var dailySourceLine: String? {
+        guard let day = window(24), !day.sources.isEmpty else { return nil }
+        let parts = day.sources.map { totals in
+            let tokens = Self.tokenText(totals.inputTokens + totals.outputTokens)
+            switch totals.source {
+            case .conversation: return "\(tokens) in conversations"
+            case .autonomous: return "\(tokens) autonomous"
+            case .unattributed: return "\(tokens) not attributed"
+            }
+        }
+        return "24 h: " + parts.joined(separator: " · ")
+    }
 
     public var cadenceText: String { cadence(spoken: false) ?? "idle" }
 
