@@ -38,12 +38,13 @@ def event(**e):
 
 
 STARTED = event(type="status", phase="started", detail="")
+SAID = event(type="said", text="Let me check the weather.")      # the working line, whole, before its reasoning line
 TYPED_STATUS = [TYPED[0], STARTED, TYPED[1], event(type="status", phase="waiting for the model", detail=""),
-                *TYPED[2:6], event(type="status", phase="waiting for the model", detail=""), *TYPED[6:]]
+                SAID, *TYPED[2:6], event(type="status", phase="waiting for the model", detail=""), *TYPED[6:]]
 
 VOICE = [TYPED[0], STARTED, TYPED[1], event(type="status", phase="waiting for the model", detail=""),
          event(type="draft", text="Let me check "), event(type="draft", text="the weather."),
-         event(type="step_end", answer=False),
+         event(type="step_end", answer=False), SAID,
          TYPED[2], TYPED[3], event(type="tool_start", name="get_weather"),
          TYPED[4], event(type="tool_end", name="get_weather", ok=True),
          TYPED[5], event(type="status", phase="waiting for the model", detail=""),
@@ -98,6 +99,49 @@ class VoiceApiTest(unittest.TestCase):
         """Threads: the web chat learns from status events that its reply waits for another thread and when it starts
         (its document snapshot is taken again then). Other typed clients keep the stream captured before voice."""
         self.assertEqual(self.chat(channel="web"), TYPED_STATUS)
+
+    def test_a_typed_turn_where_working_lines_show_is_told_to_say_what_it_will_do(self):
+        """Chat working lines: a typed turn from the apps or Telegram is told its narration shows while it works (so
+        it says what it is about to check, as in voice); any other client, and a spoken turn, keep the rule that only
+        the last message reaches the operator. Bug guarded: the instance never told it narrates, so the app showed
+        minutes of "replying" with nothing in its own words; or an OpenAI client told lines show that it never shows."""
+        def note():
+            return [m["content"] for m in base.fake_run_agent.request["messages"] if m["role"] == "system"][-1]
+        for channel in ("web", "telegram"):
+            with self.subTest(channel=channel):
+                self.chat(channel=channel)
+                self.assertEqual(note(), api.INTERIM_NOTE)
+                self.chat(channel=channel, voice=True)
+                self.assertEqual(note(), api.LAST_STEP_NOTE)
+        self.chat()
+        self.assertEqual(note(), api.LAST_STEP_NOTE)
+        self.assertIn("first write one short, natural sentence", api.INTERIM_NOTE)
+        self.assertIn("Only your last message", api.INTERIM_NOTE)
+
+    def test_telegram_shows_working_lines_as_one_quiet_message_and_removes_it(self):
+        """Telegram working lines: each narration line goes to telegram.Interim, which is closed when the reply ends
+        (its answer follows as a message of its own). Bug guarded: lines never reaching Telegram, or the message left
+        behind beside the answer."""
+        made = []
+
+        class Fake:
+            def __init__(self, name):
+                self.name, self.lines, self.closed = name, [], False
+                made.append(self)
+
+            def add(self, line):
+                self.lines.append(line)
+
+            def close(self):
+                self.closed = True
+        from supervisor import telegram
+        with mock.patch.object(telegram, "Interim", Fake):
+            self.chat(channel="telegram")
+            self.assertEqual([(f.name, f.lines, f.closed) for f in made], [("wisp", ["Let me check the weather."], True)])
+            made.clear()
+            self.chat(channel="web")
+            self.chat(channel="telegram", events=[e for e in WEATHER if e["type"] != "content" or "sunny" in e["text"]])
+        self.assertEqual(made, [])         # not on the web, nor a reply that said nothing before its tools
         self.assertEqual(self.chat(channel="telegram"), TYPED)
 
     def test_a_voice_request_streams_drafts_and_step_ends_around_the_typed_stream(self):

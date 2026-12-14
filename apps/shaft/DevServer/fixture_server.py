@@ -1138,6 +1138,7 @@ class _VoiceAPI:
             narration = "I will check the garden notes."
             yield event("draft", text=narration)
             yield event("step_end", answer=False)
+            yield event("said", text=narration)                 # as the API: the working line, whole
             yield chunk({"reasoning_content": narration + "\n"})
             for i, name in enumerate(("read_file", "web_search")):
                 if i and self.closed.wait(0.3):
@@ -1180,17 +1181,22 @@ def _run(web_chat, relay) -> None:
     slow = "slow" in ask.lower()
     steps = ["read_file notes/docs/ledger.md", "run tests: 412 passed", "write notes/docs/ledger.md",
              "check the October totals"]
+    # Its working lines (api.INTERIM_NOTE), by the step they come before: what it says it is about to do
+    lines = {0: "I'll read the ledger first, then run the tests.", 2: "Tests pass; now I'm updating the ledger."}
     answer = WIDE if "wide" in ask.lower() else ANSWER.format(ask=(ask.splitlines() or ["your message"])[-1][:60])
     for c in chat["reply"].get("comment_ids", []):      # it answers the comments it was sent, as an instance does
         answer += f"\n\n### {c}\nDone: I reworded that passage."
     words = answer.split(" ")
-    activity, said = [], ""
+    activity, said, working = [], "", []
     heard = chat["reply"].get("interjections", 0)
     ticks = 60 if slow else 10
     for i in range(ticks):
         time.sleep(1.0)
         if relay.stopped:
             break
+        if i in lines:
+            working.append(lines[i])
+            activity.append(lines[i])
         if i < len(steps):
             activity.append(steps[i])
         if i >= 3:
@@ -1199,7 +1205,7 @@ def _run(web_chat, relay) -> None:
             chat = web_chat.load(cid)
             if not chat or chat.get("state") != "replying":   # gone (deleted, or its test's folder removed) or done
                 return
-            chat["reply"].update(activity=activity, answer=said)
+            chat["reply"].update(activity=activity, answer=said, said=working)
             heard = chat["reply"].get("interjections", 0)
             web_chat.save(chat)
     error = None if relay.stopped or "fail" not in ask.lower() else "CloudError: OpenRouter HTTP 502 (tools_ran=false)"

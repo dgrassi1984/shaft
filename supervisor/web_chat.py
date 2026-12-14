@@ -38,6 +38,7 @@ from urllib.parse import quote
 from .core import SUP_DIR, UnsafePath, log
 from .web_md import first_line
 
+SAID_KEEP = 20                     # a running reply's working lines kept for the apps (reply_of `said`), newest
 SAVE_EVERY_S = 1.0                 # how often a streaming reply's activity is written for the page to read
 STREAM_KEEP_S = 30.0               # a reply's stream events are kept this long after it ends: a reconnect gets its end
 MAX_TEXT = 20000                   # a message, at most
@@ -753,7 +754,7 @@ def reply_of(chat: dict | None) -> dict | None:
     watch = ({"stream_id": relay.id, "watch_mids": relay.watch_mids}
              if relay and relay.watch_mids and relay.ended is None else {})
     return {"started": r.get("started") or "", "activity": list(r.get("activity") or []),
-            "answer": r.get("answer") or "", **watch}
+            "answer": r.get("answer") or "", "said": list(r.get("said") or []), **watch}
 
 
 def sent_mids(chat: dict | None, sent: list[dict]) -> list[str]:
@@ -819,8 +820,9 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
              "can_clear": bool(chat and not archived and chat["state"] not in ("replying", "ended")
                                and (_clearable(items, chat) or any(c["state"] == "active" for c in pinned)))}
     model["version"] = _rev({**model, "reply": reply and {k: v for k, v in reply.items()
-                                                         if k not in ("activity", "answer")}})
-    model["live"] = _rev({"activity": reply["activity"], "answer": reply["answer"]}) if reply else ""
+                                                         if k not in ("activity", "answer", "said")}})
+    model["live"] = _rev({"activity": reply["activity"], "answer": reply["answer"], "said": reply["said"]}) \
+        if reply else ""
     # Internal seen tie-breaker, over the whole feed; keep it out of the public JSON and its revisions.
     model["last_count"] = last_count(chat, sent)
     if chat and chat.get("clears"):
@@ -1473,6 +1475,7 @@ def _start(cid: str) -> None:
 def _run(relay: Relay) -> None:
     cid = relay.cid
     answer, activity, error, heard, last_save = "", [], None, None, 0.0   # heard: None until the API says
+    said: list[str] = []                         # its working lines (api.INTERIM_NOTE), shown while it runs
     status, posted, exc, tools = None, False, None, None
     complete = False
     with _lock(cid):
@@ -1530,6 +1533,9 @@ def _run(relay: Relay) -> None:
                             if phase == "started":
                                 chat["reply"].update(_before(chat["instance"]))
                             save(chat)
+                if isinstance(se, dict) and se.get("type") == "said" and str(se.get("text") or "").strip():
+                    said.append(" ".join(str(se["text"]).split()))
+                    last_save = 0.0                      # shown at once, not up to SAVE_EVERY_S later
                 # `started` only tells this relay the reply holds the instance now: not a line for the apps to show
                 if isinstance(se, dict) and se.get("type") in STREAM_EVENTS and se.get("phase") != "started":
                     relay.emit(se["type"], **{k: se.get(k) for k in STREAM_EVENTS[se["type"]]})
@@ -1542,7 +1548,7 @@ def _run(relay: Relay) -> None:
                     last_save = time.monotonic()
                     with _lock(cid):
                         chat = load(cid)
-                        chat["reply"].update(activity=activity[-200:], answer=answer)
+                        chat["reply"].update(activity=activity[-200:], answer=answer, said=said[-SAID_KEEP:])
                         sent = chat["reply"].get("interjections", 0)
                         save(chat)
             if not complete and not error and not relay.stopped:

@@ -242,11 +242,21 @@ Only the reply's last step is its `content`: text written before a tool call is 
 `reasoning_content` when the tool starts, so a step's text is held until the API knows which it was. Text of a model
 call cut off at its token limit is dropped when the call is asked again (`retry`), as the instance drops it. A `voice`
 request's stream is the same stream with extra chunks in between: each has an empty delta and a top-level
-`shaft_event`. Typed streams with `X-Shaft-Channel: web` also carry `status` events, including `started` once the reply holds the instance.
+`shaft_event`. Typed streams with `X-Shaft-Channel: web` also carry `status` events, including `started` once the reply holds the instance,
+and `said` events.
+
+**Working lines.** On a typed turn from the web UI or Telegram (`X-Shaft-Channel: web|telegram`), the system message
+the API adds tells the instance that its narration is shown while it works: before its tools run it writes one short
+sentence saying what it is about to check or do, as it does aloud in voice mode. Each one, confirmed as narration, comes
+as a `said` event (whole, the same text as the `reasoning_content` line after it): the apps and the web chat show it
+above the running reply's status line (`reply.said`, docs/app-api.md §4.6) until the answer comes. On Telegram it is
+one quiet message in italics, edited as lines come, deleted a few seconds after the reply ends. Other channels are told,
+as before, that only the last message reaches the operator.
 
 | `shaft_event.type` | Fields | Sent |
 |---|---|---|
 | `draft` | `text` | each piece of text the model writes, as it arrives, before the step is known to be the answer |
+| `said` | `text` | a step's whole text, once it went on to call a tool (narration): `voice` and typed `web` streams |
 | `step_end` | `answer` (bool) | after a step's drafts: `true` when that text is the answer (its whole text then comes as `content`), `false` when the step went on to call a tool (narration) or the model call was cut off at its token limit and asked again (that text is discarded) |
 | `status` | `phase`, `detail` | each status of the reply, the wait for a running cycle included |
 | `tool_start` | `name` | a tool call started |

@@ -92,6 +92,19 @@ LAST_STEP_NOTE = ("[SHAFT, about how your reply is delivered — not the app] On
                   "to them: it is kept as your working notes. So put your whole answer in that last message, even "
                   "the parts you already wrote before a tool call; never end with only \"Done\", \"Stored\" or \".\" "
                   "when the answer is above it.")       # one line per accepted message: when, instance, source, wake outcome
+# The same rule where the operator sees the instance's working lines (INTERIM_CHANNELS: the apps and the web chat show
+# them under the running reply, Telegram as one quiet message), for a typed turn: a spoken one has the instance's
+# VOICE_NOTE, which already asks for its opening sentence. As in voice mode, the instance says what it is about to do
+# before its tools run, instead of minutes of "replying" with nothing in its own words.
+INTERIM_CHANNELS = ("web", "telegram")
+INTERIM_NOTE = ("[SHAFT, about how your reply is delivered — not the app] Only your last message, the one that calls "
+                "no tool, is your answer. Text you write in a message that also calls a tool is shown to the operator "
+                "only while you work, as a passing line, and folded away when your answer arrives. So when you need "
+                "tools, first write one short, natural sentence in the operator's language saying what you are about "
+                "to check or do, then call them; on a long task, another short sentence when you move on to a new "
+                "stage, never one for every tool call. If you can answer at once, just answer. Put your whole answer "
+                "in that last message, standing on its own without the passing lines; never end with only \"Done\", "
+                "\"Stored\" or \".\" when the answer is above it.")
 
 
 def allowed_logins() -> set[str]:
@@ -674,9 +687,11 @@ class Handler(BaseHTTPRequestHandler):
         self._chat(model, messages, bool(body.get("stream")), app, cid, channel, rid, voice)
 
     @staticmethod
-    def _request(messages: list[dict], talk_id: str, app: str, voice: bool) -> dict:
+    def _request(messages: list[dict], talk_id: str, app: str, voice: bool, channel: str = "api") -> dict:
+        """`channel`: a typed turn where the operator sees the working lines (INTERIM_CHANNELS) is told so."""
+        note = INTERIM_NOTE if channel in INTERIM_CHANNELS and not voice else LAST_STEP_NOTE
         return {"messages": [*(m for m in messages if m.get("role") == "system"),
-                             {"role": "system", "content": LAST_STEP_NOTE},
+                             {"role": "system", "content": note},
                              *(m for m in messages if m.get("role") != "system")],
                 "talk_id": talk_id, "client": app.split()[0][:40], **({"voice": True} if voice else {})}
 
@@ -826,7 +841,7 @@ class Handler(BaseHTTPRequestHandler):
         # while the instance is paused or warm sessions are off, runs in a process of its own, as before.
         warm = (voice and stream and Handler.voice is not None and VOICE_SESSION_IDLE_S > 0 and not paused(model))
         stops: list = []                         # a warm turn's own stop (Warm.reply on_start)
-        request = self._request(messages, talk_id, app, voice)
+        request = self._request(messages, talk_id, app, voice, channel)
 
         waits = Waits()
         logged_wait = []
@@ -942,15 +957,17 @@ class Handler(BaseHTTPRequestHandler):
         content, step, notes, error, ended, heard = [], [], [], None, None, 0
         tools_ran = False
         spoken = stream and voice
+        interim = None                                   # Telegram's working lines (telegram.Interim), once one came
 
         def event(**shaft_event) -> None:
             """A voice reply's own event, in a chunk of its own with an empty delta: OpenAI clients see nothing new. A
             step's text goes out at once as `draft` pieces (the app speaks them) and is still held in `step` as above;
             `step_end` then says whether it was the answer (its whole text also comes as `content`) or narration
             before a tool call (only reasoning). A typed stream gets none of them, except the web chat's, which gets
-            the status events (waiting for another thread, started): every other client's typed stream is
-            byte for byte what it was before voice and threads (test_voice_api, test_voice_session)."""
-            if spoken or (stream and channel == "web" and shaft_event.get("type") == "status"):
+            the status events (waiting for another thread, started) and `said`, a working line confirmed as
+            narration (INTERIM_NOTE), whole: every other client's typed stream is byte for byte what it was before
+            voice and threads (test_voice_api, test_voice_session)."""
+            if spoken or (stream and channel == "web" and shaft_event.get("type") in ("status", "said")):
                 self.wfile.write(_chunk(cid, model, {}, shaft_event=shaft_event))
 
         try:
@@ -998,6 +1015,11 @@ class Handler(BaseHTTPRequestHandler):
                     step = []
                     if said:
                         notes.append(f"{said}\n")
+                        event(type="said", text=said)
+                        if channel == "telegram" and not voice:
+                            from . import telegram
+                            interim = interim or telegram.Interim(model)
+                            interim.add(said)
                         if stream:
                             self.wfile.write(_chunk(cid, model, {"reasoning_content": f"{said}\n"}))
                 if t == "turn_end":
@@ -1063,6 +1085,9 @@ class Handler(BaseHTTPRequestHandler):
                     os.killpg(procs[0].pid, signal.SIGINT)
                 except OSError:
                     pass
+        finally:
+            if interim is not None:                    # its answer follows as a message of its own
+                interim.close()
 
 
 def serve() -> int:
