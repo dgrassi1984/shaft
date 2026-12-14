@@ -27,6 +27,67 @@ _MONOSPACE = '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>'
 _INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
+# Body text is 11 pt Arial (Google Docs' own default); sizes in half-points, widths in twentieths of a point.
+_FONT = "Arial"
+_INK = "1F1F1F"
+_BODY_SIZE = 22
+_TEXT_WIDTH = 9360  # US Letter minus 1-inch margins, the page the document section sets
+_CELL_PAD_V = 60
+_CELL_PADS = (100, 60)  # left/right cell padding: roomy, then tight for tables that need the space
+_TABLE_SIZES = (_BODY_SIZE, 20, 18, 16)  # a table too wide at body size steps down to 8 pt before it wraps words
+_TABLE_BORDER = 'w:val="single" w:sz="4" w:space="0" w:color="BFC5CC"'
+_HEADER_FILL = "EEF1F4"
+_NO_VALUE = {"-", "–", "—", "n/a", "n.a.", "n.d.", "nd"}
+_NUMBER = re.compile(r"[-+−–(]?\s*[€$£%]?\s*[-+−]?\d[\d.,'’ \u00a0]*(?:\s*(?:%|€|\$|£|[kKmM]|mln|mld|bn|x|×|pp|bp|pt))?\)?")
+# Arial advance widths in em, by character class: what a table column needs before its words wrap.
+_NARROW = set(" .,:;'’!|iIjlft()[]-/·")
+_WIDE = set("mwMW@%")
+
+
+def _text_width(text: str, size: int, bold: bool) -> float:
+    """Width of `text` in twips at `size` half-points, estimated from Arial's character widths."""
+    em = sum(0.28 if ch in _NARROW else 0.89 if ch in _WIDE else 0.67 if ch.isupper() else 0.56 for ch in text)
+    return em * size * 10 * (1.07 if bold else 1.0)
+
+
+def _layout(texts, headers, columns):
+    """Font size, side padding and column widths for one table, summing to the text width.
+
+    Each column needs at least its longest word and would like its longest cell on one line. The table takes the
+    largest font that fits every column's longest word; the room left goes to the columns in proportion to how
+    much more they would like, as a browser's automatic table layout does."""
+    for size in _TABLE_SIZES:
+        for pad in _CELL_PADS:
+            least, most = [0.0] * columns, [0.0] * columns
+            for cells, header in zip(texts, headers):
+                for column, text in enumerate(cells[:columns]):
+                    words = text.split() or [""]
+                    least[column] = max(least[column], max(_text_width(w, size, header) for w in words))
+                    most[column] = max(most[column], _text_width(text, size, header))
+            least = [w + 2 * pad + 30 for w in least]
+            most = [max(w + 2 * pad + 30, lo) for w, lo in zip(most, least)]
+            if sum(least) <= _TEXT_WIDTH:
+                return size, pad, _share(least, most)
+    # Not even 8 pt fits every longest word: shrink them all alike and let Google wrap inside words.
+    widths = [int(w * _TEXT_WIDTH / sum(least)) for w in least]
+    widths[-1] += _TEXT_WIDTH - sum(widths)
+    return size, pad, widths
+
+
+def _share(least, most):
+    """Widths from `least` up, the rest of the text width shared by what each column still wants (or evenly)."""
+    room = _TEXT_WIDTH - sum(least)
+    if sum(most) <= _TEXT_WIDTH:
+        least, room = most, _TEXT_WIDTH - sum(most)
+        want = most
+    else:
+        want = [m - lo for m, lo in zip(most, least)]
+    total = sum(want) or len(want)
+    widths = [int(lo + room * (w if sum(want) else 1) / total) for lo, w in zip(least, want)]
+    widths[-1] += _TEXT_WIDTH - sum(widths)
+    return widths
+
+
 class ConversionError(RuntimeError):
     """The Word package could not be written."""
 
@@ -73,9 +134,9 @@ def _paragraph(runs="", style="Normal", num="", border="", indent="", align=""):
             f'{runs}</w:p>')
 
 
-def _run(text, formats=frozenset(), code=False, link=False):
+def _run(text, formats=frozenset(), code=False, link=False, size=""):
     style = '<w:rStyle w:val="Code"/>' if code else '<w:rStyle w:val="Hyperlink"/>' if link else ""
-    props = style + "".join(f"<w:{tag}/>" for tag in ("b", "i", "strike") if tag in formats)
+    props = style + "".join(f"<w:{tag}/>" for tag in ("b", "i", "strike") if tag in formats) + size
     if "u" in formats:
         props += '<w:u w:val="single"/>'
     content = "".join(
@@ -129,8 +190,11 @@ class _Word:
         start, end = match.start(2) - match.start(), match.end(2) - match.start()
         return match[0][:start] + self.image_start + match[2] + self.image_end + match[0][end:]
 
-    def inline(self, nodes, bold=False):
+    def inline(self, nodes, bold=False, size=""):
         image = False
+
+        def run(*args):
+            return _run(*args, size=size)
 
         def runs(children, formats, code=False, link=False):
             nonlocal image
@@ -140,20 +204,20 @@ class _Word:
                         for part in self.image_parts.split(self.empty_image.sub("[image]", node)):
                             if part == "🖼 " + self.image_start:
                                 image = True
-                                yield _run("[", formats)
+                                yield run("[", formats)
                             elif part == self.image_end and image:
                                 image = False
-                                yield _run("]", formats)
+                                yield run("]", formats)
                             elif text := self.markers.sub("", part):
-                                yield _run(text, formats)
+                                yield run(text, formats)
                     elif text := self.markers.sub("", node):
-                        yield _run(text, formats, code, link)
+                        yield run(text, formats, code, link)
                     continue
                 tag = node.tag
                 if tag == "br":
                     yield "<w:r><w:br/></w:r>"
                 elif tag == "img":
-                    yield _run(f'[{node.attrs.get("alt", "")}]', formats)
+                    yield run(f'[{node.attrs.get("alt", "")}]', formats)
                 elif tag == "a" and node.text().startswith("🖼 " + self.image_start):
                     yield from runs(node.children, formats, code, link)
                 elif tag == "a" and (url := self.markers.sub("", node.attrs.get("href", ""))).lower().startswith(SCHEMES):
@@ -182,7 +246,9 @@ class _Word:
                 indent = continuation_indent
             if quote and not indent:
                 indent = f'<w:ind w:left="{360 * quote}"/>'
-            out.append(_paragraph(runs, style or ("Quote" if quote else "Normal"), num, border, indent))
+            listed = bool(num or indent) and not quote
+            out.append(_paragraph(runs, style or ("Quote" if quote else "ListParagraph" if listed else "Normal"),
+                                  num, border, indent))
 
         for node in nodes:
             if isinstance(node, str) or node.tag not in _BLOCK_TAGS:
@@ -244,23 +310,38 @@ class _Word:
         rows = [row for part in node.children if isinstance(part, _Element)
                 for row in ([part] if part.tag == "tr" else part.children)
                 if isinstance(row, _Element) and row.tag == "tr"]
-        columns = max((len(row.children) for row in rows), default=1)
-        width = 9360 // max(1, columns)
-        borders = "".join(f"<w:{side} {_BORDER}/>" for side in
+        grid = [[cell for cell in row.children if isinstance(cell, _Element)] for row in rows]
+        columns = max((len(cells) for cells in grid), default=1) or 1
+        headers = [any(cell.tag == "th" for cell in cells) for cells in grid]
+        texts = [[self.markers.sub("", cell.text()).strip() for cell in cells] for cells in grid]
+        # A column of amounts (blanks and dash placeholders allowed) reads right-aligned, as in a spreadsheet.
+        values = [[text for cells, header in zip(texts, headers) if not header
+                   for text in cells[c:c + 1] if text and text.lower() not in _NO_VALUE] for c in range(columns)]
+        numeric = [bool(column) and all(_NUMBER.fullmatch(text) for text in column) for column in values]
+        size, margin, widths = _layout(texts, headers, columns)
+        borders = "".join(f"<w:{side} {_TABLE_BORDER}/>" for side in
                           ("top", "left", "bottom", "right", "insideH", "insideV"))
-        grid = f'<w:gridCol w:w="{width}"/>' * columns
-        out = [f'<w:tbl><w:tblPr><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tblGrid>{grid}</w:tblGrid>']
-        for row in rows:
-            cells = [cell for cell in row.children if isinstance(cell, _Element)]
-            header = any(cell.tag == "th" for cell in cells)
-            out.append("<w:tr><w:trPr><w:tblHeader/></w:trPr>" if header else "<w:tr>")
-            for cell in cells:
-                align = _ALIGN.get(cell.attrs.get("class"))
-                body = _paragraph(self.inline(cell.children, bold=header),
-                                  align=f'<w:jc w:val="{align}"/>' if align else "")
-                out.append(f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/></w:tcPr>{body}</w:tc>')
+        cell_margins = "".join(f'<w:{side} w:w="{w}" w:type="dxa"/>' for side, w in
+                               (("top", _CELL_PAD_V), ("left", margin), ("bottom", _CELL_PAD_V), ("right", margin)))
+        out = ['<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/>'
+               f'<w:tblBorders>{borders}</w:tblBorders><w:tblLayout w:type="fixed"/>'
+               f'<w:tblCellMar>{cell_margins}</w:tblCellMar></w:tblPr>'
+               '<w:tblGrid>' + "".join(f'<w:gridCol w:w="{w}"/>' for w in widths) + '</w:tblGrid>']
+        run_size = f'<w:sz w:val="{size}"/><w:szCs w:val="{size}"/>' if size != _BODY_SIZE else ""
+        for index, (cells, header) in enumerate(zip(grid, headers)):
+            # Only heading rows at the top repeat on each page: Google Docs pins leading header rows only.
+            repeat = all(headers[:index + 1])
+            out.append("<w:tr><w:trPr><w:tblHeader/></w:trPr>" if repeat else "<w:tr>")
+            for column, cell in enumerate(cells):
+                align = _ALIGN.get(cell.attrs.get("class")) or ("right" if column < columns and numeric[column] else "")
+                runs = self.inline(cell.children, bold=header, size=run_size)
+                body = _paragraph(runs, "TableText", align=f'<w:jc w:val="{align}"/>' if align else "")
+                width = widths[column] if column < columns else widths[-1]
+                shade = f'<w:shd w:val="clear" w:color="auto" w:fill="{_HEADER_FILL}"/>' if header else ""
+                out.append(f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>{shade}</w:tcPr>{body}</w:tc>')
             out.append("</w:tr>")
-        return "".join(out) + "</w:tbl>"
+        # Word needs a paragraph between two adjacent tables, and Google Docs keeps the same gap after each table.
+        return "".join(out) + "</w:tbl>" + _paragraph(style="TableGap")
 
     def numbering(self):
         out = [f'<w:numbering xmlns:w="{_W}">']
@@ -284,24 +365,39 @@ class _Word:
 
 
 def _styles():
+    fonts = f'<w:rFonts w:ascii="{_FONT}" w:hAnsi="{_FONT}" w:eastAsia="{_FONT}" w:cs="{_FONT}"/>'
     out = [f'<w:styles xmlns:w="{_W}">'
-           '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>']
-    for level, size in enumerate((36, 30, 26, 24, 22, 22), 1):
+           f'<w:docDefaults><w:rPrDefault><w:rPr>{fonts}<w:color w:val="{_INK}"/>'
+           f'<w:sz w:val="{_BODY_SIZE}"/><w:szCs w:val="{_BODY_SIZE}"/></w:rPr></w:rPrDefault>'
+           '<w:pPrDefault><w:pPr><w:spacing w:before="0" w:after="160" w:line="276" w:lineRule="auto"/></w:pPr>'
+           '</w:pPrDefault></w:docDefaults>'
+           '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>']
+    for level, (size, before) in enumerate(((40, 400), (32, 360), (28, 320), (24, 280), (22, 240), (22, 240)), 1):
         out.append(
             f'<w:style w:type="paragraph" w:styleId="Heading{level}"><w:name w:val="heading {level}"/>'
             '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>'
-            f'<w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="{level - 1}"/></w:pPr>'
-            f'<w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr></w:style>')
+            f'<w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="{before}" w:after="120"/>'
+            f'<w:outlineLvl w:val="{level - 1}"/></w:pPr>'
+            f'<w:rPr><w:b/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr></w:style>')
     out.append(
+        '<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/>'
+        '<w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="60"/></w:pPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="TableText"><w:name w:val="Table Text"/><w:basedOn w:val="Normal"/>'
+        '<w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="TableGap"><w:name w:val="Table Gap"/><w:basedOn w:val="Normal"/>'
+        '<w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>'
+        '<w:rPr><w:sz w:val="16"/><w:szCs w:val="16"/></w:rPr></w:style>'
         '<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/>'
-        f'<w:pPr><w:pBdr><w:left {_BORDER} w:space="8"/></w:pBdr><w:ind w:left="360"/></w:pPr></w:style>'
+        f'<w:pPr><w:pBdr><w:left {_BORDER} w:space="8"/></w:pBdr><w:ind w:left="360"/></w:pPr>'
+        '<w:rPr><w:color w:val="555555"/></w:rPr></w:style>'
         '<w:style w:type="paragraph" w:styleId="CodeBlock"><w:name w:val="Code Block"/>'
-        '<w:basedOn w:val="Normal"/><w:pPr><w:shd w:val="clear" w:fill="F2F2F2"/></w:pPr>'
-        f'<w:rPr>{_MONOSPACE}</w:rPr></w:style>'
+        '<w:basedOn w:val="Normal"/><w:pPr><w:shd w:val="clear" w:fill="F2F2F2"/>'
+        '<w:spacing w:line="240" w:lineRule="auto"/></w:pPr>'
+        f'<w:rPr>{_MONOSPACE}<w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>'
         '<w:style w:type="character" w:styleId="Code"><w:name w:val="Code"/>'
         f'<w:rPr>{_MONOSPACE}<w:shd w:val="clear" w:fill="F2F2F2"/></w:rPr></w:style>'
         '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/>'
-        '<w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style></w:styles>')
+        '<w:rPr><w:color w:val="1155CC"/><w:u w:val="single"/></w:rPr></w:style></w:styles>')
     return "".join(out)
 
 

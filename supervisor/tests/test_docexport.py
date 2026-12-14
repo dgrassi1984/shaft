@@ -126,6 +126,85 @@ class DocxTest(unittest.TestCase):
         self.assertEqual([jc.get(W + "val") for jc in row.findall(".//w:jc", NS)], ["right", "center"])
         self.assertIsNotNone(document.find(".//w:tblPr/w:tblBorders", NS))
 
+    def _document(self, text):
+        with zipfile.ZipFile(io.BytesIO(docexport.docx(text, "t"))) as archive:
+            return ET.fromstring(archive.read("word/document.xml")), ET.fromstring(archive.read("word/styles.xml"))
+
+    def _tables(self, text):
+        document, _ = self._document(text)
+        return [([int(col.get(W + "w")) for col in table.findall("w:tblGrid/w:gridCol", NS)], table)
+                for table in document.findall(".//w:tbl", NS)]
+
+    def test_body_text_is_arial_11_with_paragraph_spacing(self):
+        # Regression: with no document defaults Google Docs showed every export in 10 pt Times New Roman, single
+        # spaced, with no space between paragraphs.
+        _, styles = self._document("One.\n\nTwo.")
+        defaults = styles.find("w:docDefaults", NS)
+        self.assertEqual(defaults.find("w:rPrDefault/w:rPr/w:rFonts", NS).get(W + "ascii"), "Arial")
+        self.assertEqual(defaults.find("w:rPrDefault/w:rPr/w:sz", NS).get(W + "val"), "22")
+        spacing = defaults.find("w:pPrDefault/w:pPr/w:spacing", NS)
+        self.assertGreater(int(spacing.get(W + "after")), 0)
+        self.assertGreater(int(spacing.get(W + "line")), 240)
+
+    def test_table_columns_follow_their_content_and_fill_the_page(self):
+        # Regression: every column had the same width, so a short label column took as much room as a long one.
+        widths, table = self._tables(
+            "| Tema | Prima: assetto attuale | Dopo |\n|---|---|---|\n"
+            "| CdA | Da 6 a 9 membri, nominati con voto di lista e maggioranza qualificata dei soci | 5 membri |\n")[0]
+        self.assertEqual(sum(widths), docexport._TEXT_WIDTH)
+        self.assertGreater(widths[1], 2 * widths[0])
+        self.assertGreater(widths[1], 2 * widths[2])
+        self.assertEqual(table.find("w:tblPr/w:tblW", NS).get(W + "type"), "pct")
+        self.assertEqual(table.find("w:tblPr/w:tblLayout", NS).get(W + "type"), "fixed")
+        cells = table.findall("w:tr/w:tc", NS)
+        self.assertEqual([int(c.find("w:tcPr/w:tcW", NS).get(W + "w")) for c in cells[:3]], widths)
+
+    def test_header_row_is_shaded_bold_and_repeated(self):
+        _, table = self._tables("| A | B |\n|---|---|\n| x | y |\n")[0]
+        header, row = table.findall("w:tr", NS)
+        self.assertIsNotNone(header.find("w:trPr/w:tblHeader", NS))
+        self.assertIsNone(row.find("w:trPr/w:tblHeader", NS))
+        self.assertEqual({c.find("w:tcPr/w:shd", NS).get(W + "fill") for c in header.findall("w:tc", NS)},
+                         {docexport._HEADER_FILL})
+        self.assertEqual([c.find("w:tcPr/w:shd", NS) for c in row.findall("w:tc", NS)], [None, None])
+
+    def test_number_columns_align_right_unless_the_markdown_says_otherwise(self):
+        _, table = self._tables("| Nome | Importo | Quota | Nota |\n|---|---|:-:|---|\n"
+                                "| Rossi | 1.000.000,00 | 36,5% | 12 soci |\n| Bianchi | (2.500) | 5% | — |\n| Verdi | — | 1% | x |\n")[0]
+        for row in table.findall("w:tr", NS):
+            aligns = [(c.find(".//w:jc", NS).get(W + "val") if c.find(".//w:jc", NS) is not None else "")
+                      for c in row.findall("w:tc", NS)]
+            self.assertEqual(aligns, ["", "right", "center", ""])
+
+    def test_wide_number_table_steps_its_font_down_to_fit(self):
+        # Regression: the 8-column money table of a real export wrapped every amount across two lines.
+        header = "| Investitore | " + " | ".join(f"Colonna {n}" for n in range(7)) + " |\n|" + "---|" * 8 + "\n"
+        rows = "".join(f"| Investitore numero {n} con nome lungo | " + " | ".join(["3.750.000,00"] * 7) + " |\n"
+                       for n in range(3))
+        widths, table = self._tables(header + rows)[0]
+        self.assertEqual(sum(widths), docexport._TEXT_WIDTH)
+        sizes = {int(sz.get(W + "val")) for sz in table.findall(".//w:r/w:rPr/w:sz", NS)}
+        self.assertEqual(len(sizes), 1)
+        size = sizes.pop()
+        self.assertLess(size, docexport._BODY_SIZE)
+        amount = docexport._text_width("3.750.000,00", size, False)
+        self.assertTrue(all(width > amount for width in widths[1:]))
+
+    def test_narrow_table_keeps_body_size(self):
+        _, table = self._tables("| A | B |\n|---|---|\n| 1 | 2 |\n")[0]
+        self.assertIsNone(table.find(".//w:r/w:rPr/w:sz", NS))
+
+    def test_adjacent_tables_stay_apart(self):
+        document, _ = self._document("| A |\n|---|\n| 1 |\n\n| B |\n|---|\n| 2 |\n")
+        body = list(document.find("w:body", NS))
+        first = next(i for i, el in enumerate(body) if el.tag == W + "tbl")
+        self.assertEqual(body[first + 1].tag, W + "p")
+
+    def test_list_items_sit_closer_than_paragraphs(self):
+        document, _ = self._document("- one\n- two\n\nAfter.")
+        styles = [p.find("w:pPr/w:pStyle", NS).get(W + "val") for p in document.findall("w:body/w:p", NS)]
+        self.assertEqual(styles, ["ListParagraph", "ListParagraph", "Normal"])
+
     def test_other_html_keeps_its_text(self):
         rendered = '<p><unknown><u>underlined</u></unknown> <img alt="picture &amp; text"> <a href="file:///foo">file</a></p>'
         with mock.patch.object(docexport, "markdown", return_value=rendered):
