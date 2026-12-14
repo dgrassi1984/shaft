@@ -1597,6 +1597,35 @@ class DocsTest(AppTest):
         self.error(self.api(route, "POST", {"doc": "plan.md", "items": [], "action": "accept"}), 409, "refused")
         self.error(self.api(route, "POST", {"doc": "plan.md", "items": [item], "action": "maybe"}), 409, "refused")
 
+    def test_operator_can_submit_and_decide_their_own_suggestions(self):
+        path = "plan.md"
+        sha = self.doc(path, "Alpha\nBeta")
+        route = "/app/v1/docs/wisp/suggest"
+        body = {"path": path, "sha": sha, "cid": CID, "suggestions": [
+            {"old": "Alpha", "new": "First", "anchor": None},
+            {"old": "Beta", "new": "Second", "anchor": None},
+        ]}
+        self.error(self.api(route, "POST", {**body, "sha": "old"}), 409, "stale")
+        self.error(self.api(route, "POST", {**body, "suggestions": [{"old": 1, "new": "one"}]}), 400, "bad_request")
+        got = self.get(route, method="POST", data=body)
+        self.assertIn("kept, not sent", got["said"])
+        doc_route = f"/app/v1/docs/wisp/doc?path={path}"
+        shown = self.get(doc_route)
+        self.assertEqual(shown["text"], "Alpha\nBeta")
+        self.assertEqual(got["threads"], [thread["id"] for thread in shown["threads"]])
+        for thread, decision in zip(shown["threads"], ("accept", "reject")):
+            [post] = thread["posts"]
+            self.assertTrue(post["unsent"])
+            self.assertEqual(post["by"], "operator")
+            decided = self.get("/app/v1/docs/wisp/suggestion", method="POST", data={
+                "doc": path, "items": [{"pid": post["pid"], "n": 0}], "action": decision, "cid": CID,
+            })
+            self.assertEqual(decided["threads"], [thread["id"]])
+        final = self.get(doc_route)
+        self.assertEqual(final["text"], "First\nBeta")
+        self.assertEqual([t["state"] for t in final["threads"]], ["resolved", "resolved"])
+        self.assertEqual([t["posts"][0]["suggestions"][0]["state"] for t in final["threads"]], ["accepted", "rejected"])
+
     def test_sent_comments_follow_the_open_conversation_instead_of_main(self):
         doc = {"doc": "plan.md", "sha": self.doc("plan.md", "A plan")}
         route = "/app/v1/docs/wisp/comment"

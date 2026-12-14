@@ -688,6 +688,11 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
 
 
 def _post(req: Request, dev: str) -> Response:
+    if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/suggest", req.path):
+        from . import app_api
+        if m[1] not in _names():
+            return app_api.error(404, "not_found", f"No instance named {m[1]}.")
+        return app_api.doc_suggest_route(req, m[1])
     if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/google", req.path):
         from . import app_api
         if m[1] not in _names():
@@ -1333,11 +1338,11 @@ def suggestion_action(name: str, login: str, action: str, doc: str, items: list,
     """Accept or reject suggestions on a document, [{pid, n}]: (what to say, their threads). An accepted one is an
     ordinary save of the document with it in, so what the instance wrote meanwhile is never lost. doc_comments.Refused,
     docs.Refused or DocStale, in words; nothing is written then."""
-    from . import core, doc_comments, docs, web_chat
+    from . import doc_comments, docs, web_chat
     if action not in ("accept", "reject"):
         raise doc_comments.Refused("a suggestion is accepted or rejected")
     rel = docs._rel(doc)
-    with core.config_lock(SUP_DIR / "web" / "suggestions" / name / rel):      # one decision at a time on a document
+    with doc_comments.decision_lock(name, rel):
         said, threads = _decide(name, login, action, rel, items, cid)
     web_chat._sync_copies(name, [rel])
     return said, threads
@@ -1496,7 +1501,9 @@ def comment_action(name: str, login: str, action: str | None, form: dict) -> tup
             web_chat._sync_copies(name, [post["doc"]])
             said = "comment edited"
         elif action == "delete":
-            doc_comments.delete(name, pid)
+            # An unsent suggestion can be deleted while the operator's acceptance is saving the document.
+            with (doc_comments.decision_lock(name, post["doc"]) if post.get("suggestions") else contextlib.nullcontext()):
+                doc_comments.delete(name, pid)
             web_chat._sync_copies(name, [post["doc"]])
             said = "comment deleted"
         elif form.get("when") == "cycle":
@@ -2216,6 +2223,10 @@ class Handler(BaseHTTPRequestHandler):
         from .messages import ATTACH_MAX_TOTAL
         sends = self.path.startswith("/chat/") or re.match(r"/app/v1/chat/[^/?]+/send(\?|$)", self.path)
         limit = ATTACH_MAX_TOTAL + 1_000_000 if sends else 1_000_000   # files go with a chat
+        if method == "POST" and re.fullmatch(r"/(?:app/v1/)?docs/[A-Za-z0-9_-]+/suggest", self.path.partition("?")[0]):
+            from .doc_comments import MAX_OPERATOR_SUGGESTIONS, MAX_TEXT
+            # Two texts and an anchor per item. JSON can use 12 bytes for one escaped character.
+            limit = MAX_OPERATOR_SUGGESTIONS * ((2 * MAX_TEXT + 2064) * 12 + 512)
         if method == "POST" and re.fullmatch(
                 r"/(?:app/v1/artifacts|i)/[A-Za-z0-9_-]+/deck(?:/google)?", self.path.partition("?")[0]):
             from .gslides import BODY_LIMIT

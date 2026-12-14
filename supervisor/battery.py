@@ -71,6 +71,7 @@ EXAM_OFF = {"send_message", "list_instances", "delegate_coding", "secret_set", "
             # Keyed by the instance's name, not its folder, so it acts on the live instance whatever copy the exam runs
             # in: it queues a trial of it, spends its daily trial allowance and delivers the verdict to its real inbox.
             "trial",
+            "doc_suggestion",                 # acts on the live instance's document comments
             "withdraw_held", "record_order",   # keyed by the live instance's name: held changes and standing orders
             "predict",                         # keyed by the live instance's name: its predictions ledger
             "nothing_to_do",                   # an exam is not a cycle: it must not slow the live instance's wakes

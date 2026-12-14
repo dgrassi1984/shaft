@@ -1344,6 +1344,30 @@ def _suggestion(req: Request, n: str) -> Response:
     return _said(said, threads=threads)
 
 
+def doc_suggest_route(req: Request, n: str) -> Response:
+    """Create unsent suggestions from the paired app or the same-origin web editor."""
+    from . import doc_comments, web_chat
+    try:
+        data = _body(req)
+        path, sha = (_str(data, k) for k in ("path", "sha"))
+        _str(data, "cid", "")  # like an unsent comment, available from any conversation
+        items = data.get("suggestions")
+        if not isinstance(items, list) or any(
+                not isinstance(item, dict) or not isinstance(item.get("old"), str)
+                or not isinstance(item.get("new"), str)
+                or (item.get("anchor") is not None and not isinstance(item["anchor"], dict)) for item in items):
+            raise Refusal(400, "bad_request", "suggestions must be a list of {old, new, anchor}.")
+        threads = doc_comments.add_suggestions(n, path, sha, items)
+    except Refusal as e:
+        return e.response
+    except doc_comments.Stale as e:
+        return error(409, "stale", str(e))
+    except doc_comments.Refused as e:
+        return error(409, "refused", f"refused: {e}")
+    web_chat._sync_copies(n, [doc_comments._rel(path)])
+    return _said(f"kept, not sent: {n} sees the suggestions in notes/comments/", threads=threads)
+
+
 def _write_doc(form: dict, write) -> Response:
     """A save or a restore: what it says, or why not, as §10.4."""
     from . import docs
@@ -2912,6 +2936,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/version", {"GET": _doc_version}),
     (rf"/docs/{N}/restore", {"POST": _doc_restore}),
     (rf"/docs/{N}/suggestion", {"POST": _suggestion}),
+    (rf"/docs/{N}/suggest", {"POST": doc_suggest_route}),
     (rf"/docs/{N}/comment(?:/(?P<act>edit|delete|send|state))?", {"POST": _comment}),
     (rf"/artifacts/{N}", {"GET": _artifacts}),
     (rf"/artifacts/{N}/page", {"GET": _artifact_page}),

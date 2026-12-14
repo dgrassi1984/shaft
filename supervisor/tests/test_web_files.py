@@ -146,9 +146,10 @@ class FilesTest(WebTest):
         self.assertIn(b'<meta name="csrf"', page.body)
         self.assertNotIn(b"<nav", page.body)
         self.assertIn(b'<b>Current</b>', page.body)
-        for control in (b'data-copy-doc', b'data-edit-doc', b'data-comment-doc', b'data-doc-history',
+        for control in (b'data-copy-doc', b'data-doc-mode-picker', b'data-comment-doc', b'data-doc-history',
                         b'data-post="/docs/wisp/delete"', b'data-post="/docs/wisp/save"'):
             self.assertIn(control, page.body)
+        self.assertNotIn(b"data-edit-doc", page.body)
         zoom_controls = re.findall(rb'data-doc-zoom="([^"]+)"[^>]* title="([^"]+)" aria-label="\2">([^<]+)', page.body)
         self.assertEqual(zoom_controls, [(b"-1", b"Smaller text", "A−".encode()),
                                          (b"0", b"Actual size", b"100%"), (b"1", b"Larger text", b"A+")])

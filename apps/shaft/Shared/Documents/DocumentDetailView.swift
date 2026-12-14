@@ -46,8 +46,10 @@ struct DocumentDetailView: View {
     @State private var focusedThread: String?
     @State private var revealing: DocumentReveal?
     @State private var exporter = DocumentExporter()
-    /// The pop out edited in place, WYSIWYG (`DocumentRichEditing`); the Markdown it hands to Edit Markdown.
-    @State private var richEditing = false
+    /// The pop out's mode (`DocumentSurface`: the document in the editor, read, edited or suggested on); the Markdown
+    /// its Edit Markdown hands to the Markdown editor.
+    @State private var mode = DocumentMode.view
+    @State private var bridge: EditorBridge?
     @State private var markdownDraft: String?
     #if os(macOS)
     @State private var pageWidth: CGFloat = 0
@@ -72,7 +74,7 @@ struct DocumentDetailView: View {
     private var canEdit: Bool { !actions.archived && doc != nil }
 
     private var polling: Bool {
-        active && !editing && !richEditing && !selecting && composing == nil && tapped == nil && !history
+        active && !editing && mode == .view && !selecting && composing == nil && tapped == nil && !history
             && !poppedOutOnPhone && !docs.loading
     }
 
@@ -86,6 +88,7 @@ struct DocumentDetailView: View {
     private func reveal(_ thread: String) {
         focusedThread = thread
         revealing = DocumentReveal(thread: thread, count: (revealing?.count ?? 0) + 1)
+        bridge?.reveal(thread)
     }
 
     private var poppedOutOnPhone: Bool {
@@ -98,12 +101,15 @@ struct DocumentDetailView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-        if richEditing, let doc {
-            DocumentRichEditing(path: path, doc: doc, done: { richEditing = false }, editMarkdown: { text in
-                markdownDraft = text
-                richEditing = false
-                editing = true
-            })
+        if popout, let doc, let bridge {
+            DocumentSurface(path: path, doc: doc, mode: $mode, archived: actions.archived, bridge: bridge,
+                            editMarkdown: { text in
+                                markdownDraft = text
+                                mode = .view
+                                editing = true
+                            },
+                            comment: { composing = CommentDraft(anchor: $0) },
+                            opened: opened)
         } else {
         ScrollViewReader { proxy in
             ScrollView {
@@ -171,6 +177,7 @@ struct DocumentDetailView: View {
                 }
             }
         }
+        }
             if showsSidebar, let doc {
                 Rectangle().fill(Color.hairline).frame(width: 1).ignoresSafeArea()
                 CommentsSidebar(doc: doc, rendered: rendered, archived: actions.archived, focused: $focusedThread,
@@ -181,7 +188,6 @@ struct DocumentDetailView: View {
                     .frame(width: min(340, outerWidth * 0.36))
                     .transition(.move(edge: .trailing))
             }
-        }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { outerWidth = $0 }
         .navigationTitle(title)
@@ -197,7 +203,8 @@ struct DocumentDetailView: View {
             if doc == nil { await docs.load(path) }
             #if DEBUG
             // A dev run opens a pop out straight into editing in place: a script cannot press the pencil.
-            if popout, ProcessInfo.processInfo.environment["SHAFT_DEV_DOC_EDIT"] == "1", canEdit { richEditing = true }
+            if popout, ProcessInfo.processInfo.environment["SHAFT_DEV_DOC_EDIT"] == "1", canEdit { mode = .edit }
+            if popout, ProcessInfo.processInfo.environment["SHAFT_DEV_DOC_EDIT"] == "suggest", canEdit { mode = .suggest }
             #endif
         }
         .task(id: polling) {
@@ -209,6 +216,11 @@ struct DocumentDetailView: View {
         }
         // Try again: a task of this page, so it ends with it and never lands on the next document shown.
         .task(id: retries) { if retries > 0 { await docs.load(path) } }
+        .onChange(of: doc != nil, initial: true) { _, here in
+            guard popout, here, bridge == nil, let doc else { return }
+            bridge = EditorBridge(markdown: doc.text, zoom: DocumentZoom.stepped(
+                UserDefaults.standard.object(forKey: DocumentZoom.storageKey) as? Double ?? 1), mode: mode)
+        }
         .onChange(of: doc?.text, initial: true) { _, text in
             rendered = RenderedText.plain(text ?? "")
         }
@@ -297,15 +309,15 @@ struct DocumentDetailView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         #if os(macOS)
-        if !richEditing, popout {            // editing in place, the editor's own (Edit Markdown, Cancel, Save) show
+        if popout {
             ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
-        } else if !richEditing {
+        } else {
             InspectorHeader(title: (path as NSString).lastPathComponent, width: pageWidth,
                             buttons: 1 + (canEdit ? 1 : 0) + (showsHistory ? 1 : 0),
                             menus: 1, symbol: "chevron.left", label: "Back", action: { dismiss() }) { toolbarActions }
         }
         #else
-        if !richEditing { ToolbarItemGroup(placement: .primaryAction) { toolbarActions } }
+        ToolbarItemGroup(placement: .primaryAction) { toolbarActions }
         #endif
     }
 
@@ -322,10 +334,24 @@ struct DocumentDetailView: View {
                 .help(sidebarChosen ? "Hide Comments (⌥⌘C)" : "Show Comments (⌥⌘C)")
             }
         }
-        if canEdit {
+        if popout && canEdit {
+            // Viewing / Editing / Suggesting, as a word processor's mode menu.
+            Picker(selection: $mode) {
+                ForEach(DocumentMode.allCases) { mode in
+                    Label(mode.title, systemImage: mode.symbol).tag(mode)
+                }
+            } label: {
+                Label(mode.title, systemImage: mode.symbol)
+            }
+            .pickerStyle(.menu)
+            .labelStyle(.titleAndIcon)
+            .fixedSize()
+            .help("Mode: view, edit in place or suggest edits")
+            .disabled(bridge?.dirty == true)
+        } else if canEdit {
             Button {
                 markdownDraft = nil
-                if popout { richEditing = true } else { editing = true }
+                editing = true
             } label: { Image(systemName: "pencil") }
                 .keyboardShortcut("e", modifiers: .command)
                 .accessibilityLabel("Edit")
@@ -384,7 +410,7 @@ struct DocumentDetailView: View {
 
     @ViewBuilder
     private func suggestionSummary(_ doc: DocumentDetail, proxy: ScrollViewProxy) -> some View {
-        let open = doc.threads.flatMap(\.posts).filter { $0.by != "operator" }.flatMap { post in
+        let open = doc.threads.flatMap(\.posts).flatMap { post in
             post.suggestions.filter { $0.state == "open" }.map { (SuggestionItem(pid: post.pid, n: $0.n), $0.applies) }
         }
         if let first = open.first {

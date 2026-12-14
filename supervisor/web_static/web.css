@@ -1516,3 +1516,18 @@ html.artfull { overflow: hidden; }
 .docpopout details.threads > summary { font-size: calc(.85rem * var(--doc-zoom, 1)); }
 .docpopout .post .who { font-size: calc(.78rem * var(--doc-zoom, 1)); }
 .docpopout .md pre.code[data-lang]::before { font-size: calc(.7rem * var(--doc-zoom, 1)); }
+
+.docpopout [data-doc-mode-picker] { width: auto; }
+.docpopout article[data-thread] q { cursor: pointer; }
+
+/* A wide pop out reads like a word processor: the document in its column, the comments beside it (sticky), not
+   stacked above the text where a few threads pushed the document out of sight. */
+@media (min-width: 1000px) {
+  .docpopout { max-width: min(1320px, 100%); }
+  .docpopout .docview { display: grid; grid-template-columns: minmax(0, 75ch) minmax(260px, 360px);
+                        column-gap: 2rem; justify-content: center; align-items: start; grid-auto-flow: row dense; }
+  .docpopout .docview > * { grid-column: 1; min-width: 0; }
+  .docpopout .docview > .doctitle { grid-column: 1 / -1; }
+  .docpopout .docview > details.threads { grid-column: 2; grid-row: 2 / span 40; position: sticky; top: 1rem;
+                                          max-height: calc(100vh - 2rem); overflow: auto; margin-top: 0; }
+}
