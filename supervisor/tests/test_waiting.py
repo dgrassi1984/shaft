@@ -10,12 +10,20 @@ from supervisor.tests.test_app_api import AppTest
 
 NAME = "wisp"
 AT = "2026-11-03T14:00:00"
+NOW = datetime(2026, 11, 3, 15, 0)
 ROUTE = "/app/v1/waiting"
+IGNORE_ROUTE = "/app/v1/waiting/ignore"
 
 
 class WaitingTest(AppTest):
-    def question(self, file, text="Which date?", **fields):
-        return self.message(AT, file, text, kind="question", **{"read": False, "talk": None, **fields})
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(waiting, "_now", return_value=NOW)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def question(self, file, text="Which date?", *, at=AT, **fields):
+        return self.message(at, file, text, kind="question", **{"read": False, "talk": None, **fields})
 
     def test_questions_use_feed_keys_and_open_chat_placement(self):
         thread = self.chat([], cid="web-question", talks=["api-thread"])
@@ -121,3 +129,136 @@ class WaitingTest(AppTest):
             history.assert_called_once()
         self.assertEqual(sidebar["instances"], [])
         self.assertEqual(sidebar["waiting"], result)
+
+    def test_old_question_is_hidden_but_archived_by_ignore_zero(self):
+        self.question("fresh.md", at=AT)
+        self.question("stale.md", at="2026-10-26T14:00:00")
+        self.assertEqual([r["id"] for r in waiting.items([NAME])], ["sfresh.md"])
+        self.assertTrue((self.sup / "operator-inbox" / "stale.md").is_file())
+        self.assertFalse((self.sup / "dismissals.jsonl").exists())
+
+        with mock.patch.object(core, "WAITING_QUESTION_DAYS", 2):
+            self.question("three-days.md", at="2026-10-31T14:00:00")
+            self.assertEqual([r["id"] for r in waiting.items([NAME])], ["sfresh.md"])
+
+        response = self.api(IGNORE_ROUTE, "POST", {"older_than_days": 0})
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(json.loads(response.body), {"ignored": 3, "skipped": []})
+        for file in ("fresh.md", "stale.md", "three-days.md"):
+            self.assertFalse((self.sup / "operator-inbox" / file).exists())
+            self.assertTrue((self.sup / "operator-inbox" / "read" / file).is_file())
+
+    def test_superseded_question_in_thread_or_main_is_hidden(self):
+        self.chat([{"role": "user", "ts": "2026-11-03T14:05:00", "content": "Go ahead."}], cid="web-later")
+        self.chat([
+            {"role": "user", "ts": "2026-11-03T13:55:00", "content": "Earlier."},
+            {"role": "assistant", "ts": "2026-11-03T14:05:00", "content": "Reply."},
+            {"role": "user", "ts": "not-a-timestamp", "content": "Bad stamp."},
+        ], cid="web-earlier")
+        self.question("thread-superseded.md", thread="web-later")
+        self.question("thread-open.md", thread="web-earlier")
+
+        main = web_chat.from_chat(NAME, create=True)
+        main["turns"] = [
+            {"role": "user", "ts": "2026-11-03T13:55:00", "content": "Earlier in main."},
+            {"role": "assistant", "ts": "2026-11-03T14:05:00", "content": "Assistant later."},
+        ]
+        web_chat.save(main)
+        self.question("main-q.md")
+
+        self.assertEqual({r["id"] for r in waiting.items([NAME])}, {"sthread-open.md", "smain-q.md"})
+        self.assertTrue((self.sup / "operator-inbox" / "thread-superseded.md").is_file())
+
+        main["turns"].append({"role": "user", "ts": "2026-11-03T14:10:00", "content": "Later in main."})
+        web_chat.save(main)
+        self.assertEqual([r["id"] for r in waiting.items([NAME])], ["sthread-open.md"])
+        self.assertTrue((self.sup / "operator-inbox" / "main-q.md").is_file())
+
+    def test_ignore_by_key_archives_records_dismissal_and_clears_open(self):
+        thread = self.chat([], cid="web-ask")
+        self.question("ask.md", thread=thread["id"])
+        self.question("q 1#.md")
+        self.question("keep.md")
+
+        before = next(m for m in messages.history() if m["file"] == "ask.md")
+        self.assertTrue(web_chat.message_item(NAME, before, {})["open"])
+
+        response = self.api(IGNORE_ROUTE, "POST", {"questions": ["sask.md", "sq%201%23.md"]})
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(json.loads(response.body), {"ignored": 2, "skipped": []})
+
+        for file in ("ask.md", "q 1#.md"):
+            self.assertFalse((self.sup / "operator-inbox" / file).exists())
+            self.assertTrue((self.sup / "operator-inbox" / "read" / file).is_file())
+        self.assertTrue((self.sup / "operator-inbox" / "keep.md").is_file())
+
+        dismissals = [json.loads(line) for line in (self.sup / "dismissals.jsonl").read_text().splitlines()]
+        self.assertEqual([(d["action"], d["ref"]) for d in dismissals], [("archive", "ask.md"), ("archive", "q 1#.md")])
+
+        self.assertEqual([r["id"] for r in self.get(ROUTE)["items"]], ["skeep.md"])
+        after = next(m for m in messages.history() if m["file"] == "ask.md")
+        self.assertFalse(web_chat.message_item(NAME, after, {})["open"])
+        feed_item = next(i for i in self.get(f"/app/v1/chat/{NAME}/{thread['id']}")["items"] if i.get("file") == "ask.md")
+        self.assertFalse(feed_item["open"])
+
+    def test_ignore_older_than_days_archives_only_older_questions(self):
+        self.question("recent.md", at="2026-11-01T15:00:00")
+        self.question("boundary.md", at="2026-10-31T15:00:00")
+        self.question("old.md", at="2026-10-30T14:00:00")
+        self.question("ancient.md", at="2026-10-20T14:00:00")
+        self.question("foreign-old.md", at="2026-10-20T14:00:00", frm="foreign")
+        self.message("2026-10-20T14:00:00", "old-note.md", "Just a note.", read=False, talk=None)
+
+        response = self.api(IGNORE_ROUTE, "POST", {"older_than_days": 3})
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(json.loads(response.body), {"ignored": 2, "skipped": []})
+
+        for file in ("old.md", "ancient.md"):
+            self.assertFalse((self.sup / "operator-inbox" / file).exists())
+            self.assertTrue((self.sup / "operator-inbox" / "read" / file).is_file())
+        for file in ("recent.md", "boundary.md", "foreign-old.md", "old-note.md"):
+            self.assertTrue((self.sup / "operator-inbox" / file).is_file())
+        dismissals = [json.loads(line) for line in (self.sup / "dismissals.jsonl").read_text().splitlines()]
+        self.assertEqual({(d["action"], d["ref"]) for d in dismissals}, {("archive", "old.md"), ("archive", "ancient.md")})
+
+    def test_ignore_skips_bad_non_question_path_like_and_unlisted_keys(self):
+        self.message(AT, "note.md", "A plain note.", read=False, talk=None)
+        self.question("foreign.md", frm="foreign")
+        self.question("archived.md", read=True)
+        self.question("valid.md")
+        escape = self.sup / "escape.md"
+        escape.write_text("keep")
+
+        bad_keys = [
+            "not-a-key", "s", "smissing.md", "snote.md",
+            "s../escape.md", "s..%2Fescape.md", "sa/b.md",
+            "sforeign.md", "sarchived.md",
+        ]
+        response = self.api(IGNORE_ROUTE, "POST", {"questions": [*bad_keys, "svalid.md", "svalid.md"]})
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(json.loads(response.body), {"ignored": 1, "skipped": [*bad_keys, "svalid.md"]})
+
+        self.assertTrue((self.sup / "operator-inbox" / "read" / "valid.md").is_file())
+        self.assertTrue((self.sup / "operator-inbox" / "note.md").is_file())
+        self.assertTrue((self.sup / "operator-inbox" / "foreign.md").is_file())
+        self.assertTrue(escape.is_file())
+
+    def test_ignore_rejects_bad_bodies_and_requires_auth(self):
+        self.error(self.api(IGNORE_ROUTE, "POST", {"older_than_days": 0}, bearer=False), 401, "unpaired")
+        self.error(self.api(IGNORE_ROUTE, "GET"), 405, "method")
+        for payload in (
+            {},
+            {"questions": ["sopen.md"], "older_than_days": 1},
+            {"questions": "sopen.md"},
+            {"questions": [1]},
+            {"older_than_days": -1},
+            {"older_than_days": True},
+            {"older_than_days": 1.5},
+            {"older_than_days": "3"},
+            {"unknown": 1},
+            {"questions": [], "extra": 1},
+        ):
+            with self.subTest(payload=payload):
+                self.error(self.api(IGNORE_ROUTE, "POST", payload), 400, "bad_request")
+        self.error(self.api(IGNORE_ROUTE, "POST", body=b"not json"), 400, "bad_request")
+        self.error(self.api(IGNORE_ROUTE, "POST", body=b"[]"), 400, "bad_request")
