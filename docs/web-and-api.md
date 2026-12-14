@@ -14,7 +14,7 @@ sandboxed agent over JSON lines (`talk --json`); pipes and `--plain` get line mo
 - The banner's second line says which code is running: the supervisor's commit, the instance's code (and
   template changes not merged yet), and the running model server's commit and settings; flagged when it
   runs older code than is checked out (`shaft model on` restarts it). `shaft status` shows the same.
-- The instance is held only while it replies: an open chat waiting for you does not block the API or a
+- The instance is held only while it replies: a quiet open chat does not block the API or a
   journal write-up. A chat left with nothing typed for `SHAFT_IDLE_MINUTES` (30) closes itself.
 - Terminal and API replies get about `TALK_REPLY_CALLS` (6) tool calls or `TALK_REPLY_S` (90) seconds
   before the next model call must answer, offered only `queue_for_next_cycle`. Each knob accepts 0 to disable its budget.
@@ -502,7 +502,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Earlier chats, **Clear conversation**, its actions, notifications and
   Reload / update, and last, apart and in red, **Kill**. The icons are one drawn set in the text's colour (no emoji)
   and stay their size when the text size grows. When the instance is busy and not writing a reply, its state under
-  the name (with an icon: working, asleep, paused by you, waiting for you) opens a notice on hover, tap or keyboard
+  the name (with an icon: working, asleep, paused by you, in conversation) opens a notice on hover, tap or keyboard
   saying what a message does now. The open notice, history list, ⋯ menu and keyboard focus survive refreshes; your
   draft and documents stay in place.
   A failed refresh marks the header stale. Clear conversation sends the conversation shown by the header (Main or
@@ -961,8 +961,8 @@ set by `SHAFT_APP_API_FIXTURES`.
   `since` uses the flag's timestamp or modification time. The response's badge counts only visible instances.
   Native Settings lists paused instances with a Resume button.
 - **One chat model.** The JSON feed and the web page's feed are drawn from one function (`web_chat.build`), so the app
-  shows what the PWA shows: the same items with the same keys, the 80-message window, the reply running now, what is
-  queued, feedback waiting for your next message.
+  shows what the PWA shows: the same items with the same keys, the 80-message window, the reply running now,
+  queued messages, and feedback that will go with the next message.
 - **Live updates.** `GET /app/v1/chat/<name>?since=…&live=…&wait=25` holds the request until the chat changes (a
   long-poll, rather than the PWA's 1.5 s polling); while only the running reply moves it sends the reply alone. A held
   request for the current chat marks it on screen by default; only `watch=0` suppresses watching. Held polls refresh that mark

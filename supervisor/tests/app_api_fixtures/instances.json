@@ -43,5 +43,9 @@
   "approvals": {
     "pending": 0,
     "by_instance": {}
+  },
+  "waiting": {
+    "count": 0,
+    "by_instance": {}
   }
 }

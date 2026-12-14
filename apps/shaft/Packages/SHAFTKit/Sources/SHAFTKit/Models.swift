@@ -43,6 +43,8 @@ public struct InstancesResponse: Codable, Sendable, Equatable {
     public var approvals: ApprovalCounts? = nil
     /// The sidebar's Meetings marks; nil from a server before them.
     public var meetings: MeetingCounts? = nil
+    /// The Waiting for you row's counts; nil from a server before it.
+    public var waiting: WaitingCounts? = nil
 }
 
 /// An artifact (§10.9) or a document (§10.5.2) pinned to the sidebar: one list for every device, as the server keeps

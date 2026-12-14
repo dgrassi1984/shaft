@@ -308,7 +308,7 @@ def _set_mailbox(req: Request) -> Response:
 
 # -- the chat list (§3) -----------------------------------------------------------------------------------------------
 def _instances(req: Request) -> Response:
-    from . import core, dashboard, messages, opconfig, web_chat, web_seen, web_views
+    from . import core, dashboard, messages, opconfig, waiting, web_chat, web_seen, web_views
     history = messages.history()
     names, paused_names = web._instance_lists(web._names())
     paused = []
@@ -344,10 +344,12 @@ def _instances(req: Request) -> Response:
                      "voice_mode": opconfig.voice_mode(core.instance_config(n))})
     from . import calendar_proposals, reminders
     side = order.sidebar(names)
+    waiting_items = waiting.items(names + paused_names, history=history)
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
                           "badge": sum(unread.values()), "pins": order.artifact_pins(side), "sidebar_pins": side,
                           "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)},
-                          "meetings": meetings.counts(), "approvals": calendar_proposals.counts()})
+                          "meetings": meetings.counts(), "approvals": calendar_proposals.counts(),
+                          "waiting": waiting.count_items(waiting_items)})
 
 
 def _etagged(req: Request, data: dict) -> Response:
@@ -357,6 +359,14 @@ def _etagged(req: Request, data: dict) -> Response:
         return Response(304, b"", {"ETag": tag, "Cache-Control": "no-store"})
     return Response(200, body, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
                                 "ETag": tag})
+
+
+def _waiting(req: Request) -> Response:
+    from . import waiting
+
+    names, paused_names = web._instance_lists(web._names())
+    items = waiting.items(names + paused_names)
+    return _etagged(req, {"items": items, **waiting.count_items(items)})
 
 
 def _heartbeat(req: Request) -> Response:
@@ -3137,6 +3147,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/contacts/(?P<ident>[0-9a-f]{16})/topics/(?P<tid>[0-9a-f]{8})/(?P<op>document)", {"GET": _contact_topic}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<op>try)", {"POST": _contact_topic}),
     (r"/approvals", {"GET": _approvals}),
+    (r"/waiting", {"GET": _waiting}),
     (r"/approvals/(?P<pid>[0-9a-f]{32})/(?P<act>approve|decline|overreach)", {"POST": _approval_action}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),

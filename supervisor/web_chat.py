@@ -982,7 +982,7 @@ def send_feedback(name: str, item: dict, text: str) -> str:
         with _lock(chat["id"]):
             chat = load(chat["id"])
             if any(p["id"] == item["id"] for p in pending_feedback(chat)):
-                raise ValueError("That feedback is already waiting for your next message.")
+                raise ValueError("That feedback is already queued for your next message.")
             if item["thumb"] == "down":
                 chat["pending_feedback"] = pending_feedback(chat) + [{"id": item["id"], "note": text}]
                 save(chat)

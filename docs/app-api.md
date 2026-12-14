@@ -218,6 +218,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `sidebar_pins` | list | artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first: `{"kind": "artifact", "instance", "slug", "title", "version"}` or `{"kind": "document", "instance", "path", "title"}` (`title`: the file name); only those of listed instances that exist now (absent from a server before document pins: read `pins` then) |
   | `pins` | list | the artifacts of `sidebar_pins` alone, `{"instance", "slug", "title", "version"}`, for apps before document pins (absent from a server before pins) |
   | `approvals` | object | `{pending, by_instance}`. Counts proposals awaiting a decision before expiry. `by_instance` maps instance names to nonzero pending counts. Reading the counts does not lock or change the approval journal. |
+  | `waiting` | object | `{count, by_instance}` from [Waiting for you](#241-waiting-for-you), including individually paused instances. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
 
@@ -226,7 +227,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | Field | Type | |
   |---|---|---|
   | `name` | str | |
-  | `state` | str | what it is doing, as the web header says it: `"idle"`, `"in a cycle"`, `"sleeping"`, `"paused by you"`, `"in a conversation (waiting for you)"`, … `"?"` when unknown |
+  | `state` | str | what it is doing, as the web header says it: `"idle"`, `"in a cycle"`, `"sleeping"`, `"paused by you"`, `"in conversation"`, … `"?"` when unknown |
   | `since` | str | display text for how long (`dashboard.instance_state`), `""` when none |
   | `busy_note` | str or null | what a message does now, when it is busy and not replying ("If you write now, example pauses the cycle to answer you, then picks it back up."); null when idle or replying |
   | `model` | str | its model, as the header's facts show it |
@@ -1121,7 +1122,7 @@ See [Reply feedback](web-and-api.md#reply-feedback).
   new reason), null after `clear`. For a cycle target the answer also has `rating`: its rating as it now stands (§16.2),
   null after `clear`. A chat's or a message's comes with the feed.
 - **Errors:** `400 bad_request`; `409 refused` ("That rating is no longer current for this instance.", "That feedback
-  was already delivered.", "That feedback is already waiting for your next message.", "Only an assistant reply can be
+  was already delivered.", "That feedback is already queued for your next message.", "Only an assistant reply can be
   rated.", "That cycle does not belong to this instance.").
 
 ```json
@@ -2621,6 +2622,36 @@ Up to 30 decisions follow, newest decision first. `pending` is the count of pend
 Send `{}` with action `approve`, `decline`, or `overreach`. Returns `200 {approval}` with the updated row,
 including state `failed` if submission to Google fails. An already decided or expired proposal returns
 `409 refused`. An unknown ID returns `404 not_found`. The app displays the error message from the response.
+
+### 24.1 Waiting for you
+
+#### `GET /app/v1/waiting`
+
+Returns an ETagged `{items, count, by_instance}` object. It includes listed and individually paused
+instances, plus due reminders that have no instance. Items appear in this order.
+
+1. Pending calendar approvals before expiry.
+2. Unread questions with no recorded answer.
+3. Active reminders at or past their fire time.
+4. Contacts with messages waiting, using the same waiting count as §25.
+
+Within each kind, items appear oldest first, with unknown times last. `count` is the number of items.
+`by_instance` maps instance names to their nonzero counts. A reminder without an instance contributes only
+to `count`.
+
+| Item field | Type | Meaning |
+|---|---|---|
+| `kind` | str | `approval`, `question`, `reminder`, or `contact` |
+| `id` | str | Unique within the kind. A question uses its feed key. |
+| `instance` | str or null | The associated instance, if any. |
+| `title` | str | One line, up to 120 characters plus an ellipsis when cut. |
+| `detail` | str or null | The proposed event time, the reminder body's first line, or the number of messages waiting for a contact, when available. |
+| `at` | timestamp or null | When the item started waiting, or the contact's latest message time. |
+| `until` | timestamp or null | The approval expiry, if any. |
+| `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. |
+| `key` | str or null | The feed item key for a question. |
+
+Timestamps use §1.6.
 
 ## 25. Contacts
 

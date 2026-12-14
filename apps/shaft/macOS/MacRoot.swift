@@ -279,6 +279,7 @@ struct MacChats: View {
                               if let chosen { state.open(chosen) }
                           }), settings: { openSettings() }, meetings: { state.show(.meetings) },
                           approvals: { state.show(.approvals) },
+                          waiting: { state.show(.waiting) },
                           contacts: { state.show(.contacts) },
                           reminders: { state.show(.reminders) }, place: state.place,
                           recordingSince: recorder.recordingStarted,
@@ -330,6 +331,7 @@ struct MacChats: View {
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .environment(state.shell)
             .environment(\.openApprovals, { state.show(.approvals) })
+            .environment(\.openWaiting, { state.show(.waiting) })
             // The chat long-polls and is marked seen while this window shows it (MacPresence: visible, not hidden,
             // minimized or fully covered, in front or beside another app's window): the scene's own phase says neither.
             .environment(\.scenePhase, presence.phase == .background ? .background : .active)
@@ -396,6 +398,8 @@ struct MacChats: View {
                 .id(contactsVisit)
         case .approvals:
             ApprovalsScreen(client: store.client).environment(store)
+        case .waiting:
+            WaitingScreen(client: store.client).environment(store)
         case .reminders:
             RemindersScreen(client: store.client, focus: model.openReminder, openThread: { state.open($0) })
                 .environment(store)

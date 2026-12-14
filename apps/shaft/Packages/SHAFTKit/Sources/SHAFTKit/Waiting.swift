@@ -1,0 +1,123 @@
+import Foundation
+import Observation
+
+/// One thing an instance waits on the operator for (`GET /app/v1/waiting`, docs/app-api.md): an approval, a question
+/// with choices, a due reminder, or a Contacts message to decide on. An open conversation is not one: the instance
+/// waits on nothing there (its state says "in conversation").
+public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
+    /// A string, so a kind added by a newer server shows as a plain row and hides nothing.
+    public let kind: String
+    /// Unique within its kind.
+    public let itemID: String
+    public let instance: String?
+    public let title: String
+    public let detail: String?
+    /// When it started waiting.
+    public let at: Date?
+    /// When it stops waiting on its own: an approval expires.
+    public let until: Date?
+    /// The chat that holds a question: "from" for Main, a thread's id.
+    public let cid: String?
+    /// A question's feed item, to scroll to.
+    public let key: String?
+
+    public var id: String { "\(kind):\(itemID)" }
+
+    public enum Kind: String, Sendable, CaseIterable {
+        case approval, question, reminder, contact
+    }
+
+    public var knownKind: Kind? { Kind(rawValue: kind) }
+
+    enum CodingKeys: String, CodingKey {
+        case kind, itemID = "id", instance, title, detail, at, until, cid, key
+    }
+
+    public init(kind: String, itemID: String, instance: String?, title: String, detail: String? = nil,
+                at: Date? = nil, until: Date? = nil, cid: String? = nil, key: String? = nil) {
+        self.kind = kind
+        self.itemID = itemID
+        self.instance = instance
+        self.title = title
+        self.detail = detail
+        self.at = at
+        self.until = until
+        self.cid = cid
+        self.key = key
+    }
+
+    /// The chat a question opens.
+    public var chat: ChatTarget? {
+        guard let instance, let cid, knownKind == .question else { return nil }
+        return ChatTarget(instance: instance, cid: cid)
+    }
+}
+
+public struct WaitingResponse: Codable, Sendable, Equatable {
+    public let items: [WaitingItem]
+    public let count: Int
+    public let byInstance: [String: Int]
+}
+
+/// The counts `GET /app/v1/instances` carries for the sidebar's Waiting for you row; nil from a server before it.
+public struct WaitingCounts: Codable, Sendable, Equatable {
+    public let count: Int
+    public let byInstance: [String: Int]
+
+    public init(count: Int, byInstance: [String: Int]) {
+        self.count = count
+        self.byInstance = byInstance
+    }
+}
+
+/// A question the Waiting for you list asked to show: the chat opens on it, then scrolls to it.
+public struct QuestionFocus: Hashable, Sendable {
+    public let chat: ChatTarget
+    public let key: String
+
+    public init(chat: ChatTarget, key: String) {
+        self.chat = chat
+        self.key = key
+    }
+}
+
+@MainActor
+@Observable
+public final class WaitingStore {
+    public private(set) var items: [WaitingItem] = []
+    public private(set) var loaded = false
+    public private(set) var error: String?
+    @ObservationIgnored private let client: APIClient
+    @ObservationIgnored private var etag: String?
+    @ObservationIgnored private var generation = 0
+
+    public init(client: APIClient) {
+        self.client = client
+    }
+
+    /// The items for one kind, in the server's order (oldest first).
+    public func items(_ kind: WaitingItem.Kind) -> [WaitingItem] {
+        items.filter { $0.knownKind == kind }
+    }
+
+    /// Kinds a newer server added: shown together, last.
+    public var otherItems: [WaitingItem] { items.filter { $0.knownKind == nil } }
+
+    public func refresh() async {
+        generation += 1
+        let request = generation
+        do {
+            let response = try await client.waiting(etag: etag)
+            guard request == generation else { return }
+            if case .value(let answer, let etag) = response {
+                items = answer.items
+                self.etag = etag
+            }
+            loaded = true
+            error = nil
+        } catch {
+            guard request == generation, let error = APIError.from(error) else { return }
+            self.error = error.message
+        }
+    }
+}

@@ -152,7 +152,7 @@ def live_state(name: str, now: float | None = None) -> dict:
                  "api": "answering (API)", "recover": "writing up a conversation",
                  "update": "being updated", "measure": "measuring its last cycle"}.get(busy.split()[0], busy.split()[0])
     elif convs:
-        state = "in a conversation (waiting for you)"
+        state = "in conversation"
     else:
         state = "idle"
     doing = ""

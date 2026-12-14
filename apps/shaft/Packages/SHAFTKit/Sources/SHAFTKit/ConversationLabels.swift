@@ -18,4 +18,9 @@ public enum ConversationLabels {
         if !replying, let working, !working.isEmpty { status += " · \(working)" }
         return inThread ? "\(instance) · \(status)" : status
     }
+
+    /// What the title's second line adds while the instance waits on the operator for something (Waiting for you).
+    public static func waiting(_ count: Int) -> String {
+        count == 1 ? String(localized: "1 waiting for you") : String(localized: "\(count) waiting for you")
+    }
 }
