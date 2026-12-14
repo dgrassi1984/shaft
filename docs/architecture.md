@@ -162,7 +162,6 @@ The `record` tool also exposes the following kinds through `supervisor/broker.py
 | Kind | Contents |
 |---|---|
 | `families` | Chains of goals linked by the judge's `resembles` field, over judged cycles only. |
-| `predictions` | Supervisor-stamped predictions, reports, scores and reasons. |
 | `unrecorded_orders` | Checks of future orders in ended, written-up conversations against recorded commitments and standing orders. |
 | `night_replays` | Each night's replays of the day's worst judged cycles with the judge's first error shown, and how each compared with its original (`supervisor/nightreplay.py`). |
 | `deliveries` | The last seven days of deliveries to the operator by kind and channel, with counts and the source of each use link (`supervisor/outcomes.py`, `record_text`). |
@@ -322,7 +321,7 @@ The broker's `nothing_to_do` records an exit in `SUP_DIR/idle_exits/<name>.jsonl
 is the run's start time as the supervisor stamped it (`SHAFT_RUN_STARTED`, which the episode carries as
 `run_started`). It counts only when `run_kind="live"` and no tool in `idle.PRIOR` has been called: `send_message`,
 `mail_draft`, `mail_draft_update`, `calendar_create`, `calendar_move`, `calendar_respond`, `delegate_coding`,
-`set_config`, `secret_set`, `secret_delete`, `trial`, `record_order`, `predict`, `shortcut_run` and `doc_suggestion`.
+`set_config`, `secret_set`, `secret_delete`, `trial`, `record_order`, `shortcut_run` and `doc_suggestion`.
 Attempted calls count too.
 `run`, `http_request` and file tools before it do not prevent it. Other run kinds or a prior such call return a
 not-counted answer.
@@ -334,21 +333,6 @@ id, ended at or after the exit was recorded, with no code change kept in that ru
 `metrics.judge_pending` excludes those episodes, whether or not they declared a goal, except one that a kept
 commitment cites as evidence. This exit is its own class, never judged and never a failure.
 The scheduler applies the idle back-off above.
-
-### Predictions
-
-`predict` records a checkable statement, due time, check rule, optional subject and confidence.
-`Broker._predict` uses `supervisor/predictions.py` to stamp creation on the supervisor's clock.
-`MIN_AHEAD=timedelta(hours=1)` and `MAX_AHEAD=timedelta(days=90)` bound due times;
-`OPEN_MAX=20` caps unscored predictions. Events live in `SUP_DIR/predictions/<name>.jsonl`.
-Once due, the instance reports `held` or `failed` with `evidence="<episode time>#<step>"`.
-`metrics.after_cycle` scores reports with judge calls using only the cited tool call and result,
-with the result cut to 4,000 characters. Evidence must cite a supervisor tool reading an external outcome,
-not `run` or an instance-owned file. The judge treats the prediction, check description and tool result as data.
-The reported outcome is not evidence for the judge. Concurrent scorers may ask twice but append only one score.
-Invalid evidence, an unclear verdict or no report within `REPORT_GRACE=timedelta(hours=48)` after due yields
-`not checked`; judge outages leave reports pending. Stats show per-subject counts; Brier scores use only
-checked outcomes with confidence. The tool is unavailable in exams and jobs; replays keep events locally and score nothing.
 
 ### Unrecorded future orders
 
@@ -737,8 +721,7 @@ result matches the fingerprint (length and sha256, never the text) the broker ke
 (`supervisor/served.py`), and so do its arguments: the broker keeps a digest of the arguments it received, and the
 step's logged arguments, typed by the tool's schema as the template types them before the call, must have the same
 (a real result cited under another call's arguments does not count; arguments cut in the log cannot be checked).
-Every supervisor-tool step a citation covers must match. Prediction outcomes cite steps
-the same way. The promises section reads the supervisor's copy of the ledger (`supervisor/ledger_mirror.py`), which
+Every supervisor-tool step a citation covers must match. The promises section reads the supervisor's copy of the ledger (`supervisor/ledger_mirror.py`), which
 the run's broker updates as the run goes (before every POST it serves, each model step and tool call, and every
 two seconds) and the mind commit
 judges (while a cycle is paused for a conversation, a promise whose source is missing waits for the cycle's end), so a

@@ -124,7 +124,6 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/pinned_cards.py` | `Refused` | `store_lock`, `pin`, `close`, `reopen`, `to_artifact`, `active`, `closed`, `close_all`, `public`, `prompt_block` |
 | `supervisor/planbridge.py` | — | `relay`, `serve`, `main` |
 | `supervisor/planchannel.py` | `ChannelFailure`, `ChannelClosed`, `ChannelSecurity`, `ProviderState`, `Step`, `Channel` | `provider`, `prefix`, `serves`, `efforts`, `models`, `channel_for`, `label`, `backend_label`, `fallback_model`, `sees_images`, `vendor`, `unprefix`, `outage`, `rate_limit`, `weekly_cap_reason`, `saved_rate`, `report_failure`, `report_success`, `save_rate` |
-| `supervisor/predictions.py` | — | `fold`, `made`, `add`, `add_built`, `report_built`, `reported`, `report`, `score`, `stats_lines`, `record_text`, `last_made` |
 | `supervisor/privileged.py` | `Unanswered` | `mind_ablated_copy`, `rows`, `item_id`, `prediction`, `outcome`, `scores`, `comparison`, `recognition_scores`, `recognition_prompt`, `run`, `report` |
 | `supervisor/projects.py` | — | `assess`, `lines`, `section`, `panel` |
 | `supervisor/prompt_text.py` | — | `one_line`, `fenced` |
@@ -349,13 +348,11 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_own_mail.py` | `FakeTokens`, `FakeGmail`, `OwnMailCase`, `TokenTest`, `ExamAndReplayTest`, `LoginTest` | `key` |
 | `supervisor/tests/test_pause.py` | `SlowModel`, `AgentSideTest`, `SupervisorSideTest`, `StillPreparingTest`, `CleanupTest`, `OldCodeTest`, `YieldOnlyForTheSameModelTest` | — |
 | `supervisor/tests/test_pause_notice.py` | `PauseNoticeTest` | — |
-| `supervisor/tests/test_people_models.py` | `SleepPredictionsTest` | — |
+| `supervisor/tests/test_people_models.py` | `PeopleModelsTest` | — |
 | `supervisor/tests/test_personality.py` | `LayerWriterTest`, `CorePaceTest` | — |
 | `supervisor/tests/test_pinned_cards.py` | `BrokerToolContractTest`, `PinnedCardsTest` | — |
 | `supervisor/tests/test_planbridge.py` | `BridgeTest` | `require_sockets` |
 | `supervisor/tests/test_planchannel.py` | `MessageTest`, `WeeklyCapReasonTest`, `OutageTest`, `KillFallbackTest`, `BridgeChannel`, `SelectorTest` | — |
-| `supervisor/tests/test_predict_tool.py` | `PredictToolTest` | — |
-| `supervisor/tests/test_predictions.py` | `PredictionsTest` | — |
 | `supervisor/tests/test_process_helpers.py` | `AssertProcessGoneTest` | — |
 | `supervisor/tests/test_profile_refusal_paths.py` | `ProfileRefusalPathsTest`, `EntryPointRefusalTest` | — |
 | `supervisor/tests/test_prompt_budget_template.py` | `Fixture`, `InboxTest`, `QueuedInboxTest`, `ContextOrderTest`, `SectionBudgetTest`, `RuntimeSummaryTest`, `GoalSlateTest`, `FirstErrorTest`, `VerdictValueTest`, `DeferredProvenanceTest` | — |

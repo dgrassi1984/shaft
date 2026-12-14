@@ -307,7 +307,7 @@ The broker reads branch and mind-store metadata on the supervisor side. Sandbox 
 limit direct access; the profile does not prohibit executing the git binary itself. With `save_as`, it restores one file as it was after a commit, written whole to a new path in its
 folder (never over an existing file), so it can bring back a record a bad write damaged without the operator. **`record`**: the supervisor's own record about it; the judge's verdicts with reasoning, its
 runs, its tool calls, its kept code changes, its internet connections; so it can check its claims about
-itself. `broker.LEDGER_KINDS` also exposes `families` for judged goal chains, `predictions` for reports and scores,
+itself. `broker.LEDGER_KINDS` also exposes `families` for judged goal chains,
 `unrecorded_orders` for future orders found in ended conversations, `night_replays` for its night replays, and
 `deliveries` for seven days of delivery counts and observed use links.
 
@@ -576,11 +576,9 @@ trials: `.supervisor/trials/<name>/<id>/`.
 
 ### Replay records
 
-`ReplayBroker` in `supervisor/broker.py` validates and answers `predict` and `record_order` as live calls.
-Prediction events, recorded orders and outgoing-check results stay in the replay and are visible to later calls
-in that replay.
-Prediction events use the replay clock and are not scored. A replayed `nothing_to_do` answers as a live call
-but keeps no idle-exit row and makes no schedule change. Its simulated call remains in the replay trace.
+`ReplayBroker` in `supervisor/broker.py` validates and answers `record_order` as a live call.
+Recorded orders and outgoing-check results stay in the replay and are visible to later calls in that replay.
+A replayed `nothing_to_do` answers as a live call and leaves only a trace entry.
 
 ## Probation
 

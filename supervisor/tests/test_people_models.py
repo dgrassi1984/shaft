@@ -14,7 +14,7 @@ from shaft import agent, broker as agent_broker, config, prompts, sleep
 from shaft.state import State
 
 
-class SleepPredictionsTest(unittest.TestCase):
+class PeopleModelsTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for folder in ("self", "memory", "inbox"):
@@ -37,7 +37,7 @@ class SleepPredictionsTest(unittest.TestCase):
         user = self.run_agent.call_args.args[1][1]["content"]
         return user, calls
 
-    def test_sleep_includes_predictions_and_last_sleep_cursor(self):
+    def test_sleep_prompt_describes_peer_people_files(self):
         user, _ = self.run_sleep(last_sleep="2026-10-30T12:34:56")
         self.assertIn("memory/people/<instance name>.md", user)
         self.assertIn("not mail correspondents", user)

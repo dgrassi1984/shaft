@@ -9,7 +9,7 @@ from supervisor.tests.test_idle_exit import IsolatedCase, NOW
 class RecordLedgersTest(IsolatedCase):
     def test_each_ledger_dispatches_limit_and_as_of(self):
         self.assertEqual(set(broker.LEDGER_KINDS),
-                         {"families", "predictions", "unrecorded_orders", "night_replays", "deliveries"})
+                         {"families", "unrecorded_orders", "night_replays", "deliveries"})
         for replay in (False, True):
             b = self.box(replay=replay)
             for kind, module_name in broker.LEDGER_KINDS.items():
@@ -19,8 +19,7 @@ class RecordLedgersTest(IsolatedCase):
                         result = b.call("record", {"kind": kind, "limit": 7})
                     self.assertTrue(result["ok"], result)
                     self.assertEqual(result["result"], "example record")
-                    more = {"extra": []} if kind == "predictions" else {}
-                    record.assert_called_once_with("ember", limit=7, as_of=NOW if replay else None, **more)
+                    record.assert_called_once_with("ember", limit=7, as_of=NOW if replay else None)
 
     def test_unknown_kind_error_names_all_declared_kinds(self):
         result = self.box().call("record", {"kind": "unknown"})
@@ -50,10 +49,9 @@ class RecordLedgersTest(IsolatedCase):
                     self.assertNotIn("kind must be", result.get("error", ""))
                     self.assertTrue(result["ok"], result)
 
-    def test_idle_exit_and_predict_are_off_in_exams_and_jobs(self):
-        for tool in ("nothing_to_do", "predict"):
-            self.assertIn(tool, battery.EXAM_OFF)
-            self.assertIn(tool, jobs.OFF_IN_JOBS)
+    def test_idle_exit_is_off_in_exams_and_jobs(self):
+        self.assertIn("nothing_to_do", battery.EXAM_OFF)
+        self.assertIn("nothing_to_do", jobs.OFF_IN_JOBS)
 
     def test_removed_tools_and_ledger_kinds_are_unavailable(self):
         for replay in (False, True):
@@ -61,13 +59,14 @@ class RecordLedgersTest(IsolatedCase):
                 b = self.box(replay=replay)
                 specs = {spec["function"]["name"]: spec["function"] for spec in b.tool_specs()}
                 self.assertNotIn("gauges", specs)
-                self.assertIn("predict", specs)
+                self.assertNotIn("predict", specs)
                 self.assertIn("run", specs)
                 record = specs["record"]["parameters"]["properties"]
                 self.assertNotIn("offset", record)
                 self.assertIn("families", record["kind"]["enum"])
                 self.assertEqual(set(specs["record_order"]["parameters"]["properties"]), {"text", "source"})
                 self.assertFalse(b.call("gauges", {})["ok"])
-                for kind in ("habits", "usage", "facts", "claims", "gauges"):
+                self.assertFalse(b.call("predict", {})["ok"])
+                for kind in ("habits", "usage", "facts", "claims", "gauges", "predictions"):
                     self.assertNotIn(kind, record["kind"]["enum"])
                     self.assertIn("kind must be", b.call("record", {"kind": kind})["error"])

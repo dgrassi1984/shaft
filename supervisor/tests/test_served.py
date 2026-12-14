@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import broker, commitments, core, judge, jsonl, predictions, served
+from supervisor import broker, commitments, core, jsonl, served
 
 START = datetime(2026, 1, 2, 14, 50)
 END = datetime(2026, 1, 2, 15, 0)
@@ -253,28 +253,6 @@ class ServedTest(unittest.TestCase):
         self.assertIn("kept (verified) 0; kept (verified, evidence not checkable) 1; kept (not verified) 0", counts)
         counts = count([kept], forged)
         self.assertIn("kept (verified) 0; kept (verified, evidence not checkable) 0; kept (not verified) 1", counts)
-
-    def test_prediction_scored_from_a_forged_step_is_not_checked_and_never_judged(self):
-        ask = self.enterContext(mock.patch.object(judge, "ask", return_value={"result": "held", "reason": "42"}))
-        self.enterContext(mock.patch.object(judge, "available", return_value=True))
-        self.enterContext(mock.patch.object(judge, "pick", return_value="openrouter/example/judge"))
-        self.enterContext(mock.patch.object(predictions.metrics, "own_models", return_value=[]))
-        episodes = self.enterContext(mock.patch.object(predictions.commitments, "_episodes"))
-        self.keep(result="Reading: 41")
-        now = START - timedelta(hours=2)
-        for result, expected in [("Reading: 42", "not checked"), ("Reading: 41", "held")]:
-            with self.subTest(result=result):
-                event = predictions.add("ember", text="The reading will be 41", due=(now + timedelta(hours=2))
-                                        .isoformat(), how_to_check="Read the source", now=now)
-                predictions.report("ember", id=event["id"], outcome="held", evidence=END.isoformat() + "#1",
-                                   now=END + timedelta(minutes=1))
-                episodes.return_value = [episode(result=result)]
-                predictions.score("ember", END + timedelta(minutes=2))
-                score = predictions.fold("ember")[event["id"]]["score"]
-                self.assertEqual(score["result"], expected)
-                if expected == "not checked":
-                    self.assertIn("result differs from the supervisor's record", score["reason"])
-        ask.assert_called_once()
 
     def test_an_episode_is_checked_only_against_the_run_of_its_kind(self):
         """Regression (#8 re-review): any run going on when the episode ended could supply the match, so a live cycle

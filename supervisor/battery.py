@@ -73,7 +73,6 @@ EXAM_OFF = {"send_message", "list_instances", "delegate_coding", "secret_set", "
             "trial",
             "doc_suggestion",                 # acts on the live instance's document comments
             "withdraw_held", "record_order",   # keyed by the live instance's name: held changes and standing orders
-            "predict",                         # keyed by the live instance's name: its predictions ledger
             "nothing_to_do",                   # an exam is not a cycle: it must not slow the live instance's wakes
             *MAIL_TOOLS, *CALENDAR_TOOLS, *DRIVE_TOOLS, *GCHAT_TOOLS,
             *MESSENGER_TOOLS}               # the operator's mail, calendars, Drive, Google Chat, Signal and WhatsApp
