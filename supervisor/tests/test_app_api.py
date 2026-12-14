@@ -2129,6 +2129,7 @@ class FixturesTest(AppTest):
         (self.sup / "web" / "comments").mkdir(parents=True, exist_ok=True)
         (self.sup / "web" / "comments" / "wisp.json").write_text(json.dumps(store))
         self.get("/app/v1/docs/wisp/favorite", method="POST", data={"path": "ledger.md", "favorite": True})  # §10.5.1
+        self.get("/app/v1/docs/wisp/pin", method="POST", data={"path": "reports/october.md", "pinned": True})  # §10.5.2
         self.keep("docs", self.get(f"/app/v1/docs/wisp?cid={CID}"))
         self.keep("doc-comments", self.get(f"/app/v1/docs/wisp/doc?path=ledger.md&cid={CID}"))
         shutil.rmtree(self.sup / "web" / "doc-history")      # what reading it just kept: these two versions instead

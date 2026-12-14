@@ -8,18 +8,21 @@ import Observation
 public final class InstancesStore {
     public private(set) var instances: [InstanceRow] = []
     public private(set) var paused: [PausedInstance] = []
-    /// Artifacts pinned to the sidebar (§10.9), the last pinned first: one list for every device.
-    public private(set) var pins: [PinnedArtifact] = []
-    /// The server keeps pins (it lists them): Pin is offered.
+    /// Artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first: one list for every device.
+    public private(set) var pins: [SidebarPin] = []
+    /// The server keeps pins (it lists them): Pin is offered on artifacts.
     public private(set) var pinsSupported = false
+    /// The server keeps documents' pins too (it lists `sidebar_pins`): Pin is offered on documents.
+    public private(set) var docPinsSupported = false
     /// Due and active reminders and whether any instance may set them (the sidebar's Reminders row); nil from a server
     /// before reminders.
     public private(set) var reminders: ReminderCounts?
     public private(set) var approvals: ApprovalCounts?
     /// Meetings being transcribed and meetings to file (the sidebar's Meetings row); nil from a server before them.
     public private(set) var meetings: MeetingCounts?
-    /// An artifact to show in its instance's chat (a pinned row's tap): the chat screen of that instance takes it.
-    public var artifactRequest: PinnedArtifact?
+    /// An artifact or a document to show in its instance's chat (a pinned row's tap): the chat screen of that instance
+    /// takes it.
+    public var artifactRequest: SidebarPin?
     /// Instances with something this device has not seen (§12): the app badge.
     public private(set) var badge = 0
     /// The last failure to load the list; nil once it loads again.
@@ -127,8 +130,9 @@ public final class InstancesStore {
                 approvals = answer.approvals
                 meetings = answer.meetings
                 if pinsCurrent {
-                    pins = answer.pins ?? []
-                    pinsSupported = answer.pins != nil
+                    pins = answer.sidebarPins ?? answer.pins ?? []
+                    pinsSupported = answer.sidebarPins != nil || answer.pins != nil
+                    docPinsSupported = answer.sidebarPins != nil
                 }
                 reportBadge(answer.badge)
             }
@@ -144,14 +148,28 @@ public final class InstancesStore {
     /// list from then on, and a refusal puts the list back and says why.
     @discardableResult
     public func setPin(_ instance: String, slug: String, title: String, version: String, pinned: Bool) async -> Bool {
-        let pin = PinnedArtifact(instance: instance, slug: slug, title: title, version: version)
+        await setPin(SidebarPin(instance: instance, slug: slug, title: title, version: version), pinned: pinned)
+    }
+
+    /// Pin a document to the sidebar, or unpin it (§10.5.2), as an artifact (setPin).
+    @discardableResult
+    public func setDocPin(_ instance: String, path: String, pinned: Bool) async -> Bool {
+        await setPin(SidebarPin(instance: instance, document: path), pinned: pinned)
+    }
+
+    /// Pin or unpin what `pin` names, whichever its kind.
+    @discardableResult
+    public func setPin(_ pin: SidebarPin, pinned: Bool) async -> Bool {
         let was = pins.firstIndex { $0.id == pin.id }
         if pinned, was == nil { pins.insert(pin, at: 0) }
         if !pinned, let was { pins.remove(at: was) }
         return await withPinWrite {
             do {
-                let answer = try await client.setPin(instance, slug: slug, pinned: pinned)
-                adoptPins(answer.pins)
+                let answer = switch pin.kind {
+                case .artifact: try await client.setPin(pin.instance, slug: pin.slug, pinned: pinned)
+                case .document: try await client.setDocPin(pin.instance, path: pin.path ?? "", pinned: pinned)
+                }
+                adoptPins(answer.shown, documents: answer.sidebarPins != nil)
                 return true
             } catch {
                 // Only this pin goes back as it was: another write meanwhile keeps its own result
@@ -177,21 +195,27 @@ public final class InstancesStore {
         return try await write()
     }
 
-    private func adoptPins(_ updated: [PinnedArtifact]) {
+    private func adoptPins(_ updated: [SidebarPin], documents: Bool) {
         if pinning == 1 { pins = updated.filter { !deletedPins.contains($0.id) } }
         pinsSupported = true
+        docPinsSupported = documents
     }
 
-    func forgetArtifactPin(_ instance: String, slug: String, pins updated: [PinnedArtifact]?) {
+    func forgetArtifactPin(_ instance: String, slug: String, pins updated: PinsResponse?) {
         let id = "\(instance)/\(slug)"
         deletedPins.insert(id)
         pins.removeAll { $0.id == id }
         if artifactRequest?.id == id { artifactRequest = nil }
-        if let updated { adoptPins(updated) }
+        if let updated { adoptPins(updated.shown, documents: updated.sidebarPins != nil) }
     }
 
     public func isPinned(_ instance: String, slug: String) -> Bool {
-        pins.contains { $0.instance == instance && $0.slug == slug }
+        pins.contains { $0.kind == .artifact && $0.instance == instance && $0.slug == slug }
+    }
+
+    /// The document at `path` (inside notes/docs/) is pinned to the sidebar (§10.5.2).
+    public func isPinned(_ instance: String, document path: String) -> Bool {
+        pins.contains { $0.kind == .document && $0.instance == instance && $0.path == path }
     }
 
     public func resume(_ name: String) async {

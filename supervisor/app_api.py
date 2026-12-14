@@ -337,8 +337,9 @@ def _instances(req: Request) -> Response:
                      "next_cycle": web._next_cycle(n),
                      "voice_mode": opconfig.voice_mode(core.instance_config(n))})
     from . import calendar_proposals, reminders
+    side = order.sidebar(names)
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
-                          "badge": sum(unread.values()), "pins": order.pins(names),
+                          "badge": sum(unread.values()), "pins": order.artifact_pins(side), "sidebar_pins": side,
                           "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)},
                           "meetings": meetings.counts(), "approvals": calendar_proposals.counts()})
 
@@ -1032,11 +1033,11 @@ def _docs(req: Request, n: str) -> Response:
     except (Exception, SystemExit) as e:          # comments never take the documents down with them
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
         counts = {}
-    starred = set(doc_favorites.favorites(n))
+    starred, pinned = set(doc_favorites.favorites(n)), order.pinned_docs(n)
     return _json(200, {"dir": docs.DIR, "max_bytes": docs.MAX_BYTES, "docs": [
         {"path": d["path"], "bytes": d["bytes"], "mtime": stamp(d["mtime"]), "sha": d["sha"],
          "too_big": d["sha"] == "too-big", "open_comments": counts.get(d["path"], 0), "in_chat": d["path"] in marked,
-         "favorite": d["path"] in starred}
+         "favorite": d["path"] in starred, "pinned": d["path"] in pinned}
         for d in listing]})
 
 
@@ -1173,7 +1174,29 @@ def _pin(req: Request, n: str) -> Response:
         raise Refusal(404, "not_found", str(e)) from None
     except order.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
-    return _json(200, {"pins": order.pins(_visible_names())})
+    return _pins_now()
+
+
+def _pins_now() -> Response:
+    """The sidebar's pins as `GET /app/v1/instances` lists them: every pin (`sidebar_pins`), and the artifacts alone
+    for apps before document pins (`pins`)."""
+    side = order.sidebar(_visible_names())
+    return _json(200, {"pins": order.artifact_pins(side), "sidebar_pins": side})
+
+
+def _doc_pin(req: Request, n: str) -> Response:
+    """§10.5.2: pin one document to the sidebar (`pinned` true) or unpin it; the answer is the sidebar's pins."""
+    data = _body(req)
+    on = data.get("pinned", True)
+    if type(on) is not bool:
+        raise Refusal(400, "bad_request", "pinned is true or false.")
+    try:
+        order.set_doc_pin(n, _doc_path(_str(data, "path", "")), on)
+    except order.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except order.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _pins_now()
 
 
 def _delete_artifact(req: Request, n: str) -> Response:
@@ -1190,7 +1213,8 @@ def _delete_artifact(req: Request, n: str) -> Response:
     except artifacts.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
     log(f"{who}: operator deleted {n}'s artifact {slug}")
-    return _json(200, {"said": f"{deleted['title']} deleted.", "pins": order.pins(_visible_names())})
+    side = order.sidebar(_visible_names())
+    return _json(200, {"said": f"{deleted['title']} deleted.", "pins": order.artifact_pins(side), "sidebar_pins": side})
 
 
 def _artifact_page(req: Request, n: str) -> Response:
@@ -2944,6 +2968,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/save", {"POST": _save}),
     (rf"/docs/{N}/delete", {"POST": _delete}),
     (rf"/docs/{N}/favorite", {"POST": _favorite}),
+    (rf"/docs/{N}/pin", {"POST": _doc_pin}),
     (rf"/docs/{N}/versions", {"GET": _doc_versions}),
     (rf"/docs/{N}/version", {"GET": _doc_version}),
     (rf"/docs/{N}/restore", {"POST": _doc_restore}),

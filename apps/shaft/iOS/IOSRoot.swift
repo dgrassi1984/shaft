@@ -64,7 +64,7 @@ struct ChatsLayout: View {
     @State private var placeAfterSwitcher: SidebarPlace?
     @State private var contactsVisit = 0
     /// A pinned artifact tapped in the switcher: asked for once the switcher has gone, so its sheet can show.
-    @State private var artifactAfterSwitcher: PinnedArtifact?
+    @State private var artifactAfterSwitcher: SidebarPin?
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var compactColumn = NavigationSplitViewColumn.detail
     /// The documents, not the operator, put the sidebar away: closing them brings it back.

@@ -247,8 +247,13 @@ def instance_rev() -> int:
         return _read(_instance_path())["rev"]
 
 
-# -- artifacts pinned to the sidebar ------------------------------------------------------------------------------------
-# One list for every device (web rail, apps' sidebars), as the thread pins are: "instance/slug" ids, the last pinned first.
+# -- artifacts and documents pinned to the sidebar ----------------------------------------------------------------------
+# One list for every device (web rail, apps' sidebars), as the thread pins are, the last pinned first: "instance/slug"
+# for an artifact, "instance/doc:path" for a document in notes/docs/ (":" is never in a slug, artifacts.SLUG). The file
+# keeps its first name: it held only artifacts until documents could be pinned too.
+DOC = "doc:"
+
+
 def _pins_path() -> Path:
     return core.SUP_DIR / "web" / "artifact-pins.json"
 
@@ -262,33 +267,71 @@ def _pin_id(name: str, slug: str) -> str:
     return f"{name}/{slug}"
 
 
-def pins(names: list[str]) -> list[dict]:
-    """The pinned artifacts of `names` (the instances the sidebar shows) that exist now, the last pinned first: instance,
-    slug, title and version (a client marks one changed since it looked). A pin is hidden while its artifact is
-    missing. Deletion by the operator removes the pin."""
+def _doc_pin_id(name: str, path: str) -> str:
+    from . import docs
+    if not core.NAME_RE.fullmatch(name):
+        raise Refused("invalid instance name")
+    try:
+        return f"{name}/{DOC}{docs._rel(path)}"
+    except docs.Refused as e:
+        raise Refused(str(e)) from None
+
+
+def _doc_there(name: str, path: str) -> bool:
+    from . import docs
+    try:
+        return docs._path(name, path).is_file()
+    except docs.Refused:
+        return False
+
+
+def sidebar(names: list[str]) -> list[dict]:
+    """The pinned artifacts and documents of `names` (the instances the sidebar shows) that exist now, the last pinned
+    first. An artifact: kind "artifact", instance, slug, title and version (a client marks one changed since it
+    looked); a document: kind "document", instance, path (inside notes/docs/) and title (its file name). A pin is
+    hidden while what it names is missing; deletion by the operator removes it."""
     from . import artifacts
     shown = set(names)
     with _lock:
         ids = _read(_pins_path())["ids"]
     out = []
     for pid in ids:
-        name, _, slug = pid.partition("/")
+        name, _, rest = pid.partition("/")
         if name not in shown:
             continue
+        if rest.startswith(DOC):
+            path = rest[len(DOC):]
+            if _doc_there(name, path):
+                out.append({"kind": "document", "instance": name, "path": path, "title": path.rpartition("/")[2]})
+            continue
         try:
-            found = artifacts.summary(name, slug)
+            found = artifacts.summary(name, rest)
         except Exception:                       # noqa: BLE001 — one unreadable artifact never empties the sidebar
             found = None
         if found:
-            out.append({"instance": name, "slug": slug, "title": found["title"], "version": found["version"]})
+            out.append({"kind": "artifact", "instance": name, "slug": rest, "title": found["title"],
+                        "version": found["version"]})
     return out
+
+
+def artifact_pins(side: list[dict]) -> list[dict]:
+    """The pinned artifacts of `sidebar`'s list alone, as apps before document pins read them (`pins` of the API):
+    instance, slug, title and version. Dropped once no app in use reads it (`sidebar_pins` replaces it)."""
+    return [{k: p[k] for k in ("instance", "slug", "title", "version")} for p in side if p["kind"] == "artifact"]
 
 
 def pinned(name: str) -> set[str]:
     """The slugs of `name`'s artifacts that are pinned."""
     with _lock:
         ids = _read(_pins_path())["ids"]
-    return {pid.partition("/")[2] for pid in ids if pid.partition("/")[0] == name}
+    return {pid.partition("/")[2] for pid in ids if pid.partition("/")[0] == name and DOC not in pid}
+
+
+def pinned_docs(name: str) -> set[str]:
+    """The paths (inside notes/docs/) of `name`'s documents that are pinned."""
+    with _lock:
+        ids = _read(_pins_path())["ids"]
+    return {rest[len(DOC):] for pid in ids for n, _, rest in [pid.partition("/")] if n == name and rest.startswith(DOC)}
 
 
 def set_pin(name: str, slug: str, on: bool) -> dict:
@@ -299,16 +342,41 @@ def set_pin(name: str, slug: str, on: bool) -> dict:
     with _lock:                                 # looked for under the lock: a pin never outlives artifacts.delete
         if on and artifacts.summary(name, slug) is None:
             raise Missing(f"{name} has no artifact {slug}.")
-        path = _pins_path()
-        data = _read(path)
-        names = set(core.instance_names())
-        ids = [i for i in data["ids"] if i.partition("/")[0] in names]
-        if on and pid not in ids:
-            ids.insert(0, pid)                  # pinned again (another device): it keeps its place
-        elif not on:
-            ids = [i for i in ids if i != pid]
-        if ids == data["ids"]:
-            return data
-        out = {"rev": data["rev"] + 1, "ids": ids}
-        _write(path, out)
-        return out
+        return _set(pid, on)
+
+
+def set_doc_pin(name: str, path: str, on: bool) -> dict:
+    """Pin a document of notes/docs/ (to the top) or unpin it; either is idempotent. Only a document that exists can be
+    pinned; one deleted by the operator is unpinned then and there (forget_doc), one gone otherwise is hidden."""
+    pid = _doc_pin_id(name, path)
+    with _lock:
+        if on and not _doc_there(name, pid.partition("/")[2][len(DOC):]):
+            raise Missing(f"notes/docs/{path} is not there (any more).")
+        return _set(pid, on)
+
+
+def forget_doc(name: str, path: str) -> None:
+    """A document the operator deleted: its pin goes with it (one made again later starts unpinned)."""
+    try:
+        pid = _doc_pin_id(name, path)
+    except Refused:
+        return
+    with _lock:
+        _set(pid, False)
+
+
+def _set(pid: str, on: bool) -> dict:
+    """Write one pin on or off, under the lock."""
+    path = _pins_path()
+    data = _read(path)
+    names = set(core.instance_names())
+    ids = [i for i in data["ids"] if i.partition("/")[0] in names]
+    if on and pid not in ids:
+        ids.insert(0, pid)                      # pinned again (another device): it keeps its place
+    elif not on:
+        ids = [i for i in ids if i != pid]
+    if ids == data["ids"]:
+        return data
+    out = {"rev": data["rev"] + 1, "ids": ids}
+    _write(path, out)
+    return out

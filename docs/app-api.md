@@ -195,7 +195,8 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `instances_rev` | int | saved instance order revision |
   | `badge` | int | listed instances with something the operator has not seen (`web_seen.badge`, §12) |
   | `paused` | list | instances paused on their own, in the saved order: `{"name": str, "since": str \| null}` (§1.6 stamp of the pause flag; absent from an older server) |
-  | `pins` | list | artifacts pinned to the sidebar (§10.9), the last pinned first: `{"instance", "slug", "title", "version"}`; only those of listed instances whose artifact exists now (absent from a server before pins) |
+  | `sidebar_pins` | list | artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first: `{"kind": "artifact", "instance", "slug", "title", "version"}` or `{"kind": "document", "instance", "path", "title"}` (`title`: the file name); only those of listed instances that exist now (absent from a server before document pins: read `pins` then) |
+  | `pins` | list | the artifacts of `sidebar_pins` alone, `{"instance", "slug", "title", "version"}`, for apps before document pins (absent from a server before pins) |
   | `approvals` | object | `{pending, by_instance}`. Counts proposals awaiting a decision before expiry. `by_instance` maps instance names to nonzero pending counts. Reading the counts does not lock or change the approval journal. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled}`: meetings queued for or in transcription, and transcribed (`ready`) meetings no account holds yet. Uploading and failed meetings count for neither. The apps mark the Meetings row with a spinner and a count to file (absent from a server before them). |
@@ -1130,6 +1131,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 | `open_comments` | int | open comment threads on it ("💬 2") |
 | `in_chat` | bool | a reply of the chat (`cid`, else the current one) created or changed it (the ● mark) |
 | `favorite` | bool | starred by the operator (§10.5.1), on every device; absent from a server before favorites, which offers no star |
+| `pinned` | bool | pinned to the sidebar (§10.5.2); absent from a server before document pins, which offers no Pin |
 
 `500 internal` "documents not readable: …" when the folder cannot be read.
 
@@ -1242,7 +1244,7 @@ at once while it replies, else with the operator's next message.
 ### 10.5 `POST /app/v1/docs/<n>/delete`
 
 `{"path": str, "sha": str}` → `{"said": str}` ("deleted · …"). `409 stale` when the sha is not current; `409 refused`
-when it is not there any more. Deleting a document takes its star (§10.5.1) off.
+when it is not there any more. Deleting a document takes its star (§10.5.1) off and unpins it (§10.5.2).
 
 ### 10.5.1 `POST /app/v1/docs/<n>/favorite`
 
@@ -1251,6 +1253,19 @@ default) or take its star off; either is idempotent, and every device sees it at
 web show a ☆/★ on each document and a Favorites filter: every starred document, whatever its folder. `404 not_found`
 when starring a document that is not there (any more); `409 refused` for a bad path; `400 bad_request` when `favorite`
 is not a bool. A star whose document is gone is not listed.
+
+### 10.5.2 `POST /app/v1/docs/<n>/pin`
+
+Pin one document to the sidebar, or unpin it: body `{"path": str, "pinned": bool}` (`pinned` defaults to true). It
+joins the artifacts' pins (§10.9) in one list for every device, the last pinned first: `GET /app/v1/instances` lists
+both in `sidebar_pins` (§3), and the answer is `{"pins": [...], "sidebar_pins": [...]}` as there. Every client shows a
+pinned document under **Pinned** and opens it in its instance's chat (the chat already open when it is that
+instance's), in the Documents panel. A pin is not a favorite (§10.5.1): the star marks a document in its instance's
+Documents, the pin puts it in the sidebar.
+
+A pin is hidden while its document is missing and comes back with it; deletion by the operator (§10.5) forgets it.
+`404 not_found` when pinning a document that is not there, `409 refused` for a bad path, `400 bad_request` for a
+`pinned` that is not a boolean.
 
 ### 10.6 Comments
 
@@ -1369,8 +1384,9 @@ object's words in `exact`. The [deck contract](decks.md) defines the runtime mes
 
 Pin one artifact to the sidebar, or unpin it: body `{"slug": str, "pinned": bool}` (`pinned` defaults to true). One
 list for every device, kept in `.supervisor/web/artifact-pins.json` (`supervisor.order`), as the thread pins are; the
-web rail shows the same pins. A new pin goes to the top. Both are idempotent. The answer is `{"pins": [...]}`, as
-`GET /app/v1/instances` lists them (§3). Every client shows a pinned artifact under **Pinned**, above the chats, and
+web rail shows the same pins. A new pin goes to the top. Both are idempotent. The answer is `{"pins": [...],
+"sidebar_pins": [...]}`, as `GET /app/v1/instances` lists them (§3), documents pinned (§10.5.2) included in
+`sidebar_pins`. Every client shows a pinned artifact under **Pinned**, above the chats, and
 opens it in its instance's chat (the chat already open when it is that instance's), in the Artifacts panel.
 
 A pin is hidden while its artifact is missing. If the instance writes that artifact again, the pin reappears.
@@ -1380,7 +1396,8 @@ pinning an artifact that does not exist. `400 bad_request` for a bad slug or a `
 ### 10.9.1 `POST /app/v1/artifacts/<n>/delete`
 
 Body `{"slug": str}`. Delete the artifact's folder, forget its pin and close its open comment threads.
-Returns `200 {"said": "<title> deleted.", "pins": [...]}` with the same pins as `GET /app/v1/instances` (§3).
+Returns `200 {"said": "<title> deleted.", "pins": [...], "sidebar_pins": [...]}` with the same pins as
+`GET /app/v1/instances` (§3).
 An artifact listed with problems can still be deleted. The instance receives a notice with the next operator
 message or at its next cycle. `400 bad_request` for an invalid slug, `404 not_found` for a missing artifact and
 `409 refused` if deletion is refused.

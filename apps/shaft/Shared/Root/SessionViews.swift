@@ -409,7 +409,7 @@ struct InstancesList: View {
     /// The Mac's Meetings in a window of its own, from the Meetings row's menu.
     var meetingsWindow: (() -> Void)? = nil
     /// Show a pinned artifact in its instance's chat (§10.9); nil: no Pinned section.
-    var openArtifact: ((PinnedArtifact) -> Void)? = nil
+    var openArtifact: ((SidebarPin) -> Void)? = nil
     var sidebarVisible = true
     @Environment(InstancesStore.self) private var store
     @Environment(ContactsStore.self) private var contactsStore
@@ -648,10 +648,11 @@ struct InstancesList: View {
         .accessibilityLabel("New thread with \(name)")
     }
 
-    /// A pinned artifact: its title and instance; a tap shows it in that instance's chat, Unpin in its menu.
-    private func pinRow(_ pin: PinnedArtifact) -> some View {
+    /// A pinned artifact or document: its title and instance; a tap shows it in that instance's chat, Unpin in its menu.
+    private func pinRow(_ pin: SidebarPin) -> some View {
         Button { openArtifact?(pin) } label: {
-            PinnedRowView(pin: pin, changed: ArtifactsSeen.shared.changed(pin.instance, slug: pin.slug, version: pin.version))
+            PinnedRowView(pin: pin, changed: pin.kind == .artifact
+                          && ArtifactsSeen.shared.changed(pin.instance, slug: pin.slug, version: pin.version))
         }
         .buttonStyle(.plain)
         .help("\(pin.title) (\(pin.instance))")
@@ -671,8 +672,8 @@ struct InstancesList: View {
         #endif
     }
 
-    private func unpin(_ pin: PinnedArtifact) {
-        Task { await store.setPin(pin.instance, slug: pin.slug, title: pin.title, version: pin.version, pinned: false) }
+    private func unpin(_ pin: SidebarPin) {
+        Task { await store.setPin(pin, pinned: false) }
     }
 
     private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
@@ -834,15 +835,17 @@ struct InstancesList: View {
     }
 }
 
-/// A pinned artifact's row in the sidebar (§10.9): the artifact's mark, its title, its instance; a dot when it changed
-/// since this device last showed it (ArtifactsSeen).
+/// A pinned artifact's or document's row in the sidebar (§10.9, §10.5.2): its mark, its title, its instance; a dot when
+/// an artifact changed since this device last showed it (ArtifactsSeen).
 struct PinnedRowView: View {
-    let pin: PinnedArtifact
+    let pin: SidebarPin
     var changed = false
+
+    private var kind: String { pin.kind == .document ? "document" : "artifact" }
 
     var body: some View {
         HStack(spacing: SidebarMetrics.stateGap) {
-            Image(systemName: "chart.bar.doc.horizontal")
+            Image(systemName: pin.kind == .document ? "doc.text" : "chart.bar.doc.horizontal")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.brand)
                 .frame(width: SidebarMetrics.state)
@@ -863,8 +866,8 @@ struct PinnedRowView: View {
         .frame(minHeight: 44)
         #endif
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(changed ? "\(pin.title), artifact of \(pin.instance), changed since you looked"
-                                    : "\(pin.title), artifact of \(pin.instance)")
+        .accessibilityLabel(changed ? "\(pin.title), \(kind) of \(pin.instance), changed since you looked"
+                                    : "\(pin.title), \(kind) of \(pin.instance)")
         .accessibilityAddTraits(.isButton)
     }
 }

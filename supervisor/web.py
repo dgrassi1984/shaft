@@ -921,6 +921,19 @@ def _post(req: Request, dev: str) -> Response:
         if m[1] not in _names():
             return _not_found(req.path)
         return _favorite_doc(m[1], req.form())
+    if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/pin", req.path):
+        from . import order
+        if m[1] not in _names():
+            return _not_found(req.path)
+        form = req.form()
+        on = form.get("pinned", "1") != "0"
+        try:
+            order.set_doc_pin(m[1], form.get("path", ""), on)
+        except order.Missing as e:
+            return _html(404, web_pages.h("<p>{t}</p>", t=str(e)))
+        except order.Refused as e:
+            return _html(400, web_pages.h("<p>{t}</p>", t=str(e)))
+        return _html(200, Html("<p>Pinned to the sidebar.</p>" if on else "<p>Unpinned from the sidebar.</p>"))
     if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/comment(?:/(edit|delete|send|state))?", req.path):
         if m[1] not in _names():
             return _not_found(req.path)
@@ -1430,8 +1443,9 @@ def delete_doc(name: str, login: str, form: dict) -> str:
     ok, last = actions.run_now(["docs", name, "rm", path, "--expect-sha", sha], who="web")
     if not ok:
         raise DocRefused(last)
-    from . import doc_favorites
+    from . import doc_favorites, order
     doc_favorites.forget(name, path)
+    order.forget_doc(name, path)
     try:
         return web_chat.doc_saved(name, login, path, old, None, "none", **({"cid": form["cid"]} if form.get("cid") else {}))
     except web_chat.Refused as e:

@@ -42,7 +42,7 @@ struct FixtureTests {
     @Test func pinsDecodeFromServerFixtures() throws {
         let decoder = SHAFTJSON.decoder()
         let pins = try decoder.decode(PinsResponse.self, from: DecodingTests.fixture("pin")).pins
-        #expect(pins == [PinnedArtifact(instance: "wisp", slug: "ledger-board", title: "Ledger board",
+        #expect(pins == [SidebarPin(instance: "wisp", slug: "ledger-board", title: "Ledger board",
                                         version: "f6dd107703c46bee")])
         #expect(pins.first?.id == "wisp/ledger-board")
         let list = try decoder.decode(ArtifactsList.self, from: DecodingTests.fixture("artifacts"))
@@ -51,6 +51,23 @@ struct FixtureTests {
         #expect(listed.pins == [])
         let old = try decoder.decode(InstancesResponse.self, from: Data(#"{"instances": [], "badge": 0}"#.utf8))
         #expect(old.pins == nil)
+    }
+
+    /// Document pins (§10.5.2): `sidebar_pins` holds the artifacts and the documents in one order, `pins` the artifacts
+    /// alone for apps before them; a server before document pins sends no `sidebar_pins`, and documents offer no Pin.
+    @Test func documentPinsDecodeFromServerFixtures() throws {
+        let decoder = SHAFTJSON.decoder()
+        let answer = try decoder.decode(PinsResponse.self, from: DecodingTests.fixture("pin"))
+        let october = SidebarPin(instance: "wisp", document: "reports/october.md")
+        #expect(answer.shown == [SidebarPin(instance: "wisp", slug: "ledger-board", title: "Ledger board",
+                                            version: "f6dd107703c46bee"), october])
+        #expect(answer.shown.last?.kind == .document && answer.shown.last?.title == "october.md")
+        #expect(october.id == "wisp/doc:reports/october.md")
+        #expect(answer.pins.map(\.kind) == [.artifact])
+        let listed = try decoder.decode(InstancesResponse.self, from: DecodingTests.fixture("instances"))
+        #expect(listed.sidebarPins == [])
+        let before = try decoder.decode(PinsResponse.self, from: Data(#"{"pins": []}"#.utf8))
+        #expect(before.sidebarPins == nil)
     }
 
     /// The sidebar's Meetings marks come with the chat list; a server before them sends none, and the row shows none.
@@ -470,7 +487,7 @@ enum FixtureShape {
         if has("contacts", "ready", "stopped") { return roundTrip(ContactsResponse.self) }
         if keys == ["approvals", "pending"] { return roundTrip(ApprovalsResponse.self) }
         if keys == ["approval"] { return roundTrip(ApprovalResponse.self) }
-        if keys == ["pins"] { return roundTrip(PinsResponse.self) }
+        if keys == ["pins"] || keys == ["pins", "sidebar_pins"] { return roundTrip(PinsResponse.self) }
         if keys == ["releases"] { return roundTrip(ChangelogResponse.self) }
         if has("pid", "state", "stale") { return roundTrip(ServerRestart.self) }
         if has("threads", "from") { return roundTrip(ThreadsResponse.self) }
