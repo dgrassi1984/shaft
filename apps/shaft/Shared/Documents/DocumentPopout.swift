@@ -31,6 +31,8 @@ struct DocumentPopout: View {
     var hasQuotes: () -> Bool
     var reply: (String) -> Void
     var deleted: () -> Void
+    /// A link in the page to another document or an artifact: the pop out closes and the chat opens it.
+    var openDocument: (String) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var fullScreen = false
     @State private var closePopout = false
@@ -38,12 +40,14 @@ struct DocumentPopout: View {
     @State private var saver = DocumentSaver()
 
     init(path: String, docs: DocumentsStore, archived: Bool, hasQuotes: @escaping () -> Bool,
-         reply: @escaping (String) -> Void, deleted: @escaping () -> Void) {
+         reply: @escaping (String) -> Void, deleted: @escaping () -> Void,
+         openDocument: @escaping (String) -> Void = { _ in }) {
         self.path = path
         self.archived = archived
         self.hasQuotes = hasQuotes
         self.reply = reply
         self.deleted = deleted
+        self.openDocument = openDocument
         _store = State(initialValue: docs.sibling())
     }
 
@@ -78,6 +82,9 @@ struct DocumentPopout: View {
     private func page(active: Bool) -> some View {
         DocumentDetailView(path: path, actions: DocumentActions(archived: archived, hasQuotes: hasQuotes, reply: {
             reply($0)
+            close()
+        }, openDocument: {
+            openDocument($0)
             close()
         }), popout: true, active: active, onDelete: {
             deleted()

@@ -27,30 +27,96 @@ extension Color {
     static let rowSelected = Color("hairline")
 }
 
-/// Chat opens documents here and web links outside; the web shows other links as text.
+/// Chat opens documents and artifacts here and web links outside; the web shows other links as text.
+///
+/// An instance links what it wrote in more than one way, and every one of them opens in the app:
+/// - a document by its path in the instance's folder, `notes/docs/<path>.md` (also `./notes/…` or `/notes/…`);
+/// - an artifact by its folder, `notes/artifacts/<slug>/` (or a file in it, such as `…/<slug>/index.html`);
+/// - either by its web page, `/i/<instance>/artifacts?a=<slug>` or `/i/<instance>?doc=<path>`, as the web links them;
+/// - inside a document, another document by a path relative to it (`../meetings/a.md`, `b.md`).
 enum ChatLink {
-    /// A Markdown document in the instance's notes/docs folder, relative to that folder.
-    static func document(_ url: URL) -> String? {
+    /// What a link opens in the app: a document's path relative to notes/docs/, or an artifact's folder
+    /// (`ArtifactTarget.of(slug)`), as `ChatScreenModel.openDocument` takes either. Nil for a link the app does not
+    /// open: a web link, another scheme, a path outside notes/docs/ or notes/artifacts/, a web page of another
+    /// instance (`instance`, when given), or a path that climbs out of its folder.
+    /// `from` is the document the link is in (relative to notes/docs/), against which a relative path resolves.
+    static func document(_ url: URL, instance: String? = nil, from: String? = nil) -> String? {
         guard url.scheme == nil, url.host == nil else { return nil }
         var path = url.path(percentEncoded: false)
         if path.isEmpty { path = url.relativePath.removingPercentEncoding ?? url.relativePath }
+        if let page = webPage(path, query: url.query(percentEncoded: true), instance: instance) { return page }
+        let rooted = path.hasPrefix("/")
         if path.hasPrefix("./") {
             path.removeFirst(2)
-        } else if path.hasPrefix("/") {
+        } else if rooted {
             path.removeFirst()
+        }
+        if let target = inFolder(path) { return target }
+        // Relative to the document the link is in: only a plain relative path, never a rooted one
+        guard let from, !rooted, !path.hasPrefix("notes/"), !path.isEmpty else { return nil }
+        var parts = from.split(separator: "/", omittingEmptySubsequences: false).dropLast().map(String.init)
+        for part in path.split(separator: "/", omittingEmptySubsequences: false) {
+            switch part {
+            case "..":
+                guard !parts.isEmpty else { return nil }
+                parts.removeLast()
+            case ".": continue
+            default: parts.append(String(part))
+            }
+        }
+        return inFolder("notes/docs/" + parts.joined(separator: "/"))
+    }
+
+    /// A path in the instance's folder: a Markdown document under notes/docs/ or an artifact's folder.
+    private static func inFolder(_ path: String) -> String? {
+        if path.hasPrefix("notes/artifacts/") {
+            // Every segment is checked, as a document's are: `<slug>/../other/` names no artifact
+            var parts = path.dropFirst("notes/artifacts/".count).split(separator: "/", omittingEmptySubsequences: false)
+            if parts.count > 1, parts.last == "" { parts.removeLast() }
+            guard let slug = parts.first, parts.allSatisfy(safeSegment) else { return nil }
+            return ArtifactTarget.of(String(slug))
         }
         guard path.hasPrefix("notes/docs/") else { return nil }
         let document = String(path.dropFirst("notes/docs/".count))
         guard !document.isEmpty, document.lowercased().hasSuffix(".md"),
-              document.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({
-                  !$0.isEmpty && $0 != "." && $0 != ".."
-              }) else { return nil }
+              document.split(separator: "/", omittingEmptySubsequences: false).allSatisfy(safeSegment)
+        else { return nil }
         return document
     }
 
-    /// Only the schemes the web allows may open outside the chat.
+    private static func safeSegment(_ segment: Substring) -> Bool {
+        !segment.isEmpty && segment != "." && segment != ".."
+    }
+
+    /// The web's own pages for an artifact or a document: `/i/<instance>/artifacts?a=<slug>` and
+    /// `/i/<instance>…?doc=<path>`. Another instance's page is not opened here.
+    private static func webPage(_ path: String, query: String?, instance: String?) -> String? {
+        var parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        if parts.count > 3, parts.last == "" { parts.removeLast() }       // `/i/<instance>/artifacts/?a=`
+        guard path.hasPrefix("/i/"), parts.count >= 3, safeSegment(parts[2]) else { return nil }
+        if let instance, parts[2] != instance { return nil }
+        let items = URLComponents(string: "?" + (query ?? ""))?.queryItems ?? []
+        func value(_ name: String) -> String? { items.first { $0.name == name }?.value.flatMap { $0.isEmpty ? nil : $0 } }
+        if parts.count == 4, parts[3] == "artifacts", let slug = value("a"), !slug.contains("/") {
+            return inFolder("notes/artifacts/\(slug)/")
+        }
+        if let doc = value("doc") {
+            return inFolder(doc.hasPrefix("notes/") ? doc : "notes/docs/" + doc)
+        }
+        return nil
+    }
+
+    /// Whether a link is drawn as one: what opens in the app, what opens outside, and in a document (`inDocument`) a
+    /// relative path the document resolves when its link is clicked.
+    static func isLink(_ url: URL, inDocument: Bool = false) -> Bool {
+        if document(url) != nil || opensOutside(url) { return true }
+        guard inDocument, url.scheme == nil, url.host == nil else { return false }
+        return url.path(percentEncoded: false).lowercased().hasSuffix(".md")
+    }
+
+    /// Only the schemes the web allows may open outside the chat, and a phone number, which the system offers to call.
     static func opensOutside(_ url: URL) -> Bool {
-        ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "")
+        ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "")
     }
 }
 

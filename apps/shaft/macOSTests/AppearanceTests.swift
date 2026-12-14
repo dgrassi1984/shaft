@@ -270,8 +270,62 @@ struct ChatLinkTests {
         }
     }
 
+    /// The bug: on the iPhone a tap on an instance's link to an artifact (`/i/<instance>/artifacts?a=<slug>`, its
+    /// folder `notes/artifacts/<slug>/`) or to a document by its web page (`/i/<instance>?doc=…`) did nothing, and a
+    /// document's own relative links (`../meetings/a.md`) and `tel:` numbers did nothing either. Each opens in the app.
+    @Test func artifactAndWebPageLinksOpenInTheAppNotNowhere() throws {
+        for (link, target) in [
+            ("/i/tundra/artifacts?a=budget", "notes/artifacts/budget/"),
+            ("/i/tundra/artifacts?a=reading-list&presenter=1", "notes/artifacts/reading-list/"),
+            ("notes/artifacts/portfolio/", "notes/artifacts/portfolio/"),
+            ("notes/artifacts/portfolio", "notes/artifacts/portfolio/"),
+            ("./notes/artifacts/portfolio/index.html", "notes/artifacts/portfolio/"),
+            ("/i/tundra?cid=web-0123456789abcdef&doc=meetings%2Freply-draft-2026-12-09.md", "meetings/reply-draft-2026-12-09.md"),
+            ("/i/tundra/chat?doc=notes/docs/a.md", "a.md"),
+            ("/i/tundra/artifacts/?a=budget", "notes/artifacts/budget/"),
+        ] {
+            let url = try #require(URL(string: link))
+            #expect(ChatLink.document(url, instance: "tundra") == target, "\(link)")
+            #expect(ChatLink.document(url) == target, "\(link)")
+        }
+        for link in [
+            "/i/other/artifacts?a=x", "/i/tundra/artifacts", "/i/tundra/artifacts?a=", "/i/tundra/artifacts?a=..",
+            "/i/tundra?doc=../secret.md", "/i/tundra?doc=a.txt", "notes/artifacts/", "notes/artifacts/../docs/",
+            "/i/tundra/cycles", "https://example.com/i/tundra/artifacts?a=x",
+            // a traversal or a second segment names no artifact, never the first one's
+            "notes/artifacts/foo/../bar/", "notes/artifacts/foo//index.html", "notes/artifacts/foo/../../docs/secret.md",
+            "/i/tundra/artifacts?a=foo%2F..%2Fbar", "/i/tundra/artifacts?a=foo/bar",
+            "/i/tundra?doc=notes/artifacts/legit/../../docs/secret.md",
+        ] {
+            #expect(ChatLink.document(try #require(URL(string: link)), instance: "tundra") == nil, "\(link)")
+        }
+    }
+
+    @Test func aDocumentsRelativeLinkOpensTheDocumentItNames() throws {
+        for (link, from, target) in [
+            ("../../meetings/team-sync-2026-12-14.md", "personal/home/x.md", "meetings/team-sync-2026-12-14.md"),
+            ("../home/expenses-2026-11-30.md", "personal/insurance/x.md", "personal/home/expenses-2026-11-30.md"),
+            ("b.md", "meetings/a.md", "meetings/b.md"),
+            ("./b.md", "a.md", "b.md"),
+            ("notes/docs/c.md", "meetings/a.md", "c.md"),
+            ("notes/artifacts/portfolio/", "a.md", "notes/artifacts/portfolio/"),
+        ] {
+            #expect(ChatLink.document(try #require(URL(string: link)), from: from) == target, "\(link)")
+        }
+        for (link, from) in [("../../x.md", "a.md"), ("../b.md", "a.md"), ("/b.md", "a.md"), ("b.txt", "a.md"),
+                             ("notes/journal.md", "a.md")] {
+            #expect(ChatLink.document(try #require(URL(string: link)), from: from) == nil, "\(link)")
+        }
+        // In a chat there is no document to resolve against
+        #expect(ChatLink.document(try #require(URL(string: "b.md"))) == nil)
+        #expect(ChatLink.isLink(try #require(URL(string: "../b.md")), inDocument: true))
+        #expect(!ChatLink.isLink(try #require(URL(string: "../b.md"))))
+        #expect(ChatLink.isLink(try #require(URL(string: "/i/tundra/artifacts?a=x"))))
+    }
+
     @Test func onlyWebLinkSchemesOpenOutsideTheChat() throws {
-        for link in ["https://example.com", "http://example.com", "mailto:operator@example.com", "HTTPS://example.com"] {
+        for link in ["https://example.com", "http://example.com", "mailto:operator@example.com", "HTTPS://example.com",
+                     "tel:+390597160652"] {
             #expect(ChatLink.opensOutside(try #require(URL(string: link))))
         }
         for link in ["notes/docs/a.md", "file:///x", "javascript:alert(1)"] {

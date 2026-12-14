@@ -59,6 +59,7 @@ struct DocumentDetailView: View {
     @State private var poppedOut = false
     @State private var popoutReply: String?
     @State private var popoutDeleted = false
+    @State private var popoutOpen: String?
     #endif
 
     /// A Mac window of its own also says whose document it is.
@@ -108,10 +109,14 @@ struct DocumentDetailView: View {
                        hasQuotes: actions.hasQuotes, reply: { popoutReply = $0 }, deleted: {
             docs.close()
             popoutDeleted = true
-        })
+        }, openDocument: { popoutOpen = $0 })
     }
 
     private func popoutDismissed() {
+        if let open = popoutOpen {
+            popoutOpen = nil
+            actions.openDocument(open)
+        }
         if let text = popoutReply {
             popoutReply = nil
             actions.reply(text)
@@ -123,17 +128,22 @@ struct DocumentDetailView: View {
     }
     #endif
 
+    /// The pop out's page: the editor in its mode.
+    private func surface(_ doc: DocumentDetail, bridge: EditorBridge) -> some View {
+        DocumentSurface(path: path, doc: doc, mode: $mode, archived: actions.archived, bridge: bridge,
+                        editMarkdown: { text in
+                            markdownDraft = text
+                            mode = .view
+                            editing = true
+                        },
+                        comment: { composing = CommentDraft(anchor: $0) },
+                        opened: opened, openDocument: actions.openDocument)
+    }
+
     var body: some View {
         HStack(spacing: 0) {
         if popout, let doc, let bridge {
-            DocumentSurface(path: path, doc: doc, mode: $mode, archived: actions.archived, bridge: bridge,
-                            editMarkdown: { text in
-                                markdownDraft = text
-                                mode = .view
-                                editing = true
-                            },
-                            comment: { composing = CommentDraft(anchor: $0) },
-                            opened: opened)
+            surface(doc, bridge: bridge)
         } else {
         ScrollViewReader { proxy in
             ScrollView {
@@ -145,7 +155,7 @@ struct DocumentDetailView: View {
                         suggestionSummary(doc, proxy: proxy)
                         DocumentMarkdown(doc: doc, actions: actions,
                                          comment: actions.archived ? nil : { composing = CommentDraft(anchor: $0) },
-                                         opens: opened, reveal: revealing)
+                                         opens: opened, reveal: revealing, instance: docs.instance)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if !showsSidebar { threads(doc) }
                     } else if let error = docs.error {

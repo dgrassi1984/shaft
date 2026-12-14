@@ -13,6 +13,8 @@ struct DocumentMarkdown: View {
     var opens: ([String]) -> Void
     /// A passage to scroll to (the Mac's; on iOS the sidebar's cards open their threads instead).
     var reveal: DocumentReveal?
+    /// The instance whose document this is: a link to another instance's web page is not opened as this one's.
+    var instance: String? = nil
     @State private var marked: (sha: String, source: String)?
     #if os(macOS)
     @State private var problem: String?
@@ -57,7 +59,7 @@ struct DocumentMarkdown: View {
                         }
                     }
                 },
-                opens: opens, reveal: reveal))
+                opens: opens, reveal: reveal, path: doc.path, instance: instance))
             if let problem {
                 Text(problem).font(.footnote).foregroundStyle(Color.warning)
             }
@@ -71,9 +73,16 @@ struct DocumentMarkdown: View {
         #else
         MarkdownText(source: source, theme: .document)
             .environment(\.openURL, OpenURLAction { url in
-                guard let threads = CommentHighlight.threads(in: url) else { return .systemAction }
-                opens(threads)
-                return .handled
+                if let threads = CommentHighlight.threads(in: url) {
+                    opens(threads)
+                    return .handled
+                }
+                // Another document or an artifact opens in the app, as a chat's link does; a relative path from here
+                if let path = ChatLink.document(url, instance: instance, from: doc.path) {
+                    actions.openDocument(path)
+                    return .handled
+                }
+                return ChatLink.opensOutside(url) ? .systemAction : .discarded
             })
         #endif
     }

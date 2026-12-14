@@ -35,6 +35,10 @@ struct MessageDocument {
     /// A thread whose passage to scroll into view (the pop out's comments sidebar asks), with a count so the same one
     /// can be asked again.
     var reveal: DocumentReveal?
+    /// The document's path in notes/docs/, against which its relative links resolve.
+    var path: String? = nil
+    /// The instance whose document it is.
+    var instance: String? = nil
 }
 
 struct MessageTextView: NSViewRepresentable {
@@ -133,7 +137,8 @@ struct MessageTextView: NSViewRepresentable {
                 document.opens(threads)
                 return true
             }
-            if let path = ChatLink.document(url) {
+            if let path = ChatLink.document(url, instance: document != nil ? document?.instance : screen?.instance,
+                                            from: document?.path) {
                 if let document { document.actions.openDocument(path) }
                 else { screen?.openDocument(path) }
                 return true
