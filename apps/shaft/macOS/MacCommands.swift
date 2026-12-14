@@ -36,6 +36,10 @@ struct MacCommands: Commands {
             Button(String(localized: "Print…", table: "Deck")) { artifact.current?.deck.print() }
                 .keyboardShortcut("p")
                 .disabled(artifact.current?.printable != true)
+            Button(String(localized: "Download PDF…", table: "Deck")) {
+                if let shown = artifact.current { shown.deck.downloadPDF(shown.saver) }
+            }
+            .disabled(artifact.current?.printable != true)
         }
         CommandMenu("Chat") {
             Button("Stop the Reply") { if let chat = screen?.chat { Task { await chat.stopReply() } } }
@@ -201,11 +205,12 @@ final class ArtifactMenu: ObservableObject {
     struct Shown: Equatable {
         let deck: DeckHost
         let printable: Bool
+        let saver: DocumentSaver
         let page: ArtifactZoom.Page?
         let zoom: Double
 
         static func == (a: Self, b: Self) -> Bool {
-            a.deck === b.deck && a.printable == b.printable && a.page == b.page && a.zoom == b.zoom
+            a.deck === b.deck && a.printable == b.printable && a.saver === b.saver && a.page == b.page && a.zoom == b.zoom
         }
     }
 
@@ -261,8 +266,8 @@ private struct MenuArtifact: ViewModifier {
 }
 
 extension View {
-    func menuArtifact(_ deck: DeckHost, printable: Bool, zoom page: ArtifactZoom.Page?) -> some View {
-        modifier(MenuArtifact(shown: .init(deck: deck, printable: printable, page: page,
+    func menuArtifact(_ deck: DeckHost, printable: Bool, saver: DocumentSaver, zoom page: ArtifactZoom.Page?) -> some View {
+        modifier(MenuArtifact(shown: .init(deck: deck, printable: printable, saver: saver, page: page,
                                            zoom: page.map(ArtifactZoom.shared.factor) ?? 1)))
     }
 }

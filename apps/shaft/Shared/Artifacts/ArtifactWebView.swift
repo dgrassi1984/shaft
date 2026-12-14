@@ -459,6 +459,16 @@ struct ArtifactWebView {
         }
 
         func printArtifact() async throws {
+            _ = try await printArtifact(toPDF: false)
+        }
+
+        /// Download PDF: the pages Print… would print (a deck: its slides), as a PDF file, with no print panel.
+        func artifactPDF() async throws -> DeckExport {
+            guard let file = try await printArtifact(toPDF: true) else { throw ArtifactPrintError.failed }
+            return file
+        }
+
+        private func printArtifact(toPDF: Bool) async throws -> DeckExport? {
             guard !Self.printInProgress, Self.activeExports == 0 else { throw ArtifactPrintError.busy }
             guard let view = webView, let host, view.window != nil,
                   host.deckHost?.printer === self, host.deckHost?.canPrint == true,
@@ -487,6 +497,18 @@ struct ArtifactWebView {
                   deckEnabled || self.host?.page.version == host.page.version else {
                 throw ArtifactPrintError.unavailable
             }
+            if toPDF {
+                let name = DeckExport.filename(title.isEmpty ? host.page.slug : title, extension: "pdf")
+                if let data { return DeckExport(name: name, data: data, google: false) }
+                // The page is printed to a file, as Print… with a saving destination does, then read back.
+                let file = FileManager.default.temporaryDirectory.appending(path: "shaft-artifact-\(UUID()).pdf")
+                defer { try? FileManager.default.removeItem(at: file) }
+                try await printContent(in: view, data: nil, title: title, destination: file)
+                guard let pdf = try? Data(contentsOf: file), PDFDocument(data: pdf)?.pageCount ?? 0 > 0 else {
+                    throw ArtifactPrintError.failed
+                }
+                return DeckExport(name: name, data: pdf, google: false)
+            }
             var destination: URL?
             #if DEBUG
             if let folder = ProcessInfo.processInfo.environment["SHAFT_DEV_SAVE_DIR"] {
@@ -495,6 +517,7 @@ struct ArtifactWebView {
             }
             #endif
             try await printContent(in: view, data: data, title: title, destination: destination)
+            return nil
         }
 
         #if os(macOS)

@@ -702,6 +702,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   prints the current view, including its filters. A separate sandboxed frame opens the print dialog and blocks
   scripts in the snapshot.
   The live page keeps its original sandbox. Decks use their PDF export.
+  On the web, choose **Save as PDF** in the print window opened by **Download PDF**, while the native apps write the PDF directly.
   **Download** saves the assembled artifact as an HTML file with its content security
   policy. The Mac app's Open in New Window opens an
   ordinary window per artifact, which enters and leaves full screen from its toolbar button, the green button or

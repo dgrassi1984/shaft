@@ -272,6 +272,7 @@ private struct ArtifactDetail: View {
     /// What is selected in the page now (its script reports it): Comment on the selection.
     @State private var selection: CommentAnchor?
     @State private var deck = DeckHost()
+    @State private var saver = DocumentSaver()
     @State private var deleteTarget: ArtifactDeleteTarget?
     #if os(iOS)
     @State private var presenting = false
@@ -297,6 +298,7 @@ private struct ArtifactDetail: View {
     private func actions(_ title: String) -> some View {
         Menu {
             ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
+            ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == slug, saver: saver)
             if let page = artifacts.zoomPage(slug) {
                 Divider()
                 ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page))
@@ -330,6 +332,7 @@ private struct ArtifactDetail: View {
             .navigationTitle(title)
             .confirmDeckExit(deck)
             .artifactPrintAlert(deck)
+            .documentSaver(saver)
             .confirmArtifactDeletion($deleteTarget, instance: artifacts.instance, delete: confirmDelete)
             .onAppear { screen.panelDeck = deck }
             .onDisappear {
@@ -337,7 +340,8 @@ private struct ArtifactDetail: View {
                 deck.finishLeaving(discard: false)
             }
             #if os(macOS)
-            .menuArtifact(deck, printable: artifacts.open?.slug == slug && deck.canPrint, zoom: artifacts.zoomPage(slug))
+            .menuArtifact(deck, printable: artifacts.open?.slug == slug && deck.canPrint, saver: saver,
+                          zoom: artifacts.zoomPage(slug))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .toolbar {
                 InspectorHeader(title: title, width: pageWidth, buttons: store.pinsSupported ? 2 : 1,
@@ -430,6 +434,7 @@ private struct ArtifactPopout: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
+                        ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == slug, saver: saver)
                         ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
                         if let page = artifacts.zoomPage(slug) {
                             Divider()

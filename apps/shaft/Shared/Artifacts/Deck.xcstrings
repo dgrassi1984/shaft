@@ -61,6 +61,16 @@
         }
       }
     },
+    "Could not make the PDF: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile creare il PDF: %@"
+          }
+        }
+      }
+    },
     "Could not open this deck version.": {
       "localizations": {
         "it": {
@@ -137,6 +147,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fine"
+          }
+        }
+      }
+    },
+    "Download PDF…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scarica PDF…"
           }
         }
       }
