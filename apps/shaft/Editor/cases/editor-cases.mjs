@@ -281,3 +281,298 @@ test('the standalone bridge loads UTF-8 exactly, sets zoom and responds to save 
     assert.equal(messages.at(-1).type, 'error');
   } finally { native.window.close(); }
 });
+
+test('mode picker switches editability, formatting controls, and task checkboxes', () => edit('- [ ] Task', (editor, view) => {
+  const toolbar = container.querySelector('.shaft-editor-toolbar');
+  const picker = container.querySelector('select[aria-label="Mode"]');
+  assert.equal(picker.value, 'view');
+  assert.equal(view.editable, false);
+  assert.equal(toolbar.hidden, true);
+  picker.value = 'suggest';
+  picker.dispatchEvent(new Event('change'));
+  assert.equal(view.editable, true);
+  assert.equal(toolbar.hidden, false);
+  assert.equal(container.querySelector('.milkdown-task-checkbox').disabled, false);
+  editor.setMode('view');
+  assert.equal(container.querySelector('.milkdown-task-checkbox').disabled, true);
+  editor.setMode('edit');
+  assert.equal(view.editable, true);
+  assert.equal(picker.value, 'edit');
+}, { readOnly: true, modePicker: true }));
+
+test('comment highlights choose the passage by context, report overlapping IDs, and preserve Markdown', () => {
+  const markdown = 'Before **target**.\n\nHere _target_ again.';
+  const clicks = [];
+  return edit(markdown, editor => {
+    editor.setAnnotations({ threads: [
+      { id: 'one', exact: 'target', prefix: 'Here ', suffix: ' again.' },
+      { id: 'two', exact: 'target again', prefix: 'Here ' },
+      { id: 'missing', exact: 'absent' },
+    ] });
+    assert.equal(container.querySelector('strong .shaft-thread'), null);
+    const highlight = container.querySelector('em .shaft-thread, .shaft-thread em').closest('.shaft-thread');
+    highlight.click();
+    assert.deepEqual(clicks, [['one', 'two']]);
+    let revealed = false;
+    highlight.scrollIntoView = () => { revealed = true; };
+    editor.reveal('one');
+    assert.equal(revealed, true);
+    assert.equal(output(editor), markdown);
+  }, { mode: 'view', onThreads: ids => clicks.push(ids) });
+});
+
+test('inline suggestion widgets follow the text and dispatch both decisions', () => {
+  const markdown = 'A _quiet_ day and a **quiet** evening.';
+  const decisions = [];
+  return edit(markdown, editor => {
+    editor.setAnnotations({ suggestions: [
+      { id: 'p-one:0', old: '**quiet**', new: '[loud](example.md)', applies: true, by: 'example' },
+      { id: 'missing', old: 'gone', new: 'skip', applies: true },
+      { id: 'stale', old: '_quiet_', new: 'skip', applies: false },
+    ] });
+    assert.equal(container.querySelector('em .shaft-deleted, .shaft-deleted em'), null);
+    const strike = container.querySelector('strong .shaft-deleted, .shaft-deleted strong');
+    assert.equal(strike.textContent, 'quiet');
+    const widget = container.querySelector('.shaft-suggestion');
+    assert.equal(widget.contentEditable, 'false');
+    assert.equal(widget.querySelector('ins').textContent, 'loud');
+    widget.querySelector('[title="Accept"]').click();
+    widget.querySelector('[title="Reject"]').click();
+    assert.deepEqual(decisions, [['p-one:0', 'accept'], ['p-one:0', 'reject']]);
+    editor.setMode('edit');
+    assert.equal(container.querySelectorAll('.shaft-suggestion').length, 1);
+    assert.equal(output(editor), markdown);
+  }, { mode: 'view', onDecide: (...args) => decisions.push(args) });
+});
+
+test('a block suggestion strikes and inserts only the replaced word', () => {
+  const markdown = 'The **quiet** cat sleeps.';
+  return edit(markdown, editor => {
+    editor.setAnnotations({ suggestions: [
+      { id: 'one', old: markdown, new: 'The **loud** cat sleeps.', applies: true },
+    ] });
+    assert.deepEqual([...container.querySelectorAll('.shaft-deleted')].map(node => node.textContent), ['quiet']);
+    const inserted = [...container.querySelectorAll('.shaft-suggestion ins')];
+    assert.deepEqual(inserted.map(node => node.textContent), ['loud']);
+    assert.equal(inserted[0].parentElement.contentEditable, 'false');
+    assert.deepEqual([...container.querySelectorAll('.shaft-suggestion button')].map(node => node.textContent), ['✓', '✗']);
+    assert.equal(container.querySelector('.ProseMirror p').textContent, 'The quietloud✓✗ cat sleeps.');
+    assert.equal(output(editor), markdown);
+  });
+});
+
+test('a pure insertion leaves all document text unstruck', () => {
+  const markdown = 'The cat sleeps.';
+  return edit(markdown, editor => {
+    editor.setAnnotations({ suggestions: [
+      { id: 'one', old: markdown, new: 'The small cat sleeps.', applies: true },
+    ] });
+    assert.equal(container.querySelector('.shaft-deleted'), null);
+    assert.deepEqual([...container.querySelectorAll('.shaft-suggestion ins')].map(node => node.textContent), ['small ']);
+    assert.equal(container.querySelector('.ProseMirror p').textContent, 'The small ✓✗cat sleeps.');
+    assert.equal(output(editor), markdown);
+  });
+});
+
+test('a pure deletion shows the removed text and controls without an insertion', () => {
+  const markdown = 'The small cat sleeps.';
+  return edit(markdown, editor => {
+    editor.setAnnotations({ suggestions: [
+      { id: 'one', old: markdown, new: 'The cat sleeps.', applies: true },
+    ] });
+    assert.deepEqual([...container.querySelectorAll('.shaft-deleted')].map(node => node.textContent), ['small ']);
+    assert.equal(container.querySelector('.shaft-suggestion ins'), null);
+    assert.equal(container.querySelector('.ProseMirror p').textContent, 'The small ✓✗cat sleeps.');
+    assert.equal(output(editor), markdown);
+  });
+});
+
+test('separated changes share one pair of controls at the last change', () => {
+  const markdown = 'A quiet cat naps nearby.';
+  return edit(markdown, editor => {
+    editor.setAnnotations({ suggestions: [
+      { id: 'one', old: markdown, new: 'A loud cat sleeps nearby.', applies: true },
+    ] });
+    assert.deepEqual([...container.querySelectorAll('.shaft-deleted')].map(node => node.textContent), ['quiet', 'naps']);
+    assert.deepEqual([...container.querySelectorAll('.shaft-suggestion ins')].map(node => node.textContent), ['loud', 'sleeps']);
+    assert.equal(container.querySelector('.ProseMirror p').textContent, 'A quietloud cat napssleeps✓✗ nearby.');
+    assert.equal(output(editor), markdown);
+  });
+});
+
+test('a suggestion located by blocks keeps the whole-range preview', () => {
+  const markdown = 'The quiet cat.\n\nIt sleeps.';
+  return edit(markdown, editor => {
+    editor.setAnnotations({ suggestions: [
+      { id: 'one', old: markdown, new: 'The loud cat.\n\nIt sleeps.', applies: true },
+    ] });
+    assert.deepEqual([...container.querySelectorAll('p.shaft-deleted')].map(node => node.textContent),
+      ['The quiet cat.', 'It sleeps.']);
+    const widget = container.querySelector('.shaft-suggestion');
+    assert.equal(widget.previousElementSibling.textContent, 'It sleeps.');
+    assert.equal(widget.querySelector('ins').textContent, 'The loud cat.\nIt sleeps.');
+    assert.deepEqual([...widget.querySelectorAll('button')].map(node => node.textContent), ['✓', '✗']);
+    assert.equal(output(editor), markdown);
+  });
+});
+
+test('a change across an unmappable list separator keeps the whole-range preview', () => {
+  const markdown = '- quiet\n- cat';
+  return edit(markdown, editor => {
+    editor.setAnnotations({ suggestions: [
+      { id: 'one', old: markdown, new: '- quiet cat', applies: true },
+    ] });
+    assert.deepEqual([...container.querySelectorAll('.shaft-deleted')].map(node => node.textContent), ['quiet', 'cat']);
+    assert.equal(container.querySelector('.shaft-suggestion ins').textContent, 'quiet cat');
+    assert.equal(container.querySelectorAll('.shaft-suggestion button').length, 2);
+    assert.equal(output(editor), markdown);
+  });
+});
+
+function patches(editor, markdown) {
+  const result = editor.getSuggestions();
+  assert.equal(result.ok, true, result.error);
+  let patched = markdown;
+  for (const { old, new: replacement } of result.suggestions.toReversed()) {
+    assert.equal(markdown.indexOf(old), markdown.lastIndexOf(old), old);
+    patched = patched.replace(old, () => replacement);
+  }
+  assert.equal(patched, output(editor));
+  return result.suggestions;
+}
+
+test('Suggest tracks a paragraph edit and discard restores original bytes', () => edit(source, (editor, view) => {
+  assert.deepEqual(editor.getSuggestions(), { ok: true, suggestions: [] });
+  view.dispatch(view.state.tr.insertText('New ', position(view, 'Target')));
+  const [change] = patches(editor, source);
+  assert.equal(change.old, paragraph);
+  assert.equal(change.new, 'New ' + paragraph);
+  assert.equal(change.anchor.exact, 'Target word here.');
+  assert.equal(container.querySelector('p.shaft-changed').textContent, 'New Target word here.');
+  assert.equal(container.querySelector('.shaft-original').textContent, 'Target word here.');
+  editor.discardChanges();
+  assert.equal(output(editor), source);
+  assert.deepEqual(editor.getSuggestions(), { ok: true, suggestions: [] });
+  assert.equal(container.querySelector('.shaft-original'), null);
+}, { mode: 'suggest' }));
+
+test('Suggest tracks deletion of a paragraph including its separator', () => edit(source, (editor, view) => {
+  const start = view.state.doc.child(0).nodeSize;
+  view.dispatch(view.state.tr.delete(start, start + view.state.doc.child(1).nodeSize));
+  const [change] = patches(editor, source);
+  assert.equal(change.old, paragraph + '\n\n');
+  assert.equal(change.new, '');
+  assert.equal(container.querySelector('.shaft-original').textContent, 'Target word here.');
+}, { mode: 'suggest' }));
+
+test('Suggest attaches an inserted block to the previous block', () => edit(source, (editor, view) => {
+  const at = view.state.doc.child(0).nodeSize + view.state.doc.child(1).nodeSize;
+  view.dispatch(view.state.tr.insert(at, view.state.schema.nodes.paragraph.create(null, view.state.schema.text('New block.'))));
+  const [change] = patches(editor, source);
+  assert.equal(change.old, paragraph);
+  assert.equal(change.new, paragraph + '\n\nNew block.');
+  assert.equal(container.querySelector('p.shaft-changed').textContent, 'New block.');
+}, { mode: 'suggest' }));
+
+test('Suggest expands repeated passages and groups consecutive changes separately from later ones', () => {
+  const markdown = 'Repeat.\n\nKeep this.\n\nRepeat.\n\nAlso keep.\n\nStill keep.\n\nAnother edit.';
+  return edit(markdown, (editor, view) => {
+    const at = position(view, 'Repeat.'), last = position(view, 'Another edit.');
+    view.dispatch(view.state.tr.insertText('Last ', last).insertText('Second ', at));
+    const changes = patches(editor, markdown);
+    assert.equal(changes.length, 2);
+    assert.equal(changes[0].old, 'Repeat.\n\nAlso keep.');
+    assert.equal(changes[1].old, 'Another edit.');
+  }, { mode: 'suggest' });
+});
+
+test('Suggest groups consecutive changed paragraphs and refuses an insertion into an empty file', async () => {
+  const markdown = 'First.\n\nSecond.\n\nThird.';
+  await edit(markdown, (editor, view) => {
+    view.dispatch(view.state.tr.insertText('New ', position(view, 'Second')).insertText('New ', position(view, 'First')));
+    const changes = patches(editor, markdown);
+    assert.deepEqual(changes.map(change => change.old), ['First.\n\nSecond.']);
+  }, { mode: 'suggest' });
+  await edit('', (editor, view) => {
+    view.dispatch(view.state.tr.insertText('New text'));
+    assert.match(editor.getSuggestions().error, /unique passage/);
+  }, { mode: 'suggest' });
+});
+
+test('the bridge receives modes and annotations and posts decisions, selections and suggestions', async () => {
+  const native = new JSDOM('<main data-shaft-native-editor></main>', { runScripts: 'outside-only', pretendToBeVisual: true });
+  const messages = [];
+  const { window } = native;
+  window.TextDecoder = TextDecoder;
+  window.Range.prototype.getBoundingClientRect = () => new window.DOMRect();
+  window.Range.prototype.getClientRects = () => [];
+  window.webkit = { messageHandlers: { shaftEditor: { postMessage: m => messages.push(JSON.parse(JSON.stringify(m))) } } };
+  runInContext(bundle, native.getInternalVMContext());
+  const bridge = window.ShaftEditorHost;
+  const encode = text => Buffer.from(text).toString('base64');
+  try {
+    await bridge.load(encode('Before _café_ after.'), 1, 'view');
+    const editor = window.document.querySelector('.ProseMirror');
+    assert.equal(editor.getAttribute('contenteditable'), 'false');
+    assert.equal(window.document.querySelector('[aria-label="Mode"]'), null);
+    bridge.setAnnotations(encode(JSON.stringify({
+      threads: [{ id: 'c1', exact: 'café' }],
+      suggestions: [{ id: 'p-one:0', old: 'Before', new: 'Après', applies: true }],
+    })));
+    window.document.querySelector('.shaft-thread').click();
+    assert.deepEqual(messages.at(-1), { type: 'threads', ids: ['c1'] });
+    window.document.querySelector('[title="Accept"]').click();
+    assert.deepEqual(messages.at(-1), { type: 'decide', id: 'p-one:0', action: 'accept' });
+    const word = editor.querySelector('.shaft-thread').textContent === 'café'
+      ? window.document.createTreeWalker(editor.querySelector('.shaft-thread'), window.NodeFilter.SHOW_TEXT).nextNode()
+      : null;
+    assert.ok(word);
+    window.getSelection().setBaseAndExtent(word, 0, word, 4);
+    window.document.dispatchEvent(new window.Event('selectionchange'));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual(messages.at(-1), {
+      type: 'selection', anchor: { exact: 'café', prefix: 'Before ', suffix: ' after.' },
+    });
+    window.getSelection().collapse(word, 4);
+    window.document.dispatchEvent(new window.Event('selectionchange'));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual(messages.at(-1), { type: 'selection', anchor: null });
+    bridge.setMode('suggest');
+    assert.equal(editor.getAttribute('contenteditable'), 'true');
+    bridge.suggestions();
+    assert.deepEqual(messages.at(-1), { type: 'suggestions', ok: true, suggestions: [] });
+    bridge.discard();
+  } finally { window.close(); }
+});
+
+test('Suggest applies first and last block deletions and attaches a leading insertion', async () => {
+  const markdown = 'First.\r\n\r\nSecond.\n\nLast.\n';
+  for (const index of [0, 2]) {
+    await edit(markdown, (editor, view) => {
+      let at = 0;
+      for (let i = 0; i < index; i++) at += view.state.doc.child(i).nodeSize;
+      view.dispatch(view.state.tr.delete(at, at + view.state.doc.child(index).nodeSize));
+      const [change] = patches(editor, markdown);
+      const start = markdown.indexOf(change.old);
+      const end = start + change.old.length;
+      assert.ok(change.new || markdown[end] !== '\n' || (start > 0 && markdown[start - 1] !== '\n'));
+    }, { mode: 'suggest' });
+  }
+  await edit(markdown, (editor, view) => {
+    view.dispatch(view.state.tr.insert(0, view.state.schema.nodes.paragraph.create(null, view.state.schema.text('New block.'))));
+    const [change] = patches(editor, markdown);
+    assert.equal(change.old, 'First.');
+    assert.equal(change.new, 'New block.\r\n\r\nFirst.');
+  }, { mode: 'suggest' });
+});
+
+test('Suggest extends a duplicate insertion past the identical text already in the file', () => {
+  const markdown = 'First.\n\nSecond.';
+  return edit(markdown, (editor, view) => {
+    const at = view.state.doc.child(0).nodeSize;
+    view.dispatch(view.state.tr.insert(at, view.state.schema.nodes.paragraph.create(null, view.state.schema.text('Second.'))));
+    const [change] = patches(editor, markdown);
+    assert.equal(change.old, markdown);
+    assert.equal(change.new, 'First.\n\nSecond.\n\nSecond.');
+  }, { mode: 'suggest' });
+});

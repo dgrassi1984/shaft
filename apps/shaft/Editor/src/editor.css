@@ -89,3 +89,21 @@
 .shaft-editor-toolbar button[data-command="italic"] { font-style: italic; }
 .shaft-editor-toolbar button[data-command="strike"] { text-decoration: line-through; }
 .shaft-editor-toolbar button { min-width: 2em; }
+
+.shaft-editor-toolbar[hidden] { display: none; }
+.shaft-editor-mode { margin: .5em; font: inherit; font-size: .85em; }
+.shaft-thread { background: color-mix(in srgb, #f3b52c 30%, transparent); cursor: pointer; }
+.shaft-editor .shaft-deleted, .shaft-editor .shaft-original {
+  color: light-dark(#a22630, #ff9a9f);
+  text-decoration: line-through;
+}
+.shaft-editor .shaft-changed {
+  box-shadow: -.2em 0 light-dark(#237047, #7bdca2);
+  background: color-mix(in srgb, #46a769 13%, transparent);
+}
+.shaft-editor .shaft-original { display: block; }
+.shaft-suggestion ins {
+  color: light-dark(#17613c, #91e2ae);
+  text-decoration: underline;
+}
+.shaft-suggestion button { font: inherit; font-size: .8em; margin-inline-start: .25em; }

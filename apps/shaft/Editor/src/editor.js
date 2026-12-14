@@ -13,6 +13,7 @@ import {
 import { history, redoCommand, undoCommand } from '@milkdown/kit/plugin/history';
 import { callCommand, getMarkdown as serialize, $prose } from '@milkdown/kit/utils';
 import { Plugin } from '@milkdown/kit/prose/state';
+import { decorations, selectionAnchor, trackedSuggestions } from './annotations.js';
 
 // What a button shows: a glyph, its name in the tooltip and to VoiceOver.
 const glyphs = {
@@ -93,7 +94,7 @@ function preservesInterior(editor, original, loaded, current, output, span) {
     original.detached.every((block, i) => text(original.source, block) === text(output, source.detached[i]));
 }
 
-function toolbar(parent, exec, readOnly) {
+function toolbar(parent, exec) {
   const bar = document.createElement('div');
   bar.className = 'shaft-editor-toolbar';
   bar.setAttribute('role', 'group');
@@ -107,7 +108,6 @@ function toolbar(parent, exec, readOnly) {
       button.dataset.command = name;
       button.title = shortcut ? `${label} (${shortcut})` : label;
       button.setAttribute('aria-label', label);
-      button.disabled = readOnly;
       button.addEventListener('mousedown', event => event.preventDefault());
       button.addEventListener('click', () => exec(name));
       group.append(button);
@@ -115,19 +115,34 @@ function toolbar(parent, exec, readOnly) {
     bar.append(group);
   }
   parent.append(bar);
+  return bar;
 }
 
-export async function create(container, { markdown, onChange, readOnly = false }) {
+export async function create(container, {
+  markdown, onChange, readOnly = false, mode = 'edit', modePicker = false,
+  threads, suggestions, onThreads, onDecide, onSelection,
+}) {
+  mode = readOnly ? 'view' : mode;
+  let annotations = { threads, suggestions };
   const frontMatter = markdown.match(/^---[ \t]*\r?\n(?:[^\n]*\n)*?---[ \t]*(?:\r?\n|$)/)?.[0] ?? '';
   const body = markdown.slice(frontMatter.length);
   const root = document.createElement('div');
   root.className = 'shaft-editor';
   const content = document.createElement('div');
-  let notify;
+  let notify, draw;
+  const pickThreads = event => {
+    const target = event.target.closest?.('[data-shaft-threads]');
+    if (target) onThreads?.(JSON.parse(target.dataset.shaftThreads));
+  };
+  content.addEventListener('click', pickThreads);
   const changes = $prose(() => new Plugin({
+    props: { decorations: state => draw?.(state.doc) },
     view: () => ({
       update(view, previous) {
         if (view.state.doc !== previous.doc) notify?.();
+        if (!view.state.selection.eq(previous.selection)) {
+          onSelection?.(selectionAnchor(view.state.doc, view.state.selection));
+        }
       },
     }),
   }));
@@ -135,10 +150,25 @@ export async function create(container, { markdown, onChange, readOnly = false }
     ctx.set(rootCtx, content);
     ctx.set(defaultValueCtx, body);
     ctx.set(preserveSourceCtx, true);
-    ctx.set(editorViewOptionsCtx, { editable: () => !readOnly, attributes: { 'aria-label': 'Document' } });
+    ctx.set(editorViewOptionsCtx, { editable: () => mode !== 'view', attributes: { 'aria-label': 'Document' } });
   }).use(commonmark).use(gfm).use(history).use(taskCheckboxPlugin).use(changes);
 
-  toolbar(root, exec, readOnly);
+  const picker = modePicker ? document.createElement('select') : null;
+  if (picker) {
+    picker.className = 'shaft-editor-mode';
+    picker.setAttribute('aria-label', 'Mode');
+    for (const label of ['View', 'Edit', 'Suggest']) {
+      const option = document.createElement('option');
+      option.value = label.toLowerCase();
+      option.textContent = label;
+      picker.append(option);
+    }
+    picker.addEventListener('change', () => setMode(picker.value));
+    root.append(picker);
+  }
+  const bar = toolbar(root, exec);
+  bar.hidden = mode === 'view';
+  if (picker) picker.value = mode;
   root.append(content);
   container.append(root);
   try {
@@ -152,6 +182,16 @@ export async function create(container, { markdown, onChange, readOnly = false }
   const loaded = view.state.doc;
   const original = markdownSourceKey.getState(view.state)?.current;
   const lossless = original?.blocks != null;
+  const parse = editor.action(ctx => ctx.get(sourceParserCtx));
+  let drawnDoc, marks;
+  draw = doc => {
+    if (doc !== drawnDoc) {
+      marks = decorations(doc, loaded, original, annotations, mode, parse, onDecide);
+      drawnDoc = doc;
+    }
+    return marks;
+  };
+  view.updateState(view.state);
   let cachedDoc, cachedSource, result;
   function getMarkdown() {
     const doc = view.state.doc;
@@ -184,7 +224,7 @@ export async function create(container, { markdown, onChange, readOnly = false }
 
   function exec(name) {
     const entry = byName.get(name);
-    if (!entry || readOnly) return false;
+    if (!entry || mode === 'view') return false;
     const [, , command, argument] = entry;
     let payload = argument;
     if (name === 'link') {
@@ -197,10 +237,46 @@ export async function create(container, { markdown, onChange, readOnly = false }
     return editor.action(callCommand(command.key, payload));
   }
 
+  function setMode(next) {
+    if (!['view', 'edit', 'suggest'].includes(next) || mode === next) return;
+    mode = next;
+    bar.hidden = mode === 'view';
+    if (picker) picker.value = mode;
+    drawnDoc = undefined;
+    view.updateState(view.state);
+  }
+
   notify = () => onChange?.(isDirty());
   return {
     lossless, isDirty, getMarkdown, exec,
     focus: () => view.focus(),
+    setMode,
+    setAnnotations(next) {
+      annotations = next;
+      drawnDoc = undefined;
+      view.updateState(view.state);
+    },
+    reveal(id) {
+      const passages = [...content.querySelectorAll('[data-shaft-threads]')]
+        .filter(element => JSON.parse(element.dataset.shaftThreads).includes(id));
+      passages[0]?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      for (const passage of passages) {
+        passage.animate?.([{ backgroundColor: '#f5ad25' }, { backgroundColor: 'transparent' }], 850);
+      }
+    },
+    getSuggestions() {
+      try {
+        return trackedSuggestions(loaded, view.state.doc, original, getMarkdown(), markdown, frontMatter.length, parse);
+      } catch {
+        return { ok: false, error: 'These changes could not be matched to the original Markdown.' };
+      }
+    },
+    discardChanges() {
+      if (!loaded.eq(view.state.doc)) {
+        view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, loaded.content)
+          .setMeta('addToHistory', false));
+      }
+    },
     destroy() {
       notify = undefined;
       root.remove();
@@ -215,7 +291,9 @@ function nativeBridge(container) {
     if (handler) handler.postMessage(message);
     else console.log(message);
   };
-  let editor, generation = 0;
+  let editor, generation = 0, pendingMode, annotations;
+  const decode = base64 => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    .decode(Uint8Array.from(atob(base64), char => char.charCodeAt(0)));
   const report = error => post({ type: 'error', message: error.message || String(error) });
   function setZoom(zoom) {
     const value = Number(zoom);
@@ -228,27 +306,52 @@ function nativeBridge(container) {
     } catch (error) { report(error); }
   }
   window.ShaftEditorHost = {
-    async load(base64Utf8Markdown, zoom) {
+    async load(base64Utf8Markdown, zoom, mode) {
       const loading = ++generation;
+      pendingMode = mode;
+      annotations = undefined;
       const previous = editor;
       editor = undefined;
       try {
         await previous?.destroy();
         if (loading !== generation) return;
         setZoom(zoom);
-        const bytes = Uint8Array.from(atob(base64Utf8Markdown), char => char.charCodeAt(0));
-        const markdown = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+        const markdown = decode(base64Utf8Markdown);
         const mount = document.createElement('div');
-        const next = await create(mount, { markdown, onChange: dirty => post({ type: 'changed', dirty }) });
+        const next = await create(mount, {
+          markdown, mode: pendingMode,
+          onChange: dirty => post({ type: 'changed', dirty }),
+          onThreads: ids => post({ type: 'threads', ids }),
+          onDecide: (id, action) => post({ type: 'decide', id, action }),
+          onSelection: anchor => post({ type: 'selection', anchor }),
+        });
         if (loading !== generation) { await next.destroy(); return; }
         container.replaceChildren(mount);
         editor = next;
+        if (pendingMode) editor.setMode(pendingMode);
+        if (annotations) editor.setAnnotations(annotations);
         post({ type: 'loaded', lossless: editor.lossless });
       } catch (error) {
         if (loading === generation) report(error);
       }
     },
     setZoom,
+    setMode(mode) {
+      pendingMode = mode;
+      editor?.setMode(mode);
+    },
+    setAnnotations(base64Json) {
+      try {
+        annotations = JSON.parse(decode(base64Json));
+        editor?.setAnnotations(annotations);
+      } catch (error) { report(error); }
+    },
+    reveal: id => editor?.reveal(id),
+    suggestions() {
+      const result = editor?.getSuggestions() ?? { ok: false, error: 'The document is still loading.' };
+      post({ type: 'suggestions', ...result });
+    },
+    discard: () => editor?.discardChanges(),
     exec(name) {
       try { editor?.exec(name); } catch (error) { report(error); }
     },
