@@ -195,6 +195,10 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if op == "off":
             return _ran([verb, name, "off"])
         alias, what = form.get("alias", "").strip(), form.get("what", "").strip()
+        if verb == "mail" and op in ("watch", "unwatch"):   # the labels its mail watch tells it about (core.mail_watch)
+            if not alias or (op == "watch" and not what) or what == "*" or form.get("all"):
+                raise Refused("mail watch needs an account and a label it reads (unwatch without one: every label)")
+            return _ran([verb, name, op, alias, *([what] if what else [])])
         if verb == "mail":   # the whole mailbox is the ticked box (all=1), the reserved label "*" (supervisor/mail.ALL)
             if form.get("all", "") not in ("", "1") or what == "*":
                 raise Refused("mail: the whole mailbox is the ticked box, not a label")
@@ -753,11 +757,35 @@ def _scoped_access(n: str, kind: str, items: list[dict], account_field: Html) ->
     return _grant_list(rows) + grant
 
 
+def _mail_watch_access(n: str, alias: str, a: dict, account_field: Html) -> Html:
+    """The labels the mail watch tells it about on this account: every label it reads, or those chosen here."""
+    chosen = [w["label"] for w in a.get("mail_watch", []) if w["account"] == alias]
+    rows = [h('<li>{label} {b}</li>', label=label,
+              b=button("mail", "Stop watching", f"Stop telling {n} about new mail under {alias}/{label}?" + (
+                  f" It is the last one chosen: {n} will be told about every label it reads on {alias} again."
+                  if len(chosen) == 1 else ""),
+                       {"name": n, "op": "unwatch", "alias": alias, "what": label}, cls="small")) for label in chosen]
+    every = button("mail", "Watch every label", f"Tell {n} about new mail under every label it reads on {alias}?",
+                   {"name": n, "op": "unwatch", "alias": alias}, cls="small") if chosen else Html("")
+    add = h('<form class="act" data-post="/action/mail"{a}><input type="hidden" name="name" value="{n}">'
+            '<input type="hidden" name="op" value="watch">{account}<input name="what" placeholder="label" '
+            'aria-label="label to watch" required><button type="submit" class="small">Watch</button></form>',
+            n=n, account=account_field, a=post_attrs("Access", actions.RUN_NOW_S))
+    said = (h('<p class="dim">Watch (WATCH_MAIL): new mail under these labels only.</p>') if chosen else
+            h('<p class="dim">Watch (WATCH_MAIL): new mail under every label it reads. Name labels to watch only '
+              'those.</p>'))
+    return join([said, _grant_list(rows) if chosen else Html(""), every, add])
+
+
 def _google_grant_block(n: str, a: dict, kind: str, alias: str) -> Html:
     items = _account_grants(alias, a, kind)
     account_field = h('<input type="hidden" name="alias" value="{alias}">', alias=alias)
     block_id, title = f"access-{kind}-{alias}", _GOOGLE_GRANTS[kind]
-    if kind in ("mail", "calendar"):
+    if kind == "mail":
+        return _grant_block(block_id, title, _scoped_access(n, kind, items, account_field)
+                            + _mail_watch_access(n, alias, a, account_field) if items else
+                            _scoped_access(n, kind, items, account_field))
+    if kind == "calendar":
         return _grant_block(block_id, title, _scoped_access(n, kind, items, account_field))
     if kind == "gdrive":
         rows = [h('<li>{alias} ({reach}) {b}</li>', alias=g["account"], reach=g["reach"],
@@ -1124,7 +1152,7 @@ def access(name: str) -> dict:
     from . import battery, cloudllm, google, jobs
     from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
-                       mail_grants, read_secrets, meetings_grants, shared_folders)
+                       mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders)
     from . import channel, tailnet
     cap = cloudllm.daily_cap(name)
     now, why = channel.route(name)
@@ -1134,7 +1162,7 @@ def access(name: str) -> dict:
             "cloud_cap_own": cap != cloudllm.DAILY_USD, "spent_today": cloudllm.spent_today(name),
             "jobs_off": jobs.jobs_off(name), "jobs_text": jobs.describe(name),
             "shared": [{"label": label, "path": str(p)} for label, p in shared_folders(name).items()],
-            "mail": mail_grants(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
+            "mail": mail_grants(name), "mail_watch": mail_watch(name), "calendar": calendar_grants(name), "gdrive": gdrive_grants(name), "gchat": gchat_grants(name), "accounts": sorted(accounts),
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),

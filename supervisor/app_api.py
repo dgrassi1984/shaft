@@ -2602,12 +2602,13 @@ def _setup_hello(req: Request, n: str) -> Response:
 
 # -- access (§18.6) ---------------------------------------------------------------------------------------------------
 GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", "all", "writable"},
+                "mail_watch": {"alias", "what"},
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "chat": {"alias"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
                 "event_threads_quiet": set(), "location": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
-GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
+GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
 def _get_access(req: Request, n: str) -> Response:
@@ -2698,6 +2699,15 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
             raise Refusal(400, "bad_request", "the whole mailbox is all: true, not the label \"*\".")
         op = action + ("-draft" if data.get("writable") else "")
         return [[verb, n, op, alias, what]]
+    if grant == "mail_watch":   # grant: watch this label (one it reads); revoke: this label, or without what all of
+        # the account's chosen labels, so the watch covers every label it reads again
+        op = "watch" if action == "grant" else "unwatch"
+        if action == "grant" and "what" not in data:
+            raise Refusal(400, "bad_request", "mail_watch grant takes what (a label it reads).")
+        what = [_text(data, "what")] if "what" in data else []
+        if what == ["*"]:
+            raise Refusal(400, "bad_request", "the whole mailbox is not a label to watch: revoke without what instead.")
+        return [[verb, n, op, alias, *what]]
     if grant == "meetings":
         return [[verb, action, n, alias]]
     if grant in ("drive", "chat"):

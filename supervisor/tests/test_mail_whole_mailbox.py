@@ -156,7 +156,7 @@ class WholeMailboxAccessTest(unittest.TestCase):
     def test_access_and_the_opening_say_whole_mailbox(self):
         fake = {"shared": [], "tools_off": [], "mail": [{"account": "work", "label": "*", "draft": True},
                                                         {"account": "work", "label": "Assist"}],
-                "calendar": [], "gdrive": [], "gchat": [], "meetings": [], "claude_notes": False, "reminders": False,
+                "mail_watch": [], "calendar": [], "gdrive": [], "gchat": [], "meetings": [], "claude_notes": False, "reminders": False,
                 "event_threads": False, "event_threads_quiet": False, "location": False, "messengers": [],
                 "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},
                 "screen": {"on": False, "alone": False, "never": [], "linked": []},

@@ -604,6 +604,12 @@ def setup(base: Path, port: int):
             return True, f"{name}: {tool} {args[2]}"
         if verb == "messenger" and len(args) == 5:
             return messenger_grant(*args[1:])
+        if verb == "mail" and args[2:] == ["off"] and args[1] in names():   # every grant and the watch's choice
+            core.set_mail_grants(args[1], [])
+            core.set_mail_watch(args[1], [])
+            return True, f"{args[1]} may read: no mail"
+        if verb == "mail" and len(args) >= 4 and args[2] in ("watch", "unwatch"):
+            return mail_watch_choice(args)
         if verb in ("mail", "calendar", "gdrive", "gchat") and len(args) >= 4 and args[2].startswith(("grant", "revoke")):
             return google_grant(args)
         if args[:2] == ["telegram", "token"] and len(args) == 3:
@@ -703,6 +709,25 @@ def setup(base: Path, port: int):
             return True, f"{name}: Drive {alias}"
         core.set_gchat_grants(name, [g for g in core.gchat_grants(name) if g["account"] != alias] + [{"account": alias}])
         return True, f"{name}: Chat {alias}"
+
+    def mail_watch_choice(args):
+        # `mail <n> watch|unwatch <alias> [<label>]` as the CLI decides it: a label it reads, on the real setter
+        name, op, alias = args[1:4]
+        what = args[4] if len(args) > 4 else ""
+        if name not in names():
+            return False, f"no instance named {name!r}"
+        watched = core.mail_watch(name)
+        if op == "unwatch":
+            if what and {"account": alias, "label": what} not in watched:
+                return False, f"{name} does not watch {alias}/{what} by choice"
+            core.set_mail_watch(name, [w for w in watched if w["account"] != alias
+                                       or (what and w["label"] != what)])
+            return True, f"{name}: mail unwatch {alias}/{what or '(every label)'}"
+        held = {g["label"] for g in core.mail_grants(name) if g["account"] == alias}
+        if what == "*" or (what not in held and "*" not in held) or what not in GOOGLE_LABELS:
+            return False, f"{name} cannot read {alias}/{what}: grant it (or the whole mailbox) first"
+        core.set_mail_watch(name, watched + [{"account": alias, "label": what}])
+        return True, f"{name}: mail watch {alias}/{what}"
 
     def google_revoke(verb, name, op, alias, what):
         if verb == "mail":
