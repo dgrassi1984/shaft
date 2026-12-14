@@ -209,9 +209,50 @@ private struct HeartbeatDetail: View {
             if let share = sample.window(24)?.cachedPercent {
                 Text("Read includes cached tokens (\(share)% in 24 h).").foregroundStyle(Color.textSecondary)
             }
+            if let plan = sample.plan, !plan.windows.isEmpty {
+                Divider()
+                TimelineView(.everyMinute) { clock in
+                    VStack(alignment: .leading, spacing: Design.Space.s8) {
+                        Text("Plan · \(plan.provider)").foregroundStyle(Color.textTertiary)
+                        ForEach(plan.windows.indices, id: \.self) { index in
+                            planRow(plan.windows[index], now: clock.date)
+                        }
+                    }
+                }
+            }
         }
         .font(Design.Text.metadata)
         .padding(Design.Space.s16)
+    }
+
+    private func planRow(_ window: InstanceHeartbeat.PlanWindow, now: Date) -> some View {
+        let expired = window.expired(now: now)
+        let fraction = min(1, max(0, window.usedPercent / 100))
+        let level = UsageLevel.of(percent: window.usedPercent, expired: expired)
+        return VStack(alignment: .leading, spacing: Design.Space.s4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: window.name.prefix(1).uppercased() + window.name.dropFirst())
+                Spacer(minLength: Design.Space.s8)
+                if expired {
+                    Text("\(UsageDashboard.percent(window.usedPercent)) used at last report")
+                        .foregroundStyle(Color.textSecondary)
+                        .multilineTextAlignment(.trailing)
+                } else {
+                    Text("\(window.leftPercent)% left").foregroundStyle(Color.textPrimary)
+                }
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.hairline)
+                    Capsule().fill(UsageColors.level(level)).frame(width: geo.size.width * fraction)
+                }
+            }
+            .frame(height: Design.Space.s4)
+            .accessibilityHidden(true)
+            if let reset = window.resetText(now: now) {
+                Text(verbatim: reset).foregroundStyle(Color.textSecondary)
+            }
+        }
     }
 
     private func windowRow(_ title: LocalizedStringKey, hours: Int) -> some View {

@@ -9,6 +9,12 @@ struct HeartbeatTests {
         "hourly":[{"hour":"2026-12-11T14","input_tokens":12500000,"output_tokens":6200}]},
         {"name":"quiet","last_cycle":null,"interval_s":null}]}
         """
+    private static let planWire = """
+        {"instances":[{"name":"example","plan":{"provider":"Codex","windows":[
+        {"name":"5 hours","window_mins":300,"used_percent":37.6,"resets_at":394200.0},
+        {"name":"week","window_mins":null,"used_percent":20,"resets_at":null},
+        {"name":"other","used_percent":104}]}},{"name":"quiet","plan":null}]}
+        """
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 3600)!
@@ -36,7 +42,53 @@ struct HeartbeatTests {
         let quiet = try #require(samples.last)
         #expect(quiet.lastCycle == nil && quiet.intervalS == nil && quiet.cycles24h == 0)
         #expect(quiet.windows.isEmpty && quiet.hourly.isEmpty)
+        #expect(active.plan == nil && quiet.plan == nil)
         #expect(try rows("{}").isEmpty)
+    }
+
+    @Test func decodesPlanAndCalculatesRemainingPercent() throws {
+        let samples = try rows(Self.planWire)
+        let plan = try #require(samples.first?.plan)
+        #expect(plan.provider == "Codex")
+        #expect(plan.windows.map(\.name) == ["5 hours", "week", "other"])
+        #expect(plan.windows.map(\.windowMins) == [300, nil, nil])
+        #expect(plan.windows.map(\.resetsAt) == [394200, nil, nil])
+        #expect(plan.windows.map(\.leftPercent) == [62, 80, 0])
+        #expect(samples.last?.plan == nil)
+    }
+
+    @Test func planWindowResetTextAndExpiry() throws {
+        let windows = try #require(try rows(Self.planWire).first?.plan?.windows)
+        let window = try #require(windows.first)
+        let reset = Date(timeIntervalSince1970: 394200)
+        let before = reset.addingTimeInterval(-130 * 60)
+        #expect(!window.expired(now: before))
+        #expect(window.resetText(now: before, calendar: calendar) == "Resets in 2 h 10 min · Mon 14:30")
+        #expect(window.expired(now: reset))
+        #expect(window.expired(now: reset.addingTimeInterval(1)))
+        #expect(window.resetText(now: reset, calendar: calendar) == "Reset Mon 14:30, no report since")
+        #expect(!windows[1].expired(now: reset))
+        #expect(windows[1].resetText(now: reset, calendar: calendar) == nil)
+    }
+
+    @Test func accessibilityLabelDistinguishesLiveAndExpiredPlanWindows() throws {
+        let sample = try #require(try rows(Self.planWire).first)
+        let reset = Date(timeIntervalSince1970: 394200)
+        #expect(sample.accessibilityLabel(now: reset.addingTimeInterval(-1), running: false, calendar: calendar)
+                == "example, idle, Codex plan: 62% left of 5 hours, 80% left of week, 0% left of other")
+        #expect(sample.accessibilityLabel(now: reset, running: false, calendar: calendar)
+                == "example, idle, Codex plan: 5 hours: 38% used at last report, 80% left of week, 0% left of other")
+    }
+
+    @Test func demoHeartbeatIncludesPlanAndNull() throws {
+        let now = Date(timeIntervalSince1970: 394200)
+        let demo = DemoData.heartbeat(names: ["tundra", "wisp"], started: now, now: now)
+        let data = try JSONSerialization.data(withJSONObject: demo)
+        let samples = try SHAFTJSON.decoder().decode(HeartbeatResponse.self, from: data).instances
+        let plan = try #require(samples.first?.plan)
+        #expect(plan.windows.map(\.leftPercent) == [62, 39])
+        #expect(plan.windows.map(\.resetsAt) == [now.timeIntervalSince1970 + 7200, now.timeIntervalSince1970 + 259200])
+        #expect(samples.last?.plan == nil)
     }
 
     @Test func olderServerAnswersWithAnEmptyHeartbeat() async throws {

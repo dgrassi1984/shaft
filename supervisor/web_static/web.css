@@ -100,6 +100,10 @@ nav button.whatsnew:hover { color: var(--text); background: var(--hover); }
 #heartbeat-detail table { width: 100%; margin-top: .65rem; border-collapse: collapse; }
 #heartbeat-detail tr > :first-child { text-align: left; }
 #heartbeat-detail thead { border-bottom: 1px solid var(--line); }
+#heartbeat-detail h3 { margin-bottom: 0; font-size: inherit; font-weight: 400; }
+#heartbeat-detail .heartbeat-plan-window { margin-top: .35rem; }
+#heartbeat-detail .heartbeat-plan-window > div { display: flex; justify-content: space-between; gap: .5rem; }
+#heartbeat-detail .heartbeat-plan-bar { display: block; width: 100%; margin-top: .15rem; }
 .changelog { width: calc(100% - 2rem); max-width: 42rem; max-height: 85vh; max-height: 85dvh;
              padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); }
 .changelog::backdrop { background: #0008; }

@@ -305,6 +305,13 @@ def setup(base: Path, port: int):
 
     started = datetime.now().astimezone()
     heartbeat_bars = [5, 1, 0, 0, 1, 5, 7, 0, 1, 3, 3, 3, 3, 7, 5, 10, 6, 4, 1, 0, 2, 2, 2, 3]
+    heartbeat_plan = {
+        "provider": "Codex",
+        "windows": [
+            {"name": "5 hours", "window_mins": 300, "used_percent": 38.0, "resets_at": started.timestamp() + 2 * 3600},
+            {"name": "week", "window_mins": 10080, "used_percent": 61.0, "resets_at": started.timestamp() + 3 * 86400},
+        ],
+    }
 
     def heartbeat(req):
         hour = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
@@ -325,6 +332,7 @@ def setup(base: Path, port: int):
                                              .strftime("%Y-%m-%dT%H"),
                             "input_tokens": count, "output_tokens": count // 330}
                            for offset, count in enumerate(inputs)],
+                "plan": heartbeat_plan if name == "tundra" else None,
             })
         return app_api._etagged(req, {"instances": rows})
 

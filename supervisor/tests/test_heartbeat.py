@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import core, heartbeat, panel, usage, web, web_pages
+from supervisor import core, heartbeat, panel, planchannel, usage, web, web_pages
 from supervisor.tests import test_app_api, test_web
 from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
@@ -120,6 +120,52 @@ class CycleHeartbeatTest(unittest.TestCase):
 
 
 class AppHeartbeatTest(test_app_api.AppTest):
+    def test_summary_reads_saved_plan_once_per_prefix(self):
+        reset = NOW.timestamp() + 3600
+        rate = self.sup / "codex_rate.json"
+        rate.write_text(json.dumps({"windows": [{"window_mins": 10080, "used_percent": 20.0},
+                                                {"window_mins": 300, "used_percent": 38.0, "resets_at": reset}]}))
+        models = {"wisp": "codex/example", "tundra": "codex/example", "other": "openrouter/example"}
+        with mock.patch.object(core, "instance_config", side_effect=lambda n: {"LLM_MODEL": models[n]}), \
+                mock.patch.object(heartbeat, "recent_cycles", return_value={}), \
+                mock.patch.object(planchannel, "rate_limit", return_value=None), \
+                mock.patch.object(usage, "plan_allowance", wraps=usage.plan_allowance) as allowance, \
+                mock.patch.object(usage, "openrouter_allowance") as openrouter:
+            wisp, tundra, other = heartbeat.summary(list(models), NOW)["instances"]
+            allowance.assert_called_once_with("codex")
+            openrouter.assert_not_called()
+            self.assertEqual(wisp["plan"], {"provider": "Codex", "windows": [
+                {"name": "5 hours", "window_mins": 300, "used_percent": 38.0, "resets_at": reset},
+                {"name": "week", "window_mins": 10080, "used_percent": 20.0, "resets_at": None}]})
+            self.assertEqual(tundra["plan"], wisp["plan"])
+            self.assertIsNone(other["plan"])
+            rate.unlink()
+            self.assertIsNone(heartbeat.summary(["wisp"], NOW)["instances"][0]["plan"])
+
+    def test_plan_clock_fields_do_not_churn_heartbeat_etag(self):
+        reset = NOW.timestamp()
+        rate = {"window_mins": 300, "used_percent": 38.0, "resets_at": reset}
+        with mock.patch.object(core, "instance_config", return_value={"LLM_MODEL": "codex/example"}), \
+                mock.patch.object(heartbeat, "recent_cycles", return_value={}), \
+                mock.patch.object(planchannel, "rate_limit", return_value=rate), \
+                mock.patch.object(usage.time, "time", return_value=reset - 2) as clock:
+            before = heartbeat.summary(["wisp"], NOW - timedelta(seconds=2))
+            self.assertIsNotNone(before["instances"][0]["plan"])
+            clock.return_value = reset - 1
+            self.assertEqual(heartbeat.summary(["wisp"], NOW - timedelta(seconds=1)), before)
+            clock.return_value = reset
+            self.assertEqual(heartbeat.summary(["wisp"], NOW), before)
+
+    def test_plan_read_exception_is_logged_and_cached(self):
+        with mock.patch.object(core, "instance_config", return_value={"LLM_MODEL": "codex/example"}), \
+                mock.patch.object(heartbeat, "recent_cycles", return_value={}), \
+                mock.patch.object(usage, "plan_allowance", side_effect=OSError("unreadable")) as allowance, \
+                mock.patch.object(core, "log") as log:
+            self.assertEqual([r["plan"] for r in heartbeat.summary(["wisp", "tundra"], NOW)["instances"]],
+                             [None, None])
+        allowance.assert_called_once_with("codex")
+        log.assert_called_once_with("heartbeat wisp: OSError: unreadable")
+
     def test_paired_heartbeat_order_pause_zeroes_and_not_modified(self):
         root = self.inst / "tundra"
         (root / "shaft").mkdir(parents=True)
@@ -147,6 +193,28 @@ class AppHeartbeatTest(test_app_api.AppTest):
 
 
 class WebHeartbeatTest(test_web.WebTest):
+    def test_plan_window_rendering_and_accessible_label(self):
+        name = "wisp"
+        now = NOW.timestamp()
+        future, past = now + 130 * 60, now - 60
+        row = {"name": name, "last_cycle": None, "cycles_24h": 0, "interval_s": None,
+               **usage.rolling([name], NOW, self.sup / usage.LEDGER)[name],
+               "plan": {"provider": "Codex", "windows": [
+                   {"name": "5 hours", "window_mins": 300, "used_percent": 38.0, "resets_at": future},
+                   {"name": "week", "window_mins": 10080, "used_percent": 95.0, "resets_at": past}]}}
+        with mock.patch.object(web_pages.time, "time", return_value=now):
+            body = web_pages.heartbeat_rows([row])
+        for value in ("Plan · Codex", "5 hours</span><span>62% left", "Week</span><span>95% used at last report",
+                      f"resets in 2 h 10 min · {datetime.fromtimestamp(future):%a %H:%M}",
+                      f"reset {datetime.fromtimestamp(past):%a %H:%M}, no report since",
+                      "Codex plan: 62% left of 5 hours, 95% used at last report for week",
+                      'class="usage-accent" width="38.0%"', 'class="usage-danger" width="95.0%"'):
+            self.assertIn(value, body)
+        self.assertNotIn("5% left", body)
+        self.assertEqual(web_pages.heartbeat_rows([{**row, "plan": None}]),
+                         web_pages.heartbeat_rows([{k: v for k, v in row.items() if k != "plan"}]))
+        self.assertNotIn("Plan ·", web_pages.heartbeat_rows([{**row, "plan": None}]))
+
     def test_paired_tailnet_fragment_renders_details_and_escapes_names(self):
         route = "/fragment/heartbeat"
         name = 'tundra"><script>'
