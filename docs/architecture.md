@@ -255,8 +255,13 @@ becomes ready or is filed. [Meeting access](meetings.md#instance-access).
 The operator can use the terminal, API, web UI, Telegram, or native apps.
 Conversation replies take priority over autonomous work on the same local model service.
 An instance pauses its cycle while replying and resumes it when the reply ends;
-a quiet open conversation does not prevent cycles. A run still preparing, before its first model call or tool
-(`runner._unbegun`, for models asked through the broker), is ended instead and launched again after the reply
+a quiet open conversation does not prevent cycles. A live cycle still preparing, before its first model call or tool
+(`runner._unbegun`, for models asked through the broker), gives the instance to the reply at once and goes on
+reading: it waits for the reply at its first step, then rebuilds its opening prompt (context, open promises,
+conversations not written up yet, briefing) before its first model call (`runner._pause` with `preparing`, the agent's
+`on_resume`). Its slow parts (inbox, candidate goals, workspace) are kept, so a lively chat delays it but never starts
+it again from nothing. Its budget moves by the time it waited at that step. A run whose code does not mark this
+(`runner._refreshes`: sleeps, reflections, older code) is ended instead and launched again after the reply
 (`runner._run_begun`): an agent acknowledges a pause only between steps. The measurement after a cycle (`metrics.after_cycle`) holds the
 instance only while it reads: the judges' cases are read first (`judge_pending`, `judge_probe.prepare`), then the
 instance is lent to a waiting reply (`runner._YieldToReplies`) for the judge calls and the steps after them, and taken

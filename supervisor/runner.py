@@ -499,12 +499,24 @@ def _unbegun(proc, via_broker: bool, broker) -> bool:
     return via_broker and broker.begun is False and proc.poll() is None
 
 
+def _refreshes(root: Path, pid: int) -> bool:
+    """Whether the run `pid` waits for a pause at its first step and rebuilds its prompt after it (pausing.install,
+    #200): its preparation may then go on reading while a reply has the instance. Older code says only that it is
+    pausable, and a run of it still preparing is started over after the reply instead."""
+    try:
+        return "refresh" in safe_read(root, f".tmp/pausable-{pid}", "").split()
+    except (OSError, UnsafePath):
+        return False
+
+
 def _run_begun(name: str, held: _Held, run) -> int:
     """run(), started again from the beginning, with a launch of its own, each time a reply to the operator needs the
     instance before the run has begun. An agent acknowledges a pause only between its steps, and the preparation
     before the first one, half a minute on a quiet Mac, took 15 minutes on a busy one: a question waited all of them
     (2026-12-10). Nothing is lost but the reading, done again with the conversation in it. While the operator has the
-    instance paused the run does not come back: `shaft kill` found nothing left to end."""
+    instance paused the run does not come back: `shaft kill` found nothing left to end. Only a run whose code cannot
+    keep its preparation and refresh its prompt is started over (_refreshes): a live cycle of current code goes on
+    reading while the reply has the instance (_pause, preparing; #200)."""
     while True:
         try:
             return run()
@@ -587,16 +599,33 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
+def _acked_at(ack: Path) -> float | None:
+    """When the run acknowledged its pause, on the monotonic clock; None if it has not."""
+    try:
+        return time.monotonic() - max(0.0, time.time() - ack.stat().st_mtime)
+    except OSError:
+        return None
+
+
 PAUSE_ACK_S = 300   # how long a paused run's current tool may take to finish before the pause is given up
 
 
-def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broker, until: float | None = None) -> float:
+def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broker, until: float | None = None,
+           preparing: bool = False) -> float:
     """A reply to the operator needs this instance during its autonomous run ("its background
     cycle should be immediately paused", and later "pause only while replying"): signal it — a model call in flight is cut off, freeing the
     model; a tool in progress finishes first — settle what it did so far, give the instance to the conversation,
     and take it back when the conversation ends. Returns the seconds it was paused. A run that does not acknowledge
     within PAUSE_ACK_S, or by `until` (its budget's end, monotonic), is asked to wrap up instead, once (review B13: the
-    wait had no deadline, and a run stuck before its acknowledgement held the reply, and its own budget, forever)."""
+    wait had no deadline, and a run stuck before its acknowledgement held the reply, and its own budget, forever).
+
+    `preparing` (#200): the run has asked its broker for nothing yet, and its code waits for the pause before its first
+    model call and rebuilds its prompt after it (_refreshes). Its preparation only reads, and took 15 minutes on a busy
+    Mac: the reply has the instance at once, without waiting for an acknowledgement, while the preparation goes on;
+    the run waits at its first step until the reply is over, then starts with the conversation in its prompt. Before
+    this, the run was ended and started again from nothing after each reply, and a lively chat kept a promised cycle
+    from ever starting (2026-12-11: 24 restarts in a day, one preparation of 18 minutes thrown away). Its budget
+    moves by the time it waited, not by the reply's whole length."""
     t0 = time.monotonic()
     pid = proc.pid
     marker = root / ".tmp" / f"pausable-{pid}"
@@ -614,7 +643,7 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         pass
     ack = root / ".tmp" / f"paused-{pid}"
     give_up = min(t0 + PAUSE_ACK_S, until) if until is not None else t0 + PAUSE_ACK_S
-    while not ack.exists():
+    while not preparing and not ack.exists():
         if proc.poll() is not None:   # it ended on its own meanwhile
             unlink_beneath(root, f".tmp/pause-{pid}")
             return 0.0
@@ -625,7 +654,9 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
                 f"up instead; the reply to the operator waits for it")
             return _pause(name, root, kind, proc, held, run, broker)
         time.sleep(0.25)
-    log(f"{name}: {kind} paused — a reply to the operator needs the instance")
+    log(f"{name}: {kind} still preparing, goes on reading — a reply to the operator has the instance; it waits for "
+        "the reply before its first model call" if preparing else
+        f"{name}: {kind} paused — a reply to the operator needs the instance")
     from . import ledger_mirror
     try:      # from its own commit on, until it ends: its episode, its promises' source, is not written yet (#21)
         hold = ledger_mirror.holding(name)
@@ -639,19 +670,25 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         while replying(name):
             time.sleep(1)
         held.acquire(wait=True)
+        # a preparing run waits only from its acknowledgement on, as the agent wrote it, not as late as it was seen
+        waited_from = _acked_at(ack) if preparing else t0
     finally:
         if hold is not None:
             hold.__exit__(None, None, None)
+    if preparing and core.paused(name):   # the operator paused the instance meanwhile: it does not start (#200)
+        raise _NotBegun
     # The conversation's changes are not mine.
     approved = _reconcile(name, root)
     run["before"] = _snapshot(root, approved)
     run["seen"], run["cseen"] = len(broker.handoffs), len(broker.config_writes)
-    paused = time.monotonic() - t0
+    paused = time.monotonic() - waited_from if waited_from is not None else 0.0
     if run.get("deadline"):
         run["deadline"] += paused
         safe_write(root, f".tmp/deadline-{pid}", f"{run['deadline']:.0f}")   # the paused time is not taken from it
     unlink_beneath(root, f".tmp/pause-{pid}")
-    log(f"{name}: {kind} resumed after {paused:.0f}s")
+    log(f"{name}: {kind} resumed after {paused:.0f}s" if not preparing else
+        f"{name}: {kind} has the instance back after {time.monotonic() - t0:.0f}s, having waited {paused:.0f}s of it "
+        "before its first model call")
     return paused
 
 
@@ -1296,9 +1333,10 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                     if ends is not None and time.monotonic() > ends:
                         raise subprocess.TimeoutExpired(cmd, budget)
                     if pausable and replying(name):
-                        if _unbegun(proc, via_broker, broker):
+                        preparing = _unbegun(proc, via_broker, broker)
+                        if preparing and not _refreshes(root, proc.pid):
                             raise _NotBegun
-                        paused = _pause(name, root, kind, proc, held, run, broker, until=ends)
+                        paused = _pause(name, root, kind, proc, held, run, broker, until=ends, preparing=preparing)
                         ends = ends + paused if ends is not None else None
             finally:
                 if take_back:

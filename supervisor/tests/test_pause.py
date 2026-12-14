@@ -309,6 +309,204 @@ class StillPreparingTest(unittest.TestCase):
             self.assertTrue(broker.begun, path)
 
 
+REFRESHING_CYCLE = r"""
+import os, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from shaft import agent, pausing
+from shaft.llm import Client
+from shaft.tools import Toolbox
+pausing.install(refreshes=True)                        # a live cycle of current code
+with open("starts.jsonl", "a") as f:
+    f.write("started\n")
+while not Path("prepared").exists():                   # reading its memory on a busy Mac, for as long as the test says
+    time.sleep(0.1)
+
+
+def said():                                            # what the conversations not written up yet hold now
+    return Path("conversation.txt").read_text() if Path("conversation.txt").exists() else "nothing yet"
+
+
+messages = [{"role": "system", "content": said()}, {"role": "user", "content": "go"}]
+
+
+def refresh():
+    messages[0] = {"role": "system", "content": said()}
+
+
+agent.run(Client(sys.argv[2], "m", "", 30, Path("usage.jsonl")), messages, Toolbox(Path(".").resolve()),
+          max_tokens=10, purpose="live", max_steps=1, on_resume=refresh)
+"""
+
+
+class LivelyChatTest(unittest.TestCase):
+    """Bug #200, 2026-12-11: replies that came while a cycle was still preparing ended it and started it again from
+    nothing, 24 times in a day; one preparation of about 18 minutes was thrown away, and the cycle an instance had
+    just promised did not start. A live cycle of current code now goes on preparing while each reply has the
+    instance, and waits for the reply at its first step only."""
+
+    def test_several_replies_during_preparation_neither_wait_nor_start_the_cycle_over(self):
+        out, asked, root = self.lively_chat()
+        self.assertFalse(out["alive"])
+        self.assertEqual(out["code"], 0)
+        self.assertTrue(all(s < 5 for s in out["free_after"]), out["free_after"])   # each reply had it at once
+        self.assertEqual((out["starts"], out["launches"]), (1, 1))   # bug #200: 3 starts, the preparation thrown away
+        self.assertTrue(out["acked"])
+        self.assertEqual(out["asked_during_reply"], 0)               # no model call while the reply had the instance
+        self.assertEqual(len(asked), 1)                              # then its first model call
+        self.assertEqual(asked[0]["messages"][0]["content"],          # with the latest conversation in its prompt
+                         "the operator's message 3 and my reply")
+        self.assertFalse(out["yielded"])                              # and it was not asked to wrap up
+        self.assertEqual(list((root / ".tmp").glob("pause-*")), [])
+
+    def test_a_cycle_the_operator_paused_during_a_reply_does_not_start(self):
+        """Codex review of #200: the lend took the instance back and let the cycle go on though the operator had
+        paused it meanwhile; started over, it never came back (StillPreparingTest)."""
+        out, asked, _ = self.lively_chat(pause_on=2)
+        self.assertFalse(out["alive"])
+        self.assertEqual(out["code"], 130)
+        self.assertEqual(asked, [])
+
+    def lively_chat(self, pause_on: int = 0):
+        from supervisor import runner
+        project = Path(tempfile.mkdtemp(prefix="shaft-proj-")).resolve()
+        self.addCleanup(shutil.rmtree, project, True)
+        sup, root = project / ".supervisor", project / "instances" / "shaft"
+        root.mkdir(parents=True)
+        (root / "config.env").write_text('LLM_BASE_URL="broker"\n')
+        broker = mock.Mock(handoffs=[], config_writes=[], counts={}, begun=False)
+        model = SlowModel(delay=0)
+        self.addCleanup(model.close)
+        asked = []
+        model.requests = _Noting(asked, lambda: setattr(broker, "begun", True))   # the broker notes the first call
+        out: dict = {"launches": 0, "free_after": []}
+
+        def launch(*a, **k):
+            out["launches"] += 1
+            return broker, [sys.executable, "-c", REFRESHING_CYCLE, str(TEMPLATE), model.url], {}
+        with mock.patch.object(runner, "SUP_DIR", sup), mock.patch.object(runner, "API_TALKS", sup / "api.json"), \
+             mock.patch.object(runner.core, "SUP_DIR", sup), \
+             mock.patch.object(runner, "_launch", side_effect=launch), \
+             mock.patch.object(runner, "_snapshot", side_effect=lambda r, *a: {"t": time.monotonic()}), \
+             mock.patch.object(runner, "_reconcile"), mock.patch.object(runner, "_settle", return_value=True), \
+             mock.patch.object(runner, "_record_cycle"), \
+             mock.patch.object(runner, "PAUSE_ACK_S", 1), mock.patch.object(runner, "request_yield") as yielded, \
+             mock.patch.object(runner, "commit_state", return_value=True), mock.patch.object(runner, "log"), \
+             mock.patch.object(runner, "instance_root", return_value=root), \
+             mock.patch.object(runner, "PROJECT", Path(__file__).resolve().parents[2]), \
+             mock.patch("supervisor.metrics.after_cycle"):
+            t = threading.Thread(target=lambda: out.update(code=runner.run_agent("shaft", "live", ["live"], False)))
+            t.start()
+            starts = root / "starts.jsonl"
+            for _ in range(120):
+                if starts.exists() and list((root / ".tmp").glob("pausable-*")):
+                    break
+                time.sleep(0.25)
+            for i in (1, 2, 3):                        # a lively chat: three replies while the cycle prepares
+                with runner.Reply("shaft", "talk"):
+                    t0 = time.monotonic()
+                    while runner.is_busy("shaft") and time.monotonic() - t0 < 10:
+                        time.sleep(0.1)
+                    out["free_after"].append(time.monotonic() - t0)
+                    if i == 3:                         # the preparation ends during the last reply: it waits for it
+                        (root / "prepared").write_text("")
+                        for _ in range(100):
+                            if list((root / ".tmp").glob("paused-*")):
+                                break
+                            time.sleep(0.1)
+                        out["acked"] = bool(list((root / ".tmp").glob("paused-*")))
+                        time.sleep(0.5)
+                        out["asked_during_reply"] = len(asked)
+                    # said after the cycle read its prompt the last time: only a refresh puts message 3 in it
+                    (root / "conversation.txt").write_text(f"the operator's message {i} and my reply")
+                    if i == pause_on:                  # `shaft pause` during this reply
+                        (sup / "paused-shaft").write_text("now")
+                if i == pause_on:
+                    break
+                time.sleep(0.5)
+            t.join(timeout=30)
+            out["alive"] = t.is_alive()
+            out["yielded"] = yielded.called
+            out["starts"] = len(starts.read_text().splitlines())
+        return out, asked, root
+
+    def test_a_pause_that_comes_before_the_model_call_is_armed_cuts_it_before_it_is_sent(self):
+        """Codex review of #200: SIGUSR1 between the step's pause check and the call only noted the pause, and the
+        first model call went out, and its tools ran, while the reply had the instance."""
+        from shaft import pausing
+        root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        old = signal.getsignal(signal.SIGUSR1)
+        self.addCleanup(signal.signal, signal.SIGUSR1, old)
+        self.addCleanup(pausing._state.update, {"installed": False, "requested": False, "in_call": False})
+        sent = []
+        with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(root)}):
+            pausing.install(refreshes=True)
+            pausing._state["requested"] = True
+            with self.assertRaises(pausing.Paused):
+                with pausing.interruptible():
+                    sent.append("request")
+            pausing._state["requested"] = False
+            with pausing.interruptible():
+                sent.append("request")
+        self.assertEqual(sent, ["request"])
+
+    def test_the_wait_counts_from_the_acknowledgement_as_written(self):
+        from supervisor import runner
+        root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        ack = root / "paused-1"
+        self.assertIsNone(runner._acked_at(ack))
+        ack.write_text("1")
+        os.utime(ack, (time.time() - 30, time.time() - 30))   # acknowledged half a minute before it was seen
+        self.assertAlmostEqual(time.monotonic() - runner._acked_at(ack), 30, delta=2)
+
+    def test_a_run_of_older_code_still_preparing_is_started_over(self):
+        """Code that only says it is pausable does not refresh its prompt: it would start on a prompt without the
+        conversation, so it is started over as before."""
+        from supervisor import runner
+        root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / ".tmp").mkdir()
+        (root / ".tmp" / "pausable-41").write_text("41")
+        (root / ".tmp" / "pausable-42").write_text("42 refresh")
+        self.assertFalse(runner._refreshes(root, 41))
+        self.assertTrue(runner._refreshes(root, 42))
+        self.assertFalse(runner._refreshes(root, 43))   # no marker yet: the agent has not started
+
+    def test_the_agent_marks_refreshing_only_for_live_cycles(self):
+        from shaft import pausing
+        root = Path(tempfile.mkdtemp(prefix="shaft-inst-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        old = signal.getsignal(signal.SIGUSR1)
+        self.addCleanup(signal.signal, signal.SIGUSR1, old)
+        self.addCleanup(pausing._state.update, {"installed": False, "requested": False, "in_call": False})
+        marker = root / ".tmp" / f"pausable-{os.getpid()}"
+        with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(root)}):
+            pausing.install()
+            self.assertEqual(marker.read_text(), str(os.getpid()))
+            pausing.install(refreshes=True)
+            self.assertEqual(marker.read_text().split(), [str(os.getpid()), "refresh"])
+        main = (TEMPLATE / "shaft" / "__main__.py").read_text()
+        self.assertIn('pausing.install(refreshes=args.cmd == "live")', main)
+        live = (TEMPLATE / "shaft" / "live.py").read_text()
+        self.assertIn("on_resume=refresh", live)
+
+
+class _Noting(list):
+    """A request list that runs `first` when the first request comes in."""
+
+    def __init__(self, into: list, first):
+        super().__init__()
+        self.into, self.first = into, first
+
+    def append(self, item):
+        if not self.into:
+            self.first()
+        self.into.append(item)
+        super().append(item)
+
+
 class CleanupTest(unittest.TestCase):
     def test_only_files_of_runs_that_are_gone_are_removed(self):
         from supervisor import runner
