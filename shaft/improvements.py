@@ -13,6 +13,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from .learning_progress import REGIONS
 from .tools import _spec
 
 FILE = "memory/improvements.jsonl"
@@ -29,7 +30,10 @@ PLAN = _spec(
                    "it and someone can check it was done"},
         "kind": {"type": "string", "enum": list(KINDS)},
         "evidence": {"type": "string", "description": "why: the episode, verdict, correction or journal entry that "
-                     "shows the need"}})
+                     "shows the need"},
+        "region": {"type": "string", "enum": list(REGIONS),
+                   "description": "the battery capability this item should improve, if any"}},
+    required=["action", "kind", "evidence"])
 CLOSE = _spec(
     "close_improvement", "Close one item of my improvement list: done (name the commit, episode or test that did it) "
     "or dropped (say why).", {
@@ -44,8 +48,8 @@ def _flat(text, n: int = TEXT_CHARS) -> str:
 
 
 def fold(root: Path) -> dict[str, dict]:
-    """Every item by id, oldest first: {id, action, kind, evidence, added, by, status, outcome, closed_evidence}. A
-    line that is not a well-formed event is skipped, never raised: the list must not stop a cycle."""
+    """Every item by id, oldest first, with its optional battery region and any closing evidence.
+    A line that is not a well-formed event is skipped, never raised: the list must not stop a cycle."""
     path = Path(root) / FILE
     items: dict[str, dict] = {}
     for line in path.read_text(errors="replace").splitlines() if path.is_file() else []:
@@ -60,7 +64,9 @@ def fold(root: Path) -> dict[str, dict]:
             if iid in items or rec.get("kind") not in KINDS or not all(
                     isinstance(rec.get(k), str) and rec[k].strip() for k in ("action", "evidence", "at")):
                 continue
+            region = rec.get("region")
             items[iid] = {"id": iid, "action": rec["action"], "kind": rec["kind"], "evidence": rec["evidence"],
+                          "region": region if region in REGIONS else None,
                           "added": rec["at"], "by": rec.get("by") or "?", "status": "open", "outcome": None,
                           "closed_evidence": None}
         elif rec.get("event") == "closed" and iid in items and items[iid]["status"] == "open":
@@ -94,8 +100,10 @@ def add(root: Path, args: dict, now: datetime, by: str) -> str:
     while prefix + str(n) in items:
         n += 1
     iid = prefix + str(n)
+    region = args.get("region")
     _append(root, {"event": "added", "id": iid, "action": action, "kind": kind, "evidence": evidence,
-                   "by": by, "at": now.isoformat(timespec="seconds")})
+                   "by": by, "at": now.isoformat(timespec="seconds"),
+                   **({"region": region} if region in REGIONS else {})})
     return f"improvement {iid} added"
 
 
@@ -154,8 +162,11 @@ def open_items(root: Path) -> list[dict]:
 def block(root: Path) -> str:
     """The open items as my sleep reads them (to name or close), or why they could not be read."""
     try:
-        rows = [f"- {it['id']} [{it['kind']}, added {it['added'][:16]} by {it['by']}]: {_flat(it['action'], 200)}"
-                for it in open_items(root)]
+        rows = []
+        for it in open_items(root):
+            region = f", {it['region']}" if it["region"] else ""
+            rows.append(f"- {it['id']} [{it['kind']}{region}, added {it['added'][:16]} by {it['by']}]: "
+                        f"{_flat(it['action'], 200)}")
     except Exception as e:   # a broken list must not stop the sleep
         return f"(my improvement list could not be read: {type(e).__name__}: {e})"
     return "\n".join(rows) or "(none open)"
