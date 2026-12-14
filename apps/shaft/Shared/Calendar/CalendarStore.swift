@@ -68,11 +68,31 @@ final class CalendarStore {
     }
 }
 
+enum CalendarViewMode: String, CaseIterable, Identifiable {
+    case agenda
+    case week
+
+    static let storageKey = "calendar.view"
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .agenda: "Agenda"
+        case .week: "Week"
+        }
+    }
+
+    static func resolve(stored: String, compactWidth: Bool) -> CalendarViewMode {
+        CalendarViewMode(rawValue: stored) ?? (compactWidth ? .agenda : .week)
+    }
+}
+
 /// Date-only Google values and query boundaries are Gregorian days in the agenda's local time zone.
 enum CalendarDate {
     static var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .autoupdatingCurrent
+        calendar.firstWeekday = Calendar.current.firstWeekday
         return calendar
     }
 
@@ -89,8 +109,24 @@ enum CalendarDate {
 
 struct AgendaWindow: Equatable {
     let start: Date
+    let dayCount: Int
 
-    private var end: Date { CalendarDate.calendar.date(byAdding: .day, value: 13, to: start) ?? start }
+    init(start: Date, dayCount: Int = 14) {
+        self.start = start
+        self.dayCount = dayCount
+    }
+
+    static func agenda(from date: Date, calendar: Calendar = CalendarDate.calendar) -> AgendaWindow {
+        AgendaWindow(start: calendar.startOfDay(for: date), dayCount: 14)
+    }
+
+    static func week(containing date: Date, calendar: Calendar = CalendarDate.calendar) -> AgendaWindow {
+        let weekStart = CalendarWeekLayout.weekDays(containing: date, calendar: calendar).first
+            ?? calendar.startOfDay(for: date)
+        return AgendaWindow(start: weekStart, dayCount: 7)
+    }
+
+    var end: Date { CalendarDate.calendar.date(byAdding: .day, value: max(dayCount - 1, 0), to: start) ?? start }
     var from: String { CalendarDate.day(start) }
     var to: String { CalendarDate.day(end) }
 
@@ -102,7 +138,7 @@ struct AgendaWindow: Equatable {
                 if lhs.1.allDay != rhs.1.allDay { return lhs.1.allDay }
                 return lhs.0 < rhs.0
             }
-        return (0..<14).compactMap { offset in
+        return (0..<dayCount).compactMap { offset in
             guard let day = calendar.date(byAdding: .day, value: offset, to: start) else { return nil }
             let items = dated.compactMap { begins, item -> AgendaItem? in
                 if calendar.isDate(begins, inSameDayAs: day) { return item }
