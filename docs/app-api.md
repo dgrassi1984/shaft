@@ -254,9 +254,16 @@ Each row contains these fields:
 | `interval_s` | Median gap in seconds between consecutive starts of those cycles, rounded to the nearest second. Uses the end timestamp when the start is unavailable. Null with fewer than two cycles. |
 | `windows` | Three rows with `hours` of 1, 24 and 168 and integer `input_tokens`, `cached_tokens` and `output_tokens`. The windows roll at local minute precision. Input counts the whole prompt, including cached tokens. |
 | `hourly` | 24 rows with `hour` (`YYYY-MM-DDTHH`, local time), `input_tokens` and `output_tokens`. Oldest first, ending at the current local hour. |
+| `plan` | The latest allowance for the instance's Codex or Claude Code model plan, or null. |
 
 Empty token windows and hours have zero totals. If an episode log cannot be read, the server logs the error and returns
 null, zero and null for that instance's cycle fields.
+
+`plan` has a `provider` label (for example, `"Codex"`) and a `windows` array, shortest first. Each window contains
+`name` (for example, `"5 hours"`), `window_mins` (integer or null), `used_percent` (number), and `resets_at`
+(Unix seconds or null). `plan` is null for other model providers or when the allowance is unavailable, has an error
+or note, or has no windows. The payload omits `elapsed_percent`, `expired`, and `as_of` to keep the ETag stable
+between polls with the same data. Clients treat a window with a reset time at or before the current time as expired.
 
 ### 3.1 `GET /app/v1/threads/<n>`
 

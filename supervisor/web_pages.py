@@ -357,9 +357,38 @@ def _heartbeat_chart(hourly: list[dict], peak: int, height: int) -> Html:
              '{bars}</svg>', height=height, bars=join(bars))
 
 
+def _heartbeat_plan(plan: dict, now: float) -> tuple[Html, str]:
+    from .usage import window_text
+
+    windows, spoken = [], []
+    for window in plan["windows"]:
+        name, used, reset = window["name"], window["used_percent"], window["resets_at"]
+        caption = ""
+        if reset is not None and reset <= now:
+            report = f"{used:g}% used at last report"
+            spoken.append(f"{report} for {name}")
+            caption = f"reset {datetime.fromtimestamp(reset):%a %H:%M}, no report since"
+        else:
+            report = f"{max(0, round(100 - used))}% left"
+            spoken.append(f"{report} of {name}")
+            if reset is not None:
+                caption = window_text({**window, "expired": False}, now).replace("Resets in", "resets in", 1)
+        windows.append(h('<div class="heartbeat-plan-window"><div><span>{name}</span><span>{report}</span></div>'
+                         '<svg class="heartbeat-plan-bar" height="4" aria-hidden="true">'
+                         '<rect class="usage-track" width="100%" height="4" rx="2"/>'
+                         '<rect class="{fill}" width="{used}%" height="4" rx="2"/></svg>{caption}</div>',
+                         name=name[:1].upper() + name[1:], report=report,
+                         fill="usage-danger" if used >= 90 else "usage-accent", used=min(100, max(0, used)),
+                         caption=h('<p class="dim">{caption}</p>', caption=caption) if caption else ""))
+    provider = plan["provider"]
+    return (h('<section><h3 class="heartbeat-legend dim">Plan · {provider}</h3>{windows}</section>',
+              provider=provider, windows=join(windows)), f"{provider} plan: {', '.join(spoken)}")
+
+
 def heartbeat_rows(rows: list[dict]) -> Html:
     from .heartbeat import tokens
     today = datetime.now().date()
+    now = time.time()
     ring = Html('<svg class="heartbeat-ring" viewBox="0 0 16 16" aria-hidden="true">'
                 '<circle cx="8" cy="8" r="6.5"/><circle class="heartbeat-arc" cx="8" cy="8" r="6.5" '
                 'pathLength="1" stroke-dasharray="0 1" transform="rotate(-90 8 8)"/>'
@@ -392,6 +421,10 @@ def heartbeat_rows(rows: list[dict]) -> Html:
         cached = (h('<p class="dim">Read includes cached tokens ({percent}% in 24 h).</p>',
                     percent=round(100 * daily["cached_tokens"] / daily["input_tokens"]))
                   if daily["input_tokens"] else "")
+        plan = ""
+        if row.get("plan"):
+            plan, plan_label = _heartbeat_plan(row["plan"], now)
+            label += f", {plan_label}"
         result.append(h('<div class="heartbeat-entry"><button type="button" class="heartbeat-row" '
                         'data-heartbeat-name="{n}" data-focus="heartbeat-{n}" data-last-cycle="{ts}" data-interval="{interval}" '
                         'aria-label="{label}" aria-haspopup="dialog" aria-controls="heartbeat-detail" '
@@ -401,13 +434,13 @@ def heartbeat_rows(rows: list[dict]) -> Html:
                         '<template><h2>{n}</h2>{detail}<div class="heartbeat-legend"><span>Tokens read / h</span>'
                         '<span class="dim">peak {peak}</span></div>{chart}<div class="heartbeat-ticks dim">{ticks}</div>'
                         '<table class="md"><thead><tr><td></td><th scope="col">Read</th><th scope="col">Written</th></tr></thead>'
-                        '<tbody>{windows}</tbody></table>{cached}</template></div>',
+                        '<tbody>{windows}</tbody></table>{cached}{plan}</template></div>',
                         n=name, ts=row["last_cycle"] or "", interval=interval if interval is not None else "",
                         label=label, ring=ring, cadence=cadence, mini=_heartbeat_chart(hourly, peak, 16),
                         read=read, written=written, detail=h('<p class="dim">{detail}</p>', detail=detail) if detail else "",
                         peak=tokens(peak, decimal_below=1000), chart=_heartbeat_chart(hourly, peak, 52),
                         ticks=ticks, windows=windows,
-                        cached=cached))
+                        cached=cached, plan=plan))
     return join(result)
 
 

@@ -62,6 +62,15 @@ enum DemoData {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd'T'HH"
         let bars = [5, 1, 0, 0, 1, 5, 7, 0, 1, 3, 3, 3, 3, 7, 5, 10, 6, 4, 1, 0, 2, 2, 2, 3]
+        let plan: [String: Any] = [
+            "provider": "Codex",
+            "windows": [
+                ["name": "5 hours", "window_mins": 300, "used_percent": 38.0,
+                 "resets_at": started.addingTimeInterval(2 * 3600).timeIntervalSince1970],
+                ["name": "week", "window_mins": 10080, "used_percent": 61.0,
+                 "resets_at": started.addingTimeInterval(3 * 86400).timeIntervalSince1970],
+            ],
+        ]
         let instances = names.enumerated().map { index, name -> [String: Any] in
             let scale = 1_250_000 / (index + 1)
             let inputs = bars.map { $0 * scale }
@@ -75,7 +84,7 @@ enum DemoData {
             }
             return ["name": name, "last_cycle": stamp(started.addingTimeInterval(-Double(300 * (index + 1)))),
                     "cycles_24h": 52 / (index + 1), "interval_s": 1098 * (index + 1),
-                    "windows": windows, "hourly": hourly]
+                    "windows": windows, "hourly": hourly, "plan": name == "tundra" ? plan as Any : NSNull()]
         }
         return ["instances": instances]
     }
