@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 
 from . import calendar as gcal, core, event_threads, google
@@ -23,6 +24,7 @@ from .core import log
 MAX_DAYS, DEFAULT_DAYS = 62, 14
 CACHE_S = 60
 PEOPLE_SHOWN = 20
+READERS = 8                                       # calendars read side by side
 
 
 class Invalid(ValueError):
@@ -106,23 +108,35 @@ def _row(alias: str, address: str, cal: dict, ev: dict) -> dict:
 
 def _read(first: date, last: date) -> dict:
     """Every account's shown calendars over the window, one row per event key (the first account by alias, the
-    primary calendar first, when an invitation is on several), by start."""
+    primary calendar first, when an invitation is on several), by start. The calendars are read side by side: one
+    window of two accounts is several calls to Google, each a fraction of a second."""
     t0, t1 = _midnight(first), _midnight(last + timedelta(days=1))
-    found: dict[str, tuple[datetime, dict]] = {}
-    problems = []
     secrets = core.secrets_env()
     aliases = sorted(google.accounts())
-    for alias in aliases:
-        try:
-            acct = google.Account(alias, secrets).require(google.CALENDAR)
-            cals = calendars(acct)
-        except Exception as e:  # noqa: BLE001 -- one account that cannot be read never hides the others
-            log(f"calendar view: {alias} not read: {type(e).__name__}: {e}")
-            problems.append({"account": alias, "message": str(e) or type(e).__name__, **_fix(e)})
-            continue
-        for cal in cals:
+
+    def account(alias: str):
+        acct = google.Account(alias, secrets).require(google.CALENDAR)
+        return acct, calendars(acct)
+
+    def read(acct, cal):
+        return gcal.events(acct, cal["id"], t0, t1)
+
+    problems = []
+    with ThreadPoolExecutor(max_workers=READERS) as pool:
+        listed = [(alias, pool.submit(account, alias)) for alias in aliases]
+        reads = []
+        for alias, job in listed:
             try:
-                items, more = gcal.events(acct, cal["id"], t0, t1)
+                acct, cals = job.result()
+            except Exception as e:  # noqa: BLE001 -- one account that cannot be read never hides the others
+                log(f"calendar view: {alias} not read: {type(e).__name__}: {e}")
+                problems.append({"account": alias, "message": str(e) or type(e).__name__, **_fix(e)})
+                continue
+            reads += [(alias, acct, cal, pool.submit(read, acct, cal)) for cal in cals]
+        found: dict[str, tuple[datetime, dict]] = {}
+        for alias, acct, cal, job in reads:
+            try:
+                items, more = job.result()
             except Exception as e:  # noqa: BLE001
                 log(f"calendar view: {alias}/{cal['title']} not read: {type(e).__name__}: {e}")
                 problems.append({"account": alias, "message": f"{cal['title']}: {e}", **_fix(e)})
@@ -131,9 +145,8 @@ def _read(first: date, last: date) -> dict:
                 problems.append({"account": alias, "message": f"{cal['title']}: more events than one page; the "
                                                               "first ones are shown. Choose a shorter window."})
             for ev in items:
-                if not ev.get("id") or not gcal.EVENT_RE.match(ev["id"]):
-                    continue
-                found.setdefault(event_threads.key(ev), (gcal.start_key(ev), _row(alias, acct.address, cal, ev)))
+                if ev.get("id") and gcal.EVENT_RE.match(ev["id"]):
+                    found.setdefault(event_threads.key(ev), (gcal.start_key(ev), _row(alias, acct.address, cal, ev)))
     events = [row for _, row in sorted(found.values(), key=lambda pair: (pair[0], pair[1]["title"]))]
     return {"accounts": len(aliases), "events": events, "problems": problems}
 
