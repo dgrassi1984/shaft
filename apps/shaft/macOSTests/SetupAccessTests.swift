@@ -114,7 +114,7 @@ struct SetupAccessTests {
         steps.messengerChoices = ["whatsapp"]
         steps.applyAccess(store: f.store, setup: f.setup)
         await f.settle()
-        #expect(f.setup.state.step == .alone)
+        #expect(f.setup.state.step == .voiceAndScreen)
         let request = try #require(f.server.requests.first { $0.method == "POST" })
         #expect(request.path == "/app/v1/access/ledger")
         #expect(NSDictionary(dictionary: request.json ?? [:]) ==
@@ -144,7 +144,7 @@ struct SetupAccessTests {
         steps.accessChecked.remove(.messengers)
         steps.applyAccess(store: f.store, setup: f.setup)
         await f.settle()
-        #expect(f.setup.state.step == .alone)
+        #expect(f.setup.state.step == .voiceAndScreen)
         #expect(posts(f).isEmpty)
     }
 
@@ -236,7 +236,7 @@ struct SetupAccessTests {
         #expect(steps.failedRow == nil)
         #expect(steps.accessDone == [.folder, .browser, .web, .telegram])
         #expect((steps.webKey, steps.telegramToken) == ("", ""))
-        #expect(f.setup.state.step == .alone)
+        #expect(f.setup.state.step == .voiceAndScreen)
         let kept = String(decoding: try #require(f.defaults.data(forKey: SetupStateStore.key)), as: UTF8.self)
         #expect(!kept.contains("never-kept"))
     }
@@ -288,7 +288,7 @@ struct SetupAccessTests {
         f.setup.steps.telegramToken = "1:t"
         f.setup.steps.skipAccess(setup: f.setup)           // no read needed: Skip all is the way past a failed one
         #expect(f.server.requests.isEmpty)
-        #expect(f.setup.state.step == .alone)
+        #expect(f.setup.state.step == .voiceAndScreen)
         #expect((f.setup.steps.webKey, f.setup.steps.telegramToken) == ("", ""))
     }
 
@@ -319,7 +319,7 @@ struct SetupAccessTests {
         #expect(steps.telegramCode == nil)
         #expect(steps.telegram?.ready == true)
         #expect(steps.isOn(.telegram))
-        #expect(f.setup.state.step == .alone)
+        #expect(f.setup.state.step == .voiceAndScreen)
     }
 
     @Test func aBotSavedBeforeIsTurnedOnAndPairedWithoutItsTokenAgain() async throws {
@@ -332,7 +332,7 @@ struct SetupAccessTests {
         f.setup.steps.applyAccess(store: f.store, setup: f.setup)
         await f.settle()
         #expect(posts(f) == ["/app/v1/setup/telegram/service", "/app/v1/setup/telegram/pair/ledger"])
-        #expect(f.setup.state.step == .alone)
+        #expect(f.setup.state.step == .voiceAndScreen)
     }
 
     /// Fix round 2: an account paired already (by another bot) made the row complete without a running service, and the
@@ -372,7 +372,7 @@ struct SetupAccessTests {
         #expect(posts(f) == ["/app/v1/setup/telegram/service"])  // paired already: no code
         #expect(steps.granting == .idle)
         #expect(steps.isOn(.telegram))
-        #expect(f.setup.state.step == .alone)
+        #expect(f.setup.state.step == .voiceAndScreen)
 
         // Back on Access later, the service stopped meanwhile: the earlier "done" does not make the row on.
         server.stopService()

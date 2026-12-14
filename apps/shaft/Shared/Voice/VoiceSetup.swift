@@ -224,7 +224,7 @@ enum VoiceSetup {
 
     /// The model for `language` is here, or the problem says why not and whether Download fixes it. Nothing is
     /// downloaded here.
-    private static func checkModel(_ language: VoiceLanguage) async throws {
+    static func checkModel(_ language: VoiceLanguage) async throws {
         let name = languageName(language)
         guard SpeechTranscriber.isAvailable else {
             throw VoiceStartProblem(message: "On-device speech recognition is not available on \(deviceName).",

@@ -2,7 +2,7 @@ import Foundation
 
 /// The setup wizard's steps, in the order the sidebar shows them.
 public enum SetupWizardStep: String, Codable, CaseIterable, Sendable {
-    case welcome, install, model, instance, access, alone, hello
+    case welcome, install, model, instance, access, voiceAndScreen, alone, hello
 }
 
 /// Where the wizard is and what the operator typed, so reopening the app resumes there. Never a secret: keys, tokens

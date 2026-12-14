@@ -561,7 +561,7 @@ final class SetupSteps {
             }
             guard current() else { return }
             self?.grantingRow = nil
-            setup.go(to: .alone)
+            setup.go(to: setup.state.adding ? .alone : .voiceAndScreen)
         }
     }
 
@@ -697,7 +697,7 @@ final class SetupSteps {
         guard !granting.running, !savingBrowserGrant.running else { return }
         (webKey, telegramToken, failedRow) = ("", "", nil)
         if granting.failure != nil { granting = .idle }
-        setup.go(to: .alone)
+        setup.go(to: setup.state.adding ? .alone : .voiceAndScreen)
     }
 
     /// Cancel while a row is applied (the browser's install may take minutes): the app stops waiting at once. A

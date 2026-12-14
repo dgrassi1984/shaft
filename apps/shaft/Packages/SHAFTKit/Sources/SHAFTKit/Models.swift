@@ -614,13 +614,16 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     public var docs: [DocChange]
     /// The artifacts the answer created or changed (servers before 0.90 send none).
     public var artifacts: [ArtifactChange]
+    /// What it looked at on the operator's screen (screen_look), shown under the answer (none before 0.156).
+    public var attachments: [Attachment]
     public var answered: [CommentRef]
     public var opened: [CommentRef]
     public var rating: Rating?
     public var last: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case key, k, ts, content, activity, incomplete, failure, docs, artifacts, answered, opened, rating, last, watchMids
+        case key, k, ts, content, activity, incomplete, failure, docs, artifacts, attachments, answered, opened, rating,
+             last, watchMids
     }
 
     public init(from decoder: any Decoder) throws {
@@ -635,6 +638,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
         failure = try c.decodeIfPresent(Failure.self, forKey: .failure)
         docs = try c.decode([DocChange].self, forKey: .docs)
         artifacts = try c.decodeIfPresent([ArtifactChange].self, forKey: .artifacts) ?? []
+        attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
         answered = try c.decode([CommentRef].self, forKey: .answered)
         opened = try c.decode([CommentRef].self, forKey: .opened)
         rating = try c.decodeIfPresent(Rating.self, forKey: .rating)
