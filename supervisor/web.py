@@ -1418,6 +1418,8 @@ def delete_doc(name: str, login: str, form: dict) -> str:
     ok, last = actions.run_now(["docs", name, "rm", path, "--expect-sha", sha], who="web")
     if not ok:
         raise DocRefused(last)
+    from . import doc_favorites
+    doc_favorites.forget(name, path)
     try:
         return web_chat.doc_saved(name, login, path, old, None, "none", **({"cid": form["cid"]} if form.get("cid") else {}))
     except web_chat.Refused as e:

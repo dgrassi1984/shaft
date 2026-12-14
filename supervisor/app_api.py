@@ -1020,7 +1020,7 @@ def _doc_chat(req: Request, n: str) -> dict | None:
 
 
 def _docs(req: Request, n: str) -> Response:
-    from . import doc_comments, docs, web_views
+    from . import doc_comments, doc_favorites, docs, web_views
     marked = web_views.in_chat(_doc_chat(req, n))
     try:
         listing = docs.listing(n)
@@ -1032,10 +1032,29 @@ def _docs(req: Request, n: str) -> Response:
     except (Exception, SystemExit) as e:          # comments never take the documents down with them
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
         counts = {}
+    starred = set(doc_favorites.favorites(n))
     return _json(200, {"dir": docs.DIR, "max_bytes": docs.MAX_BYTES, "docs": [
         {"path": d["path"], "bytes": d["bytes"], "mtime": stamp(d["mtime"]), "sha": d["sha"],
-         "too_big": d["sha"] == "too-big", "open_comments": counts.get(d["path"], 0), "in_chat": d["path"] in marked}
+         "too_big": d["sha"] == "too-big", "open_comments": counts.get(d["path"], 0), "in_chat": d["path"] in marked,
+         "favorite": d["path"] in starred}
         for d in listing]})
+
+
+def _favorite(req: Request, n: str) -> Response:
+    """§10.5.1: star one document as a favorite (`favorite` true) or take its star off, for every device."""
+    from . import doc_favorites, docs
+    data = _body(req)
+    on = data.get("favorite", True)
+    if type(on) is not bool:
+        raise Refusal(400, "bad_request", "favorite is true or false.")
+    rel = _doc_path(_str(data, "path", ""))
+    try:
+        starred = doc_favorites.set_favorite(n, rel, on)
+    except doc_favorites.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except docs.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return _json(200, {"path": rel, "favorite": starred})
 
 
 def _doc_path(path: str) -> str:
@@ -2888,6 +2907,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/(?P<action>google)", {"GET": doc_export_route, "POST": doc_export_route}),
     (rf"/docs/{N}/save", {"POST": _save}),
     (rf"/docs/{N}/delete", {"POST": _delete}),
+    (rf"/docs/{N}/favorite", {"POST": _favorite}),
     (rf"/docs/{N}/versions", {"GET": _doc_versions}),
     (rf"/docs/{N}/version", {"GET": _doc_version}),
     (rf"/docs/{N}/restore", {"POST": _doc_restore}),
