@@ -75,6 +75,13 @@ final class ContactsStore {
         }
     }
 
+    /// Invites an ended contact again (same name, instance and topics); answers the new contact, which holds the link.
+    func reinvite(_ contact: Contact) async -> Contact? {
+        guard contact.state.canInviteAgain else { return nil }
+        let answer = await apply { try await $0.reinviteContact(contact.id) }
+        return answer?.contact
+    }
+
     func reviewedVersion(instance: String, path: String, shown: String) async throws -> DocumentDetail? {
         let latest = try await client.doc(instance, path: path)
         return latest.text.utf8.elementsEqual(shown.utf8) ? latest : nil

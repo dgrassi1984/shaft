@@ -101,21 +101,7 @@ struct ContactsSettingsPane: View {
                         Button {
                             show(.contact(contact.id))
                         } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: Design.Space.s4) {
-                                    Text(contact.name)
-                                    ContactTopicsSubtitle(contact: contact)
-                                    Text(contact.instance).foregroundStyle(Color.textSecondary)
-                                    Text(contact.state.label).foregroundStyle(Color.textSecondary)
-                                }
-                                Spacer(minLength: Design.Space.s8)
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(Color.textSecondary)
-                                    .accessibilityHidden(true)
-                            }
-                            .contentShape(Rectangle())
-                            .accessibilityElement(children: .combine)
+                            ContactRow(contact: contact, showsChevron: true)
                         }
                         .rowTextButton()
                     }

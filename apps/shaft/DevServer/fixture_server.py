@@ -59,6 +59,8 @@ Approving it returns an invented calendar response.
 `contact [name]` adds a business contact with a changed shared document, a draft, a held message and delivery history,
 and a family contact with a note.
 Asking for a draft uses a scripted reader.
+`contact-ended [name]` adds an expired invitation for Robin by default, with a Business plan topic.
+Invite and Reinvite use an in-process mailbox at https://mailbox.example. They need the Contacts encryption venv.
 
 `--slow-seen SECONDS` holds every "mark seen" answer that long, so leaving a chat at once cancels the request in flight.
 
@@ -71,6 +73,7 @@ import json
 import math
 import os
 import re
+import runpy
 import shutil
 import struct
 import subprocess
@@ -94,6 +97,7 @@ GOOGLE_CALENDARS = [{"id": ME, "title": ME, "summary": ME, "primary": True, "acc
                      "access": "reader"}]
 
 MESSENGER_NAMES = {"signal": "Signal", "whatsapp": "WhatsApp"}
+CONTACTS_MAILBOX = "https://mailbox.example"
 MESSENGER_CHATS = {
     "signal": [{"id": "b00cb00c-0000-4000-8000-000000000001", "name": "Book club", "kind": "group", "last": "2026-12-03 14:30"},
                {"id": "1ee01ee0-0000-4000-8000-000000000002", "name": "Lee", "kind": "dm", "last": None}],
@@ -122,6 +126,47 @@ def _speech_tone(name, text, marker, gone):
         time.sleep(0.1)
 
 
+def _setup_contacts_mailbox() -> None:
+    from supervisor import contacts, contacts_link
+    from supervisor.contacts_wire import dump
+
+    # Load just the relay. The supervisor test package changes global paths and service defaults on import.
+    tests = ROOT / "supervisor" / "tests"
+    mailbox_class = runpy.run_path(str(tests / "contacts_relay.py"))["Mailbox"]
+    # Use the protocol test's signing key so fixture startup needs no crypto worker.
+    key = _read_json(tests / "contacts_vectors.json")["request"]
+
+    def crypto(op, **fields):
+        return contacts._link()._crypto(op, **fields)
+
+    mailbox = mailbox_class(crypto, key["public_key"])
+    mailbox.origin = CONTACTS_MAILBOX
+
+    class Client:
+        def __init__(self, host, port, *, timeout):
+            if host != "mailbox.example" or port not in (None, 443):
+                raise contacts_link.ContactsError("Unknown fixture mailbox")
+
+        def request(self, method, path, body, headers):
+            self.status, self.value = mailbox.dispatch(method, path, headers, body or b"")
+
+        def getresponse(self):
+            return self
+
+        def read(self, size):
+            return dump(self.value)[:size]
+
+        def close(self):
+            pass
+
+    # Only Contacts' own requests reach the fake mailbox: every other HTTPS client keeps the real http.client.
+    import http.client as real_http
+    scoped = SimpleNamespace(client=SimpleNamespace(HTTPSConnection=Client, HTTPConnection=real_http.HTTPConnection,
+                                                    HTTPException=real_http.HTTPException))
+    mock.patch.object(contacts_link, "http", scoped).start()
+    contacts.mailbox_set(CONTACTS_MAILBOX, key["seed"])
+
+
 def setup(base: Path, port: int):
     """Import the supervisor over `base` and patch what lies outside the web service. Returns the modules."""
     base = base.resolve()
@@ -140,7 +185,6 @@ def setup(base: Path, port: int):
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
     from supervisor import telegram as telegram_mod    # the real pairing state, on this folder (SUP_DIR above)
     from supervisor import contacts, contacts_messages, contacts_reader, redact
-    from supervisor.contacts_link import ContactsError, ContactsLink
     from supervisor import shortcuts as shortcuts_mod  # never this Mac's Shortcuts (the `shortcuts` CLI)
 
     # setup can be called again in the same test process after supervisor imports are cached: move SUP_DIR and every
@@ -743,8 +787,6 @@ def setup(base: Path, port: int):
 
     for p in (mock.patch.object(dashboard, "_scheduler_running", return_value=True),
               mock.patch.object(contacts, "ready", return_value=True),
-              mock.patch.object(ContactsLink, "_request", side_effect=ContactsError("No mailbox in the fixture")),
-              mock.patch.object(ContactsLink, "_crypto", side_effect=ContactsError("No encryption in the fixture")),
               mock.patch.object(redact, "instance_values", return_value={}),
               mock.patch.object(contacts_reader.modelcall, "ask", side_effect=ask),
               mock.patch.object(core, "secrets_env", return_value={}),
@@ -808,6 +850,7 @@ def setup(base: Path, port: int):
               mock.patch.dict(sys.modules, {"supervisor.apns": apns}),
               mock.patch.object(supervisor, "apns", apns, create=True)):
         p.start()
+    _setup_contacts_mailbox()
     from supervisor import voices
     if "macos" not in voices.available():
         voices.report("macos", [
@@ -1560,6 +1603,8 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
               + (f"every scope but {', '.join(sorted(lacks))}" if lacks else "every scope") + ", a fake token)")
     elif what == "contact":
         _act_contact(base, " ".join(args) or "Morgan")
+    elif what == "contact-ended":
+        _act_contact_ended(" ".join(args) or "Robin")
     elif what == "meeting":                            # Listen finishing a meeting (or failing it), or a speaker proposal
         _act_meeting(base, args)
     elif what == "reminder":                           # an instance's reminder falling due now, notifying the operator
@@ -1579,7 +1624,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         print(f"approval {row['id']} is pending")
     else:
         raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, card, long, rich, "
-                         "meeting, reminder, approval, contact")
+                         "meeting, reminder, approval, contact, contact-ended")
 
 
 def _act_contact(base: Path, name: str) -> None:
@@ -1587,7 +1632,7 @@ def _act_contact(base: Path, name: str) -> None:
     from supervisor.contacts_wire import dump
 
     def connected(label, instance):
-        mailbox = "https://mailbox.example"
+        mailbox = CONTACTS_MAILBOX
         fields = contacts._fields({"name": label, "instance": instance})
         contact = contacts._new_contact({**fields, "topics": []}, "invited", mailbox)
         ident = contact["id"]
@@ -1631,6 +1676,23 @@ def _act_contact(base: Path, name: str) -> None:
                 db.execute("UPDATE messages SET state=?, why=? WHERE contact=? AND send_key=?",
                            (state, contacts_messages.FAILED if state == "failed" else None, ident, state))
     print(f"contact {ident}: {name}\ncontact {family}: {family_name}")
+
+
+def _act_contact_ended(name: str) -> None:
+    from supervisor import contacts, contacts_topics
+    from supervisor.contacts_wire import dump
+
+    fields = contacts._fields({"name": name, "instance": "tundra"})
+    topics = contacts_topics.initial("tundra", [{"name": "Business plan", "note": "The launch is planned for spring."}])
+    contact = contacts._new_contact({**fields, "topics": topics, "from": ""}, "invited", CONTACTS_MAILBOX)
+    ident = contact["id"]
+    with contacts._store() as data:
+        # A local expiry is enough to show the invitation as ended. The act has no remote channel to retire.
+        with contacts._link()._db() as link, link:
+            link.execute("INSERT INTO channels (handle, origin, side, state, pairing) VALUES (?, ?, 'a', 'pairing', ?)",
+                         (ident, CONTACTS_MAILBOX, dump({"expires": int(time.time()) - 3600})))
+        data["contacts"][ident] = contact
+    print(f"contact {ident}: {name}")
 
 
 def _act_meeting(base: Path, args: list[str]) -> None:

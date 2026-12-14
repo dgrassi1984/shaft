@@ -148,80 +148,84 @@ struct ContactConversation: View {
         .refreshable { await store.refresh() }
     }
 
+    /// The contact's messages on the left, the operator's on the right in the accent's tint, and a reader's draft under
+    /// the message it answers, outlined until the operator sends or discards it.
     private func messageRow(_ message: ContactMessage) -> some View {
-        VStack(alignment: .leading, spacing: Design.Space.s8) {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    author(message)
-                    Spacer()
-                    messageTime(message)
-                }
-                VStack(alignment: .leading) {
-                    author(message)
-                    messageTime(message)
-                }
-            }
-            if let body = message.text {
-                Text(verbatim: body)
-                    .textSelection(.enabled)
-                    .contextMenu { Button("Copy Message") { Clipboard.copy(body) } }
-                ForEach(TextLinks.urls(in: body), id: \.self) { url in
-                    Button { review = .address(url) } label: {
-                        Text(verbatim: url.absoluteString).multilineTextAlignment(.leading)
+        let draft = message.isDraft
+        // The operator's own, and the reader's replies once they left as the operator's (approved or automatic).
+        let mine = message.from == .operator || (message.from == .reader && !draft)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return HStack(spacing: 0) {
+            if mine { Spacer(minLength: Design.Space.s24 * 2) }
+            VStack(alignment: .leading, spacing: Design.Space.s8) {
+                header(message)
+                if let body = message.text {
+                    Text(verbatim: body)
+                        .textSelection(.enabled)
+                        .contextMenu { Button("Copy Message") { Clipboard.copy(body) } }
+                    ForEach(TextLinks.urls(in: body), id: \.self) { url in
+                        Button { review = .address(url) } label: {
+                            Text(verbatim: url.absoluteString).multilineTextAlignment(.leading)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.brand)
+                        .accessibilityHint("Asks before opening the address")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.brand)
-                    .accessibilityHint("Asks before opening the address")
+                } else {
+                    Text("This message could not be read.").foregroundStyle(Color.textSecondary)
                 }
-            } else {
-                Text("This message could not be read.").foregroundStyle(Color.textSecondary)
+                if let why = message.why {
+                    Text(verbatim: why).font(.callout).foregroundStyle(Color.textSecondary)
+                }
+                if message.from == .them {
+                    incomingActions(message)
+                } else if draft, message.state == .waiting, let body = message.text {
+                    draftActions(message, text: body)
+                }
             }
-            if let why = message.why {
-                Text(verbatim: why).foregroundStyle(Color.textSecondary)
+            .padding(Design.Space.s12)
+            .background(mine ? Color.brand.opacity(0.14) : Color.elevated, in: shape)
+            .overlay {
+                if draft { shape.strokeBorder(Color.brand.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
             }
-            if message.from == .them {
-                incomingActions(message)
-            } else if message.from == .reader, message.state == .waiting, let body = message.text {
-                draftActions(message, text: body)
-            }
+            .frame(maxWidth: 560, alignment: mine ? .trailing : .leading)
+            if !mine { Spacer(minLength: Design.Space.s24 * 2) }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Design.Space.s12)
-        .elevatedBlock()
+        .frame(maxWidth: .infinity)
     }
 
-    private func author(_ message: ContactMessage) -> some View {
-        let label: String
+    /// Who wrote it (the contact, or the reader's draft and its topic) or, for the operator's own, where it is; then the time.
+    private func header(_ message: ContactMessage) -> some View {
+        var parts: [Text] = []
         switch message.from {
-        case .them: label = current.name
-        case .operator: label = String(localized: "You")
-        case .reader: label = String(localized: "Reader")
-        case .unknown: label = String(localized: "Unknown sender")
+        case .them: parts.append(Text(verbatim: current.name).fontWeight(.semibold).foregroundStyle(Color.textPrimary))
+        case .reader:
+            parts.append(message.isDraft
+                         ? Text("Draft Reply").fontWeight(.semibold).foregroundStyle(Color.brand)
+                         : Text("Reader").fontWeight(.semibold))
+            if let topic = message.topic { parts.append(Text(verbatim: topic)) }
+        case .operator: break
+        case .unknown: parts.append(Text("Unknown sender").fontWeight(.semibold))
         }
-        return VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Text(verbatim: label).font(.headline)
-            if message.from == .reader, let topic = message.topic {
-                Text("Topic: \(topic)").font(.subheadline).foregroundStyle(Color.textSecondary)
-            }
-            if let state = message.state.deliveryLabel {
-                Text(state).font(.subheadline).foregroundStyle(Color.textSecondary)
-            }
+        if !message.isDraft, let state = message.state.deliveryLabel {
+            parts.append(Text(state).foregroundStyle(message.state == .failed || message.state == .rejected
+                                                     ? Color.warning : Color.textSecondary))
         }
-    }
-
-    private func messageTime(_ message: ContactMessage) -> some View {
-        Text(message.at, format: .dateTime.month().day().hour().minute())
+        parts.append(Text(message.at, format: .dateTime.month().day().hour().minute()))
+        let line = parts.dropFirst().reduce(parts[0]) { $0 + Text(verbatim: "  ·  ") + $1 }
+        return line
+            .accessibilityLabel(message.from == .operator ? Text("You") + Text(verbatim: ", ") + line : line)
             .font(.subheadline)
             .foregroundStyle(Color.textSecondary)
+            .lineLimit(2)
     }
 
     @ViewBuilder
     private func incomingActions(_ message: ContactMessage) -> some View {
         if message.state == .held {
-            VStack(alignment: .leading, spacing: Design.Space.s8) {
-                Button("Write a Reply") { beginReply(to: message.id) }.disabled(!canSend || !canAct)
-                Button("Ask for a Draft") { act(message, .draft) }.disabled(!canSend || !canAct)
-                Button("Nothing to Do") { act(message, .dismiss) }.disabled(!canAct)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Design.Space.s8) { heldButtons(message) }
+                VStack(alignment: .leading, spacing: Design.Space.s8) { heldButtons(message) }
             }
         } else if message.state == .unreadable {
             Button("Nothing to Do") { act(message, .dismiss) }.disabled(!canAct)
@@ -229,8 +233,18 @@ struct ContactConversation: View {
         if message.passed {
             Text("Passed to Instance").font(.footnote).foregroundStyle(Color.textSecondary)
         } else if message.text?.isEmpty == false {
-            Button("Pass to \(current.instance)…") { passMessage = message }.disabled(!canAct)
+            Button("Pass to \(current.instance)…") { passMessage = message }
+                .buttonStyle(.borderless)
+                .font(.footnote)
+                .disabled(!canAct)
         }
+    }
+
+    @ViewBuilder
+    private func heldButtons(_ message: ContactMessage) -> some View {
+        Button("Write a Reply") { beginReply(to: message.id) }.disabled(!canSend || !canAct)
+        Button("Ask for a Draft") { act(message, .draft) }.disabled(!canSend || !canAct)
+        Button("Nothing to Do") { act(message, .dismiss) }.disabled(!canAct)
     }
 
     private func draftActions(_ draft: ContactMessage, text: String) -> some View {
@@ -290,22 +304,32 @@ struct ContactConversation: View {
                                 .disabled(acting)
                         }
                     }
-                    HStack(alignment: .bottom, spacing: Design.Space.s4) {
-                        TextField("Message", text: $text, axis: .vertical)
-                            .lineLimit(2...5)
-                            .textFieldStyle(.roundedBorder)
+                    HStack(alignment: .bottom, spacing: Design.Space.s8) {
+                        TextField("Message to \(current.name)", text: $text, axis: .vertical)
+                            .lineLimit(1...6)
+                            .textFieldStyle(.plain)
                             .focused($composing)
+                            .padding(.horizontal, Design.Space.s12)
+                            .padding(.vertical, Design.Space.s8)
+                            .background(Color.canvas, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .strokeBorder(Color.hairline, lineWidth: 1)
+                            }
                         DictateButton(dictation, text: $text, instance: current.instance)
+                        Button { send() } label: {
+                            Label("Send Message", systemImage: "arrow.up.circle.fill")
+                                .labelStyle(.iconOnly)
+                                .font(.system(size: 28))
+                                .foregroundStyle(validText && !acting ? Color.brand : Color.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!validText || acting)
                     }
                     .disabled(acting)
-                    HStack {
-                        if text.unicodeScalars.count > 4000 {
-                            Text("Use 4,000 characters or fewer.").foregroundStyle(Color.warning)
-                        }
-                        Spacer(minLength: 0)
-                        Button("Send Message") { send() }
-                            .buttonStyle(ProminentAction())
-                            .disabled(!validText || acting)
+                    if text.unicodeScalars.count > 4000 {
+                        Text("Use 4,000 characters or fewer.").font(.footnote).foregroundStyle(Color.warning)
                     }
                 } else {
                     Text(contacts.response?.stopped == true
@@ -434,6 +458,11 @@ struct ContactConversation: View {
               latest.waiting != listed.waiting || latest.lastAt != listed.lastAt else { return }
         await contacts.refresh()
     }
+}
+
+private extension ContactMessage {
+    /// A reader's reply still waiting for the operator: outlined on the contact's side, with Send, Edit and Discard.
+    var isDraft: Bool { from == .reader && state == .waiting }
 }
 
 private extension ContactMessage.State {
