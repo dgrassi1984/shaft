@@ -3,6 +3,14 @@ import Testing
 @testable import SHAFTKit
 
 struct AgentMarkdownTests {
+    @Test func yamlFrontMatterDoesNotAppearInTheDocumentBody() {
+        #expect(AgentMarkdown.documentBody("--- \t\r\ntitle: X\r\n\r\n---\t\r\n# Body") == "# Body")
+        #expect(AgentMarkdown.documentBody("---\ntitle: X\n---") == "")
+        for source in ["---\n \t\nBody\n---", "---\ntitle: X", "\n---\ntitle: X\n---"] {
+            #expect(AgentMarkdown.documentBody(source) == source)
+        }
+    }
+
     struct Example: Sendable {
         let source: String
         let expected: String

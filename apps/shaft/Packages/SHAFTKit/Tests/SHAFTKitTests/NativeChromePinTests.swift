@@ -360,6 +360,21 @@ struct NativeChromePinTests {
         #expect(try !shared("iOS/IOSRoot.swift").contains(".toolbar(removing:"))
     }
 
+    @Test func thePadDocumentPopoutIsFullScreenAndIOSKeepsConfirmationOutOfOverflow() throws {
+        let detail = try shared("Shared/Documents/DocumentDetailView.swift")
+        #expect(detail.contains("UIDevice.current.userInterfaceIdiom == .pad"))
+        #expect(detail.contains(".fullScreenCover(isPresented: popoutOnPad ? $poppedOut : .constant(false)"))
+        #expect(detail.contains(".sheet(isPresented: popoutOnPad ? .constant(false) : $poppedOut"))
+        let popout = try shared("Shared/Documents/DocumentPopout.swift")
+        #expect(popout.contains("if UIDevice.current.userInterfaceIdiom != .pad"))
+        #expect(popout.contains(#"Button("Done") { dismiss() }"#))
+        let editor = try shared("Shared/Documents/DocumentRichEditor.swift")
+        #expect(editor.contains("ToolbarItem(placement: .confirmationAction) { confirmation }"))
+        let buttons = try #require(editor.range(of: "private var confirmation: some View"))
+        #expect(editor[buttons.upperBound...].contains(#"Button("Save")"#))
+        #expect(editor[buttons.upperBound...].contains(#"Button("Send Suggestions")"#))
+    }
+
     /// Bug: the selected row was the system's accent, with its grey text unreadable on it.
     @Test func aSelectedRowIsNotTheSystemsAccent() throws {
         let source = try shared("Shared/Root/SessionViews.swift")

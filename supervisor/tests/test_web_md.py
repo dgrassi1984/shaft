@@ -227,6 +227,43 @@ class BlocksTest(unittest.TestCase):
 
 
 class InlineTest(unittest.TestCase):
+    def test_reference_links_render_like_inline_links(self):
+        source = ("Reference [ref **link**][r ef], [R  EF][], [r ef], [r ef][unknown].\n\n"
+                  "   [R\tEf]: https://example.org/a_(b)?x=1&y=2 \"title\"\n"
+                  "[r ef]: https://example.test/duplicate 'title'\n"
+                  r"[mail]: <mailto:hello@example.org> 'it\'s a title'" "\n"
+                  "[unsafe]: javascript:alert(1) (title)\n\n"
+                  "[mail] and [unsafe].")
+        expected = ("Reference [ref **link**](https://example.org/a_(b)?x=1&y=2 \"title\"), "
+                    "[R  EF](https://example.org/a_(b)?x=1&y=2), "
+                    "[r ef](https://example.org/a_(b)?x=1&y=2), [r ef][unknown].\n\n"
+                    "[mail](mailto:hello@example.org) and unsafe.")
+        self.assertEqual(md(source), md(expected))
+
+    def test_reference_links_leave_code_tasks_footnotes_and_images_alone(self):
+        body = ("[visible][r] [hidden] [^1] ![alt][r] ![r] `[r]`\n\n"
+                "- [ ] To do\n- [x] Done\n- [x]\n\n"
+                "```md\n[hidden]: https://example.org\n[r]\n```\n\n"
+                "- ```md\n  [hidden]: https://example.org\n  [r]\n  ```\n\n"
+                "[^1]: footnote")
+        source = body + "\n\n[r]: https://example.org\n[x]: https://example.org"
+        self.assertEqual(md(source), md(body.replace("[visible][r]", "[visible](https://example.org)")))
+
+    def test_reference_links_render_in_headings_tables_and_dotted_prose(self):
+        source = ("# [Heading][r]\n\n| [Header][r] |\n| --- |\n| [Cell][r] |\n\n"
+                  "Lead: [a · b · c][r] and [`code`].\n\n[r]: https://example.org\n"
+                  "[`code`]: https://example.org")
+        expected = source.split("\n\n[r]:", 1)[0].replace("[r]", "(https://example.org)")
+        expected = expected.replace("[`code`]", "[`code`](https://example.org)")
+        self.assertEqual(md(source), md(expected))
+
+    def test_front_matter_is_hidden_only_with_the_editors_delimiters(self):
+        self.assertEqual(md("--- \t\r\ntitle: X\r\n\r\n---\t\r\n# Body"), "<h2>Body</h2>")
+        self.assertEqual(md("---\ntitle: X\n---"), "")
+        self.assertEqual(md("---\n \t\nBody\n---"), "<hr><p>Body</p><hr>")
+        self.assertEqual(md("---\ntitle: X"), "<hr><p>title: X</p>")
+        self.assertEqual(md("\n---\ntitle: X\n---"), "<hr><p>title: X</p><hr>")
+
     def test_emphasis_in_both_spellings_and_strike(self):
         self.assertEqual(web_md.inline("**b** __b__ *i* _i_ ~~s~~"), "<b>b</b> <b>b</b> <i>i</i> <i>i</i> <s>s</s>")
 

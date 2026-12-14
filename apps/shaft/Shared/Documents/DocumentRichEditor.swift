@@ -387,6 +387,11 @@ struct DocumentSurface: View {
             }
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) { actions }
+                #if os(iOS)
+                if mode != .view {
+                    ToolbarItem(placement: .confirmationAction) { confirmation }
+                }
+                #endif
             }
             .onChange(of: zoom) { _, new in bridge.setZoom(DocumentZoom.stepped(new)) }
             .onChange(of: mode) { old, new in
@@ -431,7 +436,7 @@ struct DocumentSurface: View {
     private var actions: some View {
         if let selection = bridge.selection, !archived {
             Button {
-                let rendered = RenderedText.plain(doc.text)
+                let rendered = RenderedText.plain(AgentMarkdown.documentBody(doc.text))
                 var anchor = CommentAnchor(exact: selection.exact, prefix: selection.prefix, suffix: selection.suffix,
                                            start: 0)
                 anchor.start = Anchoring.locate(anchor, in: rendered)?.location ?? 0
@@ -451,14 +456,27 @@ struct DocumentSurface: View {
                 .help("Edit Markdown")
             Button("Cancel") { finish(.view) }
                 .keyboardShortcut(.cancelAction)
+        case .suggest:
+            Button("Discard") { finish(.view) }
+                .keyboardShortcut(.cancelAction)
+                .disabled(!bridge.dirty)
+        }
+        #if os(macOS)
+        confirmation
+        #endif
+    }
+
+    @ViewBuilder
+    private var confirmation: some View {
+        switch mode {
+        case .view:
+            EmptyView()
+        case .edit:
             Button("Save") { save(over: sha) }
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(busy || !bridge.loaded || !bridge.lossless || !bridge.dirty)
                 .buttonStyle(.borderedProminent)
         case .suggest:
-            Button("Discard") { finish(.view) }
-                .keyboardShortcut(.cancelAction)
-                .disabled(!bridge.dirty)
             Button("Send Suggestions") { sendSuggestions() }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(busy || !bridge.loaded || !bridge.dirty)
@@ -489,7 +507,7 @@ struct DocumentSurface: View {
                 problem = failure.message
             case .success(let proposals):
                 guard !proposals.isEmpty else { mode = .view; return }
-                let rendered = RenderedText.plain(doc.text)
+                let rendered = RenderedText.plain(AgentMarkdown.documentBody(doc.text))
                 let items = proposals.map { proposal -> DocumentsStore.SuggestedEdit in
                     var anchor = proposal.anchor
                     if let found = anchor.flatMap({ Anchoring.locate($0, in: rendered) }) { anchor?.start = found.location }

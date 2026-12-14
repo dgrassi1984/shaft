@@ -3,6 +3,18 @@ import Foundation
 /// Rewrites agent bullets, lines of points and sequential numbered sections as Markdown for drawing.
 /// Normalization is idempotent and leaves code alone.
 public enum AgentMarkdown {
+    /// The document's drawing source after the editor's optional front matter.
+    /// NSRegularExpression, not `range(of:options: .regularExpression)`: that one finds nothing in CRLF text.
+    public static func documentBody(_ source: String) -> String {
+        guard source.hasPrefix("---"),
+              let match = frontMatter.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
+              let end = Range(match.range, in: source)?.upperBound else { return source }
+        return String(source[end...])
+    }
+
+    private static let frontMatter = try! NSRegularExpression(
+        pattern: #"\A---[ \t]*\r?\n(?![ \t]*\r?\n)(?:[^\n]*\n)*?---[ \t]*(?:\r?\n|\z)"#)
+
     public static func normalized(_ source: String) -> String {
         guard source.contains("•") || source.contains("·") || match(numberedLinePattern, source) != nil else {
             return source
