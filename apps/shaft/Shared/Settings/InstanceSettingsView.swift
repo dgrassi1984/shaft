@@ -458,6 +458,17 @@ private struct InstanceAccessSection: View {
                 }
                 .listRowBackground(Color.elevated)
             }
+            #if os(macOS)
+            if let screen = access.screen {
+                Section {
+                    ScreenAccessRows(instance: instance, screen: screen, setGrant: setGrant)
+                        .disabled(saving)
+                } header: {
+                    Text("Screen")
+                }
+                .listRowBackground(Color.elevated)
+            }
+            #endif
             if let folders = access.folders { foldersSection(folders) }
             if let messengers = access.messengers {
                 ForEach(messengers) { messenger in

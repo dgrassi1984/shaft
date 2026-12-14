@@ -417,7 +417,7 @@ struct GoogleSetupTests {
         steps.accessChecked = []
         steps.applyAccess(store: f.store, setup: f.setup)
         await f.settle()
-        #expect(f.setup.state.step == .alone)
+        #expect(f.setup.state.step == .voiceAndScreen)
     }
 
     @Test func anAccountTheServerHasSignedInSkipsToTheGrants() throws {

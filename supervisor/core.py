@@ -1213,6 +1213,42 @@ def set_browser_tabs(name: str, action: str, value: str = "") -> None:
     _modify_tool_settings(name, change)
 
 
+def _screen_grant(raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    never = raw.get("never")
+    return {"on": raw.get("on") is True, "alone": raw.get("alone") is True,
+            "never": [app for app in never if isinstance(app, str)] if isinstance(never, list) else []}
+
+
+def screen_settings(name: str) -> dict:
+    """Whether the instance may look at the operator's Mac screen (screen.py): on, also while it works alone, and the
+    apps never captured (bundle ids). Off by default."""
+    return _screen_grant(_tool_settings(name).get("screen"))
+
+
+def set_screen(name: str, action: str, value: str = "") -> None:
+    from .screen import bundle_id
+
+    if action in ("never", "allow"):
+        value = bundle_id(value)
+    elif not ((action in ("on", "off") and not value) or (action == "alone" and value in ("on", "off"))):
+        raise ValueError("Use on, off, alone on|off, never <bundle id> or allow <bundle id>.")
+
+    def change(data: dict) -> None:
+        grant = _screen_grant(data.get("screen"))
+        if action in ("on", "off"):
+            grant["on"] = action == "on"
+        elif action == "alone":
+            grant["alone"] = value == "on"
+        else:
+            never = set(grant["never"])
+            (never.add if action == "never" else never.discard)(value)
+            grant["never"] = sorted(never)
+        data["screen"] = grant
+
+    _modify_tool_settings(name, change)
+
+
 def remove_gchat_copies(name: str, alias: str = "") -> None:
     _remove_google_copies(name, "gchat", alias)
 

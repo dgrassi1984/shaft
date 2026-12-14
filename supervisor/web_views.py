@@ -2371,6 +2371,7 @@ def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None
         body = Html('<p class="dim">(no answer)</p>')
     current = name if archived else ""
     cards = join([doc_cards(it["docs"], current), artifact_cards(it.get("artifacts"), current),
+                  _chat_attachments(it.get("attachments") or []),   # what it looked at on his screen
                   _comment_chips(it["answered"], "answered", current),
                   _comment_chips(it["opened"], "opened", current)])
     seen = _seen_attrs(name, seen or cid, "seen-reply", it["ts"]) if not archived else Html("")

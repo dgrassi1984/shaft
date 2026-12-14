@@ -113,6 +113,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var browser: Browser
     /// Access to the operator's open tabs, nil on older servers.
     public var browserTabs: BrowserTabs?
+    /// Access to the operator's screen, nil on older servers.
+    public var screen: Screen?
     public var webSearch: Bool
     public var telegram: Bool
     public var mail: [MailGrant]
@@ -180,6 +182,20 @@ public struct AccessResponse: Codable, Sendable, Equatable {
             public var browser: String
             public var version: String
             public var allSites: Bool
+            public var seen: Double
+        }
+    }
+
+    public struct Screen: Codable, Sendable, Equatable {
+        public var on: Bool
+        public var alone: Bool
+        public var never: [String]
+        public var linked: [LinkedMac]
+
+        public struct LinkedMac: Codable, Sendable, Equatable {
+            public var device: String
+            public var version: String
+            public var permission: Bool
             public var seen: Double
         }
     }
@@ -294,6 +310,18 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     public static func browserNever(_ host: String, action: String = "grant") -> AccessGrant {
         AccessGrant(grant: "browser_never", action: action, what: host)
     }
+    public static func screen(on: Bool) -> AccessGrant {
+        AccessGrant(grant: "screen", action: on ? "grant" : "revoke")
+    }
+
+    public static func screenAlone(on: Bool) -> AccessGrant {
+        AccessGrant(grant: "screen_alone", action: on ? "grant" : "revoke")
+    }
+
+    public static func screenNever(_ bundle: String, action: String = "grant") -> AccessGrant {
+        AccessGrant(grant: "screen_never", action: action, what: bundle)
+    }
+
     /// With `writable`, grant drafts or revoke drafts only.
     public static func mail(alias: String, label: String, action: String = "grant", writable: Bool = false) -> AccessGrant {
         AccessGrant(grant: "mail", action: action, alias: alias, what: label, writable: writable ? true : nil)

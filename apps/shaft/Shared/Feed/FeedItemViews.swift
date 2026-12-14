@@ -264,6 +264,7 @@ struct AssistantItemView: View {
                 }
                 .buttonStyle(.plain)
             }
+            if !answer.attachments.isEmpty { AttachmentsView(attachments: answer.attachments) }
             if !answer.answered.isEmpty || !answer.opened.isEmpty {
                 FlowLayout {
                     ForEach(answer.answered, id: \.id) { ref in

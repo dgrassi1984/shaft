@@ -41,7 +41,7 @@ import time
 import urllib.parse
 from datetime import datetime
 
-from . import apns, meetings, order, speakers, tabs, web
+from . import apns, meetings, order, screen, speakers, tabs, web
 from .core import NAME_RE, log
 from .web import Request, Response
 from .watch import CONFIG_KEYS, MODES
@@ -1697,6 +1697,56 @@ def _browser_answer(req: Request) -> Response:
     return _json(200, {"ok": True})
 
 
+# -- the operator's Mac screen (screen.py) ----------------------------------------------------------------------------
+def _screen(req: Request) -> Response:
+    return _json(200, {"macs": screen.macs()})
+
+
+def _screen_link(req: Request) -> Response:
+    data = _body(req)
+    try:
+        screen.link(_str(data, "host"), _str(data, "device"), _str(data, "version"), data.get("permission"))
+    except screen.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"ok": True})
+
+
+def _screen_work(req: Request) -> Response:
+    wait = req.query.get("wait", "0")
+    if not re.fullmatch(r"[0-9]{1,2}", wait) or int(wait) > WAIT_MAX:
+        raise Refusal(400, "bad_request", f"wait must be a whole number from 0 to {WAIT_MAX}.")
+    try:
+        idle = req.query.get("idle")
+        if idle is not None and not re.fullmatch(r"[0-9]{1,9}", idle):
+            raise Refusal(400, "bad_request", "idle is whole seconds since the operator last used this Mac.")
+        request = screen.work(_str(req.query, "host"), int(wait), None if idle is None else int(idle))
+    except screen.Conflict as e:
+        raise Refusal(409, "conflict", str(e)) from None
+    except screen.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"request": request})
+
+
+def _screen_answer(req: Request) -> Response:
+    if len(req.body) > screen.BODY_LIMIT:
+        raise Refusal(413, "too_large", "Too large: at most 30 MB can be sent at once.")
+    data = _body(req)
+    ok = data.get("ok")
+    if ok is True and isinstance(data.get("result"), dict):
+        payload = {"ok": True, "result": data["result"]}
+    elif ok is False:
+        payload = {"ok": False, "error": _str(data, "error"), "message": _str(data, "message")}
+    else:
+        raise Refusal(400, "bad_request", "An answer needs ok and a result object or error and message strings.")
+    try:
+        screen.answer(_str(data, "host"), _str(data, "id"), payload)
+    except screen.Conflict as e:
+        raise Refusal(409, "conflict", str(e)) from None
+    except screen.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"ok": True})
+
+
 # -- approvals --------------------------------------------------------------------------------------------------------
 
 def _approvals(req: Request) -> Response:
@@ -2554,7 +2604,7 @@ GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", 
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
                 "event_threads_quiet": set(), "location": set(), "browser_tabs": set(), "browser_tabs_alone": set(),
-                "browser_never": {"what"}, "tailnet": {"what"}}
+                "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "calendar": "calendar", "drive": "gdrive", "chat": "gchat", "meetings": "meetings"}
 
 
@@ -2598,6 +2648,14 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         except tabs.Refused as e:
             raise Refusal(400, "bad_request", str(e)) from None
         return [["tabs", n, "never" if action == "grant" else "allow", host]]
+    if grant in ("screen", "screen_alone"):
+        return [["screen", n, *(["alone"] if grant == "screen_alone" else []), "on" if action == "grant" else "off"]]
+    if grant == "screen_never":
+        try:
+            app = screen.bundle_id(_text(data, "what", 255))
+        except screen.Refused as e:
+            raise Refusal(400, "bad_request", str(e)) from None
+        return [["screen", n, "never" if action == "grant" else "allow", app]]
     if grant == "location":
         return [["location", n, "on" if action == "grant" else "off"]]
     if grant == "shortcut":
@@ -3061,6 +3119,10 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/browser/link", {"POST": _browser_link}),
     (r"/browser/work", {"GET": _browser_work}),
     (r"/browser/answer", {"POST": _browser_answer}),
+    (r"/screen", {"GET": _screen}),
+    (r"/screen/link", {"POST": _screen_link}),
+    (r"/screen/work", {"GET": _screen_work}),
+    (r"/screen/answer", {"POST": _screen_answer}),
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
     (r"/contacts", {"GET": _contacts}),
     (r"/contacts/(?P<ident>[0-9a-f]{16})/messages", {"GET": _contact_messages}),

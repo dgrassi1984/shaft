@@ -47,6 +47,12 @@
     "never": [],
     "linked": []
   },
+  "screen": {
+    "on": false,
+    "alone": false,
+    "never": [],
+    "linked": []
+  },
   "messengers": [
     {
       "app": "signal",

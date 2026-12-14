@@ -351,6 +351,7 @@ enum SetupContinue {
         case .access:
             // A failed read never lets Continue skip the drive's suggestions unseen: it shows Try again (and Skip all).
             return c.state.createdInstance != nil && c.accessReady
+        case .voiceAndScreen: return true
         case .alone:
             guard c.state.createdInstance != nil, case .success = Budget.cloudCap(c.capText) else { return false }
             return true

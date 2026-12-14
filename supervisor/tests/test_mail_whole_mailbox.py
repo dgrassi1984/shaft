@@ -159,6 +159,7 @@ class WholeMailboxAccessTest(unittest.TestCase):
                 "calendar": [], "gdrive": [], "gchat": [], "meetings": [], "claude_notes": False, "reminders": False,
                 "event_threads": False, "event_threads_quiet": False, "location": False, "messengers": [],
                 "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},
+                "screen": {"on": False, "alone": False, "never": [], "linked": []},
                 "shortcuts": [], "shortcuts_available": [], "shortcuts_problem": None, "google_accounts": {}}
         with mock.patch("supervisor.web_config.access", lambda n: fake), \
                 mock.patch("supervisor.browser.version", lambda: None), \

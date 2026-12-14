@@ -2183,6 +2183,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `event_threads_quiet` | bool | new event threads stay hidden until the instance sends a message there, the operator writes there, or the operator pins them. Applies while `event_threads` is on |
 | `location` | bool | the instance sees the operator's location as the iPhone and Mac apps share it (§22) |
 | `browser_tabs` | {`on`: bool, `alone`: bool, `never`: [host], `linked`: [browser]} | open tabs in the operator's own browser (§26). Each `linked` row has the fields returned by `GET /browser`. |
+| `screen` | {`on`: bool, `alone`: bool, `never`: [bundle id], `linked`: [mac]} | the instance may look at the operator's Mac screen when he asks (§27). Each `linked` row has the fields returned by `GET /screen`. Grants: `screen`, `screen_alone`, `screen_never` (`what`: a bundle id) |
 | `shortcuts` | [{`id`, `name`, `present`: bool or null}] | the operator's Shortcuts it may run (`shaft shortcuts`), by identifier, with their names now; `present` false: no longer on the Mac, null: the Mac's shortcuts could not be listed |
 | `shortcuts_available` | [{`id`, `name`}] | every shortcut on the server Mac, in the Shortcuts app's order (empty when they could not be listed) |
 | `shortcuts_problem` | str or null | why they could not be listed (no Shortcuts on this computer, or `shortcuts list` failed) |
@@ -2802,6 +2803,26 @@ An image returns `{url, title, jpeg, frames}` with base64 JPEG data and the fram
 
 The supervisor uses a private file spool under `.supervisor/browser/`. It publishes files by atomic rename,
 removes request and answer files after use, and sweeps files older than 120 seconds on subsequent activity.
+
+## 27. The operator's screen
+
+These routes use the paired-device bearer in §1.2. The SHAFT app on a Mac calls them while it runs: it links as a host,
+long-polls for work and captures with ScreenCaptureKit under its own Screen Recording permission. The server captures
+nothing itself. The spool is the browser tabs' (§26), under `.supervisor/screen/`, with the same 40-second liveness, 409
+on an unlinked host and 120-second sweep.
+
+| Route under `/app/v1` | Request | Response |
+|---|---|---|
+| `POST /screen/link` | `{host, device, version, permission}`. The host is 32 hexadecimal digits. `device` is the Mac's name, `permission` whether SHAFT has Screen Recording. | `{ok: true}` |
+| `GET /screen/work` | Query `host`, `wait` (0 to 25 seconds, default 0) and `idle`: whole seconds since the operator last used this Mac's keyboard or mouse. | `{request: null}` or `{request: {id, op: "look", args: {scope, never}}}` |
+| `POST /screen/answer` | `{host, id, ok: true, result: {jpeg, scope, app, bundle, title, width, height}}` or `{host, id, ok: false, error, message}`. The body limit is 30 MB. | `{ok: true}`; `409 conflict` as for the browser |
+| `GET /screen` | No fields. | `{macs: [{device, version, permission, seen}]}` for live hosts |
+
+`scope` is `window` (the front app's front window; the app before SHAFT when SHAFT is in front) or `screen` (the display
+of that window, SHAFT and the never apps left out). `never` lists bundle ids the app must not capture; the server checks
+the answer's `bundle` against it again. Errors are `no-permission`, `locked`, `never`, `no-window` and `failed`. The
+request goes to the Mac the operator used last, as each Mac said on its latest work call (`now − idle` when the call
+arrived; a call waits up to 25 seconds, so after a switch between two Macs the first look can still go to the other).
 
 ## Appendix A. Implementation notes
 

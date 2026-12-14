@@ -2095,7 +2095,8 @@ def _instance_files(name: str, tab: str, qs: dict, names: list[str], csrf: str) 
 def _attachment_root(path: Path) -> tuple[Path, Path]:
     """(the folder an attachment_path() is below, the rest): the folder open_beneath starts from."""
     from .core import INSTANCES
-    for base in (INSTANCES.resolve(), (SUP_DIR / "operator-inbox" / "attachments").resolve()):
+    for base in (INSTANCES.resolve(), (SUP_DIR / "operator-inbox" / "attachments").resolve(),
+                 (SUP_DIR / "screen-captures").resolve()):
         try:
             rest = path.relative_to(base)
         except ValueError:
@@ -2124,7 +2125,9 @@ def attachment_path(a: dict) -> Path | None:
                 continue
         else:
             return None
-    if rel.parts[:1] == (".supervisor",):                    # the supervisor's folder, wherever SUP_DIR points
+    if rel.parts[:2] == (".supervisor", "screen-captures"):   # what an instance looked at (screen.py): not its to write
+        base, rest = SUP_DIR / "screen-captures", Path(*rel.parts[2:])
+    elif rel.parts[:1] == (".supervisor",):                  # the supervisor's folder, wherever SUP_DIR points
         base, rest = SUP_DIR / "operator-inbox" / "attachments", Path(*rel.parts[1:])
         if rest.parts[:2] != ("operator-inbox", "attachments"):
             return None
@@ -2248,7 +2251,9 @@ class Handler(BaseHTTPRequestHandler):
                 r"/(?:app/v1/artifacts|i)/[A-Za-z0-9_-]+/deck(?:/google)?", self.path.partition("?")[0]):
             from .gslides import BODY_LIMIT
             limit = BODY_LIMIT
-        browser_answer = method == "POST" and self.path.partition("?")[0] == "/app/v1/browser/answer"
+        # a tab's text or image, a screen capture: base64 JPEGs pass 1 MB
+        browser_answer = method == "POST" and self.path.partition("?")[0] in ("/app/v1/browser/answer",
+                                                                            "/app/v1/screen/answer")
         if browser_answer:
             from .tabs import BODY_LIMIT
             limit = BODY_LIMIT
@@ -2262,7 +2267,7 @@ class Handler(BaseHTTPRequestHandler):
                                           or len(self.headers.get_all("Content-Length", [])) != 1
                                           or not re.fullmatch(r"[0-9]{1,20}", raw_length or "")):
             from . import app_api
-            subject = "A chunk" if chunk else "A browser answer"
+            subject = "A chunk" if chunk else "An answer"
             r = _secured(app_api.error(400, "bad_request", f"{subject} needs one valid Content-Length header."))
             if browser_answer:
                 r.headers["Connection"] = "close"

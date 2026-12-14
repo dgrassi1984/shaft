@@ -4,8 +4,8 @@ import SwiftUI
 /// The setup wizard (first launch with no SHAFT installed): the steps in a sidebar, each done, current or still to
 /// come, the step on screen beside it, and Back and Continue at the bottom right. Where it is persists in `setup.state`
 /// (MacSetup), so reopening the app resumes there. After Install, on the pairing it made: Model, Your instance (created
-/// as Continue leaves it), Access, How it works alone, and Say hello, which opens the instance's chat and ends the
-/// wizard. The steps' work is SetupSteps'; what Continue waits for is SetupContinue's.
+/// as Continue leaves it), Access, Voice and screen, How it works alone, and Say hello. The last step opens the
+/// instance's chat and ends the wizard. The steps' work is SetupSteps'; what Continue waits for is SetupContinue's.
 struct SetupWizard: View {
     let setup: MacSetup
     let session: SHAFTSession
@@ -63,6 +63,8 @@ struct SetupWizard: View {
                 page { InstanceStepView(setup: setup, session: session, steps: setup.steps) }
             case .access:
                 page { AccessStepView(setup: setup, session: session, steps: setup.steps) }
+            case .voiceAndScreen:
+                page { VoiceAndScreenStepView() }
             case .alone:
                 page { AloneStepView(setup: setup, session: session, steps: setup.steps) }
             case .hello:
@@ -102,6 +104,9 @@ struct SetupWizard: View {
                 // Everything on Access is optional: on, granting nothing.
                 Button("Skip all") { setup.steps.skipAccess(setup: setup) }
                     .disabled(busy)
+            }
+            if setup.state.step == .voiceAndScreen {
+                Button("Skip") { setup.go(to: .alone) }.disabled(busy)
             }
             if let back = backAction {
                 Button("Back", action: back)
@@ -159,6 +164,7 @@ struct SetupWizard: View {
             return (setup.state.createdInstance == nil ? "Create" : "Continue", enabled,
                     { steps.createInstance(store: store, setup: setup) })
         case .access: return ("Continue", enabled, { steps.applyAccess(store: store, setup: setup) })
+        case .voiceAndScreen: return ("Continue", enabled, { setup.go(to: .alone) })
         case .alone: return ("Continue", enabled, { steps.saveAlone(store: store, setup: setup) })
         case .hello: return ("Say hello", enabled, hello)
         }
@@ -232,6 +238,7 @@ struct SetupSidebar: View {
         case .model: "Model"
         case .instance: "Your instance"
         case .access: "Access"
+        case .voiceAndScreen: "Voice and screen"
         case .alone: "How it works alone"
         case .hello: "Say hello"
         }
@@ -244,6 +251,7 @@ struct SetupSidebar: View {
         case .model: "The AI it runs on"
         case .instance: "Its name and drive"
         case .access: "What it may read"
+        case .voiceAndScreen: "Optional permissions for this Mac"
         case .alone: "Working on its own, and budgets"
         case .hello: "Your first chat"
         }

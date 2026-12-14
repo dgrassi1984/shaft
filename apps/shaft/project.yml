@@ -213,6 +213,8 @@ targets:
         NSSpeechRecognitionUsageDescription: >-
           SHAFT turns what you say into text on this Mac while voice mode is open or you dictate a message. The audio
           stays on the device: only the transcript is sent, as your message.
+        NSScreenCaptureUsageDescription: >-
+          SHAFT captures the window or screen you ask your instance to look at.
         # shaft://chat/<instance> opens that chat, as a notification click does (MacRoot.onOpenURL).
         CFBundleURLTypes:
           - CFBundleURLName: $(SHAFT_BUNDLE_PREFIX).shaft

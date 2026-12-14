@@ -1310,6 +1310,35 @@ def cmd_tabs(target: str | None, action: str | None, value: str = "") -> int:
     return 0
 
 
+def cmd_screen(target: str | None, action: str | None, value: str = "") -> int:
+    """Show or change whether an instance may look at the operator's Mac screen (supervisor/screen.py)."""
+    from . import screen
+    from .core import screen_settings, set_screen
+
+    def show(name: str) -> None:
+        grant = screen_settings(name)
+        state = "off" if not grant["on"] else "on, including while working alone" if grant["alone"] else "on, in conversations"
+        print(f"{name}: operator's screen {state}; never captured: " + (", ".join(grant["never"]) or "none"))
+
+    if not target:
+        for name in instance_names():
+            show(name)
+        linked = screen.macs()
+        print("Connected Macs: " + ", ".join(f"{row['device']}" + ("" if row["permission"] else " (Screen Recording off)")
+                                             for row in linked) if linked else screen.OFFLINE)
+        return 0
+    instance_root(target)
+    if action:
+        try:
+            set_screen(target, action, value)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+        log(f"{target}: operator's screen setting changed by the operator ({action})")
+    show(target)
+    return 0
+
+
 def cmd_shortcuts(target: str | None, action: str | None, shortcut: str | None, available: bool = False) -> int:
     """Show or change which of the operator's Shortcuts an instance may run (supervisor/shortcuts.py)."""
     from . import shortcuts
@@ -2529,6 +2558,11 @@ def main(argv: list[str]) -> int:
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("on", "off", "alone", "never", "allow"))
     p.add_argument("value", nargs="?", default="", help="on or off for alone, a host for never or allow")
+    p = sub.add_parser("screen", help="let an instance look at your Mac's front window or screen when you ask, "
+                                      "through the SHAFT app on that Mac")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("on", "off", "alone", "never", "allow"))
+    p.add_argument("value", nargs="?", default="", help="on or off for alone, an app's bundle id for never or allow")
     p = sub.add_parser("shortcuts", help="which of your Shortcuts (the macOS app) an instance may run: "
                                          "'<name> grant|revoke <shortcut>', '<name> off'; --available lists this "
                                          "Mac's; alone lists the grants")
@@ -2799,6 +2833,8 @@ def _dispatch(args, parser) -> int:
         return cmd_event_threads(args.target, f"quiet {args.quiet_action}" if args.quiet_action else args.action)
     if args.cmd == "tabs":
         return cmd_tabs(args.target, args.action, args.value)
+    if args.cmd == "screen":
+        return cmd_screen(args.target, args.action, args.value)
     if args.cmd == "location":
         return cmd_location(args.target, args.action)
     if args.cmd == "tailnet":
