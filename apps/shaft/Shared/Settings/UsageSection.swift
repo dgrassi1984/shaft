@@ -112,7 +112,7 @@ struct UsagePane: View {
                 Text("By source")
             } footer: {
                 if sources.contains(where: { $0.source == .unattributed }) {
-                    Text("Not attributed: calls from before SHAFT recorded who they served, made while a conversation and a run overlapped.")
+                    Text("Not attributed: calls from before SHAFT recorded whom they served, made when no run was recorded or while a conversation and a run overlapped.")
                         .font(.footnote).foregroundStyle(Color.textSecondary)
                 }
             }

@@ -98,6 +98,12 @@ def _blank() -> dict:
     return {k: 0 for k in COUNTS} | {"usd": 0.0, "api_equivalent_usd": 0.0, "seconds": 0.0}
 
 
+def _local(ts) -> str:
+    """A run record's time as the ledger writes its own: local wall time to the second, no offset."""
+    at = datetime.fromisoformat(ts)
+    return (at.astimezone().replace(tzinfo=None) if at.tzinfo else at).isoformat(timespec="seconds")
+
+
 class _Runs:
     """Which kind of run each instance had going at a time, from its served run record, read once per fold and only
     when a row does not say its source."""
@@ -123,14 +129,30 @@ class _Runs:
         for line in jsonl_lines(text):
             try:
                 r = json.loads(line)
-                key, at = (r["run"], r["kind"]), datetime.fromisoformat(r["ts"]).isoformat(timespec="seconds")
-            except (ValueError, KeyError, TypeError):
+                key, at = (r["run"], r["kind"]), _local(r["ts"])
+            except (ValueError, KeyError, TypeError, OverflowError):
                 continue
             if r.get("event") == "start":
-                opened[key] = at
-            elif r.get("event") == "end" and key in opened:
-                spans.append((opened.pop(key), at, key[1]))
-        spans += [(start, "9999", kind) for (_, kind), start in opened.items()]   # still going: until now
+                kind = key[1]
+                # A start with no end before the next start of its kind ended unrecorded (a crashed broker): it is
+                # known to have lasted only until then, never "until now".
+                for other in [k for k in opened if k[1] == kind and k != key]:
+                    for start in opened.pop(other):
+                        spans.append((start, at, kind))
+                opened.setdefault(key, []).append(at)
+            elif r.get("event") == "end":
+                if opened.get(key):
+                    spans.append((opened[key].pop(0), at, key[1]))
+                    if not opened[key]:
+                        del opened[key]
+                else:                    # its start was never written: the run's own id is when it began
+                    try:
+                        start = _local(key[0])
+                    except (ValueError, TypeError, OverflowError):
+                        continue
+                    if start <= at:
+                        spans.append((start, at, key[1]))
+        spans += [(start, "9999", kind) for (_, kind), starts in opened.items() for start in starts]   # still going
         edges = []
         for start, end, kind in spans:
             after = end if end == "9999" else (datetime.fromisoformat(end) + timedelta(seconds=1)).isoformat()

@@ -1818,10 +1818,11 @@ class Broker:
     def usage_source(self) -> str | None:
         """Whom this run's model calls serve, as its cloud_usage rows say it (usage.py splits the Usage pane by it):
         "conversation" for a reply to the operator (app/web chat, voice, a terminal talk), "autonomous" for the
-        instance's own runs (cycles, sleep, write-ups); None for a broker that is no run of the instance's."""
+        instance's own runs (cycles, sleep, write-ups, a scheduled job's `decide`); None for a broker that is no run
+        of the instance's."""
         if self.talk_id or self.run_kind in ("talk", "api"):
             return "conversation"
-        return "autonomous" if self.run_kind else None
+        return "autonomous" if self.run_kind or not self.model_allowed else None
 
     def _keeps_record(self) -> bool:
         """The served record (served.py) is the instance's real runs only: never a trial replay's."""

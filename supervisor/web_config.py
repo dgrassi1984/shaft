@@ -551,7 +551,7 @@ def _usage_sources(p: dict) -> Html:
     if not parts:
         return Html('<p class="dim">No model usage in this period.</p>')
     note = (Html('<p class="dim usage-source-note">Not attributed: calls from before SHAFT recorded whom they served, '
-                 'made while a conversation and a run overlapped.</p>')
+                 'made when no run was recorded or while a conversation and a run overlapped.</p>')
             if any(s["source"] == "unattributed" for s in sources) else Html(""))
     return h('<ul class="usage-models">{rows}</ul>{note}', rows=join(parts), note=note)
 

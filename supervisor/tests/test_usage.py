@@ -399,6 +399,34 @@ class SourceSplitTest(unittest.TestCase):
         self.assertEqual(self.sources(), {"conversation": (2, 2000), "autonomous": (3, 3000),
                                           "unattributed": (2, 2000)})
 
+    def test_run_record_damage_is_bounded_and_repaired(self):
+        """Review findings: a crashed broker's start with no end must not cover everything after it; an end whose
+        start was never written still knows its start (the run id); offsets are read as local wall time."""
+        folder = self.dir / "served"
+        folder.mkdir()
+        lines = [{"run": "2026-12-03T08:00:00", "kind": "api", "event": "start", "ts": "2026-12-03T08:00:00"},  # crashed
+                 {"run": "2026-12-03T09:00:00", "kind": "api", "event": "start", "ts": "2026-12-03T09:00:00"},
+                 {"run": "2026-12-03T09:00:00", "kind": "api", "event": "end", "ts": "2026-12-03T09:05:00"},
+                 {"run": "2026-12-03T10:00:00", "kind": "live", "event": "end", "ts": "2026-12-03T10:30:00"}]
+        offset = datetime(2026, 12, 3, 12, 0).astimezone()
+        lines += [{"run": offset.isoformat(), "kind": "live", "event": "start", "ts": offset.isoformat()},
+                  {"run": offset.isoformat(), "kind": "live", "event": "end",
+                   "ts": (offset + timedelta(seconds=2)).isoformat()}]
+        (folder / "ada.runs.jsonl").write_text("".join(json.dumps(l) + "\n" for l in lines))
+        self.write(row("2026-12-03T08:30:00"),        # inside the crashed run, before the next api start
+                   row("2026-12-03T09:30:00"),        # after both api runs: no run
+                   row("2026-12-03T10:10:00"),        # inside the run known only by its end
+                   row("2026-12-03T12:00:00"),        # the offset run's first second
+                   row("2026-12-03T12:00:03"))        # past its end
+        self.assertEqual(self.sources(), {"conversation": (1, 1000), "autonomous": (2, 2000),
+                                          "unattributed": (2, 2000)})
+
+    def test_a_scheduled_job_broker_is_the_instances_own_work(self):
+        from supervisor.broker import Broker
+        b = Broker.__new__(Broker)
+        b.talk_id, b.run_kind, b.model_allowed = None, None, False
+        self.assertEqual(b.usage_source(), "autonomous")
+
     def test_an_instance_without_a_run_record_is_unattributed(self):
         self.write(row("2026-12-03T09:00:00"))
         self.assertEqual(self.sources(), {"unattributed": (1, 1000)})
@@ -438,6 +466,7 @@ class BrokerSourceTest(unittest.TestCase):
     def test_usage_source_follows_the_run(self):
         from supervisor.broker import Broker
         b = Broker.__new__(Broker)
+        b.model_allowed = True
         for talk_id, kind, expected in ((None, "talk", "conversation"), (None, "api", "conversation"),
                                         ("web-1", "live", "conversation"), (None, "live", "autonomous"),
                                         (None, "sleep", "autonomous"), (None, "recover", "autonomous"),
