@@ -16,7 +16,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from . import commitments, forecast, improvements, projects, surprises, x_probes
+from . import commitments, forecast, improvements, learning_progress, projects, surprises, x_probes
 
 MAX = 6
 TEXT_CHARS = 140
@@ -92,16 +92,14 @@ def _surprise(root: Path, now: datetime) -> list[tuple[str, str]]:
              f"{_flat(it['observed'], 70)}") for it in top]
 
 
-def _improvements(root: Path) -> list[tuple[str, str]]:
-    return [(f"origin_ref improvement:{it['id']}", f"{it['kind']}: {_flat(it['action'])}")
-            for it in improvements.open_items(root)]
+def _improvement_row(item: dict) -> tuple[str, str]:
+    return f"origin_ref improvement:{item['id']}", f"{item['kind']}: {_flat(item['action'])}"
 
 
-def gather(root: Path, inbox: list[tuple[str, str]], now: datetime) -> tuple[dict[str, list], list[str]]:
-    """Every source's candidates by kind, and the sources that could not be read, said rather than left out."""
+def _gather(root: Path, inbox: list[tuple[str, str]], now: datetime) -> tuple[dict[str, list], list[str]]:
     sources = {"inbox": lambda: _inbox(inbox, now), "commitment": lambda: _commitments(root, now),
                "project": lambda: _projects(root, now), "next action": lambda: _next_action(root),
-               "surprise": lambda: _surprise(root, now), "improvement": lambda: _improvements(root)}
+               "surprise": lambda: _surprise(root, now), "improvement": lambda: improvements.open_items(root)}
     found, errors = {}, []
     for kind in KINDS:
         try:
@@ -116,33 +114,63 @@ def gather(root: Path, inbox: list[tuple[str, str]], now: datetime) -> tuple[dic
     return found, errors
 
 
+def gather(root: Path, inbox: list[tuple[str, str]], now: datetime) -> tuple[dict[str, list], list[str]]:
+    """Every source's candidates by kind, and the sources that could not be read, said rather than left out."""
+    found, errors = _gather(root, inbox, now)
+    found["improvement"] = [_improvement_row(it) for it in found["improvement"]]
+    return found, errors
+
+
 def idle(found: dict[str, list], errors: list[str]) -> bool:
     """Nothing for the operator is due: my inbox is empty and no commitment is overdue (both read, not failed)."""
     return not found["inbox"] and not found["commitment"] and not any(
         e.startswith(("inbox:", "commitment:")) for e in errors)
 
 
-def _pick(root: Path, inbox: list[tuple[str, str]], now: datetime) -> tuple[list[tuple[str, str, str]], list[str], bool]:
-    found, errors = gather(root, inbox, now)
-    picked, quiet = [], idle(found, errors)
-    if quiet:   # up to IDLE_IMPROVEMENTS lead; no more of them after the other kinds
-        picked = [("improvement", *item) for item in found["improvement"][:IDLE_IMPROVEMENTS]]
-        found = {**found, "improvement": []}
+def _idle_improvements(root: Path, items: list[dict], errors: list[str]) -> list[tuple[str, str, str, str]]:
+    data, error = learning_progress.load(root)
+    if error:
+        errors.append(f"learning progress: {error}"[:200])
+    regions = data["regions"] if data is not None else {}
+    signals = {region: row for region, row in regions.items()
+               if region in learning_progress.REGIONS and row["ready"] and row["signal"] != "none"}
+    # A stable sort keeps the existing order within a tie and among items without a signal.
+    if signals:
+        items = sorted(items, key=lambda it: -abs(signals[it["region"]]["slope_per_week"])
+                       if it["region"] in signals else float("inf"))
+    picked = []
+    for it in items[:IDLE_IMPROVEMENTS]:
+        region, reason = it["region"], ""
+        if row := signals.get(region):
+            reason = (f" ({region}: {row['slope_per_week']:+.2f}/week over {row['nights']} battery nights, "
+                      f"p = {row['p']:.3g})")
+        picked.append(("improvement", *_improvement_row(it), reason))
+    return picked
+
+
+def _pick(
+    root: Path, inbox: list[tuple[str, str]], now: datetime,
+) -> tuple[list[tuple[str, str, str, str]], list[str], bool]:
+    found, errors = _gather(root, inbox, now)
+    quiet = idle(found, errors)
+    items = found["improvement"]
+    first = _idle_improvements(root, items, errors) if quiet else []
+    found["improvement"] = [] if quiet else [_improvement_row(it) for it in items]
     lead = found["operator commitment"][:2]
-    picked += [("commitment", *item) for item in lead]
+    picked = [("commitment", *item) for item in lead]
     picked += [("inbox", *item) for item in found["leading inbox"]]
     found["commitment"] = [item for item in found["commitment"] if item not in lead]
     # One of each kind before the rest: a row of watcher notices never hides a project at risk or my next action.
     found["inbox"] = [item for item in found["inbox"] if item not in found["leading inbox"]]
     picked += [(kind, *found[kind][0]) for kind in KINDS if found[kind]]
     picked += [(kind, *item) for kind in KINDS for item in found[kind][1:]]
-    return picked[:MAX], errors, quiet
+    return (first + [(kind, ref, row, "") for kind, ref, row in picked])[:MAX], errors, quiet
 
 
 def candidates(root: Path, inbox: list[tuple[str, str]], now: datetime) -> tuple[list[tuple[str, str, str]], list[str]]:
     """Up to MAX (kind, ref, text), in choice order, and any sources that could not be read."""
     picked, errors, _ = _pick(root, inbox, now)
-    return picked, errors
+    return [(kind, ref, row + reason) for kind, ref, row, reason in picked], errors
 
 
 def value_of(root: Path, text: str, now: datetime) -> str:
@@ -158,8 +186,8 @@ def value_of(root: Path, text: str, now: datetime) -> str:
 def text(root: Path, inbox: list[tuple[str, str]], now: datetime) -> str:
     """The slate as step 1 of my live prompt shows it, or '' when there is nothing on it."""
     picked, errors, quiet = _pick(root, inbox, now)
-    rows = [f"- [{kind}; {ref}] {what}{value_of(root, what, now)}" for kind, ref, what in picked]   # bullets: the
-    # numbers below are the steps
+    rows = [f"- [{kind}; {ref}] {what}{reason}{value_of(root, what, now)}"
+            for kind, ref, what, reason in picked]   # bullets: the numbers below are the steps
     rows += [f"(not read: {e})" for e in errors]
     if not rows:
         return ""
