@@ -17,6 +17,7 @@ the web service's JSON API, `/app/v1` ([app-api.md](../../docs/app-api.md)), ove
 | `NotificationService/` | the extension both platforms build: it fetches the notification's body |
 | `MeetingWidgets/` | the iOS extension for the meeting Live Activity and recording controls |
 | `watchOS/` | the Apple Watch app: record meetings on the watch and talk to instances (below) |
+| `Editor/` | the documents' WYSIWYG editor (Milkdown, untouched Markdown kept byte for byte): `npm ci && npm run build` writes `supervisor/web_static/editor/`, which the web serves and both apps copy into their bundle as `editor/`; `npm test` checks the round trip |
 | `DevServer/` | `fixture_server.py`: the real `/app/v1` over throwaway data, to drive the apps without the live service (below) |
 | `ScreenshotTests/` | `SHAFTScreenshots`: a UI test that drives the iOS demo and writes the App Store screenshots ([AppStore/README.md](AppStore/README.md)) |
 | `AppStore/` | the App Store listing: text, screenshots, the support and privacy pages, and the scripts that make them |
@@ -227,6 +228,9 @@ with the transition under way; read them, with the transitions' own times, on an
 /usr/bin/log show --last 1h --predicate 'subsystem == "SHAFT" AND (category == "Hitches" OR category == "Transitions")'
 ```
 
+`docwindow <path>` opens a document of the open chat in a window of its own (the pop out); `SHAFT_DEV_DOC_EDIT=1` opens
+such a window straight into editing in place, `webjs` reaches its editor and `websnap <name>` draws a web view (a window's
+own snapshot leaves an out-of-process page blank).
 `artifactdelete <slug>` in the Mac dev driver runs the confirmed Delete action in the open Artifacts panel.
 `SHAFT_DEV_SAVE_DIR=<folder>` writes what an artifact's Download and a deck's Export make straight to that folder, with no
 save panel. Print writes `<slug>-print.pdf` there without opening the print panel.
