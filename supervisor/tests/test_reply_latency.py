@@ -342,6 +342,80 @@ class DeferredCodeTest(unittest.TestCase):
         self.assertIn("written by a reply", git(root, "show", "HEAD:plugins/text_stats/main.py"))
 
 
+class ReviewFixesTest(unittest.TestCase):
+    """The parallel replies' review (Grok, 2026-12-14)."""
+
+    def case(self):
+        from supervisor.tests.test_protected_snapshot import ProtectedSnapshotTest
+        case = ProtectedSnapshotTest("test_swapped_working_code_is_neither_tested_nor_committed")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        return case
+
+    def test_a_reply_starting_beside_another_never_settles_its_edit_and_starts_from_the_approved_code(self):
+        from supervisor import runner
+        case = self.case()
+        plugin = case.root / "plugins/text_stats/main.py"
+        approved = plugin.read_bytes()
+        plugin.write_text("def run(**args):\n    return 'half written by the running reply'\n")
+        with case.settings(), mock.patch.object(runner, "_settle") as settle:
+            base = runner._reconcile("kiln", case.root, settle=False)
+        settle.assert_not_called()                                   # neither gated nor put back under it
+        self.assertEqual(base["plugins/text_stats/main.py"], approved)
+        self.assertIn("half written", plugin.read_text())
+
+    def test_a_deferring_settle_commits_no_config_as_the_operators_and_leaves_the_journal(self):
+        from supervisor import gate, runner
+        from supervisor.tests.test_protected_snapshot import git
+        case = self.case()
+        root = case.root
+        (root / "config.env").write_text('LLM_MODEL="operators"\n')
+        git(root, "add", "config.env")
+        git(root, "commit", "-qm", "config")
+        before = runner._snapshot(root)
+        (root / "config.env").write_text('LLM_MODEL="set-by-a-reply"\n')
+        (root / "memory/journal.md").write_text("rewritten by the other reply\n")
+        with case.settings(), mock.patch.object(gate, "run_tests", return_value=(True, "ok")):
+            self.assertTrue(runner._settle("kiln", root, "api", before, [],
+                                           [{"key": "LLM_MODEL", "old": '"operators"', "new": '"set-by-a-reply"'}],
+                                           defer_code=True))
+        self.assertNotIn("set-by-a-reply", git(root, "show", "HEAD:config.env"))
+        self.assertEqual((root / "memory/journal.md").read_text(), "rewritten by the other reply\n")
+
+    def test_two_launches_never_share_a_second(self):
+        from supervisor import runner
+        runner._last_launch.pop("wisp", None)
+        seconds = []
+        for _ in range(2):
+            runner._distinct_second("wisp")
+            seconds.append(runner._last_launch["wisp"])
+        self.assertNotEqual(seconds[0], seconds[1])
+
+    def test_the_mind_lock_is_reentrant_in_one_process(self):
+        from shaft.state import mind_lock
+        root = Path(tempfile.mkdtemp(prefix="shaft-lock-")).resolve()
+        self.addCleanup(shutil.rmtree, root, True)
+        with mind_lock(root):
+            with mind_lock(root):                                    # a write inside a write: no wait on itself
+                pass
+
+    def test_the_supervisors_commit_waits_for_the_agents_write_and_never_forever(self):
+        import fcntl
+        import os
+        from supervisor import core
+        root = Path(tempfile.mkdtemp(prefix="shaft-lock-")).resolve()
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / ".tmp").mkdir()
+        fd = os.open(root / ".tmp/mind-writes.lock", os.O_RDWR | os.O_CREAT)
+        fcntl.flock(fd, fcntl.LOCK_EX)                               # the agent is writing
+        said = []
+        with mock.patch.object(core, "MIND_LOCK_WAIT_S", 0.2), mock.patch.object(core, "log", said.append):
+            with core.mind_writes(root):
+                pass
+        os.close(fd)
+        self.assertIn("committed without it", said[0])
+
+
 class MindWritesTest(unittest.TestCase):
     def test_two_processes_appending_long_episodes_never_interleave(self):
         """A guard: each episode goes out as one write under the mind lock, whatever the buffering does."""

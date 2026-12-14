@@ -1025,6 +1025,8 @@ class Handler(BaseHTTPRequestHandler):
                             "finishing a run")
                     events.put({"type": "status", "phase": f"waiting: {model} is {what} ({b})"})
                     while b := busy_with(model):
+                        if not warm and b.startswith("api ") and runner.sharing(model):
+                            break                       # replies of other threads took it meanwhile: join them
                         waits.mark(b)
                         if cancelled.is_set():          # the client left while waiting: never run it later
                             log_wait("left")

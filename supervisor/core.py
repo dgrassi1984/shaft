@@ -540,6 +540,43 @@ def timed_phases(what: str):
                 pass
 
 
+MIND_LOCK_WAIT_S = 30.0
+
+
+@contextlib.contextmanager
+def mind_writes(root: Path):
+    """The instance's mind write lock (its agent's state.mind_lock: .tmp/mind-writes.lock), held while the mind is
+    committed: replies of the instance run at once, and a commit beside an episode being appended stored half a line.
+    Taken through the folder's descriptor, never through a link; a missing or linked .tmp holds nothing."""
+    try:
+        fd_dir = dir_beneath(root, [".tmp"])
+    except (FileNotFoundError, UnsafePath, OSError):
+        yield
+        return
+    try:
+        fd = os.open("mind-writes.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=fd_dir)
+    except OSError:
+        os.close(fd_dir)
+        yield
+        return
+    os.close(fd_dir)
+    import time
+    try:
+        give_up = time.monotonic() + MIND_LOCK_WAIT_S   # the instance holds it too: never wait on it forever
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= give_up:
+                    log(f"{root.name}: its mind write lock was held for {MIND_LOCK_WAIT_S:.0f}s: committed without it")
+                    break
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
 def log(msg: str) -> None:
     SUP_DIR.mkdir(exist_ok=True)
     with (SUP_DIR / "supervisor.log").open("a") as f:
@@ -2156,7 +2193,7 @@ def commit_state(name: str, kind: str, kept_code: list[str], root: Path | None =
             msg += "\n\nCode changes made by the instance (tests passed):\n" + "\n".join(f"- {p}" for p in kept_code)
         if note:
             msg += "\n\n" + note
-        with timed_phase("mind commit"):
+        with timed_phase("mind commit"), mind_writes(root):
             minded = mind.commit(name, msg, root, project)
         try:      # the supervisor's own copy of the commitments ledger
             from . import ledger_mirror
