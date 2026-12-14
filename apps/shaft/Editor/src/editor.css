@@ -77,9 +77,10 @@
 }
 .shaft-editor .ProseMirror pre { padding: .65em; overflow: auto; white-space: pre; }
 .shaft-editor .ProseMirror pre code { background: transparent; font-size: 1em; }
-.shaft-editor .ProseMirror table { border-collapse: collapse; width: auto; font-size: 1em; }
+.shaft-editor .ProseMirror table { border-collapse: collapse; display: block; width: max-content; max-width: 100%; overflow-x: auto; font-size: 1em; }
 .shaft-editor .ProseMirror th { text-align: start; }
-.shaft-editor .ProseMirror :is(th, td) { border: 1px solid var(--shaft-editor-line); padding: .2em .5em; }
+/* overflow-wrap: anywhere lets min-content sizing collapse a column to one letter. */
+.shaft-editor .ProseMirror :is(th, td) { border: 1px solid var(--shaft-editor-line); padding: .2em .5em; overflow-wrap: break-word; word-break: normal; min-width: 4em; }
 .shaft-editor .ProseMirror .selectedCell { background: color-mix(in srgb, var(--shaft-editor-accent) 15%, transparent); }
 .shaft-editor .ProseMirror li[data-item-type="task"] { list-style: none; position: relative; }
 .shaft-editor .milkdown-task-checkbox { position: absolute; inset-inline-end: 100%; accent-color: var(--shaft-editor-accent); }
