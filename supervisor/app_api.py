@@ -369,6 +369,30 @@ def _waiting(req: Request) -> Response:
     return _etagged(req, {"items": items, **waiting.count_items(items)})
 
 
+def _waiting_ignore(req: Request) -> Response:
+    from . import waiting
+
+    data = _body(req)
+    if set(data) == {"questions"}:
+        keys = data["questions"]
+        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            raise Refusal(400, "bad_request", "questions must be a list of question keys.")
+        days = None
+    elif set(data) == {"older_than_days"}:
+        days = data["older_than_days"]
+        if type(days) is not int or days < 0:
+            raise Refusal(400, "bad_request", "older_than_days must be a whole number, 0 or more.")
+        keys = None
+    else:
+        raise Refusal(400, "bad_request", "Send either questions or older_than_days.")
+    who = _who(req)
+    names, paused_names = web._instance_lists(web._names())
+    ignored, skipped = waiting.ignore(names + paused_names, keys=keys, older_than_days=days)
+    target = f"{len(keys)} question(s)" if keys is not None else f"questions older than {days}d"
+    log(f"{who}: operator ignored {ignored} waiting question(s) ({target}, skipped {len(skipped)})")
+    return _json(200, {"ignored": ignored, "skipped": skipped})
+
+
 def _heartbeat(req: Request) -> Response:
     from . import heartbeat
     names, _ = web._instance_lists(web._names())
@@ -3217,6 +3241,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/contacts/(?P<ident>[0-9a-f]{16})/(?P<op>try)", {"POST": _contact_topic}),
     (r"/approvals", {"GET": _approvals}),
     (r"/waiting", {"GET": _waiting}),
+    (r"/waiting/ignore", {"POST": _waiting_ignore}),
     (r"/approvals/(?P<pid>[0-9a-f]{32})/(?P<act>approve|decline|overreach)", {"POST": _approval_action}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),

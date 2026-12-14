@@ -2659,6 +2659,12 @@ instances, plus due reminders that have no instance. Items appear in this order.
 3. Active reminders at or past their fire time.
 4. Contacts with messages waiting, using the same waiting count as §25.
 
+Open questions leave this list on their own without being archived or modified in two cases:
+
+- They are older than `SHAFT_WAITING_QUESTION_DAYS` days (default `7`).
+- The operator sent a turn in the question's chat (`cid`, either its thread or `from` for Main) whose timestamp is
+  later than the question's timestamp.
+
 Within each kind, items appear oldest first, with unknown times last. `count` is the number of items.
 `by_instance` maps instance names to their nonzero counts. A reminder without an instance contributes only
 to `count`.
@@ -2676,6 +2682,23 @@ to `count`.
 | `key` | str or null | The feed item key for a question. |
 
 Timestamps use §1.6.
+
+#### `POST /app/v1/waiting/ignore`
+
+Archives open operator-inbox questions from listed and individually paused instances by moving each file to
+`operator-inbox/read` and recording a dismissal with action `"archive"` (`messages._archive`).
+
+Send a JSON object with one of two fields:
+
+- `{"questions": ["<key>", ...]}`: feed keys as returned by `GET /app/v1/waiting` (`"s"` plus the URL-encoded plain
+  filename). Keys that are malformed, path-like, already archived, not questions, unknown, or from an unlisted
+  instance are skipped and returned in `skipped`.
+- `{"older_than_days": N}`: a non-negative integer `N`. Archives every open question to the operator from listed and
+  individually paused instances sent more than `N` days ago. `0` archives all open questions, including those hidden
+  from `GET /app/v1/waiting` by `SHAFT_WAITING_QUESTION_DAYS` or a later operator turn.
+
+Returns `200 {"ignored": int, "skipped": [str]}`. Returns `400 bad_request` when the body is not a JSON object,
+supplies neither or both fields, includes unknown fields, or has an invalid type or negative `older_than_days`.
 
 ## 25. Contacts
 

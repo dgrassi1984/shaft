@@ -48,6 +48,17 @@ struct WaitingTests {
         #expect(old.waiting == nil)
     }
 
+    @Test func ignoreSendsKeysOrAnAgeAndNothingElse() throws {
+        let encoder = SHAFTJSON.encoder()
+        #expect(String(decoding: try encoder.encode(WaitingIgnoreRequest.questions(["s2"])), as: UTF8.self)
+                == #"{"questions":["s2"]}"#)
+        #expect(String(decoding: try encoder.encode(WaitingIgnoreRequest.olderThan(days: 7)), as: UTF8.self)
+                == #"{"older_than_days":7}"#)
+        let answer = try SHAFTJSON.decoder().decode(WaitingIgnoreResponse.self,
+                                                    from: Data(#"{"ignored":2,"skipped":["sx"]}"#.utf8))
+        #expect(answer == WaitingIgnoreResponse(ignored: 2, skipped: ["sx"]))
+    }
+
     @Test func theTitleSaysHowManyThingsWait() {
         #expect(ConversationLabels.waiting(1) == "1 waiting for you")
         #expect(ConversationLabels.waiting(3) == "3 waiting for you")

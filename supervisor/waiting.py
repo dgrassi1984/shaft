@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import re
 import sys
-from datetime import datetime
-from urllib.parse import quote
+from datetime import datetime, timedelta
+from pathlib import Path
+from urllib.parse import quote, unquote
 
 from . import core, messages, web_chat
 from .app_api import stamp
@@ -55,17 +56,129 @@ def _question_chat(name, row):
     return web_chat.FROM
 
 
-def _questions(names, history):
+def _now() -> datetime:
+    return datetime.now()
+
+
+def _parse_ts(ts: object) -> datetime | None:
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts).astimezone()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _older_than(ts: object, days: int, now: datetime) -> bool:
+    at = _parse_ts(ts)
+    return at is not None and now - at > timedelta(days=days)
+
+
+def _superseded(name: str, cid: str, question_at: datetime | None,
+                latest_user: dict[tuple[str, str], datetime | None]) -> bool:
+    if question_at is None:
+        return False
+    slot = (name, cid)
+    if slot not in latest_user:
+        chat = web_chat.from_chat(name) if cid == web_chat.FROM else web_chat.load(cid)
+        latest = None
+        if chat and chat.get("instance") == name:
+            for turn in chat.get("turns") or []:
+                if turn.get("role") == "user" and not turn.get("hidden"):
+                    ts = _parse_ts(turn.get("ts"))
+                    if ts is not None and (latest is None or ts > latest):
+                        latest = ts
+        latest_user[slot] = latest
+    latest = latest_user[slot]
+    return latest is not None and latest > question_at
+
+
+def _open_questions(names, history=None):
     from . import questions
 
     answers = questions.answers()
     for row in messages.history() if history is None else history:
-        name = row["from"]
-        if (name in names and row["to"] == "operator" and row.get("kind") == "question"
+        if (row["from"] in names and row["to"] == "operator" and row.get("kind") == "question"
                 and not row.get("read") and answers.get(row["file"], {}).get("answer") is None):
-            key = "s" + quote(row["file"], safe="")
-            title = next((line.strip() for line in row["text"].splitlines() if line.strip()), "")
-            yield _item("question", key, name, title, at=row["ts"], cid=_question_chat(name, row), key=key)
+            yield row
+
+
+def _questions(names, history):
+    now = _now().astimezone()
+    latest_user: dict[tuple[str, str], datetime | None] = {}
+    for row in _open_questions(names, history):
+        sent_at = _parse_ts(row.get("ts"))
+        if sent_at is not None and now - sent_at > timedelta(days=core.WAITING_QUESTION_DAYS):
+            continue
+        name = row["from"]
+        cid = _question_chat(name, row)
+        if _superseded(name, cid, sent_at, latest_user):
+            continue
+        key = "s" + quote(row["file"], safe="")
+        title = next((line.strip() for line in row["text"].splitlines() if line.strip()), "")
+        yield _item("question", key, name, title, at=row["ts"], cid=cid, key=key)
+
+
+def _is_plain_name(name: str) -> bool:
+    return (bool(name) and "/" not in name and "\\" not in name and "\0" not in name
+            and ".." not in name and Path(name).name == name)
+
+
+def _key_file(key: str) -> str | None:
+    if not isinstance(key, str) or not key.startswith("s"):
+        return None
+    name = unquote(key[1:])
+    return name if _is_plain_name(name) else None
+
+
+def ignore(names: list[str], keys: list[str] | None = None,
+           older_than_days: int | None = None) -> tuple[int, list[str]]:
+    """Archive open operator-inbox questions by feed key or age (days; 0 archives all open questions)."""
+    if (keys is None) == (older_than_days is None):
+        raise ValueError("pass either keys or older_than_days")
+    if older_than_days is not None and (type(older_than_days) is not int or older_than_days < 0):
+        raise ValueError("older_than_days must be a non-negative integer")
+    included = set(names)
+    open_rows = list(_open_questions(included))
+    ignored = 0
+    skipped: list[str] = []
+    if keys is not None:
+        open_files = {row["file"] for row in open_rows}
+        for key in keys:
+            file = _key_file(key)
+            if file is None or file not in open_files:
+                skipped.append(key)
+                continue
+            path = messages.OPERATOR_INBOX / file
+            if not path.is_file() or path.is_symlink():
+                skipped.append(key)
+                continue
+            try:
+                messages._archive(path)
+            except FileNotFoundError:
+                skipped.append(key)
+                continue
+            open_files.discard(file)
+            ignored += 1
+        return ignored, skipped
+    now = _now().astimezone()
+    seen: set[str] = set()
+    for row in open_rows:
+        file = row["file"]
+        if file in seen or not _is_plain_name(file):
+            continue
+        if older_than_days > 0 and not _older_than(row.get("ts"), older_than_days, now):
+            continue
+        path = messages.OPERATOR_INBOX / file
+        if not path.is_file() or path.is_symlink():
+            continue
+        seen.add(file)
+        try:
+            messages._archive(path)
+        except FileNotFoundError:
+            continue
+        ignored += 1
+    return ignored, skipped
 
 
 def _reminders(names):
