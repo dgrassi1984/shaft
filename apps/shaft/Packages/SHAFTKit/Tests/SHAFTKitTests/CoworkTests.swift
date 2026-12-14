@@ -4,14 +4,14 @@ import Testing
 
 struct CoworkTests {
     @Test func addressingMatchesNamesNearEitherEnd() {
-        let addressing = CoworkAddressing(names: ["thelos", "example"])
-        #expect(addressing.request(in: "Telos, ricordami domani.", at: 1) == "ricordami domani.")
-        #expect(addressing.request(in: "tes, ricordami domani.", at: 1) == nil)
-        #expect(addressing.request(in: "Senti Tèllos, ricordami domani.", at: 1) == "Senti ricordami domani.")
-        #expect(addressing.request(in: "Ricordami, Thelos, domani.", at: 1) == "Ricordami, domani.")
+        let addressing = CoworkAddressing(names: ["marlow", "example"])
+        #expect(addressing.request(in: "Marlo, ricordami domani.", at: 1) == "ricordami domani.")
+        #expect(addressing.request(in: "mar, ricordami domani.", at: 1) == nil)
+        #expect(addressing.request(in: "Senti Màrllow, ricordami domani.", at: 1) == "Senti ricordami domani.")
+        #expect(addressing.request(in: "Ricordami, Marlow, domani.", at: 1) == "Ricordami, domani.")
         #expect(addressing.request(in: "Call me tomorrow, Example please.", at: 1) == "Call me tomorrow please.")
-        #expect(addressing.request(in: "Puoi per favore Thelos ricordarmi di chiamare?", at: 1) == nil)
-        #expect(addressing.request(in: "Thelos!", at: 1) == nil)
+        #expect(addressing.request(in: "Puoi per favore Marlow ricordarmi di chiamare?", at: 1) == nil)
+        #expect(addressing.request(in: "Marlow!", at: 1) == nil)
     }
 
     @Test func shortNamesRequireAnExactOrConfiguredSpelling() {
@@ -24,20 +24,20 @@ struct CoworkTests {
     }
 
     @Test func addressingAcceptsConfiguredSpellingsAndPreservesTheRequest() {
-        let addressing = CoworkAddressing(names: ["thelos"], acceptedSpellings: ["Tèius"])
+        let addressing = CoworkAddressing(names: ["marlow"], acceptedSpellings: ["Tèius"])
         #expect(addressing.request(in: "TÈIUS,  Ricòrdami  domani, alle 9!  ", at: 1) == "Ricòrdami  domani, alle 9!  ")
-        #expect(addressing.request(in: "Ricòrdami  domani,  Thelos!", at: 1) == "Ricòrdami  domani!")
-        #expect(addressing.request(in: "Tell me tomorrow, Thelos.", at: 1) == "Tell me tomorrow.")
-        #expect(addressing.request(in: "Thelox, serve una nota.", at: 1) == "serve una nota.")
-        #expect(addressing.request(in: "Thellox, serve una nota.", at: 1) == "serve una nota.")
-        #expect(addressing.request(in: "Thelso, serve una nota.", at: 1) == nil)
-        #expect(addressing.request(in: "Thelo, serve una nota.", at: 1) == "serve una nota.")
-        #expect(addressing.request(in: "Thelosx, serve una nota.", at: 1) == "serve una nota.")
-        #expect(CoworkAddressing(names: ["thelos"]).request(in: "TÈIUS, ricòrdami.", at: 1) == nil)
+        #expect(addressing.request(in: "Ricòrdami  domani,  Marlow!", at: 1) == "Ricòrdami  domani!")
+        #expect(addressing.request(in: "Tell me tomorrow, Marlow.", at: 1) == "Tell me tomorrow.")
+        #expect(addressing.request(in: "Marlox, serve una nota.", at: 1) == "serve una nota.")
+        #expect(addressing.request(in: "Marllow, serve una nota.", at: 1) == "serve una nota.")
+        #expect(addressing.request(in: "Malrwo, serve una nota.", at: 1) == nil)
+        #expect(addressing.request(in: "Marlo, serve una nota.", at: 1) == "serve una nota.")
+        #expect(addressing.request(in: "Marlowx, serve una nota.", at: 1) == "serve una nota.")
+        #expect(CoworkAddressing(names: ["marlow"]).request(in: "TÈIUS, ricòrdami.", at: 1) == nil)
     }
 
     @Test func followUpIsTimedFromDelivery() {
-        let addressing = CoworkAddressing(names: ["thelos"])
+        let addressing = CoworkAddressing(names: ["marlow"])
         let followUp = "  E anche  domani. "
         #expect(addressing.request(in: followUp, at: 10) == nil)
         #expect(addressing.request(in: followUp, at: 9, deliveredAt: 10) == nil)
@@ -45,7 +45,7 @@ struct CoworkTests {
         #expect(addressing.request(in: followUp, at: 17.9, deliveredAt: 10) == followUp)
         #expect(addressing.request(in: followUp, at: 18, deliveredAt: 10) == nil)
         #expect(addressing.request(in: " … ", at: 11, deliveredAt: 10) == nil)
-        #expect(CoworkAddressing(names: ["thelos"], followUpS: 2)
+        #expect(CoworkAddressing(names: ["marlow"], followUpS: 2)
             .request(in: followUp, at: 12, deliveredAt: 10) == nil)
     }
 

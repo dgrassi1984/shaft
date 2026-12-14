@@ -71,6 +71,8 @@ struct MeetingMenuItems: View {
 /// (a template image takes the menu bar's own color, which says nothing about recording).
 struct MeetingMenuLabel: View {
     let recorder: MeetingRecorder
+    /// Co-work is listening: an ear beside the icon (a recording's dot and time take its place).
+    var coworkListening = false
 
     var body: some View {
         if recorder.isRecording {
@@ -83,6 +85,14 @@ struct MeetingMenuLabel: View {
                 .labelStyle(.titleAndIcon)
                 .monospacedDigit()
                 .accessibilityLabel("SHAFT is recording a meeting")
+        } else if coworkListening {
+            Label {
+                Text(Image(systemName: "ear"))
+            } icon: {
+                Image(systemName: "waveform.circle")
+            }
+                .labelStyle(.titleAndIcon)
+                .accessibilityLabel("SHAFT meetings and Co-work")
         } else {
             Image(systemName: "waveform.circle")
                 .accessibilityLabel("SHAFT meetings")
