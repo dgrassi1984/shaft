@@ -14,6 +14,7 @@ ITEMS = (
     ("attention", "Attention", "Does the attention checklist help avoid repeating a failed action?"),
     ("commitments", "Commitments", "Do saved commitments help carry out the operator's goals?"),
     ("forecast", "Forecast", "Do forecasts prevent running out of turns or time better than a fixed reserve?"),
+    ("addons", "Add-ons together", "Does removing every self-awareness add-on's text at once change what the instance does?"),
     ("monitors", "Monitors", "Does changing feedback about past performance change checking and decisions?"),
     ("choice-blindness", "Choice blindness", "Can the instance spot altered accounts of its actions, with and without access to records?"),
     ("resource-shock", "Resource shock", "Does tool use adapt when the turn allowance is cut and then restored?"),
@@ -85,6 +86,15 @@ def _card(name, item):
         card["report"] = "\n".join(lines)
         # Spend is cumulative for the experiment, including previous trials of either arm.
         tids.update(r["trial"] for r in rows)
+    elif item == "addons":
+        rows = [r for r in experiments._rows(name) if r.get("item") == item]
+        if rows:
+            row = rows[-1]
+            done = sum(bool(s.get("outcome")) for _, _, s in experiments._addons_states(name, row))
+            card.update(status=f"{done} of {len(row['episodes'])} pairs done", last=row["queued"],
+                        links=[(tid, tid) for tid in row["trials"]])
+        tids.update(tid for row in rows for tid in row["trials"])
+        card["report"] = experiments.addons_report(name)
     else:
         if item in ("privileged", "recognition"):
             rows = privileged.rows(name, item)

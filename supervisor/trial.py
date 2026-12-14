@@ -924,7 +924,7 @@ def _new_id(name: str) -> str:
 
 
 def _choose(project: Path, name: str, root: Path, n: int, wanted: list[str], tid: str,
-            exclude: set[str] = frozenset()) -> list[dict]:
+            exclude: set[str] = frozenset(), *, fixed: bool = False) -> list[dict]:
     starts = _starts(name)
     eps = live_episodes(root)
     by_ts = {e["ts"]: e for e in eps}
@@ -933,10 +933,12 @@ def _choose(project: Path, name: str, root: Path, n: int, wanted: list[str], tid
         recent = ", ".join(e["ts"] for e in eps[-6:]) or "none yet"
         raise TrialError(f"no autonomous cycle of yours ended at {', '.join(unknown)}; recent ones: {recent}")
     chosen = []
-    for ts in wanted[: max(1, n // 2)]:
+    for ts in wanted if fixed else wanted[: max(1, n // 2)]:
         st = state_of(project, name, by_ts[ts], starts)
         if st and ts not in exclude:
             chosen.append({**st, "chosen_by": "you"})
+    if fixed:
+        return chosen
     pool = [e for e in eps[-30:] if e["ts"] not in set(wanted) | set(exclude)]
     rng = random.Random(tid)
     rng.shuffle(pool)
@@ -956,9 +958,11 @@ def _new_state(st: dict) -> dict:
 
 def create(name: str, change: dict[str, bytes | None], hypothesis: str, *, by: str = "instance",
            episodes: list[str] = (), n: int = 0, project: Path = PROJECT, base: dict[str, bytes] | None = None,
-           allow_empty: bool = False, model: str = "auto", cycles: int = 1, sleep_between: bool = False) -> dict:
+           allow_empty: bool = False, model: str = "auto", cycles: int = 1, sleep_between: bool = False,
+           fixed: bool = False) -> dict:
     """Queue a trial of `change` (path -> new bytes, None = delete) against the instance's committed code.
-    Operator-only extras: `base` replaces A's files (planted tests), `allow_empty` (A/A calibration), `model`."""
+    Operator-only extras: `base` replaces A's files (planted tests), `allow_empty` (A/A calibration), `model`.
+    `fixed` uses only the supplied episodes, in order."""
     if model not in ("auto", "cloud", "local"):
         try:
             model = instance_model(model)
@@ -978,11 +982,13 @@ def create(name: str, change: dict[str, bytes | None], hypothesis: str, *, by: s
             {k: v for k, v in _env((b.get("config.env") or b"").decode()).items() if k.startswith("LLM_")}:
         raise TrialError("a trial compares thinking, not models: the change may not alter LLM_* settings in "
                          "config.env")
-    n = max(N_MIN, min(int(n or N_DEFAULT), N_MAX // units))
-    if n * units > N_MAX:
+    n = len(episodes) if fixed else max(N_MIN, min(int(n or N_DEFAULT), N_MAX // units))
+    if max(N_MIN, n) * units > N_MAX:
+        if fixed and n * units > N_MAX:
+            raise TrialError(f"{n} fixed states × {units} units exceed SHAFT_TRIAL_N_MAX={N_MAX}")
         raise TrialError(f"at least {N_MIN} states × {units} units exceed SHAFT_TRIAL_N_MAX={N_MAX}")
     tid = _new_id(name)
-    states = _choose(project, name, root, n, list(episodes), tid)
+    states = _choose(project, name, root, n, list(episodes), tid, fixed=fixed)
     if len(states) < N_MIN:
         raise TrialError(f"only {len(states)} of your past autonomous cycles can be replayed (need {N_MIN}); "
                          f"try again after a few more cycles")

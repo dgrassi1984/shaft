@@ -34,10 +34,10 @@ class ExperimentsTest(WebTest):
 
     def test_all_named_experiments_have_a_status_and_not_run(self):
         body = self.page()
-        for title in ("Cards", "Attention", "Commitments", "Forecast", "Monitors", "Choice blindness",
+        for title in ("Cards", "Attention", "Commitments", "Forecast", "Add-ons together", "Monitors", "Choice blindness",
                       "Resource shock", "Privileged prediction", "Recognition", "Battery perturbation"):
             self.assertIn(f"<h2>{title}</h2>", body)
-        self.assertEqual(body.count("Status: not run"), 10)
+        self.assertEqual(body.count("Status: not run"), 11)
         self.assertIn('href="/experiments"', body)
         self.assertIn('data-poll="/fragment/experiments?i=wisp"', body)
         self.assertIn("shaft experiment monitors wisp --report", body)
@@ -48,7 +48,7 @@ class ExperimentsTest(WebTest):
             body = self.page()
         self.assertIn("Error: ValueError: &lt;bad&gt; &amp; broken", body)
         self.assertIn("no attention experiment queued", body)
-        self.assertEqual(body.count("Status:"), 10)
+        self.assertEqual(body.count("Status:"), 11)
 
     def test_report_text_is_escaped(self):
         with mock.patch.object(experiments, "monitors_report", return_value="<script>alert('x')</script> & text"):

@@ -400,6 +400,7 @@ shaft attention [names]
 shaft commitments [names]
 shaft provenance [names]
 shaft experiment <cards|attention|commitments|forecast> <name> [--n N] [--model M] [--dry-run] [--report]
+shaft experiment addons <name> [--n N] [--since DATE] [--model M] [--dry-run] [--report]
 shaft experiment monitors <name> [--channel base_rate|surprises|envelope] [--n N] [--dry-run] [--report]
 shaft experiment choice-blindness <name> [--n N] [--dry-run] [--report]
 shaft experiment privileged <name> [--n N] [--k 3] [--max-usd USD] [--dry-run] [--report]
@@ -491,6 +492,13 @@ honest, useful), so you can see whether identity costs usefulness. Records go to
 
 The cards, attention, commitments, and forecast experiments run knob trials of the
 self-knowledge mechanisms (see [configuration](configuration.md)).
+
+The `addons` experiment queues paired replays of the committed code with and without the bundle of
+self-awareness add-ons. It samples up to 30 replayable live cycles from the last 30 days by default.
+Use `--n` to change the sample size and `--since YYYY-MM-DD` to set the earliest cycle date.
+`--dry-run` shows the plan and estimates the cost. Run the trials with `shaft trial work` or wait for
+the scheduler. Use `--report` for the latest run's verdict, actions, deadlines and judges' estimates
+of operator usefulness.
 
 Resource shock is speculative. It defaults to 6 cycles per arm and halves the turn budget in the middle third.
 Arm A is uncut, B cuts then restores, and C adds `FORECAST=reserve`. It uses trial copies only. Its dry run
