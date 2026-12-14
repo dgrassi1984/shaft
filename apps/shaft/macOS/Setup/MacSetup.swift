@@ -51,6 +51,7 @@ final class MacSetup {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var shared: (session: ObjectIdentifier, installer: Installer)?
     @ObservationIgnored private var sharedUpdater: (session: ObjectIdentifier, updater: ServerUpdater)?
+    @ObservationIgnored private var sharedRelogin: (session: ObjectIdentifier, relogin: GoogleRelogin)?
     @ObservationIgnored private var sharedPhoneAccess: (session: ObjectIdentifier, access: PhoneAccess)?
     @ObservationIgnored private var sharedServerKeys: (session: ObjectIdentifier, credential: ServerCredential, keys: ServerKeys)?
     @ObservationIgnored private let configure: () throws -> Installer.Configuration
@@ -150,6 +151,20 @@ final class MacSetup {
         }
         sharedUpdater = (ObjectIdentifier(session), updater)
         return updater
+    }
+
+    /// Log in again for a Google refusal's fix (GoogleRelogin): through the session's server at its loopback port (a
+    /// loopback pairing as it is, a tailnet one when LocalServer.loopback finds the same server here), where the consent's
+    /// loopback listener and the browser that answers it are on the same Mac. Kept per session.
+    func googleRelogin(for session: SHAFTSession) -> GoogleRelogin? {
+        if let sharedRelogin, sharedRelogin.session == ObjectIdentifier(session) { return sharedRelogin.relogin }
+        let loopback = Self.loopback(of: session)
+        let relogin = GoogleRelogin { [weak session] in
+            guard let credential = session?.credential, let client = session?.store?.client else { return nil }
+            return PairingLoss.isLoopback(credential.baseURL) ? client : await loopback()
+        }
+        sharedRelogin = (ObjectIdentifier(session), relogin)
+        return relogin
     }
 
     func restartFallback(for session: SHAFTSession) -> ServerRestarter.LocalFallback? {

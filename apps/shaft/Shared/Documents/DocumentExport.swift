@@ -58,7 +58,8 @@ final class DocumentExporter {
     private func upload(_ path: String, account: DeckGoogleAccount, docs: DocumentsStore,
                         saver: DocumentSaver) async throws {
         if !account.ready {
-            saver.problem = account.why.isEmpty ? String(localized: "That Google account cannot export yet.") : account.why
+            saver.show(account.why.isEmpty ? String(localized: "That Google account cannot export yet.") : account.why,
+                       fix: account.fix)
             return
         }
         let url = try await docs.exportToGoogle(path: path, account: account.alias)
@@ -70,7 +71,7 @@ final class DocumentExporter {
     }
 
     private func report(_ error: any Error, saver: DocumentSaver) {
-        if case .server(_, let refusal)? = error as? APIError { saver.problem = refusal.message }
+        if case .server(_, let refusal)? = error as? APIError { saver.show(refusal.message, fix: refusal.fix) }
         else if let failure = APIError.from(error) { saver.problem = failure.message }
     }
 }

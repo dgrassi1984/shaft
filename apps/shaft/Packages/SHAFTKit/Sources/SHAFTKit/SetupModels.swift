@@ -244,6 +244,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
         public var alias: String
         public var address: String
         public var scopes: [String]
+        /// The way to the scopes its login lacks, when it lacks any.
+        public var fix: GoogleFix? = nil
     }
 }
 

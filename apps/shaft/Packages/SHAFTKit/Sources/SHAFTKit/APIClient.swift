@@ -905,6 +905,18 @@ public final class APIClient: Sendable {
         try await get("/app/v1/google/\(alias)/calendars")
     }
 
+    /// Log the operator's Google account `alias` in again on the server (§1.5 `fix`): Google's consent page for the
+    /// browser on the server's Mac (loopback only). Then `googleLogin` says how it went.
+    public func startGoogleLogin(_ alias: String) async throws -> URL {
+        struct Response: Decodable { let url: URL }
+        let response: Response = try await post("/app/v1/google/\(alias)/login", json: [String: String](), timeout: 40)
+        return response.url
+    }
+
+    public func googleLogin(_ alias: String) async throws -> GoogleLoginState {
+        try await get("/app/v1/google/\(alias)/login")
+    }
+
     public func messengerChats(_ app: String) async throws -> MessengerChats {
         try await get("/app/v1/messengers/\(app)/chats")
     }

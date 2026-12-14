@@ -10,8 +10,16 @@ import UniformTypeIdentifiers
 final class DocumentSaver {
     /// The bytes fetched, waiting for the operator to pick where they go.
     var file: SavedDocument?
-    /// Why the last download did not reach the save step.
-    var problem: String?
+    /// Why the last download (or export) did not reach the save step. Setting it drops an earlier `fix`.
+    var problem: String? { didSet { fix = nil } }
+    /// The steps out of `problem`, when it is an operator Google account's refusal: offered as the alert's buttons.
+    private(set) var fix: GoogleFix?
+
+    /// A problem with its way out (a refusal's or an account's `fix`), or without one.
+    func show(_ problem: String, fix: GoogleFix?) {
+        self.problem = problem
+        self.fix = fix
+    }
     /// The document being fetched: a second Download waits for it, and the list says so.
     private(set) var fetching: String?
 
@@ -91,9 +99,35 @@ extension View {
                                color: Color.textSecondary)
             }
         }
-        .alert(saver.problem ?? "", isPresented: Binding(get: { saver.problem != nil },
-                                                         set: { if !$0 { saver.problem = nil } })) {
-            Button("OK", role: .cancel) { saver.problem = nil }
-        }
+        .modifier(SaverProblemAlert(saver: saver))
+    }
+}
+
+/// The saver's problem: with a `fix`, its short words and its steps as buttons (GoogleFixButtons); a login started
+/// there says how it ended in the same alert.
+private struct SaverProblemAlert: ViewModifier {
+    let saver: DocumentSaver
+    #if os(macOS)
+    @Environment(\.googleRelogin) private var relogin
+    #endif
+
+    private var canLogIn: Bool {
+        #if os(macOS)
+        if let fix = saver.fix { return relogin != nil && fix.loginArguments != nil }
+        #endif
+        return false
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .alert(saver.fix?.summary ?? saver.problem ?? "", isPresented: Binding(get: { saver.problem != nil },
+                                                                                   set: { if !$0 { saver.problem = nil } })) {
+                if let fix = saver.fix {
+                    GoogleFixButtons(fix: fix) { saver.problem = $0 }
+                }
+                Button("OK", role: .cancel) { saver.problem = nil }
+            } message: {
+                if let fix = saver.fix { Text(fix.steps(canLogIn: canLogIn)) }
+            }
     }
 }
