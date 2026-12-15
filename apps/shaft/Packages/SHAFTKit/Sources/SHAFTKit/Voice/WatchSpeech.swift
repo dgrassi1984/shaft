@@ -6,18 +6,19 @@ import Foundation
 /// each sentence made and sends it as a small AAC clip. Without these clips the watch would speak in its own system
 /// voice, not the voice the Mac and the iPhone use for the same instance.
 public enum WatchSpeech {
-    /// How long the server may take for one sentence; the first also waits for an engine that has to load.
-    static let firstSentencePatience: Duration = .seconds(45)
-    static let sentencePatience: Duration = .seconds(20)
+    /// How long the server may take for one sentence; the first also waits for an engine that has to load. The watch
+    /// waits a little longer for each clip (`WatchSpeechClip.wait`), so it never gives up on one still being made.
+    static var firstSentencePatience: Duration { .seconds(WatchSpeechClip.firstRenderSeconds) }
+    static var sentencePatience: Duration { .seconds(WatchSpeechClip.renderSeconds) }
     /// What the mailbox may carry in one reply: a CloudKit record holds at most 1 MB, sealed and with the text.
     public static let mailboxBudget = 600 * 1024
 
     /// Each sentence of `reply` in its server voice, handed to `each` as soon as it is made, in order: AAC, or empty
     /// data for a sentence the server could not say (the watch says that one in its own voice). Nothing for a reply
-    /// whose voice is not the server's.
+    /// whose voice is not the server's. `each` returns false to stop: no further sentence is asked for.
     @MainActor
     public static func clips(for reply: WatchReplyPayload, client: APIClient,
-                             each: (Int, Data) async -> Void) async {
+                             each: (Int, Data) async -> Bool) async {
         guard let speech = ServerSpeech(client: client, voice: reply.voice) else { return }
         var serverDown = false
         for (index, sentence) in reply.spoken.enumerated() {
@@ -33,11 +34,12 @@ public enum WatchSpeech {
                     serverDown = true
                 }
             }
-            await each(index, clip)
+            guard await each(index, clip) else { return }
         }
     }
 
-    /// The reply with its clips inside, for the mailbox: those that fit `budget`; past it the watch's voice reads on.
+    /// The reply with its clips inside, for the mailbox: those that fit `budget`; past it nothing more is made (the
+    /// answer would wait for audio it cannot carry) and the watch's voice reads on.
     @MainActor
     public static func embedding(_ reply: WatchReplyPayload, client: APIClient,
                                  budget: Int = mailboxBudget) async -> WatchReplyPayload {
@@ -46,12 +48,10 @@ public enum WatchSpeech {
         var made: [Data] = []
         var used = 0
         await clips(for: reply, client: client) { _, clip in
-            if used + clip.count <= budget {
-                made.append(clip)
-                used += clip.count
-            } else {
-                made.append(Data())
-            }
+            guard used + clip.count <= budget else { return false }
+            made.append(clip)
+            used += clip.count
+            return true
         }
         out.speech = made.contains(where: { !$0.isEmpty }) ? made : nil
         return out
@@ -84,8 +84,9 @@ public enum WatchSpeech {
         }
     }
 
-    /// 16-bit little-endian mono samples as AAC in an MPEG-4 container, about 4 KB a second: a sentence fits one
-    /// WatchConnectivity message.
+    /// 16-bit little-endian mono samples as AAC in an MPEG-4 container. Measured on macOS: about 33 KB of container
+    /// plus 4 KB a second at 24 kHz (Pocket), 8 KB a second at 44.1 kHz (ZONOS); the encoder ignores a requested bit
+    /// rate here, so none is asked for. A clip too big for a WatchConnectivity message goes as a file.
     static func encode(_ samples: Data, sampleRate: Double) throws -> Data {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else {
             throw CocoaError(.coderInvalidValue)
@@ -102,7 +103,7 @@ public enum WatchSpeech {
         let url = FileManager.default.temporaryDirectory.appending(path: "watch-speech-\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: url) }
         let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate,
-                                       AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32_000]
+                                       AVNumberOfChannelsKey: 1]
         do {
             let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32,
                                        interleaved: false)

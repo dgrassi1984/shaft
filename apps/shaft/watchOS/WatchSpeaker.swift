@@ -16,6 +16,8 @@ final class WatchSpeaker: NSObject {
     @ObservationIgnored private var sentenceDone: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var utterance: AVSpeechUtterance?
     @ObservationIgnored private var player: AVAudioPlayer?
+    /// The clip playing failed to decode or ended unsuccessfully.
+    @ObservationIgnored private var clipFailed = false
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     /// Clips received for each reply (`instance` + `mid`), by sentence; only the latest few replies are kept.
     @ObservationIgnored private var clips: [String: [Int: Data]] = [:]
@@ -23,9 +25,6 @@ final class WatchSpeaker: NSObject {
     /// No sign of speech (no start, no spoken word) for this long and the sentence is over, so ■ never stays on while
     /// nothing is heard (an audio queue that fails after the synthesizer said it started never finishes).
     private static let stallTimeout: Duration = .seconds(5)
-    /// How long a sentence waits for its clip: the first may wait for the server to load its engine.
-    private static let firstClipWait: Duration = .seconds(25)
-    private static let clipWait: Duration = .seconds(12)
     // No `setActive` here: it can block the main thread (the system logs it as a hang risk). The synthesizer and the
     // player switch the session on themselves, with the category set in `speak`, and nothing needs switching off: the
     // watch's speech ducks no other audio.
@@ -65,8 +64,9 @@ final class WatchSpeaker: NSObject {
                 guard let self, !Task.isCancelled else { return }
                 var clip = clipped ? reply.speech.flatMap { index < $0.count ? $0[index] : nil } : nil
                 if clipped, clip == nil, reply.speechFollows, !serverQuiet {
-                    clip = await self.clip(key, index, within: index == 0 ? Self.firstClipWait : Self.clipWait)
-                    // A clip that never came: the rest is not waited for either.
+                    clip = await self.clip(key, index, within: WatchSpeechClip.wait(index: index))
+                    // A clip that never came (the iPhone has had longer than it gives the server, so it is gone): the
+                    // rest is not waited for either. A clip the server could not make comes empty, and is no reason.
                     if clip == nil { serverQuiet = true }
                 }
                 guard !Task.isCancelled else { return }
@@ -90,15 +90,25 @@ final class WatchSpeaker: NSObject {
         return clips[key]?[index]
     }
 
-    /// Play one clip to its end; false when it cannot be played (the synthesizer says the sentence instead).
+    /// Play one clip to its end; false when it cannot be played or fails on the way (the synthesizer says the sentence
+    /// instead). A clip that never reports its end (an interruption) is over a moment after its length.
     private func play(_ clip: Data) async -> Bool {
         guard let player = try? AVAudioPlayer(data: clip, fileTypeHint: AVFileType.m4a.rawValue) else { return false }
         player.delegate = self
         self.player = player
+        clipFailed = false
         guard player.play() else { self.player = nil; return false }
+        let length = player.duration
+        watchdog?.cancel()
+        watchdog = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(length + 3)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.player?.stop()
+            self.endSentence()
+        }
         await withCheckedContinuation { sentenceDone = $0 }
         self.player = nil
-        return true
+        return !clipFailed
     }
 
     private func say(_ sentence: String, voice: AVSpeechSynthesisVoice?) async {
@@ -150,8 +160,9 @@ final class WatchSpeaker: NSObject {
         endSentence()
     }
 
-    private func clipEnded(_ id: ObjectIdentifier) {
+    private func clipEnded(_ id: ObjectIdentifier, successfully: Bool) {
         guard let player, ObjectIdentifier(player) == id else { return }
+        if !successfully { clipFailed = true }
         endSentence()
     }
 }
@@ -182,11 +193,11 @@ extension WatchSpeaker: AVSpeechSynthesizerDelegate {
 extension WatchSpeaker: AVAudioPlayerDelegate {
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         let id = ObjectIdentifier(player)
-        Task { @MainActor in self.clipEnded(id) }
+        Task { @MainActor in self.clipEnded(id, successfully: flag) }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
         let id = ObjectIdentifier(player)
-        Task { @MainActor in self.clipEnded(id) }
+        Task { @MainActor in self.clipEnded(id, successfully: false) }
     }
 }

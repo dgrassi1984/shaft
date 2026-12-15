@@ -3,6 +3,8 @@ import Foundation
 /// Processes the mailbox for one paired Mac session.
 @MainActor
 public final class MailboxCourier {
+    /// The most a sealed answer may hold: a CloudKit record carries 1 MB, with room left for its other fields.
+    static let recordLimit = 900 * 1024
     public enum State: Equatable {
         case off
         case waiting
@@ -177,12 +179,21 @@ public final class MailboxCourier {
                 // The watch speaks in the instance's voice of the server's only from clips made here: it cannot ask.
                 if let made = reply, made.hasServerVoice { reply = await WatchSpeech.embedding(made, client: client) }
             }
-            let item = MailboxItem.answer(requestID: envelope.id, reply.map(MailboxItem.Answer.pushed)
-                                         ?? .immediate(immediate))
             // The same request always names the same answer, even if the app quit before deleting the request.
             var id = envelope.id.uuid
             id.6 ^= 0x80  // leave the v4 UUID space used by requests
-            answer = try MailboxCrypto.seal(item, with: key, id: UUID(uuid: id), created: now())
+            func seal(_ reply: WatchReplyPayload?) throws -> MailboxEnvelope {
+                try MailboxCrypto.seal(.answer(requestID: envelope.id, reply.map(MailboxItem.Answer.pushed)
+                                               ?? .immediate(immediate)),
+                                       with: key, id: UUID(uuid: id), created: now())
+            }
+            var sealed = try seal(reply)
+            if sealed.sealed.count > Self.recordLimit, var plain = reply, plain.speech != nil {
+                // A long reply with its clips would not fit the record: it goes without them, in the watch's voice.
+                plain.speech = nil
+                sealed = try seal(plain)
+            }
+            answer = sealed
             unsavedAnswers[envelope.id] = answer
         }
         if unsavedAnswers[envelope.id] != nil {

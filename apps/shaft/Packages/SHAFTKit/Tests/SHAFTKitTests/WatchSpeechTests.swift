@@ -36,7 +36,7 @@ final class WatchSpeechTests: XCTestCase {
     func testEachSentenceBecomesAPlayableClipInOrder() async throws {
         let server = StubServer { _ in Self.audio() }
         var clips: [(Int, Data)] = []
-        await WatchSpeech.clips(for: reply(["Ciao.", "Come stai?"]), client: server.client) { clips.append(($0, $1)) }
+        await WatchSpeech.clips(for: reply(["Ciao.", "Come stai?"]), client: server.client) { clips.append(($0, $1)); return true }
         XCTAssertEqual(clips.map(\.0), [0, 1])
         XCTAssertEqual(server.requests.filter { $0.path == Self.path }.map { $0.json?["text"] as? String },
                        ["Ciao.", "Come stai?"])
@@ -52,7 +52,7 @@ final class WatchSpeechTests: XCTestCase {
         let server = StubServer { _ in Self.audio() }
         var count = 0
         await WatchSpeech.clips(for: reply(["Ciao."], voice: "com.apple.voice.premium.it-IT.Federica"),
-                                client: server.client) { _, _ in count += 1 }
+                                client: server.client) { _, _ in count += 1; return true }
         XCTAssertEqual(count, 0)
         XCTAssertTrue(server.requests.isEmpty)
     }
@@ -61,7 +61,7 @@ final class WatchSpeechTests: XCTestCase {
     func testARefusingServerGivesEmptyClipsAndIsNotAskedAgain() async {
         let server = StubServer { _ in .json(503, #"{"error":{"code":"unavailable","message":"no engine"}}"#) }
         var clips: [Data] = []
-        await WatchSpeech.clips(for: reply(["Uno.", "Due.", "Tre."]), client: server.client) { clips.append($1) }
+        await WatchSpeech.clips(for: reply(["Uno.", "Due.", "Tre."]), client: server.client) { clips.append($1); return true }
         XCTAssertEqual(clips, [Data(), Data(), Data()])
         XCTAssertEqual(server.requests.filter { $0.path == Self.path }.count, 1)
     }
@@ -74,7 +74,9 @@ final class WatchSpeechTests: XCTestCase {
         XCTAssertFalse(speech.contains(where: \.isEmpty))
         let tight = await WatchSpeech.embedding(reply(["Uno.", "Due."]), client: server.client,
                                                 budget: speech[0].count)
-        XCTAssertEqual(tight.speech?.map(\.isEmpty), [false, true], "past the budget the watch's own voice reads on")
+        XCTAssertEqual(tight.speech?.count, 1, "past the budget the watch's own voice reads on")
+        XCTAssertEqual(server.requests.filter { $0.path == Self.path }.count, 4,
+                       "nothing more is made past the budget: the answer does not wait for audio it cannot carry")
         let none = StubServer { _ in .json(503, #"{"error":{"code":"unavailable","message":"no engine"}}"#) }
         let refused = await WatchSpeech.embedding(reply(["Uno."]), client: none.client)
         XCTAssertNil(refused.speech, "no clip at all: the reply goes as before")
@@ -92,6 +94,18 @@ final class WatchSpeechTests: XCTestCase {
         XCTAssertEqual(WatchSpeechClip(clip.dictionary), clip)
         XCTAssertNil(WatchReplyPayload(clip.dictionary), "a clip is never taken for a reply")
         XCTAssertNil(WatchSpeechClip(payload.dictionary))
+        XCTAssertEqual(WatchSpeechClip(metadata: clip.fileMetadata, audio: Data([4])), clip)
+        XCTAssertNil(clip.fileMetadata["audio"])
+    }
+
+    /// Review (2026-12-15): a clip over WatchConnectivity's 64 KB message limit was queued as user info, which has the
+    /// same limit, so it never arrived. A 1 s ZONOS clip is already past it: such a clip goes as a file.
+    func testAClipTooBigForAMessageGoesAsAFile() throws {
+        XCTAssertTrue(WatchSpeechClip(instance: "tundra", mid: "m-1", index: 0, audio: Data(count: 40_000)).fitsAMessage)
+        XCTAssertFalse(WatchSpeechClip(instance: "tundra", mid: "m-1", index: 0, audio: Data(count: 70_000)).fitsAMessage)
+        XCTAssertGreaterThan(WatchSpeechClip.wait(index: 0), .seconds(WatchSpeechClip.firstRenderSeconds),
+                             "the watch never gives up on a clip the device may still be making")
+        XCTAssertGreaterThan(WatchSpeechClip.wait(index: 1), .seconds(WatchSpeechClip.renderSeconds))
     }
 
     /// Voice mode (iPhone, CarPlay) waits for the server as long as read aloud and Co-work on the Mac do.

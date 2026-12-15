@@ -172,6 +172,16 @@ public struct WatchReplyPayload: Equatable, Sendable {
 /// (`WatchReplyPayload.speechFollows`). An empty `audio` is a sentence the server could not say.
 public struct WatchSpeechClip: Equatable, Sendable {
     public static let kind = "shaft.watch.speech"
+    /// How long the answering device lets the server make one sentence (the first may wait for an engine to load).
+    public static let firstRenderSeconds = 45
+    public static let renderSeconds = 20
+    /// How long the watch waits for a clip: the device's time to make it, and slack to carry it over.
+    public static func wait(index: Int) -> Duration {
+        .seconds((index == 0 ? firstRenderSeconds : renderSeconds) + 10)
+    }
+    /// Above this a clip's dictionary goes as a file (`transferFile`, `metadata` without `audio`): WatchConnectivity
+    /// refuses larger messages and user info.
+    public static let messageLimit = 60_000
     public var instance: String
     public var mid: String?
     public var index: Int
@@ -196,6 +206,26 @@ public struct WatchSpeechClip: Equatable, Sendable {
               let index = dictionary["index"] as? Int, index >= 0, let audio = dictionary["audio"] as? Data
         else { return nil }
         self.init(instance: instance, mid: dictionary["mid"] as? String, index: index, audio: audio)
+    }
+
+    /// The metadata of a clip sent as a file: everything but the audio, which is the file.
+    public var fileMetadata: [String: Any] {
+        var out = dictionary
+        out["audio"] = nil
+        return out
+    }
+
+    /// A clip sent as a file, from its metadata and the file's bytes.
+    public init?(metadata: [String: Any], audio: Data) {
+        var dictionary = metadata
+        dictionary["audio"] = audio
+        self.init(dictionary)
+    }
+
+    /// Whether the clip goes as a message or user info (else as a file).
+    public var fitsAMessage: Bool {
+        let size = (try? PropertyListSerialization.data(fromPropertyList: dictionary, format: .binary, options: 0))?.count
+        return (size ?? .max) <= Self.messageLimit
     }
 }
 

@@ -73,14 +73,37 @@ final class WatchRelay: NSObject {
                 // speaks in the same voice as this iPhone and the Mac.
                 reply.speechFollows = reply.hasServerVoice && !reply.spoken.isEmpty
                 Self.push(.reply(reply), over: .default)
-                if reply.speechFollows {
-                    await WatchSpeech.clips(for: reply, client: client) { index, audio in
-                        Self.push(.clip(WatchSpeechClip(instance: reply.instance, mid: reply.mid, index: index,
-                                                        audio: audio)), over: .default)
-                    }
-                }
+                if reply.speechFollows { await Self.sendClips(of: reply, client: client, within: task) }
             }
         }
+    }
+
+    /// The reply's sentences in the server voice, each pushed as it is made. When iOS ends the app's background time
+    /// first, the sentences not yet made go as empty clips, so the watch says them in its own voice at once instead of
+    /// waiting for clips that will not come.
+    private static func sendClips(of reply: WatchReplyPayload, client: APIClient, within task: BackgroundTask?) async {
+        let next = ClipProgress()
+        let render = Task { @MainActor in
+            await WatchSpeech.clips(for: reply, client: client) { index, audio in
+                guard !Task.isCancelled else { return false }
+                push(.clip(WatchSpeechClip(instance: reply.instance, mid: reply.mid, index: index, audio: audio)),
+                     over: .default)
+                next.index = index + 1
+                return true
+            }
+        }
+        let giveUp: @MainActor @Sendable () -> Void = {
+            render.cancel()
+            for index in next.index..<max(next.index, reply.spoken.count) {
+                push(.clip(WatchSpeechClip(instance: reply.instance, mid: reply.mid, index: index, audio: Data())),
+                     over: .default)
+            }
+            next.index = reply.spoken.count
+        }
+        task?.onExpiration = giveUp
+        await render.value
+        task?.onExpiration = nil
+        if next.index < reply.spoken.count { giveUp() }
     }
 
     private enum Push: Sendable {
@@ -97,9 +120,14 @@ final class WatchRelay: NSObject {
         }
     }
 
-    /// A reply or receipt to the watch: at once while its app is reachable, else queued for when it is.
+    /// A reply or receipt to the watch: at once while its app is reachable, else queued for when it is. A clip too big
+    /// for a message (WatchConnectivity refuses one over 64 KB, queued or not) goes as a file.
     private nonisolated static func push(_ message: Push, over session: WCSession) {
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        if case .clip(let clip) = message, !clip.fitsAMessage {
+            sendFile(clip, over: session)
+            return
+        }
         if session.isReachable {
             // Called on WatchConnectivity's queue: @Sendable, never a main-actor closure (Swift 6 traps on that).
             session.sendMessage(message.dictionary, replyHandler: nil) { @Sendable _ in
@@ -109,6 +137,35 @@ final class WatchRelay: NSObject {
         } else {
             session.transferUserInfo(message.dictionary)
         }
+    }
+}
+
+extension WatchRelay {
+    /// Clips sent as files wait here until WatchConnectivity has carried them; an hour later they go.
+    private nonisolated static var clipFolder: URL {
+        FileManager.default.temporaryDirectory.appending(path: "watch-speech", directoryHint: .isDirectory)
+    }
+
+    private nonisolated static func sendFile(_ clip: WatchSpeechClip, over session: WCSession) {
+        let folder = clipFolder
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder,
+                                                                  includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in files {
+            let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let date, -date.timeIntervalSinceNow > 3600 { try? FileManager.default.removeItem(at: file) }
+        }
+        let url = folder.appending(path: UUID().uuidString + ".m4a")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try clip.audio.write(to: url)
+        } catch {
+            // The watch says this sentence in its own voice.
+            var empty = clip
+            empty.audio = Data()
+            push(.clip(empty), over: session)
+            return
+        }
+        session.transferFile(url, metadata: clip.fileMetadata)
     }
 }
 
@@ -147,6 +204,12 @@ extension WatchRelay: WCSessionDelegate {
         }
         Task { @MainActor in self.handle(request, answer: answer) }
     }
+}
+
+/// The next sentence of a reply whose clip has not gone to the watch yet.
+@MainActor
+private final class ClipProgress {
+    var index = 0
 }
 
 /// WatchConnectivity's reply handler, carried to the main actor. It is called once, from there.
