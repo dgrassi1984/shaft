@@ -135,7 +135,7 @@ class WakeTest(unittest.TestCase):
 
 class GateWarmTest(unittest.TestCase):
     """The scheduler starts `shaft gate warm` when main moves to a new commit, checks again hourly
-    (the child exits at once while the record is fresh), and never retries a commit whose warm-up failed."""
+    (the child exits at once while the record is fresh), and retries a failed warm-up once per pair."""
 
     def setUp(self):
         self.pair = "a" * 16
@@ -182,22 +182,47 @@ class GateWarmTest(unittest.TestCase):
             self.tick(children, st, ended + autonomy.WARM_RETRY_S)
             self.assertEqual(len(self.started), attempt + 2)
 
-    def test_a_failed_warm_up_is_not_retried_on_its_commit(self):
+    def test_a_failed_warm_up_is_tried_once_more_after_the_retry_wait_20261215(self):
+        st, children = autonomy.WarmState(), {}
+        self.tick(children, st, 0)
+        children.clear()
+        with mock.patch.object(autonomy, "log") as log:
+            autonomy.warm_ended(st, autonomy.gate.WARM_FAILED, 300)
+        self.assertNotIn(self.pair, st.failed)
+        self.assertIn(f"tries again in {autonomy.WARM_RETRY_S // 60} min on {self.pair}", log.call_args.args[0])
+        retry_at = 300 + autonomy.WARM_RETRY_S
+        self.tick(children, st, retry_at - 1)
+        self.assertEqual(len(self.started), 1)
+        self.tick(children, st, retry_at)
+        self.assertEqual(len(self.started), 2)
+        children.clear()
+        with mock.patch.object(autonomy, "log") as log:
+            autonomy.warm_ended(st, autonomy.gate.WARM_FAILED, 300)
+        self.assertIn(self.pair, st.failed)
+        self.assertIn(f"not tried again on {self.pair}", log.call_args.args[0])
+        self.tick(children, st, retry_at + 300 + autonomy.WARM_RETRY_S * 5)
+        self.assertEqual(len(self.started), 2)
+
+    def test_a_new_pair_gets_its_own_retry_after_a_failure(self):
         st, children = autonomy.WarmState(), {}
         self.tick(children, st, 0)
         children.clear()
         with mock.patch.object(autonomy, "log"):
             autonomy.warm_ended(st, autonomy.gate.WARM_FAILED)
-        self.tick(children, st, autonomy.WARM_CHECK_S * 5)
-        self.assertEqual(len(self.started), 1)
-        self.pair = "c" * 16                              # a new commit gets its own try
-        self.tick(children, st, autonomy.WARM_CHECK_S * 5)
+        self.pair = "c" * 16
+        self.tick(children, st, 1)
         self.assertEqual(len(self.started), 2)
         children.clear()
         with mock.patch.object(autonomy, "log"):
-            autonomy.warm_ended(st, 0)                    # a pass marks nothing
-        self.tick(children, st, autonomy.WARM_CHECK_S * 7)
+            autonomy.warm_ended(st, 1)
+        self.assertNotIn(self.pair, st.failed)
+        self.tick(children, st, 1 + autonomy.WARM_RETRY_S)
         self.assertEqual(len(self.started), 3)
+        children.clear()
+        with mock.patch.object(autonomy, "log"):
+            autonomy.warm_ended(st, 0)                    # a pass marks nothing
+        self.tick(children, st, 1 + autonomy.WARM_RETRY_S + autonomy.WARM_CHECK_S)
+        self.assertEqual(len(self.started), 4)
 
     def test_the_scheduler_loop_starts_the_warm_up_and_hears_how_it_ended(self):
         # Wired into serve, not only defined: two ticks of the real loop, everything around the warm-up stubbed.
