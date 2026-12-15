@@ -268,6 +268,7 @@ export async function create(container, {
       const viewport = window.visualViewport;
       window.addEventListener('scroll', moved, { capture: true, passive: true });
       window.addEventListener('resize', moved);
+      window.addEventListener('shaft-zoom', moved);
       viewport?.addEventListener('scroll', moved);
       viewport?.addEventListener('resize', moved);
       return {
@@ -279,6 +280,7 @@ export async function create(container, {
           clearTimeout(moving);
           window.removeEventListener('scroll', moved, { capture: true });
           window.removeEventListener('resize', moved);
+          window.removeEventListener('shaft-zoom', moved);
           viewport?.removeEventListener('scroll', moved);
           viewport?.removeEventListener('resize', moved);
         },
@@ -444,6 +446,7 @@ function nativeBridge(container) {
   function setZoom(zoom) {
     const value = Number(zoom);
     container.style.setProperty('--doc-zoom', Number.isFinite(value) && value > 0 ? value : 1);
+    window.dispatchEvent(new Event('shaft-zoom'));       // the text moved: a selection is told where it ends now
   }
   function save(requested) {
     try {

@@ -642,9 +642,8 @@ extension ArtifactsStore {
 struct ArtifactPageView: View {
     let slug: String
     let artifacts: ArtifactsStore
-    /// Told what is selected in the page (nil: nothing), for a comment on it; nil where comments are not offered. A
-    /// selection the floating 💬 Comment already offers (`commentOnSelection`) is not told: the caller's bar keeps to
-    /// Comment on the whole page then.
+    /// Told what is selected in the page (nil: nothing), for a comment on it; nil where comments are not offered. The
+    /// bar's Comment on selection stays beside the floating one: it still reaches a selection scrolled out of sight.
     var onSelection: ((CommentAnchor?) -> Void)? = nil
     /// 💬 Comment floats under a selection in an HTML page; a tap hands its anchor to `deck.comment`, which the
     /// artifact's comment bar (ArtifactComments) beside this page opens the composer for.
@@ -702,7 +701,7 @@ struct ArtifactPageView: View {
         guard onSelection != nil || floatsComment else { return nil }
         return { selection in
             selected = selection
-            onSelection?(floatsComment && selection?.end != nil ? nil : selection?.anchor)
+            onSelection?(selection?.anchor)
         }
     }
 

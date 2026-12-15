@@ -73,7 +73,7 @@ private struct SelectionCommentButton: View {
             let below = end.maxY + gap
             let y = below + size.height <= bounds.height ? below : end.minY - gap - size.height
             let x = min(max(0, end.maxX - size.width / 2), max(0, bounds.width - size.width))
-            if end.maxY > 0, end.minY < bounds.height, y >= 0 {
+            if end.maxY > 0, end.minY < bounds.height, end.maxX >= 0, end.minX <= bounds.width, y >= 0 {
                 Button(action: action) {
                     Text("Comment")
                         .font(.footnote.weight(.medium))

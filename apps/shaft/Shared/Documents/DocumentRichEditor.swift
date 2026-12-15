@@ -142,6 +142,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         self.markdown = markdown
         guard loaded else { return }
         loaded = false
+        // The new version's text replaces the page: a selection in the old one is not in it any more.
+        selection = nil
+        selectionEnd = nil
         pageReady()
     }
 
@@ -490,8 +493,8 @@ struct DocumentSurface: View {
 
     @ViewBuilder
     private var actions: some View {
-        // The toolbar's Comment stands in for the floating one when the editor says nowhere it ends (an older build).
-        if bridge.selection != nil, bridge.selectionEnd == nil, !archived {
+        // Kept beside the floating one: it still comments on a selection scrolled out of sight.
+        if bridge.selection != nil, !archived {
             Button { commentOnSelection() } label: { Label("Comment", systemImage: "text.bubble") }
                 .help("Comment on the selection")
         }
