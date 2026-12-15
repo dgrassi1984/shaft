@@ -8,7 +8,9 @@ per commit. A failed gate says whether the change
 or the supervisor's side (the baseline) failed it (Output); a baseline failure's
 change is held and re-gated once the baseline is green (gate_held, runner.regate_held). The shared part's time limit
 is derived from its recent passing runs (shared_limit, #243); a gate whose only failure is that limit running out
-holds the change on the instance's code instead of taking it off (Output.waits).
+holds the change on the instance's code instead of taking it off (Output.waits). A settle before a reply to the
+operator (shared_deferred) never runs the shared part, nor waits for another gate's run of it: with no pass recorded on
+the commit, the change is held on the code the same way, its own checks run, and it is gated whole after a shared pass.
 """
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -391,6 +394,30 @@ class _SharedLockTimedOut(StageTimedOut):
     """The shared part could not start within the limit."""
 
 
+class SharedDeferred(_SharedLockTimedOut):
+    """The shared part was not run: a settle before a reply to the operator (shared_deferred) found no pass recorded on
+    the commit. Taken as its clock running out (#243): it never reads the change, so the change is held on the code."""
+
+    def __init__(self, stage: str):
+        super().__init__(stage, 0)
+        self.args = (f"{stage}: not run before the reply to the operator (no pass recorded on this commit); the change "
+                     "is gated whole after the next shared pass",)
+
+
+_DEFER_SHARED: ContextVar[bool] = ContextVar("shaft_gate_defer_shared", default=False)
+
+
+@contextmanager
+def shared_deferred():
+    """Gates in this context (this thread) read the shared part's record but never run it or wait for another gate's
+    run of it (runner._pause: the operator's reply waits for the settle; 641 s of shared tests under load, 2026-12-15)."""
+    token = _DEFER_SHARED.set(True)
+    try:
+        yield
+    finally:
+        _DEFER_SHARED.reset(token)
+
+
 STOP_GRACE_S = 2   # how long a timed-out stage has to exit on SIGTERM before its whole process group is killed
 
 
@@ -723,7 +750,13 @@ def _shared_part(tree: Path, label: str, env: dict, timeout_s: int, max_age_s: f
     recorded when it passes with tests run. (passed, section, whole stderr, whether tests failed without runner
     errors)."""
     key = shared_key(tree, env)
-    with _shared_lock(tree, timeout_s, f"supervisor invariants ({label}), shared part"):
+    stage = f"supervisor invariants ({label}), shared part"
+    if _DEFER_SHARED.get():   # before a reply: the record or nothing, no run and no wait for another gate's
+        if (rec := recorded_pass(tree, key, max_age_s)):
+            return True, (f"-- shared part: passed on this commit at {rec['passed_at'][11:16]} ({rec['tests_run']} "
+                          f"tests, {rec['seconds']:.0f} s), not run again --\n"), "", False
+        raise SharedDeferred(stage)
+    with _shared_lock(tree, timeout_s, stage):
         if (rec := recorded_pass(tree, key, max_age_s)):
             return True, (f"-- shared part: passed on this commit at {rec['passed_at'][11:16]} ({rec['tests_run']} "
                           f"tests, {rec['seconds']:.0f} s), not run again --\n"), "", False
@@ -838,7 +871,8 @@ def _supervisor_tests(
     failing tests, the instance part's, the shared part's timeout, whether only the shared tests failed or timed out
     and the instance part ran tests and passed): None for a part that passed, its failing names (maybe none) for one
     that failed. A shared part out of time says nothing of the change (it never reads it), so
-    the checks that do read it still run (#243): their verdict decides whether the change is held or reverted."""
+    the checks that do read it still run (#243): their verdict decides whether the change is held or reverted. Under
+    shared_deferred a shared part with no record is not run and counts as out of time (SharedDeferred)."""
     if not (tree / SPLIT_RUNNER).is_file():
         raise RuntimeError(f"the committed tree {tree} has no {SPLIT_RUNNER}: the supervisor's tests cannot be split")
     env = {**_test_env(), "SHAFT_UNDER_TEST": str(instance_root)}
@@ -1090,7 +1124,9 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
         outputs.append(f"== supervisor invariants ({label}) ==\n" + section)
         full.append(f"== supervisor invariants ({label}) ==\n" + sup_full)
         if late is not None:   # the shared part's clock: the supervisor's side, never the change's (#243)
-            baseline.append(f"the shared supervisor tests ran out of time ({late.seconds} s)")
+            baseline.append("no current pass of the shared supervisor tests is recorded on this commit (they are "
+                            "left for after the reply to the operator)" if isinstance(late, SharedDeferred) else
+                            f"the shared supervisor tests ran out of time ({late.seconds} s)")
             shared_late = True
             ok = False
         if shared_bad is not None:   # they never read the instance (the cache's guards): never the change's

@@ -175,6 +175,53 @@ class WaitsTest(tg.SharedFixtureCase):
         self.assertIn("AssertionError: mine", next(iter(got.values())))
 
 
+class DeferredBeforeReplyTest(tg.SharedFixtureCase):
+    """Regression 2026-12-15: the operator's reply waited 648 s while the settle before it ran the shared supervisor
+    tests (a warm-up had failed on a flake under load 38, so no pass was recorded). Under gate.shared_deferred the
+    shared part is read from its record or not run at all, and the change is held on the code (#243)."""
+
+    def deferred_gate(self):
+        sup = Path(tempfile.mkdtemp(prefix="shaft-deferred-"))
+        with mock.patch.object(core, "SUP_DIR", sup), mock.patch("supervisor.core.log"), gate.shared_deferred():
+            ok, out = self.gate()
+        parts = sup / gate.PARTS_LOG
+        rows = [json.loads(line) for line in parts.read_text().splitlines()] if parts.exists() else []
+        return ok, out, [r["part"] for r in rows]
+
+    def test_no_record_the_shared_part_is_not_run_and_the_change_waits(self):
+        ok, out, parts = self.deferred_gate()
+        self.assertFalse(ok, out)
+        self.assertEqual(self.runs(), 0, "the shared tests ran while the operator waited for his reply")
+        self.assertNotIn("shared", parts)
+        self.assertTrue(out.waits, out)                               # held on the code, never reverted for it
+        self.assertEqual(out.cause, "baseline")
+        self.assertIn("no current pass of the shared supervisor tests", out.why)
+        self.assertIn("-- instance part: 1 tests --", out)            # the check that reads the change still ran
+        self.assertFalse(self.record().exists())
+
+    def test_a_recorded_pass_is_read_as_usual(self):
+        self.assertTrue(self.gate()[0])
+        ok, out, _ = self.deferred_gate()
+        self.assertTrue(ok, out)
+        self.assertEqual(self.runs(), 1)
+        self.assertIn("not run again --", out)
+
+    def test_a_failing_check_of_the_change_is_still_the_change_s(self):
+        (self.inst / "tests").mkdir()
+        (self.inst / "tests" / "test_own.py").write_text(OWN_TEST)
+        ok, out, _ = self.deferred_gate()
+        self.assertFalse(ok)
+        self.assertFalse(out.waits)
+        self.assertEqual(out.cause, "candidate")
+
+    def test_the_mode_ends_with_its_context(self):
+        with gate.shared_deferred():
+            self.assertTrue(gate._DEFER_SHARED.get())
+        self.assertFalse(gate._DEFER_SHARED.get())
+        self.assertTrue(self.gate()[0])                               # outside it, the shared part runs as before
+        self.assertEqual(self.runs(), 1)
+
+
 class HoldOnCodeCase(HeldCase):
     def fake_gate(self, root, home, env_root=None, data_root=None):
         if self.verdict != "waits":
@@ -391,3 +438,51 @@ class BudgetReportTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StackedHoldsTest(unittest.TestCase):
+    """Codex review of the deferred shared tests (2026-12-15): with the settle before each reply holding a change on
+    the code, two holds can stack on one file and two independent holds can be re-gated in one pass."""
+
+    def setUp(self):
+        self.sup = Path(tempfile.mkdtemp(prefix="shaft-stacked-"))
+        patcher = mock.patch.object(core, "SUP_DIR", self.sup)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def hold(self, before: dict, after: dict, paths: list[str]) -> str:
+        hid = gate_held.save("ember", "abc", before, after, paths, "deferred", [], on_code=True)
+        import time
+        time.sleep(0.002)   # ids sort by time
+        return hid
+
+    def test_a_no_change_settle_never_approves_the_middle_of_two_stacked_holds(self):
+        a, b, c = {"p.py": b"A"}, {"p.py": b"B"}, {"p.py": b"C"}
+        self.hold(a, b, ["p.py"])                               # one reply: A held as B
+        self.hold(b, c, ["p.py"])                               # the next: B held as C
+        got = runner_mod._without_held("ember", dict(c), None, committed=False)
+        self.assertEqual(got, a, "B, never through a shared pass, was recorded as approved")
+
+    def test_a_hold_kept_as_a_rider_is_not_re_gated_from_its_stale_record(self):
+        first = self.hold({"a.py": b"A0"}, {"a.py": b"A1"}, ["a.py"])
+        second = self.hold({"b.py": b"B0"}, {"b.py": b"B1"}, ["b.py"])
+        code = {"a.py": b"A1", "b.py": b"B1"}
+        settled = []
+
+        def settle(name, root, kind, before, *a, regating=None, outcome=None, **k):
+            settled.append(regating["id"])
+            gate_held.drop(name, second)                        # kept with the first, as _retire_riders does
+            outcome["result"] = "kept"
+            return True
+
+        root = Path(tempfile.mkdtemp(prefix="shaft-stacked-root-"))
+        with mock.patch.object(runner_mod, "_reconcile", return_value=code), \
+                mock.patch.object(runner_mod, "_snapshot", side_effect=lambda r, c=None: c), \
+                mock.patch.object(runner_mod, "_settle", side_effect=settle), \
+                mock.patch.object(runner_mod, "_tell"), mock.patch.object(runner_mod, "log"), \
+                mock.patch.object(runner_mod, "instance_root", return_value=root), \
+                mock.patch("supervisor.core.paused", return_value=False), \
+                mock.patch.object(runner_mod, "run_lock", return_value=mock.MagicMock()):
+            runner_mod.regate_held("ember")                     # raised FileNotFoundError on the second's base
+        self.assertEqual(settled, [first])
+        self.assertEqual(gate_held.pending("ember"), [])

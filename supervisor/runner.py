@@ -785,8 +785,10 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         except OSError as e:
             hold = None
             log(f"{name}: commitments copy not held for the pause: {e}")
-        try:
-            _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:], broker.config_writes[run["cseen"]:])
+        try:   # the operator waits for this: a gate in it reads the shared tests' record, never runs them (#243 hold)
+            with gate.shared_deferred():
+                _settle(name, root, kind, run["before"], broker.handoffs[run["seen"]:],
+                        broker.config_writes[run["cseen"]:])
         except BaseException:
             if hold is not None:
                 hold.__exit__(None, None, None)
@@ -1741,7 +1743,7 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                         "it was not taken off my code and I can use it now, but it is not committed yet. It is gated "
                         "again automatically once the shared tests pass (I will be told the outcome here).")
                 journal_note(root, "Supervisor: code change held on my code", text)
-                _tell(name, root, "code change held on my code (the shared tests ran out of time)", text)
+                _tell(name, root, "code change held on my code (the shared tests have not passed yet)", text)
         else:
             approved = None   # a failed gate records nothing: the record before it is what was put back
             if getattr(test_log, "secret_leak", False):   # #104: no copy of a secret into notes/ or the mind store
@@ -1906,13 +1908,16 @@ def _riders(name: str, code: dict | None, regating: dict | None) -> list[dict]:
 def _without_held(name: str, approved: dict, regating: dict | None, committed: bool) -> dict:
     """`approved` with each change held on the code that this settle did not commit back at its base (#243): one it
     carried without gating it (nothing touched), or any when the commit failed. The re-gated change itself is approved
-    only when its own commit succeeded."""
+    only when its own commit succeeded. Holds stacked on one file (A held as B, then B as C; one per reply since the
+    settle before a reply defers the shared tests) are undone newest first until none stands: undoing only the one on
+    the code approved the ungated B (Codex review, 2026-12-15)."""
     from . import gate_held
-    if not committed:
-        held = [m for m in gate_held.pending(name) if gate_held.on_code(m, approved)]
-    else:
-        held = []   # committed: its riders and the re-gated change went in with it
-    for meta in held:
+    if committed:
+        return approved   # committed: its riders and the re-gated change went in with it
+    undone: set[str] = set()
+    while (meta := next((m for m in reversed(gate_held.pending(name))
+                         if m["id"] not in undone and gate_held.on_code(m, approved)), None)):
+        undone.add(meta["id"])
         approved = gate_held.base_code(name, meta, approved)
     return approved
 
@@ -1988,6 +1993,8 @@ def regate_held(name: str) -> None:
     try:
         with run_lock(name, wait=False, kind="re-gate"):
             for meta in gate_held.pending(name):
+                if meta["id"] not in {m["id"] for m in gate_held.pending(name)}:
+                    continue   # kept as a rider of an earlier one's passing gate: its record is gone (Codex review)
                 approved = _reconcile(name, root)
                 files = sorted(meta["files"])
                 when = meta.get("held_at", "?").replace("T", " ")
