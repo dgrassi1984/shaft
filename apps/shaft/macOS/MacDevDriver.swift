@@ -854,7 +854,7 @@ enum MacDevDriver {
             case "hold off": cowork.hold(false)
             default: return log("cowork: expected on, off, state, hold on or hold off")
             }
-            log("cowork: \(cowork.debugStatus) mode=\(cowork.mode.rawValue) cues=\(delegate.coworkSystem?.cues.map { "\($0)" }.joined(separator: ",") ?? "-") audio=\(String(describing: IOSAudioUse.shared.owner)) reading=\(IOSAudioUse.shared.isReadingAloud)")
+            log("cowork: \(cowork.debugStatus) mode=\(cowork.mode.rawValue) cues=\(delegate.coworkSystem?.cues.map { "\($0)" }.joined(separator: ",") ?? "-") spoken=\(delegate.coworkSystem?.spoken.count ?? 0) audio=\(String(describing: IOSAudioUse.shared.owner)) reading=\(IOSAudioUse.shared.isReadingAloud)")
             for request in cowork.queue.active + cowork.queue.finished {
                 let state = switch request.state {
                 case .sending: "sending"

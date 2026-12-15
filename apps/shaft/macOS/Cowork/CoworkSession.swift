@@ -367,6 +367,7 @@ final class CoworkSession {
                 try? await Task.sleep(for: .milliseconds(700))   // the transcriber's last words
                 guard let self else { return }
                 self.releasing = nil
+                self.lastHeard = VoiceClock.now()   // the key was let go: a reply is said two seconds on
                 self.finishRequest(self.capture.text, kind: .direct)
                 self.tick()
             }
@@ -931,7 +932,10 @@ final class CoworkSession {
     }
 
     private func quietForSpeech(at now: TimeInterval) -> TimeInterval {
-        ready && !holding && capture.text.isEmpty ? now - lastHeard : 0
+        CoworkDeliveryRoute.quietFor(holdMode: mode == .hold,
+                                     keyDown: holding || holdPending || releasing != nil,
+                                     listening: ready, hearingWords: !capture.text.isEmpty,
+                                     lastHeard: lastHeard, now: now)
     }
 
     private func waitToSpeak(_ delivery: Delivery) async -> Bool {
