@@ -220,6 +220,61 @@ struct NavigationStoreRegressionTests {
         #expect(store.resolve("example", .thread("web-a")) == .thread("web-a"))
     }
 
+    /// 2026-12-15: after End the thread's sidebar row stayed until the threads list was read again, as if the close
+    /// had not worked. It now goes at once, stays gone while a list read meanwhile still holds it, and comes back when
+    /// the end is refused.
+    @Test func anEndedThreadsRowGoesAtOnceAndComesBackWhenRefused() async throws {
+        let folder = try temporaryFolder("end-at-once")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { Self.answer($0) }
+        let store = try makeStore(server, folder: folder)
+        await store.refreshThreads("example")
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-a", "web-b"])
+
+        // Refused: hidden while asked, back once the refusal lands.
+        let began = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        defer { began.continuation.finish(); release.continuation.finish() }
+        var refused = StubServer.Response.json(409, #"{"error":{"code":"replying","message":"Still replying"}}"#)
+        refused.beforeReply = {
+            began.continuation.yield(())
+            for await _ in release.stream { break }
+        }
+        let refusal = refused
+        server.setAnswer { request in
+            request.path.hasSuffix("/end") ? refusal : Self.answer(request)
+        }
+        let ending = Task { await store.chat("example", .thread("web-b")).end() }
+        for await _ in began.stream { break }
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-a"])          // at once, before the answer
+        #expect(store.resolve("example", .thread("web-b")) == .thread("web-b"))     // still shown while asked
+        await store.refreshThreads("example")                                     // a poll meanwhile keeps it gone
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-a"])
+        release.continuation.finish()
+        #expect(await ending.value == false)
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-a", "web-b"])
+
+        // Ended: gone at once and for good, even while the server still lists it.
+        server.setAnswer { request in
+            request.path.hasSuffix("/end")
+                ? .json(200, #"{"said":"ended","chat":"web-b","file":null}"#) : Self.answer(request)
+        }
+        #expect(await store.chat("example", .thread("web-b")).end())
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-a"])
+        await store.refreshThreads("example")
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-a"])
+        server.setAnswer { request in
+            guard request.path == "/app/v1/threads/example" else { return Self.answer(request) }
+            return .json(200, """
+            {"threads":[
+            {"id":"web-a","title":"A","created":"2026-11-10T09:00:00Z","line":"","state":"idle","unread":false}],
+            "from":{"line":"","last":null,"unread":false},"threads_rev":"content-2"}
+            """)
+        }
+        await store.refreshThreads("example")
+        #expect(store.threads("example")?.threads.map(\.id) == ["web-a"])
+    }
+
     /// Review 2026-12-03: a pin answered late (another device unpinned meanwhile) installed the older list and marked
     /// the newer instance row read, so the newer list was never fetched. The pin now reads the list once more.
     @Test func aLatePinAnswerDoesNotHideANewerList() async throws {
