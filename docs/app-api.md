@@ -2592,7 +2592,7 @@ instances whose `location` access is on ([Location](integrations.md#the-operator
 Returns `{last, instances, days, places}`: the last report kept (or `null`), the instances whose switch is on, the
 days kept, and the circles `{id, latitude, longitude, radius_m}` of the place reminders still waiting for his arrival
 (only those of instances whose switch is on). The iPhone app watches them with iOS region monitoring (the nearest 20)
-and, on entering one, sends a fresh `moved` report at once.
+and, on entering one, sends a `moved` report at once: the circle's centre, with its radius as the accuracy.
 
 ### `POST /app/v1/location`
 
@@ -2609,8 +2609,9 @@ One report. Any other field returns `400 bad_request` naming it.
 
 Returns `200` with the `GET` object; the stored row adds `received_at`, `device` (the paired device's name) and
 `source` (`iphone`, or `mac` for a device paired as the Mac app). An instance is told when a report is the Mac's.
-An iPhone report (`arrived` or `moved`, observed within the last 30 minutes) inside a waiting place reminder's circle
-fires it.
+An iPhone report (`arrived` or `moved`, observed within the last 30 minutes, accuracy at most twice the radius) inside
+a waiting place reminder's circle fires it. A place reminder made while his last iPhone report was inside fires only
+after a departure or a report surely outside.
 
 ### `DELETE /app/v1/location`
 

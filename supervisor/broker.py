@@ -1789,7 +1789,9 @@ class Broker:
             self.messenger_opened.add(conversation)
         if tool in GCHAT_TOOLS + MESSENGER_TOOLS:
             result = _gchat_capped(result)
-        shown = {k: ("[value withheld]" if tool == "secret_set" and k == "value" else v) for k, v in args.items()}
+        shown = {k: ("[value withheld]" if (tool == "secret_set" and k == "value") or (
+            tool == "reminder_on_arrival" and k in ("latitude", "longitude", "place")) else v)
+            for k, v in args.items()}
         values = self._log_values()
         brief = redact.scrub(json.dumps(shown, ensure_ascii=False), values)[0][:160]
         status = "ok" if result["ok"] else f"ERROR {redact.scrub(result['error'], values)[0][:200]}"
@@ -5069,6 +5071,9 @@ class ReplayBroker(Broker):
     def _reminder_update(self, id: str = "", title=None, body=None, due_at=None, timezone: str = "") -> str:  # noqa: A002
         from . import reminders
         row = self._replay_active(id)
+        if due_at is not None and row.get("place") and not row.get("arrived_at"):
+            raise reminders.Refused(f"reminder {row['id']} fires when he arrives at {row['place']['label']}, not at a "
+                                    "time: cancel it and set a timed one instead")
         if due_at is not None:
             row = {**row, "fire_at": reminders._due_stamp(due_at, timezone or None, self.as_of.astimezone())}
         self._tag("simulated: not saved")
@@ -5101,7 +5106,9 @@ class ReplayBroker(Broker):
     def call(self, tool: str, args: dict) -> dict:
         self._tags.value = set()
         result = super().call(tool, args)
-        shown = {k: ("[value withheld]" if tool == "secret_set" and k == "value" else v) for k, v in args.items()}
+        shown = {k: ("[value withheld]" if (tool == "secret_set" and k == "value") or (
+            tool == "reminder_on_arrival" and k in ("latitude", "longitude", "place")) else v)
+            for k, v in args.items()}
         self.trace.append({"tool": tool, "args": json.dumps(shown, ensure_ascii=False)[:2000], "ok": result["ok"],
                            "result": _marked(str(result.get("result") if result["ok"] else result.get("error")), 6000),
                            "tags": sorted(getattr(self._tags, "value", set()))})

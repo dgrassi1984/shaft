@@ -216,6 +216,7 @@ def create(instance: str | None, title, due_at, *, body="", tz: str | None = Non
     row ={"id": f"r-{now:%Y%m%d}-{secrets.token_hex(4)}", "instance": instance, "title": title, "body": body,
            "due_at": _due_stamp(due_at, tz, now), "status": "open", "snoozed_until": None,
            "notify_operator": bool(notify_operator), "place": at_place, "arrived_at": None,
+           "wait_leave": at_place is not None and there_now(at_place),
            "created_by": "operator" if by == "operator" else "instance", "source": source or None,
            "created_at": now.isoformat(timespec="seconds"), "updated_at": now.isoformat(timespec="seconds"),
            "completed_at": None, "completed_by": None, "rev": 1, "fired_for": None, "told_for": None,
@@ -339,6 +340,8 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
             row.update(due_at=at, status="open", snoozed_until=None)
             if at is None:
                 row.update(fired_for=None, told_for=None, delivered_for=None, pushed_for=None)
+                if row.get("place"):   # no time left: it waits for his next arrival again
+                    row.update(arrived_at=None, wait_leave=there_now(row["place"]))
     return _change(rid, by, instance, expect_rev, "update", "", apply)
 
 
@@ -412,6 +415,8 @@ def reopen(rid: str, *, by: str, expect_rev: int | None = None) -> dict:
         # fired_for too: one past its time fires again at once, as this promises
         row.update(status="open", snoozed_until=None, completed_at=None, completed_by=None, note=None,
                    fired_for=None, told_for=None, delivered_for=None, pushed_for=None)
+        if row.get("place"):   # reopened, a place reminder waits for his next arrival rather than firing again at once
+            row.update(due_at=None, arrived_at=None, wait_leave=there_now(row["place"]))
     return _change(rid, by, None, expect_rev, "reopen", "", apply)
 
 
@@ -498,7 +503,8 @@ def _notify_firing(row: dict, *, replied: bool = False) -> None:
 def _instance_note(row: dict, *, threaded: bool = False) -> str:
     who = "The operator's reminder" if row["created_by"] == "operator" else "Your reminder"
     lines = [f"{who} {row['id']} is due now: {row['title']}"]
-    if row.get("place") and row.get("arrived_at"):
+    if row.get("place") and row.get("arrived_at") and row.get("fired_for") == row.get("due_at") \
+            and row["status"] != "snoozed":
         mine = not row["notify_operator"]
         lines = [f"{'Your note to yourself' if mine else who} {row['id']}: the operator's iPhone reports him at "
                  f"{row['place']['label']} ({_parse(row['arrived_at']).astimezone():%H:%M}). {row['title']}"]
@@ -584,19 +590,43 @@ def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * 6_371_000 * math.asin(math.sqrt(min(1.0, h)))
 
 
+def _off(report: dict, circle: dict) -> tuple[float, float]:
+    d = distance_m(report["latitude"], report["longitude"], circle["latitude"], circle["longitude"])
+    return d, float(report.get("accuracy_m") or 0)
+
+
 def inside(report: dict, circle: dict) -> bool:
     """The report's fix falls in the circle: its centre within the radius, widened by the fix's own uncertainty up to
-    one more radius (a region entry's fix is often a little short of the edge it crossed)."""
-    d = distance_m(report["latitude"], report["longitude"], circle["latitude"], circle["longitude"])
-    return d <= circle["radius_m"] + min(float(report.get("accuracy_m") or 0), circle["radius_m"])
+    one more radius, and the fix no coarser than twice the radius (a 1 km fix cannot say he reached a 200 m circle;
+    the iPhone's own report on entering the circle has the radius as its accuracy)."""
+    d, accuracy = _off(report, circle)
+    return accuracy <= 2 * circle["radius_m"] and d <= circle["radius_m"] + min(accuracy, circle["radius_m"])
+
+
+def outside(report: dict, circle: dict) -> bool:
+    """The report's fix is surely out of the circle: even its uncertainty does not reach it."""
+    d, accuracy = _off(report, circle)
+    return d - accuracy > circle["radius_m"]
+
+
+def there_now(circle: dict) -> bool:
+    """His last iPhone report puts him inside the circle (and is not a departure): a place reminder made now fires
+    only after he has left and come back."""
+    from . import location
+    try:
+        last = [r for r in location.reports() if r.get("source") != "mac"][-1:]
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        return False
+    return bool(last) and last[0]["kind"] != "left" and inside(last[0], circle)
 
 
 def arrived(report: dict, now: datetime | None = None) -> list[str]:
     """Fire the place reminders a report just kept (location.record) puts him inside. Only the iPhone's reports count
     (a Mac's says where the Mac is), never a departure, never one sent long after it happened, nor one made before the
-    reminder; only for instances that may still see his location. Returns the ids fired."""
+    reminder; only for instances that may still see his location. One made while he was there (`wait_leave`) fires
+    only after a report outside it or a departure. Returns the ids fired."""
     from .core import location_enabled
-    if report.get("source") == "mac" or report.get("kind") == "left":
+    if report.get("source") == "mac":
         return []
     now = now or _now()
     try:
@@ -605,13 +635,18 @@ def arrived(report: dict, now: datetime | None = None) -> list[str]:
         return []
     if now - at > ARRIVAL_FRESH:
         return []
-    fired = []
+    fired, left = [], False
     with _store() as rows:
         for rid, row in rows.items():
             try:
                 if not (row.get("instance") and _waiting(row) and row["status"] in ACTIVE
-                        and at >= _parse(row["created_at"]) and inside(report, row["place"])
-                        and location_enabled(row["instance"])):
+                        and at >= _parse(row["created_at"]) and location_enabled(row["instance"])):
+                    continue
+                if row.get("wait_leave"):   # he was there when it was made: it fires on his next arrival
+                    if report.get("kind") == "left" or outside(report, row["place"]):
+                        row["wait_leave"], left = False, True
+                    continue
+                if report.get("kind") == "left" or not inside(report, row["place"]):
                     continue
             except (KeyError, TypeError, ValueError) as e:   # one malformed row never holds back the others
                 core.log(f"reminders: {rid} skipped, malformed place: {type(e).__name__}: {e}")
@@ -622,7 +657,7 @@ def arrived(report: dict, now: datetime | None = None) -> list[str]:
                        fired_at=now.isoformat(), told_for=None, delivered_for=None, pushed_for=None,
                        rev=row["rev"] + 1, updated_at=stamp)
             fired.append(dict(row))
-        if fired:
+        if fired or left:
             _save(rows)
     for row in fired:
         _audit(row, "arrived", "supervisor")

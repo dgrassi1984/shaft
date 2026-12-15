@@ -114,6 +114,51 @@ class PlaceRemindersTest(test_app_api.AppTest):
         self.assertFalse(reminders._needs_push({**fired, "told_for": None, "pushed_for": None}))
         self.assertIn("note to yourself", reminders._instance_note(fired))
 
+    def test_regression_made_while_he_is_there_fires_only_after_he_leaves_and_comes_back(self):
+        self.on()
+        self.report(NEAR)
+        row = self.make()
+        self.report(NEAR, kind="moved")
+        self.assertIsNone(reminders.get(row["id"])["fired_for"], "fired while he never left")
+        self.report(NEAR, kind="left")
+        self.report(NEAR)
+        self.assertIsNotNone(reminders.get(row["id"])["fired_for"])
+
+    def test_a_coarse_fix_never_fires_but_the_phones_region_entry_does(self):
+        self.on()
+        row = self.make()
+        self.report(SHOP, accuracy=1000.0)
+        self.assertIsNone(reminders.get(row["id"])["fired_for"], "a 1 km fix fired a 200 m circle")
+        self.report(SHOP, accuracy=200.0)   # the iPhone's region entry: the circle's centre, its radius as accuracy
+        self.assertIsNotNone(reminders.get(row["id"])["fired_for"])
+
+    def test_reopen_waits_again_and_a_snooze_is_not_worded_as_an_arrival(self):
+        self.on()
+        row = self.make()
+        self.report(NEAR)
+        fired = reminders.get(row["id"])
+        snoozed = reminders.snooze(row["id"], by="operator", preset="1h")
+        with reminders._store() as rows:
+            raw = dict(rows[row["id"]])
+        self.assertIn("reports him at", reminders._instance_note({**raw, "status": "open",
+                                                                  "fired_for": raw["due_at"]}))
+        self.assertNotIn("reports him at", reminders._instance_note({**raw, "fired_for": snoozed["fire_at"]}))
+        reminders.finish(row["id"], "done", by="operator")
+        again = reminders.reopen(row["id"], by="operator")
+        self.assertIsNone(again["due_at"])
+        self.assertIsNone(again["arrived_at"])
+        self.assertEqual(reminders._claim_due(datetime.now().astimezone() + timedelta(hours=2)), [],
+                         "a reopened place reminder fired again without an arrival")
+        self.assertIsNotNone(fired["arrived_at"])
+
+    def test_the_run_log_never_holds_the_coordinates(self):
+        self.on()
+        self.make()
+        log = (self.sup / "broker.log").read_text()
+        self.assertIn("reminder_on_arrival", log)
+        self.assertNotIn(str(SHOP["latitude"]), log)
+        self.assertNotIn("the shop", log)
+
     def test_already_there_is_said_and_time_changes_are_refused_before_arrival(self):
         self.on()
         self.report(NEAR)

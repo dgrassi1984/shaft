@@ -839,8 +839,9 @@ Their cycles pick up that work.
 
 A place reminder (`reminder_on_arrival`) has no time: it fires once, the next time the operator's iPhone reports him
 inside its circle (100 to 5000 metres, 200 by default). The instance gives the centre's coordinates, from his location
-reports or looked up itself. Only iPhone reports count, never a departure, and never one observed more than 30
-minutes before it reached the server. When it fires, it takes the thread path above. With `for_operator` false it is
+reports or looked up itself. Only iPhone reports count, never a departure, never one observed more than 30 minutes
+before it reached the server, and never a fix coarser than twice the radius. One made while he is already there fires
+only after he has left and come back. When it fires, it takes the thread path above. With `for_operator` false it is
 the instance's own note for that moment: the instance is woken with it in its thread and the operator hears of it only
 if the instance writes to him. While the instance's location switch is off, its place reminders wait and never fire.
 The iPhone app watches the waiting places (iOS region monitoring, the nearest 20) and reports an arrival as it

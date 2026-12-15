@@ -14,8 +14,9 @@ import AppKit
 /// queue of reports to the server. Turning it on asks for the permission when the system has not been asked yet; a
 /// refusal is shown with a way to the system's settings (`permissionDenied`, `settingsURL`).
 /// On the iPhone it also watches the places whose reminders wait for his arrival (the server's `places`, iOS region
-/// monitoring, the nearest `maxWatched`): entering one asks for a fresh fix and reports it at once, so the reminder
-/// fires on arrival rather than at the next visit or larger move.
+/// monitoring, the nearest `maxWatched`): entering one reports the circle itself at once (its centre, its radius as the
+/// accuracy: iOS says he is somewhere in it), so the reminder fires on arrival rather than at the next visit or larger
+/// move. No second fix is asked for: in the background iOS gives a region event seconds, not a fix.
 @MainActor
 @Observable
 final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate {
@@ -38,8 +39,6 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     private var requestingAlways = false
     private var needsInitialFix = false
     private var initialFixManager: CLLocationManager?
-    /// The fix asked for on entering a watched place; it is reported whatever the throttle says.
-    private var arrivalFixManager: CLLocationManager?
     /// The places the server last listed (`LocationState.places`).
     private var watched: [WatchedPlace] = []
     static let placePrefix = "shaft.place."
@@ -397,8 +396,6 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         #if os(iOS)
         manager?.stopMonitoringVisits()
         #endif
-        arrivalFixManager?.stopUpdatingLocation()
-        arrivalFixManager = nil
         monitoring = false
         updatePlaces()
     }
@@ -429,8 +426,8 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     }
 
     private func nearest(_ places: [WatchedPlace]) -> [WatchedPlace] {
-        guard places.count > Self.maxWatched, let lastSent else { return Array(places.prefix(Self.maxWatched)) }
-        let here = CLLocation(latitude: lastSent.latitude, longitude: lastSent.longitude)
+        let anchor = lastSent.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) } ?? manager?.location
+        guard places.count > Self.maxWatched, let here = anchor else { return Array(places.prefix(Self.maxWatched)) }
         return Array(places.sorted {
             here.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude))
                 < here.distance(from: CLLocation(latitude: $1.latitude, longitude: $1.longitude))
@@ -454,27 +451,23 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         let isInitialFix = manager === initialFixManager
-        let isArrivalFix = manager === arrivalFixManager
-        guard isInitialFix || isArrivalFix || manager === self.manager else { return }
+        guard isInitialFix || manager === self.manager else { return }
         if isInitialFix { initialFixManager = nil }
-        if isArrivalFix { arrivalFixManager = nil }
         guard let fix = locations.last else { return }
         let report = LocationReport(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude,
                                     accuracyM: fix.horizontalAccuracy, at: fix.timestamp, kind: .moved)
-        enqueue(report, isInitialFix: isInitialFix, unthrottled: isArrivalFix)
-        if !isInitialFix, !isArrivalFix { updatePlaces() }
+        enqueue(report, isInitialFix: isInitialFix)
+        updatePlaces()
     }
 
     #if os(iOS)
-    /// Entered a watched place: a fresh fix, reported at once (the server decides whether it is inside).
+    /// Entered a watched place: the circle itself, reported at once (each entry queued, none dropped).
     func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
         guard manager === self.manager, monitoring, region.identifier.hasPrefix(Self.placePrefix),
-              arrivalFixManager == nil else { return }
-        let fix = CLLocationManager()
-        arrivalFixManager = fix
-        fix.delegate = self
-        fix.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
-        fix.requestLocation()
+              let circle = region as? CLCircularRegion else { return }
+        let report = LocationReport(latitude: circle.center.latitude, longitude: circle.center.longitude,
+                                    accuracyM: circle.radius, at: Date(), kind: .moved)
+        enqueue(report, unthrottled: true)
     }
 
     func locationManager(_ manager: CLLocationManager, monitoringDidFailFor region: CLRegion?, withError error: any Error) {
@@ -494,9 +487,8 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     #endif
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
-        guard manager === initialFixManager || manager === arrivalFixManager || manager === self.manager else { return }
+        guard manager === initialFixManager || manager === self.manager else { return }
         if manager === initialFixManager { initialFixManager = nil }
-        if manager === arrivalFixManager { arrivalFixManager = nil }
         if monitoring { lastError = error.localizedDescription }
     }
 
@@ -510,7 +502,8 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         let previous = pendingReports.last.flatMap { entry in
             entry.report.at >= cutoff ? LocationFilter.SentPoint(report: entry.report, sentAt: entry.report.at) : nil
         } ?? lastSent
-        guard LocationFilter.shouldSend(report, lastSent: isInitialFix || unthrottled ? nil : previous, now: now)
+        // A region entry is sent whatever the throttle says: its accuracy is the circle's radius, up to 5 km.
+        guard unthrottled || LocationFilter.shouldSend(report, lastSent: isInitialFix ? nil : previous, now: now)
         else { return }
         pendingReports.removeAll { $0.report.at < cutoff }
         pendingReports.append(PendingReport(report: report))
