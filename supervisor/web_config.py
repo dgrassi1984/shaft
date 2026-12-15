@@ -23,7 +23,7 @@ from .web_pages import Html, h, join
 
 WHO = "web"
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gchat", "messenger",
-         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location", "tabs", "screen",
+         "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location", "printing", "tabs", "screen",
          "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
 
@@ -154,6 +154,10 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if form.get("op") not in ("on", "off"):
             raise Refused("location on or off?")
         return _ran(["location", name, form["op"]])
+    if verb == "printing":
+        if form.get("op") not in ("on", "off"):
+            raise Refused("printing on or off?")
+        return _ran(["printing", name, form["op"]])
     if verb == "tailnet":
         op, what = form.get("op", ""), form.get("what", "").strip()
         if op == "off":
@@ -976,6 +980,14 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
         button("location", "Turn off" if location_on else "Turn on",
                f"{'Stop' if location_on else 'Let'} {n} {'seeing' if location_on else 'see'} where you are?",
                {"name": n, "op": "off" if location_on else "on"}, cls="small")])
+    printing_on = a.get("printing", False)
+    printing_access = join([
+        h('<p>Your printers: <b>{s}</b>. When on, {n} can list the printers on this Mac and print files from its '
+          'folder when you ask. It cannot see or use them while this is off.</p>',
+          s="on" if printing_on else "off", n=n),
+        button("printing", "Turn off" if printing_on else "Turn on",
+               f"{'Stop' if printing_on else 'Let'} {n} {'printing' if printing_on else 'print'} on your printers?",
+               {"name": n, "op": "off" if printing_on else "on"}, cls="small")])
 
     tn = a.get("tailnet") or {"hosts": [], "not_live": [], "problem": None, "editable": True}
     tailnet_rows = [h('<li>{hp} <span class="dim">· {k}</span> {b}</li>', hp=f"{r['host']}:{r['port']}",
@@ -1008,6 +1020,7 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
         "reminders": ("Reminders", reminder_access),
         "event-threads": ("Event threads", event_access),
         "location": ("Your location", location_access),
+        "printing": ("Your printers", printing_access),
         "tabs": ("Your open browser tabs (shaft tabs)", _browser_tabs_access(n, a.get("browser_tabs", {}))),
         "screen": ("Your Mac's screen (shaft screen)", _screen_access(n, a.get("screen", {}))),
         "meetings": ("Meetings without an account", unfiled),
@@ -1179,7 +1192,7 @@ def _shortcuts(name: str) -> dict:
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import battery, cloudllm, google, jobs
-    from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled
+    from .core import event_threads_enabled, event_threads_quiet, location_enabled, printing_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders)
     from . import channel, tailnet
@@ -1195,7 +1208,7 @@ def access(name: str) -> dict:
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),
-            "location": location_enabled(name), "browser_tabs": tabs.access(name), "screen": screen.access(name), **_shortcuts(name), "messengers": _messengers(name),
+            "location": location_enabled(name), "printing": printing_enabled(name), "browser_tabs": tabs.access(name), "screen": screen.access(name), **_shortcuts(name), "messengers": _messengers(name),
             "tailnet": tailnet.access(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},
