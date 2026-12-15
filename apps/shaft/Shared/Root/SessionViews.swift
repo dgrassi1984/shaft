@@ -769,19 +769,20 @@ struct InstancesList: View {
             if groups.showsHeaders {
                 groupHeader(name, section)
             }
-            if !groups.showsHeaders || !ThreadGroupFolding.folded(name, section.group, raw: foldedRaw) {
-                ForEach(section.threads) { thread in
-                    threadRow(name, thread, last: openArchived == nil && thread.id == threads.threads.last?.id
-                              && section.id == groups.sections.last?.id)
-                        .moveDisabled(thread.movable != true || store.moving.contains(name))
-                }
-                .onMove { source, destination in
-                    guard source.count == 1, let index = source.first,
-                          let move = groups.drop(in: section.group, from: index, to: destination) else { return }
-                    Task { await store.moveThread(name, id: move.id, after: move.after) }
-                    selectionHaptic()
-                }
+            // A folded group still shows the thread on screen (chosen by a notification before the list came, or a
+            // topic that went quiet into Older while open); that lone row is not dragged.
+            let folded = groups.showsHeaders && ThreadGroupFolding.folded(name, section.group, raw: foldedRaw)
+            ForEach(folded ? section.threads.filter { selection == ChatSelection(name, .thread($0.id)) } : section.threads) { thread in
+                threadRow(name, thread, last: openArchived == nil && thread.id == threads.threads.last?.id
+                          && section.id == groups.sections.last?.id)
+                    .moveDisabled(folded || thread.movable != true || store.moving.contains(name))
             }
+            .onMove(perform: folded ? nil : { source, destination in
+                guard source.count == 1, let index = source.first,
+                      let move = groups.drop(in: section.group, from: index, to: destination) else { return }
+                Task { await store.moveThread(name, id: move.id, after: move.after) }
+                selectionHaptic()
+            })
         }
         if openArchived != nil {
             archiveRow(name)
@@ -866,11 +867,14 @@ struct InstancesList: View {
         }
     }
 
-    /// Every instance's archived threads, read when a search begins (a closed thread changes rarely).
+    /// Every instance's archived threads, read when a search begins (a closed thread changes rarely). A search ended
+    /// meanwhile stores nothing: its cancelled reads would come back empty over a later search's (review 2026-12-15).
     private func loadArchived() async {
+        archived = [:]
         var found: [String: [ChatSummary]] = [:]
         for row in store.instances {
             found[row.name] = (try? await store.client.chats(row.name).chats) ?? []
+            if Task.isCancelled { return }
         }
         archived = found
     }

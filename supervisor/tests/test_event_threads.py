@@ -256,6 +256,22 @@ class TidyTest(Base):
         self.assertEqual(web_chat.load(entry["cid"])["state"], "ended")
         self.assertTrue(updated_entry["closed"])
 
+    def test_meeting_close_holds_the_instance_lock_from_pin_check_to_end(self):
+        """Review 2026-12-15: _tidy read the pins, then ended the thread without the instance lock, so a pin set in
+        between (set_thread_pin takes that lock) was ignored and a pinned meeting closed."""
+        entry = self.open_one()
+        held = []
+        real_end = web_chat.end
+
+        def end(cid, *a, **k):
+            held.append(web_chat._inst_lock("wisp")._is_owned())
+            return real_end(cid, *a, **k)
+
+        with mock.patch.object(web_chat, "end", side_effect=end):
+            self.sync(datetime.fromisoformat(entry["end"]) + timedelta(hours=et.KEEP_H + 1))
+        self.assertEqual(held, [True])
+        self.assertEqual(web_chat.load(entry["cid"])["state"], "ended")
+
     def test_touched_meeting_thread_waits_for_event_end_and_respects_pin_replying_and_queued(self):
         now_local = NOW.replace(tzinfo=None).isoformat(timespec="seconds")
         future_ev = event(eid="future", start=NOW + timedelta(days=10))

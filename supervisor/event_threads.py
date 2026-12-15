@@ -374,29 +374,32 @@ def _tidy(name: str, entry: dict, now: datetime) -> None:
     from . import order, web_chat
     if entry.get("closed") or not entry.get("cid"):
         return
-    chat = web_chat.load(entry["cid"])
-    if not chat or chat.get("state") == "ended":
-        entry["closed"] = True
-        return
-    if _over(entry) > now:
-        return
-    if chat.get("queued") or chat.get("state") != "idle" or entry["cid"] in order.pinned_threads(name):
-        return
-    touched = bool(chat.get("turns") or _noted_in(name, entry["cid"]))
-    if touched:
-        last = _parse_ts(web_chat.updated(name, chat))
-        if last is None or last + timedelta(days=ARCHIVE_DAYS) > now:
+    # Under the instance's lock from the checks to the close, as reminder_threads._tidy: a pin set meanwhile (it takes
+    # this lock) is seen, and the thread stays open.
+    with web_chat._inst_lock(name):
+        chat = web_chat.load(entry["cid"])
+        if not chat or chat.get("state") == "ended":
+            entry["closed"] = True
             return
-        why = f"quiet for {ARCHIVE_DAYS} d after the event"
-    else:
-        if _over(entry) + timedelta(hours=KEEP_H) > now:
+        if _over(entry) > now:
             return
-        why = f"{KEEP_H} h after the event"
-    try:
-        web_chat.end(entry["cid"])
-    except web_chat.Refused as e:
-        log(f"event threads: {name}: {entry['cid']} not closed: {e}")
-        return
+        if chat.get("queued") or chat.get("state") != "idle" or entry["cid"] in order.pinned_threads(name):
+            return
+        touched = bool(chat.get("turns") or _noted_in(name, entry["cid"]))
+        if touched:
+            last = _parse_ts(web_chat.updated(name, chat))
+            if last is None or last + timedelta(days=ARCHIVE_DAYS) > now:
+                return
+            why = f"quiet for {ARCHIVE_DAYS} d after the event"
+        else:
+            if _over(entry) + timedelta(hours=KEEP_H) > now:
+                return
+            why = f"{KEEP_H} h after the event"
+        try:
+            web_chat.end(entry["cid"])
+        except web_chat.Refused as e:
+            log(f"event threads: {name}: {entry['cid']} not closed: {e}")
+            return
     entry["closed"] = True
     log(f"event threads: {name}: closed {entry['cid']} («{entry['title']}»), {why}")
 
