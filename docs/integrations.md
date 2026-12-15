@@ -814,7 +814,8 @@ Reminders are for the operator to do or decide something, or to be told about it
 a date stays in the list. Snoozing it gives it a date. Turn on **Reminders**
 in the instance's web **Access** page, in **Settings → Access** in the Mac, iPhone and iPad apps, or with
 `shaft reminders <name> on`. The switch starts off. It enables `reminder_create`, `reminder_list`,
-`reminder_update`, `reminder_complete`, and `reminder_cancel`. An instance can create up to 5 reminders per run
+`reminder_update`, `reminder_complete`, and `reminder_cancel`, and `reminder_on_arrival` when the instance may also see
+[the operator's location](#the-operators-location-shaft-location). An instance can create up to 5 reminders per run
 and keep up to 50 active.
 SHAFT pushes an unassigned reminder as soon as it falls due. For an assigned reminder, the web server opens
 a thread in the instance's sidebar. The instance uses its tools to do what it can, then tells the operator
@@ -835,6 +836,16 @@ Turning the switch off leaves existing reminders due at their scheduled times.
 
 Instances keep their own follow-ups in goals or notes, or record promised work with `commit_to`.
 Their cycles pick up that work.
+
+A place reminder (`reminder_on_arrival`) has no time: it fires once, the next time the operator's iPhone reports him
+inside its circle (100 to 5000 metres, 200 by default). The instance gives the centre's coordinates, from his location
+reports or looked up itself. Only iPhone reports count, never a departure, and never one observed more than 30
+minutes before it reached the server. When it fires, it takes the thread path above. With `for_operator` false it is
+the instance's own note for that moment: the instance is woken with it in its thread and the operator hears of it only
+if the instance writes to him. While the instance's location switch is off, its place reminders wait and never fire.
+The iPhone app watches the waiting places (iOS region monitoring, the nearest 20) and reports an arrival as it
+happens, as long as **Settings › Location › Share my location** is on with the **Always** permission. The Mac setup
+wizard offers **Reminders** and **Your location** in its Access step.
 
 Use **Reminders** in the native apps or [Reminders in the web UI](web-and-api.md#reminders) to create, complete, snooze, cancel, or reopen reminders.
 The [command reference](cli.md#reminders) covers the Access switch in a terminal.

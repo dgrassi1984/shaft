@@ -218,6 +218,8 @@ private struct ReminderRow: View {
 
     private var busy: Bool { store.working.contains(reminder.id) }
     private var snoozeTitle: String { reminder.fireAt == nil ? "Remind Me" : "Snooze" }
+    /// A place reminder waiting for his arrival has no time to move.
+    private var canSnooze: Bool { reminder.active && !reminder.waitingForArrival }
 
     var body: some View {
         let links = reminder.links
@@ -273,12 +275,14 @@ private struct ReminderRow: View {
             if !busy { openThreadButton.tint(Color.brand) }
             if !busy && reminder.active {
                 cancelButton
-                Button {
-                    choosingSnooze = true
-                } label: {
-                    Label(snoozeTitle, systemImage: "moon.zzz")
+                if canSnooze {
+                    Button {
+                        choosingSnooze = true
+                    } label: {
+                        Label(snoozeTitle, systemImage: "moon.zzz")
+                    }
+                    .tint(Color.brand)
                 }
-                .tint(Color.brand)
             }
         }
         .confirmationDialog(reminder.fireAt == nil ? "Remind Me" : "Snooze Reminder",
@@ -293,7 +297,7 @@ private struct ReminderRow: View {
             if !busy {
                 openThreadButton
                 if reminder.active {
-                    snoozePresets(prefix: "\(snoozeTitle): ")
+                    if canSnooze { snoozePresets(prefix: "\(snoozeTitle): ") }
                     cancelButton
                 } else {
                     reopenButton
@@ -406,12 +410,14 @@ private struct ReminderRow: View {
             } else {
                 time = Text("\(Image(systemName: "calendar")) \(when)")
             }
+        } else if let place = reminder.place {
+            time = Text("\(Image(systemName: "location")) When you arrive at \(place.label)").foregroundStyle(Color.brand)
         } else {
             time = Text("No date")
         }
         let owner = reminder.instance.map { reminder.createdBy == "operator" ? "\($0) · set by you" : $0 } ?? "You"
         var line = time.monospacedDigit() + Text("  ·  \(owner)")
-        if when != nil && !reminder.notifyOperator {
+        if (when != nil || reminder.place != nil) && !reminder.notifyOperator {
             line = line + Text("  ·  \(Image(systemName: "bell.slash")) Only \(reminder.instance ?? "the instance")")
                 .foregroundStyle(Color.textTertiary)
         }
@@ -423,10 +429,12 @@ private struct ReminderRow: View {
         HStack(spacing: Design.Space.s8) {
             openThreadButton.buttonStyle(.bordered).fixedSize()
             if reminder.active {
-                snoozeMenu.labelStyle(.iconOnly)
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help(snoozeTitle)
+                if canSnooze {
+                    snoozeMenu.labelStyle(.iconOnly)
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help(snoozeTitle)
+                }
                 cancelButton.labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .help("Cancel Reminder")
@@ -445,7 +453,7 @@ private struct ReminderRow: View {
             openThreadButton
             if reminder.active {
                 Button("Done", systemImage: "checkmark") { act(.complete) }
-                snoozeMenu
+                if canSnooze { snoozeMenu }
                 Divider()
                 cancelButton
             } else {

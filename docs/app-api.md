@@ -2552,6 +2552,7 @@ in newest-created order. Finished rows come last, newest first.
 | `completed_by`, `completed_at`, `note` | Who finished it, when, and any reason. These fields may be null. |
 | `source`, `rev`, `fired_for` | Optional creation metadata, integer revision, and the last fire time claimed by the scheduler, if any. |
 | `thread_id` | ID of the associated open thread, or null. |
+| `place`, `arrived_at` | A place reminder's circle `{label, latitude, longitude, radius_m}` and when his arrival there was reported, or null. A place reminder has no `due_at` until he arrives: then `due_at` is the arrival's receipt time and it fires as any other. Before that, `snooze` and a new `due_at` are refused with `409 refused`. With `notify_operator` false it is its instance's own note for that moment. |
 
 ### `POST /app/v1/reminders`
 
@@ -2588,8 +2589,10 @@ instances whose `location` access is on ([Location](integrations.md#the-operator
 
 ### `GET /app/v1/location`
 
-Returns `{last, instances, days}`: the last report kept (or `null`), the instances whose switch is on, and the days
-kept.
+Returns `{last, instances, days, places}`: the last report kept (or `null`), the instances whose switch is on, the
+days kept, and the circles `{id, latitude, longitude, radius_m}` of the place reminders still waiting for his arrival
+(only those of instances whose switch is on). The iPhone app watches them with iOS region monitoring (the nearest 20)
+and, on entering one, sends a fresh `moved` report at once.
 
 ### `POST /app/v1/location`
 
@@ -2606,6 +2609,8 @@ One report. Any other field returns `400 bad_request` naming it.
 
 Returns `200` with the `GET` object; the stored row adds `received_at`, `device` (the paired device's name) and
 `source` (`iphone`, or `mac` for a device paired as the Mac app). An instance is told when a report is the Mac's.
+An iPhone report (`arrived` or `moved`, observed within the last 30 minutes) inside a waiting place reminder's circle
+fires it.
 
 ### `DELETE /app/v1/location`
 

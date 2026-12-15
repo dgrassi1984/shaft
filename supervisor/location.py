@@ -8,6 +8,8 @@ a report came from the Mac, which may sit at home while he is out. One superviso
 (an expired row is never shown, in a replay either), all of it deleted when he turns sharing off (DELETE
 /app/v1/location) or runs `shaft location forget`.
 
+A report that puts him inside a place reminder's circle fires it (reminders.arrived, from `record`).
+
 An instance sees it only while the operator's switch for it is on (core.location_enabled, `shaft location <n> on`, the
 apps' Access settings), and only as context: the broker's GET /location (not a tool, it costs no call) answers `text()`,
 which its prompt's "Now" section and a conversation's per-reply context show. A trial replay sees what was known at its
@@ -189,6 +191,11 @@ def record(data, device: str, platform: str = "") -> dict:
     with _store(write=True) as rows:
         rows.append(row)
     core.log(f"location: {row['kind']} report from {row['device'] or 'a device'}")   # never the place or coordinates
+    from . import reminders
+    try:
+        reminders.arrived(row)
+    except Exception as e:   # the report is kept already: a reminder that could not fire is logged, never refuses it
+        core.log(f"location: place reminders not checked: {type(e).__name__}: {e}")
     return row
 
 
@@ -217,10 +224,17 @@ def reports(as_of: datetime | None = None) -> list[dict]:
 
 
 def state(instances: list[str]) -> dict:
-    """What the apps show: the last report, the instances that see it, the days kept."""
+    """What the apps show: the last report, the instances that see it, the days kept; and the places whose reminders
+    wait for him (reminders.places), which the iPhone app watches so it reports an arrival as it happens."""
+    from . import reminders
     kept = reports()
+    try:
+        places = reminders.places()
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as e:   # a broken store never breaks sharing
+        core.log(f"location: places not read: {type(e).__name__}: {e}")
+        places = []
     return {"last": kept[-1] if kept else None,
-            "instances": [n for n in instances if core.location_enabled(n)], "days": DAYS}
+            "instances": [n for n in instances if core.location_enabled(n)], "days": DAYS, "places": places}
 
 
 def _where(row: dict) -> str:

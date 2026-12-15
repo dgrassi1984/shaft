@@ -12,6 +12,12 @@ for ten minutes or the web claim is ten minutes old and still undelivered. The s
 the instance replies or a fallback push is due. Older reminders can opt out through `notify_operator`.
 Instances keep their own follow-ups in goals or notes, or use `commit_to` for promised work.
 
+A place reminder (`place`: a circle and its name) has no time: it fires the next time the operator's iPhone reports him
+inside the circle (`arrived`, called on every report the API keeps), and only while its instance may see his location
+(core.location_enabled). Its firing then takes the usual path: `due_at` becomes the arrival's receipt time and
+`fired_for` is claimed at once, so the web pass opens its thread within seconds. `notify_operator` false makes it the
+instance's note to itself: it is woken with it, and he hears of it only if it tells him. It fires once.
+
 Instances use reminders only when the operator switched them on for that instance (core.reminders_enabled); switched
 off, the broker neither offers nor runs the reminder tools, while the reminders already made still fire and stay
 the operator's to finish."""
@@ -41,6 +47,10 @@ SNOOZES = {
 }
 TOMORROW_HOUR = 9
 DONE_KEPT = timedelta(days=30)       # finished reminders older than this leave the store (the audit keeps them)
+RADIUS_M = (100, 5000)               # a place's circle: iOS region monitoring is unreliable below ~100 m
+DEFAULT_RADIUS_M = 200
+LABEL_CHARS = 140
+ARRIVAL_FRESH = timedelta(minutes=30)   # a report sent later than this (a queue drained hours on) fires nothing
 
 
 class Refused(ValueError):
@@ -165,7 +175,8 @@ def public(row: dict) -> dict:
     from . import reminder_threads
 
     keys = ("id", "instance", "title", "body", "due_at", "status", "snoozed_until", "notify_operator", "created_by",
-            "created_at", "updated_at", "completed_at", "completed_by", "note", "source", "rev", "fired_for")
+            "created_at", "updated_at", "completed_at", "completed_by", "note", "source", "rev", "fired_for", "place",
+            "arrived_at")
     out = {k: row.get(k) for k in keys}
     out["fire_at"] = at = fire_at(row)
     out["due"] = row["status"] in ACTIVE and at is not None and _parse(at) <= _now()
@@ -177,14 +188,34 @@ def _parse(iso: str) -> datetime:
     return datetime.fromisoformat(iso)
 
 
+def place(latitude, longitude, radius_m=None, label="") -> dict:
+    """A place reminder's circle, checked: its centre, its radius in metres (RADIUS_M, default DEFAULT_RADIUS_M), and
+    the name it is shown by."""
+    def number(value, field, low, high):
+        if type(value) not in (int, float) or not low <= value <= high:   # bool, NaN and text fail here
+            raise Refused(f"{field} is a number from {low:g} to {high:g}")
+        return float(value)
+    radius = DEFAULT_RADIUS_M if radius_m is None or radius_m == "" else radius_m
+    return {"label": _text(label, "place", LABEL_CHARS, True),
+            "latitude": round(number(latitude, "latitude", -90, 90), 6),
+            "longitude": round(number(longitude, "longitude", -180, 180), 6),
+            "radius_m": round(number(radius, "radius_m", *RADIUS_M))}
+
+
 def create(instance: str | None, title, due_at, *, body="", tz: str | None = None, by: str,
-           source: dict | None = None) -> dict:
-    """Set an open reminder. When it fires, notify the operator and tell the associated instance, if any."""
+           source: dict | None = None, at_place: dict | None = None, notify_operator: bool = True) -> dict:
+    """Set an open reminder. When it fires, notify the operator and tell the associated instance, if any. A place
+    reminder (`at_place`, from `place`) belongs to an instance, has no time, and fires when he arrives there; with
+    `notify_operator` false it is that instance's note to itself."""
     now = _now()
     title, body = _text(title, "title", TITLE_CHARS, True), _text(body, "body", BODY_CHARS)
+    if at_place is not None and (instance is None or due_at):
+        raise Refused("a place reminder belongs to an instance and has no time: it fires when he arrives")
+    if at_place is None and not notify_operator:
+        raise Refused("only a place reminder can be an instance's own note")
     row ={"id": f"r-{now:%Y%m%d}-{secrets.token_hex(4)}", "instance": instance, "title": title, "body": body,
            "due_at": _due_stamp(due_at, tz, now), "status": "open", "snoozed_until": None,
-           "notify_operator": True,
+           "notify_operator": bool(notify_operator), "place": at_place, "arrived_at": None,
            "created_by": "operator" if by == "operator" else "instance", "source": source or None,
            "created_at": now.isoformat(timespec="seconds"), "updated_at": now.isoformat(timespec="seconds"),
            "completed_at": None, "completed_by": None, "rev": 1, "fired_for": None, "told_for": None,
@@ -296,6 +327,9 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
         _active(row)
         if instance is not None and row["created_by"] == "operator":
             raise Refused("the operator made this reminder: only he changes it")
+        if due_at is not None and _waiting(row):
+            raise Refused(f"reminder {row['id']} fires when he arrives at {row['place']['label']}, not at a time: "
+                          "cancel it and set a timed one instead")
         if title is not None:
             row["title"] = _text(title, "title", TITLE_CHARS, True)
         if body is not None:
@@ -317,6 +351,9 @@ def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str 
         _same_firing(row, fired_for)
         if instance is not None and row["created_by"] == "operator":
             raise Refused("the operator made this reminder: only he changes it")
+        if _waiting(row):
+            raise Refused(f"reminder {row['id']} fires when he arrives at {row['place']['label']}: there is no time "
+                          "to snooze yet")
         if preset == "tomorrow":   # a wall time, localized for that date: a DST change overnight keeps 09:00
             at = parse_time(f"{(now + SNOOZES[preset]).date().isoformat()}T{TOMORROW_HOUR:02d}:00:00", tz, now)
         elif preset in SNOOZES:
@@ -461,11 +498,16 @@ def _notify_firing(row: dict, *, replied: bool = False) -> None:
 def _instance_note(row: dict, *, threaded: bool = False) -> str:
     who = "The operator's reminder" if row["created_by"] == "operator" else "Your reminder"
     lines = [f"{who} {row['id']} is due now: {row['title']}"]
+    if row.get("place") and row.get("arrived_at"):
+        mine = not row["notify_operator"]
+        lines = [f"{'Your note to yourself' if mine else who} {row['id']}: the operator's iPhone reports him at "
+                 f"{row['place']['label']} ({_parse(row['arrived_at']).astimezone():%H:%M}). {row['title']}"]
     if row.get("body"):
         lines.append(row["body"])
     if not threaded:
         lines.append("The operator was notified on his devices." if row["notify_operator"] else
-                     "The operator was not notified.")
+                     "The operator was not notified" + (": tell him only if it helps him now." if row.get("place")
+                                                         else "."))
     if row["created_by"] != "operator":
         lines.append("Use reminder_complete when it is done, reminder_update to change its time, "
                      "or reminder_cancel if it is no longer needed.")
@@ -526,6 +568,77 @@ def fire_due(now: datetime | None = None) -> int:
         for row in untold:
             _tell_inbox(row)
     return len(due)
+
+
+# -- arriving at a place ----------------------------------------------------------------------------------------------
+def _waiting(row: dict) -> bool:
+    """A place reminder that has not fired: no time of its own until he arrives."""
+    return bool(row.get("place")) and not row.get("arrived_at")
+
+
+def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle distance in metres (haversine), as the apps' LocationFilter computes it."""
+    import math
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    h = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 2 * 6_371_000 * math.asin(math.sqrt(min(1.0, h)))
+
+
+def inside(report: dict, circle: dict) -> bool:
+    """The report's fix falls in the circle: its centre within the radius, widened by the fix's own uncertainty up to
+    one more radius (a region entry's fix is often a little short of the edge it crossed)."""
+    d = distance_m(report["latitude"], report["longitude"], circle["latitude"], circle["longitude"])
+    return d <= circle["radius_m"] + min(float(report.get("accuracy_m") or 0), circle["radius_m"])
+
+
+def arrived(report: dict, now: datetime | None = None) -> list[str]:
+    """Fire the place reminders a report just kept (location.record) puts him inside. Only the iPhone's reports count
+    (a Mac's says where the Mac is), never a departure, never one sent long after it happened, nor one made before the
+    reminder; only for instances that may still see his location. Returns the ids fired."""
+    from .core import location_enabled
+    if report.get("source") == "mac" or report.get("kind") == "left":
+        return []
+    now = now or _now()
+    try:
+        at = _parse(report["at"])
+    except (KeyError, TypeError, ValueError):
+        return []
+    if now - at > ARRIVAL_FRESH:
+        return []
+    fired = []
+    with _store() as rows:
+        for rid, row in rows.items():
+            try:
+                if not (row.get("instance") and _waiting(row) and row["status"] in ACTIVE
+                        and at >= _parse(row["created_at"]) and inside(report, row["place"])
+                        and location_enabled(row["instance"])):
+                    continue
+            except (KeyError, TypeError, ValueError) as e:   # one malformed row never holds back the others
+                core.log(f"reminders: {rid} skipped, malformed place: {type(e).__name__}: {e}")
+                continue
+            stamp = now.isoformat(timespec="seconds")
+            # Claimed fired now, as _claim_due would at its next tick: the web pass tells the instance within seconds.
+            row.update(due_at=stamp, arrived_at=report["at"], status="open", snoozed_until=None, fired_for=stamp,
+                       fired_at=now.isoformat(), told_for=None, delivered_for=None, pushed_for=None,
+                       rev=row["rev"] + 1, updated_at=stamp)
+            fired.append(dict(row))
+        if fired:
+            _save(rows)
+    for row in fired:
+        _audit(row, "arrived", "supervisor")
+        core.log(f"reminders: {row['id']} fired for {row['instance']} on arrival")   # never the place or coordinates
+    return [r["id"] for r in fired]
+
+
+def places() -> list[dict]:
+    """The circles still waiting for him, of instances that may see his location: what the iPhone app watches (iOS
+    region monitoring), so an arrival is reported when it happens rather than at the next visit or larger move."""
+    from .core import location_enabled
+    with _store() as rows:
+        waiting = [r for r in rows.values() if r.get("instance") and r["status"] in ACTIVE and _waiting(r)]
+    on = {n: location_enabled(n) for n in {r["instance"] for r in waiting}}
+    return [{"id": r["id"], **{k: r["place"][k] for k in ("latitude", "longitude", "radius_m")}}
+            for r in waiting if on[r["instance"]]]
 
 
 def reminder_url(rid: str) -> str:

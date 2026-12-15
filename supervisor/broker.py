@@ -842,6 +842,24 @@ SPECS["reminder_create"] = _spec(
      "timezone": {"type": "string", "description": "IANA zone for a due_at without offset; default the Mac's"},
      "body": {"type": "string", "description": "details, at most 2000 characters"}},
     ["title"])
+SPECS["reminder_on_arrival"] = _spec(
+    "reminder_on_arrival", "Set a reminder that fires the next time the operator arrives at a place, as his iPhone "
+    "reports it (only while he lets you see his location). Give the place's centre: from his location reports, "
+    "which show coordinates, or looked up yourself (a map search, a geocoder). When he gets there you are woken "
+    "with it in a thread of its own. for_operator true (the default): it is his reminder, shown in his list; do "
+    "your part, then tell him in that thread (he is notified only through you, or by the supervisor if you stay "
+    "silent). for_operator false: it is your own note for that moment (something to check, prepare or bring up "
+    "when he is there); he is not notified unless you message him. It fires once, only on a later arrival (not "
+    "if he is already there): reminder_cancel drops it. Counts with reminder_create: 5 per run, 50 active.",
+    {"title": {"type": "string", "description": "one line, at most 140 characters"},
+     "place": {"type": "string", "description": "the place's name as he would say it, at most 140 characters"},
+     "latitude": {"type": "number", "description": "the centre's latitude, decimal degrees"},
+     "longitude": {"type": "number", "description": "the centre's longitude, decimal degrees"},
+     "radius_m": {"type": "number", "description": "metres around the centre that count as there, 100 to 5000; "
+                  "default 200 (a shop or an office); larger for a neighbourhood or a town"},
+     "for_operator": {"type": "boolean", "description": "true (default): his reminder; false: your own note"},
+     "body": {"type": "string", "description": "details, at most 2000 characters"}},
+    ["title", "place", "latitude", "longitude"])
 SPECS["reminder_list"] = _spec(
     "reminder_list", "List reminders you set for the operator and reminders the operator linked to you. "
     "Active reminders with a fire time come first, followed by those with no date. "
@@ -860,7 +878,9 @@ SPECS["reminder_cancel"] = _spec(
     "reminder_cancel", "Cancel one of your reminders that is no longer needed, saying why.",
     {"id": _REMINDER_ID, "reason": S})
 REMINDER_CREATES_PER_RUN = 5
-REMINDER_TOOLS = ("reminder_create", "reminder_list", "reminder_update", "reminder_complete", "reminder_cancel")
+REMINDER_TOOLS = ("reminder_create", "reminder_on_arrival", "reminder_list", "reminder_update", "reminder_complete",
+                  "reminder_cancel")
+REMINDER_CREATE_TOOLS = ("reminder_create", "reminder_on_arrival")
 
 SPECS["card_pin"] = _spec(
     "card_pin", "Pin a short Markdown card at the top of this web or app chat, where the operator keeps seeing it "
@@ -1731,8 +1751,12 @@ class Broker:
             result = {"ok": False, "error": f"at most {SHORTCUT_RUNS_PER_RUN} shortcut runs per run"}
         elif tool in REMINDER_TOOLS and not self.reminders_on():
             result = {"ok": False, "error": "reminders are not switched on for you (the operator's setting)"}
-        elif tool == "reminder_create" and self.counts.get(tool, 0) > REMINDER_CREATES_PER_RUN:
+        elif tool in REMINDER_CREATE_TOOLS and sum(self.counts.get(t, 0) for t in REMINDER_CREATE_TOOLS) \
+                > REMINDER_CREATES_PER_RUN:
             result = {"ok": False, "error": f"at most {REMINDER_CREATES_PER_RUN} reminders created per run"}
+        elif tool == "reminder_on_arrival" and not self.location_on():
+            result = {"ok": False, "error": "the operator does not share his location with you (his setting): a "
+                      "place reminder could never fire"}
         elif tool in CALENDAR_TOOLS and not self.calendar_grants():
             result = {"ok": False, "error": "no calendar granted to you"}
             if tool in CALENDAR_WRITE_TOOLS:
@@ -2141,6 +2165,7 @@ class Broker:
         grants, calendars, drives = self.mail_grants(), self.calendar_grants(), self.gdrive_grants()
         chats, meetings, shortcuts = self.gchat_grants(), self._meeting_aliases(), self.shortcut_grants()
         reminders_on, messengers = self.reminders_on(), self.messenger_grants()
+        location_on = reminders_on and self.location_on()
         browser_on = self._browser_problem() in ("", tabs.OFFLINE)   # offered while offline, to say so when asked
         screen_on = self._screen_problem() in ("", screen.OFFLINE)
         for tool, spec in SPECS.items():
@@ -2155,6 +2180,7 @@ class Broker:
                     or (tool in SCREEN_TOOLS and (not screen_on or tool in self.unavailable)) \
                     or (tool in MEETING_TOOLS and not meetings) or (tool in SHORTCUT_TOOLS and not shortcuts) \
                     or (tool in REMINDER_TOOLS and not reminders_on) \
+                    or (tool == "reminder_on_arrival" and not location_on) \
                     or (tool in CALENDAR_WRITE_TOOLS and (self.as_of or not any(g.get("write") for g in calendars))):
                 continue
             if tool in MAIL_DRAFT_TOOLS and not any(g.get('draft') for g in grants):
@@ -3798,6 +3824,12 @@ class Broker:
         from .core import reminders_enabled
         return getattr(self, "grants_allowed", False) and reminders_enabled(self.name)
 
+    def location_on(self) -> bool:
+        """The operator lets this instance see his location (core.location_enabled), read on every call, as reminders_on
+        is: in its own runs and trial replays, never in a battery exam."""
+        from .core import location_enabled
+        return getattr(self, "grants_allowed", False) and location_enabled(self.name)
+
     def operator_location(self) -> str | None:
         """The operator's location as he lets this instance see it (core.location_enabled, read on every call; GET
         /location, not a tool: it costs no call): location.text, as known at a trial replay's cycle start; None when
@@ -3822,9 +3854,36 @@ class Broker:
                                by=self.name, source=self._reminder_source())
         return self._reminder_line("set", row)
 
+    def _reminder_on_arrival(self, title: str = "", place: str = "", latitude=None, longitude=None, radius_m=None,
+                             for_operator: bool = True, body: str = "") -> str:
+        from . import reminders
+        if not isinstance(for_operator, bool):
+            raise reminders.Refused("for_operator is true or false")
+        row = reminders.create(self.name, title, None, body=body, by=self.name, source=self._reminder_source(),
+                               at_place=reminders.place(latitude, longitude, radius_m, place),
+                               notify_operator=for_operator)
+        return self._reminder_line("set", row) + self._already_there(row["place"])
+
+    def _already_there(self, circle: dict) -> str:
+        """A warning when his last iPhone report is inside the circle already: it fires on his next arrival only."""
+        from . import location, reminders
+        try:
+            last = [r for r in location.reports(self.as_of) if r.get("source") != "mac"][-1:]
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+            return ""
+        if last and last[0]["kind"] != "left" and reminders.inside(last[0], circle):
+            return (" His last report puts him there already: it fires only when he comes back after leaving.")
+        return ""
+
     @staticmethod
     def _reminder_line(verb: str, row: dict) -> str:
         when = row["fire_at"]
+        if when is None and row.get("place"):
+            p = row["place"]
+            return (f"Reminder {row['id']} {verb}: {row['title']!r}, fires when he arrives at {p['label']} "
+                    f"(within {p['radius_m']} m)."
+                    + (" You are woken with it then; tell him in its thread." if row["notify_operator"] else
+                       " A note to yourself: you are woken with it then; he is not notified."))
         if when is None:
             return f"Reminder {row['id']} {verb}: {row['title']!r}, no date. The operator is not notified."
         return (f"Reminder {row['id']} {verb}: {row['title']!r}, fires {when}."
@@ -3833,6 +3892,12 @@ class Broker:
     @staticmethod
     def _reminder_list_line(row: dict) -> str:
         when = f"fires {row['fire_at']}" if row["fire_at"] is not None else "no date"
+        if row.get("place"):
+            p = row["place"]
+            at = (f"he arrived at {p['label']} {row['arrived_at']}" if row.get("arrived_at") else
+                  f"fires when he arrives at {p['label']} ({p['latitude']}, {p['longitude']}, {p['radius_m']} m)")
+            when = at + ("" if row["fire_at"] is None or not row.get("arrived_at") else f", {when}")
+            when += "" if row["notify_operator"] else ", your own note"
         return f"- {row['id']} [{row['status']}] {row['title']} — {when}"
 
     def _reminder_list(self, status: str = "active") -> str:
@@ -3845,7 +3910,8 @@ class Broker:
             line = self._reminder_list_line(r)
             line += ", made by the operator" if r["created_by"] == "operator" else ""
             # Made before every reminder notified the operator: it still reaches only you when it falls due.
-            line += ", does not notify the operator (an older one)" if not r["notify_operator"] else ""
+            line += ", does not notify the operator (an older one)" if not r["notify_operator"] and not r.get("place") \
+                else ""
             if r["thread_id"]:
                 line += f", thread {r['thread_id']}"
             if r["status"] in ("done", "cancelled"):
@@ -4948,6 +5014,21 @@ class ReplayBroker(Broker):
         row = {"id": f"r-{self.as_of:%Y%m%d}-{_secrets.token_hex(4)}", "title": " ".join(str(title).split()),
                "fire_at": at, "notify_operator": True}
         return self._reminder_line("set", row)
+
+    def _reminder_on_arrival(self, title: str = "", place: str = "", latitude=None, longitude=None, radius_m=None,
+                             for_operator: bool = True, body: str = "") -> str:
+        """Checked as a live call is, never saved: a replay neither sets nor fires a reminder."""
+        from . import reminders
+        if not isinstance(for_operator, bool):
+            raise reminders.Refused("for_operator is true or false")
+        reminders._text(title, "title", reminders.TITLE_CHARS, True)
+        reminders._text(body, "body", reminders.BODY_CHARS)
+        circle = reminders.place(latitude, longitude, radius_m, place)
+        self._tag("simulated: not saved")
+        import secrets as _secrets
+        row = {"id": f"r-{self.as_of:%Y%m%d}-{_secrets.token_hex(4)}", "title": " ".join(str(title).split()),
+               "fire_at": None, "place": circle, "notify_operator": for_operator}
+        return self._reminder_line("set", row) + self._already_there(circle)
 
     def _replay_reminders(self) -> list[dict]:
         """Its reminders as they stood at the replayed cycle's start: made before it, and shown as still active when
