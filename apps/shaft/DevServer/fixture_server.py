@@ -1933,6 +1933,7 @@ def main() -> int:
     p.add_argument("--name", default="iphone-app")
     p.add_argument("--simctl", action="append", default=[], help="a simulator UDID to hand each push to")
     p.add_argument("--slow-seen", type=float, default=0, help="seconds to hold each mark-seen answer")
+    p.add_argument("--slow-end", type=float, default=0, help="seconds to hold each conversation end")
     a = p.parse_args()
     if a.port in (8444, 8785, 8781):
         raise SystemExit(f"port {a.port} belongs to a running SHAFT service: choose another")
@@ -1953,6 +1954,13 @@ def main() -> int:
             time.sleep(a.slow_seen)
             return real_seen(*args, **kwargs)
         web_seen.seen = slow_seen
+    if a.slow_end > 0:                    # an end waits on the instance's lock and the API on a real server
+        real_end = web_chat.end
+
+        def slow_end(*args, **kwargs):
+            time.sleep(a.slow_end)
+            return real_end(*args, **kwargs)
+        web_chat.end = slow_end
     from supervisor.version import record_service
     record_service("web", {"port": a.port})             # as web.serve does: the version the app's Settings shows
     server = ThreadingHTTPServer(("127.0.0.1", a.port), web.Handler)
