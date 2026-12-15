@@ -18,6 +18,13 @@ public struct ServerSpeech: Sendable {
 
     public static func isServerVoice(_ identifier: String) -> Bool { identifier.hasPrefix("server:") }
 
+    /// How long a sentence waits for the server's first audio before this device's voice says it instead. The same on
+    /// every device and in every mode (voice mode, CarPlay, read aloud, Co-work), so the instance sounds the same on the
+    /// iPhone as on the Mac: a server slowed by a loaded Mac (Pocket runs on the CPU) once made the iPhone's voice mode,
+    /// at 2.5 s, speak most sentences in an Apple voice while the Mac, at 6 s, still waited for the instance's. A
+    /// server that refuses or fails is not waited for.
+    public static let patience: TimeInterval = 20
+
     /// A piece of speech: 16-bit mono samples, little-endian.
     struct Piece: Sendable {
         var samples: Data

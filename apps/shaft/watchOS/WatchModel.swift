@@ -491,6 +491,14 @@ extension WatchModel: WCSessionDelegate {
         Task { @MainActor in self.meetings.scan() }
     }
 
+    /// A sentence in the server voice too big for a message (`WatchSpeechClip.messageLimit`). WatchConnectivity removes
+    /// the file as soon as this returns, so it is read here.
+    nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        guard let metadata = file.metadata, let audio = try? Data(contentsOf: file.fileURL),
+              let clip = WatchSpeechClip(metadata: metadata, audio: audio) else { return }
+        Task { @MainActor in self.speaker.received(clip) }
+    }
+
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: (any Error)?) {
         guard let metadata = fileTransfer.file.metadata, let transfer = WatchMeetingTransfer(metadata) else { return }
         let message = error?.localizedDescription
@@ -508,6 +516,8 @@ extension WatchModel: WCSessionDelegate {
     private nonisolated func receive(_ dictionary: [String: Any]) {
         if let receipt = WatchMeetingReceipt(dictionary) {
             Task { @MainActor in self.meetings.received(receipt) }
+        } else if let clip = WatchSpeechClip(dictionary) {
+            Task { @MainActor in self.speaker.received(clip) }
         } else if let reply = WatchReplyPayload(dictionary) {
             Task { @MainActor in self.received(reply) }
         }
