@@ -91,7 +91,11 @@ struct ArtifactWindow: View {
                 }
                 if let page = artifacts.zoomPage(ref.slug) {
                     ToolbarItem(placement: .primaryAction) {
-                        Menu { ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page)) } label: {
+                        Menu {
+                            ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page))
+                            Divider()
+                            PrintTextSizePicker()
+                        } label: {
                             Label { Text("Zoom", tableName: "Deck") } icon: { Image(systemName: "textformat.size") }
                         }
                         .help(Text("Zoom", tableName: "Deck"))

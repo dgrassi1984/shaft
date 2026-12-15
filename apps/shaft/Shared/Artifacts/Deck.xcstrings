@@ -251,6 +251,16 @@
         }
       }
     },
+    "Print Text Size: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dimensione testo in stampa: %@"
+          }
+        }
+      }
+    },
     "Print…": {
       "localizations": {
         "it": {

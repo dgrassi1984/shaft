@@ -420,6 +420,7 @@ struct DocumentDetailView: View {
             if doc != nil {
                 Button(action: printDocument) { Label("Print…", systemImage: "printer") }
                     .disabled(printer.busy)
+                PrintTextSizePicker()
             }
             Button { saver.download(path, from: docs) } label: { Label("Download…", systemImage: "arrow.down.doc") }
             if doc != nil {

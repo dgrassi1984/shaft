@@ -44,6 +44,7 @@ struct MacCommands: Commands {
                 if let shown = artifact.current { shown.deck.downloadPDF(shown.saver) }
             }
             .disabled(artifact.current?.printable != true)
+            PrintTextSizePicker()
         }
         CommandMenu("Chat") {
             Button("Stop the Reply") { if let chat = screen?.chat { Task { await chat.stopReply() } } }
