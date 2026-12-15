@@ -242,7 +242,7 @@ typealias PlatformViewRepresentable = UIViewRepresentable
 struct DocumentRichEditorView: PlatformViewRepresentable {
     let bridge: EditorBridge
 
-    private func make() -> WKWebView {
+    func make() -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(WeakHandler(bridge), name: "shaftEditor")
         configuration.userContentController.addUserScript(WKUserScript(source: Self.links, injectionTime: .atDocumentStart,

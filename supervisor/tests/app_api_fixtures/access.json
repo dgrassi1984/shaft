@@ -42,6 +42,7 @@
   "event_threads": false,
   "event_threads_quiet": false,
   "location": false,
+  "printing": false,
   "browser_tabs": {
     "on": false,
     "alone": false,

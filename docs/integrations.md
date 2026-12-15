@@ -983,3 +983,30 @@ or run your Shortcuts from an app; instances run them only on the server Mac.
 The broker offers `meeting_search`, `meeting_read`, and `meeting_propose_speaker` to instances with meeting
 grants. Each transcript page identifies the speakers' words as data. Speaker proposals wait for the operator.
 [Meeting grants, tools, and watch settings](meetings.md#instance-access)
+
+## Printers (`shaft printing`)
+
+An instance can print files from its folder on the server Mac's CUPS printers (`/usr/bin/lpstat` and `/usr/bin/lp`,
+`supervisor/printing.py`). Printing is off by default and switched on per instance:
+
+```bash
+shaft printing                              # every instance's switch and this Mac's printers
+shaft printing <name>                       # one instance's switch
+shaft printing <name> on                    # let <name> print
+shaft printing <name> off                   # switch printing off again
+```
+
+The web Access page (**Your printers**) and the instance's Access settings in the SHAFT apps change the same switch.
+
+- **Tools**: `printer_list` and `print_file(path, printer?, copies?, pages?, two_sided?)`, hidden while printing is off
+  and checked again on every call.
+- **Files**: only relative paths inside the instance's folder; links are not followed, and `secrets/`, `.git/`, and
+  `logs/` are refused. Allowed suffixes are `.pdf`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.tif`, `.tiff`, `.heic`, `.txt`,
+  and `.md` (text and Markdown print as plain text; other formats must be turned into a PDF first). Files are read up
+  to 50 MB and copied to a temporary file before CUPS sees them.
+- **Limits**: 1 to 10 copies per job, optional page ranges such as `1-3,5`, and at most 5 `print_file` calls per run.
+  The printer name must match one returned by `printer_list` (or omit it to use the system default).
+- **Trials**: in a trial replay (`ReplayBroker`), `printer_list` reads the printer list and `print_file` runs every
+  check without submitting a job to CUPS, returning a simulated job id and recording the call in the replay trace.
+- **Classes**: `print_file` is an irreversible action (`supervisor/actions.py`): an instance in `SHAFT_ACTION_INSTANCES`
+  is refused.

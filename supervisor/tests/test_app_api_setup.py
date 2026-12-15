@@ -651,6 +651,7 @@ class AccessTest(SetupTest):
                                "web_search": False, "telegram": False, "mail": [], "mail_watch": [], "calendar": [], "drive": [],
                                "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
                                "event_threads": False, "event_threads_quiet": False, "location": False,
+                               "printing": False,
                                "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},
                                "screen": {"on": False, "alone": False, "never": [], "linked": []},
                                "messengers": [

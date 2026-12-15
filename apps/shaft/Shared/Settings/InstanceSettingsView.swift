@@ -634,6 +634,10 @@ private struct InstanceAccessSection: View {
                             note: "It may set reminders that show in your Reminders.")
             }
             if access.location != nil { locationRow(isOn: access.location == true) }
+            if access.printing != nil {
+                grantToggle("Your printers", symbol: "printer", grant: "printing", isOn: access.printing == true,
+                            note: "It may print a file of its folder on the server Mac's printers when you ask it to.")
+            }
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 Toggle(isOn: Binding(
                     get: { self.access?.meetingsUnfiled == true },

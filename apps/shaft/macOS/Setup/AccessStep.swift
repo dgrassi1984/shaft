@@ -50,6 +50,10 @@ struct AccessStepView: View {
                         messengerRows(apps, client: client, instance: instance)
                     }
                 }
+                if steps.access?.printing != nil {
+                    row(.printers, detail: "\(name) can print a file of its folder on this Mac's printers when you "
+                        + "ask it to: PDFs, pictures and text.") { EmptyView() }
+                }
             }
             group("You") {
                 row(.reminders, detail: "\(name) may set reminders that show in your Reminders, including ones that "

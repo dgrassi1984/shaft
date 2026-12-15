@@ -1320,6 +1320,41 @@ def cmd_location(target: str | None, action: str | None) -> int:
     return 0
 
 
+def cmd_printing(target: str | None, action: str | None) -> int:
+    """Show or change which instances may print on this Mac's printers (printing.py); alone, also lists the printers."""
+    from . import printing
+    from .core import printing_enabled, set_printing_enabled
+
+    def show(name: str) -> None:
+        print(f"{name}: printing " + ("on" if printing_enabled(name) else "off"))
+
+    if not target:
+        for name in instance_names():
+            show(name)
+        try:
+            rows = printing.printers()
+        except printing.PrintError as e:
+            print(f"printers: {e}")
+        else:
+            if not rows:
+                print("printers: none configured on this Mac")
+            else:
+                print("printers on this Mac:")
+                for r in rows:
+                    tags = [r["state"]]
+                    if r.get("default"):
+                        tags.insert(0, "default")
+                    desc = f" — {r['description']}" if r.get("description") else ""
+                    print(f"  {r['name']} ({', '.join(tags)}){desc}")
+        return 0
+    instance_root(target)
+    if action:
+        set_printing_enabled(target, action == "on")
+        log(f"{target}: printing {action} by the operator")
+    show(target)
+    return 0
+
+
 def cmd_tabs(target: str | None, action: str | None, value: str = "") -> int:
     """Show or change access to the operator's open browser tabs."""
     from . import tabs
@@ -2596,6 +2631,10 @@ def main(argv: list[str]) -> int:
                                         "switches and the last report")
     p.add_argument("target", nargs="?", help="an instance, or forget")
     p.add_argument("action", nargs="?", choices=("on", "off"))
+    p = sub.add_parser("printing", help="whether an instance may print files on this Mac's printers: "
+                                        "'<name> on|off'; alone lists the switches and this Mac's printers")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("on", "off"))
     p = sub.add_parser("tabs", help="read the operator's open browser tabs through the SHAFT extension")
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("on", "off", "alone", "never", "allow"))
@@ -2876,6 +2915,8 @@ def _dispatch(args, parser) -> int:
         return cmd_screen(args.target, args.action, args.value)
     if args.cmd == "location":
         return cmd_location(args.target, args.action)
+    if args.cmd == "printing":
+        return cmd_printing(args.target, args.action)
     if args.cmd == "tailnet":
         from . import tailnet
         return tailnet.command(args.target, args.action, args.what)
