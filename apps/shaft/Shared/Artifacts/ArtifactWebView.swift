@@ -812,6 +812,12 @@ struct ArtifactWebView {
             exportTask?.cancel()
             outgoing?.cancel()
             imageTask?.cancel()
+            // A download still writing when the view goes: cancelled, its folder removed (its delegate is weak).
+            for (download, file) in downloads.values {
+                download.cancel(nil)
+                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            }
+            downloads = [:]
             view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.selectionHandler)
             view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.deckHandler)
         }
@@ -846,7 +852,7 @@ struct ArtifactWebView {
         }
 
         /// Where each download is written before its bytes go to the save step: one fresh folder per file.
-        private var downloads: [ObjectIdentifier: URL] = [:]
+        private var downloads: [ObjectIdentifier: (download: WKDownload, file: URL)] = [:]
 
         func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                       suggestedFilename: String) async -> URL? {
@@ -857,12 +863,12 @@ struct ArtifactWebView {
             }
             let name = ArtifactWebView.downloadName(suggestedFilename)
             let file = folder.appending(path: name)
-            downloads[ObjectIdentifier(download)] = file
+            downloads[ObjectIdentifier(download)] = (download, file)
             return file
         }
 
         func downloadDidFinish(_ download: WKDownload) {
-            guard let file = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+            guard let file = downloads.removeValue(forKey: ObjectIdentifier(download))?.file else { return }
             defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
             guard let data = try? Data(contentsOf: file) else {
                 host?.deckFailure?(String(localized: "Could not read the downloaded file.", table: "Deck"))
@@ -872,7 +878,7 @@ struct ArtifactWebView {
         }
 
         func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
-            if let file = downloads.removeValue(forKey: ObjectIdentifier(download)) {
+            if let file = downloads.removeValue(forKey: ObjectIdentifier(download))?.file {
                 try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
             }
             host?.deckFailure?(String(localized: "The download failed: \(error.localizedDescription)", table: "Deck"))

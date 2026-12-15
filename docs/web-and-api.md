@@ -714,8 +714,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   still publishes there, the notice asks the instance to remove that target from its `publishes`.
   The page is the instance's code, so it runs with nothing of the operator's: it is served with its own
   Content-Security-Policy, `sandbox allow-scripts allow-downloads` (an opaque origin: no cookie, no storage, no
-  access to the page around it; a link of the page's own bytes, `<a download href="data:…">` such as an Excel export,
-  saves a file when clicked) and `default-src 'none'`, so it loads nothing from the network (no fetch, no remote script, image or
+  access to the page around it; a download link, `<a download href="data:…">` such as an Excel export, saves a file
+  when clicked; one naming a web address is fetched by the browser, as a link the frame follows already is) and `default-src 'none'`, so it loads nothing from the network (no fetch, no remote script, image or
   font, no form). It is served only as that frame (`Sec-Fetch-Dest: iframe`, framed by this site alone): opened as a
   tab of its own it is refused, since there it could navigate the tab anywhere; a link it follows opens inside its
   frame. The picker and preview refresh independently. The preview polls every 2 seconds and reloads when the

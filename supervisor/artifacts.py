@@ -16,7 +16,7 @@ anything of the operator's. `assemble` makes one self-contained document of it �
 `<link rel="stylesheet" href="x.css">` naming a file beside it inlined, data.json inlined as `window.SHAFT_DATA` — and
 puts a Content-Security-Policy first in its <head> that lets it load nothing: no network, no forms, no frames, data:
 and blob: images only. The web UI serves it with the same policy as a header plus `sandbox allow-scripts
-allow-downloads` (PAGE_SANDBOX: a link of the page's own bytes saves a file), in a sandboxed frame: its origin is
+allow-downloads` (PAGE_SANDBOX: a download link saves a file on a click), in a sandboxed frame: its origin is
 opaque, so it reaches no cookie, no storage and no page of the web UI. The apps show it in a web view with no persistent storage, nothing it may load, one handler that only takes a selection report
 (SELECTION_JS) and a null origin (the HTML is
 loaded as a string, never from the server's address with the app's bearer). A page that names a file it does not have,
@@ -56,8 +56,10 @@ POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inl
           "font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; "
           "object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'")
 # The header: `sandbox` (an opaque origin even when opened on its own) and who may frame it, which a <meta> cannot say.
-# allow-downloads lets a link of the page's own bytes (`<a download href="data:…">`, an Excel export) save a file when
-# the operator clicks it: what it saves is already in the page, which still loads and sends nothing.
+# allow-downloads lets a download link (`<a download href="data:…">`, an Excel export) save a file when the operator
+# clicks it. Such a link may also name a web address, which the browser then fetches: no more than the frame could
+# already show by following a link, and the page itself still loads and sends nothing (the apps take data: and blob:
+# links alone).
 PAGE_SANDBOX = "allow-scripts allow-downloads"
 HEADER_POLICY = f"sandbox {PAGE_SANDBOX}; frame-ancestors 'self'; {POLICY}"
 # A Markdown page holds no script of the instance's (web_md escapes all it is given), so its links may open a tab: only
