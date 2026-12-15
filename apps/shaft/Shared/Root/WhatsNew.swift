@@ -5,6 +5,15 @@ import SwiftUI
 struct WhatsNewFooter: View {
     var open: () -> Void
 
+    /// Lower on an iPad, whose landscape sidebar is short (HeartbeatRow.height).
+    @MainActor private static var vertical: CGFloat {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? Design.Space.s8 : Design.Space.s12
+        #else
+        Design.Space.s12
+        #endif
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Divider().overlay(Color.hairline)
@@ -14,7 +23,7 @@ struct WhatsNewFooter: View {
                     .foregroundStyle(Color.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Design.Space.s16)
-                    .padding(.vertical, Design.Space.s12)
+                    .padding(.vertical, Self.vertical)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

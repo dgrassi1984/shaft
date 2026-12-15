@@ -64,6 +64,9 @@ struct ChatsLayout: View {
     @State private var placeAfterSwitcher: SidebarPlace?
     @Environment(\.openURL) private var openURL
     @State private var contactsVisit = 0
+    /// The iPad's contact conversation pushed over Contacts: here, so leaving Contacts takes it away. Left in Contacts'
+    /// own state it stayed over the next destination, Calendar chosen and Morgan still shown (2026-12-15).
+    @State private var contactOpen: String?
     /// A pinned artifact tapped in the switcher: asked for once the switcher has gone, so its sheet can show.
     @State private var artifactAfterSwitcher: SidebarPin?
     @State private var columns = NavigationSplitViewVisibility.all
@@ -109,6 +112,7 @@ struct ChatsLayout: View {
         // Whatever set it (the sidebar, a notification, the recording pill): an earlier chat pushed over the last
         // one goes, and a collapsed iPad split shows the pane (review 2026-11-30).
         .onChange(of: place) { _, shown in
+            if shown != .contacts { contactOpen = nil }
             guard shown != .chat else { return }
             inspectorRestore?.cancel()
             path.removeAll()
@@ -146,7 +150,7 @@ struct ChatsLayout: View {
                 .navigationDestination(isPresented: shows(.meetings)) { meetingsScreen(.stack) }
                 .navigationDestination(isPresented: shows(.approvals)) { approvalsScreen }
                 .navigationDestination(isPresented: shows(.waiting)) { waitingScreen }
-                .navigationDestination(isPresented: shows(.contacts)) { contactsScreen }
+                .navigationDestination(isPresented: shows(.contacts)) { contactsScreen() }
                 .navigationDestination(isPresented: shows(.calendar)) { calendarScreen }
                 .navigationDestination(isPresented: shows(.reminders)) { remindersScreen }
         }
@@ -225,10 +229,16 @@ struct ChatsLayout: View {
                               showInstance(pin.instance)
                               store.artifactRequest = pin
                           }, openArchived: openArchived, sidebarVisible: columns != .detailOnly)
-                .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 380)
+                .navigationSplitViewColumnWidth(min: 260, ideal: 340, max: 380)   // threads' titles: 300 cut them at ~15 letters
         } detail: {
             NavigationStack(path: $path) {
                 padDetail
+                    // Registered here, not in Contacts: a destination left behind by a screen that went stayed on top.
+                    .navigationDestination(item: $contactOpen) { id in
+                        ContactDestination(id: id, instances: store, isDemo: session.isDemo)
+                            .environment(contactsStore)
+                            .modifier(RecordingInset(recorder: recorder, place: $place))
+                    }
                     .navigationDestination(for: ArchivedRoute.self) { route in
                         // The stack's environment does not reach its pushed views (found on the Mac): an
                         // earlier chat's screen needs the shell for its own documents.
@@ -322,7 +332,7 @@ struct ChatsLayout: View {
         case .meetings: meetingsScreen(.pane)
         case .reminders: remindersScreen
         case .approvals: approvalsScreen
-        case .contacts: contactsScreen
+        case .contacts: contactsScreen(opened: $contactOpen)
         case .waiting: waitingScreen
         case .calendar: calendarScreen
         }
@@ -359,8 +369,9 @@ struct ChatsLayout: View {
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }
 
-    private var contactsScreen: some View {
-        ContactsScreen(instances: store, isDemo: session.isDemo)
+    /// `opened` on the iPad, whose detail stack pushes the conversation; the phone's Contacts pushes its own.
+    private func contactsScreen(opened: Binding<String?>? = nil) -> some View {
+        ContactsScreen(instances: store, isDemo: session.isDemo, opened: opened)
             .environment(contactsStore)
             .id(contactsVisit)
             .modifier(RecordingInset(recorder: recorder, place: $place))

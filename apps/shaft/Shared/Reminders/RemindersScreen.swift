@@ -133,6 +133,8 @@ private struct RemindersList: View {
             section("Done", store.finished)
         }
         .listStyle(.insetGrouped)
+        // The app's canvas and cards, as Waiting for You: the system's grey and white stood out beside them.
+        .scrollContentBackground(.hidden)
         .refreshable { await store.refresh() }
         #endif
     }
@@ -191,7 +193,7 @@ private struct RemindersList: View {
                 ForEach(rows) { reminder in
                     row(reminder)
                         .listRowInsets(EdgeInsets())
-                        .listRowBackground(reminder.id == focus ? Color.brand.opacity(0.14) : nil)
+                        .listRowBackground(reminder.id == focus ? Color.brand.opacity(0.14) : Color.elevated)
                 }
             }
         }

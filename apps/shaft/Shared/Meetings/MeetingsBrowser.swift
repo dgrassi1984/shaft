@@ -479,6 +479,39 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         .padding(.vertical, Design.Space.s4)
     }
 
+    @ViewBuilder
+    private func meetingStates(_ meeting: Meeting, voices: String?, ready: Bool, color: Color) -> some View {
+        if !ready {
+            Text(meetingStateLabel(meeting)).foregroundStyle(color)
+        } else if let account = meeting.account {
+            Text(account).foregroundStyle(Color.textSecondary)
+        } else if meeting.needsAccount {
+            Text("Needs an account").foregroundStyle(Color.warning)
+        }
+        if let voices {
+            Text(voices).foregroundStyle(Color.warning)
+        }
+        if meeting.account == nil, meeting.accountSuggestion != nil {
+            Circle().fill(Color.brand).frame(width: 6, height: 6)
+                .accessibilityLabel("Account suggested")
+        }
+    }
+
+    @ViewBuilder
+    private func meetingTrailing(_ meeting: Meeting) -> some View {
+        if meeting.audioDeleted != nil {
+            Image(systemName: "waveform.slash").foregroundStyle(Color.textTertiary)
+                .help("Audio deleted")
+                .accessibilityLabel("Audio deleted")
+        }
+        if let ended = meeting.ended {
+            Text(MeetingPresentation.duration(ended.timeIntervalSince(meeting.started)))
+                .monospacedDigit()
+                .foregroundStyle(Color.textSecondary)
+                .fixedSize()
+        }
+    }
+
     private func meetingRowText(_ meeting: Meeting, voices: String?) -> some View {
         let color: Color = switch meeting.state {
         case "failed": .danger
@@ -503,32 +536,20 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                     .foregroundStyle(Color.textSecondary)
                     .fixedSize()
             }
-            HStack(spacing: Design.Space.s8) {
-                if !ready {
-                    Text(meetingStateLabel(meeting)).foregroundStyle(color)
-                } else if let account = meeting.account {
-                    Text(account).foregroundStyle(Color.textSecondary)
-                } else if meeting.needsAccount {
-                    Text("Needs an account").foregroundStyle(Color.warning)
+            // Side by side where they fit; else the states stack, whole: a narrow list (an iPad's Meetings beside its
+            // sidebar) cut both, "Needs an acc…" and "3 voices to na…" (2026-12-15).
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Design.Space.s8) {
+                    meetingStates(meeting, voices: voices, ready: ready, color: color)
+                    Spacer(minLength: Design.Space.s4)
+                    meetingTrailing(meeting)
                 }
-                if let voices {
-                    Text(voices).foregroundStyle(Color.warning)
-                }
-                if meeting.account == nil, meeting.accountSuggestion != nil {
-                    Circle().fill(Color.brand).frame(width: 6, height: 6)
-                        .accessibilityLabel("Account suggested")
-                }
-                Spacer(minLength: Design.Space.s4)
-                if meeting.audioDeleted != nil {
-                    Image(systemName: "waveform.slash").foregroundStyle(Color.textTertiary)
-                        .help("Audio deleted")
-                        .accessibilityLabel("Audio deleted")
-                }
-                if let ended = meeting.ended {
-                    Text(MeetingPresentation.duration(ended.timeIntervalSince(meeting.started)))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.textSecondary)
-                        .fixedSize()
+                HStack(alignment: .top, spacing: Design.Space.s8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        meetingStates(meeting, voices: voices, ready: ready, color: color)
+                    }
+                    Spacer(minLength: Design.Space.s4)
+                    meetingTrailing(meeting)
                 }
             }
             .font(.caption)

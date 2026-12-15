@@ -55,11 +55,37 @@ struct ContactsRow: View {
 /// phone). Laid out as Reminders: what needs the operator first, then the connections, the pairings under way and the
 /// ended ones, each a card of rows. A connection opens its conversation; a pairing or an ended contact opens its details,
 /// where the link, the code or the reason is. An ended contact can be invited again from its row.
-struct ContactsScreen: View {
+/// A contact's conversation, pushed over Contacts.
+struct ContactDestination: View {
+    let id: String
     let instances: InstancesStore
     let isDemo: Bool
     @Environment(ContactsStore.self) private var store
-    @State private var selected: String?
+
+    var body: some View {
+        if let contact = store.response?.contacts.first(where: { $0.id == id }) {
+            ContactConversation(contact: contact, instances: instances, isDemo: isDemo)
+                .environment(store)
+                .id(id)
+        } else {
+            MarkMessage("Contact Unavailable", message: Text("This contact is no longer in the list."))
+        }
+    }
+}
+
+struct ContactsScreen: View {
+    let instances: InstancesStore
+    let isDemo: Bool
+    /// The contact whose conversation is open, when the screen's host pushes it (`ContactDestination`) and must be able
+    /// to close it (iPad: another destination chosen in the sidebar); else the screen's own.
+    var opened: Binding<String?>? = nil
+    @Environment(ContactsStore.self) private var store
+    @State private var ownSelected: String?
+    private var selection: Binding<String?> { opened ?? $ownSelected }
+    private var selected: String? {
+        get { selection.wrappedValue }
+        nonmutating set { selection.wrappedValue = newValue }
+    }
     @State private var sheet: SheetRoute?
     @State private var reinviting: Contact?
 
@@ -111,14 +137,8 @@ struct ContactsScreen: View {
                     .menuIndicator(.hidden)
                 }
             }
-            .navigationDestination(item: $selected) { id in
-                if let contact = store.response?.contacts.first(where: { $0.id == id }) {
-                    ContactConversation(contact: contact, instances: instances, isDemo: isDemo)
-                        .environment(store)
-                        .id(id)
-                } else {
-                    MarkMessage("Contact Unavailable", message: Text("This contact is no longer in the list."))
-                }
+            .navigationDestination(item: opened == nil ? $ownSelected : .constant(nil)) { id in
+                ContactDestination(id: id, instances: instances, isDemo: isDemo)
             }
             .sheet(item: $sheet, onDismiss: { Task { await store.refresh() } }) { item in
                 ContactsSettingsPane(instances: instances, isDemo: isDemo, initialRoute: item.route) { sheet = nil }

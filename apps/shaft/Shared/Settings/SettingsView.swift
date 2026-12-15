@@ -2,7 +2,7 @@ import SHAFTKit
 import SwiftUI
 
 /// The app's Settings, one pane per job: a sidebar of panes beside the pane open on the Mac (the Settings window, ⌘,)
-/// and on a wide iPad; on an iPhone, and in the iPad's sheet, the same list pushes each pane, as the system's Settings
+/// and on a wide iPad; in compact layouts the same list pushes each pane, as the system's Settings
 /// app does. Before pairing it holds General and Appearance only.
 enum SettingsPane: String, CaseIterable, Identifiable {
     case general, appearance, notifications, meetings, instances, server, supervisor, serverKeys, device, location, contacts
@@ -136,6 +136,7 @@ struct SettingsView: View {
     @Environment(\.serverKeys) private var serverKeys
     @Environment(\.coworkSession) private var cowork
     #else
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var pane: SettingsPane?
     #endif
 
@@ -185,8 +186,10 @@ struct SettingsView: View {
                 if let pane = selection.wrappedValue {
                     detail(pane)
                 } else {
-                    // Only a wide iPad shows the detail column with nothing chosen.
                     MarkMessage("Settings", message: Text("Choose a section."))
+                        #if os(iOS)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                        #endif
                 }
             }
         }
@@ -196,6 +199,10 @@ struct SettingsView: View {
                maxHeight: .infinity)
         // Server keys over a tailnet pairing: shown once this Mac is found to run that server (ServerKeys.resolve).
         .task(id: serverKeys.map(ObjectIdentifier.init)) { await serverKeys?.resolve() }
+        #else
+        .onChange(of: sizeClass, initial: true) {
+            if sizeClass == .regular, pane == nil { pane = panes.first { $0.matches(query) } }
+        }
         #endif
         .onDisappear {
             if let services = session?.store?.services, services.restarting.contains("scheduler"),
@@ -225,7 +232,9 @@ struct SettingsView: View {
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            if sizeClass == .compact {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
         }
         #endif
     }

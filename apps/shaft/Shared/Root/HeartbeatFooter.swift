@@ -48,13 +48,15 @@ private struct HeartbeatRow: View {
     @Environment(\.horizontalSizeClass) private var widthClass
     #endif
 
-    static let height: CGFloat = {
+    /// An iPad's sidebar is pointed at as well as touched, and in landscape every row of the footer is one thread less in
+    /// sight (2026-12-15): 36 there, a phone's 44.
+    @MainActor static var height: CGFloat {
         #if os(iOS)
-        44
+        UIDevice.current.userInterfaceIdiom == .pad ? 36 : 44
         #else
         30
         #endif
-    }()
+    }
 
     /// Above the row, which sits at the foot of the window: the Mac names the row's edge, iOS the popover's.
     private static let detailEdge: Edge = {
