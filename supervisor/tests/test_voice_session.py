@@ -532,13 +532,18 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
 
     def test_a_killed_agent_ends_its_session_and_the_next_turn_starts_again(self):
         """Bug guarded: a voice session whose agent `shaft kill` stopped (it signals the instance's processes) left
-        registered with a dead process, or the next turn failing on it."""
+        registered with a dead process, or the next turn failing on it.
+        Wait for cleanup because a busy session is left for the next sweep (flaked under load 2026-12-15)."""
         self.turn([{"role": "user", "content": "hello"}])
         pid = self.session().proc.pid
         os.killpg(pid, signal.SIGTERM)
         self.assertTrue(wait_for(lambda: runner.warm_pids(self.name) == {}))
-        api.Handler.voice.sweep()
-        self.assertEqual(api.Handler.voice.sessions, {})
+
+        def swept():
+            api.Handler.voice.sweep()
+            return api.Handler.voice.sessions == {}
+
+        self.assertTrue(wait_for(swept))
         self.assertIn("turn 1: again", self.content(self.turn([{"role": "user", "content": "again"}])))
 
     def test_the_sweeper_neither_sleeps_on_time_sleep_nor_outlives_its_sessions(self):

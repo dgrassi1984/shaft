@@ -1034,13 +1034,13 @@ def _night_replays(children: dict, now: datetime, sleeping_due: bool) -> None:
                                             time.monotonic())
 
 
-WARM_RETRY_S = 3600   # a timeout is retried one hour after it ended, until it passes or the commits move
+WARM_RETRY_S = 3600   # retry one hour after a timeout or the first failure ends
 WARM_CHECK_S = 3600   # the same commit is looked at again hourly: the child exits at once while its record is fresh
 
 
 @dataclass
 class WarmState:
-    """Warm-up attempts, test failures, timeout retry clock, and the last held-work re-gate attempt."""
+    """Warm-up attempts, failure counts, retry timing, and the last held-work re-gate attempt."""
     pair: str | None = None
     started: float = float("-inf")
     failed: set[str] = field(default_factory=set)
@@ -1049,13 +1049,16 @@ class WarmState:
     ended: float = float("-inf")
     regated_pass: str | None = None
     regated_at: float = float("-inf")
+    failures: int = 0
+    retry_failed: bool = False
 
 
 def gate_warm(children: dict, st: WarmState, start, now: float | None = None) -> None:
     """Start `shaft gate warm` (gate.warm) when main has moved to commits with no warm-up
     yet, and hourly for the same ones, so the first gate after a merge reads the shared supervisor tests' pass instead
-    of running them while holding its instance. A test failure is not tried again on its commits; a timeout is
-    retried hourly after it ends. Every gate on unrecorded commits runs the shared part anyway."""
+    of running them while holding its instance. The first failure on a pair is retried an hour after it ends.
+    The second blocks further warm-ups on that pair. Timeouts are retried hourly after they end.
+    Every gate on unrecorded commits runs the shared part anyway."""
     if "gate warm" in children:
         return
     now = time.monotonic() if now is None else now
@@ -1068,11 +1071,17 @@ def gate_warm(children: dict, st: WarmState, start, now: float | None = None) ->
                 log(f"scheduler: the gate's warm-up cannot read the project's commits: {type(e).__name__}: {e}")
             return
         st.unreadable = False
-        wait = now - st.ended < WARM_RETRY_S if st.timed_out else now - st.started < WARM_CHECK_S
+        if st.timed_out or st.retry_failed:
+            wait = now - st.ended < WARM_RETRY_S
+        else:
+            wait = now - st.started < WARM_CHECK_S
         if pair in st.failed or (pair == st.pair and wait):
             return
         children["gate warm"] = (start(["gate", "warm"]), time.monotonic())
+        if pair != st.pair:
+            st.failures = 0
         st.pair, st.started, st.timed_out = pair, now, False
+        st.retry_failed = False
     except Exception as e:                    # never the scheduler's loop: wakes, sleeps and jobs go on (Codex, M2)
         try:
             log(f"scheduler: the gate's warm-up could not start: {type(e).__name__}: {e}")
@@ -1081,24 +1090,30 @@ def gate_warm(children: dict, st: WarmState, start, now: float | None = None) ->
 
 
 def warm_ended(st: WarmState, returncode: int, seconds: float = 0.0) -> None:
-    """A warm-up child ended. A failure marks its commits as tried. warm() logs its own alert for a failure it knew
+    """A warm-up child ended. Retry its first failure and block the pair after its second failure.
+    warm() logs its own alert for a failure it knew
     (gate.WARM_FAILED or WARM_TIMED_OUT), so those are said without the words the panel alerts on; another exit — a
     crash before warm() could say anything — is the alert."""
     st.timed_out = returncode == gate.WARM_TIMED_OUT
     st.ended = st.started + seconds
+    st.retry_failed = False
     if returncode not in (0, gate.WARM_TIMED_OUT) and st.pair:
-        st.failed.add(st.pair)
+        st.failures += 1
+        st.retry_failed = st.failures == 1
+        if not st.retry_failed:
+            st.failed.add(st.pair)
+    if st.timed_out or st.retry_failed:
+        retry = f"tries again in {WARM_RETRY_S // 60} min on {st.pair}"
+    else:
+        retry = f"not tried again on {st.pair}"
     if returncode == 0:
         log(f"scheduler: gate warm ended after {seconds:.0f}s: the shared supervisor tests' pass is recorded")
     elif returncode == gate.WARM_TIMED_OUT:
-        log(f"scheduler: gate warm ended after {seconds:.0f}s without a pass (timed out, said above); "
-            f"tries again in {WARM_RETRY_S // 60} min on {st.pair}")
+        log(f"scheduler: gate warm ended after {seconds:.0f}s without a pass (timed out, said above); {retry}")
     elif returncode == gate.WARM_FAILED:
-        log(f"scheduler: gate warm ended after {seconds:.0f}s without a pass (said above); not tried again on "
-            f"{st.pair}")
+        log(f"scheduler: gate warm ended after {seconds:.0f}s without a pass (said above); {retry}")
     else:
-        log(f"scheduler: gate warm ended exit={returncode} after {seconds:.0f}s, before it could say why; not tried "
-            f"again on {st.pair}")
+        log(f"scheduler: gate warm ended exit={returncode} after {seconds:.0f}s, before it could say why; {retry}")
 
 
 def regate_recorded(children: dict, st: WarmState, start) -> None:
