@@ -157,7 +157,8 @@ class WholeMailboxAccessTest(unittest.TestCase):
         fake = {"shared": [], "tools_off": [], "mail": [{"account": "work", "label": "*", "draft": True},
                                                         {"account": "work", "label": "Assist"}],
                 "mail_watch": [], "calendar": [], "gdrive": [], "gchat": [], "meetings": [], "claude_notes": False, "reminders": False,
-                "event_threads": False, "event_threads_quiet": False, "location": False, "printing": False, "messengers": [],
+                "event_threads": False, "event_threads_quiet": False, "location": False, "printing": False,
+                "printers": [], "printers_problem": None, "messengers": [],
                 "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},
                 "screen": {"on": False, "alone": False, "never": [], "linked": []},
                 "shortcuts": [], "shortcuts_available": [], "shortcuts_problem": None, "google_accounts": {}}

@@ -1167,6 +1167,10 @@ def shortcuts_lock(name: str):
     return _grant_lock(name, "shortcuts")
 
 
+def printing_lock(name: str):
+    return _grant_lock(name, "printing")
+
+
 def _remove_google_copies(name: str, folder: str, alias: str) -> None:
     from . import google
     if alias and not google.ALIAS_RE.fullmatch(alias):
@@ -1291,13 +1295,39 @@ def set_location_enabled(name: str, on: bool) -> None:
     _update_tool_settings(name, location=True if on else None)
 
 
+def _valid_printer_name(value) -> bool:
+    return (isinstance(value, str) and 1 <= len(value) <= 127 and not value.startswith("-")
+            and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value))
+
+
+def printer_grants(name: str) -> list[str]:
+    """The printers on this Mac that this instance may print on (`shaft printing <n> allow <printer>`), in grant order
+    and deduplicated. The legacy plain switch (printing: true) reads as nothing granted: the operator chooses the
+    printers again."""
+    raw = _tool_settings(name).get("printing")
+    if not isinstance(raw, list):
+        return []
+    return list(dict.fromkeys(p for p in raw if _valid_printer_name(p)))
+
+
+def set_printer_grants(name: str, names: list[str]) -> list[str]:
+    if isinstance(names, (str, bytes)):
+        raise ValueError("printer grants must be a list of printer names")
+    result: list[str] = []
+    seen: set[str] = set()
+    for p in names:
+        if not _valid_printer_name(p):
+            raise ValueError(f"invalid printer name {p!r}")
+        if p not in seen:
+            seen.add(p)
+            result.append(p)
+    _update_tool_settings(name, printing=result or None)
+    return result
+
+
 def printing_enabled(name: str) -> bool:
-    """Whether the operator lets this instance print files on this Mac's printers (printing.py); off by default."""
-    return _tool_settings(name).get("printing") is True
-
-
-def set_printing_enabled(name: str, on: bool) -> None:
-    _update_tool_settings(name, printing=True if on else None)
+    """Whether the operator lets this instance print on any of this Mac's printers (printing.py); off by default."""
+    return bool(printer_grants(name))
 
 
 def _browser_tabs_settings(raw) -> dict:

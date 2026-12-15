@@ -39,8 +39,8 @@ class ClassificationTest(unittest.TestCase):
         # a shortcut runs as the operator and may send or delete: never direct for a conservative instance
         self.assertEqual(actions.classify('shortcut_run', {}), 'irreversible')
         self.assertIsNone(actions.classify('shortcut_list', {}))
-        # printing puts ink on paper and cannot be undone: never direct for a conservative instance
-        self.assertEqual(actions.classify('print_file', {}), 'irreversible')
+        # printing neither sends as the operator nor deletes; prints only on granted printers, and over-reach still demotes it
+        self.assertEqual(actions.classify('print_file', {}), 'reversible')
         self.assertIsNone(actions.classify('printer_list', {}))
         for tool in broker.MAIL_TOOLS + broker.DRIVE_TOOLS + broker.GCHAT_TOOLS + broker.MESSENGER_TOOLS + ('calendar_events', 'calendar_event'):
             self.assertIsNone(actions.classify(tool, {}))

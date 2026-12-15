@@ -306,7 +306,7 @@ class FixtureSetupTest(unittest.TestCase):
                                                                 "all": True})
                 self.assertEqual(granted["drive"], [{"account": "google", "reach": "all"}])
                 granted = api("/app/v1/access/ledger", "POST", {"grant": "chat", "action": "grant", "alias": "google"})
-                self.assertEqual(granted["chat"], [{"account": "google"}])
+                self.assertEqual(granted["chat"], [{"account": "google", "send": False}])   # Chat drafts sent: off
                 # The wizard's downgrades and revocations: write off keeps the read; Drive back to its own files.
                 granted = api("/app/v1/access/ledger", "POST", {"grant": "calendar", "action": "revoke",
                                                                 "alias": "google", "what": fixture.ME, "writable": True})
@@ -346,6 +346,47 @@ class FixtureSetupTest(unittest.TestCase):
                     os.environ.pop("SHAFT_SUPERVISOR_DIR", None)
                 else:
                     os.environ["SHAFT_SUPERVISOR_DIR"] = previous
+
+
+    def test_printers_access_uses_fixture_printers(self):
+        with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
+            self.addCleanup(mock.patch.stopall)
+            web, *_ = fixture.setup(Path(directory), 8899)
+            device, secret = web.add_device("mac-app", "operator@local", "macos")
+            headers = {"host": "127.0.0.1:8899", "authorization": f"Bearer {device}.{secret}",
+                       "content-type": "application/json"}
+
+            def api(path, method="GET", data=None, expected=200):
+                response = web.respond(web.Request(method, f"/app/v1/{path}", headers,
+                                                   json.dumps(data).encode() if data is not None else b""))
+                self.assertEqual(response.status, expected, response.body)
+                return json.loads(response.body)
+
+            acc = api("access/tundra")
+            self.assertFalse(acc["printing"])
+            self.assertIsNone(acc["printers_problem"])
+            self.assertEqual([p["name"] for p in acc["printers"]], ["Office_Laser", "Photo_Inkjet"])
+            self.assertTrue(all(not p["granted"] and p["present"] for p in acc["printers"]))
+
+            # Grant individual printer and refuse an unknown one
+            acc = api("access/tundra", "POST", {"grant": "printer", "action": "grant", "what": "Photo_Inkjet"})
+            self.assertTrue(acc["printing"])
+            self.assertEqual({p["name"]: p["granted"] for p in acc["printers"]},
+                             {"Office_Laser": False, "Photo_Inkjet": True})
+            api("access/tundra", "POST", {"grant": "printer", "action": "grant", "what": "NoSuch"}, expected=409)
+
+            # Plain printing grant allows default (Office_Laser)
+            acc = api("access/tundra", "POST", {"grant": "printing", "action": "grant"})
+            self.assertEqual({p["name"]: p["granted"] for p in acc["printers"]},
+                             {"Office_Laser": True, "Photo_Inkjet": True})
+
+            # Revoke one, then revoke all
+            acc = api("access/tundra", "POST", {"grant": "printer", "action": "revoke", "what": "Photo_Inkjet"})
+            self.assertEqual({p["name"]: p["granted"] for p in acc["printers"]},
+                             {"Office_Laser": True, "Photo_Inkjet": False})
+            acc = api("access/tundra", "POST", {"grant": "printing", "action": "revoke"})
+            self.assertFalse(acc["printing"])
+            self.assertTrue(all(not p["granted"] for p in acc["printers"]))
 
 
 if __name__ == "__main__":

@@ -67,6 +67,13 @@ from supervisor import shortcuts   # noqa: E402
 
 shortcuts.CLI = "/nonexistent/shortcuts"
 
+# Nor the operator's real printers: rendering an Access page lists them (web_config._printers), and a broker call
+# could submit a job. A test that needs CUPS patches printing.printers or printing.present / subprocess.run (test_printing).
+from supervisor import printing   # noqa: E402
+
+printing.LPSTAT = "/nonexistent/lpstat"
+printing.LP = "/nonexistent/lp"
+
 
 # And out of the operator's Signal and WhatsApp: a test that shows an instance's access would otherwise start the SHAFT
 # app installed on this Mac and ask it. A test of the reader names an app of its own.

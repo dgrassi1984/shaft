@@ -484,6 +484,7 @@ private struct InstanceAccessSection: View {
                     messengerCard(messenger, first: messenger.id == messengers.first?.id)
                 }
             }
+            if let printers = access.printers { printersSection(printers, problem: access.printersProblem) }
             if let available = access.shortcutsAvailable { shortcutsSection(access, available: available) }
             if let tailnet = access.tailnet { tailnetSection(tailnet) }
         } else {
@@ -634,7 +635,7 @@ private struct InstanceAccessSection: View {
                             note: "It may set reminders that show in your Reminders.")
             }
             if access.location != nil { locationRow(isOn: access.location == true) }
-            if access.printing != nil {
+            if access.printers == nil, access.printing != nil {   // an older server: one switch
                 grantToggle("Your printers", symbol: "printer", grant: "printing", isOn: access.printing == true,
                             note: "It may print a file of its folder on the server Mac's printers when you ask it to.")
             }
@@ -702,6 +703,34 @@ private struct InstanceAccessSection: View {
             Text("Shared folders")
         } footer: {
             Text("Read-only; it sees each one as shared/<name>/ from its next run.")
+                .foregroundStyle(Color.textSecondary)
+        }
+        .listRowBackground(Color.elevated)
+    }
+
+    /// The server Mac's printers, one switch each: the instance prints only on the ones switched on.
+    private func printersSection(_ printers: [AccessResponse.Printer], problem: String?) -> some View {
+        Section {
+            if printers.isEmpty, problem == nil {
+                Text("No printers on the server Mac.").foregroundStyle(Color.textSecondary)
+            }
+            ForEach(printers) { printer in
+                Toggle(isOn: Binding(
+                    get: { self.access?.printers?.first { $0.name == printer.name }?.granted == true },
+                    set: { setGrant(.printer(printer.name, action: $0 ? "grant" : "revoke")) }
+                )) {
+                    Label(printer.present ? (printer.default ? "\(printer.title) (default)" : printer.title)
+                          : "\(printer.title) (no longer on the Mac)", systemImage: "printer")
+                }
+                .disabled(saving)
+            }
+            if let problem {
+                Text("Printers: \(problem)").foregroundStyle(Color.textSecondary)
+            }
+        } header: {
+            Text("Printers")
+        } footer: {
+            Text("It prints a file of its folder only on the printers switched on, when you ask it to.")
                 .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)

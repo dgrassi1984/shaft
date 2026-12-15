@@ -1320,13 +1320,14 @@ def cmd_location(target: str | None, action: str | None) -> int:
     return 0
 
 
-def cmd_printing(target: str | None, action: str | None) -> int:
-    """Show or change which instances may print on this Mac's printers (printing.py); alone, also lists the printers."""
+def cmd_printing(target: str | None, action: str | None = None, printer: str | None = None) -> int:
+    """Show or change which of this Mac's printers an instance may print on (printing.py); alone, also lists them."""
     from . import printing
-    from .core import printing_enabled, set_printing_enabled
+    from .core import printer_grants, printing_lock, set_printer_grants
 
     def show(name: str) -> None:
-        print(f"{name}: printing " + ("on" if printing_enabled(name) else "off"))
+        grants = printer_grants(name)
+        print(f"{name}: " + (f"printers {', '.join(grants)}" if grants else "no printers"))
 
     if not target:
         for name in instance_names():
@@ -1349,8 +1350,51 @@ def cmd_printing(target: str | None, action: str | None) -> int:
         return 0
     instance_root(target)
     if action:
-        set_printing_enabled(target, action == "on")
-        log(f"{target}: printing {action} by the operator")
+        wanted = (printer or "").strip()
+        if action in ("allow", "deny") and not wanted:
+            raise SystemExit(f"shaft printing {target} {action} <printer>")
+        if action in ("on", "off") and wanted:
+            raise SystemExit(f"shaft printing {target} {action} takes no printer name")
+        with printing_lock(target):   # read and write the grants as one step: a concurrent deny is never undone
+            grants = printer_grants(target)
+            if action == "off":
+                set_printer_grants(target, [])
+                log(f"{target}: every printer denied by the operator")
+            elif action == "deny":
+                set_printer_grants(target, [g for g in grants if g != wanted])
+                log(f"{target}: printer {wanted} denied by the operator")
+            elif action == "allow":
+                try:
+                    rows = printing.printers()
+                except printing.PrintError as e:
+                    raise SystemExit(f"not allowed: {e}") from None
+                names = [r["name"] for r in rows]
+                if wanted not in names:
+                    if names:
+                        raise SystemExit(f"printer {wanted!r} is not on this Mac; printers: {', '.join(names)}")
+                    raise SystemExit(f"printer {wanted!r} is not on this Mac: no printers are configured on this Mac")
+                try:
+                    set_printer_grants(target, [*grants, wanted])
+                except ValueError as e:
+                    raise SystemExit(str(e)) from None
+                log(f"{target}: printer {wanted} allowed by the operator")
+            elif action == "on":
+                try:
+                    rows = printing.printers()
+                except printing.PrintError as e:
+                    raise SystemExit(f"not allowed: {e}") from None
+                if not rows:
+                    raise SystemExit("no printers are configured on this Mac")
+                default = next((r["name"] for r in rows if r.get("default")), None)
+                if default is None:
+                    names = ", ".join(r["name"] for r in rows)
+                    raise SystemExit(f"no default printer is set on this Mac; allow one with: "
+                                     f"shaft printing {target} allow <printer> (printers: {names})")
+                try:
+                    set_printer_grants(target, [*grants, default])
+                except ValueError as e:
+                    raise SystemExit(str(e)) from None
+                log(f"{target}: printer {default} allowed by the operator")
     show(target)
     return 0
 
@@ -2647,10 +2691,12 @@ def main(argv: list[str]) -> int:
                                         "switches and the last report")
     p.add_argument("target", nargs="?", help="an instance, or forget")
     p.add_argument("action", nargs="?", choices=("on", "off"))
-    p = sub.add_parser("printing", help="whether an instance may print files on this Mac's printers: "
-                                        "'<name> on|off'; alone lists the switches and this Mac's printers")
+    p = sub.add_parser("printing", help="which of this Mac's printers an instance may print on: "
+                                        "'<name> allow|deny <printer>', '<name> on' (default printer), "
+                                        "'<name> off'; alone lists the grants and this Mac's printers")
     p.add_argument("target", nargs="?", help="an instance")
-    p.add_argument("action", nargs="?", choices=("on", "off"))
+    p.add_argument("action", nargs="?", choices=("on", "off", "allow", "deny"))
+    p.add_argument("printer", nargs="?", help="a printer name from this Mac")
     p = sub.add_parser("tabs", help="read the operator's open browser tabs through the SHAFT extension")
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("on", "off", "alone", "never", "allow"))
@@ -2932,7 +2978,7 @@ def _dispatch(args, parser) -> int:
     if args.cmd == "location":
         return cmd_location(args.target, args.action)
     if args.cmd == "printing":
-        return cmd_printing(args.target, args.action)
+        return cmd_printing(args.target, args.action, args.printer)
     if args.cmd == "tailnet":
         from . import tailnet
         return tailnet.command(args.target, args.action, args.what)

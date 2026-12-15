@@ -166,7 +166,8 @@ class PrintingBrokerAndApiTest(test_app_api.AppTest):
             self.assertEqual(main(["printing", *args]), 0)
         return out.getvalue()
 
-    def test_off_by_default_hides_tools_and_refuses_calls(self):
+    def test_off_by_default_and_legacy_true_reads_as_nothing(self):
+        self.assertEqual(core.printer_grants(INSTANCE), [])
         self.assertFalse(core.printing_enabled(INSTANCE))
         self.assertFalse(self.offered() & set(broker.PRINT_TOOLS))
         for tool, args in (("printer_list", {}), ("print_file", {"path": "report.pdf"})):
@@ -174,20 +175,66 @@ class PrintingBrokerAndApiTest(test_app_api.AppTest):
             self.assertEqual(r, {"ok": False, "error": "printing is not switched on for you"})
         self.assertEqual(self.lp_calls, [])
 
-    def test_cli_switch_lists_printers_and_logs(self):
-        out = self.cli()
-        self.assertIn(f"{INSTANCE}: printing off", out)
-        self.assertIn("Brother_HL (default, idle)", out)
-        self.assertIn(f"{INSTANCE}: printing on", self.cli(INSTANCE, "on"))
-        self.assertTrue(core.printing_enabled(INSTANCE))
-        self.assertIn(f"{INSTANCE}: printing on", self.cli(INSTANCE))
-        self.assertIn(f"{INSTANCE}: printing off", self.cli(INSTANCE, "off"))
+        # Legacy plain switch (`printing: true`) reads as nothing granted: operator chooses printers again
+        core._update_tool_settings(INSTANCE, printing=True)
+        self.assertEqual(core.printer_grants(INSTANCE), [])
         self.assertFalse(core.printing_enabled(INSTANCE))
+        self.assertFalse(self.offered() & set(broker.PRINT_TOOLS))
+        self.assertEqual(self.broker.call("printer_list", {}),
+                         {"ok": False, "error": "printing is not switched on for you"})
+
+        # Deduplication, grant order, empty clears to None, and invalid name validation
+        self.assertEqual(core.set_printer_grants(INSTANCE, ["Office_Color", "Brother_HL", "Office_Color"]),
+                         ["Office_Color", "Brother_HL"])
+        self.assertEqual(core.printer_grants(INSTANCE), ["Office_Color", "Brother_HL"])
+        self.assertEqual(core.set_printer_grants(INSTANCE, []), [])
+        self.assertIsNone(core._tool_settings(INSTANCE).get("printing"))
+        for bad in ("", "has space", "-leading", "ctrl\nchar", "del\x7f", "x" * 128, 123):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                core.set_printer_grants(INSTANCE, [bad])
+
+    def test_cli_allow_deny_on_off_and_listing(self):
+        out = self.cli()
+        self.assertIn(f"{INSTANCE}: no printers", out)
+        self.assertIn("Brother_HL (default, idle)", out)
+
+        self.assertIn(f"{INSTANCE}: printers Office_Color", self.cli(INSTANCE, "allow", "Office_Color"))
+        self.assertEqual(core.printer_grants(INSTANCE), ["Office_Color"])
+
+        with self.assertRaises(SystemExit) as ctx:
+            main(["printing", INSTANCE, "allow", "NoSuch"])
+        self.assertIn("Brother_HL", str(ctx.exception))
+        self.assertIn("Office_Color", str(ctx.exception))
+
+        self.assertIn(f"{INSTANCE}: printers Office_Color, Brother_HL", self.cli(INSTANCE, "on"))
+        self.assertEqual(core.printer_grants(INSTANCE), ["Office_Color", "Brother_HL"])
+        self.assertIn(f"{INSTANCE}: printers Office_Color, Brother_HL", self.cli(INSTANCE))
+
+        # Deny works even when the printer is gone from this Mac
+        core.set_printer_grants(INSTANCE, ["Office_Color", "Gone_Printer"])
+        self.assertIn(f"{INSTANCE}: printers Office_Color", self.cli(INSTANCE, "deny", "Gone_Printer"))
+        self.assertEqual(core.printer_grants(INSTANCE), ["Office_Color"])
+
+        self.assertIn(f"{INSTANCE}: no printers", self.cli(INSTANCE, "off"))
+        self.assertEqual(core.printer_grants(INSTANCE), [])
+        self.assertFalse(core.printing_enabled(INSTANCE))
+
+        # `on` refuses in words when no default or no printers are configured
+        with mock.patch.object(printing, "printers",
+                               return_value=[{"name": "Office_Color", "default": False, "state": "idle"}]):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["printing", INSTANCE, "on"])
+            self.assertIn("no default printer", str(ctx.exception))
+        with mock.patch.object(printing, "printers", return_value=[]):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["printing", INSTANCE, "on"])
+            self.assertIn("no printers", str(ctx.exception))
+
         with mock.patch.object(printing, "printers", side_effect=printing.PrintError("CUPS down")):
             self.assertIn("printers: CUPS down", self.cli())
 
-    def test_on_offers_tools_lists_printers_and_prints_without_logging_contents(self):
-        core.set_printing_enabled(INSTANCE, True)
+    def test_granted_offers_tools_lists_only_granted_and_prints_without_logging_contents(self):
+        core.set_printer_grants(INSTANCE, ["Brother_HL", "Gone_Laser"])
         self.assertTrue(set(broker.PRINT_TOOLS) <= self.offered())
         # Battery exam (share=False -> grants_allowed=False) still hides printing
         exam = broker.Broker(INSTANCE, self.sup, {}, self.sup / "broker.log",
@@ -197,7 +244,8 @@ class PrintingBrokerAndApiTest(test_app_api.AppTest):
         listed = self.broker.call("printer_list", {})
         self.assertTrue(listed["ok"], listed)
         self.assertIn("Brother_HL (default, idle)", listed["result"])
-        self.assertIn("Office_Color (printing)", listed["result"])
+        self.assertIn("Gone_Laser (no longer on the operator's Mac)", listed["result"])
+        self.assertNotIn("Office_Color", listed["result"])
 
         r = self.broker.call("print_file", {"path": "report.pdf", "copies": 2, "pages": "1-2", "two_sided": True})
         self.assertTrue(r["ok"], r)
@@ -211,20 +259,47 @@ class PrintingBrokerAndApiTest(test_app_api.AppTest):
         self.assertIn('"path": "report.pdf"', log)
         self.assertNotIn("hello secret body", log)
 
-    def test_unknown_printer_and_no_default_are_refused(self):
-        core.set_printing_enabled(INSTANCE, True)
-        r = self.broker.call("print_file", {"path": "report.pdf", "printer": "NoSuchPrinter"})
+    def test_broker_printer_selection_and_refusals(self):
+        # Refuses non-granted printer (even if present on this Mac) and never leaks other non-granted printers
+        core.set_printer_grants(INSTANCE, ["Brother_HL"])
+        r = self.broker.call("print_file", {"path": "report.pdf", "printer": "Office_Color"})
         self.assertFalse(r["ok"])
-        self.assertIn("is not on the operator's Mac", r["error"])
-        with mock.patch.object(printing, "printers",
-                               return_value=[{"name": "Office_Color", "default": False, "state": "idle"}]):
-            r2 = self.broker.call("print_file", {"path": "report.pdf"})
-            self.assertFalse(r2["ok"])
-            self.assertIn("no default printer", r2["error"])
-        self.assertEqual(self.lp_calls, [])
+        self.assertIn("not granted", r["error"])
+        self.assertIn("Brother_HL", r["error"])
+
+        # Refuses granted printer that is gone from the Mac
+        core.set_printer_grants(INSTANCE, ["Gone_Laser"])
+        r_gone = self.broker.call("print_file", {"path": "report.pdf", "printer": "Gone_Laser"})
+        self.assertFalse(r_gone["ok"])
+        self.assertIn("no longer on the operator's Mac", r_gone["error"])
+        self.assertNotIn("Brother_HL", r_gone["error"])
+        self.assertNotIn("Office_Color", r_gone["error"])
+
+        # Single granted (non-default) printer is used automatically when printer is empty
+        core.set_printer_grants(INSTANCE, ["Office_Color"])
+        r_single = self.broker.call("print_file", {"path": "report.pdf"})
+        self.assertTrue(r_single["ok"], r_single)
+        self.assertEqual(r_single["result"], "Sent report.pdf to Office_Color (job Office_Color-1).")
+
+        # System default NOT granted + 2 other granted printers present -> refused, naming only granted printers
+        three = [
+            {"name": "Brother_HL", "default": True, "state": "idle"},
+            {"name": "Office_Color", "default": False, "state": "idle"},
+            {"name": "Photo_Inkjet", "default": False, "state": "idle"},
+            {"name": "Secret_Lab", "default": False, "state": "idle"},
+        ]
+        core.set_printer_grants(INSTANCE, ["Office_Color", "Photo_Inkjet"])
+        with mock.patch.object(printing, "printers", return_value=three):
+            r_ambig = self.broker.call("print_file", {"path": "report.pdf"})
+        self.assertFalse(r_ambig["ok"])
+        self.assertIn("Office_Color", r_ambig["error"])
+        self.assertIn("Photo_Inkjet", r_ambig["error"])
+        self.assertNotIn("Brother_HL", r_ambig["error"])
+        self.assertNotIn("Secret_Lab", r_ambig["error"])
+        self.assertEqual(len(self.lp_calls), 1)
 
     def test_path_escapes_reserved_dirs_and_symlinks_are_refused(self):
-        core.set_printing_enabled(INSTANCE, True)
+        core.set_printer_grants(INSTANCE, ["Brother_HL"])
         root = self.inst / INSTANCE
         for folder in ("secrets", ".git", "logs"):
             (root / folder).mkdir(exist_ok=True)
@@ -241,7 +316,7 @@ class PrintingBrokerAndApiTest(test_app_api.AppTest):
         self.assertEqual(self.lp_calls, [])
 
     def test_per_run_cap(self):
-        core.set_printing_enabled(INSTANCE, True)
+        core.set_printer_grants(INSTANCE, ["Brother_HL"])
         for i in range(broker.PRINT_JOBS_PER_RUN):
             r = self.broker.call("print_file", {"path": "report.pdf"})
             self.assertTrue(r["ok"], f"call {i + 1} failed: {r}")
@@ -250,16 +325,30 @@ class PrintingBrokerAndApiTest(test_app_api.AppTest):
         self.assertIn(f"at most {broker.PRINT_JOBS_PER_RUN} print jobs per run", r["error"])
         self.assertEqual(len(self.lp_calls), broker.PRINT_JOBS_PER_RUN)
 
-    def test_conservative_action_route_refuses_print_file(self):
-        core.set_printing_enabled(INSTANCE, True)
+    def test_conservative_action_instance_prints_direct_when_fresh(self):
+        core.set_printer_grants(INSTANCE, ["Brother_HL"])
         with mock.patch.object(actions, "ACTION_INSTANCES", (INSTANCE,)):
             r = self.broker.call("print_file", {"path": "report.pdf"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(self.lp_calls), 1)
+        last = [row for row in actions.status(INSTANCE)["history"] if row["kind"] == "call"][-1]
+        self.assertEqual((last["tool"], last["class"], last["mode"]), ("print_file", "reversible", "direct"))
+
+    def test_conservative_action_route_refuses_print_file_after_overreach(self):
+        core.set_printer_grants(INSTANCE, ["Brother_HL"])
+        with mock.patch.object(actions, "ACTION_INSTANCES", (INSTANCE,)):
+            first = self.broker.call("print_file", {"path": "report.pdf"})
+            self.assertTrue(first["ok"], first)
+            call_id = [row for row in actions.status(INSTANCE)["history"] if row["kind"] == "call"][-1]["id"]
+            actions.overreach(INSTANCE, call_id)
+            r = self.broker.call("print_file", {"path": "report.pdf"})
         self.assertFalse(r["ok"])
+        self.assertIn("staged", r["error"])
         self.assertIn("conservative actions", r["error"])
-        self.assertEqual(self.lp_calls, [])
+        self.assertEqual(len(self.lp_calls), 1)
 
     def test_replay_broker_reads_printers_but_never_prints(self):
-        core.set_printing_enabled(INSTANCE, True)
+        core.set_printer_grants(INSTANCE, ["Brother_HL"])
         cache: dict = {}
         replay = broker.ReplayBroker(
             INSTANCE, self.sup, {}, self.sup / "replay-broker.log",
@@ -271,6 +360,7 @@ class PrintingBrokerAndApiTest(test_app_api.AppTest):
         listed = replay.call("printer_list", {})
         self.assertTrue(listed["ok"], listed)
         self.assertIn("Brother_HL", listed["result"])
+        self.assertNotIn("Office_Color", listed["result"])
 
         # Real printing.print_file must never be invoked in a replay
         with mock.patch.object(printing, "print_file", side_effect=AssertionError("lp called in replay!")):
@@ -290,25 +380,83 @@ class PrintingBrokerAndApiTest(test_app_api.AppTest):
                          [["printing", INSTANCE, "on"]])
         self.assertEqual(app_api._access_args(INSTANCE, {"grant": "printing", "action": "revoke"}),
                          [["printing", INSTANCE, "off"]])
-        with self.assertRaises(app_api.Refusal):
-            app_api._access_args(INSTANCE, {"grant": "printing", "action": "grant", "what": "Brother_HL"})
+        self.assertEqual(app_api._access_args(INSTANCE, {"grant": "printer", "action": "grant", "what": "Office_Color"}),
+                         [["printing", INSTANCE, "allow", "Office_Color"]])
+        self.assertEqual(app_api._access_args(INSTANCE, {"grant": "printer", "action": "revoke", "what": "Office_Color"}),
+                         [["printing", INSTANCE, "deny", "Office_Color"]])
+        for bad in ({"grant": "printing", "action": "grant", "what": "Brother_HL"},
+                    {"grant": "printer", "action": "grant"},
+                    {"grant": "printer", "action": "grant", "what": ""},
+                    {"grant": "printer", "action": "grant", "what": "x" * 128}):
+            with self.subTest(bad=bad), self.assertRaises(app_api.Refusal):
+                app_api._access_args(INSTANCE, bad)
 
         with mock.patch("supervisor.browser.version", return_value=None):
             acc = setup.access(INSTANCE)
             self.assertFalse(acc["printing"])
+            self.assertIsNone(acc["printers_problem"])
+            self.assertEqual(acc["printers"], [
+                {"name": "Brother_HL", "default": True, "state": "idle",
+                 "description": "Brother HL-L2350DW", "granted": False, "present": True},
+                {"name": "Office_Color", "default": False, "state": "printing",
+                 "description": "Office Color Laser", "granted": False, "present": True},
+            ])
             self.assertNotIn("print_file", "\n".join(setup._granted(acc)))
-            core.set_printing_enabled(INSTANCE, True)
+
+            core.set_printer_grants(INSTANCE, ["Office_Color", "Gone_Laser"])
             acc_on = setup.access(INSTANCE)
             self.assertTrue(acc_on["printing"])
-            self.assertIn("print_file", "\n".join(setup._granted(acc_on)))
+            self.assertIsNone(acc_on["printers_problem"])
+            self.assertEqual(acc_on["printers"], [
+                {"name": "Brother_HL", "default": True, "state": "idle",
+                 "description": "Brother HL-L2350DW", "granted": False, "present": True},
+                {"name": "Office_Color", "default": False, "state": "printing",
+                 "description": "Office Color Laser", "granted": True, "present": True},
+                {"name": "Gone_Laser", "default": False, "state": "gone",
+                 "description": None, "granted": True, "present": False},
+            ])
+            self.assertIn(
+                "the operator's printers Office_Color, Gone_Laser: you may print a file of your folder on them "
+                "with print_file when they ask you to",
+                setup._granted(acc_on),
+            )
+
+            # Problem case: printers() fails -> printers_problem set, printers lists only granted with present True, state "unknown"
+            with mock.patch.object(printing, "printers", side_effect=printing.PrintError("CUPS down")):
+                acc_err = setup.access(INSTANCE)
+            self.assertTrue(acc_err["printing"])
+            self.assertEqual(acc_err["printers_problem"], "CUPS down")
+            self.assertEqual(acc_err["printers"], [
+                {"name": "Office_Color", "default": False, "state": "unknown",
+                 "description": None, "granted": True, "present": True},
+                {"name": "Gone_Laser", "default": False, "state": "unknown",
+                 "description": None, "granted": True, "present": True},
+            ])
 
         self.assertIn("printing", web_config.VERBS)
         self.assertEqual(web_actions.CHECK["printing"], "Access")
         page = str(web_config.access_page(INSTANCE, web_config.access(INSTANCE)))
         self.assertIn("Your printers", page)
+        self.assertIn("Brother_HL", page)
+        self.assertIn("Office_Color", page)
+        self.assertIn("Gone_Laser", page)
+        self.assertIn("no longer on this Mac", page)
+        self.assertIn("Deny all", page)
+        with mock.patch.object(printing, "printers", side_effect=printing.PrintError("CUPS down")):
+            page_err = str(web_config.access_page(INSTANCE, web_config.access(INSTANCE)))
+        self.assertIn("CUPS down", page_err)
         with mock.patch.object(web_config, "_ran", return_value=(200, "ok")) as ran:
             self.assertEqual(web_config.run("printing", INSTANCE, {"op": "off"}), (200, "ok"))
-            ran.assert_called_once_with(["printing", INSTANCE, "off"])
+            ran.assert_called_with(["printing", INSTANCE, "off"])
+            self.assertEqual(web_config.run("printing", INSTANCE, {"op": "on"}), (200, "ok"))
+            ran.assert_called_with(["printing", INSTANCE, "on"])
+            self.assertEqual(web_config.run("printing", INSTANCE, {"op": "allow", "what": "Brother_HL"}), (200, "ok"))
+            ran.assert_called_with(["printing", INSTANCE, "allow", "Brother_HL"])
+            self.assertEqual(web_config.run("printing", INSTANCE, {"op": "deny", "what": "Brother_HL"}), (200, "ok"))
+            ran.assert_called_with(["printing", INSTANCE, "deny", "Brother_HL"])
+        for bad in ({"op": "bogus"}, {"op": "allow"}, {"op": "allow", "what": "   "}, {"op": "deny"}):
+            with self.subTest(bad=bad), self.assertRaises(web_config.Refused):
+                web_config.run("printing", INSTANCE, bad)
 
 
 if __name__ == "__main__":

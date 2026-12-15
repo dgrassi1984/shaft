@@ -869,17 +869,17 @@ SHORTCUT_RUNS_PER_RUN = 10
 SHORTCUT_TEXT_CHARS = 5000      # longer text output is saved whole and shown in part, as `run` output is
 SHORTCUT_INPUT_BYTES = 50_000_000
 
-# The operator's printers on the Mac (supervisor/printing.py): offered only when printing is switched on for this
-# instance. Printing puts ink on paper and cannot be undone.
+# The operator's printers on the Mac (supervisor/printing.py): offered only when at least one printer is granted to
+# this instance. Printing puts ink on paper and cannot be undone.
 SPECS["printer_list"] = _spec(
-    "printer_list", "List the printers available on the operator's Mac, showing which is the default and each "
-    "printer's current state.", {}, [])
+    "printer_list", "List the operator's printers granted to you, showing which is the default and each printer's "
+    "current state.", {}, [])
 SPECS["print_file"] = _spec(
-    "print_file", "Print a file from your folder on one of the operator's printers. Print only when the operator "
-    "asked for it: paper and ink cannot be taken back. Allowed file types: PDF, PNG, JPEG, GIF, TIFF, HEIC, TXT, "
-    "and Markdown (.md); convert other formats to PDF first. At most 5 print jobs per run.",
+    "print_file", "Print a file from your folder on one of the operator's printers granted to you. Print only when "
+    "the operator asked for it: paper and ink cannot be taken back. Allowed file types: PDF, PNG, JPEG, GIF, TIFF, "
+    "HEIC, TXT, and Markdown (.md); convert other formats to PDF first. At most 5 print jobs per run.",
     {"path": {"type": "string", "description": "a file inside your folder (relative path)"},
-     "printer": {"type": "string", "description": "a printer name from printer_list (optional; default printer when empty)"},
+     "printer": {"type": "string", "description": "a printer name from printer_list (optional; default or single granted printer when empty)"},
      "copies": {"type": "integer", "description": "number of copies, 1 to 10 (default 1)"},
      "pages": {"type": "string", "description": "pages or ranges to print, e.g. '1-3,5' (optional; all pages when empty)"},
      "two_sided": {"type": "boolean", "description": "print on both sides of the paper (default false)"}},
@@ -2251,7 +2251,7 @@ class Broker:
         chats, meetings, shortcuts = self.gchat_grants(), self._meeting_aliases(), self.shortcut_grants()
         reminders_on, messengers = self.reminders_on(), self.messenger_grants()
         location_on = reminders_on and self.location_on()
-        printing_on = self.printing_on()
+        printers = self.printer_grants()
         browser_on = self._browser_problem() in ("", tabs.OFFLINE)   # offered while offline, to say so when asked
         screen_on = self._screen_problem() in ("", screen.OFFLINE)
         for tool, spec in SPECS.items():
@@ -2267,7 +2267,7 @@ class Broker:
                     or (tool in BROWSER_TAB_TOOLS and (not browser_on or tool in self.unavailable)) \
                     or (tool in SCREEN_TOOLS and (not screen_on or tool in self.unavailable)) \
                     or (tool in MEETING_TOOLS and not meetings) or (tool in SHORTCUT_TOOLS and not shortcuts) \
-                    or (tool in PRINT_TOOLS and not printing_on) \
+                    or (tool in PRINT_TOOLS and not printers) \
                     or (tool in REMINDER_TOOLS and not reminders_on) \
                     or (tool == "reminder_on_arrival" and not location_on) \
                     or (tool in CALENDAR_WRITE_TOOLS and (self.as_of or not any(g.get("write") for g in calendars))):
@@ -2300,6 +2300,9 @@ class Broker:
             if tool == "shortcut_run":
                 spec = json.loads(json.dumps(spec))
                 spec["function"]["description"] += " Granted to you: " + ", ".join(g["name"] for g in shortcuts) + "."
+            if tool == "print_file":
+                spec = json.loads(json.dumps(spec))
+                spec["function"]["description"] += " Granted to you: " + ", ".join(printers) + "."
             if tool == "calendar_events":
                 spec = json.loads(json.dumps(spec))
                 spec["function"]["description"] += " Granted to you: " + self.calendar_env() + " (account/name)."
@@ -4095,28 +4098,41 @@ class Broker:
         return f"{head} Its output is a file ({size_text(len(out))}), saved at {rel}. Read it with read_file or run."
 
     # -- the operator's printers (supervisor/printing.py): read again on every call; simulated in a trial replay ----
+    def printer_grants(self) -> list[str]:
+        """The printers granted to this instance now (core.printer_grants): in the instance's own runs and its trial
+        replays (simulated there), never in a battery exam."""
+        from .core import printer_grants
+        return printer_grants(self.name) if getattr(self, "grants_allowed", False) else []
+
     def printing_on(self) -> bool:
-        """Printing is the operator's switch per instance (core.printing_enabled), read on every call: in the
-        instance's own runs and its trial replays (simulated there), never in a battery exam."""
-        from .core import printing_enabled
-        return getattr(self, "grants_allowed", False) and printing_enabled(self.name)
+        """Whether at least one printer is granted to this instance."""
+        return bool(self.printer_grants())
 
     def _printers(self) -> list[dict]:
         from . import printing
         return printing.printers()
 
     def _printer_list(self) -> str:
+        grants = self.printer_grants()
+        if not grants:
+            return "No printers are granted to you."
+        granted_set = set(grants)
         rows = self._printers()
-        if not rows:
-            return "No printers are configured on the operator's Mac."
+        by_name = {r["name"]: r for r in rows}
+        present = [r for r in rows if r["name"] in granted_set]
+        gone = [p for p in grants if p not in by_name]
         lines = []
-        for r in rows:
+        for r in present:
             tags = [r["state"]]
             if r.get("default"):
                 tags.insert(0, "default")
             desc = f" — {r['description']}" if r.get("description") else ""
             lines.append(f"- {r['name']} ({', '.join(tags)}){desc}")
-        return "Printers on the operator's Mac (print_file):\n" + "\n".join(lines)
+        for p in gone:
+            lines.append(f"- {p} (no longer on the operator's Mac)")
+        if not present:
+            return "None of your granted printers are on the operator's Mac:\n" + "\n".join(lines)
+        return "Printers granted to you (print_file):\n" + "\n".join(lines)
 
     def _print_submit(self, data: bytes, suffix: str, printer: str, copies: int, pages: str | None,
                       two_sided: bool, title: str) -> str:
@@ -4146,20 +4162,34 @@ class Broker:
             raise ValueError("two_sided must be true or false")
         if printer is not None and not isinstance(printer, str):
             raise ValueError("printer must be a printer name")
+        grants = self.printer_grants()
+        if not grants:
+            raise PermissionError("printing is not switched on for you")
+        granted_set = set(grants)
+        granted_text = ", ".join(grants)
         rows = self._printers()
-        if not rows:
-            raise printing.PrintError("no printers are configured on the operator's Mac")
+        by_name = {r["name"]: r for r in rows}
+        present = [r for r in rows if r["name"] in granted_set]
         wanted = (printer or "").strip()
         if wanted:
-            hit = next((r for r in rows if r["name"] == wanted), None)
+            if wanted not in granted_set:
+                raise PermissionError(f"printer {wanted[:80]!r} is not granted to you; granted: {granted_text}")
+            hit = by_name.get(wanted)
             if hit is None:
-                available = ", ".join(r["name"] for r in rows)
-                raise LookupError(f"printer {wanted[:80]!r} is not on the operator's Mac; available: {available}")
+                present_names = ", ".join(r["name"] for r in present)
+                extra = f"; available granted: {present_names}" if present_names else ""
+                raise LookupError(f"printer {wanted[:80]!r} is no longer on the operator's Mac{extra}")
         else:
-            hit = next((r for r in rows if r.get("default")), None)
+            hit = next((r for r in present if r.get("default")), None)
             if hit is None:
-                available = ", ".join(r["name"] for r in rows)
-                raise LookupError(f"no default printer is set on the operator's Mac; choose one of: {available}")
+                if len(present) == 1:
+                    hit = present[0]
+                elif not present:
+                    raise LookupError(f"none of your granted printers are on the operator's Mac (granted: {granted_text})")
+                else:
+                    present_names = ", ".join(r["name"] for r in present)
+                    raise LookupError(f"no default printer is granted to you; choose one of your granted printers: "
+                                      f"{present_names}")
         data = core.read_beneath(self._root(), rel.parts, PRINT_FILE_BYTES)
         action = self._action_route("print_file", {})
         if action is not None and action["mode"] != "direct":

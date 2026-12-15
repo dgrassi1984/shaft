@@ -15,8 +15,8 @@ from . import core
 
 def access(name: str) -> dict:
     """{instance, folders: [{label, path}], folder, browser: {installed, run}, web_search, telegram, mail, calendar, drive, chat, meetings, meetings_unfiled,
-    claude_notes, reminders, event_threads, event_threads_quiet, location, printing, browser_tabs, screen, messengers, shortcuts, shortcuts_available,
-    shortcuts_problem, google_accounts, mail_watch}: mail_watch the labels chosen for its mail watch; meetings lists granted filed accounts
+    claude_notes, reminders, event_threads, event_threads_quiet, location, printing, printers, printers_problem,
+    browser_tabs, screen, messengers, shortcuts, shortcuts_available, shortcuts_problem, google_accounts, mail_watch}: mail_watch the labels chosen for its mail watch; meetings lists granted filed accounts
     when present; claude_notes is whether its inbox takes notes from the operator's Claude sessions; shortcuts are the
     granted Shortcuts ({id, name, present}), shortcuts_available this Mac's ({id, name}) and shortcuts_problem why
     they could not be listed, or null; tailnet {hosts: [{host, port, keys}], not_live, problem, editable} (§18.6)."""
@@ -43,7 +43,9 @@ def access(name: str) -> dict:
             "meetings_unfiled": {"account": None} in a["meetings"],
             "claude_notes": a["claude_notes"], "reminders": a["reminders"], "event_threads": a["event_threads"],
             "event_threads_quiet": a["event_threads_quiet"],
-            "location": a["location"], "printing": a["printing"], "browser_tabs": a["browser_tabs"],
+            "location": a["location"], "printing": a["printing"],
+            "printers": a.get("printers", []), "printers_problem": a.get("printers_problem"),
+            "browser_tabs": a["browser_tabs"],
             "screen": a["screen"],   # the operator's Mac screen (screen.py): on, alone, never apps, linked Macs
             "messengers": a["messengers"],   # Signal and WhatsApp on this Mac: what each needs, what is granted
             "shortcuts": a["shortcuts"], "shortcuts_available": a["shortcuts_available"],
@@ -125,9 +127,10 @@ def _granted(a: dict) -> list[str]:
     if (a.get("screen") or {}).get("on"):
         lines.append("their Mac's screen: the window in front or the whole screen, which you may look at with "
                      "screen_look when they ask" + (" or while you work alone" if a["screen"]["alone"] else ""))
-    if a.get("printing"):
-        lines.append("the operator's printers: you may print a file of your folder with print_file when they ask you "
-                     "to (printer_list shows them)")
+    granted_printers = [p["name"] for p in a.get("printers", []) if p.get("granted")]
+    if granted_printers:
+        lines.append(f"the operator's printers {', '.join(granted_printers)}: you may print a file of your folder on "
+                     "them with print_file when they ask you to")
     if a["shortcuts"]:
         lines.append("their Shortcuts " + ", ".join(g["name"] for g in a["shortcuts"]) + ", which you may run on their "
                      "Mac with shortcut_run, as them")

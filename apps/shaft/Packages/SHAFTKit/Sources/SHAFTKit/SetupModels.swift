@@ -138,6 +138,11 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var location: Bool?
     /// Whether it may print files of its folder on the server Mac's printers, nil on older servers.
     public var printing: Bool?
+    /// The server Mac's printers, each with whether it may print there, then any granted one no longer on the Mac;
+    /// nil on older servers (then `printing` is one switch).
+    public var printers: [Printer]?
+    /// Why the server Mac's printers could not be listed, nil when they were.
+    public var printersProblem: String?
     /// Signal and WhatsApp on the server Mac, nil on older servers.
     public var messengers: [Messenger]?
     /// The operator's Shortcuts it may run on the server Mac, nil on older servers.
@@ -253,6 +258,25 @@ public struct AccessResponse: Codable, Sendable, Equatable {
         public var name: String
         /// False: no longer on the Mac; nil: the Mac's shortcuts could not be listed.
         public var present: Bool?
+    }
+
+    public struct Printer: Codable, Sendable, Equatable, Identifiable {
+        public var name: String
+        public var `default`: Bool
+        public var state: String
+        public var description: String?
+        public var granted: Bool
+        public var present: Bool
+        public var id: String { name }
+
+        public init(name: String, default isDefault: Bool = false, state: String = "idle", description: String? = nil,
+                    granted: Bool = false, present: Bool = true) {
+            (self.name, self.default, self.state, self.description, self.granted, self.present) =
+                (name, isDefault, state, description, granted, present)
+        }
+
+        /// What a row shows: its description when CUPS has one, else its queue name.
+        public var title: String { description?.isEmpty == false ? description! : name }
     }
 
     public struct Shortcut: Codable, Sendable, Equatable {
@@ -375,6 +399,11 @@ public struct AccessGrant: Codable, Sendable, Equatable {
     }
 
     /// `shortcuts <n> grant|revoke <id>`: the instance may run that one shortcut on the server Mac.
+    /// One of the server Mac's printers, by its CUPS name.
+    public static func printer(_ name: String, action: String = "grant") -> AccessGrant {
+        AccessGrant(grant: "printer", action: action, what: name)
+    }
+
     public static func shortcut(id: String, action: String = "grant") -> AccessGrant {
         AccessGrant(grant: "shortcut", action: action, what: id)
     }

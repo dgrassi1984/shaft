@@ -44,6 +44,8 @@
   "event_threads_quiet": false,
   "location": false,
   "printing": false,
+  "printers": [],
+  "printers_problem": null,
   "browser_tabs": {
     "on": false,
     "alone": false,

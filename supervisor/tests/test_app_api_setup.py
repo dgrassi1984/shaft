@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from supervisor import (actions, app_api, calendar, cloudllm, core, drive_presets, event_threads, google, mail,
-                        messages_reader, mind, opconfig, planchannel, setup, shortcuts, web_chat, web_config)
+                        messages_reader, mind, opconfig, planchannel, printing, setup, shortcuts, web_chat, web_config)
 from supervisor.tests.test_app_api import AppTest, write_or_check_fixtures
 from supervisor.tests.test_web import ME
 from supervisor.tests.test_web_local import LocalTest
@@ -651,7 +651,8 @@ class AccessTest(SetupTest):
                                "web_search": False, "telegram": False, "mail": [], "mail_watch": [], "calendar": [], "drive": [],
                                "chat": [], "meetings_unfiled": False, "claude_notes": False, "reminders": False,
                                "event_threads": False, "event_threads_quiet": False, "location": False,
-                               "printing": False,
+                               "printing": False, "printers": [],
+                               "printers_problem": "CUPS printing (lpstat/lp) is not on this computer",
                                "browser_tabs": {"on": False, "alone": False, "never": [], "linked": []},
                                "screen": {"on": False, "alone": False, "never": [], "linked": []},
                                "messengers": [
@@ -1136,7 +1137,8 @@ class SetupFixturesTest(SetupTest):
                                            {"app": "signal", "chat": "*", "id": "*", "name": "*"}])
         self.enterContext(mock.patch.object(messages_reader, "status", return_value={
             "signal": "needs-keychain", "whatsapp": "ready"}))
-        with mock.patch.object(shortcuts, "available", return_value=[reminder, lights]):
+        with mock.patch.object(shortcuts, "available", return_value=[reminder, lights]), \
+                mock.patch.object(printing, "printers", return_value=[]):
             out["access"] = self.get("/app/v1/access/wisp")
         with mock.patch.object(mail, "labels", return_value={"Assistant": "L1", "Receipts": "L2"}):
             out["google-labels"] = self.get("/app/v1/google/work/labels")
