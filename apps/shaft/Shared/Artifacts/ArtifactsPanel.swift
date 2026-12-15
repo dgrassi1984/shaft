@@ -321,7 +321,8 @@ private struct ArtifactDetail: View {
     var body: some View {
         let title = ArtifactPageView.title(of: slug, in: artifacts)
         VStack(spacing: 0) {
-            ArtifactPageView(slug: slug, artifacts: artifacts, onSelection: { selection = $0 }, deck: deck,
+            ArtifactPageView(slug: slug, artifacts: artifacts, onSelection: { selection = $0 },
+                             commentOnSelection: true, deck: deck,
                              onDeckMessage: { message in
                 deck.receive(message, present: presentDeck)
                 if case .view(let position, _) = message, artifacts.open?.slug == slug {
@@ -428,7 +429,7 @@ private struct ArtifactPopout: View {
 
     var body: some View {
         NavigationStack {
-            page(deck).toolbar {
+            page(deck, comments: true).toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { deck.leave { dismiss() } }
                 }
@@ -461,7 +462,7 @@ private struct ArtifactPopout: View {
         .deckPresentation(isPresented: $presenting, slug: slug, artifacts: artifacts, editor: deck)
         .fullScreenCover(isPresented: $fullScreen) {
             NavigationStack {
-                page(fullScreenPage).toolbar {
+                page(fullScreenPage, comments: false).toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button { fullScreen = false } label: {
                             Label("Close full screen", systemImage: "arrow.down.right.and.arrow.up.left")
@@ -476,13 +477,14 @@ private struct ArtifactPopout: View {
         }
     }
 
-    private func page(_ deck: DeckHost) -> some View {
+    /// The page, and in the pop out (`comments`) its comment bar: a deck's objects or 💬 Comment on a page's selection.
+    private func page(_ deck: DeckHost, comments: Bool) -> some View {
         VStack(spacing: 0) {
-            ArtifactPageView(slug: slug, artifacts: artifacts, deck: deck, onDeckMessage: {
+            ArtifactPageView(slug: slug, artifacts: artifacts, commentOnSelection: comments, deck: deck, onDeckMessage: {
                 deck.receive($0, present: { on, _ in presenting = on })
             }, readOnly: readOnly)
-            if artifacts.open?.kind == "deck" {
-                ArtifactComments(slug: slug, artifacts: artifacts, selection: nil, deck: deck)
+            if comments || artifacts.open?.kind == "deck" {
+                ArtifactComments(slug: slug, artifacts: artifacts, selection: nil, deck: deck, readOnly: readOnly)
             }
         }
             .navigationTitle(ArtifactPageView.title(of: slug, in: artifacts))
@@ -497,6 +499,8 @@ struct ArtifactComments: View {
     let artifacts: ArtifactsStore
     let selection: CommentAnchor?
     var deck: DeckHost? = nil
+    /// An archived chat's artifact, or a window opened read only: its comments are read, never added to.
+    var readOnly = false
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @State private var expanded = false
     @State private var composing: CommentDraft?
@@ -524,7 +528,7 @@ struct ArtifactComments: View {
                 .disabled(threads.isEmpty)
                 .accessibilityHint(expanded ? "Hides the comments" : "Shows the comments")
                 Spacer(minLength: 0)
-                if screen?.archived != true {
+                if screen?.archived != true && !readOnly {
                     if let selection {
                         Button("Comment on selection") { composing = CommentDraft(artifactAnchor: selection) }
                             .compactPrimary()
@@ -572,7 +576,7 @@ struct ArtifactComments: View {
         .onChange(of: deck?.comment) {
             guard let anchor = deck?.comment else { return }
             deck?.comment = nil
-            guard screen?.archived != true else { return }
+            guard screen?.archived != true, !readOnly else { return }
             var draft = CommentDraft(artifactAnchor: anchor)
             draft.quoteHeading = quoteHeading(anchor)
             composing = draft
@@ -638,8 +642,12 @@ extension ArtifactsStore {
 struct ArtifactPageView: View {
     let slug: String
     let artifacts: ArtifactsStore
-    /// Told what is selected in the page (nil: nothing), for a comment on it; nil where comments are not offered.
+    /// Told what is selected in the page (nil: nothing), for a comment on it; nil where comments are not offered. The
+    /// bar's Comment on selection stays beside the floating one: it still reaches a selection scrolled out of sight.
     var onSelection: ((CommentAnchor?) -> Void)? = nil
+    /// 💬 Comment floats under a selection in an HTML page; a tap hands its anchor to `deck.comment`, which the
+    /// artifact's comment bar (ArtifactComments) beside this page opens the composer for.
+    var commentOnSelection = false
     var deck: DeckHost? = nil
     var deckJump: DeckJump? = nil
     var onDeckMessage: ((DeckMessage) -> Void)? = nil
@@ -656,6 +664,7 @@ struct ArtifactPageView: View {
     @State private var rules: WKContentRuleList?
     @State private var rulesFailed = false
     @State private var link: URL?
+    @State private var selected: PageSelection?
     private var style = ReadingStyle()
     #if os(iOS)
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -666,6 +675,34 @@ struct ArtifactPageView: View {
     static func title(of slug: String, in artifacts: ArtifactsStore) -> String {
         artifacts.open.flatMap { $0.slug == slug ? $0.title : nil }
             ?? artifacts.list?.artifacts.first { $0.slug == slug }?.title ?? slug
+    }
+
+    /// Whether 💬 Comment floats under a selection here: an HTML page (a deck comments on its own objects), shown to
+    /// work on, not presented or read only.
+    private var floatsComment: Bool {
+        commentOnSelection && !readOnly && !presenting && deck != nil
+    }
+
+    /// 💬 Comment from the selection's menu (iOS). The page reports a selection a quarter second after it settles, so a
+    /// quick tap waits briefly for it rather than doing nothing.
+    private func commentOnSelected() {
+        Task { @MainActor in
+            for _ in 0..<10 where selected == nil { try? await Task.sleep(for: .milliseconds(60)) }
+            if let anchor = selected?.anchor { deck?.comment = anchor }
+        }
+    }
+
+    private var menuComment: (() -> Void)? {
+        floatsComment ? { commentOnSelected() } : nil
+    }
+
+    /// The page's selection reports, when anyone takes them (a web view registers its handler only then).
+    private var selectionHandler: ((PageSelection?) -> Void)? {
+        guard onSelection != nil || floatsComment else { return nil }
+        return { selection in
+            selected = selection
+            onSelection?(selection?.anchor)
+        }
     }
 
     var body: some View {
@@ -702,7 +739,8 @@ struct ArtifactPageView: View {
                     .foregroundStyle(Color.danger)
                     .padding()
             } else if let page, let rules {
-                ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: onSelection,
+                ArtifactWebView(page: page, rules: rules, openLink: { link = $0 }, onSelection: selectionHandler,
+                                onComment: menuComment,
                                 zoom: zoom,
                                 deckHost: deck,
                                 deckState: artifacts.deckState, deckHTMLVersion: artifacts.deckHTMLVersion,
@@ -715,6 +753,9 @@ struct ArtifactPageView: View {
                                 fetchDeckImage: { try await artifacts.deckImage(slug: slug, path: $0) },
                                 onDownload: { deckSaver.save($0, name: $1) })
                     .id("\(page.slug)\n\(page.kind)")
+                    .selectionCommentButton(at: floatsComment ? selected?.end : nil, action: commentOnSelected)
+                    // A new version is a new page: the old selection's quote may not be on it any more.
+                    .onChange(of: page.version) { selected = nil }
             } else if artifacts.error == nil {
                 ProgressView()
             }

@@ -471,3 +471,17 @@ extension Color {
         self.init(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
     }
 }
+
+extension ThreadGroup {
+    /// Its header in the sidebar, and in its spoken label (`group(_:count:folded:)` above). Here, not beside the
+    /// sidebar, so the Mac test bundle, which compiles this file without the sidebar's, has it too.
+    var title: String {
+        switch self {
+        case .pinned: String(localized: "Pinned")
+        case .topics: String(localized: "Topics")
+        case .meetings: String(localized: "Meetings")
+        case .reminders: String(localized: "Reminders")
+        case .older: String(localized: "Older")
+        }
+    }
+}
