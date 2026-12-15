@@ -1195,19 +1195,6 @@ struct ThreadArchiveRowView: View {
     }
 }
 
-extension ThreadGroup {
-    /// Its header in the sidebar.
-    var title: String {
-        switch self {
-        case .pinned: String(localized: "Pinned")
-        case .topics: String(localized: "Topics")
-        case .meetings: String(localized: "Meetings")
-        case .reminders: String(localized: "Reminders")
-        case .older: String(localized: "Older")
-        }
-    }
-}
-
 private struct ThreadRail: View {
     let selected: Bool
     let last: Bool

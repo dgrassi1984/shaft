@@ -297,6 +297,7 @@ targets:
       - path: Shared/Artifacts/ArtifactWebView.swift
       - path: Shared/Artifacts/DeckHost.swift
       - path: Shared/Artifacts/ArtifactZoom.swift
+      - path: Shared/Documents/PrintTextSize.swift
       - path: Shared/Contacts/ContactsStore.swift
       - path: Shared/Cards/CardsShown.swift
       - path: Shared/Settings/LabelChecklist.swift

@@ -10,6 +10,8 @@ import UIKit
 /// Print… for a document: its Markdown laid out by the pop out's own editor (`DocumentRichEditorView`, read mode, no
 /// comment marks) in a web view of its own that never shows, then the system's print panel (NSPrintOperation on the
 /// Mac, UIPrintInteractionController on iPhone and iPad). Always light, whatever the app's appearance: paper is white.
+/// The text is set at the Print Text Size (`PrintTextSize`), as the pop out's zoom sets it on screen; the Mac's own
+/// Scale field is not offered: WebKit does not lay a page out again when it changes under an open panel.
 @MainActor
 @Observable
 final class DocumentPrinter {
@@ -46,7 +48,7 @@ final class DocumentPrinter {
         guard !busy else { throw DocumentPrintError.busy }
         busy = true
         defer { busy = false }
-        let bridge = EditorBridge(markdown: markdown, zoom: 1, mode: .view)
+        let bridge = EditorBridge(markdown: markdown, zoom: PrintTextSize.current, mode: .view)
         let view = DocumentRichEditorView(bridge: bridge).make()
         let host = Host(view)
         defer { host.close() }

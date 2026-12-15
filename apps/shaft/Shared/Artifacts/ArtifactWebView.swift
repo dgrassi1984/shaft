@@ -469,6 +469,24 @@ struct ArtifactWebView {
             }
         }
 
+        /// The page's root zoomed to `size` for print media (`window.shaftPrintZoom`, a constructed sheet after the
+        /// page's own, so it wins a tie with one of the page's `!important` rules); nil takes it away. Run in the
+        /// app's own content world, where the page's scripts cannot reach the sheet.
+        static func printZoom(_ size: Double?) -> String {
+            let rule = size.map { "@media print { html { zoom: \($0) !important } }" } ?? ""
+            return """
+            (() => {
+              const sheets = document.adoptedStyleSheets.filter(sheet => sheet !== window.shaftPrintZoom);
+              if (\(size == nil ? "true" : "false")) { document.adoptedStyleSheets = sheets; delete window.shaftPrintZoom; return null; }
+              const sheet = window.shaftPrintZoom || new CSSStyleSheet();
+              sheet.replaceSync('\(rule)');
+              window.shaftPrintZoom = sheet;
+              document.adoptedStyleSheets = [...sheets, sheet];
+              return null;
+            })()
+            """
+        }
+
         func printArtifact() async throws {
             _ = try await printArtifact(toPDF: false)
         }
@@ -502,6 +520,12 @@ struct ArtifactWebView {
             } else {
                 _ = try? await view.evaluateJavaScript("window.shaftPrint && window.shaftPrint(); null")
                 data = nil
+                // A page's text at the Print Text Size, on paper only: a print-media rule the screen never applies.
+                _ = try? await view.evaluateJavaScript(Self.printZoom(PrintTextSize.current), in: nil, contentWorld: .defaultClient)
+            }
+            let zoomed = data == nil
+            defer {
+                if zoomed { view.evaluateJavaScript(Self.printZoom(nil), in: nil, in: .defaultClient, completionHandler: nil) }
             }
             guard host.deckHost?.printer === self, host.deckHost?.canPrint == true,
                   self.host?.page.slug == host.page.slug,

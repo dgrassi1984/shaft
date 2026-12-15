@@ -124,6 +124,13 @@ groups **Print…** with **Download…**. On Mac, use **File → Print…** (⌘
 print as a PDF named after the artifact, with no print panel (`DeckHost.downloadPDF`, the save panel or Files). A
 dev run with `SHAFT_DEV_SAVE_DIR` writes it to that folder.
 
+**Print Text Size** (50%–200%, beside Print… in a document's and a page's menu, in the pop-out's Zoom menu and in
+**File** on the Mac) sets the size of the text on paper for documents and pages, printed or saved as PDF, as the zoom
+does on screen; the device remembers it (`PrintTextSize`). A document is laid out at it (the editor's zoom); a page
+gets a print-media zoom on its root for the length of the print, so the page on screen never changes. Slides fit the
+page and ignore it. The Mac print panel's own Scale is not offered: WebKit does not lay a page out again when it
+changes under an open panel, and prints blank pages.
+
 The text size in Appearance scales artifact pages in the panel, the pop-out and full screen. **Zoom In**, **Zoom Out**
 and **Actual Size** (⌘+, ⌘-, ⌘0) change one page on top of it, and the device remembers it (`ArtifactZoom`). Slides fit
 their window and are not zoomed. On an iPhone the zoom needs the page to name a viewport (`<meta name="viewport">`).

@@ -300,6 +300,7 @@ private struct ArtifactDetail: View {
             ArtifactBrowserButton(instance: artifacts.instance, slug: slug)
             ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
             ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == slug, saver: saver)
+            if artifacts.zoomPage(slug) != nil { PrintTextSizePicker() }
             if let page = artifacts.zoomPage(slug) {
                 Divider()
                 ArtifactZoomButtons(page: page, factor: ArtifactZoom.shared.factor(page))
@@ -437,6 +438,7 @@ private struct ArtifactPopout: View {
                         ArtifactBrowserButton(instance: artifacts.instance, slug: slug)
                         ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
                         ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == slug, saver: saver)
+                        if artifacts.zoomPage(slug) != nil { PrintTextSizePicker() }
                         ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
                         if let page = artifacts.zoomPage(slug) {
                             Divider()

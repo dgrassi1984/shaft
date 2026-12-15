@@ -471,3 +471,16 @@ extension Color {
         self.init(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
     }
 }
+
+extension ThreadGroup {
+    /// Its header in the sidebar (here, beside the accessibility label that reads it, so the tests build it too).
+    var title: String {
+        switch self {
+        case .pinned: String(localized: "Pinned")
+        case .topics: String(localized: "Topics")
+        case .meetings: String(localized: "Meetings")
+        case .reminders: String(localized: "Reminders")
+        case .older: String(localized: "Older")
+        }
+    }
+}
