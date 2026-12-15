@@ -272,6 +272,49 @@ struct SetupAccessTests {
         #expect(older.printing == nil && !AccessRow.granted(in: older).contains(.printers))
     }
 
+    /// "Your printers" with the server's printer list: the default printer is ticked until the operator changes the
+    /// choice; Continue grants each chosen printer by name (never `printing`, the older servers' one switch).
+    @Test func printersRowGrantsTheChosenPrintersByName() async throws {
+        let list = #""printing":false,"printers":[{"name":"Office_Laser","default":true,"state":"idle","description":"Office laser","granted":false,"present":true},{"name":"Photo_Inkjet","default":false,"state":"idle","description":null,"granted":false,"present":true}],"printers_problem":null"#
+        let access = Self.nothingGranted.replacingOccurrences(of: #""telegram":false"#, with: #""telegram":false,"# + list)
+        let granted = access.replacingOccurrences(of: #""printing":false"#, with: #""printing":true"#)
+        let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
+        f.server.answer { request in
+            if let read = Self.read(request, access: access) { return read }
+            if request.path == "/app/v1/access/ledger", request.json?["grant"] as? String == "printer" {
+                return .init(200, granted)
+            }
+            return Self.notFound
+        }
+        await prepared(f)
+        let steps = f.setup.steps
+        #expect(steps.access?.printers?.map(\.name) == ["Office_Laser", "Photo_Inkjet"])
+        #expect(steps.chosenPrinters == ["Office_Laser"])           // the default, until changed
+        steps.printerChoices = ["Photo_Inkjet"]
+        steps.accessChecked = [.printers]
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        let sent = f.server.requests.filter { $0.method == "POST" }
+        #expect(sent.map { $0.json as? [String: String] } == [["grant": "printer", "action": "grant", "what": "Photo_Inkjet"]])
+        #expect(steps.accessDone == [.printers])
+    }
+
+    /// Nothing chosen under "Your printers" stops Continue there and sends nothing.
+    @Test func printersRowWithNoPrinterChosenStopsThere() async throws {
+        let list = #""printing":false,"printers":[{"name":"Office_Laser","default":false,"state":"idle","description":null,"granted":false,"present":true}],"printers_problem":null"#
+        let access = Self.nothingGranted.replacingOccurrences(of: #""telegram":false"#, with: #""telegram":false,"# + list)
+        let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
+        f.server.answer { Self.read($0, access: access) ?? Self.notFound }
+        await prepared(f)
+        let steps = f.setup.steps
+        #expect(steps.chosenPrinters.isEmpty)                        // no default printer: nothing ticked
+        steps.accessChecked = [.printers]
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(f.server.requests.filter { $0.method == "POST" }.isEmpty)
+        #expect(steps.failedRow == .printers)
+    }
+
     @Test func aTickedRowWithoutItsInputStopsThereAndSendsNothing() async throws {
         let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
         f.server.answer { Self.read($0) ?? Self.notFound }

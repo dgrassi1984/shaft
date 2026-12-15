@@ -1,7 +1,8 @@
 """The operator's printers on the server Mac, through CUPS (`/usr/bin/lpstat` and `/usr/bin/lp`). Stdlib only.
 
-An instance never reaches CUPS itself: its sandbox has no printers. The broker lists printers and submits a print job
-for it only when the operator switched printing on for that instance (`shaft printing <n> on`, core.printing_enabled).
+An instance never reaches CUPS itself: its sandbox has no printers. The broker lists granted printers and submits a
+print job for it only to printers the operator allowed for that instance (`shaft printing <n> allow <printer>`,
+core.printer_grants).
 
   present()           whether lpstat and lp are executable on this computer.
   printers()          [{name, default, state, description?}] parsed from `lpstat -l -p` and `lpstat -d`.

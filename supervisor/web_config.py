@@ -155,9 +155,12 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
             raise Refused("location on or off?")
         return _ran(["location", name, form["op"]])
     if verb == "printing":
-        if form.get("op") not in ("on", "off"):
-            raise Refused("printing on or off?")
-        return _ran(["printing", name, form["op"]])
+        op, what = form.get("op", ""), form.get("what", "").strip()
+        if op in ("on", "off"):
+            return _ran(["printing", name, op])
+        if op not in ("allow", "deny") or not what:
+            raise Refused("printing allow or deny needs a printer name")
+        return _ran(["printing", name, op, what])
     if verb == "tailnet":
         op, what = form.get("op", ""), form.get("what", "").strip()
         if op == "off":
@@ -988,14 +991,43 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
         button("location", "Turn off" if location_on else "Turn on",
                f"{'Stop' if location_on else 'Let'} {n} {'seeing' if location_on else 'see'} where you are?",
                {"name": n, "op": "off" if location_on else "on"}, cls="small")])
-    printing_on = a.get("printing", False)
-    printing_access = join([
-        h('<p>Your printers: <b>{s}</b>. When on, {n} can list the printers on this Mac and print files from its '
-          'folder when you ask. It cannot see or use them while this is off.</p>',
-          s="on" if printing_on else "off", n=n),
-        button("printing", "Turn off" if printing_on else "Turn on",
-               f"{'Stop' if printing_on else 'Let'} {n} {'printing' if printing_on else 'print'} on your printers?",
-               {"name": n, "op": "off" if printing_on else "on"}, cls="small")])
+    printers_list = a.get("printers") or []
+    printers_problem = a.get("printers_problem")
+    granted_printers = [p for p in printers_list if p.get("granted")]
+    printer_rows = []
+    for p in printers_list:
+        pname = p["name"]
+        if not p.get("present", True):
+            meta = "no longer on this Mac"
+        else:
+            tags = [p.get("state") or "unknown"]
+            if p.get("default"):
+                tags.insert(0, "default")
+            meta = ", ".join(tags)
+            if p.get("description"):
+                meta += f" — {p['description']}"
+        if p.get("granted"):
+            btn = button("printing", "Deny", f"Stop {n} printing on {pname}?",
+                         {"name": n, "op": "deny", "what": pname}, cls="small")
+        else:
+            btn = button("printing", "Allow", f"Let {n} print files on {pname}?",
+                         {"name": n, "op": "allow", "what": pname}, cls="small")
+        printer_rows.append(h('<li><b>{p}</b> <span class="dim">({m})</span> {b}</li>',
+                              p=pname, m=meta, b=btn))
+    printing_parts = [
+        h('<p>Choose which of this Mac\'s printers {n} may print files on when you ask (<code>print_file</code>). '
+          'It cannot see or use printers that are not allowed.</p>', n=n),
+    ]
+    if printers_problem:
+        printing_parts.append(h('<p class="warn">{t}</p>', t=printers_problem))
+    if printer_rows:
+        printing_parts.append(h('<ul class="lines">{r}</ul>', r=join(printer_rows)))
+    elif not printers_problem:
+        printing_parts.append(h('<p class="dim">No printers configured on this Mac.</p>'))
+    if granted_printers:
+        printing_parts.append(button("printing", "Deny all", f"Stop {n} printing on every printer?",
+                                     {"name": n, "op": "off"}, cls="small"))
+    printing_access = join(printing_parts)
 
     tn = a.get("tailnet") or {"hosts": [], "not_live": [], "problem": None, "editable": True}
     tailnet_rows = [h('<li>{hp} <span class="dim">· {k}</span> {b}</li>', hp=f"{r['host']}:{r['port']}",
@@ -1197,10 +1229,40 @@ def _shortcuts(name: str) -> dict:
             "shortcuts_available": rows, "shortcuts_problem": problem}
 
 
+def _printers(name: str) -> dict:
+    """{printing: bool, printers: [{name, default, state, description, granted, present}], printers_problem: str|None}.
+    Lists this Mac's printers in lpstat order with granted, followed by granted printers no longer on the Mac.
+    When listing failed, lists only the granted printers with present true and state 'unknown'."""
+    from . import printing
+    from .core import printer_grants
+    grants = printer_grants(name)
+    granted_set = set(grants)
+    try:
+        rows, problem = printing.printers(), None
+    except printing.PrintError as e:
+        rows, problem = [], str(e)
+    if problem is not None:
+        out = [{"name": pname, "default": False, "state": "unknown", "description": None,
+                "granted": True, "present": True} for pname in grants]
+    else:
+        present_names: set[str] = set()
+        out = []
+        for r in rows:
+            pname = r["name"]
+            present_names.add(pname)
+            out.append({"name": pname, "default": bool(r.get("default")), "state": str(r.get("state") or "unknown"),
+                        "description": r.get("description") or None, "granted": pname in granted_set, "present": True})
+        for pname in grants:
+            if pname not in present_names:
+                out.append({"name": pname, "default": False, "state": "gone", "description": None,
+                            "granted": True, "present": False})
+    return {"printing": bool(grants), "printers": out, "printers_problem": problem}
+
+
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import battery, cloudllm, google, jobs
-    from .core import event_threads_enabled, event_threads_quiet, location_enabled, printing_enabled, reminders_enabled
+    from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled
     from .core import (calendar_grants, claude_notes, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders)
     from . import channel, tailnet
@@ -1216,7 +1278,7 @@ def access(name: str) -> dict:
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),
-            "location": location_enabled(name), "printing": printing_enabled(name), "browser_tabs": tabs.access(name), "screen": screen.access(name), **_shortcuts(name), "messengers": _messengers(name),
+            "location": location_enabled(name), **_printers(name), "browser_tabs": tabs.access(name), "screen": screen.access(name), **_shortcuts(name), "messengers": _messengers(name),
             "tailnet": tailnet.access(name),
             "google_accounts": {alias: {k: data.get(k) for k in ("address", "client", "scope", "created")}
                                 for alias, data in accounts.items()},

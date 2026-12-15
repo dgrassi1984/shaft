@@ -1021,26 +1021,32 @@ grants. Each transcript page identifies the speakers' words as data. Speaker pro
 ## Printers (`shaft printing`)
 
 An instance can print files from its folder on the server Mac's CUPS printers (`/usr/bin/lpstat` and `/usr/bin/lp`,
-`supervisor/printing.py`). Printing is off by default and switched on per instance:
+`supervisor/printing.py`). No printer is granted by default; the operator allows individual printers per instance:
 
 ```bash
-shaft printing                              # every instance's switch and this Mac's printers
-shaft printing <name>                       # one instance's switch
-shaft printing <name> on                    # let <name> print
-shaft printing <name> off                   # switch printing off again
+shaft printing                              # every instance's granted printers and this Mac's printers
+shaft printing <name>                       # one instance's granted printers
+shaft printing <name> allow <printer>       # allow one printer (exact name from this Mac)
+shaft printing <name> deny <printer>        # revoke one printer (works even if the printer is gone)
+shaft printing <name> on                    # allow this Mac's current default printer
+shaft printing <name> off                   # revoke every printer
 ```
 
-The web Access page (**Your printers**) and the instance's Access settings in the SHAFT apps change the same switch.
+The web Access page (**Your printers**) and the instance's Access settings in the SHAFT apps change the same
+allow-list.
 
-- **Tools**: `printer_list` and `print_file(path, printer?, copies?, pages?, two_sided?)`, hidden while printing is off
-  and checked again on every call.
+- **Tools**: `printer_list` and `print_file(path, printer?, copies?, pages?, two_sided?)`, hidden until at least one
+  printer is granted and checked again on every call. `printer_list` lists only the printers granted to the instance
+  (with default and state tags, and notes any granted printer that is gone).
 - **Files**: only relative paths inside the instance's folder; links are not followed, and `secrets/`, `.git/`, and
   `logs/` are refused. Allowed suffixes are `.pdf`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.tif`, `.tiff`, `.heic`, `.txt`,
   and `.md` (text and Markdown print as plain text; other formats must be turned into a PDF first). Files are read up
   to 50 MB and copied to a temporary file before CUPS sees them.
 - **Limits**: 1 to 10 copies per job, optional page ranges such as `1-3,5`, and at most 5 `print_file` calls per run.
-  The printer name must match one returned by `printer_list` (or omit it to use the system default).
+  `print_file` accepts only a granted printer that is currently on the Mac. When `printer` is omitted, it uses the
+  system default if that printer is granted, else the single granted printer when exactly one is present; otherwise it
+  refuses and names only the granted printers. Non-granted printers never appear in tool output or errors.
 - **Trials**: in a trial replay (`ReplayBroker`), `printer_list` reads the printer list and `print_file` runs every
   check without submitting a job to CUPS, returning a simulated job id and recording the call in the replay trace.
-- **Classes**: `print_file` is an irreversible action (`supervisor/actions.py`): an instance in `SHAFT_ACTION_INSTANCES`
-  is refused.
+- **Classes**: `print_file` is a reversible action (`supervisor/actions.py`): an instance in `SHAFT_ACTION_INSTANCES`
+  prints directly until an over-reach demotes `reversible` to `staged` (refused until restored).

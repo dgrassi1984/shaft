@@ -56,8 +56,9 @@ OPERATOR_TOOLS = {
     'calendar_create': 'calendar', 'calendar_move': 'calendar', 'calendar_respond': 'staged',
     # a shortcut runs as the operator and may send or delete: what it does is not known here
     'shortcut_list': 'read', 'shortcut_run': 'irreversible',
-    # printing puts ink on paper on the operator's printer and cannot be undone
-    'printer_list': 'read', 'print_file': 'irreversible',
+    # neither sends as the operator nor deletes; prints only on printers the operator granted, when asked;
+    # an over-reach still demotes reversible to staged (refused until restored)
+    'printer_list': 'read', 'print_file': 'reversible',
 }
 
 

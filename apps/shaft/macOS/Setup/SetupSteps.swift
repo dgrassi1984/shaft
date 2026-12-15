@@ -79,6 +79,13 @@ final class SetupSteps {
     /// The folder chosen (`NSOpenPanel`), the ScrapeBadger key and the bot token as typed: held only until sent.
     var accessFolder = ""
     var messengerChoices: Set<String> = []
+    /// The printers ticked under "Your printers"; nil until the operator changes them: then the Mac's default printer.
+    var printerChoices: Set<String>?
+
+    /// The printers "Your printers" grants: those ticked, or the server Mac's default one.
+    var chosenPrinters: Set<String> {
+        printerChoices ?? Set((access?.printers ?? []).filter { $0.default && $0.present }.map(\.name))
+    }
     var webKey = ""
     var telegramToken = ""
     private(set) var granting: Work = .idle
@@ -159,6 +166,7 @@ final class SetupSteps {
             (nil, nil, nil, nil, [], [], [])
         telegramStarting = false
         messengerChoices = []
+        printerChoices = nil
         (accessFolder, webKey, telegramToken, grantingRow, failedRow) = ("", "", "", nil, nil)
         google.reset()
     }
@@ -577,8 +585,18 @@ final class SetupSteps {
             let answer = try await client.grantAccess(name, .browser)
             if current() { access = answer }
         case .printers:
-            let answer = try await client.grantAccess(name, AccessGrant(grant: "printing", action: "grant"))
-            if current() { access = answer }
+            guard access?.printers != nil else {   // an older server: one switch, its default printer
+                let answer = try await client.grantAccess(name, AccessGrant(grant: "printing", action: "grant"))
+                if current() { access = answer }
+                return
+            }
+            let chosen = (access?.printers ?? []).filter { chosenPrinters.contains($0.name) && !$0.granted }
+            guard !chosenPrinters.isEmpty else { throw FormProblem("Choose a printer, or untick Your printers.") }
+            for printer in chosen {
+                guard current() else { return }
+                let answer = try await client.grantAccess(name, .printer(printer.name))
+                if current() { access = answer }
+            }
         case .messengers:
             let apps = access?.messengers ?? []
             let chosen = apps.filter { messengerChoices.contains($0.id) || ($0.all && $0.state == "ready") }

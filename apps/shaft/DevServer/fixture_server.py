@@ -102,6 +102,10 @@ GOOGLE_LABELS = [  # sorted, as the server lists them
 GOOGLE_CALENDARS = [{"id": ME, "title": ME, "summary": ME, "primary": True, "access": "owner"},
                     {"id": "team@group.calendar.google.com", "title": "Team", "summary": "Team", "primary": False,
                      "access": "reader"}]
+FIXTURE_PRINTERS = [
+    {"name": "Office_Laser", "default": True, "state": "idle", "description": "Office laser"},
+    {"name": "Photo_Inkjet", "default": False, "state": "idle", "description": "Photo inkjet"},
+]
 
 MESSENGER_NAMES = {"signal": "Signal", "whatsapp": "WhatsApp"}
 CONTACTS_MAILBOX = "https://mailbox.example"
@@ -193,6 +197,7 @@ def setup(base: Path, port: int):
     from supervisor import telegram as telegram_mod    # the real pairing state, on this folder (SUP_DIR above)
     from supervisor import contacts, contacts_messages, contacts_reader, redact
     from supervisor import shortcuts as shortcuts_mod  # never this Mac's Shortcuts (the `shortcuts` CLI)
+    from supervisor import printing as printing_mod    # never this Mac's CUPS printers (`lpstat` / `lp`)
 
     # setup can be called again in the same test process after supervisor imports are cached: move SUP_DIR and every
     # module-level path built from it at import (feedback.FILE = SUP_DIR / "feedback.jsonl"), or a second test file
@@ -725,11 +730,31 @@ def setup(base: Path, port: int):
                 return False, f"no instance named {args[1]!r}"
             core.set_location_enabled(args[1], args[2] == "on")
             return True, f"{args[1]}: location {args[2]}"
-        if verb == "printing" and len(args) == 3 and args[2] in ("on", "off"):   # the real switch, on this folder
-            if args[1] not in names():
-                return False, f"no instance named {args[1]!r}"
-            core.set_printing_enabled(args[1], args[2] == "on")
-            return True, f"{args[1]}: printing {args[2]}"
+        if verb == "printing" and len(args) in (3, 4):   # per-printer allow-list on this folder, never lpstat
+            name, op = args[1], args[2]
+            if name not in names():
+                return False, f"no instance named {name!r}"
+            grants = core.printer_grants(name)
+            if op == "off" and len(args) == 3:
+                core.set_printer_grants(name, [])
+                return True, f"{name}: no printers"
+            if op == "on" and len(args) == 3:
+                default = next((p["name"] for p in FIXTURE_PRINTERS if p.get("default")), None)
+                if default is None:
+                    return False, "no default printer is set on this Mac"
+                updated = core.set_printer_grants(name, [*grants, default])
+                return True, f"{name}: printers {', '.join(updated)}"
+            if op == "allow" and len(args) == 4:
+                what = args[3].strip()
+                valid = [p["name"] for p in FIXTURE_PRINTERS]
+                if what not in valid:
+                    return False, f"printer {what!r} is not on this Mac; printers: {', '.join(valid)}"
+                updated = core.set_printer_grants(name, [*grants, what])
+                return True, f"{name}: printers {', '.join(updated)}"
+            if op == "deny" and len(args) == 4:
+                what = args[3].strip()
+                updated = core.set_printer_grants(name, [g for g in grants if g != what])
+                return True, f"{name}: " + (f"printers {', '.join(updated)}" if updated else "no printers")
         if verb == "tools" and len(args) == 4 and args[2] in ("on", "off"):
             name, tool = args[1], args[3]
             if name not in names():
@@ -969,6 +994,7 @@ def setup(base: Path, port: int):
               mock.patch.object(app_api, "ROUTES", routes),
               mock.patch.object(app_api, "_settings_listing", side_effect=supervisor_settings),
               mock.patch.object(shortcuts_mod, "available", return_value=[]),
+              mock.patch.object(printing_mod, "printers", side_effect=lambda: [dict(p) for p in FIXTURE_PRINTERS]),
               # the pickers' lists (§18.7) and a writable calendar's id: this fixture's, never Google's
               mock.patch.object(mail_mod, "labels",
                                 side_effect=lambda acct: {n: f"Label_{i}" for i, n in enumerate(GOOGLE_LABELS)}),

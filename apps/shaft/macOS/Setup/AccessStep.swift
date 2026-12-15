@@ -51,8 +51,8 @@ struct AccessStepView: View {
                     }
                 }
                 if steps.access?.printing != nil {
-                    row(.printers, detail: "\(name) can print a file of its folder on this Mac's printers when you "
-                        + "ask it to: PDFs, pictures and text.") { EmptyView() }
+                    row(.printers, detail: "\(name) can print a file of its folder on the printers you choose when "
+                        + "you ask it to: PDFs, pictures and text.") { printerRows }
                 }
             }
             group("You") {
@@ -85,6 +85,30 @@ struct AccessStepView: View {
         .onAppear(perform: prepare)
         .sheet(isPresented: $settingUpGoogle) {
             GoogleSetupSheet(setup: setup, session: session, steps: steps) { settingUpGoogle = false }
+        }
+    }
+
+    /// A checkbox per printer of this Mac, its default one ticked until the operator changes them.
+    @ViewBuilder private var printerRows: some View {
+        if let printers = steps.access?.printers {
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                ForEach(printers.filter(\.present)) { printer in
+                    Toggle(printer.default ? "\(printer.title) (default)" : printer.title, isOn: Binding(
+                        get: { printer.granted || steps.chosenPrinters.contains(printer.name) },
+                        set: { on in
+                            var chosen = steps.chosenPrinters
+                            if on { chosen.insert(printer.name) } else { chosen.remove(printer.name) }
+                            steps.printerChoices = chosen
+                        }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .disabled(printer.granted || steps.granting.running)
+                }
+                if printers.isEmpty, steps.access?.printersProblem == nil {
+                    AccessNote("No printers on this Mac: add one in System Settings › Printers & Scanners.")
+                }
+                if let problem = steps.access?.printersProblem { AccessNote("Printers: \(problem)") }
+            }
         }
     }
 
