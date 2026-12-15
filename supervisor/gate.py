@@ -1124,8 +1124,8 @@ def run_tests(instance_root: Path, home: Path, timeout_s: int = GATE_TIMEOUT_S,
         outputs.append(f"== supervisor invariants ({label}) ==\n" + section)
         full.append(f"== supervisor invariants ({label}) ==\n" + sup_full)
         if late is not None:   # the shared part's clock: the supervisor's side, never the change's (#243)
-            baseline.append("the shared supervisor tests have not run on this commit yet (left for after the reply "
-                            "to the operator)" if isinstance(late, SharedDeferred) else
+            baseline.append("no current pass of the shared supervisor tests is recorded on this commit (they are "
+                            "left for after the reply to the operator)" if isinstance(late, SharedDeferred) else
                             f"the shared supervisor tests ran out of time ({late.seconds} s)")
             shared_late = True
             ok = False
