@@ -297,6 +297,7 @@ private struct ArtifactDetail: View {
 
     private func actions(_ title: String) -> some View {
         Menu {
+            ArtifactBrowserButton(instance: artifacts.instance, slug: slug)
             ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
             ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == slug, saver: saver)
             if let page = artifacts.zoomPage(slug) {
@@ -433,6 +434,7 @@ private struct ArtifactPopout: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        ArtifactBrowserButton(instance: artifacts.instance, slug: slug)
                         ArtifactPrintButton(deck: deck, loaded: artifacts.open?.slug == slug)
                         ArtifactPDFButton(deck: deck, loaded: artifacts.open?.slug == slug, saver: saver)
                         ArtifactDownloadButton(slug: slug, artifacts: artifacts, saver: saver)
@@ -710,7 +712,8 @@ struct ArtifactPageView: View {
                                                                   google: googleSupported && !presenting),
                                 saveDeckEdit: { try await artifacts.editDeck(slug: slug, edit: $0) },
                                 deckFile: saveDeckFile, deckFailure: { deckSaver.problem = $0 },
-                                fetchDeckImage: { try await artifacts.deckImage(slug: slug, path: $0) })
+                                fetchDeckImage: { try await artifacts.deckImage(slug: slug, path: $0) },
+                                onDownload: { deckSaver.save($0, name: $1) })
                     .id("\(page.slug)\n\(page.kind)")
             } else if artifacts.error == nil {
                 ProgressView()

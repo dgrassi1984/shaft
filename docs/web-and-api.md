@@ -713,8 +713,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   The instance hears of the deletion with the next operator message or at its next cycle. If a scheduled plugin
   still publishes there, the notice asks the instance to remove that target from its `publishes`.
   The page is the instance's code, so it runs with nothing of the operator's: it is served with its own
-  Content-Security-Policy, `sandbox allow-scripts` (an opaque origin: no cookie, no storage, no access to the page
-  around it) and `default-src 'none'`, so it loads nothing from the network (no fetch, no remote script, image or
+  Content-Security-Policy, `sandbox allow-scripts allow-downloads` (an opaque origin: no cookie, no storage, no
+  access to the page around it; a link of the page's own bytes, `<a download href="data:…">` such as an Excel export,
+  saves a file when clicked) and `default-src 'none'`, so it loads nothing from the network (no fetch, no remote script, image or
   font, no form). It is served only as that frame (`Sec-Fetch-Dest: iframe`, framed by this site alone): opened as a
   tab of its own it is refused, since there it could navigate the tab anywhere; a link it follows opens inside its
   frame. The picker and preview refresh independently. The preview polls every 2 seconds and reloads when the
@@ -737,7 +738,12 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   policy. The Mac app's Open in New Window opens an
   ordinary window per artifact, which enters and leaves full screen from its toolbar button, the green button or
   ⌃⌘F and stays open when it leaves it. The iPhone/iPad app's Pop Out opens a sheet over the app, whose Full Screen
-  opens a full-screen cover. Both have **Download**, which saves the page shown as `<slug>.html`, its policy first. Each is the same sandboxed page made the same way, following the instance's changes as
+  opens a full-screen cover. Both have **Download**, which saves the page shown as `<slug>.html`, its policy first.
+  **Open in Browser** (the panel's ⋯ menu on every app, the Mac window's toolbar, the pop out's ⋯ menu) opens the
+  same artifact in this web UI's Artifacts tab, `/i/<name>/artifacts?a=<slug>` at the paired address, in the default
+  browser, which must itself be paired; a Mac paired at its own loopback (`SHAFT_WEB_LOCAL`) has no web page to open,
+  so it shows no such button. In the apps' web view a link of the page's own bytes (`<a download href="data:…">` or a
+  blob: link) saves too: the app takes the file and asks where to put it, as **Download** does; nothing is fetched. Each is the same sandboxed page made the same way, following the instance's changes as
   the panel does: the page around the frame asks for the screen, the page itself gains nothing. Each chat (Main and
   every thread) remembers, on the device, the artifact its apps' panel last showed: opening that chat again on a Mac
   or a wide iPad opens the panel on it, and on a phone the panel's Artifacts shows it; going back to the list, or

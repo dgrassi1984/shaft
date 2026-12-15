@@ -15,9 +15,9 @@ The page is untrusted code: an instance wrote it, perhaps from what it read on t
 anything of the operator's. `assemble` makes one self-contained document of it — each `<script src="x.js">` and
 `<link rel="stylesheet" href="x.css">` naming a file beside it inlined, data.json inlined as `window.SHAFT_DATA` — and
 puts a Content-Security-Policy first in its <head> that lets it load nothing: no network, no forms, no frames, data:
-and blob: images only. The web UI serves it with the same policy as a header plus `sandbox allow-scripts`, in a
-sandboxed frame: its origin is opaque, so it reaches no cookie, no storage and no page of the web UI. The apps show it
-in a web view with no persistent storage, nothing it may load, one handler that only takes a selection report
+and blob: images only. The web UI serves it with the same policy as a header plus `sandbox allow-scripts
+allow-downloads` (PAGE_SANDBOX: a link of the page's own bytes saves a file), in a sandboxed frame: its origin is
+opaque, so it reaches no cookie, no storage and no page of the web UI. The apps show it in a web view with no persistent storage, nothing it may load, one handler that only takes a selection report
 (SELECTION_JS) and a null origin (the HTML is
 loaded as a string, never from the server's address with the app's bearer). A page that names a file it does not have,
 or anything on the network, is told so in `problems`: a dashboard that silently loses its chart library is a bug.
@@ -56,7 +56,10 @@ POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inl
           "font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; "
           "object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'")
 # The header: `sandbox` (an opaque origin even when opened on its own) and who may frame it, which a <meta> cannot say.
-HEADER_POLICY = f"sandbox allow-scripts; frame-ancestors 'self'; {POLICY}"
+# allow-downloads lets a link of the page's own bytes (`<a download href="data:…">`, an Excel export) save a file when
+# the operator clicks it: what it saves is already in the page, which still loads and sends nothing.
+PAGE_SANDBOX = "allow-scripts allow-downloads"
+HEADER_POLICY = f"sandbox {PAGE_SANDBOX}; frame-ancestors 'self'; {POLICY}"
 # A Markdown page holds no script of the instance's (web_md escapes all it is given), so its links may open a tab: only
 # a tap follows one. The header says it by what is served, so an index.html written meanwhile never gets it.
 TEXT_SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-sandbox"
@@ -100,7 +103,8 @@ _MEDIA = re.compile(r"\bmedia\s*=\s*(?P<q>[\"'])(?P<media>[^\"']*)(?P=q)", re.I)
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
 _ELEMENT_SRC = re.compile(r"<(?:img|audio|video|source|track|iframe|embed|input|object)\b[^>]*?\b(?:src|data)\s*=\s*"
                           r"[\"']?(?P<src>[^\"'\s>]+)", re.I)
-_CSS_URL = re.compile(r"url\(\s*[\"']?(?P<src>[^\"')\s]+)", re.I)
+# url(…) as CSS says it, never the end of a script's name: URL.createObjectURL(new Blob(…)) loads nothing
+_CSS_URL = re.compile(r"(?<![\w$.])url\(\s*[\"']?(?P<src>[^\"')\s]+)", re.I)
 _HREF = re.compile(r"\bhref\s*=\s*(?P<q>[\"']?)(?P<href>[^\"'\s>]+)(?P=q)", re.I)
 _STYLESHEET = re.compile(r"\brel\s*=\s*[\"']?stylesheet\b", re.I)
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title\s*>", re.I | re.S)

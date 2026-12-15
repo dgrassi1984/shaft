@@ -24,6 +24,26 @@ struct ArtifactDownloadButton: View {
     }
 }
 
+/// Open in Browser: the artifact in the web UI's Artifacts tab (`/i/<instance>/artifacts?a=<slug>`), where the
+/// browser runs it in its sandboxed frame and saves the files it offers (an Excel export) as any page's downloads.
+/// The web UI answers on the tailnet only: a Mac paired at its own loopback (SHAFT_WEB_LOCAL) has no page to open,
+/// so the button is not there.
+struct ArtifactBrowserButton: View {
+    let instance: String
+    let slug: String
+    @Environment(InstancesStore.self) private var store
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        if let url = store.client.credential.artifactBrowserURL(instance: instance, slug: slug) {
+            Button { openURL(url) } label: {
+                Label("Open in Browser", systemImage: "safari")
+            }
+            .help("Open in Browser")
+        }
+    }
+}
+
 #if os(iOS)
 struct DocumentPopout: View {
     let path: String
