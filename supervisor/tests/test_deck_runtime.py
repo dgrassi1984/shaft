@@ -20,7 +20,7 @@ class DeckRuntimeTests(unittest.TestCase):
 require({json.dumps(str(RUNTIME))});
 const {{chartTicks, elementPath, childPath, atPath, findElement, resolveAnchor, diffState,
   filterInline, hasInlineText, headingText, chartLayout, projectedState, mergeEdits, pushUndo,
-  conflictDecision, snapAxis}} = globalThis.__shaftDeckTest;
+  conflictDecision, snapAxis, slideSelector}} = globalThis.__shaftDeckTest;
 {body}
 """,
             capture_output=True, text=True, timeout=5,
@@ -121,6 +121,23 @@ assert.equal(model.requested.has(path), false);
   assert.match(document, /Shown words/);
   assert.doesNotMatch(document, /Hidden words/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+    def test_deck_css_type_selector_reaches_the_slide_root(self):
+        self.run_js(r"""
+assert.equal(slideSelector("section"), "section, :where(:scope):is(section)");
+assert.equal(slideSelector(".a, section > p"),
+  ".a, :where(:scope):is(.a), section > p, :where(:scope):is(section > p)");
+assert.equal(slideSelector("section::before"), "section::before, :where(:scope):is(section)::before");
+assert.equal(slideSelector("section::highlight(mark)"),
+  "section::highlight(mark), :where(:scope):is(section)::highlight(mark)");
+assert.equal(slideSelector("section:after"), "section:after, :where(:scope):is(section):after");
+assert.equal(slideSelector(":root"), ":scope");
+assert.equal(slideSelector("html > body"), ":scope");
+assert.equal(slideSelector(':is(a, b), [data-x="a,b"]'),
+  ':is(a, b), :where(:scope):is(:is(a, b)), [data-x="a,b"], :where(:scope):is([data-x="a,b"])');
+assert.equal(slideSelector(String.raw`.a\,b, [data-x=":scope"], :scope > p`),
+  String.raw`.a\,b, :where(:scope):is(.a\,b), [data-x=":scope"], :where(:scope):is([data-x=":scope"]), :scope > p`);
 """)
 
     def test_chart_ticks_include_zero_and_round_outward(self):

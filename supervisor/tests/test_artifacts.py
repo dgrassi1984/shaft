@@ -494,6 +494,18 @@ async function click(href, popout = "", blocked = false) {
         result = subprocess.run([NODE, "-e", script, str(js)], text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_a_deck_has_no_second_whole_artifact_comment_button(self):
+        # The deck bar comments on the current slide; a duplicate Comment under the deck was the bug.
+        d = self.inst / "wisp" / "notes" / "artifacts" / "show"
+        (d / "slides").mkdir(parents=True)
+        (d / "deck.json").write_text(json.dumps({"v": 1, "title": "Show", "size": "16:9", "order": ["one"]}))
+        (d / "slides" / "one.html").write_text('<section id="one"><h2>One</h2></section>')
+        deck = self.req("/fragment/docs/wisp?art=show", cookie=self.cookie).body
+        self.assertIn(b"data-art-comment", deck)
+        self.assertNotIn(b"Comment on the whole artifact", deck)
+        board = self.req("/fragment/docs/wisp?art=board", cookie=self.cookie).body
+        self.assertIn(b"Comment on the whole artifact", board)
+
     def test_the_web_comment_form_target_round_trips_without_an_anchor(self):
         r = self.req("/fragment/docs/wisp?art=board", cookie=self.cookie)
         target = re.search(rb'data-art-comment data-doc="([^"]+)" data-sha="([^"]+)"', r.body)

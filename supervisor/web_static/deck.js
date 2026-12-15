@@ -224,7 +224,8 @@
 
   if (typeof document === "undefined") {
     globalThis.__shaftDeckTest = {chartTicks, elementPath, childPath, atPath, findElement, resolveAnchor, diffState,
-      filterInline, hasInlineText, headingText, chartLayout, projectedState, mergeEdits, pushUndo, conflictDecision, snapAxis};
+      filterInline, hasInlineText, headingText, chartLayout, projectedState, mergeEdits, pushUndo, conflictDecision,
+      snapAxis, slideSelector};
     return;
   }
 
@@ -258,12 +259,49 @@
 
   // CSSOM parses selectors and declarations before we rebuild only rules that can live in the slide.
   function slideSelector(selector) {
-    return selector.replace(/\[(?:[^\]"'\\]|\\.|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\.|:root(?![\w-])|[\w-]+/gi,
+    const mapped = selector.replace(/\[(?:[^\]"'\\]|\\.|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\.|:root(?![\w-])|[\w-]+/gi,
       (token, offset) => {
         if (token.toLowerCase() === ":root" && selector[offset - 1] !== ":") return ":scope";
         if (/^(html|body)$/i.test(token) && (!offset || /[\s,(>+~]/.test(selector[offset - 1]))) return ":scope";
         return token;
       }).replace(/:scope(?:\s*>\s*|\s+):scope\b/g, ":scope");
+    const selectors = [];
+    let start = 0, depth = 0, brackets = 0, scoped = false, pseudoStart = -1;
+    function append(end) {
+      selectors.push(mapped.slice(start, end).trim());
+      if (!scoped) {
+        const base = mapped.slice(start, pseudoStart < 0 ? end : pseudoStart).trim() || "*";
+        const pseudo = pseudoStart < 0 ? "" : mapped.slice(pseudoStart, end).trimEnd();
+        selectors.push(`:where(:scope):is(${base})${pseudo}`);
+      }
+    }
+
+    // Scan CSSOM selector text without treating commas in arguments or attribute values as separators.
+    for (const {0: token, index} of mapped.matchAll(/\\(?:[\da-f]{1,6}\s?|[\s\S])|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|::?[\w\u0080-\uFFFF-]+|[\s\S]/gi)) {
+      if (token === "[") brackets++;
+      if (brackets) {
+        if (!depth && token === "[") pseudoStart = -1;
+        if (token === "]") brackets--;
+        continue;
+      }
+      if (token.toLowerCase() === ":scope") scoped = true;
+      if (!depth) {
+        if (token === ",") {
+          append(index);
+          start = index + 1;
+          scoped = false;
+          pseudoStart = -1;
+        } else if (/^(?:::|:(?:before|after|first-line|first-letter)$)/i.test(token)) {
+          pseudoStart = index;
+        } else if (token !== "(" && /\S/.test(token)) {
+          pseudoStart = -1;
+        }
+      }
+      if (token === "(") depth++;
+      if (token === ")") depth--;
+    }
+    append(mapped.length);
+    return selectors.join(", ");
   }
 
   function deckStyles(source, width, height) {
@@ -320,6 +358,37 @@
     for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
     if (label) el.textContent = label;
     parent.append(el);
+    return el;
+  }
+
+  const ICONS = {
+    "chevron-left":  "M12.5 5 7.5 10l5 5",
+    "chevron-right": "M7.5 5l5 5-5 5",
+    grid:     "M4.2 3h3.1a1.2 1.2 0 0 1 1.2 1.2v3.1a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 7.3V4.2A1.2 1.2 0 0 1 4.2 3Zm8.5 0h3.1A1.2 1.2 0 0 1 17 4.2v3.1a1.2 1.2 0 0 1-1.2 1.2h-3.1a1.2 1.2 0 0 1-1.2-1.2V4.2A1.2 1.2 0 0 1 12.7 3ZM4.2 11.5h3.1a1.2 1.2 0 0 1 1.2 1.2v3.1A1.2 1.2 0 0 1 7.3 17H4.2A1.2 1.2 0 0 1 3 15.8v-3.1a1.2 1.2 0 0 1 1.2-1.2Zm8.5 0h3.1a1.2 1.2 0 0 1 1.2 1.2v3.1a1.2 1.2 0 0 1-1.2 1.2h-3.1a1.2 1.2 0 0 1-1.2-1.2v-3.1a1.2 1.2 0 0 1 1.2-1.2Z",
+    notes:    "M3.5 5h13M3.5 8.5h13M3.5 12h10M3.5 15.5h7",
+    comment:  "M5.2 3.5h9.6a2.2 2.2 0 0 1 2.2 2.2v5.6a2.2 2.2 0 0 1-2.2 2.2H8.2l-3.7 3 .7-3a2.2 2.2 0 0 1-2.2-2.2V5.7a2.2 2.2 0 0 1 2.2-2.2Z",
+    undo:     "M7.2 4.3 4 7.5l3.2 3.2M4 7.5h8a4 4 0 0 1 0 8H7.5",
+    redo:     "M12.8 4.3 16 7.5l-3.2 3.2M16 7.5H8a4 4 0 0 0 0 8h4.5",
+    plus:     "M10 4.5v11M4.5 10h11",
+    export:   "M10 11.5V3M6.8 6.2 10 3l3.2 3.2M7 8.5H6a2 2 0 0 0-2 2V15a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-4.5a2 2 0 0 0-2-2h-1",
+    ellipsis: "M5 9.5a.5.5 0 1 0 0 1 .5.5 0 0 0 0-1Zm5 0a.5.5 0 1 0 0 1 .5.5 0 0 0 0-1Zm5 0a.5.5 0 1 0 0 1 .5.5 0 0 0 0-1Z",
+    play:     "M6.5 4.8 15.5 10l-9 5.2Z",
+  };
+
+  function icon(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    for (const [k, v] of Object.entries({viewBox: "0 0 20 20", fill: "none", stroke: "currentColor",
+      "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round",
+      "aria-hidden": "true", focusable: "false", class: "deck-svg"})) svg.setAttribute(k, v);
+    svgNode(svg, "path", {d: ICONS[name]});
+    return svg;
+  }
+
+  function iconButton(label, glyph, action, className = "", textLabel = "") {
+    const el = button(label, action, textLabel ? className : `deck-icon${className ? ` ${className}` : ""}`, "");
+    el.title = label;
+    el.append(icon(glyph));
+    if (textLabel) el.append(node("span", "deck-label", textLabel));
     return el;
   }
 
@@ -1705,21 +1774,29 @@
     ui.reset.hidden = !presenter;
     ui.present.hidden = !editing;
     ui.notesToggle.hidden = !editing;
-    ui.notesToggle.setAttribute("aria-expanded", String(editing && view.notes));
+    const notesOpen = editing && view.notes;
+    ui.notesToggle.setAttribute("aria-expanded", String(notesOpen));
+    ui.notesToggle.setAttribute("aria-pressed", String(notesOpen));
     ui.all.hidden = presenter;
     ui.more.hidden = presenter;
-    ui.all.textContent = view.mode === "grid" ? words.back : words.all;
-    ui.all.setAttribute("aria-label", ui.all.textContent);
+    const inGrid = view.mode === "grid";
+    const allLabel = inGrid ? words.back : words.all;
+    ui.all.setAttribute("aria-label", allLabel);
+    ui.all.title = allLabel;
+    ui.all.setAttribute("aria-pressed", String(inGrid));
     ui.leave.hidden = !presenter;
     ui.slideComment.hidden = !editing;
     ui.slideComment.disabled = !view.slide;
-    ui.slideComment.setAttribute("aria-label", view.slideTitle ? `${words.slideComment} · ${view.slideTitle}` : words.slideComment);
+    const commentLabel = view.slideTitle ? `${words.slideComment} · ${view.slideTitle}` : words.slideComment;
+    ui.slideComment.setAttribute("aria-label", commentLabel);
+    ui.slideComment.title = commentLabel;
     ui.stage.setAttribute("aria-label", view.slideTitle ? `${words.stage} · ${view.slideTitle}` : words.stage);
     const editingChrome = Boolean(model.can.edit) && (editing || view.mode === "grid");
     ui.title.hidden = !editingChrome;
     if (editor?.el !== ui.title && ui.title.value !== view.title) ui.title.value = view.title;
     ui.controls.hidden = !editingChrome;
-    ui.addSlide.hidden = !editingChrome || Boolean(view.total);
+    ui.addSlide.hidden = !editingChrome;
+    ui.addSlide.disabled = view.total >= 300;
     ui.exports.hidden = !editingChrome;
     ui.history.hidden = !model.can.history || presenter || view.mode === "present";
     ui.more.classList.toggle("has-overflow", editingChrome || !ui.history.hidden);
@@ -2624,7 +2701,7 @@
   function moreMenu() {
     const items = [];
     const narrow = matchMedia("(width < 760px)").matches;
-    if (narrow && !ui.all.hidden) items.push(menuButton(ui.all.textContent, () => ui.all.click()));
+    if (narrow && !ui.all.hidden) items.push(menuButton(ui.all.getAttribute("aria-label") || words.all, () => ui.all.click()));
     if (narrow && !ui.notesToggle.hidden) items.push(menuButton(words.notes, toggleNotes));
     if (!ui.controls.hidden) {
       const add = menuButton("Add slide", () => slideAction(model.slide, "add"));
@@ -2742,24 +2819,25 @@
     ui.overlay.append(ui.handles, ...ui.guides);
     ui.title = field("input", "Deck title");
     ui.title.className = "deck-title";
-    ui.controls = node("div", "deck-edit-controls");
-    ui.undo = button("Undo", () => undo());
-    ui.redo = button("Redo", () => undo(true));
-    ui.undo.dataset.icon = "↶";                    // what stands for the word on a phone (deck.css)
-    ui.slideComment.dataset.icon = "💬";
+    ui.controls = node("div", "deck-group deck-sep deck-edit-controls");
+    ui.undo = iconButton("Undo", "undo", () => undo());
+    ui.redo = iconButton("Redo", "redo", () => undo(true), "deck-wide");
+    ui.addSlide = iconButton("Add slide", "plus", () => slideAction(model.slide, "add"), "deck-medium-overflow");
     ui.status = node("span", "deck-save-status");
     ui.status.setAttribute("role", "status");
     ui.retry = button("Try again", () => { saving.reason = ""; flushSave(); updateSaveUI(); });
-    ui.controls.append(ui.undo, ui.redo);
+    ui.controls.append(ui.undo, ui.redo, ui.addSlide);
     ui.saveLine = node("div", "deck-save-line");
     ui.saveLine.append(ui.status, ui.retry);
     ui.footer.prepend(ui.saveLine);
-    ui.exports = button("Export", () => exportMenu(ui.exports), "deck-wide");
+    ui.exports = iconButton("Export", "export", () => exportMenu(ui.exports), "deck-wide");
     ui.exports.setAttribute("aria-haspopup", "true");
     ui.history = button("History", () => send("history"), "deck-medium-overflow");
-    ui.addSlide = button("Add slide", () => slideAction(null, "add"), "deck-medium-overflow");
-    ui.redo.classList.add("deck-wide");
-    for (const control of [ui.addSlide, ui.title, ui.controls, ui.exports, ui.history]) ui.bar.insertBefore(control, ui.more);
+    ui.history.title = "History";
+    ui.bar.insertBefore(ui.controls, ui.rightGroup);
+    ui.bar.insertBefore(ui.title, ui.rightGroup);
+    ui.rightGroup.insertBefore(ui.history, ui.more);
+    ui.rightGroup.insertBefore(ui.exports, ui.more);
     ui.notesEdit = field("textarea", "Speaker notes");
     ui.notesSection.insertBefore(ui.notesEdit, ui.presentNotes);
     ui.menu = node("div", "deck-menu");
@@ -2818,18 +2896,28 @@
     ui.bar = node("nav", "deck-bar");
     ui.footer.append(ui.bar);
     ui.bar.setAttribute("aria-label", words.stage);
-    ui.previous = button(words.previous, () => step(-1), "deck-arrow", "←");
-    ui.next = button(words.next, () => step(1), "deck-arrow", "→");
+    ui.previous = iconButton(words.previous, "chevron-left", () => step(-1));
+    ui.next = iconButton(words.next, "chevron-right", () => step(1));
     ui.count = node("span", "deck-count");
-    ui.all = button(words.all, () => setMode(model.mode === "grid" ? "edit" : "grid"), "deck-wide");
-    ui.notesToggle = button(words.notes, toggleNotes, "deck-wide");
+    ui.all = iconButton(words.all, "grid", () => setMode(model.mode === "grid" ? "edit" : "grid"));
+    ui.all.setAttribute("aria-pressed", "false");
+    ui.notesToggle = iconButton(words.notes, "notes", toggleNotes);
     ui.notesToggle.setAttribute("aria-controls", "shaft-deck-notes");
-    ui.present = button(words.present, () => askPresent(false), "deck-primary");
-    ui.more = button("More", moreMenu, "deck-more");
+    ui.notesToggle.setAttribute("aria-pressed", "false");
+    ui.slideComment = iconButton(words.slideComment, "comment", () => askComment(true));
+    ui.present = iconButton(words.present, "play", () => askPresent(false), "deck-primary", words.present);
+    ui.more = iconButton("More", "ellipsis", moreMenu, "deck-more");
     ui.more.setAttribute("aria-haspopup", "true");
-    ui.slideComment = button(words.slideComment, () => askComment(true), "", words.comment);
     ui.leave = button(words.leave, leavePresent);
-    ui.bar.append(ui.previous, ui.next, ui.count, ui.all, ui.notesToggle, ui.slideComment, ui.more, ui.present, ui.leave);
+    ui.navGroup = node("div", "deck-group deck-nav");
+    ui.navGroup.append(ui.previous, ui.count, ui.next);
+    ui.viewGroup = node("div", "deck-group deck-sep deck-view deck-wide");
+    ui.viewGroup.append(ui.all, ui.notesToggle);
+    ui.collabGroup = node("div", "deck-group deck-sep deck-collab");
+    ui.collabGroup.append(ui.slideComment);
+    ui.rightGroup = node("div", "deck-group deck-right");
+    ui.rightGroup.append(ui.more, ui.present, ui.leave);
+    ui.bar.append(ui.navGroup, ui.viewGroup, ui.collabGroup, ui.rightGroup);
     ui.side = node("aside", "deck-side");
     ui.upNext = node("div", "deck-next");
     ui.upNext.append(node("h2", "", words.nextSlide));

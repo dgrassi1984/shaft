@@ -536,7 +536,7 @@ struct ArtifactComments: View {
                             .compactPrimary()
                             .disabled(artifacts.open?.slug != slug)
                             .accessibilityHint("Comments on “\(selection.exact.prefix(80))”")
-                    } else {
+                    } else if deck?.position == nil {      // a deck comments on its slide from its own bar
                         Button("Comment") { composing = CommentDraft(artifact: ()) }
                             .compactPrimary()
                             .disabled(artifacts.open?.slug != slug)
