@@ -60,6 +60,8 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
 
     /// The confirmations given so far (a dev run's driver reads them: `cowork state`).
     private(set) var cues: [CoworkCue] = []
+    /// The replies it began to say, by id (a silent dev run says nothing, but the driver sees that it would have).
+    private(set) var spoken: [String] = []
 
     func playDone(onFinish: @escaping @MainActor () -> Void) {
         guard !silent, let sound = NSSound(named: "Tink")?.copy() as? NSSound else { onFinish(); return }
@@ -85,6 +87,7 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
 
     func speak(id: String, body: String, voice: String?, language: VoiceLanguage, client: APIClient,
                waitToPlay: @escaping @MainActor () async -> Bool, onFinish: @escaping @MainActor (Bool) -> Void) {
+        spoken.append(id)
         guard !silent else { onFinish(false); return }
         synth.coworkPlaybackGate = waitToPlay
         player.toggle(id: id, markdown: body, voiceIdentifier: voice, language: language, client: client)
