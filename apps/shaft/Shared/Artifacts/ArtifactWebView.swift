@@ -17,8 +17,10 @@ struct ArtifactWebView {
     let rules: WKContentRuleList
     /// The operator confirms links reported by the artifact before the app opens them.
     let openLink: (URL) -> Void
-    /// The supervisor's selection script reports the selected text and its context for an HTML page.
-    var onSelection: ((CommentAnchor?) -> Void)? = nil
+    /// The supervisor's selection script reports the selected text, its context and where it ends for an HTML page.
+    var onSelection: ((PageSelection?) -> Void)? = nil
+    /// 💬 Comment in the selection's own menu (iOS: CommentMenuWebView); the Mac floats it beside the selection instead.
+    var onComment: (() -> Void)? = nil
     /// The page's zoom (ArtifactZoom); a deck fits its slides to the window and ignores it.
     var zoom: CGFloat = 1
 
@@ -87,7 +89,7 @@ struct ArtifactWebView {
         let view: WKWebView
         #if os(iOS)
         if page.kind == "deck" && captureKeys { view = DeckKeyboardWebView(frame: .zero, configuration: configuration) }
-        else { view = WKWebView(frame: .zero, configuration: configuration) }
+        else { view = CommentMenuWebView(frame: .zero, configuration: configuration) }
         #else
         view = WKWebView(frame: .zero, configuration: configuration)
         if page.kind == "deck" && captureKeys { coordinator.captureDeckKeys(in: view) }
@@ -108,7 +110,7 @@ struct ArtifactWebView {
         private var loadedPageKey: String?
         private var awaitingInitialLoad = false
         private let openLink: (URL) -> Void
-        var onSelection: ((CommentAnchor?) -> Void)?
+        var onSelection: ((PageSelection?) -> Void)?
         private var deckEnabled = false
         private var ready = false
         private var messages: [Outgoing] = []
@@ -153,12 +155,13 @@ struct ArtifactWebView {
             var didSend: (() -> Void)? = nil
         }
 
-        init(openLink: @escaping (URL) -> Void, onSelection: ((CommentAnchor?) -> Void)?) {
+        init(openLink: @escaping (URL) -> Void, onSelection: ((PageSelection?) -> Void)?) {
             self.openLink = openLink
             self.onSelection = onSelection
         }
 
-        /// The page's selection report: `{shaft: "selection", exact, prefix, suffix}`, checked for shape and size.
+        /// The page's selection report: `{shaft: "selection", exact, prefix, suffix, rect}`, checked for shape and size;
+        /// `rect` (where the selection ends) is optional, as an older supervisor's script sends none.
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame else { return }
             if deckEnabled, message.name == ArtifactWebView.deckHandler, let deck = DeckMessage(message.body),
@@ -173,13 +176,19 @@ struct ArtifactWebView {
                   exact.unicodeScalars.count <= 2000, prefix.unicodeScalars.count <= 32,
                   suffix.unicodeScalars.count <= 32 else { return }
             let text = exact.trimmingCharacters(in: .whitespacesAndNewlines)
-            onSelection?(text.isEmpty ? nil : CommentAnchor(exact: text, prefix: prefix, suffix: suffix, start: 0))
+            guard !text.isEmpty else { onSelection?(nil); return }
+            let end = PageSelection.end(PageSelection.numbers(body["rect"]), zoom: message.webView?.pageZoom ?? 1)
+            onSelection?(PageSelection(anchor: CommentAnchor(exact: text, prefix: prefix, suffix: suffix, start: 0),
+                                       end: end))
         }
 
         fileprivate func update(_ host: ArtifactWebView, in view: WKWebView) {
             self.host = host
             let page = host.page
             onSelection = host.onSelection
+            #if os(iOS)
+            (view as? CommentMenuWebView)?.comment = page.kind == "deck" ? nil : host.onComment
+            #endif
             onDeckMessage = host.onDeckMessage
             fetchDeckImage = host.fetchDeckImage
             deckEnabled = page.kind == "deck"

@@ -610,13 +610,27 @@ test('the bridge receives modes and annotations and posts decisions, selections 
     window.getSelection().setBaseAndExtent(word, 0, word, 4);
     window.document.dispatchEvent(new window.Event('selectionchange'));
     await new Promise(resolve => setTimeout(resolve, 30));
-    assert.deepEqual(messages.at(-1), {
-      type: 'selection', anchor: { exact: 'café', prefix: 'Before ', suffix: ' after.' },
+    const selected = messages.at(-1);
+    assert.deepEqual({ ...selected, rect: undefined }, {
+      type: 'selection', anchor: { exact: 'café', prefix: 'Before ', suffix: ' after.' }, rect: undefined,
     });
+    // where the selection ends, for the apps' floating 💬 Comment: four numbers (jsdom lays nothing out: zeros)
+    assert.equal(selected.rect.length, 4);
+    assert.ok(selected.rect.every(Number.isFinite));
+    // a scroll moves it on screen: told again while there is a selection
+    const told = messages.length;
+    window.dispatchEvent(new window.Event('scroll'));
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(messages.length, told + 1);
+    assert.deepEqual(messages.at(-1).anchor, selected.anchor);
     window.getSelection().collapse(word, 4);
     window.document.dispatchEvent(new window.Event('selectionchange'));
     await new Promise(resolve => setTimeout(resolve, 30));
-    assert.deepEqual(messages.at(-1), { type: 'selection', anchor: null });
+    assert.deepEqual(messages.at(-1), { type: 'selection', anchor: null, rect: null });
+    const cleared = messages.length;
+    window.dispatchEvent(new window.Event('scroll'));
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(messages.length, cleared);                 // nothing selected: a scroll says nothing
     bridge.setMode('suggest');
     assert.equal(editor.getAttribute('contenteditable'), 'true');
     bridge.suggestions();
