@@ -1984,7 +1984,7 @@ language, an unavailable voice, or a voice another instance holds.
 | Method | Route under `/app/v1` | Request (JSON) | Success |
 |---|---|---|---|
 | GET | `/voices/<n>` | | 200, the voices object below |
-| POST | `/voices/<n>` | `{"language", "identifier"}`: pick that voice (`by: "operator"`); or `{"language", "clear": true}`: no voice for that language | 200, the voices object |
+| POST | `/voices/<n>` | `{"language", "identifier"}`: pick that voice (`by: "operator"`); `{"language", "clear": true}`: no voice for that language; or `{"speed": number}`: playback speed (`0.5`–`2.0`, default `1.0`) | 200, the voices object |
 | POST | `/voices/<n>/proposals/<id>` | `{"accept": bool, "reason": str}` (`reason` optional): the instance is told either way, with the reason on a rejection | 200, the voices object |
 | POST | `/voices/report` | `{"platform": "ios" or "macos", "voices": [{identifier, name, language, quality}]}`: the device's installed voices (`AVSpeechSynthesisVoice.speechVoices()`), replacing that platform's list | 200, `{"available": …}` |
 | POST | `/chat/<n>/voice/warm` | Optional `cid` (§6.2) | 200 or 202, preparation status |
@@ -2000,6 +2000,7 @@ The voices object:
 | `voices` | object | `{"en": voice or null, "it": voice or null}`. A voice: `{identifier, name, by, ts}`, `by` `"operator"` or `"instance"` (a proposal accepted), `ts` a timestamp |
 | `proposals` | list | the instance's proposals: `{id, language, identifier, name, why, ts, state}`, `state` `"open"` until decided |
 | `available` | object | `{platform: [voice]}`: device reports and available server voices, `{identifier, name, language, quality}` (`language` BCP-47, `quality` `"default"`, `"enhanced"` or `"premium"`) |
+| `speed` | number | how fast this instance speaks on every device (voice mode, CarPlay, read aloud, Co-work, the watch), 0.5–2.0, default 1.0: in a server voice, in a chosen device voice and in the device voice standing in alike |
 
 SHAFT adds available server voices under `"server"`. Only SHAFT can supply this platform and its identifiers.
 Pocket voices have identifiers `server:pocket:<voice>`, locale `it-IT`, and names such as

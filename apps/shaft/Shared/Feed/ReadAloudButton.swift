@@ -70,7 +70,7 @@ final class ReadAloudRequests {
         requested = nil
         guard !screen.showVoice, voiceOwners.isEmpty else { owner = nil; return }
         ReadAloudPlayer.shared.toggle(id: id, markdown: source, voiceIdentifier: identifier, language: language,
-                                      client: client)
+                                      speed: client.cachedSpeed(screen.instance), client: client)
     }
 
     func stop(owner screen: ChatScreenModel? = nil) {

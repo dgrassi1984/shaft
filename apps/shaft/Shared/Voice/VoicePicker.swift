@@ -105,7 +105,7 @@ struct VoicePicker: View {
                 }
                 Spacer()
                 Button {
-                    preview.toggle(voice, language: language, client: client)
+                    preview.toggle(voice, language: language, speed: client.cachedSpeed(instance), client: client)
                 } label: {
                     Text(previewing ? "Stop preview" : "Preview").quietHitArea()
                 }
@@ -163,13 +163,14 @@ private final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
         synthesizer.delegate = self
     }
 
-    func toggle(_ voice: VoicesResponse.AvailableVoice, language: VoiceLanguage, client: APIClient) {
+    func toggle(_ voice: VoicesResponse.AvailableVoice, language: VoiceLanguage, speed: Double, client: APIClient) {
         let stopping = identifier == voice.identifier
         stop()
         guard !stopping else { return }
         let sample = language == .en ? "Hello. This is the voice I will use." : "Ciao. Questa è la voce che userò."
         if let server = ServerSpeech(client: client, voice: voice.identifier) {
             identifier = voice.identifier
+            serverSynth.speed = speed
             serverSynth.speak([sample], server: server, voice: nil, onProgress: {}, onFinish: { [weak self] in
                 guard let self, self.identifier == voice.identifier else { return }
                 self.identifier = nil
@@ -180,6 +181,7 @@ private final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
         guard let installedVoice = AVSpeechSynthesisVoice(identifier: voice.identifier) else { return }
         let utterance = AVSpeechUtterance(string: sample)
         utterance.voice = installedVoice
+        utterance.rate = VoiceSpeed.utteranceRate(speed)
         identifier = voice.identifier
         synthesizer.speak(utterance)
     }

@@ -16,7 +16,7 @@ protocol CoworkSystem: AnyObject {
     /// Listening for this request is over without a send (it was dropped, let go empty, or paused): the
     /// "listening" confirmation goes at once (Daniele, 2026-12-14: "it must disappear as soon as it stops listening").
     func endListening()
-    func speak(id: String, body: String, voice: String?, language: VoiceLanguage, client: APIClient,
+    func speak(id: String, body: String, voice: String?, speed: Double, language: VoiceLanguage, client: APIClient,
                waitToPlay: @escaping @MainActor () async -> Bool, onFinish: @escaping @MainActor (Bool) -> Void)
     func stopOutput()
     func notify(id: String, target: ChatTarget, line: String)
@@ -924,6 +924,7 @@ final class CoworkSession {
             playing = true
             system.speak(id: next.id, body: next.body,
                          voice: client.cachedVoice(next.target.instance, language: next.language)?.identifier,
+                         speed: client.cachedSpeed(next.target.instance),
                          language: next.language, client: client, waitToPlay: { [weak self] in
                 await self?.waitToSpeak(next) == true
             }) { [weak self] spoken in

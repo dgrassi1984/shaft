@@ -92,6 +92,7 @@ public final class VoiceSession {
         // Not waited for, and a failure (an older server) costs only the time it would have saved.
         Task { [client, instance, cid] in try? await client.warmVoice(instance, cid: cid) }
         let voice = await client.voiceForSession(instance, language: language)
+        graph?.speechRate = client.cachedSpeed(instance)       // the answer just fetched, else the last one saved
         let selection = await speech.prepareVoice(identifier: voice?.identifier, name: voice?.name, language: language)
         voiceSubstitution = selection.message
         let post = post

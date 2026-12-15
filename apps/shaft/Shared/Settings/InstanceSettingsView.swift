@@ -1487,6 +1487,7 @@ private struct VoiceSettingsSection: View {
                 ForEach(VoiceLanguage.allCases, id: \.self) { language in
                     languageRow(language, voices: voices)
                 }
+                if voices.speed != nil { speedRow(voices) }      // a server older than the setting sends none
                 ForEach(voices.proposals.filter { $0.state == "open" }, id: \.id) { proposal in
                     proposalRow(proposal)
                 }
@@ -1521,6 +1522,30 @@ private struct VoiceSettingsSection: View {
             }
             .buttonStyle(.borderless)
             errorRow(language.rawValue)
+        }
+    }
+
+    /// How fast the instance speaks, on every device and in every voice (§17).
+    private func speedRow(_ voices: VoicesResponse) -> some View {
+        let speed = VoiceSpeed.clamped(voices.speed)
+        return VStack(alignment: .leading, spacing: Design.Space.s4) {
+            Picker("Speaking speed", selection: Binding(get: { speed }, set: { setSpeed($0) })) {
+                if !VoiceSpeed.steps.contains(speed) { Text(VoiceSpeed.label(speed)).tag(speed) }
+                ForEach(VoiceSpeed.steps, id: \.self) { Text(VoiceSpeed.label($0)).tag($0) }
+            }
+            Text("On every device, in the server's voice and in the system voice alike.")
+                .font(.footnote).foregroundStyle(Color.textSecondary)
+            errorRow("speed")
+        }
+    }
+
+    private func setSpeed(_ speed: Double) {
+        model.pending = "speed"
+        model.rowErrors["speed"] = nil
+        Task {
+            defer { model.pending = nil }
+            do { model.voices = try await client.setVoiceSpeed(store.instance, speed: speed) }
+            catch { model.rowErrors["speed"] = APIError.from(error)?.message }
         }
     }
 

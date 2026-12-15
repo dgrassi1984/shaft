@@ -78,6 +78,13 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     let speechPlayer = AVAudioPlayerNode()
     let workingPlayer = AVAudioPlayerNode()
     let earconPlayer = AVAudioPlayerNode()
+    /// Between the speech player and the mixer: the instance's speech speed (§17) for every voice that plays here,
+    /// the server's and this device's alike, with the pitch kept. Bypassed at normal speed.
+    let speechSpeed: AVAudioUnitTimePitch = {
+        let unit = AVAudioUnitTimePitch()
+        unit.bypass = true
+        return unit
+    }()
 
     private let lock = NSLock()
     private var built = false
@@ -133,6 +140,18 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
+    /// How fast speech plays (§17): 1 is normal, kept within `VoiceSpeed.range`. Takes effect at once, even mid-sentence.
+    public var speechRate: Double {
+        get { lock.withLock { speechSpeed.bypass ? VoiceSpeed.normal : Double(speechSpeed.rate) } }
+        set {
+            let speed = VoiceSpeed.clamped(newValue)
+            lock.withLock {
+                speechSpeed.rate = Float(speed)
+                speechSpeed.bypass = speed == VoiceSpeed.normal
+            }
+        }
+    }
+
     /// Whether the engine runs now.
     public var isRunning: Bool { lock.withLock { running && engine.isRunning } }
 
@@ -166,8 +185,11 @@ public final class VoiceAudioGraph: @unchecked Sendable {
                         throw VoiceAudioError.engineFailed("voice processing: \(error.localizedDescription)")
                     }
                 }
-                for player in [speechPlayer, workingPlayer, earconPlayer] {
-                    engine.attach(player)
+                for player in [speechPlayer, workingPlayer, earconPlayer] { engine.attach(player) }
+                engine.attach(speechSpeed)
+                engine.connect(speechPlayer, to: speechSpeed, format: Self.playerFormat)
+                engine.connect(speechSpeed, to: engine.mainMixerNode, format: Self.playerFormat)
+                for player in [workingPlayer, earconPlayer] {
                     engine.connect(player, to: engine.mainMixerNode, format: Self.playerFormat)
                 }
                 built = true

@@ -21,6 +21,8 @@ public enum ReadAloudLanguage {
 /// speech starts and again as each word is spoken: the player's sign that the reading is really going on.
 @MainActor
 public protocol ReadAloudSynth: AnyObject {
+    /// How fast the next reading goes (§17), 1 normal: in a voice of this device and in one of the server's alike.
+    var speed: Double { get set }
     func speak(_ utterances: [String], voice: AVSpeechSynthesisVoice?,
                onProgress: @escaping @MainActor () -> Void,
                onFinish: @escaping @MainActor () -> Void)
@@ -56,6 +58,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
 
     private let synthesizer = AVSpeechSynthesizer()
     private var pending: [AVSpeechUtterance] = []
+    public var speed: Double = VoiceSpeed.normal
     /// A reading in a voice of the server's: what plays it, and how many utterances it has left.
     private var output: EngineSpeechOutput?
     private var graph: VoiceAudioGraph?
@@ -136,6 +139,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         let batch = utterances.map { text in
             let utterance = AVSpeechUtterance(string: text)
             utterance.voice = voice
+            utterance.rate = VoiceSpeed.utteranceRate(speed)
             return utterance
         }
         pending = batch
@@ -173,6 +177,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         self.onFinish = onFinish
         guard !utterances.isEmpty else { finish(); return }
         let graph = VoiceAudioGraph(playbackOnly: true)
+        graph.speechRate = speed                       // the stand-in plays through the same graph: no utterance rate there
         // With no voice of this device to stand in, longer still: an engine not used for a while takes a while to load.
         let output = EngineSpeechOutput(graph: graph, server: server, standIn: voice,
                                         patience: voice == nil ? 45 : ServerSpeech.patience)
@@ -442,10 +447,11 @@ public final class ReadAloudPlayer {
     /// or the system voice for `language`. The caller passes the instance's voice mode settings so messages
     /// are read in the same voice, and the `client` a voice of the server's is asked through.
     public func toggle(id: String, markdown: String, voiceIdentifier: String?, language: VoiceLanguage,
-                       client: APIClient? = nil) {
+                       speed: Double = VoiceSpeed.normal, client: APIClient? = nil) {
         let wasPlaying = playing == id
         stop()
         guard !wasPlaying else { return }
+        synth.speed = VoiceSpeed.clamped(speed)
         var chunker = SpeechChunker(language: language)
         let utterances = chunker.feed(markdown) + chunker.finish()
         guard !utterances.isEmpty else { return }

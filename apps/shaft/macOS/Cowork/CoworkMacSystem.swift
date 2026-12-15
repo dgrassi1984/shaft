@@ -85,12 +85,12 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
         finish?()
     }
 
-    func speak(id: String, body: String, voice: String?, language: VoiceLanguage, client: APIClient,
+    func speak(id: String, body: String, voice: String?, speed: Double, language: VoiceLanguage, client: APIClient,
                waitToPlay: @escaping @MainActor () async -> Bool, onFinish: @escaping @MainActor (Bool) -> Void) {
         spoken.append(id)
         guard !silent else { onFinish(false); return }
         synth.coworkPlaybackGate = waitToPlay
-        player.toggle(id: id, markdown: body, voiceIdentifier: voice, language: language, client: client)
+        player.toggle(id: id, markdown: body, voiceIdentifier: voice, language: language, speed: speed, client: client)
         if player.playing == nil { onFinish(false); return }
         withObservationTracking {
             _ = player.playing

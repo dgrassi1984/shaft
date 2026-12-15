@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -12,6 +13,9 @@ from pathlib import Path
 from . import core, speech
 
 LANGUAGES = ("en", "it")
+MIN_SPEED = 0.5
+MAX_SPEED = 2.0
+DEFAULT_SPEED = 1.0
 
 
 class Refused(ValueError):
@@ -24,9 +28,11 @@ def _now():
 
 def _read():
     try:
-        return json.loads((core.SUP_DIR / "voices.json").read_text())
+        data = json.loads((core.SUP_DIR / "voices.json").read_text())
     except FileNotFoundError:
-        return {"platforms": {}, "assignments": {}, "proposals": {}}
+        return {"platforms": {}, "assignments": {}, "proposals": {}, "speeds": {}}
+    data.setdefault("speeds", {})
+    return data
 
 
 def _save(data):
@@ -128,6 +134,27 @@ def clear(name: str, language: str) -> None:
         data = _read()
         data["assignments"].get(name, {}).pop(language, None)
         _save(data)
+
+
+def speed(name: str) -> float:
+    return float(_read().get("speeds", {}).get(name, DEFAULT_SPEED))
+
+
+def set_speed(name: str, value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise Refused(f"speed must be a number between {MIN_SPEED} and {MAX_SPEED}")
+    if not MIN_SPEED <= value <= MAX_SPEED:
+        raise Refused(f"speed {value} is outside {MIN_SPEED}..{MAX_SPEED}")
+    rounded = round(float(value), 2)
+    with core.config_lock(core.SUP_DIR / "voices.json"):
+        data = _read()
+        speeds = data.setdefault("speeds", {})
+        if rounded == DEFAULT_SPEED:
+            speeds.pop(name, None)
+        else:
+            speeds[name] = rounded
+        _save(data)
+    return rounded
 
 
 def _proposal(data, name, language, identifier, why):

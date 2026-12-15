@@ -201,6 +201,14 @@ extension APIClient {
                                     for: instance, asked: asked)
     }
 
+    /// How fast the instance speaks on every device (§17), 0.5…2.
+    public func setVoiceSpeed(_ instance: String, speed: Double) async throws -> VoicesResponse {
+        let asked = knownVoices.ask()
+        return knownVoices.remember(try await voiceCall("POST", "/app/v1/voices/\(instance)",
+                                                        body: VoiceSpeedChoice(speed: VoiceSpeed.clamped(speed))),
+                                    for: instance, asked: asked)
+    }
+
     /// Accept or reject the instance's proposal `id`; the instance is told either way, with `reason` on a rejection.
     public func decideVoiceProposal(_ instance: String, id: String, accept: Bool,
                                     reason: String? = nil) async throws -> VoicesResponse {
@@ -219,6 +227,12 @@ extension APIClient {
     public func cachedVoice(_ instance: String, language: VoiceLanguage) -> VoicesResponse.Voice? {
         if let known = knownVoices(instance) { return known.voices[language.rawValue] ?? nil }
         return knownVoices.savedAssignments(for: instance)?[language.rawValue] ?? nil
+    }
+
+    /// The instance's speech speed from the last answer, else the one saved on this device, else normal.
+    public func cachedSpeed(_ instance: String) -> Double {
+        if let known = knownVoices(instance), let speed = known.speed { return VoiceSpeed.clamped(speed) }
+        return VoiceSpeed.clamped(knownVoices.savedSpeed(for: instance))
     }
 
     /// Fetch the instance's voices, or return nil on failure or timeout.
@@ -281,6 +295,10 @@ extension APIClient {
             try container.encodeIfPresent(identifier, forKey: .identifier)
             try container.encodeIfPresent(clear, forKey: .clear)
         }
+    }
+
+    private struct VoiceSpeedChoice: Encodable {
+        var speed: Double
     }
 
     /// `{accept, reason}`; `reason` left out when there is none (the server wants a string or nothing).
@@ -416,8 +434,19 @@ final class KnownVoices: @unchecked Sendable {
                defaults.data(forKey: key) != data {
                 defaults.set(data, forKey: key)
             }
+            if let key = speedKey(for: instance), let speed = answer.speed, defaults.object(forKey: key) as? Double != speed {
+                defaults.set(speed, forKey: key)
+            }
         }
         return answer
+    }
+
+    func savedSpeed(for instance: String) -> Double? {
+        speedKey(for: instance).flatMap { defaults.object(forKey: $0) as? Double }
+    }
+
+    private func speedKey(for instance: String) -> String? {
+        server.map { "voice.speed.\(LocalFiles.serverOrigin($0))/\(instance)" }
     }
 
     func savedAssignments(for instance: String) -> [String: VoicesResponse.Voice?]? {

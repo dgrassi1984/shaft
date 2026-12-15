@@ -111,8 +111,10 @@ public enum WatchTurn {
         var chunker = SpeechChunker(language: language)
         let spoken = chunker.feed(text) + chunker.finish()
         let voice = await voiceIdentifier(for: instance, language: language, client: client)
+        let speed = client.cachedSpeed(instance)          // the lookup above refreshed it, else the last one saved
         return WatchReplyPayload(instance: instance, mid: mid, text: text, spoken: spoken,
-                                 language: language.bcp47, voice: voice, failure: failure)
+                                 language: language.bcp47, voice: voice,
+                                 speed: speed == VoiceSpeed.normal ? nil : speed, failure: failure)
     }
 
     /// The instance's voice for `language` (§17), or nil when it has none, the lookup fails or takes too long: the

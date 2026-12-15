@@ -188,6 +188,29 @@ class VoicesTest(unittest.TestCase):
         self.assertFalse(refused["ok"])
         self.assertIn("missing", refused["error"])
 
+    def test_speed_defaults_persists_clears_and_refuses_bad_values(self):
+        """Guard against missing defaults, unrounded or stale speed entries, bad values, and legacy files."""
+        self.assertEqual(voices.speed("example"), 1.0)
+        self.assertEqual(voices.set_speed("example", 1.5), 1.5)
+        self.assertEqual(voices.speed("example"), 1.5)
+        stored = json.loads((self.sup / "voices.json").read_text())
+        self.assertEqual(stored["speeds"], {"example": 1.5})
+        self.assertEqual(voices.set_speed("example", 1.256), 1.26)
+        self.assertEqual(voices.speed("example"), 1.26)
+        self.assertEqual(voices.set_speed("example", 1.0), 1.0)
+        self.assertEqual(voices.speed("example"), 1.0)
+        stored = json.loads((self.sup / "voices.json").read_text())
+        self.assertNotIn("example", stored["speeds"])
+        for bad in (0.4, 2.1, True, False, "1.5", float("nan"), float("inf"), float("-inf")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(voices.Refused, r"0\.5.*2\.0"):
+                voices.set_speed("example", bad)
+        # Old voices.json without a "speeds" key still reads and updates cleanly.
+        legacy = {k: v for k, v in stored.items() if k != "speeds"}
+        (self.sup / "voices.json").write_text(json.dumps(legacy))
+        self.assertEqual(voices.speed("example"), 1.0)
+        self.assertEqual(voices.set_speed("example", 1.25), 1.25)
+        self.assertEqual(voices.speed("example"), 1.25)
+
 
 if __name__ == "__main__":
     unittest.main()

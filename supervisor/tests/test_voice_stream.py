@@ -611,6 +611,25 @@ class VoicesTest(AppTest):
         stub.decide = record("decide", {}, refuse=lambda n, pid, accept, reason: pid == "vp-gone" and "no open proposal vp-gone")
         stub.report = record("report", refuse=lambda platform, voices: any(v["identifier"] == "bad" for v in voices)
                              and "bad is not a voice")
+        speeds = {}
+
+        def stub_speed(n):
+            self.calls.append(("speed", n))
+            return speeds.get(n, 1.0)
+
+        def stub_set_speed(n, value):
+            self.calls.append(("set_speed", n, value))
+            if not 0.5 <= value <= 2.0:
+                raise Refused(f"speed {value} is outside 0.5..2.0")
+            rounded = round(float(value), 2)
+            if rounded == 1.0:
+                speeds.pop(n, None)
+            else:
+                speeds[n] = rounded
+            return rounded
+
+        stub.speed = stub_speed
+        stub.set_speed = stub_set_speed
         for p in (mock.patch.dict(sys.modules, {"supervisor.voices": stub}),
                   mock.patch.object(supervisor, "voices", stub, create=True)):
             p.start()
@@ -623,7 +642,20 @@ class VoicesTest(AppTest):
         self.assertIsNone(got["voices"]["it"])
         self.assertEqual(got["proposals"][0]["id"], "vp-1")
         self.assertEqual(got["available"]["ios"][0]["identifier"], "it-voice")
+        self.assertEqual(got["speed"], 1.0)
         self.error(self.api("/app/v1/voices/ghost"), 404, "not_found")
+
+    def test_speed_get_set_and_refused(self):
+        """The bug: playback speed could not be read or updated through /voices/<n>, or out-of-range speeds answered 500."""
+        self.assertEqual(self.get("/app/v1/voices/wisp")["speed"], 1.0)
+        got = self.get("/app/v1/voices/wisp", method="POST", data={"speed": 1.5})
+        self.assertEqual(got["speed"], 1.5)
+        self.assertIn(("set_speed", "wisp", 1.5), self.calls)
+        err = self.error(self.api("/app/v1/voices/wisp", "POST", {"speed": 3}), 409, "refused")
+        self.assertIn("0.5", err["message"])
+        for bad in ({"speed": "1.5"}, {"speed": True}, {"speed": 1.5, "language": "en"}):
+            with self.subTest(bad=bad):
+                self.error(self.api("/app/v1/voices/wisp", "POST", bad), 400, "bad_request")
 
     def test_assign_clear_and_refused_by_name(self):
         """The bug: a voice another instance holds was taken silently, or its refusal reached the app as a 500."""

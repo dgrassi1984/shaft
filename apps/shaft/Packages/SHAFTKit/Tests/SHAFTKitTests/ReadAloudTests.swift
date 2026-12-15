@@ -14,6 +14,7 @@ private final class FakeReadAloudSynth: ReadAloudSynth {
     var clipCompletions: [@MainActor (Bool) -> Void] = []
     var startsImmediately = false
     var stops = 0
+    var speed: Double = 1
 
     func speak(_ utterances: [String], voice: AVSpeechSynthesisVoice?,
                onProgress: @escaping @MainActor () -> Void,

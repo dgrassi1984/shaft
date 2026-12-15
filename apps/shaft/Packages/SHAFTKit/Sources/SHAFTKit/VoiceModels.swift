@@ -54,6 +54,8 @@ public struct VoicesResponse: Codable, Sendable, Equatable {
     public var voices: [String: Voice?]
     public var proposals: [Proposal]
     public var available: [String: [AvailableVoice]]
+    /// How fast this instance speaks on every device (§17): 1 is normal, 0.5…2. Nil from a server older than it.
+    public var speed: Double?
 
     public struct Voice: Codable, Sendable, Equatable {
         public var identifier: String
